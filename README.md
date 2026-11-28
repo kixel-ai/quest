@@ -1728,25 +1728,32 @@ to the task's `junit` and `metrics` paths and under `--report`.
 A task without Nix is never cached, since nothing pins the host's toolchain.
 A cached task, and every task its digest covers through `after`, is keyed: it
 runs with only the variables its digest names, so nothing outside the digest
-reaches it, such as a `RUSTFLAGS` the caller sets. It gets its `environment`,
-`QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`; the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, and variables starting with `RUST`, `CARGO_`,
-or `NEXTEST_`, such as `RUSTFLAGS`, which the digest records by value; and,
-unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `XDG_*`
-directories, Nix's daemon and certificate settings, the `QUEST_GATE_*` and
-`MBX_*` variables with mbx's `AWS_*` credentials, and what Windows needs to
-start a program. A keyed Nix task runs through `nix develop` even inside the
-repository's dev shell, whose variables a cleared environment would drop and
-which may predate an edit to the flake, so it runs with the toolchain its
-digest names; so does `cargo metadata` while the run uses the cache. Every
-other task keeps the caller's environment. `--no-cache` runs every task and
-records nothing.
+reaches it, such as a `SECRET` the caller sets. It gets its `environment`,
+`QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`; the caller's `LANG`, `LC_ALL`,
+`LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`, `RUSTDOCFLAGS`,
+`CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_INCREMENTAL`,
+and `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*`
+variables, which the digest records by value and which apply over the dev
+shell's own; and, unrecorded, the caller's `PATH`, behind the dev shell's
+tools, `HOME`, `CARGO_HOME`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`,
+`SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`,
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`,
+`XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`,
+`NIX_REMOTE`, and certificate settings, an agent session's ID, the
+`QUEST_GATE_*`, `MBX_*`, and `AWS_*` variables, and what Windows needs to
+start a program. A task without Nix has no digest, so a task after one is not
+cached. A keyed task runs through `nix develop` even inside the repository's
+dev shell, whose variables a cleared environment would drop and which may
+predate an edit to the flake, so it runs with the toolchain its digest names;
+so does `cargo metadata` while the run uses the cache. Every other task keeps
+the caller's environment. `--no-cache` runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
 - the derivation of the shell `nix develop` enters, from `nix eval`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
-- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, and `RUST*`,
-  `CARGO_*`, and `NEXTEST_*` variables
+- the caller's keyed variables above
+- each Cargo configuration file above the repository and in the Cargo home
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`

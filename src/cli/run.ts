@@ -312,14 +312,26 @@ export function manifestProblems(read: (path: string) => RootFile): string[] {
 export const DEV_SHELL = "QUEST_DEV_SHELL";
 
 /**
- * The caller's variables a keyed unit gets, each recorded in its digest by value, since they change what it runs or
- * checks: the locale and time zone, `CI`, which test frameworks such as insta read, and Cargo's, rustc's, and nextest's
- * flags. Every variable neither these nor the carried ones name is cleared, so nothing outside the digest reaches it.
+ * The caller's variables a keyed unit gets, each recorded in its digest by value and set again inside the dev shell,
+ * so one the shell also sets cannot override what the digest names: the locale and time zone, `CI`, which test
+ * frameworks such as insta read, and the flags Cargo, rustc, and nextest build and test with. Every variable neither
+ * these nor the carried ones name is cleared, so nothing outside the digest reaches it.
  */
-const KEYED_VARIABLES = ["LANG", "LC_ALL", "LC_CTYPE", "TZ", "CI"];
+const KEYED_VARIABLES = [
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"TZ",
+	"CI",
+	"RUSTFLAGS",
+	"RUSTDOCFLAGS",
+	"CARGO_ENCODED_RUSTFLAGS",
+	"CARGO_ENCODED_RUSTDOCFLAGS",
+	"CARGO_INCREMENTAL",
+];
 
-/** Prefixes of keyed variables, such as `RUSTFLAGS`, `CARGO_PROFILE_DEV_DEBUG`, and `NEXTEST_PROFILE`. */
-const KEYED_PREFIXES = ["RUST", "CARGO_", "NEXTEST_"];
+/** Prefixes of keyed variables, such as `CARGO_PROFILE_DEV_DEBUG`, `CARGO_BUILD_JOBS`, and `NEXTEST_PROFILE`. */
+const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "NEXTEST_"];
 
 /**
  * The caller's variables a keyed unit gets unrecorded: where it runs, as whom, and how Nix, Quest's gate, and mbx
@@ -331,6 +343,15 @@ const KEYED_PREFIXES = ["RUST", "CARGO_", "NEXTEST_"];
 const CARRIED_VARIABLES = [
 	"PATH",
 	"HOME",
+	"CARGO_HOME",
+	"SSH_AUTH_SOCK",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"CLAUDE_CODE_SESSION_ID",
+	"CODEX_THREAD_ID",
+	"NIX_USER_CONF_FILES",
+	"XDG_CONFIG_DIRS",
+	"XDG_DATA_DIRS",
 	"USER",
 	"LOGNAME",
 	"TERM",
@@ -344,9 +365,6 @@ const CARRIED_VARIABLES = [
 	"NIX_REMOTE",
 	"NIX_SSL_CERT_FILE",
 	"SSL_CERT_FILE",
-	"AWS_ACCESS_KEY_ID",
-	"AWS_SECRET_ACCESS_KEY",
-	"AWS_SESSION_TOKEN",
 	"SYSTEMROOT",
 	"WINDIR",
 	"COMSPEC",
@@ -358,8 +376,39 @@ const CARRIED_VARIABLES = [
 	"TMP",
 ];
 
-/** Prefixes of carried variables: Quest's gate (admission, priority, its record) and mbx's cache configuration. */
-const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_"];
+/**
+ * Prefixes of carried variables: Quest's gate (admission, priority, its record), mbx's cache configuration, and AWS
+ * credentials and profiles, such as mbx's remote reads.
+ */
+const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
+
+/**
+ * Each Cargo configuration file outside the repository that Cargo reads from its root, with its text: one in each
+ * directory above it, then the Cargo home's, which the carried `HOME` and `CARGO_HOME` let a keyed task read.
+ */
+function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] {
+	const dirs: string[] = [];
+	for (let dir = dirname(top); ; dir = dirname(dir)) {
+		dirs.push(join(dir, ".cargo"));
+		if (dirname(dir) === dir) break;
+	}
+	const home = env.CARGO_HOME || (env.HOME ? join(env.HOME, ".cargo") : null);
+	if (home !== null) dirs.push(home);
+	const found: [string, string][] = [];
+	for (const dir of dirs)
+		for (const name of ["config", "config.toml"]) {
+			const path = join(dir, name);
+			let text: string;
+			try {
+				text = readFileSync(path, "utf8");
+			} catch (error) {
+				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+				throw error;
+			}
+			found.push([path, text]);
+		}
+	return found;
+}
 
 /** The variables of `env` named in `names`, or carrying a prefix in `prefixes`, sorted by name; Windows ignores case. */
 function variables(env: NodeJS.ProcessEnv, names: string[], prefixes: string[] = []): [string, string][] {
@@ -501,6 +550,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	let digestOf: ((unit: Unit, files: TreeFile[]) => { digest: string } | { uncached: string }) | null = null;
 	if (cache !== null) {
 		const keyedVariables = variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES);
+		const cargoConfig = cargoConfigs(top, io.env);
 		const cargoManifest = workspace === null ? null : readFileSync(join(top, "Cargo.toml"), "utf8");
 		digestOf = (unit, files) => {
 			const { task, crate } = unit;
@@ -519,6 +569,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				return {
 					uncached: `cargo metadata lists no crate at ${crate.unlisted.join(", ")}, a path dependency it may build`,
 				};
+			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
+			if (!task.nix) return { uncached: "it runs without Nix, which pins none of its tools" };
 			const uncachedBefore = before.find((each) => each.digest === null);
 			if (uncachedBefore !== undefined)
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
@@ -530,6 +582,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
 				variables: keyedVariables,
+				cargoConfig,
 				junit: task.junit,
 				metrics: task.metrics,
 				crate:
@@ -585,10 +638,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	if (base !== null) quest.QUEST_BASE = base;
 	const callers: NodeJS.ProcessEnv = { ...io.env };
 	delete callers.QUEST_BASE;
-	const cleared = Object.fromEntries([
-		...variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES),
-		...variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES),
-	]);
+	const keyedCaller = variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES);
+	const cleared = Object.fromEntries([...keyedCaller, ...variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES)]);
 	// Each task's gate leads a process group of its own, out of reach of a terminal's or an enclosing owner's group
 	// signals, and this run stands in for them as Quest's group owner does (see `GROUP`): it signals the whole group,
 	// so a gate whose enclosing owner holds its command, which then passes on nothing, still stops. Windows has no
@@ -608,7 +659,10 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 		// task's Bash starts, so it reads a BASH_ENV the task sets. `env` sets it, since a launcher Bash would run an
 		// inherited BASH_ENV a second time.
 		const script = ["-eo", "pipefail", "-c", task.run];
-		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
+		// A keyed unit's keyed variables apply again inside the dev shell, before its `environment`, which wins.
+		const assigned = [...(keyed.has(unit) ? keyedCaller : []), ...Object.entries(task.environment)].map(
+			([name, value]) => `${name}=${value}`,
+		);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
 		if (task.nix && (!direct || keyed.has(unit))) return inShell([...launch, "bash", ...script]);
 		return [...launch, programs.bash, ...script];

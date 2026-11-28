@@ -52,7 +52,8 @@ function stubs(): { bin: string; log: string } {
 				`if [ "$1" = eval ]; then printf '"%s"' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				"shift 3",
-				'IN_NIX_SHELL=impure exec "$@"',
+				// A dev shell that sets a flag of its own.
+				'IN_NIX_SHELL=impure RUSTFLAGS=shell exec "$@"',
 			].join("\n"),
 		),
 		{ mode: 0o755 },
@@ -774,25 +775,30 @@ test.runIf(posix)(
 				`[tasks.lint]\ntier = "pr"\nrun = '${show.replace("$NAME", "lint")}'\ncache = false\n`,
 			].join(""),
 		});
-		const env = { XDG_CACHE_HOME: tempDir(), HOME: "/home/someone", SECRET: "hidden" };
+		const home = tempDir();
+		const env = { XDG_CACHE_HOME: tempDir(), HOME: home, SECRET: "hidden" };
 		const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
 		expect(ran(await go())).toEqual([
-			"build | build flags=unset secret=unset home=/home/someone",
-			"lint  | lint flags=unset secret=hidden home=/home/someone",
-			"test  | test flags=unset secret=unset home=/home/someone",
+			`build | build flags=shell secret=unset home=${home}`,
+			`lint  | lint flags=shell secret=hidden home=${home}`,
+			`test  | test flags=shell secret=unset home=${home}`,
 		]);
 		// A variable the digest leaves out reaches neither, so the pass holds; a carried one is not keyed.
 		expect(ran(await go({ SECRET: "other", HOME: "/home/other" }))).toEqual([
-			"build | build flags=unset secret=unset home=/home/other",
-			"lint  | lint flags=unset secret=other home=/home/other",
+			"build | build flags=shell secret=unset home=/home/other",
+			"lint  | lint flags=shell secret=other home=/home/other",
 		]);
-		// A keyed one misses the pass recorded without it, and reaches both.
+		// A keyed one misses the pass recorded without it and reaches both over the dev shell's own, while the task no
+		// digest keys gets the shell's as `nix develop` sets it.
 		expect(ran(await go({ RUSTFLAGS: "-D warnings" }))).toEqual([
-			"build | build flags=-D warnings secret=unset home=/home/someone",
-			"lint  | lint flags=-D warnings secret=hidden home=/home/someone",
-			"test  | test flags=-D warnings secret=unset home=/home/someone",
+			`build | build flags=-D warnings secret=unset home=${home}`,
+			`lint  | lint flags=shell secret=hidden home=${home}`,
+			`test  | test flags=-D warnings secret=unset home=${home}`,
 		]);
 		expect((await go({ RUSTFLAGS: "-D warnings" })).stderr).toContain("quest: cached (hit) test\n");
+		// So does a Cargo configuration in the carried home, which Cargo reads.
+		write(home, { ".cargo/config.toml": "[build]\nrustflags = []\n" });
+		expect(ran(await go())).toContain(`test  | test flags=shell secret=unset home=${home}`);
 	},
 );
 
