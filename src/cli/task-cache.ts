@@ -131,11 +131,19 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 	return `${cpu}-${os}`;
 }
 
+/** The shell `nix develop` enters for a flake. */
+export interface DevShell {
+	/** The store path of its derivation, which pins every tool a Nix task runs with. */
+	derivation: string;
+	/** The variables it exports, by name, which `nix develop` sets over the caller's. */
+	exported: Map<string, string>;
+}
+
 /**
- * The store path of the derivation of the shell `nix develop` enters for the flake at `top`, which pins every tool a
- * Nix task runs with, trying the outputs it tries in its order. Evaluating it costs a few seconds, which a run pays once.
+ * The shell `nix develop` enters for the flake at `top`, trying the outputs it tries in its order. Evaluating and
+ * building it costs a few seconds, which a run pays once.
  */
-export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): string {
+export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevShell {
 	const system = nixSystem();
 	const outputs = [
 		`devShells.${system}.default`,
@@ -153,7 +161,8 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): stri
 		if (result.error) throw result.error;
 		if (result.status === 0) {
 			const drv = JSON.parse(result.stdout) as unknown;
-			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv)) return drv;
+			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv))
+				return { derivation: drv, exported: exported(nix, top, env) };
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
 		throw new Error(
@@ -161,6 +170,31 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): stri
 		);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
+}
+
+/** The variables the shell `nix develop` enters for the flake at `top` exports, from `nix print-dev-env`. */
+function exported(nix: string, top: string, env: NodeJS.ProcessEnv): Map<string, string> {
+	const result = spawnSync(nix, ["print-dev-env", "--json", top], {
+		cwd: top,
+		env,
+		encoding: "utf8",
+		maxBuffer: 1 << 28,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	if (result.error) throw result.error;
+	if (result.status !== 0)
+		throw new Error(
+			`cannot read the dev shell's variables for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+		);
+	const { variables } = JSON.parse(result.stdout) as {
+		variables?: Record<string, { type?: unknown; value?: unknown }>;
+	};
+	if (variables === undefined || typeof variables !== "object" || variables === null)
+		throw new Error("nix print-dev-env --json printed no variables");
+	const found = new Map<string, string>();
+	for (const [name, { type, value }] of Object.entries(variables))
+		if (type === "exported" && typeof value === "string") found.set(name, value);
+	return found;
 }
 
 /** One crate of a Cargo workspace and everything its tests build from. */

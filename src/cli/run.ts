@@ -328,9 +328,13 @@ const KEYED_VARIABLES = [
 	"CARGO_ENCODED_RUSTFLAGS",
 	"CARGO_ENCODED_RUSTDOCFLAGS",
 	"CARGO_INCREMENTAL",
+	"CARGO_NET_OFFLINE",
 ];
 
-/** Prefixes of keyed variables, such as `CARGO_PROFILE_DEV_DEBUG`, `CARGO_BUILD_JOBS`, and `NEXTEST_PROFILE`. */
+/**
+ * Prefixes of keyed variables, such as `CARGO_PROFILE_DEV_DEBUG`, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`, and
+ * `NEXTEST_PROFILE`, less the carried ones that only place or size a build, such as `CARGO_TARGET_DIR`.
+ */
 const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "NEXTEST_"];
 
 /**
@@ -344,6 +348,9 @@ const CARRIED_VARIABLES = [
 	"PATH",
 	"HOME",
 	"CARGO_HOME",
+	"CARGO_TARGET_DIR",
+	"CARGO_BUILD_TARGET_DIR",
+	"CARGO_BUILD_JOBS",
 	"SSH_AUTH_SOCK",
 	"GH_TOKEN",
 	"GITHUB_TOKEN",
@@ -402,7 +409,9 @@ function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] {
 			try {
 				text = readFileSync(path, "utf8");
 			} catch (error) {
-				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+				// Cargo cannot read one either, so the task fails there rather than reads it.
+				if (["ENOENT", "ENOTDIR", "EISDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? ""))
+					continue;
 				throw error;
 			}
 			found.push([path, text]);
@@ -410,15 +419,25 @@ function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] {
 	return found;
 }
 
-/** The variables of `env` named in `names`, or carrying a prefix in `prefixes`, sorted by name; Windows ignores case. */
-function variables(env: NodeJS.ProcessEnv, names: string[], prefixes: string[] = []): [string, string][] {
+/**
+ * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
+ * name; Windows ignores case.
+ */
+function variables(
+	env: NodeJS.ProcessEnv,
+	names: string[],
+	prefixes: string[] = [],
+	except: string[] = [],
+): [string, string][] {
 	const fold = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name);
 	const wanted = new Set(names.map(fold));
+	const unwanted = new Set(except.map(fold));
 	return Object.entries(env)
 		.filter((entry): entry is [string, string] => {
 			const [name, value] = entry;
 			const folded = fold(name);
-			return value !== undefined && (wanted.has(folded) || prefixes.some((prefix) => folded.startsWith(prefix)));
+			if (value === undefined || unwanted.has(folded)) return false;
+			return wanted.has(folded) || prefixes.some((prefix) => folded.startsWith(prefix));
 		})
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
@@ -545,12 +564,19 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	);
 
 	const cache = caching ? taskCache(io.env) : null;
+	// The keyed variables the caller sets, which a keyed unit, always a Nix one, gets and its digest records. One the
+	// dev shell exports is the shell's, which its derivation already pins and `nix develop` sets over the caller's, so
+	// an entered shell's own value, or a stale one's, is neither recorded nor set again.
+	const keyedCaller =
+		shell === null
+			? []
+			: variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES).filter(
+					([name]) => !shell.exported.has(name),
+				);
 	const hits = new Map<Unit, TaskResult>();
 	/** The digest of everything `unit` reads in `files`, or why no digest can name it, while the run uses the cache. */
 	let digestOf: ((unit: Unit, files: TreeFile[]) => { digest: string } | { uncached: string }) | null = null;
 	if (cache !== null) {
-		const keyedVariables = variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES);
-		const cargoConfig = cargoConfigs(top, io.env);
 		const cargoManifest = workspace === null ? null : readFileSync(join(top, "Cargo.toml"), "utf8");
 		digestOf = (unit, files) => {
 			const { task, crate } = unit;
@@ -578,11 +604,16 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				// Raised whenever the digest's material changes meaning, so no earlier pass matches.
 				version: 4,
 				system: `${process.arch}-${process.platform}`,
-				shell: task.nix ? shell! : null,
+				shell: shell!.derivation,
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
-				variables: keyedVariables,
-				cargoConfig,
+				variables: keyedCaller,
+				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds, from
+				// the Cargo home the task's environment, then its dev shell, then the caller names.
+				cargoConfig: cargoConfigs(top, {
+					HOME: task.environment.HOME ?? io.env.HOME,
+					CARGO_HOME: task.environment.CARGO_HOME ?? shell?.exported.get("CARGO_HOME") ?? io.env.CARGO_HOME,
+				}),
 				junit: task.junit,
 				metrics: task.metrics,
 				crate:
@@ -638,7 +669,6 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	if (base !== null) quest.QUEST_BASE = base;
 	const callers: NodeJS.ProcessEnv = { ...io.env };
 	delete callers.QUEST_BASE;
-	const keyedCaller = variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES);
 	const cleared = Object.fromEntries([...keyedCaller, ...variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES)]);
 	// Each task's gate leads a process group of its own, out of reach of a terminal's or an enclosing owner's group
 	// signals, and this run stands in for them as Quest's group owner does (see `GROUP`): it signals the whole group,
@@ -647,7 +677,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const detached = process.platform !== "win32";
 	if (detached) quest[GROUP] = "1";
 	const envOf = (unit: Unit): NodeJS.ProcessEnv => ({
-		...(keyed.has(unit) ? cleared : callers),
+		...(keyed.has(unit) ? { ...cleared, ...Object.fromEntries(variables(io.env, unit.task.pass)) } : callers),
 		...quest,
 		...(unit.crate === null ? {} : { QUEST_CRATE: unit.crate.name }),
 	});

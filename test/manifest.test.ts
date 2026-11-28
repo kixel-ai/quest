@@ -40,6 +40,7 @@ os = ["linux"]
 capabilities = ["kvm"]
 cache = false
 environment = { RUST_BACKTRACE = "1" }
+pass = ["GITHUB_STEP_SUMMARY"]
 junit = "target/junit.xml"
 metrics = "target/metrics.json"
 
@@ -72,6 +73,7 @@ nix = false
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
 		environment: {},
+		pass: [],
 		junit: null,
 		metrics: null,
 	});
@@ -86,6 +88,7 @@ nix = false
 		capabilities: ["kvm"],
 		cache: false,
 		environment: { RUST_BACKTRACE: "1" },
+		pass: ["GITHUB_STEP_SUMMARY"],
 		junit: "target/junit.xml",
 		metrics: "target/metrics.json",
 	});
@@ -176,6 +179,7 @@ paths = "src/"
 os = ["linux", "linux", "beos"]
 nix = "yes"
 environment = { QUEST_BASE = "x", "1X" = "y", N = 1 }
+pass = ["QUEST_TIER", "A-B"]
 junit = "out/*.xml"
 metrics = "../metrics.json"
 runs = "x"
@@ -199,6 +203,8 @@ after = ["a"]
 		"quest.toml: [tasks.a] environment: `1X` is not a variable name",
 		"quest.toml: [tasks.a] environment: `N` is not a string",
 		"quest.toml: [tasks.a] paths: expected a list of strings",
+		"quest.toml: [tasks.a] pass: `QUEST_TIER`: quest run sets `QUEST_TIER` itself",
+		"quest.toml: [tasks.a] pass: `A-B`: is not a variable name",
 		"quest.toml: [tasks.a] junit: expected a file path, not a pattern",
 		"quest.toml: [tasks.a] metrics: it has an empty, `.`, or `..` segment",
 		"quest.toml: [tasks.b]: missing `tier`",

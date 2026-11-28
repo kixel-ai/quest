@@ -312,7 +312,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
 				"root, it runs directly, unless the cache keys it; otherwise it runs through nix develop --command. A " +
-				"cached task, and each task it runs after, runs with only its environment table, QUEST_TIER, " +
+				"cached Nix task, and each Nix task it runs after, runs with only its environment table, its pass list, QUEST_TIER, " +
 				"QUEST_BASE, QUEST_CRATE, the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, which its " +
 				"digest records, and its PATH, home, temporary and XDG directories, credentials, and gate, Nix, and mbx " +
 				"settings, " +

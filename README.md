@@ -1617,6 +1617,7 @@ caches = ["mbx"]                  # shared build caches a runner provisions
 os = ["linux", "macos"]           # default: linux and macos, or all three with nix = false
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
+pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
 cargo = true                      # run once per workspace crate, with QUEST_CRATE set
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
@@ -1728,25 +1729,34 @@ to the task's `junit` and `metrics` paths and under `--report`.
 A task without Nix is never cached, since nothing pins the host's toolchain.
 A cached task, and every task its digest covers through `after`, is keyed: it
 runs with only the variables its digest names, so nothing outside the digest
-reaches it, such as a `SECRET` the caller sets. It gets its `environment`,
-`QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`; the caller's `LANG`, `LC_ALL`,
-`LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`, `RUSTDOCFLAGS`,
-`CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_INCREMENTAL`,
-and `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*`
-variables, which the digest records by value and which apply over the dev
-shell's own; and, unrecorded, the caller's `PATH`, behind the dev shell's
-tools, `HOME`, `CARGO_HOME`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`,
-`SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`,
-`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`,
-`XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`,
-`NIX_REMOTE`, and certificate settings, an agent session's ID, the
-`QUEST_GATE_*`, `MBX_*`, and `AWS_*` variables, and what Windows needs to
-start a program. A task without Nix has no digest, so a task after one is not
-cached. A keyed task runs through `nix develop` even inside the repository's
-dev shell, whose variables a cleared environment would drop and which may
-predate an edit to the flake, so it runs with the toolchain its digest names;
-so does `cargo metadata` while the run uses the cache. Every other task keeps
-the caller's environment. `--no-cache` runs every task and records nothing.
+reaches it, such as a `SECRET` the caller sets. A task without Nix has no
+digest, so a task after one is not cached. A keyed task gets:
+
+- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`
+- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
+  `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
+  `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
+  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, which the
+  digest records by value, except one the dev shell exports, which the shell's
+  derivation pins and `nix develop` sets over the caller's
+- unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
+  `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
+  `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
+  `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`,
+  `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
+  and certificate settings, an agent session's ID, the `QUEST_GATE_*`,
+  `MBX_*`, and `AWS_*` variables, and what Windows needs to start a program
+- unrecorded, each variable its `pass` list names, such as
+  `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
+  changes a result
+
+`quest run` reads the dev shell's exports once with `nix print-dev-env`. A
+keyed task runs through `nix develop` even inside the repository's dev shell,
+whose variables a cleared environment would drop and which may predate an
+edit to the flake, so it runs with the toolchain its digest names; so does
+`cargo metadata` while the run uses the cache. Every other task keeps the
+caller's environment. `--no-cache` runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
