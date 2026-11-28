@@ -105,24 +105,28 @@ steps. A stall after that step, or any stall at `XXL`, hands the PR back to
 the maintainer with `/quest-advise` offered, until the level-escalation A/B
 shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
 higher, and Neon and Fable never at low. Codex leads reviews and audits, Neon
-then Fable advice, and Claude writing; a level takes a second model from a
-vendor it already uses only when another vendor is missing. Each ladder fills
+then Fable advice, and Claude writing; every ladder's fallbacks are a plain
+priority order, with models from a vendor the level already seats last on the
+list rather than behind a condition. Each ladder fills
 its seats from the models that can run, records each skip, and fails as an
 outage only when fewer can run than the level has seats, except that a
 writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR
-from a hash that readouts recompute, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Sol
-`medium`, then Opus `medium`; `XS` Sol `high`, then Opus `medium`; `S` Sol
+from a hash that readouts recompute, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Grok
+`grok-4.7`, then Sol `medium`, then Opus `medium` ([Grok
+harness](/quest/m0/grok-harness.md), Grok's small yearly allowance falling
+through to Sol at its usage limit); `XS` Sol `high`, then Opus `medium`; `S` Sol
 `xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
 `medium`; `L` Sol `xhigh` + Opus `high`, then Neon `high`; `XL` Astra `high` +
-Opus `high` + Neon `medium`, then Sol `xhigh` (only without Neon), then Fable
-`medium` (only without Codex); and `XXL`, the ceiling, Astra `xhigh` + Fable
-`high` + Neon `high`, then Sol `xhigh` (without Neon), then Opus `xhigh`
-(without Codex) ([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
+Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
+`medium`; and `XXL`, the ceiling, Astra `xhigh` + Fable
+`high` + Neon `high`, then Sol `xhigh`, then Opus `xhigh`
+([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
 Fable, then Astra ([manual quest advise](/quest/m0/advise.md)); audits run
 Astra `high`, then Neon, then Fable ([audit-pr](/quest/m0/audit-pr.md)); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
 it ([writer ladder](/quest/m0/writer-ladder.md)) (rejected: the 0–6 rung
-numbering; stepping up on every stall until `XXL`; waiting on usage limits
+numbering; stepping up on every stall until `XXL`; fallbacks gated on which
+vendors are missing; Grok at `XS` or as an `XS` writer; waiting on usage limits
 for reviews, advice, and audits; Sol-first or Claude-only writers; a
 separate `ADVICE.md` config; a skip-arm wire field).
 
