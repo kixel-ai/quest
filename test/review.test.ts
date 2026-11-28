@@ -1926,6 +1926,22 @@ agyFakes(
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
 			vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+			// An exclusion still holds Neon back from settling them.
+			const excluded = await quest(
+				"--root",
+				s.repo,
+				"review",
+				"--size",
+				"M",
+				"--exclude-model",
+				"gemini-4-neon",
+				"--responses",
+				join(s.repo, ".tmp", "responses.md"),
+			);
+			expect(excluded.code).toBe(2);
+			expect(excluded.stderr).toContain(
+				"gemini-4-neon must settle the findings it left open on this branch, and it is avoided",
+			);
 			const before = s.calls().length;
 			const settled = await quest(
 				"--root",
@@ -2003,6 +2019,23 @@ test.runIf(process.platform !== "win32" && caseInsensitive)(
 		expect(out.code).toBe(3);
 	},
 );
+
+agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather than failing the seat", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	vi.stubEnv("FAKE_DENY", "1");
+	const out = await quest("--root", s.repo, "review", "--size", "L");
+	expect(out.code, out.stderr).toBe(0);
+	expect(reviewersOf(out.stdout)).toContain("reviewer agy gemini-4-neon medium third");
+	const [denied, retried, report, ...more] = neonTurns(s.calls());
+	expect(more).toEqual([]);
+	expect(denied!.argv).not.toContain("--resume");
+	expect(retried!.argv[retried!.argv.indexOf("--resume") + 1]).toBe("conversation-review");
+	expect(retried!.argv).not.toContain("--json-schema");
+	expect(retried!.stdin).toContain("Your last turn ended when you tried an action this session refuses");
+	expect(retried!.stdin).toContain("The change's diff is in the file named above");
+	expect(report!.argv).toContain("--json-schema");
+});
 
 agyFakes("accepting a rung 5 head's findings needs Neon's round", async () => {
 	const s = setup();

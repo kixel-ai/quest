@@ -320,6 +320,11 @@ const fail = (error) => {
 };
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
+// FAKE_DENY ends a first turn on a denied read, as agy's print mode does, and lets a resumed one through.
+if (fake("FAKE_DENY") && !at("--resume")) {
+	result({ denied_actions: [{ action: "read_file(/etc/hosts)" }] });
+	process.exit(0);
+}
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
@@ -445,6 +450,7 @@ export function setup(host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECOD
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
+		"FAKE_DENY",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
 		vi.stubEnv(name, undefined);

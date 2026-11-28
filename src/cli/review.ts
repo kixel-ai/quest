@@ -49,6 +49,7 @@ import {
 	riskier,
 } from "../core";
 import {
+	HARNESSES,
 	LINE_LIMIT,
 	LOGINS,
 	type HarnessName,
@@ -130,6 +131,14 @@ export class ReviewLimitError extends ReviewerUnavailableError {
 		super(harness, `usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`);
 	}
 }
+
+/** agy ended a turn on an action its rules deny, such as a read outside its directory, which its reply reported. */
+export class DeniedError extends Error {}
+
+/** What a resumed agy turn is told after its last one ended on a denied action. */
+const DENIED_AGAIN =
+	"Your last turn ended when you tried an action this session refuses, such as reading a file outside the reviewed " +
+	"head's export and the diff files named here. Read only those files, run no command, and do the task below from the start.";
 
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Asked {
@@ -598,8 +607,6 @@ interface Session {
 	session: string;
 	/** The instant, epoch ms, before its first turn, so the record sender reads all of it. */
 	started: number;
-	/** Every token its turns reported, for a CLI whose transcript token-max cannot read, as agy's. */
-	spent?: Omit<Usage, "turn">;
 	/** Each round's head, the merge base its change started from, and its findings. */
 	rounds: { head: string; mergeBase: string; findings: Finding[] }[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
@@ -671,6 +678,8 @@ interface Reply {
 	status?: number;
 	/** The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn. */
 	limited?: { until: number | null };
+	/** The turn ended on an action the CLI's rules deny, as agy's does. */
+	denied?: true;
 }
 
 interface Reader {
@@ -1331,16 +1340,6 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 			context.head,
 		]);
 	const ranges = context.ranges ?? [];
-	const empty = ranges.length > 0 ? emptyTree(context.root) : "";
-	for (const [index, range] of ranges.entries())
-		files[`diff-${index + 1}.diff`] = git(context.root, [
-			"-c",
-			"core.quotePath=false",
-			`--attr-source=${empty}`,
-			"diff",
-			...DIFF_FLAGS,
-			...range.split(" "),
-		]);
 	// Created last, since a turn that is never run leaves its directory behind.
 	const dir = workspace(files, context.env);
 	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
@@ -1349,6 +1348,18 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 		// The rules first, since they refuse a host agy cannot be confined on before any export.
 		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
 		if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"));
+		const empty = ranges.length > 0 ? emptyTree(context.root) : "";
+		// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
+		for (const [index, range] of ranges.entries())
+			git(context.root, [
+				"-c",
+				"core.quotePath=false",
+				`--attr-source=${empty}`,
+				"diff",
+				...DIFF_FLAGS,
+				`--output=${join(dir, `diff-${index + 1}.diff`)}`,
+				...range.split(" "),
+			]);
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
 		throw error;
@@ -1462,6 +1473,7 @@ const agy: Reviewer = {
 					structured: result.structured_output,
 					usage,
 					error,
+					...(result.status === "SUCCESS" && denied.length > 0 && { denied: true as const }),
 					limited: error === undefined && code === 0 ? undefined : limit(`${error ?? ""}\n${stderr}`),
 				};
 			},
@@ -1765,7 +1777,8 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (cli.harness === "codex" && cli.env.OPENAI_BASE_URL && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewLimitError(cli.harness, null, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
-	return new Error(`${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`);
+	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
+	return reply.denied ? new DeniedError(message) : new Error(message);
 }
 
 /**
@@ -3242,11 +3255,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		return secondTo(routed);
 	};
 	// The third reviewer, the rung's, has no fallback: one that cannot run fails the run as an outage, and one that is
-	// avoided refuses it. Off rungs 5–6, a third session with open findings still settles them, as `seatsFor` seats it.
-	const third = auto ? (rung.third ?? null) : null;
+	// avoided refuses it. Off rungs 5–6, a third session with open findings still settles them on its own model.
+	const thirded = sessions.find((session) => session.seat === "third");
+	const settler =
+		thirded !== undefined && thirded.rounds.at(-1)!.findings.length > 0
+			? { harness: thirded.reviewer, model: thirded.last.model, effort: thirded.last.effort }
+			: null;
+	const third = auto ? (rung.third ?? settler) : null;
 	if (third !== null && avoided(third))
 		throw new ReviewInputError(
-			`a head at ${sized.size} ${risk.tier} needs its third reviewer, ${third.model}, which is avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
+			rung.third === undefined
+				? `${third.model} must settle the findings it left open on this branch, and it is avoided, as excluded or weaker than the latest writer; pass --new to drop them`
+				: `a head at ${sized.size} ${risk.tier} needs its third reviewer, ${third.model}, which is avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
 		);
 	let second = secondFor(candidates[0]!);
 	let planned = plan(candidates[0]!, second, third);
@@ -3435,9 +3455,11 @@ function seatsFor({ routed, second, third, auto, sessions, firsts, responses }: 
 	if (held.length > 0) {
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		// A run of the size's pick seats a second reviewer with findings, so what it holds is a reviewer only --harness runs.
+		// agy's third seat runs only beside the pick, never under --harness.
+		const alone = held.every((each) => (HARNESSES as readonly string[]).includes(each.reviewer));
 		const run = auto
 			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its size's model is avoided,`
-			: "the size's pick, or of that reviewer with --harness,";
+			: `the size's pick${alone ? ", or of that reviewer with --harness," : ""}`;
 		throw new ReviewInputError(
 			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of ${run} with --responses, or pass --new to drop them`,
 		);
@@ -3660,15 +3682,40 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// A session's record is sent whatever its turns end in, since each spent tokens.
 	const started = resume ? stored!.started : Date.now();
 	let session: string | undefined = resume ? stored!.session : undefined;
-	// The session's tokens across every round, which the sender prices for a CLI token-max cannot read.
-	let spent = resume ? stored!.spent : undefined;
-	const spend = (turn: Omit<Usage, "turn"> | undefined) => {
-		if (!isolated || !reported(turn)) return;
-		spent = {
-			input: (spent?.input ?? 0) + turn.input,
-			cached: (spent?.cached ?? 0) + turn.cached,
-			output: (spent?.output ?? 0) + turn.output,
-		};
+	// The conversation's tokens across every round, failed turns included, which the sender prices for a CLI
+	// token-max cannot read; kept beside the branch's sessions, since a failed round saves no session.
+	const tokens = (id: string) => join(shared.dir, `spent-${digest(`${harness}\0${id}`)}.json`);
+	const spentOn = (id: string) =>
+		(load(tokens(id)) as Omit<Usage, "turn"> | undefined) ?? { input: 0, cached: 0, output: 0 };
+	const spend = (id: string | undefined, turn: Omit<Usage, "turn"> | undefined) => {
+		if (!isolated || id === undefined || !reported(turn)) return;
+		const had = spentOn(id);
+		save(tokens(id), {
+			input: had.input + turn.input,
+			cached: had.cached + turn.cached,
+			output: had.output + turn.output,
+		});
+	};
+	// A turn agy ended on a denied read resumes once, told so, since its seat has no fallback; any other CLI never
+	// reports one.
+	const again = (at: Context, prompt: string, schema: boolean) => (id: string) =>
+		agyTurn(at, `${DENIED_AGAIN}\n\n${prompt}`, [
+			"--resume",
+			id,
+			...(schema ? ["--json-schema", at.schemaFile] : []),
+		]);
+	const step = async (call: Turn, retry?: (id: string) => Turn): Promise<Reply> => {
+		cli.failed = undefined;
+		cli.failedUsage = undefined;
+		try {
+			const done = await turn(cli, call, root, context.model);
+			spend(done.session ?? session, done.usage);
+			return done;
+		} catch (error) {
+			spend(cli.failed, cli.failedUsage);
+			if (retry === undefined || !(error instanceof DeniedError) || cli.failed === undefined) throw error;
+			return await step(retry(cli.failed));
+		}
 	};
 	let reply: Reply;
 	try {
@@ -3682,13 +3729,14 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				report: reportPrompt(change.head, earlier, first),
 			};
 			const reading = { ...context, head: change.head, ranges: [whole] };
-			const opened = await turn(cli, reviewer.review(reading, randomUUID(), prompts.review), root, context.model);
+			const opened = await step(
+				reviewer.review(reading, randomUUID(), prompts.review),
+				again(reading, prompts.review, false),
+			);
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
-			spend(opened.usage);
 			if (reported(opened.usage)) usage.push({ turn: "review", ...opened.usage });
-			reply = await turn(cli, reviewer.resume(context, session, prompts.report), root, context.model);
-			spend(reply.usage);
+			reply = await step(reviewer.resume(context, session, prompts.report), again(context, prompts.report, true));
 		} else {
 			const since = `${previous!.head} ${change.head}`;
 			const prompt = laterPrompt({
@@ -3702,13 +3750,11 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				past: shared.past,
 			});
 			const reading = { ...context, head: change.head, ranges: [whole, since] };
-			reply = await turn(cli, reviewer.resume(reading, session!, prompt), root, context.model);
-			spend(reply.usage);
+			reply = await step(reviewer.resume(reading, session!, prompt), again(reading, prompt, true));
 		}
 	} catch (error) {
 		// A first turn that failed or was cancelled after its session opened still spent tokens.
 		session ??= cli.failed;
-		spend(cli.failedUsage);
 		throw error;
 	} finally {
 		if (session !== undefined)
@@ -3719,12 +3765,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				start: started,
 				role: "reviewing",
 				...(isolated && {
-					untracked: {
-						model: context.model,
-						effort: context.effort,
-						...(spent ?? { input: 0, cached: 0, output: 0 }),
-						end: Date.now(),
-					},
+					untracked: { model: context.model, effort: context.effort, ...spentOn(session), end: Date.now() },
 				}),
 			});
 		rmSync(readable, { recursive: true, force: true });
@@ -3784,7 +3825,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			started,
 			rounds,
 			last: round,
-			...(spent && { spent }),
 			given,
 		},
 	};
