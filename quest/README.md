@@ -81,8 +81,9 @@ consequential choices in `## Waiting` and surface all minor local choices
 inline at merge pick with no numeric caps ([decision bar and afk](/quest/m0/decision-bar-and-afk.md));
 make writers adversarial in review and replace the fixed round-3 cap with
 cross-session score-progress (judged strictly by review score, never findings
-count: seats at `>= 9/10` pass and stop/merge after fixing nits, while any seat
-below `9/10` with `score <= prev` stalls) and unresolved-dispute stalling
+count: seats at `>= 9/10` pass and complete review after fixing nits, leaving
+the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev`
+stalls) and unresolved-dispute stalling
 that steps up `+1` rung on the 7-rung `(size + risk)` ladder (ceiling at rung 6:
 Neon `high` + Astra `high` + Fable `medium`, never lowering a PR's rung mid-PR,
 parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
