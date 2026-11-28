@@ -1939,23 +1939,39 @@ agyFakes(
 	},
 );
 
-fakes("a branch's level holds for its PR, and a later PR from a branch of the same name starts over", async () => {
+fakes("a branch's level holds for its work, and a later PR from a branch of the same name starts over", async () => {
 	const s = setup();
 	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const deps = (number: number) => ({
+		env: process.env,
+		queue: () => {},
+		posting: async () => ({ repository: "acme/widget", number }),
+	});
 	const at = async (size: Size, number: number) =>
-		(
-			await review(
-				{ root: s.repo, size, fresh: true },
-				{ env: process.env, queue: () => {}, posting: async () => ({ repository: "acme/widget", number }) },
-			)
-		).level;
+		(await review({ root: s.repo, size, fresh: true }, deps(number))).level;
+	// A remainder PR reuses the branch's name, starting over from the base.
+	const restart = (x: number) => {
+		git(s.repo, "reset", "-q", "--hard", "origin/main");
+		write(s.repo, "src/lib.ts", `export const x = ${x};\n`);
+		git(s.repo, "commit", "-qam", "remainder");
+	};
 	expect(await at("L", 7)).toBe("L");
-	// The same PR never reviews lower.
+	// The same PR never reviews lower, nor does one that replaced it with the same commits.
 	expect(await at("S", 7)).toBe("L");
-	// Another PR from the branch's name earns its own.
-	expect(await at("S", 8)).toBe("S");
-	expect(await at("XS", 8)).toBe("S");
+	expect(await at("S", 8)).toBe("L");
+	restart(3);
+	expect(await at("S", 9)).toBe("S");
+	expect(await at("XS", 9)).toBe("S");
+	// A remainder PR drops the reviewers of the one before it, open findings included, rather than asking it to settle
+	// them.
+	vi.stubEnv("FAKE_REPLY", undefined);
+	restart(4);
+	expect((await review({ root: s.repo, size: "L" }, deps(10))).rounds.map((r) => r.findings.length)).toEqual([1, 1]);
+	restart(5);
+	const next = await review({ root: s.repo, size: "S" }, deps(11));
+	expect(next.level).toBe("S");
+	expect(next.rounds.map((r) => r.round)).toEqual([1]);
 });
 
 fakes("before its PR opens, a branch holds the level while the head descends from the one that earned it", async () => {

@@ -628,7 +628,8 @@ interface State {
 	override?: Override;
 	/**
 	 * The highest level a run on the branch reviewed at, below which no later run goes, `--new` included, the head it
-	 * last reviewed, and the open PR it reviewed, if any: a later PR from a branch of the same name starts over.
+	 * last reviewed, and the open PR it reviewed, if any: a later PR from a branch of the same name that
+	 * starts over from the base starts over here too.
 	 */
 	floor?: { level: Level; head: string; pull?: PostedOn };
 	/**
@@ -3072,7 +3073,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const dir = dirname(statePath);
 	mkdirSync(dir, { recursive: true });
 	const saved = savedState(statePath, options.fresh);
-	const all = options.fresh || saved === undefined ? [] : saved.sessions;
+	const head = git(root, ["rev-parse", "HEAD"]);
+	const earned = saved?.floor;
+	// The same work as the run that earned it: the same PR, or a head descending from the one it reviewed, as a PR
+	// that replaced it keeps; a later PR from a branch of the same name that starts over from the base does not.
+	const sameWork =
+		earned !== undefined &&
+		((pull !== undefined && earned.pull !== undefined && samePull(pull, earned.pull)) ||
+			descends(root, earned.head, head));
+	const floor = sameWork ? earned.level : LEVELS[0];
+	const floorPull = pull ?? (sameWork ? earned.pull : undefined);
+	// Other work from a branch of the same name starts its reviewers over, keeping the outcomes left to post.
+	const all = options.fresh || saved === undefined || !sameWork ? [] : saved.sessions;
 	// The last run numbered each session's findings after those of the sessions before it, a retired reviewer's
 	// included, which are then dropped.
 	const firsts = new Map<Session, number>();
@@ -3094,17 +3106,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	const plan = (seated: Asked[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
 	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
-	const head = git(root, ["rev-parse", "HEAD"]);
-	const earned = saved?.floor;
-	// The same PR as the one that earned it, by its number where both runs know it, or else, before the PR opens, by
-	// the head descending from the one it reviewed, as `savedRounds` tells a remainder PR apart.
-	const samePR =
-		earned !== undefined &&
-		(pull !== undefined && earned.pull !== undefined
-			? samePull(pull, earned.pull)
-			: descends(root, earned.head, head));
-	const floor = samePR ? earned.level : LEVELS[0];
-	const floorPull = pull ?? (samePR ? earned.pull : undefined);
 	const levelAt = (size: Size, tier: Tier) => higher(reviewLevel(size, tier), floor);
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
@@ -3351,7 +3352,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		tallies: after,
 		risk,
 		level,
-		...(lineup.explore && { explored: lineup.ladder.models[0]! }),
+		// An excluded first model was never going to run, so moving it last measured nothing.
+		...(lineup.explore && !avoided(lineup.ladder.models[0]!) && { explored: lineup.ladder.models[0]! }),
 		skipped,
 		branch,
 		head,
