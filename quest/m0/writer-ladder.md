@@ -31,12 +31,13 @@ Recommended, for the implementer to confirm:
 
 - `src/cli/models.ts`: add Sol to each size's `WRITERS` list and draw the skip in `questWriters` from a salted hash of the quest's path, such as `sha256("writer-skip:" + path)`, so it is independent of the advisor arm's draw and stable across restarts and respawns. Reuse the shared skip helper [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) builds, with its own salt. Rewrite the `WRITERS` comment that says only Claude writes.
 - A skipped quest leaves the advisor A/B and runs Sol, and the other 75% draw the advisor arm as today, so no quest sits in two arms at once and neither readout mixes Sol's quests with Claude's. This shrinks the advisor trial's sample by a quarter until [Advisor trial readout](/quest/m0/advisor-readout.md) ends it.
+- Draw the skip before `questWriters`' branch for a quest with an open `Maintainer:` decision, which runs the next size's list with no advisor arm: a skipped quest there runs Sol at the next size's entry, so it stays in the skip arm.
 - A skipped quest never falls back to Claude, so its arm stays clean: where Codex isn't installed or is logged out, its start fails as an outage naming the arm, and the quest waits for a host or session that can run Sol.
 - Record the skip apart from the advisor arm and cohort, such as a `skip` tag on the `Implementer:` line, so `quest usage` counts it, and carry it into Kixel Quest's writers read once [Implementer cutover](/quest/m0/telemetry/implementer-cutover.md) lands.
 - `/quest-iterate` already runs a PR's writer from its first `Implementer:` line through `quest models <size> --writer <model>`; with Sol in every size's list, `writerAt` finds Sol's entry, so a Sol-written PR iterates on Sol.
 - `assets/skills/run.md`: fall to the next writer only when its CLI is missing or logged out, and wait out a usage limit even when nothing beyond the claim commit is written.
 
-Tests: each size lists Claude, then Sol; the skip draw is stable for a quest path, takes about 25% of paths, and skipped quests carry no advisor arm; an unskipped quest falls to Sol only on a missing or logged-out Claude, and waits on Claude's usage limit; a skipped quest never runs Claude; the `Implementer:` line records the skip, and `quest usage` reports it.
+Tests: each size lists Claude, then Sol; the skip draw is stable for a quest path, takes about 25% of paths, and skipped quests carry no advisor arm; an unskipped quest falls to Sol only on a missing or logged-out Claude, and waits on Claude's usage limit; a skipped quest never runs Claude, and one with an open `Maintainer:` decision runs Sol at the next size's entry; the `Implementer:` line records the skip, and `quest usage` reports it.
 
 ## Required
 

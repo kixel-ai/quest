@@ -96,7 +96,9 @@ so Kixel Quest pins once before ingesting structured decision/agreement telemetr
 frontier PR audits ([audit-pr](/quest/m0/audit-pr.md), plus a 14-day
 [historical Astra ranking and backfill](/quest/m0/audit-pr-backfill.md)).
 Amended 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder
-above and the 2026-11-25 and 2026-11-26 writer and advisor orders: ✅ A PR's
+above, the 2026-11-25 rule that a head fails as an outage while either of
+its seats cannot run, and the 2026-11-25 and 2026-11-26 writer and advisor
+orders: ✅ A PR's
 review level is its size, one step down for low risk, one up for high risk,
 and one up per stall, at most `XXL`; `XXS` and `XXL` only come from those
 steps. Neon and Fable run at the same effort, every Codex model one step
@@ -104,12 +106,16 @@ higher, and Neon and Fable never at low. Codex leads reviews and audits, Neon
 then Fable advice, and Claude writing; a level takes a second model from a
 vendor it already uses only when another vendor is missing. Each ladder fills
 its seats from the models that can run, records each skip, and fails as an
-outage only when too few can run, except that a writer at its usage limit
-waits; 25% of PRs skip each ladder's first model, drawn once per PR and
-recorded as an arm. Review levels run Sol (`XXS`–`S`), Sol + Opus (`M`–`L`),
-Astra `high` + Opus `high` + Neon `medium` (`XL`), and Astra `xhigh` + Fable
-`high` + Neon `high` (`XXL`, the ceiling)
-([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
+outage only when fewer can run than the level has seats, except that a
+writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR and
+recorded as an arm. Review levels, as seats then fallbacks in order: `XXS` Sol
+`medium`, then Opus `medium`; `XS` Sol `high`, then Opus `medium`; `S` Sol
+`xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
+`medium`; `L` Sol `xhigh` + Opus `high`, then Neon `high`; `XL` Astra `high` +
+Opus `high` + Neon `medium`, then Sol `xhigh` (only without Neon), then Fable
+`medium` (only without Codex); and `XXL`, the ceiling, Astra `xhigh` + Fable
+`high` + Neon `high`, then Sol `xhigh` (without Neon), then Opus `xhigh`
+(without Codex) ([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
 Fable, then Astra ([manual quest advise](/quest/m0/advise.md)); audits run
 Astra `high`, then Neon, then Fable ([audit-pr](/quest/m0/audit-pr.md)); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
