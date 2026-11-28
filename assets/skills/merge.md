@@ -45,4 +45,4 @@ Never close a PR to unstick it, and never work around a refused merge; ask inste
 Quote every `Agent:` entry of the PR's `## Decisions` in the pick prompt, never as a count.
 Ask the user for the pick with your recommended action, one of `/quest-merge`, `/quest-iterate`, skip, or delete, plus `/quest-merge` when you recommend another, "Explain it first", and "Rethink it".
 "Rethink it" starts a fresh background sub-agent, given the PR, its reviews and threads, and its quest's Goal, Plan, and evidence (read the deleted file on the base), not your recommendation, to brainstorm other approaches from scratch and recommend merging the PR, iterating toward a named alternative, or dropping it.
-Ask again without it, its recommendation beside yours, and where they differ.
+Ask again without it, noting where its recommendation differs.

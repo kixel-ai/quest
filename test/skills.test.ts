@@ -140,7 +140,7 @@ test("consequential decisions block and every unasked choice shows at the pick",
 	// The run skill composes merge's pick prompt, so the inline display is stated once there.
 	expect(skill("merge")!.body).toMatch(/Quote every `Agent:` entry of the PR's `## Decisions` in the pick prompt/);
 	expect(skill("run")!.instructions).toContain(
-		"`Agent:` decisions in its `## Decisions`, which goes to the pick prompt",
+		"`Agent:` decisions gets no standing pick below; it goes to the pick prompt",
 	);
 });
 
