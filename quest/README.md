@@ -73,7 +73,7 @@ risk-tier seating with one 7-rung `(size + risk)` reviewer ladder
 retired, and rungs `5`–`6` (`L high`, `XL med`, `XL high`) add `gemini-4-neon`
 via `agy` as a 3rd reviewer reusing `quest advise`'s
 read-only `agy` runner (rejected: a 15-cell 2D matrix; clamping `low`/`high`
-seats; keeping `low` unreviewed; 2 reviewers max without Neon). Planned in [Neon and Astra top review rungs](/quest/m0/review-third-seat.md) (the 7-rung Codex/Claude ladder landed first).
+seats; keeping `low` unreviewed; 2 reviewers max without Neon). Planned in [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) (the 7-rung Codex/Claude ladder landed first).
 Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Raise the
 decision and review bar across `quest` and `kixel.quest`: delete `afk merge`
 and stop `/quest-afk` from taking unilateral decisions or merges; block

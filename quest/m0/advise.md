@@ -4,7 +4,7 @@
 
 Make `quest advise` and `/quest-advise` strictly manual — keeping [kixel-ai/quest#993](https://github.com/kixel-ai/quest/pull/993)'s read-only `agy` runner, sandbox, and `advising` telemetry, while stripping every automatic trigger from review stops and stripping all hands-off advisor authority (`revise` auto-pivots and advisor `--accept`). Scale the advisor model to the PR's review rung instead of always jumping straight to a frontier model (stepping up from the PR's current rung on the unified reviewer ladder so an `XS` PR does not burn Neon/Astra/Fable unless escalated or overridden). Whenever a skill prompts the maintainer on a stalled PR, review dispute, or merge pick, offer `/quest-advise` as a choice (replacing `"Rethink it"` and bare `/quest-iterate`, keeping `/quest-iterate` only when the maintainer gives concrete fix instructions).
 
-Non-goals: automatic rung step-up on review stalls ([Score-progress and dispute stall detection](/quest/m0/advise-stop.md)); Neon and Astra as regular review-rung seats ([Add Neon and Astra to top review rungs](/quest/m0/review-third-seat.md)).
+Non-goals: automatic rung step-up on review stalls ([Score-progress and dispute stall detection](/quest/m0/advise-stop.md)); Neon, Astra, and Fable as regular review-rung seats ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md)).
 
 ## Plan
 
@@ -35,6 +35,6 @@ Tests: `quest advise` never prints `next apply` or authorizes `--accept`; `quest
 ## Related
 
 - [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - replaces the fixed round-3 stop with score-progress/dispute stalling and rung step-up
-- [Add Neon and Astra to top review rungs](/quest/m0/review-third-seat.md) - reuses #993's read-only `agy` runner for regular reviews
+- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - reuses #993's read-only `agy` runner for regular reviews
 - [Raise the decision bar and delete afk merge](/quest/m0/decision-bar-and-afk.md) - removes `afk` decision-taking and tightens review rules
 - [Try and promote quest advise](/quest/m1/try-advise.md) - maintainer trial of manual `quest advise`

@@ -1,14 +1,14 @@
-# [M] Raise the decision bar, delete afk merge, and make writers adversarial in review
+# [M] Raise the decision bar, delete afk merge, and tighten review severity
 
 ## Goal
 
-Tighten Quest's shipped rules and skills so agents stop making silent unilateral decisions, stop lowering merge thresholds while the maintainer is away, and stop churning on low-value review findings:
+Tighten Quest's shipped rules and skills immediately — with no CLI or schema prerequisites — so agents stop making silent unilateral decisions, stop lowering merge thresholds while the maintainer is away, and stop raising speculative low-value findings:
 
 - **Delete `afk merge`.** `/quest-afk` takes zero unilateral decisions, zero `--accept`s, and zero merges; it only keeps already-authorized non-decision work moving (starting ready quests, fixing CI/conflicts/clear defects, running reviews and rung escalations) and queues every decision and merge pick for the maintainer's return.
 - **Tiered decision gate (no silent consequential choices, no numeric caps).** Consequential decisions — public API, wire, or schema changes, scope changes, dropping or deferring requirements, accepting a review finding (`--accept`), deleting or deprioritizing a quest, or picking between competing architectures/trade-offs — must block as structured `## Waiting` items asked individually. Minor local implementation choices carry no count cap, are recorded under `## Decisions`, and must all be surfaced inline at the merge pick (never "I made 10 decisions, check the PR").
-- **Higher review signal and adversarial writers (no caps on findings or rounds).** Tighten `assets/REVIEW.md`, `SCALE`, and `SEVERITY` in `src/cli/review.ts` so blocking findings must name a concrete, realistic failure path or wrong direction (excluding speculative multi-failure edge cases and settled quest Plan decisions), and `>= 9/10` means ready to land after fixing remaining nits without further review churn. Update `assets/skills/review.md` so writers push back adversarially and refute findings they disagree with rather than patching around low-value nits; unresolved disagreements stall the PR for rung escalation or maintainer arbitration.
+- **Higher review signal (no caps on findings or rounds).** Tighten `assets/REVIEW.md` and `SEVERITY` in `src/cli/review.ts` so blocking findings must name a concrete, realistic failure path or wrong direction (excluding speculative multi-failure edge cases and settled quest Plan decisions). (`SCALE`, `verdict()`, and `assets/skills/review.md`'s adversarial-writer dispute flow are owned by [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) so writers start routing disputes only once rung-escalation stall detection is in place.)
 
-Non-goals: CLI enforcement of score-progress/dispute stalling and rung step-up ([Score-progress and dispute stall detection](/quest/m0/advise-stop.md)), manual `/quest-advise` prompt changes ([Make quest advise manual](/quest/m0/advise.md)), and structured decision/audit telemetry ([Decision and agreement telemetry](/quest/m0/telemetry/decisions.md), [Post-hoc frontier PR audits](/quest/m0/audit-pr.md)).
+Non-goals: `SCALE`, `verdict()` `>= 9/10` enforcement, adversarial-dispute stall routing, and rung step-up ([Score-progress and dispute stall detection](/quest/m0/advise-stop.md)); manual `/quest-advise` prompt changes ([Make quest advise manual](/quest/m0/advise.md)); structured decision/audit telemetry ([Decision and maintainer-agreement telemetry](/quest/m0/telemetry/decisions.md), [Manual post-hoc frontier PR audits](/quest/m0/audit-pr.md)).
 
 ## Plan
 
@@ -28,12 +28,11 @@ Recommended, for the implementer to confirm:
 - **`assets/AGENTS.md` & `assets/skills/run.md` & `assets/skills/merge.md`:**
   - Replace `assets/AGENTS.md`'s *"even if you made choices without asking; list those choices in the PR body for review"* with the tiered decision gate: consequential choices block as structured `## Waiting` items (asked individually); minor local choices live under `## Decisions` with no count cap.
   - Update `/quest-run` and `/quest-merge` pick prompts so every unasked choice recorded in a PR's `## Decisions` is displayed inline in the pick prompt (never summarized away as "made N decisions, check the PR").
-- **`assets/REVIEW.md`, `src/cli/review.ts` (`SEVERITY`), & `assets/skills/review.md`:**
-  - Tighten `SEVERITY` in `src/cli/review.ts` to match `assets/REVIEW.md`'s high bar: `medium` is a real bug or wrong direction someone will hit, not *"a case you can name that happens less often"*; speculative/multi-failure scenarios and challenges to settled quest Plan decisions are never blocking findings.
-  - Replace `assets/skills/review.md`'s *"make that fix, the smallest that settles it, unless you refute the finding. Do not answer a finding with a design of your own"* with adversarial pushback: evaluate every finding critically, refute any finding that is speculative, defensive bloat, contradicts a settled Plan decision, or pushes a worse design, and let unresolved disagreements stall the PR rather than patching around them.
-- Check `test/skills.test.ts` and `test/review.test.ts` for any assertions on deleted `afk merge` or old `review.md` / `SEVERITY` wording.
+- **`assets/REVIEW.md` & `src/cli/review.ts` (`SEVERITY`):**
+  - Tighten `SEVERITY` in `src/cli/review.ts` to match `assets/REVIEW.md`'s high bar: `medium` is a real bug or wrong direction someone will hit, not *"a case you can name that happens less often"*; speculative/multi-failure scenarios and challenges to settled quest Plan decisions are never blocking findings. Leave `SCALE`, `verdict()`, and `assets/skills/review.md`'s adversarial-dispute flow to [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) so the two quests do not conflict or route disputes to the old round-3 stop.
+- Check `test/skills.test.ts` and `test/review.test.ts` for any assertions on deleted `afk merge` or old `SEVERITY` wording.
 
-Tests: unit/prompt tests covering `afk.md` having no `afk merge` or unilateral decision-taking, `AGENTS.md` / `run.md` requiring inline surfacing of decisions and `## Waiting` for consequential calls, `REVIEW.md` / `SEVERITY` / `review.md` reflecting adversarial refutation with no numeric caps, and `CONTEXT.md` staying under 10,000 characters.
+Tests: unit/prompt tests covering `afk.md` having no `afk merge` or unilateral decision-taking, `AGENTS.md` / `run.md` requiring inline surfacing of decisions and `## Waiting` for consequential calls, `REVIEW.md` / `SEVERITY` tightening with no numeric caps, and `CONTEXT.md` staying under 10,000 characters.
 
 ## Related
 

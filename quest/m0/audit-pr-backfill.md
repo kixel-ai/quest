@@ -19,7 +19,10 @@ Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + Fable's `quest a
 
 Recommended, for the implementer to confirm:
 
-- Run `quest audit-pr --since <14-days-ago> --all` across active Quest repositories (`kixel-ai/quest`, `kixel-ai/kixel.quest`, `moq-dev/moq`, `moq-dev/moq.pro`, plus `kixel-ai/dotfiles`, `kixel-ai/kixel.ai`, `moq-dev/hang.live` where active in the 14-day window) with `--harness codex --model gpt-6.2-astra --effort high` for `M`/`L`/`XL`/unknown-size PRs and `--effort medium` for `XS`/`S` PRs.
+- Run `quest audit-pr` across active Quest repositories (`kixel-ai/quest`, `kixel-ai/kixel.quest`, `moq-dev/moq`, `moq-dev/moq.pro`, plus `kixel-ai/dotfiles`, `kixel-ai/kixel.ai`, `moq-dev/hang.live` where active in the 14-day window) in two `--size`-filtered passes using `audit-pr.md`'s `--size` flag:
+  - `quest audit-pr --since <14-days-ago> --all --size M,L,XL,unknown --harness codex --model gpt-6.2-astra --effort high`
+  - `quest audit-pr --since <14-days-ago> --all --size XS,S --harness codex --model gpt-6.2-astra --effort medium`
+- Enrich review rounds from `.git/quest/review/` across hosts whenever available so low-severity notes and finding rationales are present; mark any PR whose rounds remain incomplete `evidenceComplete: false` and exclude incomplete rounds from reviewer finding-quality and missed-finding rankings (reporting the incomplete share beside the table).
 - Re-read `GET /audits` immediately before each PR and post each completed `AuditRecord` through idempotent `POST /audits` so a paused/resumed run picks up cleanly without re-auditing completed PRs.
 - Triage high-severity `missedFindings[]` and concrete `recommendations[]` against each repository's current `main`: drop anything already fixed since merge, and list verified still-live defects/improvements in this PR's `## Follow-ups` (or as new quests in `kixel-ai/quest` for this repository's own findings) so they enter `/quest-plan` in their owning repositories.
 - Produce a concise ranking readout in this quest's PR body covering all **historically observed** configurations:
