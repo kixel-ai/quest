@@ -32,6 +32,10 @@ Recommended, for the implementer to confirm:
 
 Tests: `quest advise` never prints `next apply` or authorizes `--accept`; `quest advise` selects a rung-scaled advisor above the PR's current rung (so `XS` does not call Neon/Astra/Fable on its first call) and steps up on repeated calls while honoring explicit `--harness`/`--model`/`--effort` overrides; `RUN_OUTCOMES` and `review-trust.ts` do not treat advisor acceptance as a passing land status; skill tests verify `/quest-review` and `/quest-iterate` do not auto-invoke `quest advise`, and pick/stall prompts offer `/quest-advise`.
 
+## Required
+
+- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - puts models stronger than the writing and reviewing Sol and Opus on the rungs the advisor scales up to
+
 ## Related
 
 - [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - replaces the fixed round-3 stop with score-progress/dispute stalling and rung step-up
