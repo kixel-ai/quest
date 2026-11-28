@@ -20,13 +20,13 @@ Agent's choices, for the implementer to revisit:
 - **Wire schema (`src/core/decisions.ts`, exported from `quest/core`):**
   - Strictly validate every field (matching `src/core/reviews.ts` and `kixel.quest`'s `src/schema.ts` style): repository, PR number (or quest path for plan decisions), stable decision ID, timestamp, category, actor (`role`, `harness`, `model`, `effort`, `arm`, `cohort`, `session`), `surfaced` (`asked` | `inline-pick` | `unflagged`), `recommended` summary/label, and `outcome` (`agreed` | `overridden` | `reworked` | `reverted` | `pending`, with source: `cli-prompt` | `kixel-inbox` | `merge-pick` | `post-merge`).
 - **Capture points in `quest`:**
-  - Extend `quest messages` / `quest send` to extract asked prompt outcomes (`kind: "answer"` — skill, category, recommended vs. picked, session model/effort) and post them as decision records.
+  - Extend `quest messages` / `quest sender` to extract asked prompt outcomes (`kind: "answer"` — skill, category, recommended vs. picked, session model/effort) and post them as decision records.
   - Capture merge picks in `quest merge` / `/quest-merge` (whether the maintainer agreed with the merge recommendation, picked `/quest-advise`, skipped, or deleted; and whether a PR that auto-merged later escaped or reverted).
   - Capture `quest review --accept` and stall escalations with the proposing model/seat and whether the maintainer agreed.
-  - Parse structured `## Decisions` bullets from PR bodies so unasked local choices are linked to the PR's writer model/effort and cross-referenced with [Post-hoc frontier PR audits](/quest/m0/audit-pr.md).
+  - Parse structured `## Decisions` bullets from PR bodies so unasked local choices are linked to the PR's writer model/effort and cross-referenced with [Manual post-hoc frontier PR audits](/quest/m0/audit-pr.md).
 - **`quest usage` readout:** add a `decisions` rollup (agreement rate, count, surfaced vs. unflagged share, override rate) grouped by category, role, model, effort, and arm.
 
-Tests: strict `quest/core` parser rejects malformed/extra fields and accepts valid decision/agreement uploads; `quest send` queues and posts decision records (retrying on 5xx, matching existing queue behavior); `quest usage --json` reports agreement rates by category, model, effort, and arm; merge picks and `--accept` outcomes link cleanly to their proposing session.
+Tests: strict `quest/core` parser rejects malformed/extra fields and accepts valid decision/agreement uploads; `quest sender` queues and posts decision records (retrying on 5xx, matching existing queue behavior); `quest usage --json` reports agreement rates by category, model, effort, and arm; merge picks and `--accept` outcomes link cleanly to their proposing session.
 
 ## Waiting
 

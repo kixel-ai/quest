@@ -347,6 +347,6 @@ Baseline from the 2026-11-11 audit, at API list price:
 
 - [Model check](/quest/m1/model-check.md) - retunes the tables each
   milestone from these tallies
-- [Second-seat ablation](/quest/m0/second-seat-ablation.md) and
-  [M writer effort](/quest/m0/m-writer-effort.md) - the arms the 2026-11-28
-  audit started
+- [Second-seat ablation](/quest/m0/second-seat-ablation.md) (parked 2026-11-28 while raising the review bar),
+  [M writer effort](/quest/m0/m-writer-effort.md), [Rung-escalation A/B](/quest/m0/rung-escalation-ab.md), and
+  [Historical Astra audit and model/effort ranking](/quest/m0/audit-pr-backfill.md) - the active and parked experiments from the 2026-11-28 audits

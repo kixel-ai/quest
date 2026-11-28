@@ -80,15 +80,18 @@ and stop `/quest-afk` from taking unilateral decisions or merges; block
 consequential choices in `## Waiting` and surface all minor local choices
 inline at merge pick with no numeric caps ([decision bar and afk](/quest/m0/decision-bar-and-afk.md));
 make writers adversarial in review and replace the fixed round-3 cap with
-cross-session score-progress and unresolved-dispute stalling that steps up `+1`
-rung on the unified ladder (including `gpt-6.2-astra` on rungs 6–7, never
-lowering a PR's rung mid-PR, parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
+cross-session score-progress (judged strictly by review score, never findings
+count: seats at `>= 9/10` pass and stop/merge after fixing nits, while any seat
+below `9/10` with `score <= prev` stalls) and unresolved-dispute stalling
+that steps up `+1` rung on the 7-rung `(size + risk)` ladder (ceiling at rung 6:
+Neon `high` + Astra `high` + Fable `medium`, never lowering a PR's rung mid-PR,
+parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
 ([stall detection and rung step-up](/quest/m0/advise-stop.md), [rung escalation A/B](/quest/m0/rung-escalation-ab.md));
 make `quest advise` strictly manual and offer `/quest-advise` in decision/pick
 prompts ([manual quest advise](/quest/m0/advise.md)); and post structured
 decision/agreement telemetry ([decision telemetry](/quest/m0/telemetry/decisions.md))
-and manual post-hoc 0–10 frontier PR audits ([audit-pr](/quest/m0/audit-pr.md))
-to Kixel Quest's R2 raw log.
+and manual post-hoc 0–10 frontier PR audits ([audit-pr](/quest/m0/audit-pr.md),
+plus a [historical Astra ranking](/quest/m0/audit-pr-backfill.md)) to Kixel Quest's R2 raw log.
 
 Decided 2026-11-21 (maintainer, `/quest-plan` in
 [kixel-ai/kixel.quest#85](https://github.com/kixel-ai/kixel.quest/pull/85)),
