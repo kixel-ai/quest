@@ -34,5 +34,4 @@ Tests: `quest sender` queues and posts `DecisionRecord`s (retrying on 5xx, match
 ## Related
 
 - [Manual post-hoc frontier PR audits](/quest/m0/audit-pr.md) - rates unflagged and asked decisions 0–10 and detects hidden decisions
-- [Raise the decision bar and delete afk merge](/quest/m0/decision-bar-and-afk.md) - defines the tiered decision surfacing rules that produce the paper trail
 - [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) - uses agreement rates and dispute outcomes in its readout

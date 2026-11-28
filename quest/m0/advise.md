@@ -47,5 +47,4 @@ Tests: `quest advise` never prints `next apply` or authorizes `--accept`; `quest
 
 - [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - replaces the fixed round-3 stop with score-progress/dispute stalling and level step-up
 - [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - reuses #993's read-only `agy` runner for regular reviews
-- [Raise the decision bar and delete afk merge](/quest/m0/decision-bar-and-afk.md) - removes `afk` decision-taking and tightens review rules
 - [Try and promote quest advise](/quest/m1/try-advise.md) - maintainer trial of manual `quest advise`

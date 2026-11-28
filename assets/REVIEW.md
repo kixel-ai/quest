@@ -17,7 +17,7 @@ A finding holds the head, rated high or medium, only when it is one of these:
 - **A loss nothing undoes.** Data, money, a secret, or a merge, even when it is unlikely.
 - **The wrong direction.** The approach will need replacing, patches a symptom of a design problem, or builds more than its problem is worth when existing code, an upstream fix, or a deletion delivers most of it. Check the touched area's recent `git log`: another fix in a line of patches there means the design is the finding, not the patch.
 
-Everything else you would still say is a note, rated low: hardening, a missing test, naming, wording, a case that needs two things to fail at once, or one that needs a host, user, or configuration the project does not have. Notes never hold the head and get no answer. Give the three that matter most, each once.
+Everything else you would still say is a note, rated low: hardening, a missing test, naming, wording, a speculative case, one that needs two things to fail at once or a host, user, or configuration the project does not have, or a challenge to a decision the base's quest Plan settled. Notes never hold the head and get no answer. Give the ones that matter most, each once.
 
 For a change to agent instructions, the bug someone will hit is a rule an agent will misread or apply where it was not meant: name that case. Prefer a deleted rule to an added one.
 
