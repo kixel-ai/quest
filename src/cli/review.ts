@@ -3076,11 +3076,14 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const head = git(root, ["rev-parse", "HEAD"]);
 	const earned = saved?.floor;
 	// The same work as the run that earned it: the same PR, or a head descending from the one it reviewed, as a PR
-	// that replaced it keeps; a later PR from a branch of the same name that starts over from the base does not.
+	// that replaced it keeps; a later PR from a branch of the same name that starts over from the base does not. Where
+	// either run names no PR, answering the last round with --responses says it is the same, as after an amend.
+	const named = pull !== undefined && earned?.pull !== undefined;
 	const sameWork =
 		earned !== undefined &&
-		((pull !== undefined && earned.pull !== undefined && samePull(pull, earned.pull)) ||
-			descends(root, earned.head, head));
+		((named && samePull(pull, earned.pull!)) ||
+			descends(root, earned.head, head) ||
+			(!named && options.responses !== undefined));
 	const floor = sameWork ? earned.level : LEVELS[0];
 	const floorPull = pull ?? (sameWork ? earned.pull : undefined);
 	// Other work from a branch of the same name starts its reviewers over, keeping the outcomes left to post.
@@ -3186,7 +3189,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const before = settle(classified.value);
 	const override = options.override === undefined ? saved?.override : { ...options.override, from: before.tier };
 	const base = { ref: baseRef, sha: baseSha };
-	const tallies = options.fresh ? dropped(saved) : (saved?.tallies ?? []);
+	// Sessions dropped for `--new` or other work take their open findings out of the tallies, since none can settle them.
+	const tallies = options.fresh || !sameWork ? dropped(saved) : (saved?.tallies ?? []);
 	// `--new` drops the sessions, never what the branch already settled.
 	const past = saved?.history ?? [];
 	const { usage: _, riskFile: __, ...value } = classified.value;

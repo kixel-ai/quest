@@ -49,6 +49,7 @@ import {
 	verdict,
 } from "../src/cli/review";
 import { runsFromCheckout, runsFromHead } from "../src/cli/own-build";
+import { passed } from "../src/cli/review-record";
 import { implementer, recorded, sameModel } from "../src/cli/models-record";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
@@ -1969,9 +1970,12 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	restart(4);
 	expect((await review({ root: s.repo, size: "L" }, deps(10))).rounds.map((r) => r.findings.length)).toEqual([1, 1]);
 	restart(5);
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const next = await review({ root: s.repo, size: "S" }, deps(11));
 	expect(next.level).toBe("S");
 	expect(next.rounds.map((r) => r.round)).toEqual([1]);
+	// The earlier PR's open findings left with its sessions, so the remainder passes on its own reviewers' word.
+	expect(passed(next)).toBe(true);
 });
 
 fakes("before its PR opens, a branch holds the level while the head descends from the one that earned it", async () => {
@@ -1990,6 +1994,18 @@ fakes("before its PR opens, a branch holds the level while the head descends fro
 	write(s.repo, "src/lib.ts", "export const x = 5;\n");
 	git(s.repo, "commit", "-qam", "remainder");
 	expect(await at("S")).toBe("S");
+	// An amended head answers the last round's findings in the same session, since --responses says it is the same work.
+	vi.stubEnv("FAKE_REPLY", undefined);
+	const first = await review({ root: s.repo, size: "S", fresh: true }, { env: process.env, queue: () => {} });
+	expect(first.rounds[0]!.findings).toHaveLength(1);
+	write(s.repo, "src/lib.ts", "export const x = 8;\n");
+	git(s.repo, "commit", "-q", "--amend", "-am", "remainder");
+	const answered = await review(
+		{ root: s.repo, size: "S", responses: "1. Fixed.\n" },
+		{ env: process.env, queue: () => {} },
+	);
+	expect(answered.rounds.map((r) => r.round)).toEqual([2]);
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	// A checkout's own build, which never posts, names its PR all the same, so a rebased PR keeps its level.
 	const own = async (size: Size) =>
 		(
