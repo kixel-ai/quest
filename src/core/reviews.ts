@@ -1,4 +1,4 @@
-import { LAST_RUNG, parser } from "./parse";
+import { LEVELS, type Level, parser } from "./parse";
 import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -60,7 +60,7 @@ export interface PostedRound {
 	notes?: PostedFinding[];
 }
 
-/** A finding the writer refuted and its reviewer kept open: the question a higher rung arbitrates. */
+/** A finding the writer refuted and its reviewer kept open: the question a higher level arbitrates. */
 export interface PostedDispute {
 	/** The disputed finding's round as `harness:session:round`, as {@link FindingOutcome} names it. */
 	roundId: string;
@@ -77,13 +77,14 @@ export interface PostedDispute {
 	reviewerReply: string;
 }
 
-/** One PR's draw in the rung-escalation experiment, and where a stall took it. */
+/** One PR's draw in the level-escalation experiment, and where a stall took it. */
 export interface PostedEscalation {
 	cohort: string;
 	arm: "A" | "B";
-	startingRung: number;
-	/** The rung a stall stepped it up to, exactly one above `startingRung`; null for Arm B, which hands the stall back. */
-	escalatedRung: number | null;
+	/** The level the PR started at, below `XXL`. */
+	startingLevel: Level;
+	/** The level a stall stepped it up to, exactly one above `startingLevel`; null for Arm B, which hands the stall back. */
+	escalatedLevel: Level | null;
 }
 
 /** The head's risk tier before and after review, and the model that classified it, null when a path or default set it. */
@@ -114,8 +115,8 @@ export interface ReviewRun {
 	rounds: PostedRound[];
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
-	/** The reviewer-ladder rung the run reviewed at, `0` to `6`. */
-	rung?: number;
+	/** The level the run reviewed at. */
+	level?: Level;
 	disputes?: PostedDispute[];
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
@@ -148,7 +149,7 @@ const harness = (value: unknown, field: string): string => {
 	return name.includes(":") ? review.fail(`${field} holds a colon`) : name;
 };
 
-const { sha, ordinal, score: rating, rung } = review;
+const { sha, ordinal, score: rating } = review;
 
 function postedFinding(value: unknown): PostedFinding {
 	const { fail, isObject, text, oneOf, exact, lines } = review;
@@ -187,19 +188,20 @@ function postedDispute(value: unknown): PostedDispute {
 function postedEscalation(value: unknown): PostedEscalation {
 	const { fail, isObject, text, oneOf, exact } = review;
 	if (!isObject(value)) return fail("the escalation");
-	exact(value, ["cohort", "arm", "startingRung", "escalatedRung"], "the escalation");
-	const startingRung = rung(value.startingRung, "the escalation's starting rung");
-	const escalatedRung = value.escalatedRung === null ? null : rung(value.escalatedRung, "the escalation's rung");
+	exact(value, ["cohort", "arm", "startingLevel", "escalatedLevel"], "the escalation");
+	const startingLevel = oneOf(value.startingLevel, LEVELS, "the escalation's starting level");
+	const escalatedLevel =
+		value.escalatedLevel === null ? null : oneOf(value.escalatedLevel, LEVELS, "the escalation's level");
 	const arm = oneOf(value.arm, ["A", "B"] as const, "the escalation's arm");
-	// Arm A steps up one rung and Arm B none, and a PR already at the ceiling is never enrolled.
-	if (startingRung === LAST_RUNG) fail("the escalation starts at the ceiling");
-	if (escalatedRung !== (arm === "A" ? startingRung + 1 : null))
-		fail("the escalation's rung does not follow its arm");
+	// Arm A steps up one level and Arm B none, and a PR already at the ceiling is never enrolled.
+	if (startingLevel === LEVELS[LEVELS.length - 1]) fail("the escalation starts at the ceiling");
+	if (escalatedLevel !== (arm === "A" ? LEVELS[LEVELS.indexOf(startingLevel) + 1]! : null))
+		fail("the escalation's level does not follow its arm");
 	return {
 		cohort: text(value.cohort, "the escalation's cohort"),
 		arm,
-		startingRung,
-		escalatedRung,
+		startingLevel,
+		escalatedLevel,
 	};
 }
 
@@ -278,7 +280,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"risk",
 			"outcome",
 			"rounds",
-			"rung",
+			"level",
 			"disputes",
 			"rulesVersion",
 			"escalation",
@@ -298,7 +300,7 @@ function reviewRun(value: unknown): ReviewRun {
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 		rounds: value.rounds.map(postedRound),
 	};
-	if (value.rung !== undefined) run.rung = rung(value.rung, "a run's rung");
+	if (value.level !== undefined) run.level = oneOf(value.level, LEVELS, "a run's level");
 	if (value.disputes !== undefined) {
 		if (!Array.isArray(value.disputes)) return fail("a run's disputes");
 		run.disputes = value.disputes.map(postedDispute);

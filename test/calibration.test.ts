@@ -5,6 +5,7 @@ import {
 	type DecisionRecord,
 	type FindingOutcome,
 	type PostedFinding,
+	LEVELS,
 	ROLES,
 	type ReviewRun,
 	type ReviewUpload,
@@ -67,10 +68,10 @@ const dispute = {
 };
 
 const calibrated: Partial<ReviewRun> = {
-	rung: 4,
+	level: "L",
 	disputes: [dispute],
 	rulesVersion: "abc123",
-	escalation: { cohort: "rungs-2026-11", arm: "A", startingRung: 3, escalatedRung: 4 },
+	escalation: { cohort: "levels-2026-11", arm: "A", startingLevel: "M", escalatedLevel: "L" },
 };
 
 const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUpload => ({ runs, outcomes });
@@ -80,7 +81,7 @@ describe("parseReviews calibration fields", () => {
 		const post = upload([run()]);
 		const parsed = parseReviews(post);
 		expect(parsed).toEqual(post);
-		expect(Object.keys(parsed.runs[0]!)).not.toContain("rung");
+		expect(Object.keys(parsed.runs[0]!)).not.toContain("level");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!)).not.toContain("notes");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!.findings[0]!)).not.toContain("body");
 	});
@@ -100,19 +101,29 @@ describe("parseReviews calibration fields", () => {
 		]);
 		expect(parseReviews(post)).toEqual(post);
 		for (const escalation of [
-			{ cohort: "c", arm: "B", startingRung: 0, escalatedRung: null },
-			{ cohort: "c", arm: "A", startingRung: 5, escalatedRung: 6 },
+			{ cohort: "c", arm: "B", startingLevel: "XXS", escalatedLevel: null },
+			{ cohort: "c", arm: "A", startingLevel: "XL", escalatedLevel: "XXL" },
 		] as const) {
 			const post = upload([run({ escalation })]);
 			expect(parseReviews(post)).toEqual(post);
 		}
 	});
 
+	test("Arm A steps up exactly one level from any start below the ceiling, across all seven", () => {
+		for (const [i, startingLevel] of LEVELS.slice(0, -1).entries()) {
+			const escalation = { cohort: "c", arm: "A", startingLevel, escalatedLevel: LEVELS[i + 1]! } as const;
+			expect(parseReviews(upload([run({ escalation })])).runs[0]!.escalation).toEqual(escalation);
+			const skipped = { ...escalation, escalatedLevel: LEVELS[i + 2] ?? startingLevel };
+			expect(() => parseReviews(upload([run({ escalation: skipped })]))).toThrow("does not follow its arm");
+		}
+		expect(LEVELS).toEqual(["XXS", "XS", "S", "M", "L", "XL", "XXL"]);
+	});
+
 	const bad: [string, Partial<ReviewRun>][] = [
-		["rung above the ladder", { rung: 7 }],
-		["negative rung", { rung: -1 }],
-		["fractional rung", { rung: 1.5 }],
-		["null rung", { rung: null as never }],
+		["level above the ladder", { level: "XXXL" as never }],
+		["lowercase level", { level: "xs" as never }],
+		["numeric level", { level: 3 as never }],
+		["null level", { level: null as never }],
 		["empty rules version", { rulesVersion: "" }],
 		["null rules version", { rulesVersion: null as never }],
 		["disputes not a list", { disputes: {} as never }],
@@ -124,31 +135,40 @@ describe("parseReviews calibration fields", () => {
 		["dispute with a missing reply", { disputes: [{ ...dispute, reviewerReply: undefined } as never] }],
 		[
 			"escalation with an unknown arm",
-			{ escalation: { cohort: "c", arm: "C" as never, startingRung: 1, escalatedRung: 2 } },
+			{ escalation: { cohort: "c", arm: "C" as never, startingLevel: "XS", escalatedLevel: "S" } },
 		],
-		["escalation that steps down", { escalation: { cohort: "c", arm: "A", startingRung: 3, escalatedRung: 3 } }],
 		[
-			"Arm A escalation that jumps rungs",
-			{ escalation: { cohort: "c", arm: "A", startingRung: 1, escalatedRung: 3 } },
+			"escalation that steps down",
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "M", escalatedLevel: "M" } },
+		],
+		[
+			"Arm A escalation that jumps levels",
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "M" } },
 		],
 		[
 			"Arm A escalation that never stepped up",
-			{ escalation: { cohort: "c", arm: "A", startingRung: 1, escalatedRung: null } },
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: null } },
 		],
 		[
 			"Arm B escalation that stepped up",
-			{ escalation: { cohort: "c", arm: "B", startingRung: 1, escalatedRung: 2 } },
+			{ escalation: { cohort: "c", arm: "B", startingLevel: "XS", escalatedLevel: "S" } },
 		],
 		[
 			"escalation from the ceiling",
-			{ escalation: { cohort: "c", arm: "B", startingRung: 6, escalatedRung: null } },
+			{ escalation: { cohort: "c", arm: "B", startingLevel: "XXL", escalatedLevel: null } },
 		],
-		["escalation past the ladder", { escalation: { cohort: "c", arm: "A", startingRung: 6, escalatedRung: 7 } }],
+		[
+			"escalation past the ladder",
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XXL", escalatedLevel: "XXXL" as never } },
+		],
 		[
 			"escalation with an extra field",
-			{ escalation: { cohort: "c", arm: "A", startingRung: 1, escalatedRung: 2, x: 1 } as never },
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "S", x: 1 } as never },
 		],
-		["escalation without a cohort", { escalation: { cohort: "", arm: "A", startingRung: 1, escalatedRung: 2 } }],
+		[
+			"escalation without a cohort",
+			{ escalation: { cohort: "", arm: "A", startingLevel: "XS", escalatedLevel: "S" } },
+		],
 	];
 	test.each(bad)("rejects a %s", (_, extra) => {
 		expect(() => parseReviews(upload([run(extra)]))).toThrow(/malformed review post/);
@@ -250,7 +270,7 @@ const ruling = {
 	finding: 3,
 	reviewer: { harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 	writer: seat,
-	ruledBy: "rung",
+	ruledBy: "level",
 	sidedWith: "writer",
 } as const;
 
@@ -367,7 +387,7 @@ const audit = (extra: Partial<AuditRecord> = {}): AuditRecord => ({
 			shouldHaveAsked: true,
 		},
 	],
-	findings: [{ roundId: "codex:s1:1", finding: 1, seat, rung: 3, score: 7, severity: "noise" }],
+	findings: [{ roundId: "codex:s1:1", finding: 1, seat, level: "S", score: 7, severity: "noise" }],
 	missedFindings: [
 		{ path: "src/a.ts", start: null, end: null, severity: "medium", title: "Leak", body: "It leaks." },
 	],
@@ -423,7 +443,7 @@ describe("parseAudits", () => {
 			"a finding severity of critical",
 			audit({ findings: [{ ...audit().findings[0]!, severity: "critical" as never }] }),
 		],
-		["a finding rung of 7", audit({ findings: [{ ...audit().findings[0]!, rung: 7 }] })],
+		["a finding level of 7", audit({ findings: [{ ...audit().findings[0]!, level: 7 as never }] })],
 		["a finding with a malformed round", audit({ findings: [{ ...audit().findings[0]!, roundId: "x" }] })],
 		["a finding rated twice", audit({ findings: [audit().findings[0]!, audit().findings[0]!] })],
 		[

@@ -1,7 +1,13 @@
 // Strict field checks for the records `quest` sends, so a store never keeps one in part.
 
-/** The top rung of the reviewer ladder, whose rungs run `0` to here. */
-export const LAST_RUNG = 6;
+import { SIZES } from "./doc";
+
+/**
+ * A review level: a PR's size, one step down for low risk, one up for high risk, and one up per stall. No quest is
+ * sized `XXS` or `XXL`, so those two are reachable only by that arithmetic.
+ */
+export const LEVELS = ["XXS", ...SIZES, "XXL"] as const;
+export type Level = (typeof LEVELS)[number];
 
 /** Checks that throw `malformed <what>: <field>` on any missing, extra, or ill-typed field. */
 export function parser(what: string) {
@@ -47,10 +53,6 @@ export function parser(what: string) {
 		Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 10
 			? (value as number)
 			: fail(`${field} is not 0 to 10`);
-	const rung = (value: unknown, field: string): number =>
-		Number.isInteger(value) && (value as number) >= 0 && (value as number) <= LAST_RUNG
-			? (value as number)
-			: fail(`${field} is not 0 to ${LAST_RUNG}`);
 	/** A round's id as `harness:session:round`, which a finding's outcome names by the same three fields. */
 	const roundId = (value: unknown, field: string): string => {
 		const id = text(value, field);
@@ -79,7 +81,6 @@ export function parser(what: string) {
 		sha,
 		ordinal,
 		score,
-		rung,
 		roundId,
 		lines,
 	};

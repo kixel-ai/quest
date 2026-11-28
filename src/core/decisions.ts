@@ -28,8 +28,8 @@ export type DecisionAnswer = (typeof DECISION_ANSWERS)[number];
 export const DECISION_OUTCOMES = ["reworked", "reverted"] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
-/** The ruling that closed a dispute: a higher rung's seat or the maintainer. */
-export const DISPUTE_RULERS = ["rung", "maintainer"] as const;
+/** The ruling that closed a dispute: a higher level's seat or the maintainer. */
+export const DISPUTE_RULERS = ["level", "maintainer"] as const;
 export type DisputeRuler = (typeof DISPUTE_RULERS)[number];
 
 /** Who proposed a decision, and under which experiment arm and cohort it ran, null where none applied. */

@@ -1,6 +1,6 @@
 import type { Seat } from "./breakage";
 import type { DecisionActor } from "./decisions";
-import { parser } from "./parse";
+import { LEVELS, type Level, parser } from "./parse";
 import { ROLES } from "./record";
 import { SEVERITIES, type Severity } from "./reviews";
 
@@ -47,9 +47,9 @@ export interface AuditedFinding {
 	/** The finding's round as `harness:session:round`, and its place in it, from 1. */
 	roundId: string;
 	finding: number;
-	/** The reviewer seat that raised it, and the rung it reviewed at, null where the run recorded none. */
+	/** The reviewer seat that raised it, and the level it reviewed at, null where the run recorded none. */
 	seat: Seat;
-	rung: number | null;
+	level: Level | null;
 	/** How good the finding was, 0 to 10. */
 	score: number;
 	severity: AuditSeverity;
@@ -128,7 +128,6 @@ const {
 	sha,
 	ordinal,
 	score,
-	rung,
 	roundId,
 	lines,
 } = parser("audit post");
@@ -189,12 +188,12 @@ function decision(value: unknown): AuditedDecision {
 
 function finding(value: unknown): AuditedFinding {
 	if (!isObject(value)) return fail("a finding");
-	exact(value, ["roundId", "finding", "seat", "rung", "score", "severity"], "a finding");
+	exact(value, ["roundId", "finding", "seat", "level", "score", "severity"], "a finding");
 	return {
 		roundId: roundId(value.roundId, "a finding's round"),
 		finding: ordinal(value.finding, "a finding's place"),
 		seat: seat(value.seat, "a finding's seat"),
-		rung: value.rung === null ? null : rung(value.rung, "a finding's rung"),
+		level: value.level === null ? null : oneOf(value.level, LEVELS, "a finding's level"),
 		score: score(value.score, "a finding's score"),
 		severity: oneOf(value.severity, AUDIT_SEVERITIES, "a finding's severity"),
 	};
