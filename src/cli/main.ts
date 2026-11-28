@@ -2092,11 +2092,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun src/cli/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
-				"Every run that records needs this host signed in with quest login, and Kixel Quest serving the repository of the branch's open PR, both checked before any reviewer runs. " +
+				"Every run that records needs this host signed in with quest login. Before any reviewer runs, it checks that Kixel Quest serves the PR repository unless it can record on the fork alone. " +
 				"After each run it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
 				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
 				"its description the head's risk tier, class, and risk file and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. " +
+				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
+				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run. " +
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier, class, and who set it, " +
 				"and each reviewer's round, its seat (pick or second), session, round number, score and rationale, and findings with their file, line, and severity, " +
 				"with the outcome of each finding of an earlier posted round that this run fixed or refuted, sent to the PR that round was posted on, and kept for the branch's next post when the post fails. Notes are not posted. " +
@@ -2218,11 +2220,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				};
 				// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 				const own = runsFromCheckout(root(), out.entry);
-				// Every run that records posts to Kixel Quest, so a host that cannot post spends no reviewer's round.
+				// Check where the review can be recorded before a reviewer spends a round.
 				const posting = own
 					? undefined
-					: (dir: string, base: string, branch: string) =>
-							requirePosting(dir, base, branch, { ...forgeDependencies(), ...github });
+					: (dir: string, base: string, branch: string, baseSha: string) =>
+							requirePosting(dir, base, branch, baseSha, { ...forgeDependencies(), ...github });
 				const run = review(
 					{
 						...options,
@@ -2250,7 +2252,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						try {
 							record = own
 								? { skipped: OWN_REVIEW }
-								: await recordRounds(root(), reviewed, { ...github, env: process.env, fetch });
+								: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
 						} catch (error) {
 							failure = error;
 						}
@@ -2259,7 +2261,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						// An acceptance is the status alone, so one no status records has not happened.
 						const accepting = reviewed.accepted !== undefined;
 						const attested = failure === undefined && record !== undefined && "url" in record && !status;
-						if (accepting && attested) reviewed.remember?.();
+						if (accepting && attested)
+							reviewed.remember?.(
+								record !== undefined && "url" in record && record.post !== undefined
+									? record.post.at
+									: undefined,
+							);
 						const next = !accepting
 							? own && nextStep(rounds).startsWith("next done")
 								? `next stop: nothing was recorded, so ${OWN_REVIEW}`
@@ -2286,7 +2293,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							if (record !== undefined)
 								print(
 									"url" in record
-										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}`
+										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
 										: `record skipped: ${record.skipped}`,
 								);
 							print(next);
