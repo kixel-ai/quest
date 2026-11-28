@@ -1,8 +1,8 @@
-# [M] Post review levels, skips, and exploration arms, and read out each seat
+# [M] Post review levels, and read out each seat and exploration arm
 
 ## Goal
 
-Kixel Quest receives, with every `quest review` run, the level it reviewed at, the first model the PR's exploration arm moved last, if any, and each reviewer the run passed over with why. `quest usage` then reads them back to report each seat's unique valid findings, each level's exploring arm against its first model, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
+Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings, each level's exploring arm against its first model's, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
 
 Non-goals: the advice, audit, and writer ladders, which a planning PR moves into [advise](/quest/m0/advise.md), [audit-pr](/quest/m0/audit-pr.md), and a new writer quest; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
 
@@ -15,7 +15,7 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 - Vendor preference? ✅ Codex first for reviews and audits, Neon then Fable for advice, Claude (Opus) for writing.
 - Fallbacks? ✅ A plain priority order, not conditions: a level fills its seats left to right from the models that can run, with a vendor's second model last on the list, so at `XL` with Claude at its usage limit Sol fills Opus's seat ([2026-11-28](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247240651); rejected: the literal "only without Neon" and "only without Codex" conditions, and seating one model per vendor before any second).
 - Availability? ✅ Each ladder fills its seats left to right from the models that can run, falling through on not installed, logged out, or usage limit, recording the skip in the report and telemetry, and failing as an outage only when fewer can run than the level has seats; a writer at its usage limit waits instead (rejected: waiting on usage limits for reviews, advice, and audits).
-- Exploration? ✅ On every ladder, 25% of PRs skip the first model, decided once per PR from a hash so its seats stay the same across rounds, and recorded in telemetry as an arm (rejected: reviews, advice, and audits only; reviews only).
+- Exploration? ✅ On every ladder, 25% of PRs skip the first model, decided once per PR from a hash so its seats stay the same across rounds (rejected: reviews, advice, and audits only; reviews only). No arm or skip field goes on the wire: Kixel Quest recomputes the arm from the PR's identity, and each posted round names the model that ran ([kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307), [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247640505); rejected: `explored` and `skipped` on `ReviewRun`).
 - Review ladder (seats; models; fallbacks, in order)? ✅
   - `XXS`: 1; Sol medium; Opus medium
   - `XS`: 1; Sol high; Opus medium
@@ -28,19 +28,19 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 
 Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.
 
-[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm (`explores("review", branch)`, which moves the first model last so it still stands in for one that cannot run), and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. It also added `explored` (null on the first model's arm) and `skipped` to `ReviewRun` in `src/core/reviews.ts`, beside the `level` [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) added, so kixel.quest pins all three at once. What remains:
+[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm, and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. A PR explores when the first byte of `sha256("review:<owner/repo>#<number>")` is below 64 (`explores("review", pull)`), which moves the level's first model last so it still stands in for one that cannot run; a branch with no PR yet draws none. What remains:
 
-- `src/cli/review-record.ts`: send `level`, `explored`, and `skipped` from `Reviewed` once kixel.quest stores them; its strict parser rejects a run carrying them until then.
+- `src/cli/review-record.ts`: send `level`, which `ReviewRun` has carried since [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006), from `Reviewed` once kixel.quest stores it; its strict parser rejects a run carrying it until then.
 - `src/cli/usage.ts`, on [usage reviews](/quest/m0/telemetry/usage-reviews.md)' reader of posted runs:
   - each seat's unique valid findings: findings on a multi-seat head that no other seat raised and that a later round fixed rather than refuted. Agent's recommendation: two seats raised the same finding when they name the same file and their lines lie within 3 of each other.
-  - per level, the exploring arm against the first model's: first-round findings, fix rate, 7-day escapes, and cost.
+  - per level, the exploring arm, recomputed from each PR with the same hash, against the first model's: first-round findings, fix rate, 7-day escapes, and cost.
   - Agent's recommendation: every 30 PRs reviewed at `XXL`, which are too rare for a daily readout, print each `XXL` seat's cost, unique valid findings, and escapes, for the maintainer to keep or change the panel.
 
 Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a finding two seats raised as unique to neither, and reports the exploring arm apart from the first model's.
 
 ## Waiting
 
-- kixel-ai/kixel.quest: pins a `quest/core` whose `ReviewRun` has `level`, `explored`, and `skipped`, and deploys it. Check that kixel.quest's `src/rounds.ts` stores and returns those fields.
+- kixel-ai/kixel.quest: pins a `quest/core` whose `ReviewRun` has `level`, and deploys it. Check that kixel.quest's `src/rounds.ts` stores and returns it.
 
 ## Required
 

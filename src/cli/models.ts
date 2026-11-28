@@ -107,11 +107,12 @@ export const REVIEWS: Record<Level, Ladder> = {
 const EXPLORED = 64;
 
 /**
- * Whether the PR `key` names, such as its branch, moves ladder `name`'s first model last: a quarter of PRs, drawn from a
- * hash of both, so its seats stay the same across rounds and hosts and each ladder draws apart from the others.
+ * Whether `pull` moves ladder `name`'s first model last: a quarter of PRs, the first byte of
+ * `sha256("<name>:<owner/repo>#<number>")` below 64, so its seats stay the same across rounds and hosts, each ladder
+ * draws apart from the others, and Kixel Quest recomputes the arm from the PR, with no field on the wire.
  */
-export const explores = (name: string, key: string): boolean =>
-	createHash("sha256").update(`${name}:${key}`).digest()[0]! < EXPLORED;
+export const explores = (name: string, pull: { repository: string; number: number }): boolean =>
+	createHash("sha256").update(`${name}:${pull.repository}#${pull.number}`).digest()[0]! < EXPLORED;
 
 /** `ladder`'s models in the order they take its seats: the first moved last when the PR `explore`s, so it runs only in place of a model that cannot. */
 export const ranked = (ladder: Ladder, explore: boolean): Asked[] =>

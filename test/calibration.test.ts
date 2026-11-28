@@ -67,12 +67,8 @@ const dispute = {
 	reviewerReply: "It does.",
 };
 
-const skip = { harness: "agy", model: "gemini-4-neon", effort: "high", reason: "logged out" };
-
 const calibrated: Partial<ReviewRun> = {
 	level: "L",
-	explored: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
-	skipped: [skip],
 	disputes: [dispute],
 	rulesVersion: "abc123",
 	escalation: { cohort: "levels-2026-11", arm: "A", startingLevel: "M", escalatedLevel: "L" },
@@ -85,7 +81,7 @@ describe("parseReviews calibration fields", () => {
 		const post = upload([run()]);
 		const parsed = parseReviews(post);
 		expect(parsed).toEqual(post);
-		for (const key of ["level", "explored", "skipped"]) expect(Object.keys(parsed.runs[0]!)).not.toContain(key);
+		expect(Object.keys(parsed.runs[0]!)).not.toContain("level");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!)).not.toContain("notes");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!.findings[0]!)).not.toContain("body");
 	});
@@ -111,9 +107,6 @@ describe("parseReviews calibration fields", () => {
 			const post = upload([run({ escalation })]);
 			expect(parseReviews(post)).toEqual(post);
 		}
-		// The first model's arm posts its explored model as null, apart from a run that predates the field.
-		const control = upload([run({ explored: null, skipped: [] })]);
-		expect(parseReviews(control)).toEqual(control);
 	});
 
 	test("Arm A steps up exactly one level from any start below the ceiling, across all seven", () => {
@@ -131,12 +124,6 @@ describe("parseReviews calibration fields", () => {
 		["lowercase level", { level: "xs" as never }],
 		["numeric level", { level: 3 as never }],
 		["null level", { level: null as never }],
-		["explored model with an extra field", { explored: { ...skip } as never }],
-		["explored model without an effort", { explored: { harness: "codex", model: "gpt-6.2-sol" } as never }],
-		["skipped reviewers not a list", { skipped: skip as never }],
-		["null skipped reviewers", { skipped: null as never }],
-		["skipped reviewer without a reason", { skipped: [{ ...skip, reason: undefined } as never] }],
-		["skipped reviewer with an empty reason", { skipped: [{ ...skip, reason: "" }] }],
 		["empty rules version", { rulesVersion: "" }],
 		["null rules version", { rulesVersion: null as never }],
 		["disputes not a list", { disputes: {} as never }],

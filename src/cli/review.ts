@@ -3064,8 +3064,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const avoided = authored(options, recordedLatest(record, options));
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
-	// Drawn from the branch, so every round and host of the PR seats the same reviewers.
-	const explore = explores("review", branch);
+	// Drawn from the PR, so every round and host of it seats the same reviewers; a branch with no PR yet draws none.
+	const explore = pull !== undefined && explores("review", pull);
 
 	const statePath = sessionFile(
 		git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),

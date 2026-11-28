@@ -161,12 +161,16 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(seated("XL", true, () => true)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"]);
 	expect(seated("XXL", true, without("agy"))).toEqual(["claude-fable-5-2", "gpt-6.2-sol", "claude-opus-5-5"]);
 
-	// A quarter of PRs explore, drawn per ladder and key, so a PR's draw holds across rounds and differs by ladder.
-	const keys = Array.from({ length: 4000 }, (_, i) => `quest/m0/q${i}`);
-	const share = keys.filter((key) => explores("review", key)).length / keys.length;
+	// A quarter of PRs explore, drawn per ladder and PR, so a PR's draw holds across rounds and differs by ladder.
+	const pulls = Array.from({ length: 4000 }, (_, i) => ({ repository: "kixel-ai/quest", number: i + 1 }));
+	const share = pulls.filter((pull) => explores("review", pull)).length / pulls.length;
 	expect(share).toBeGreaterThan(0.22);
 	expect(share).toBeLessThan(0.28);
-	expect(keys.some((key) => explores("review", key) !== explores("writer", key))).toBe(true);
+	expect(pulls.some((pull) => explores("review", pull) !== explores("writer", pull))).toBe(true);
+	// Kixel Quest recomputes the arm as the first byte of sha256("review:kixel-ai/quest#1002") (0x0c) below 64, as
+	// `sha256sum` gives it; #999's is 0xb2.
+	expect(explores("review", { repository: "kixel-ai/quest", number: 1002 })).toBe(true);
+	expect(explores("review", { repository: "kixel-ai/quest", number: 999 })).toBe(false);
 
 	const none = authored({});
 	const at = (level: Level, wrote: typeof none) => {
@@ -2169,34 +2173,38 @@ agyFakes("with Opus at its usage limit, XL's next model in order, Sol, fills its
 agyFakes("a quarter of PRs move the level's first model last, the same one every round", async () => {
 	const s = setup();
 	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	// The branch `other` draws the exploring arm.
-	git(s.repo, "checkout", "-qb", "other");
-	const first = await quest("--root", s.repo, "review", "--size", "L", "--json");
-	expect(first.code, first.stderr).toBe(0);
-	const { rounds, explored } = JSON.parse(first.stdout);
-	expect(explored).toEqual({ harness: "codex", model: "gpt-6.2-astra", effort: "high" });
-	expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort} ${r.seat ?? "pick"}`)).toEqual([
-		"claude claude-opus-5-5 high pick",
-		"agy gemini-4-neon medium second",
-		"codex gpt-6.2-sol xhigh third",
-	]);
-	// The next automatic round, on a later head, draws the same arm and seats.
-	write(s.repo, "src/lib.ts", "export const x = 3;\n");
-	git(s.repo, "commit", "-qam", "fix");
-	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
-	const responses = join(s.repo, ".tmp", "responses.md");
-	const again = await quest("--root", s.repo, "review", "--size", "L", "--json", "--responses", responses);
-	expect(again.code, again.stderr).toBe(0);
-	const later = JSON.parse(again.stdout);
-	expect(later.explored).toEqual(explored);
-	expect(later.rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`)).toEqual(
-		rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`),
-	);
-	// A named reviewer is not moved.
-	const named = await quest("--root", s.repo, "review", "--size", "L", "--effort", "xhigh", "--new");
-	expect(named.code, named.stderr).toBe(0);
-	expect(named.stdout).not.toContain("\nexplored ");
-	expect(reviewersOf(named.stdout)[0]).toBe("reviewer codex gpt-6.2-astra xhigh");
+	// acme/widget#5 draws the exploring arm; a branch with no PR yet draws none.
+	onGitHub(s.repo, [{ number: 5, body: "" }]);
+	try {
+		const first = await quest("--root", s.repo, "review", "--size", "L", "--json");
+		expect(first.code, first.stderr).toBe(0);
+		const { rounds, explored } = JSON.parse(first.stdout);
+		expect(explored).toEqual({ harness: "codex", model: "gpt-6.2-astra", effort: "high" });
+		expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort} ${r.seat ?? "pick"}`)).toEqual([
+			"claude claude-opus-5-5 high pick",
+			"agy gemini-4-neon medium second",
+			"codex gpt-6.2-sol xhigh third",
+		]);
+		// The next automatic round, on a later head, draws the same arm and seats.
+		write(s.repo, "src/lib.ts", "export const x = 3;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
+		const responses = join(s.repo, ".tmp", "responses.md");
+		const again = await quest("--root", s.repo, "review", "--size", "L", "--json", "--responses", responses);
+		expect(again.code, again.stderr).toBe(0);
+		const later = JSON.parse(again.stdout);
+		expect(later.explored).toEqual(explored);
+		expect(later.rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`)).toEqual(
+			rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`),
+		);
+		// A named reviewer is not moved.
+		const named = await quest("--root", s.repo, "review", "--size", "L", "--effort", "xhigh", "--new");
+		expect(named.code, named.stderr).toBe(0);
+		expect(named.stdout).not.toContain("\nexplored ");
+		expect(reviewersOf(named.stdout)[0]).toBe("reviewer codex gpt-6.2-astra xhigh");
+	} finally {
+		vi.unstubAllGlobals();
+	}
 });
 
 test.runIf(process.platform !== "win32" && caseInsensitive)(
@@ -3305,7 +3313,7 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 	const s = setup();
 	const body = (...lines: string[]) => ["Body.", "", "## Models", "", ...lines].join("\n");
 	const fable = "- Implementer: Claude Code, claude-fable-5-2, high effort";
-	const pull: FakePull = { number: 9, body: body("- Size: L", fable) };
+	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
 		// Flags override the record: XS low (level XXS) runs Sol medium. Each run below reviews at a higher level,

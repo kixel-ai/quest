@@ -117,26 +117,10 @@ export interface ReviewRun {
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
 	/** The level the run reviewed at. */
 	level?: Level;
-	/** The level's first model when the PR draws the exploring arm, which moves it last; null for the first model's arm. */
-	explored?: PostedModel | null;
-	/** Each of the level's reviewers that could not run, so another took its seat, and why. */
-	skipped?: PostedSkip[];
 	disputes?: PostedDispute[];
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
 	escalation?: PostedEscalation;
-}
-
-/** A reviewer a run names by its harness, model, and effort. */
-export interface PostedModel {
-	harness: string;
-	model: string;
-	effort: string;
-}
-
-/** A reviewer a run passed over, and why it could not run, such as `logged out`. */
-export interface PostedSkip extends PostedModel {
-	reason: string;
 }
 
 /** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
@@ -283,17 +267,6 @@ function postedRisk(value: unknown): PostedRisk {
 	};
 }
 
-function postedModel(value: unknown, what: string): PostedModel {
-	const { fail, isObject, text, exact } = review;
-	if (!isObject(value)) return fail(what);
-	exact(value, ["harness", "model", "effort"], what);
-	return {
-		harness: text(value.harness, `${what}'s harness`),
-		model: text(value.model, `${what}'s model`),
-		effort: text(value.effort, `${what}'s effort`),
-	};
-}
-
 function reviewRun(value: unknown): ReviewRun {
 	const { fail, isObject, text, oneOf, exact, pull, repository } = review;
 	if (!isObject(value)) return fail("a run");
@@ -308,8 +281,6 @@ function reviewRun(value: unknown): ReviewRun {
 			"outcome",
 			"rounds",
 			"level",
-			"explored",
-			"skipped",
 			"disputes",
 			"rulesVersion",
 			"escalation",
@@ -330,19 +301,6 @@ function reviewRun(value: unknown): ReviewRun {
 		rounds: value.rounds.map(postedRound),
 	};
 	if (value.level !== undefined) run.level = oneOf(value.level, LEVELS, "a run's level");
-	if (value.explored !== undefined)
-		run.explored = value.explored === null ? null : postedModel(value.explored, "a run's explored model");
-	if (value.skipped !== undefined) {
-		if (!Array.isArray(value.skipped)) return fail("a run's skipped reviewers");
-		run.skipped = value.skipped.map((skip): PostedSkip => {
-			if (!isObject(skip)) return fail("a skipped reviewer");
-			exact(skip, ["harness", "model", "effort", "reason"], "a skipped reviewer");
-			return {
-				...postedModel({ harness: skip.harness, model: skip.model, effort: skip.effort }, "a skipped reviewer"),
-				reason: text(skip.reason, "a skipped reviewer's reason"),
-			};
-		});
-	}
 	if (value.disputes !== undefined) {
 		if (!Array.isArray(value.disputes)) return fail("a run's disputes");
 		run.disputes = value.disputes.map(postedDispute);

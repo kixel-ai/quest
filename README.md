@@ -2008,10 +2008,11 @@ left to right from its models that can run, the same for every repository:
 Neon and Fable run at the same effort and Codex one step above them, so Fable
 medium matches Astra high. A level fills its seats left to right from the
 models that can run, a plain priority order with a vendor's second model last:
-at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of PRs, drawn from a hash of the branch so every
-round seats the same reviewers, move the level's first model last, so it runs
-only in place of one that cannot, to measure the ones after it; the report
-names it on an `explored` line.
+at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
+PRs, drawn from a hash of the PR so every round seats the same reviewers and
+Kixel Quest can recompute the arm, move the level's first model last, so it
+runs only in place of one that cannot, to measure the ones after it; the report
+names it on an `explored` line. A branch with no PR yet draws none.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone. Every `low` PR runs a local review.
