@@ -13,7 +13,7 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 - Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up per stall, at most `XXL`; `XXS` and `XXL` come only from those steps, and no quest or PR is sized either (rejected: the `0`–`6` `(size + risk)` rung numbering).
 - Effort equivalence? ✅ Neon and Fable run at the same effort and every Codex model one step higher (Fable medium ≈ Astra high); Neon and Fable never run at low.
 - Vendor preference? ✅ Codex first for reviews and audits, Neon then Fable for advice, Claude (Opus) for writing.
-- Fallbacks? ✅ Cross vendors: all models on one CLI are available or not together, so a level takes a second model from a vendor it already uses only when another vendor is missing.
+- Fallbacks? ✅ A plain priority order, not conditions: a level fills its seats left to right from the models that can run, with a vendor's second model last on the list, so at `XL` with Claude at its usage limit Sol fills Opus's seat ([2026-11-28](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247240651); rejected: the literal "only without Neon" and "only without Codex" conditions, and seating one model per vendor before any second).
 - Availability? ✅ Each ladder fills its seats left to right from the models that can run, falling through on not installed, logged out, or usage limit, recording the skip in the report and telemetry, and failing as an outage only when fewer can run than the level has seats; a writer at its usage limit waits instead (rejected: waiting on usage limits for reviews, advice, and audits).
 - Exploration? ✅ On every ladder, 25% of PRs skip the first model, decided once per PR from a hash so its seats stay the same across rounds, and recorded in telemetry as an arm (rejected: reviews, advice, and audits only; reviews only).
 - Review ladder (seats; models; fallbacks, in order)? ✅
@@ -22,8 +22,8 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
   - `S`: 1; Sol xhigh; Opus high
   - `M`: 2; Sol xhigh + Opus medium; Neon medium
   - `L`: 2; Sol xhigh + Opus high; Neon high
-  - `XL`: 3; Astra high + Opus high + Neon medium; Sol xhigh (only without Neon), then Fable medium (only without Codex)
-  - `XXL` (the ceiling; a stall here hands back to the maintainer): 3; Astra xhigh + Fable high + Neon high; Sol xhigh (without Neon), then Opus xhigh (without Codex)
+  - `XL`: 3; Astra high + Opus high + Neon medium; Sol xhigh, then Fable medium
+  - `XXL` (the ceiling; a stall here hands back to the maintainer): 3; Astra xhigh + Fable high + Neon high; Sol xhigh, then Opus xhigh
   - (rejected: Sol and Astra both seated at `XL`; Sol at `XL` with Astra first appearing at `XXL`; Astra ahead of Sol on `M`–`L`; no Neon on any level)
 
 Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.

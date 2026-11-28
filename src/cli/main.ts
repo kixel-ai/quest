@@ -108,7 +108,7 @@ import {
 	nextStep,
 	roundLines,
 } from "./review";
-import { type Recorded, pullBody, pullModels, recordRounds, requirePosting } from "./review-record";
+import { type Recorded, pullBody, pullModels, pullOn, recordRounds, requirePosting } from "./review-record";
 import { AdviseCapError, advise, adviceLines, unavailable } from "./advise";
 import {
 	BASH_MAX_TIMEOUT_MS,
@@ -1987,7 +1987,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
 				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the branch's PR reviewed at, whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
-				"The level's models whose model is not avoided fill its seats left to right, a second model of a vendor already seated only when no other vendor's can, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the branch, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the branch, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
 				"only itself; agy also cannot run when older than 1.5.18, whose read rules miss file:// URIs, or on a host where it cannot be confined, as on a case-insensitive volume. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
@@ -2237,6 +2237,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						posting,
+						...(own && {
+							identify: (dir: string, base: string, branch: string) => pullOn(dir, base, branch, github),
+						}),
 						queue: (session) => started.push(session),
 					},
 				);

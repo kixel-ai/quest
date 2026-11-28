@@ -80,8 +80,7 @@ export const higher = (a: Level, b: Level): Level => (LEVELS.indexOf(a) >= LEVEL
 
 /**
  * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
- * can run, a second model of a vendor already seated only when no other vendor's can, so a model past the first
- * `seats` runs only in place of one before it that cannot.
+ * can run: a plain priority order, so a model past the first `seats` runs only in place of one before it that cannot.
  */
 export interface Ladder {
 	seats: number;
@@ -91,7 +90,7 @@ export interface Ladder {
 /**
  * The review ladder. Codex reviews first; Neon and Fable run at the same effort and Codex one step above them, so
  * Fable medium matches Astra high, and neither runs at low. M and L seat Neon only in place of Sol or Opus; XL
- * and XXL seat all three vendors, taking a second Codex or Claude model only without Neon or Codex.
+ * and XXL seat all three vendors, with a second Codex and a second Claude model last.
  */
 export const REVIEWS: Record<Level, Ladder> = {
 	XXS: { seats: 1, models: [sol("medium"), opus("medium")] },
@@ -118,18 +117,9 @@ export const explores = (name: string, key: string): boolean =>
 export const ranked = (ladder: Ladder, explore: boolean): Asked[] =>
 	explore ? [...ladder.models.slice(1), ladder.models[0]!] : [...ladder.models];
 
-/**
- * The models that fill `ladder`'s seats from those `runs` allows, in {@link ranked} order, taking a second model of a
- * vendor already seated only when no other vendor's can run; fewer than its seats when too few can run.
- */
-export function fill(ladder: Ladder, explore: boolean, runs: (entry: Asked) => boolean): Asked[] {
-	const order = ranked(ladder, explore).filter(runs);
-	const seated: Asked[] = [];
-	for (const entry of order)
-		if (seated.length < ladder.seats && !seated.some((each) => each.harness === entry.harness)) seated.push(entry);
-	for (const entry of order) if (seated.length < ladder.seats && !seated.includes(entry)) seated.push(entry);
-	return order.filter((entry) => seated.includes(entry));
-}
+/** The first of `ladder`'s models `runs` allows, in {@link ranked} order, up to its seats; fewer when too few can run. */
+export const fill = (ladder: Ladder, explore: boolean, runs: (entry: Asked) => boolean): Asked[] =>
+	ranked(ladder, explore).filter(runs).slice(0, ladder.seats);
 
 /** One side of the writer A/B: A runs the size's own first writer, B the alternative. */
 export type Arm = "A" | "B";

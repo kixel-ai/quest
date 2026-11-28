@@ -149,19 +149,10 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
 	expect(seated("M", false, without("codex", "agy"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	// A model unable to run on a CLI that still can passes its seat to another vendor's before a second of its own.
+	// The fallbacks are a plain priority order: with Opus at its limit, XL's next model, Sol, takes its seat.
 	const but = (model: string) => (e: Asked) => e.model !== model;
-	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "claude-fable-5-2"]);
-	expect(seated("XXL", false, but("claude-fable-5-2"))).toEqual([
-		"gpt-6.2-astra",
-		"gemini-4-neon",
-		"claude-opus-5-5",
-	]);
-	// A reviewer named first keeps the other vendors seated.
-	const [astraXL, opusXL, neonXL, solXL, fableXL] = REVIEWS.XL.models;
-	expect(
-		named(fill({ seats: 3, models: [solXL!, astraXL!, opusXL!, neonXL!, fableXL!] }, false, () => true)),
-	).toEqual(["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon medium"]);
+	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
+	expect(seated("XXL", false, but("claude-fable-5-2"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
 	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
@@ -174,7 +165,6 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	const share = keys.filter((key) => explores("review", key)).length / keys.length;
 	expect(share).toBeGreaterThan(0.22);
 	expect(share).toBeLessThan(0.28);
-	expect(keys.every((key) => explores("review", key) === explores("review", key))).toBe(true);
 	expect(keys.some((key) => explores("review", key) !== explores("writer", key))).toBe(true);
 
 	const none = authored({});
@@ -1968,11 +1958,11 @@ fakes("a branch's level holds for its PR, and a later PR from a branch of the sa
 	expect(await at("XS", 8)).toBe("S");
 });
 
-fakes("a checkout's own build holds the level while the head descends from the one that earned it", async () => {
+fakes("before its PR opens, a branch holds the level while the head descends from the one that earned it", async () => {
 	const s = setup();
 	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	// No PR is known, as for a checkout's own build, which never posts.
+	// No PR is open yet.
 	const at = async (size: Size) =>
 		(await review({ root: s.repo, size, fresh: true }, { env: process.env, queue: () => {} })).level;
 	expect(await at("L")).toBe("L");
@@ -1984,6 +1974,19 @@ fakes("a checkout's own build holds the level while the head descends from the o
 	write(s.repo, "src/lib.ts", "export const x = 5;\n");
 	git(s.repo, "commit", "-qam", "remainder");
 	expect(await at("S")).toBe("S");
+	// A checkout's own build, which never posts, names its PR all the same, so a rebased PR keeps its level.
+	const own = async (size: Size) =>
+		(
+			await review(
+				{ root: s.repo, size, fresh: true },
+				{ env: process.env, queue: () => {}, identify: async () => ({ repository: "acme/widget", number: 9 }) },
+			)
+		).level;
+	expect(await own("L")).toBe("L");
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 6;\n");
+	git(s.repo, "commit", "-qam", "rebased");
+	expect(await own("S")).toBe("L");
 });
 
 /** The agy turns a run made, leaving out its status checks. */
@@ -2114,11 +2117,10 @@ agyFakes(
 	},
 );
 
-agyFakes("every XL reviewer that cannot run is reported, one ranked after the last seated included", async () => {
+agyFakes("with Opus at its usage limit, XL's next model in order, Sol, fills its seat", async () => {
 	const s = setup();
 	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	// Opus and Fable are both at their limits, so Sol takes the Claude seat, though Fable ranks after it.
-	vi.stubEnv("FAKE_FAILS", "claude-opus-5-5,claude-fable-5-2");
+	vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
 	vi.stubEnv("FAKE_LIMITED", "reset");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
 	expect(out.code, out.stderr).toBe(0);
@@ -2128,10 +2130,11 @@ agyFakes("every XL reviewer that cannot run is reported, one ranked after the la
 		"reviewer codex gpt-6.2-sol xhigh third",
 	]);
 	expect(out.stdout).toMatch(/\nskipped claude claude-opus-5-5 high usage limit[^\n]*\n/);
-	expect(out.stdout).toMatch(/\nskipped claude claude-fable-5-2 medium usage limit[^\n]*\n/);
+	// Fable, last on the list, is never tried.
+	expect(out.stdout).not.toContain("claude-fable-5-2");
 });
 
-agyFakes("a quarter of PRs skip the level's first model, the same one every round", async () => {
+agyFakes("a quarter of PRs move the level's first model last, the same one every round", async () => {
 	const s = setup();
 	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	// The branch `other` draws the exploring arm.
@@ -2145,7 +2148,19 @@ agyFakes("a quarter of PRs skip the level's first model, the same one every roun
 		"agy gemini-4-neon medium second",
 		"codex gpt-6.2-sol xhigh third",
 	]);
-	// A named reviewer is not skipped.
+	// The next automatic round, on a later head, draws the same arm and seats.
+	write(s.repo, "src/lib.ts", "export const x = 3;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
+	const responses = join(s.repo, ".tmp", "responses.md");
+	const again = await quest("--root", s.repo, "review", "--size", "L", "--json", "--responses", responses);
+	expect(again.code, again.stderr).toBe(0);
+	const later = JSON.parse(again.stdout);
+	expect(later.explored).toEqual(explored);
+	expect(later.rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`)).toEqual(
+		rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`),
+	);
+	// A named reviewer is not moved.
 	const named = await quest("--root", s.repo, "review", "--size", "L", "--effort", "xhigh", "--new");
 	expect(named.code, named.stderr).toBe(0);
 	expect(named.stdout).not.toContain("\nexplored ");

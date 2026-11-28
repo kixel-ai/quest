@@ -329,6 +329,17 @@ export async function pullModels(
 	return recorded(await pull.body());
 }
 
+/** `branch`'s open PR into `baseRef`, or null when it has none, for a run that posts nothing to name it by. */
+export async function pullOn(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<PostedOn | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+}
+
 /** The URL and body of `branch`'s open PR into `baseRef`, or null when it has none. */
 export async function pullBody(
 	root: string,

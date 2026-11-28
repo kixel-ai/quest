@@ -524,6 +524,8 @@ export interface ReviewDependencies {
 	 * to, or null when there is none; without it, nothing is checked.
 	 */
 	posting?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
+	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
+	identify?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
 	/**
 	 * Queues a session for the record sender, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
@@ -3051,7 +3053,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: await fetchBase(root, options.base);
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = sessionBranch(root, options.branch, baseBranch);
-	const pull = (await deps.posting?.(root, baseRef, branch)) ?? undefined;
+	const pull = (await (deps.posting ?? deps.identify)?.(root, baseRef, branch)) ?? undefined;
 	// The PR's own record names its size and implementers, so the author passes neither as a flag.
 	const needed = options.size === undefined || (options.exclude ?? []).length === 0;
 	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
@@ -3094,8 +3096,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
 	const head = git(root, ["rev-parse", "HEAD"]);
 	const earned = saved?.floor;
-	// The same PR as the one that earned it, by its number where both runs know it, as a checkout's own build does
-	// not, or else by the head descending from the one it reviewed, as `savedRounds` tells a remainder PR apart.
+	// The same PR as the one that earned it, by its number where both runs know it, or else, before the PR opens, by
+	// the head descending from the one it reviewed, as `savedRounds` tells a remainder PR apart.
 	const samePR =
 		earned !== undefined &&
 		(pull !== undefined && earned.pull !== undefined
@@ -3291,7 +3293,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const messages: string[] = [];
 	const failed = (entry: Asked) => down.get(entry.harness) ?? out.get(entry.model);
 	// The ladder's models that can run fill its seats; each that cannot is named once in the report, wherever it ranks,
-	// since vendor-first seating may try one ranked after the last seated, and too few left is an outage.
+	// since a CLI that cannot run rules out its models ranked after the last seated too, and too few left is an outage.
 	const seat = (): Asked[] => {
 		const seated = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry) && failed(entry) === undefined);
 		for (const each of ranked(lineup.ladder, lineup.explore).filter((entry) => !avoided(entry))) {
