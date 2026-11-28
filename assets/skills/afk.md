@@ -15,7 +15,7 @@ What waits for the user, each as a blocker:
 
 - Every decision, consequential or minor, that a skill or agent would ask, whatever your recommendation: record it as a `## Waiting` item on the PR, or hand it back in the report. This includes a PR's open decisions and a review finding's `--accept`; a follow-up's decisions stay in its quest, listed in your summary for the pick round.
 - A review's `next decide` stop: run no `quest advise` and apply no advice, and an agent that reaches it stops there too. Return the PR to draft with the stop's choice as a `## Waiting` decision.
-- Every new merge pick: run `/quest-merge` only on a pick the user gave, which includes `soon`'s answers, or on `/quest-run`'s standing pick, which applies the same bar as with the user present. Implement no follow-up in place of its quest.
+- Every new merge pick: run `/quest-merge` only on a pick the user gave, which includes `soon`'s answers; `/quest-run`'s standing pick waits for their return. Implement no follow-up in place of its quest.
 - Deleting or deprioritizing a quest, closing a PR, and taking over a stale claim or hold.
 - `/quest-plan` sessions, and actions only the user can take, such as granting access or providing a secret.
 

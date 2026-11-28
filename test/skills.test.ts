@@ -128,6 +128,7 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.description).not.toContain("afk merge");
 	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge pick of your own/);
 	expect(afk.body).toMatch(/run no `quest advise` and apply no advice/);
+	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {
