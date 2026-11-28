@@ -322,7 +322,7 @@ event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
 // FAKE_DENY ends a first turn on a denied read, as agy's print mode does, and lets a resumed one through.
 if (fake("FAKE_DENY") && !at("--resume")) {
-	result({ denied_actions: [{ action: "read_file(/etc/hosts)" }] });
+	result({ denied_actions: [{ action: "read_file(/etc/hosts)" }] }, { input_tokens: 100, output_tokens: 5, cache_read_tokens: 0 });
 	process.exit(0);
 }
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");

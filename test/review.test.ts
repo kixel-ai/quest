@@ -2035,6 +2035,10 @@ agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather 
 	expect(retried!.stdin).toContain("Your last turn ended when you tried an action this session refuses");
 	expect(retried!.stdin).toContain("The change's diff is in the file named above");
 	expect(report!.argv).toContain("--json-schema");
+	// The denied attempt's tokens count in the round as the retry's do.
+	expect(out.stdout).toContain(
+		"usage review input 100 cached 0 output 5\nusage review input 500 cached 0 output 60\nusage findings",
+	);
 });
 
 agyFakes("accepting a rung 5 head's findings needs Neon's round", async () => {

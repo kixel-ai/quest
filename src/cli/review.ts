@@ -3704,17 +3704,24 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			id,
 			...(schema ? ["--json-schema", at.schemaFile] : []),
 		]);
-	const step = async (call: Turn, retry?: (id: string) => Turn): Promise<Reply> => {
+	// One turn, its tokens counted in the round's usage under `phase` and in its conversation's total.
+	const step = async (call: Turn, phase: Usage["turn"], retry?: (id: string) => Turn): Promise<Reply> => {
 		cli.failed = undefined;
 		cli.failedUsage = undefined;
 		try {
 			const done = await turn(cli, call, root, context.model);
 			spend(done.session ?? session, done.usage);
+			if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
 			return done;
 		} catch (error) {
 			spend(cli.failed, cli.failedUsage);
 			if (retry === undefined || !(error instanceof DeniedError) || cli.failed === undefined) throw error;
-			return await step(retry(cli.failed));
+			// The denied turn's conversation is the round's, even should the retry be cancelled before it opens.
+			session ??= cli.failed;
+			// Set by the failed turn, past the reset above that narrows it for the compiler.
+			const denied = cli.failedUsage as Reply["usage"];
+			if (reported(denied)) usage.push({ turn: phase, ...denied });
+			return await step(retry(cli.failed), phase);
 		}
 	};
 	let reply: Reply;
@@ -3731,12 +3738,16 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			const reading = { ...context, head: change.head, ranges: [whole] };
 			const opened = await step(
 				reviewer.review(reading, randomUUID(), prompts.review),
+				"review",
 				again(reading, prompts.review, false),
 			);
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
-			if (reported(opened.usage)) usage.push({ turn: "review", ...opened.usage });
-			reply = await step(reviewer.resume(context, session, prompts.report), again(context, prompts.report, true));
+			reply = await step(
+				reviewer.resume(context, session, prompts.report),
+				"findings",
+				again(context, prompts.report, true),
+			);
 		} else {
 			const since = `${previous!.head} ${change.head}`;
 			const prompt = laterPrompt({
@@ -3750,7 +3761,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				past: shared.past,
 			});
 			const reading = { ...context, head: change.head, ranges: [whole, since] };
-			reply = await step(reviewer.resume(reading, session!, prompt), again(reading, prompt, true));
+			reply = await step(reviewer.resume(reading, session!, prompt), "findings", again(reading, prompt, true));
 		}
 	} catch (error) {
 		// A first turn that failed or was cancelled after its session opened still spent tokens.
@@ -3772,7 +3783,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	}
 	// Either turn that failed threw, so a session is open here.
 	const sessionId = session!;
-	if (reported(reply.usage)) usage.push({ turn: "findings", ...reply.usage });
 	const { score, rationale, recommendation, findings: all, earlier: answers } = verdict(reply, earlier.length, first);
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
