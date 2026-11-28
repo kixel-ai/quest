@@ -100,15 +100,17 @@ above, the 2026-11-25 rule that a head fails as an outage while either of
 its seats cannot run, and the 2026-11-25 and 2026-11-26 writer and advisor
 orders: ✅ A PR's
 review level is its size, one step down for low risk, one up for high risk,
-and one up per stall, at most `XXL`; `XXS` and `XXL` only come from those
-steps. Neon and Fable run at the same effort, every Codex model one step
+and one up for a stall, at most `XXL`; `XXS` and `XXL` only come from those
+steps. A stall after that step, or any stall at `XXL`, hands the PR back to
+the maintainer with `/quest-advise` offered, until the level-escalation A/B
+shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
 higher, and Neon and Fable never at low. Codex leads reviews and audits, Neon
 then Fable advice, and Claude writing; a level takes a second model from a
 vendor it already uses only when another vendor is missing. Each ladder fills
 its seats from the models that can run, records each skip, and fails as an
 outage only when fewer can run than the level has seats, except that a
-writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR and
-recorded as an arm. Review levels, as seats then fallbacks in order: `XXS` Sol
+writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR
+from a hash that readouts recompute, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Sol
 `medium`, then Opus `medium`; `XS` Sol `high`, then Opus `medium`; `S` Sol
 `xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
 `medium`; `L` Sol `xhigh` + Opus `high`, then Neon `high`; `XL` Astra `high` +
@@ -120,8 +122,9 @@ Fable, then Astra ([manual quest advise](/quest/m0/advise.md)); audits run
 Astra `high`, then Neon, then Fable ([audit-pr](/quest/m0/audit-pr.md)); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
 it ([writer ladder](/quest/m0/writer-ladder.md)) (rejected: the 0–6 rung
-numbering; waiting on usage limits for reviews, advice, and audits; Sol-first
-or Claude-only writers; a separate `ADVICE.md` config).
+numbering; stepping up on every stall until `XXL`; waiting on usage limits
+for reviews, advice, and audits; Sol-first or Claude-only writers; a
+separate `ADVICE.md` config; a skip-arm wire field).
 
 Decided 2026-11-21 (maintainer, `/quest-plan` in
 [kixel-ai/kixel.quest#85](https://github.com/kixel-ai/kixel.quest/pull/85)),
