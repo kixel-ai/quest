@@ -90,7 +90,7 @@ parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
 ([stall detection and level step-up](/quest/m0/advise-stop.md), [level escalation A/B](/quest/m0/rung-escalation-ab.md));
 make `quest advise` strictly manual and offer `/quest-advise` in decision/pick
 prompts ([manual quest advise](/quest/m0/advise.md)); and consolidate all new
-calibration wire shapes into [calibration-schemas.md](/quest/m0/telemetry/calibration-schemas.md)
+calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
 so Kixel Quest pins once before ingesting structured decision/agreement telemetry
 ([decision telemetry](/quest/m0/telemetry/decisions.md)) and manual post-hoc 0–10
 frontier PR audits ([audit-pr](/quest/m0/audit-pr.md), plus a 14-day

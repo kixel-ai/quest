@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record every agent decision, dispute outcome, maintainer-load signal, and maintainer-agreement outcome — covering plans, writer/reviewer/advisor/coordinator choices, `--accept` requests, and merge picks — attributed to harness, model, effort, A/B arm/cohort, and `rulesVersion`, keeping the human-readable paper trail in GitHub PRs (`## Decisions`, `## Waiting`, and pick comments) while posting structured decision records to Kixel Quest's immutable R2 raw log via `quest/core`'s `DecisionRecord` schema ([Consolidated calibration wire schemas](/quest/m0/telemetry/calibration-schemas.md)), and reporting agreement rates, maintainer load, and dispute outcomes in `quest usage` so gates are removed only once pre-registered thresholds (minimum N and confidence bound per category) prove safe.
+Record every agent decision, dispute outcome, maintainer-load signal, and maintainer-agreement outcome — covering plans, writer/reviewer/advisor/coordinator choices, `--accept` requests, and merge picks — attributed to harness, model, effort, A/B arm/cohort, and `rulesVersion`, keeping the human-readable paper trail in GitHub PRs (`## Decisions`, `## Waiting`, and pick comments) while posting structured decision records to Kixel Quest's immutable R2 raw log via `quest/core`'s `DecisionRecord` schema ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006)), and reporting agreement rates, maintainer load, and dispute outcomes in `quest usage` so gates are removed only once pre-registered thresholds (minimum N and confidence bound per category) prove safe.
 
 Non-goals: server storage, Durable Object views, and `/factory` dashboards (owned by `kixel-ai/kixel.quest`); automatically lowering or removing any gate without maintainer sign-off.
 
@@ -29,11 +29,7 @@ Tests: `quest sender` queues and posts `DecisionRecord`s (retrying on 5xx, match
 
 ## Waiting
 
-- kixel-ai/kixel.quest: pins the consolidated `quest/core` commit from [Consolidated calibration wire schemas](/quest/m0/telemetry/calibration-schemas.md) and deploys `POST /decisions` ingestion and R2 raw-log derivation. Check that `kixel-ai/kixel.quest`'s `src/` routes `POST /decisions`.
-
-## Required
-
-- [Consolidated calibration wire schemas](/quest/m0/telemetry/calibration-schemas.md) - defines `DecisionRecord` and `DecisionUpload` in `quest/core`
+- kixel-ai/kixel.quest: pins the `quest/core` commit that merged [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) and deploys `POST /decisions` ingestion and R2 raw-log derivation. Check that `kixel-ai/kixel.quest`'s `src/` routes `POST /decisions`.
 
 ## Related
 
