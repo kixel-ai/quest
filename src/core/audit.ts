@@ -20,6 +20,7 @@ export const AUDITS: readonly Audit[] = [
 	{ name: "docs", title: "[M] Audit the docs" },
 	{ name: "tests", title: "[M] Audit test coverage" },
 	{ name: "instructions", title: "[XL] Audit agent instructions" },
+	{ name: "invariants", title: "[L] Audit invariants" },
 ];
 
 /** The section naming the audit a quest runs. */

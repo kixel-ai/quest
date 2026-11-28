@@ -14,6 +14,7 @@ export const ROLES = [
 	"reviewing",
 	"classifying",
 	"advising",
+	"auditing",
 	"merging",
 	"coordinating",
 ] as const;
