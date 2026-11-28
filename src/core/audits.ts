@@ -15,6 +15,9 @@ export type AuditSeverity = (typeof AUDIT_SEVERITIES)[number];
 /** A name the blinded bundle showed the auditor, such as `Seat A`, and the model it stood for. */
 export interface BundleLabel extends Seat {
 	label: string;
+	/** The writer experiment arm and cohort the model ran under, null where none applied; never shown in the prompt. */
+	arm: string | null;
+	cohort: string | null;
 }
 
 /** How the auditor's input was assembled. */
@@ -145,9 +148,14 @@ const list = <T>(value: unknown, what: string, each: (item: unknown) => T): T[] 
 
 function label(value: unknown): BundleLabel {
 	if (!isObject(value)) return fail("a bundle label");
-	exact(value, ["label", "harness", "model", "effort"], "a bundle label");
+	exact(value, ["label", "harness", "model", "effort", "arm", "cohort"], "a bundle label");
 	const { harness, model, effort } = value;
-	return { label: text(value.label, "a bundle label's name"), ...seat({ harness, model, effort }, "a bundle label") };
+	return {
+		label: text(value.label, "a bundle label's name"),
+		...seat({ harness, model, effort }, "a bundle label"),
+		arm: maybe(value.arm, "a bundle label's arm"),
+		cohort: maybe(value.cohort, "a bundle label's cohort"),
+	};
 }
 
 function bundle(value: unknown): Bundle {

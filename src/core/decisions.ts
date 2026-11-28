@@ -20,12 +20,12 @@ export const DECISION_CATEGORIES = [
 ] as const;
 export type DecisionCategory = (typeof DECISION_CATEGORIES)[number];
 
-/**
- * What became of a decision: the person agreed with the recommendation, picked another option, or typed their own
- * answer, or the work was reworked in later rounds, or reverted or named under `## Caused by`. The first three need
- * a person's answer, so only a surfaced decision has one.
- */
-export const DECISION_OUTCOMES = ["agreed", "other-option", "override", "reworked", "reverted"] as const;
+/** How the maintainer answered a surfaced decision: agreed with the recommendation, picked another option, or typed their own. */
+export const DECISION_ANSWERS = ["agreed", "other-option", "override"] as const;
+export type DecisionAnswer = (typeof DECISION_ANSWERS)[number];
+
+/** What became of a decision's work afterwards: reworked in later rounds, or reverted or named under `## Caused by`. */
+export const DECISION_OUTCOMES = ["reworked", "reverted"] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
 /** The ruling that closed a dispute: a higher rung's seat or the maintainer. */
@@ -83,7 +83,9 @@ export interface DecisionRecord {
 	/** The options the agent recommended and the person picked, as a prompt labels them; null where unasked. */
 	recommended: string | null;
 	picked: string | null;
-	/** Null until an outcome is observed, and for a decision that has none. */
+	/** Null for a decision nobody was asked or has not answered yet; kept apart from `outcome` so a rework cannot hide it. */
+	answer: DecisionAnswer | null;
+	/** Null until a later event is observed, and for a decision none touched. */
 	outcome: DecisionOutcome | null;
 	load: MaintainerLoad;
 	/** The rulings on each refuted finding, exactly for a `review-dispute` decision. */
@@ -165,6 +167,7 @@ function decisionRecord(value: unknown): DecisionRecord {
 			"surfaced",
 			"recommended",
 			"picked",
+			"answer",
 			"outcome",
 			"load",
 			"disputes",
@@ -185,18 +188,20 @@ function decisionRecord(value: unknown): DecisionRecord {
 		surfaced: flag(value.surfaced, "whether a decision was surfaced"),
 		recommended: maybe(value.recommended, "a decision's recommendation"),
 		picked: maybe(value.picked, "a decision's pick"),
+		answer: value.answer === null ? null : oneOf(value.answer, DECISION_ANSWERS, "a decision's answer"),
 		outcome: value.outcome === null ? null : oneOf(value.outcome, DECISION_OUTCOMES, "a decision's outcome"),
 		load: load(value.load),
 		disputes: value.disputes.map(dispute),
 		rulesVersion: text(value.rulesVersion, "a decision's rules version"),
 	};
-	if (!record.surfaced && (record.recommended !== null || record.picked !== null || record.load.answerMs !== null))
-		fail("an unasked decision has an answer");
 	if (
 		!record.surfaced &&
-		(record.outcome === "agreed" || record.outcome === "other-option" || record.outcome === "override")
+		(record.recommended !== null ||
+			record.picked !== null ||
+			record.answer !== null ||
+			record.load.answerMs !== null)
 	)
-		fail("an unasked decision has a person's answer as its outcome");
+		fail("an unasked decision has an answer");
 	if ((record.category === "review-dispute") !== record.disputes.length > 0)
 		fail("a decision holds disputes exactly when its category is review-dispute");
 	return record;

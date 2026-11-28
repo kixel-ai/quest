@@ -99,8 +99,13 @@ describe("parseReviews calibration fields", () => {
 			},
 		]);
 		expect(parseReviews(post)).toEqual(post);
-		const braced = upload([run({ escalation: { cohort: "c", arm: "B", startingRung: 0, escalatedRung: null } })]);
-		expect(parseReviews(braced)).toEqual(braced);
+		for (const escalation of [
+			{ cohort: "c", arm: "B", startingRung: 0, escalatedRung: null },
+			{ cohort: "c", arm: "A", startingRung: 5, escalatedRung: 6 },
+		] as const) {
+			const post = upload([run({ escalation })]);
+			expect(parseReviews(post)).toEqual(post);
+		}
 	});
 
 	const bad: [string, Partial<ReviewRun>][] = [
@@ -122,6 +127,22 @@ describe("parseReviews calibration fields", () => {
 			{ escalation: { cohort: "c", arm: "C" as never, startingRung: 1, escalatedRung: 2 } },
 		],
 		["escalation that steps down", { escalation: { cohort: "c", arm: "A", startingRung: 3, escalatedRung: 3 } }],
+		[
+			"Arm A escalation that jumps rungs",
+			{ escalation: { cohort: "c", arm: "A", startingRung: 1, escalatedRung: 3 } },
+		],
+		[
+			"Arm A escalation that never stepped up",
+			{ escalation: { cohort: "c", arm: "A", startingRung: 1, escalatedRung: null } },
+		],
+		[
+			"Arm B escalation that stepped up",
+			{ escalation: { cohort: "c", arm: "B", startingRung: 1, escalatedRung: 2 } },
+		],
+		[
+			"escalation from the ceiling",
+			{ escalation: { cohort: "c", arm: "B", startingRung: 6, escalatedRung: null } },
+		],
 		["escalation past the ladder", { escalation: { cohort: "c", arm: "A", startingRung: 6, escalatedRung: 7 } }],
 		[
 			"escalation with an extra field",
@@ -139,6 +160,9 @@ describe("parseReviews calibration fields", () => {
 			parseReviews(upload([run({ rounds: [{ ...round, findings: [{ ...finding, body: "" }] }] })])),
 		).toThrow("body");
 		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: {} as never }] })]))).toThrow("notes");
+		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: [finding] }] })]))).toThrow(
+			"not low severity",
+		);
 		expect(() =>
 			parseReviews(upload([run({ rounds: [{ ...round, notes: [{ ...finding, x: 1 } as never] }] })])),
 		).toThrow("unknown field");
@@ -213,7 +237,8 @@ const decision = (extra: Partial<DecisionRecord> = {}): DecisionRecord => ({
 	surfaced: true,
 	recommended: "Split",
 	picked: "Split",
-	outcome: "agreed",
+	answer: "agreed",
+	outcome: "reworked",
 	load: { prompts: 2, waiting: 1, answerMs: 4000 },
 	disputes: [],
 	rulesVersion: "abc123",
@@ -240,6 +265,7 @@ describe("parseDecisions", () => {
 					surfaced: false,
 					recommended: null,
 					picked: null,
+					answer: null,
 					outcome: null,
 					load: { prompts: 0, waiting: 0, answerMs: null },
 				}),
@@ -253,6 +279,8 @@ describe("parseDecisions", () => {
 	const bad: [string, unknown][] = [
 		["an unknown category", decision({ category: "vibes" as never })],
 		["an unknown outcome", decision({ outcome: "shrugged" as never })],
+		["an unknown answer", decision({ answer: "shrugged" as never })],
+		["an answer kept as the outcome", decision({ outcome: "agreed" as never })],
 		["an unknown role", decision({ actor: { ...decision().actor, role: "babysitting" as never } })],
 		["an extra field", { ...decision(), extra: 1 }],
 		["a missing rules version", { ...decision(), rulesVersion: undefined }],
@@ -264,7 +292,7 @@ describe("parseDecisions", () => {
 		["a malformed instant", decision({ at: "yesterday" })],
 		[
 			"an unasked decision with an answer time",
-			decision({ surfaced: false, recommended: null, picked: null, outcome: null }),
+			decision({ surfaced: false, recommended: null, picked: null, answer: null }),
 		],
 		[
 			"an unasked decision a person agreed with",
@@ -272,6 +300,7 @@ describe("parseDecisions", () => {
 				surfaced: false,
 				recommended: null,
 				picked: null,
+				outcome: null,
 				load: { prompts: 0, waiting: 0, answerMs: null },
 			}),
 		],
@@ -313,7 +342,17 @@ const audit = (extra: Partial<AuditRecord> = {}): AuditRecord => ({
 	evidenceComplete: true,
 	bundle: {
 		blinded: true,
-		labels: [{ label: "Seat A", harness: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+		labels: [
+			{ label: "Seat A", harness: "claude", model: "claude-opus-5-5", effort: "xhigh", arm: null, cohort: null },
+			{
+				label: "Writer",
+				harness: "claude",
+				model: "claude-sonnet-5-5",
+				effort: "high",
+				arm: "B",
+				cohort: "advisor-2026-11",
+			},
+		],
 	},
 	rulesVersion: "abc123",
 	auditPromptVersion: "v1",

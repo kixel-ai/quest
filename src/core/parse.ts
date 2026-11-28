@@ -1,7 +1,7 @@
 // Strict field checks for the records `quest` sends, so a store never keeps one in part.
 
 /** The top rung of the reviewer ladder, whose rungs run `0` to here. */
-const LAST_RUNG = 6;
+export const LAST_RUNG = 6;
 
 /** Checks that throw `malformed <what>: <field>` on any missing, extra, or ill-typed field. */
 export function parser(what: string) {

@@ -1,4 +1,4 @@
-import { parser } from "./parse";
+import { LAST_RUNG, parser } from "./parse";
 import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -82,7 +82,7 @@ export interface PostedEscalation {
 	cohort: string;
 	arm: "A" | "B";
 	startingRung: number;
-	/** The rung a stall stepped it up to; null where its arm handed the stall back instead. */
+	/** The rung a stall stepped it up to, exactly one above `startingRung`; null for Arm B, which hands the stall back. */
 	escalatedRung: number | null;
 }
 
@@ -190,10 +190,14 @@ function postedEscalation(value: unknown): PostedEscalation {
 	exact(value, ["cohort", "arm", "startingRung", "escalatedRung"], "the escalation");
 	const startingRung = rung(value.startingRung, "the escalation's starting rung");
 	const escalatedRung = value.escalatedRung === null ? null : rung(value.escalatedRung, "the escalation's rung");
-	if (escalatedRung !== null && escalatedRung <= startingRung) fail("the escalation does not step up");
+	const arm = oneOf(value.arm, ["A", "B"] as const, "the escalation's arm");
+	// Arm A steps up one rung and Arm B none, and a PR already at the ceiling is never enrolled.
+	if (startingRung === LAST_RUNG) fail("the escalation starts at the ceiling");
+	if (escalatedRung !== (arm === "A" ? startingRung + 1 : null))
+		fail("the escalation's rung does not follow its arm");
 	return {
 		cohort: text(value.cohort, "the escalation's cohort"),
-		arm: oneOf(value.arm, ["A", "B"] as const, "the escalation's arm"),
+		arm,
 		startingRung,
 		escalatedRung,
 	};
@@ -223,7 +227,10 @@ function postedRound(value: unknown): PostedRound {
 		rationale,
 		findings: value.findings.map(postedFinding),
 	};
-	if (value.notes !== undefined) round.notes = value.notes.map(postedFinding);
+	if (value.notes !== undefined) {
+		round.notes = value.notes.map(postedFinding);
+		if (round.notes.some((n) => n.severity !== "low")) fail("a round's note is not low severity");
+	}
 	return round;
 }
 

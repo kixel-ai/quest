@@ -47,7 +47,7 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 
 ## Waiting
 
-- kixel-ai/kixel.quest: pins the `quest/core` commit that merged [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) and deploys `POST /reviews` storage and readback of `rung`, `disputes`, `rulesVersion`, finding `body`, and round `notes`. Check that `kixel-ai/kixel.quest`'s `src/rounds.ts` stores and returns those fields.
+- kixel-ai/kixel.quest: pins the `quest/core` commit that merged [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) and deploys `POST /reviews` storage and readback of `rung`, `disputes`, `rulesVersion`, finding `body`, and round `notes`, and accepts a `"refuted"` outcome for a finding posted in the same upload even when the sender has stored none of it yet, keeping its existing ownership checks. Check that `kixel-ai/kixel.quest`'s `src/rounds.ts` stores and returns those fields and takes such a same-post refutation.
 
 ## Required
 
