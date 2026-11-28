@@ -212,6 +212,7 @@ cost - [L] Audit build and CI cost
 docs - [M] Audit the docs
 tests - [M] Audit test coverage
 instructions - [XL] Audit agent instructions
+invariants - [L] Audit invariants
 ```
 
 `tree` finds quests that disagree, conflict, sit in the wrong milestone, or
@@ -220,7 +221,8 @@ majors, and dependencies worth dropping; `code` deletes dead code, simplifies
 overbuilt code, and prunes stale lint suppressions; `cost` weighs each CI job,
 gate step, test, build second, and artifact byte against what it earns; `docs`
 checks claims, examples, links, and exports against the code; `tests`
-finds untested behavior and tests CI never runs; and `instructions` cuts,
+finds untested behavior and tests CI never runs; `invariants` checks the
+assumptions whose violation would cost the most; and `instructions` cuts,
 consolidates, and rewrites the files agents load against each harness's and
 model's official guidance and how agents followed them. `quest audit <name>` prints
 what one checks, what each finding becomes, and how its run plans the next
