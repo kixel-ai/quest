@@ -138,14 +138,16 @@ test("consequential decisions block and every unasked choice shows at the pick",
 		/Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`/,
 	);
 	// The run skill composes merge's pick prompt, so the inline display is stated once there.
-	expect(skill("merge")!.body).toMatch(/every `Agent:` entry of the PR's `## Decisions` quoted in the prompt/);
-	expect(skill("run")!.instructions).toContain("quoting its `Agent:` decisions");
+	expect(skill("merge")!.body).toMatch(/Quote every `Agent:` entry of the PR's `## Decisions` in the pick prompt/);
+	expect(skill("run")!.instructions).toContain(
+		"`Agent:` decisions in its `## Decisions`, which goes to the pick prompt",
+	);
 });
 
 test("review severity makes medium a bug someone will hit, never a settled or speculative case", () => {
 	const prompt = reportPrompt("abc123");
 	expect(prompt).not.toContain("happens less often");
-	expect(prompt).toMatch(/real bug someone will hit/);
+	expect(prompt).toMatch(/real bug someone will hit less often/);
 	expect(prompt).toMatch(/a challenge to a decision the base's quest Plan settled/);
 	expect(contextPack("review")).not.toContain("Give the three");
 });

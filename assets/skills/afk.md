@@ -8,14 +8,14 @@ Keep this session's work going within its scope: the skill it is running, such a
 Take no decision, no `--accept`, and no merge while the user is away: queue each for their return and go on with work that needs none.
 A queued question counts as asked, so a skill's loop goes on past it and finishes as that skill describes.
 
-What you may do: start ready quests, fix CI failures, conflicts, and review defects that are plainly bugs, push to open PRs, and run `/quest-review`.
-Tell each agent you dispatch that the user is away, so it does the same.
+What you may do: start ready quests, fix CI failures, conflicts, and review defects that are plainly bugs, push to open PRs, and run `/quest-review` on a PR with no queued `## Waiting` item, since `quest ready` drops them.
+Each brief to an agent says the user is away: it takes no decision, `--accept`, or merge, and at `next decide` it runs no `quest advise` and applies no advice.
 
 What waits for the user, each as a blocker:
 
-- Every decision, consequential or minor, that a skill or agent would ask, whatever your recommendation: record it as a `## Waiting` item on the PR, or hand it back in the report. This includes a PR's open decisions, a follow-up's decisions, and a review finding's `--accept`.
-- A review's `next decide` stop: run no `quest advise` and apply no advice, and an agent that reaches it stops there too. Leave the PR a draft or unmerged with the stop's choice as a `## Waiting` decision.
-- Every merge pick, `/quest-run`'s standing pick for a low-risk PR included; run no `/quest-merge`, and implement no follow-up in place of its quest.
+- Every decision, consequential or minor, that a skill or agent would ask, whatever your recommendation: record it as a `## Waiting` item on the PR, or hand it back in the report. This includes a PR's open decisions and a review finding's `--accept`; a follow-up's decisions stay in its quest, listed in your summary for the pick round.
+- A review's `next decide` stop: run no `quest advise` and apply no advice, and an agent that reaches it stops there too. Return the PR to draft with the stop's choice as a `## Waiting` decision.
+- Every merge pick, `/quest-run`'s standing pick for a low-risk PR included; run `/quest-merge` only on a pick the user made, and implement no follow-up in place of its quest.
 - Deleting or deprioritizing a quest, closing a PR, and taking over a stale claim or hold.
 - `/quest-plan` sessions, and actions only the user can take, such as granting access or providing a secret.
 

@@ -7,6 +7,7 @@ skills: grill, merge
 This session is the project's one orchestrator: it starts ready quests, takes each open PR to its next step, settles what quests and drafts wait on, and loops until only the user's decisions remain.
 The skill argument, if any, filters the quests, PRs, and waits in scope and sets their order, such as `prs` to start no quests.
 
+Run a round at the start and when an agent reports.
 Each round, first start every quest you recommend and dispatch every PR action that needs no answer, then ask the round's questions, one PR to a prompt, so each answer is acted on while the next is asked; agents keep running while a prompt is open.
 A brief gives the task, its reason and context, such as the quest or PR and the user's picks and answers, and the result expected: it sets settled decisions apart from recommendations, prescribes no steps, and restates no rule the agent's skill or the repository gives it.
 
@@ -40,12 +41,13 @@ A PR with open decisions, its `## Waiting` section's or an issue you would solve
 A PR you would skip or delete rather than fix, such as a superseded one, gets that question instead.
 Leave a PR whose required checks are still running for a later round; an automated reviewer is not waited on, since the queue waits for an approval the base requires.
 
-A PR whose author has write access carries a standing `/quest-merge` pick, unless the repository's `CONTRIBUTING.md` opts out, when `quest status` shows it low for the head with a counting `local-review` `review-record`, in a class it names, built in or the base `RISK.md`'s `## Automatic` one, adding or expanding no quests: run `/quest-merge` on it without asking, and name it as auto-picked in the summary, quoting its `Agent:` decisions.
+The standing picks below skip a PR with `Agent:` decisions in its `## Decisions`, which goes to the pick prompt instead.
+A PR whose author has write access carries a standing `/quest-merge` pick, unless the repository's `CONTRIBUTING.md` opts out, when `quest status` shows it low for the head with a counting `local-review` `review-record`, in a class it names, built in or the base `RISK.md`'s `## Automatic` one, adding or expanding no quests: run `/quest-merge` on it without asking, and name it as auto-picked in the summary.
 A trivial PR, such as a dependency bump, carries it too whatever its author, under the same opt-out, unless it is high for more than a dependency or pin bump: `quest status` shows it high for the head, it changes a path quest or the base `RISK.md` holds high, whatever its record says, or you judge it high against that file; it merges only once its `review-record` line counts, as `/quest-merge` reads it, and its last field is exactly `local-review`, not `no-local-review`.
 Judge the diff against the class's rule before every `/quest-merge` run, and ask when unsure: the standing pick ends at the first head that does not qualify, or once a person takes the PR out of the queue.
 Ask about a high PR with every reviewer's results.
 
-Ask about every other PR in a question of its own that summarizes it and picks only the action, with `/quest-merge`'s pick options; none covers several PRs.
+Ask about every other PR in a question of its own that summarizes it and picks only the action, with `/quest-merge`'s pick prompt; none covers several PRs.
 Ask about each of its follow-ups in a question of its own beside it, as the guide's Creation section describes; the answers count only on a `/quest-merge` pick, and go in the brief of the `/quest-iterate` it dispatches.
 A blanket answer such as "use your recommendations" picks your recommended action for every PR in scope, `/quest-merge` included, and your recommended answer to each follow-up question.
 Merge only on the user's or the standing pick; skip or delete only on the user's. A skip stands until the user lifts it.
@@ -67,7 +69,6 @@ Rewrite a quest that waits in prose into a `## Waiting` section.
 Check each condition yourself, in parallel sub-agents.
 An outside party's item that holds stays, asked about only when the user can advance it, such as by requesting an upstream release.
 Ask each maintainer item left among the round's questions, in that order, by its `kind`, saying what it unblocks; a skip stands for the session.
-Rewrite a prose `Maintainer:` item you ask that stays waiting into a decision or an action.
 A `Maintainer (PC):` item needs the user at one of their computers: when the argument says they are away from one, such as `remote` or `on my phone`, read the waits with `--no-pc` and leave those items for a later session; when it says they are at one, such as `at my PC`, ask those first.
 For an action only the user can take, give the exact steps and the check you will run once they report it done; take any secret through the host's secret prompt.
 

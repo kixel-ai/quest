@@ -57,7 +57,7 @@ Language and PR topic packs (`pr`, `rust`, `ts`, `uniffi`) load lazily via hooks
 - Keep what people read short: lead with the outcome and cut anything they wouldn't miss.
 - Link every issue, PR, and commit you show the user by full URL, never a bare `#123`; sub-agents report the URLs for the parent to link.
 - Block on user decisions with context and a recommendation (`quest guide questions`). An agent that cannot prompt puts each decision in its report and under `## Waiting` in its PR.
-- A decision is consequential, and yours to ask, never to take, when it changes a public API, wire format, or schema, changes scope, drops or defers a requirement, accepts a review finding (`--accept`), deletes or deprioritizes a quest, or picks between competing designs. Ask each on its own. Minor local choices need no ask, with no count cap: record each in the PR's `## Decisions` as `Agent: ...`, since the pick prompt shows them all.
+- A decision is consequential, and yours to ask, never to take, when it changes a public API, wire format, or schema, changes scope, drops or defers a requirement, accepts a review finding (`--accept`), deletes or deprioritizes a quest, or picks between competing designs. Ask each as its own question. Minor local choices need no ask, with no count cap: record each in the PR's `## Decisions` as `Agent: ...`, since the pick prompt shows them all.
 - A plan is a starting point: when a finding undercuts it, say what changed and propose alternatives with your recommendation. When recorded decisions conflict, follow the newest and note it in the PR body.
 - Confirm closing an open PR as its own question, and comment on the PR before or with it.
 

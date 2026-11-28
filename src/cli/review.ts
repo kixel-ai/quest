@@ -1988,8 +1988,8 @@ const SCALE =
 /** What each severity means: high and medium hold the head, and low is a note that never does. */
 const SEVERITY =
 	"Rate each finding high when it breaks behavior, security, or data in a case users will hit, medium when it is a " +
-	"real bug someone will hit, with the input or sequence and the wrong result named, or a wrong direction the change " +
-	"will need replacing for, and low when it is anything else worth saying once, such as hardening, a speculative " +
+	"real bug someone will hit less often, with the input or sequence and the wrong result named, a loss nothing " +
+	"undoes even when unlikely, or a wrong direction the change will need replacing for, and low when it is anything else worth saying once, such as hardening, a speculative " +
 	"case, one that needs two things to fail at once, a challenge to a decision the base's quest Plan settled, " +
 	"naming, or wording. High and medium findings hold the head until fixed or refuted. " +
 	"Low ones are notes: the author takes or leaves them unanswered, so never report one again in a later round.";
