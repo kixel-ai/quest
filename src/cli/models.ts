@@ -3,7 +3,7 @@
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
-import { type Doc, SIZES, type Size, TIERS, type Tier, onMaintainer, size, waits } from "../core";
+import { type Doc, LEVELS, type Level, SIZES, type Size, TIERS, type Tier, onMaintainer, size, waits } from "../core";
 import type { HarnessName } from "./agent";
 
 /** One harness running one model at one effort. */
@@ -70,10 +70,6 @@ export const unfit =
 	(model: string) =>
 	(entry: Asked): boolean =>
 		entry.model === model || weaker(entry.model, model);
-
-/** The review levels: a PR's size, one step down for low risk and one up for high, so XXS and XXL come only from those steps. */
-export const LEVELS = ["XXS", "XS", "S", "M", "L", "XL", "XXL"] as const;
-export type Level = (typeof LEVELS)[number];
 
 /** The level a PR of `(size, tier)` reviews at. */
 export const reviewLevel = (size: Size, tier: Tier): Level =>

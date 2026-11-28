@@ -28,16 +28,15 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 
 Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.
 
-[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm (`explores("review", branch)`, which moves the first model last so it still stands in for one that cannot run), and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. What remains needs the wire:
+[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm (`explores("review", branch)`, which moves the first model last so it still stands in for one that cannot run), and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. It also added `explored` (null on the first model's arm) and `skipped` to `ReviewRun` in `src/core/reviews.ts`, beside the `level` [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) added, so kixel.quest pins all three at once. What remains:
 
-- `src/core/reviews.ts`: optional `level` (`XXS`..`XXL`), `explored` (`{ harness, model, effort }`), and `skipped` (`{ harness, model, effort, reason }[]`) on `ReviewRun`, strict when present and absent on stored runs, as `riskFile` is. `level` replaces the `rung` (`0..6`) [calibration schemas](/quest/m0/telemetry/calibration-schemas.md) plans; put all three in that schema-only PR if it has not landed, so kixel.quest pins once.
-- `src/cli/review-record.ts`: send them from `Reviewed` once kixel.quest stores them.
+- `src/cli/review-record.ts`: send `level`, `explored`, and `skipped` from `Reviewed` once kixel.quest stores them; its strict parser rejects a run carrying them until then.
 - `src/cli/usage.ts`, on [usage reviews](/quest/m0/telemetry/usage-reviews.md)' reader of posted runs:
   - each seat's unique valid findings: findings on a multi-seat head that no other seat raised and that a later round fixed rather than refuted. Agent's recommendation: two seats raised the same finding when they name the same file and their lines lie within 3 of each other.
   - per level, the exploring arm against the first model's: first-round findings, fix rate, 7-day escapes, and cost.
   - Agent's recommendation: every 30 PRs reviewed at `XXL`, which are too rare for a daily readout, print each `XXL` seat's cost, unique valid findings, and escapes, for the maintainer to keep or change the panel.
 
-Tests: `parseReviews` with and without `level`, `explored`, and `skipped`, rejecting an unknown level or a malformed skip; a posted run carries what `Reviewed` holds; `quest usage` counts a finding two seats raised as unique to neither, and reports the exploring arm apart from the first model's.
+Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a finding two seats raised as unique to neither, and reports the exploring arm apart from the first model's.
 
 ## Waiting
 
@@ -45,7 +44,6 @@ Tests: `parseReviews` with and without `level`, `explored`, and `skipped`, rejec
 
 ## Required
 
-- [Consolidated calibration wire schemas](/quest/m0/telemetry/calibration-schemas.md) - adds the `ReviewRun` fields kixel.quest pins, where `level`, `explored`, and `skipped` belong
 - [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs into `quest usage`
 
 ## Related

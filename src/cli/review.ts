@@ -25,6 +25,8 @@ import {
 import { dirname, join, posix } from "node:path";
 
 import {
+	LEVELS,
+	type Level,
 	ALWAYS_HIGH,
 	type Class,
 	DEFAULT_CLASSES,
@@ -67,9 +69,7 @@ import {
 	type Asked,
 	CLASSIFIERS,
 	DEFAULT_SIZE,
-	LEVELS,
 	type Ladder,
-	type Level,
 	type Model,
 	REVIEWS,
 	explores,
@@ -625,10 +625,10 @@ interface State {
 	/** The maintainer's override of the branch's tier. */
 	override?: Override;
 	/**
-	 * The highest level a run on the branch reviewed at, below which no later run goes, `--new` included, and the open
-	 * PR it reviewed, if any: a later PR from a branch of the same name starts over.
+	 * The highest level a run on the branch reviewed at, below which no later run goes, `--new` included, the head it
+	 * last reviewed, and the open PR it reviewed, if any: a later PR from a branch of the same name starts over.
 	 */
-	floor?: { level: Level; pull?: PostedOn };
+	floor?: { level: Level; head: string; pull?: PostedOn };
 	/**
 	 * The outcomes a failed post carried, for the next post: kept for the branch rather than a session, so a run that
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
@@ -2625,7 +2625,9 @@ export function parseState(value: unknown): State {
 				["model", "paths"].includes(state.classified.value.by?.kind) &&
 				(state.classified.value.class === null || typeof state.classified.value.class === "string"))) &&
 		(state.floor === undefined ||
-			(LEVELS.includes(state.floor?.level) && (state.floor.pull === undefined || postedOn(state.floor.pull)))) &&
+			(LEVELS.includes(state.floor?.level) &&
+				typeof state.floor.head === "string" &&
+				(state.floor.pull === undefined || postedOn(state.floor.pull)))) &&
 		(state.override === undefined ||
 			(TIERS.includes(state.override?.tier) &&
 				TIERS.includes(state.override.from) &&
@@ -3090,12 +3092,17 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	const plan = (seated: Asked[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
 	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
+	const head = git(root, ["rev-parse", "HEAD"]);
 	const earned = saved?.floor;
-	const floor =
-		earned === undefined || (pull !== undefined && earned.pull !== undefined && !samePull(pull, earned.pull))
-			? LEVELS[0]
-			: earned.level;
-	const floorPull = pull ?? earned?.pull;
+	// The same PR as the one that earned it, by its number where both runs know it, as a checkout's own build does
+	// not, or else by the head descending from the one it reviewed, as `savedRounds` tells a remainder PR apart.
+	const samePR =
+		earned !== undefined &&
+		(pull !== undefined && earned.pull !== undefined
+			? samePull(pull, earned.pull)
+			: descends(root, earned.head, head));
+	const floor = samePR ? earned.level : LEVELS[0];
+	const floorPull = pull ?? (samePR ? earned.pull : undefined);
 	const levelAt = (size: Size, tier: Tier) => higher(reviewLevel(size, tier), floor);
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
@@ -3115,7 +3122,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		plan(fill(usable.ladder, usable.explore, (entry) => !avoided(entry)));
 	}
 
-	const head = git(root, ["rev-parse", "HEAD"]);
 	let mergeBase: string;
 	try {
 		mergeBase = git(root, ["merge-base", baseSha, head]);
@@ -3196,7 +3202,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		history,
 		...(pending.length > 0 && { pending }),
 		classified: { key: classified.key, value },
-		floor: { level: levelAt(sized.size, risk.tier), ...(floorPull !== undefined && { pull: floorPull }) },
+		floor: { level: levelAt(sized.size, risk.tier), head, ...(floorPull !== undefined && { pull: floorPull }) },
 		// A riskier change than the one the maintainer judged ends their override, unless it is riskier only up to the
 		// override's own tier, which agrees with it.
 		...(override !== undefined &&
@@ -3284,13 +3290,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: Asked) => down.get(entry.harness) ?? out.get(entry.model);
-	// The ladder's models that can run fill its seats left to right; each passed over before the last one seated is
-	// named once in the report, and too few left is an outage.
+	// The ladder's models that can run fill its seats; each that cannot is named once in the report, wherever it ranks,
+	// since vendor-first seating may try one ranked after the last seated, and too few left is an outage.
 	const seat = (): Asked[] => {
 		const seated = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry) && failed(entry) === undefined);
-		const eligible = ranked(lineup.ladder, lineup.explore).filter((entry) => !avoided(entry));
-		const through = seated.length < lineup.ladder.seats ? eligible.length : eligible.indexOf(seated.at(-1)!) + 1;
-		for (const each of eligible.slice(0, through)) {
+		for (const each of ranked(lineup.ladder, lineup.explore).filter((entry) => !avoided(entry))) {
 			const why = failed(each);
 			const same = (skip: Skip) =>
 				skip.harness === each.harness && skip.model === each.model && skip.effort === each.effort;

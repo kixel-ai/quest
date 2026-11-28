@@ -12,18 +12,10 @@ import {
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 
+import { type Asked, REVIEWS, explores, fill, higher, reviewLevel, weaker } from "../src/cli/models";
 import {
-	type Asked,
 	LEVELS,
 	type Level,
-	REVIEWS,
-	explores,
-	fill,
-	higher,
-	reviewLevel,
-	weaker,
-} from "../src/cli/models";
-import {
 	type Class,
 	DEFAULT_CLASSES,
 	REFERENCE_LINE,
@@ -1976,6 +1968,24 @@ fakes("a branch's level holds for its PR, and a later PR from a branch of the sa
 	expect(await at("XS", 8)).toBe("S");
 });
 
+fakes("a checkout's own build holds the level while the head descends from the one that earned it", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	// No PR is known, as for a checkout's own build, which never posts.
+	const at = async (size: Size) =>
+		(await review({ root: s.repo, size, fresh: true }, { env: process.env, queue: () => {} })).level;
+	expect(await at("L")).toBe("L");
+	write(s.repo, "src/lib.ts", "export const x = 3;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	expect(await at("S")).toBe("L");
+	// A remainder PR reuses the branch's name from the base, so it starts over.
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 5;\n");
+	git(s.repo, "commit", "-qam", "remainder");
+	expect(await at("S")).toBe("S");
+});
+
 /** The agy turns a run made, leaving out its status checks. */
 const neonTurns = (calls: Call[]) => calls.filter((call) => call.argv.includes("gemini-4-neon"));
 
@@ -2103,6 +2113,23 @@ agyFakes(
 		expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-astra high"]);
 	},
 );
+
+agyFakes("every XL reviewer that cannot run is reported, one ranked after the last seated included", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	// Opus and Fable are both at their limits, so Sol takes the Claude seat, though Fable ranks after it.
+	vi.stubEnv("FAKE_FAILS", "claude-opus-5-5,claude-fable-5-2");
+	vi.stubEnv("FAKE_LIMITED", "reset");
+	const out = await quest("--root", s.repo, "review", "--size", "L");
+	expect(out.code, out.stderr).toBe(0);
+	expect(reviewersOf(out.stdout)).toEqual([
+		"reviewer codex gpt-6.2-astra high",
+		"reviewer agy gemini-4-neon medium second",
+		"reviewer codex gpt-6.2-sol xhigh third",
+	]);
+	expect(out.stdout).toMatch(/\nskipped claude claude-opus-5-5 high usage limit[^\n]*\n/);
+	expect(out.stdout).toMatch(/\nskipped claude claude-fable-5-2 medium usage limit[^\n]*\n/);
+});
 
 agyFakes("a quarter of PRs skip the level's first model, the same one every round", async () => {
 	const s = setup();

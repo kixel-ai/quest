@@ -10,6 +10,7 @@ import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 
 
 import { description } from "../../package.json";
 import {
+	LEVELS,
 	AUDITS,
 	type Doc,
 	type RankedQuest,
@@ -88,7 +89,6 @@ import {
 	type Model,
 	SPLITTERS,
 	SPLIT_CHECKERS,
-	LEVELS,
 	REVIEWS,
 	WRITERS,
 	questWriters,

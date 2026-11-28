@@ -2,7 +2,7 @@
 
 ## Goal
 
-Add a manual, read-only `quest audit-pr` command (distinct from `quest audit`, which prints shipped repository audit definitions) that audits merged PRs after the fact using frontier models — alternating `gemini-4-neon` (`high` via `agy`) and `gpt-6.2-astra` (`high` via `codex`) with a ~10% overlap sample to calibrate inter-auditor agreement — and posts structured, attributed 0–10 ratings to Kixel Quest's immutable R2 raw log via `quest/core`'s `AuditRecord` schema ([Consolidated calibration wire schemas](/quest/m0/telemetry/calibration-schemas.md)):
+Add a manual, read-only `quest audit-pr` command (distinct from `quest audit`, which prints shipped repository audit definitions) that audits merged PRs after the fact using frontier models — alternating `gemini-4-neon` (`high` via `agy`) and `gpt-6.2-astra` (`high` via `codex`) with a ~10% overlap sample to calibrate inter-auditor agreement — and posts structured, attributed 0–10 ratings to Kixel Quest's immutable R2 raw log via `quest/core`'s `AuditRecord` schema ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006)):
 
 - **Original quest plan quality (0–10):** was the plan clear, well-scoped, and accurate, or did an underspecified/bad plan force the writer to guess?
 - **Every decision made (0–10 each):** attributed to the writer, reviewer, advisor, or coordinator (model, effort, arm), recording whether the decision was good, whether it was pressured by a reviewer, whether it was surfaced for approval or hidden, and whether it should have asked the maintainer.
@@ -22,7 +22,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + adopting Fable's
 - Concurrency & dedupe? ✅ Single-operator manual command: dedupe by re-reading `GET /audits` immediately before each PR's model run plus idempotent `POST /audits` keyed on `(repo, pr, auditor, mergeSha)`, accepting a bounded double-spend if the maintainer accidentally overlaps two hosts (rejected: `POST /audits/claim` distributed leases; lease renewal and ownership fencing tokens).
 - Auditor models & blinding? ✅ Alternate `gemini-4-neon` (`high` via `agy`) and `gpt-6.2-astra` (`high` via `codex`), with a ~10% overlap sample audited by both, plus `--harness`/`--model`/`--effort` overrides (used by [Historical Astra audit and model/effort ranking](/quest/m0/audit-pr-backfill.md)). Blind writer and reviewer model names inside the audit bundle so Neon and Astra do not grade their own vendors knowingly, while preserving full model/effort/arm attribution in the stored `AuditRecord` (rejected: Neon-only with Astra fallback; unblinded model names in the audit prompt).
 - Execution mode? ✅ Manual `quest audit-pr` CLI command for now ("Let's keep it manual for right now"), posting structured 0–10 records to Kixel Quest's R2 raw log (rejected: always-on host polling daemon now; post-merge merge-queue hook).
-- Missed findings & storage? ✅ Record `missedFindings[]` and `recommendations[]` alongside plan/decision/finding scores in `AuditRecord` (`quest/core` schema consolidated in [calibration-schemas.md](/quest/m0/telemetry/calibration-schemas.md)); Kixel Quest surfaces low-scoring PRs (e.g., any plan or decision `< 6`, or an unflagged consequential decision) in its inbox/digest for maintainer calibration review, and the maintainer's agree/disagree responses anchor auditor validity.
+- Missed findings & storage? ✅ Record `missedFindings[]` and `recommendations[]` alongside plan/decision/finding scores in `AuditRecord` (`quest/core` schema consolidated in [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006)); Kixel Quest surfaces low-scoring PRs (e.g., any plan or decision `< 6`, or an unflagged consequential decision) in its inbox/digest for maintainer calibration review, and the maintainer's agree/disagree responses anchor auditor validity.
 
 Recommended, for the implementer to confirm:
 
@@ -41,6 +41,7 @@ Recommended, for the implementer to confirm:
     - Under **automatic** auditor selection (no `--harness`/`--model` override), skip any PR that already has a stored audit for its `mergeSha` from **any** auditor, unless the PR falls in the 10% overlap sample **and** has no stored audit yet from the effective auditor that will actually run (after any outage/limit fallback). This ensures default runs never re-audit Astra-backfilled PRs at Neon price and never re-run already-completed overlap legs or duplicate a fallback auditor.
     - Under **explicit** auditor selection (`--harness`/`--model`, such as the Astra backfill), skip only if **that requested auditor** already has a stored audit for `mergeSha`, so an earlier Neon audit never leaves a gap in an explicit Astra backfill and a paused/resumed backfill skips already-completed Astra PRs (overlap-sample PRs included); if that requested auditor is unavailable, leave the PR pending rather than falling back.
     - `POST /audits` remains idempotent on `(repo, pr, auditor, mergeSha)`.
+- **Test–retest key:** `AuditRecord`'s identity in `quest/core` is repository, PR, auditor harness, model, and effort, and merge SHA, so a same-model repeat on one merge replaces the first audit. Run the repeat sample at another effort, or change the key in `quest/core` and `kixel-ai/kixel.quest` together before posting repeats.
 - **Validity & calibration metrics (`quest usage` readout):**
   - Record `rulesVersion` (prompt/rules git blob or version tag active at merge) and `auditPromptVersion` on every `AuditRecord`.
   - Report: same-vendor score delta (comparing auditor scores on same-vendor vs. other-vendor writers/reviewers despite blinding), a small test–retest repeat sample (e.g., 2% re-audited by the same model), audit overall score vs. 7-day escapes, inter-auditor agreement on the 10% overlap sample, and maintainer agree/disagree anchor rate on surfaced low-scoring audits.
@@ -50,11 +51,10 @@ Tests: deterministic qualifying filter (100% non-trivial and unknown size/tier; 
 
 ## Waiting
 
-- kixel-ai/kixel.quest: pins the consolidated `quest/core` commit from [Consolidated calibration wire schemas](/quest/m0/telemetry/calibration-schemas.md) and deploys `POST /audits` (idempotent on `(repo, pr, auditor, mergeSha)`), `GET /audits`, `"auditing"` in `ROLES`, and R2 raw-log storage. Check that `kixel-ai/kixel.quest`'s `src/` routes `POST /audits` and `GET /audits` and includes `"auditing"` in `ROLES`.
+- kixel-ai/kixel.quest: pins the `quest/core` commit that merged [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) and deploys `POST /audits` (idempotent on `(repo, pr, auditor, mergeSha)`), `GET /audits`, `"auditing"` in `ROLES`, and R2 raw-log storage. Check that `kixel-ai/kixel.quest`'s `src/` routes `POST /audits` and `GET /audits` and includes `"auditing"` in `ROLES`.
 
 ## Required
 
-- [Consolidated calibration wire schemas](/quest/m0/telemetry/calibration-schemas.md) - defines `AuditRecord` and `"auditing"` in `quest/core`
 - [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads posted review rounds and findings across hosts for each audited PR
 
 ## Related
