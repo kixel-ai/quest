@@ -167,7 +167,38 @@ export {
 	parseUpload,
 } from "./record";
 export {
+	DECISION_CATEGORIES,
+	type DecisionCategory,
+	type DecisionActor,
+	type DecisionRecord,
+	type DecisionUpload,
+	type DisputeOutcome,
+	type MaintainerLoad,
+	DECISION_OUTCOMES,
+	type DecisionOutcome,
+	DISPUTE_RULERS,
+	type DisputeRuler,
+	decisionKey,
+	parseDecisions,
+} from "./decisions";
+export {
+	AUDIT_SEVERITIES,
+	type AuditedDecision,
+	type AuditedFinding,
+	type AuditRecord,
+	type AuditSeverity,
+	type AuditUpload,
+	type Bundle,
+	type BundleLabel,
+	type MissedFinding,
+	type Recommendation,
+	auditKey,
+	parseAudits,
+} from "./audits";
+export {
 	type FindingOutcome,
+	type PostedDispute,
+	type PostedEscalation,
 	type PostedFinding,
 	type PostedRisk,
 	type PostedRound,
