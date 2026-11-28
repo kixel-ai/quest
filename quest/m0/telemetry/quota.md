@@ -17,9 +17,13 @@ What the deployed `/quota` endpoint (`src/quota.tsx` there) does with an upload:
 
 So the sender queues each sample through an outage and a 503, and drops samples older than a week, which bounds the queue by time alone. It treats a 403 as final, dropping that upload rather than retrying it, since only a change in the person's push access clears it. A 401 is `quest login`'s to fix, reported as the sender reports a refused record.
 
-Recommended: land the upload's shape and parser in `quest/core` beside the other posts, per the [epic](/quest/m0/telemetry/README.md)'s rule that the Worker imports every post's shape from here; moving the Worker's parser in `src/quota.tsx` onto it is a follow-up for kixel-ai/kixel.quest.
+Decided 2026-11-28 (maintainer, from CodeRabbit's review of [#1004](https://github.com/kixel-ai/quest/pull/1004#discussion_r4728896325)): ✅ the upload's shape and parser land in `quest/core` first, moved there from the Worker's `src/quota.tsx` by Kixel Quest's side in a PR that sends nothing, and the Worker imports them at a pinned commit, as the [epic](/quest/m0/telemetry/README.md) requires of every post; this sender then sends that shape rather than defining it (rejected: the sender defining the shape here with the parser move as a later follow-up, which lets sender and server drift).
 
-Tests, with a mocked clock: the sender samples once an hour; a sample queued through an outage posts later with its original `at`; one older than a week is dropped; a 503 keeps the queue; a 403 drops the upload; and the posted body matches what the Worker's parser accepts.
+Tests, with a mocked clock: the sender samples once an hour; a sample queued through an outage posts later with its original `at`; one older than a week is dropped; a 503 keeps the queue; a 403 drops the upload; and the posted body passes `quest/core`'s parser.
+
+## Waiting
+
+- kixel-ai/kixel.quest: moves the Worker's `/quota` upload parser from `src/quota.tsx` into `quest/core` in kixel-ai/quest, in a PR that sends nothing, and deploys the Worker importing it at a pinned commit. Check that `quest/core` exports the upload's shape and parser and kixel.quest's `src/quota.tsx` imports them from `quest/core`.
 
 ## Related
 
