@@ -6,6 +6,8 @@
 
 - `PullRequest` in `src/core/forge.ts`, today `{ owner, repo, number: number }`, and the other PR shapes there that carry a `number`, on every `/forge/*` request and answer;
 - records' `pulls` in `src/core/record.ts`, today `number[]`;
+- review posts in `src/core/reviews.ts`, the runs and finding outcomes `quest review` sends to `POST /reviews`, so a passing review of a hosted PR is recorded for landing;
+- breakages in `src/core/breakage.ts`, whose culprit `number` and `fix` are numbers today, and `quest usage`, which reads a hosted culprit through Kixel Quest's forge rather than GitHub;
 - the `## Caused by` parser, `culprits()` in `src/cli/breakage.ts`, which also accepts `[owner/repo#k<n>](https://kixel.quest/<owner>/<repo>/pull/k<n>)`, in a culprit and in `replaces`;
 - the PR argument of `quest merge`, `status`, `wait`, and every other command that takes one (`locate()` in `src/cli/forge.ts`): a hosted PR's URL, `https://kixel.quest/<owner>/<repo>/pull/k<n>`, or a bare `k<n>`.
 
@@ -26,7 +28,7 @@ Recommended:
 
 Found 2026-11-28: `quest` neither writes nor parses a `Reverts owner/repo#N` line; only kixel.quest's `forge.reverted` does, so `Reverts owner/repo#k<n>` is the Worker's work, not this quest's.
 
-Tests: each PR shape, a record's `pulls`, and the PR argument accept a number and a `k<n>`, and refuse `k0`, `k`, `042`, `K42`, and `k4.2`; `culprits()` reads a hosted culprit and a hosted `replaces`, and a GitHub one still parses; a GitHub PR is serialized exactly as before, as a differential check against today's fixtures; `GitHubForge` refuses a `k<n>`.
+Tests: each PR shape, a record's `pulls`, and the PR argument accept a number and a `k<n>`, and refuse `k0`, `k`, `042`, `K42`, and `k4.2`; `culprits()` reads a hosted culprit and a hosted `replaces`, and a GitHub one still parses; a GitHub PR is serialized exactly as before, as a differential check against today's fixtures; `GitHubForge` refuses a `k<n>`; a passing review of a hosted PR posts and counts for its head; and a GitHub fix naming a hosted culprit in a paired repository is sent as a breakage and attributed to that culprit in `quest usage`.
 
 ## Related
 
