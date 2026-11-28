@@ -38,7 +38,7 @@ Recommended, for the implementer to confirm:
   `"third"` rounds yet. Checked 2026-11-28: kixel.quest pins `quest` at
   `a8b9e776d`, whose `SEATS` includes `"third"`, and has deployed it since, so
   clients may post `seat: "third"` with no new `kixel.quest` wire change.
-  (Cross-host `rung` persistence in `POST /reviews` is handled by
+  (Cross-host `level` persistence in `POST /reviews` is handled by
   [Score-progress and dispute stall detection](/quest/m0/advise-stop.md); this
   quest enforces the monotonic rung floor from local `.git/quest/review/` state
   immediately.)
@@ -71,7 +71,7 @@ case-insensitive filesystem, `--accept` requiring all 3 seats on rungs `5`–`6`
 
 ## Related
 
-- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps PRs up this ladder on stall and persists `rung` cross-host
+- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps PRs up this ladder on stall and persists `level` cross-host
 - [Historical Astra audit and model/effort ranking](/quest/m0/audit-pr-backfill.md) - calibrates Fable, Astra, and Neon cost/quality on these rungs
 - [Routing evidence](/quest/m0/routing-evidence/README.md) - tracks per-rung
   findings, fix rate, spend, and escapes
