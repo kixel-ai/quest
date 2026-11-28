@@ -37,8 +37,7 @@ function write(dir: string, files: Record<string, string>): void {
 
 /**
  * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
- * runs its command in a dev shell and whose `eval` prints the derivation `$STUB_SHELL` and the JSON identity `$STUB_ID`
- * (default null) of the shell it enters, and a `cargo` whose `metadata` prints the
+ * runs its command in a dev shell and whose `eval` prints the derivation `$STUB_SHELL` of the shell it enters, and a `cargo` whose `metadata` prints the
  * file `$STUB_METADATA` names, each logging its arguments.
  */
 function stubs(): { bin: string; log: string } {
@@ -50,7 +49,7 @@ function stubs(): { bin: string; log: string } {
 		join(bin, "nix"),
 		script(
 			[
-				`if [ "$1" = eval ]; then printf '{"drv":"%s","id":%s}' "\${STUB_SHELL:-/nix/store/stub-shell.drv}" "\${STUB_ID:-null}"; exit 0; fi`,
+				`if [ "$1" = eval ]; then printf '"%s"' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				"shift 3",
 				'IN_NIX_SHELL=impure exec "$@"',
@@ -696,23 +695,18 @@ test.runIf(posix)("a Cargo task runs once per crate, and reruns only the crates 
 	// Another dev shell reruns every crate.
 	expect(ran(await go({ STUB_SHELL: "/nix/store/other-shell.drv" }))).toHaveLength(3);
 
-	// An entered shell with the identity of the one `nix develop` enters now runs cargo and each crate directly.
-	const entered = { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir, STUB_ID: '"toolchain-1"' };
+	// Inside the entered dev shell, cargo and each keyed crate still run in the shell the digests name, whose
+	// variables a cleared environment would otherwise lose; without the cache both run directly.
+	const entered = { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir };
 	const develops = (out: { log: string[] }) => out.log.filter((line) => line.startsWith("nix develop"));
 	write(dir, { "b/src/lib.rs": "fn b() { 1 }" });
-	const direct = await go({ ...entered, QUEST_DEV_SHELL_ID: "toolchain-1" });
-	expect(ran(direct)).toEqual(["test:b | testing b"]);
-	expect(develops(direct)).toEqual([]);
-	// One of another toolchain, as after an edit to a Nix file the flake imports, and one that is not
-	// `quest.lib.mkFlake`'s, which exports no identity, enter `nix develop` for cargo and each crate that runs.
-	const develop = [
+	expect(develops(await go(entered))).toEqual([
 		`nix develop ${dir} --command cargo metadata --locked --all-features --format-version 1`,
 		`nix develop ${dir} --command bash -eo pipefail -c echo "testing $QUEST_CRATE"`,
-	];
-	write(dir, { "b/src/lib.rs": "fn b() { 2 }" });
-	expect(develops(await go({ ...entered, QUEST_DEV_SHELL_ID: "toolchain-0" }))).toEqual(develop);
-	write(dir, { "b/src/lib.rs": "fn b() { 3 }" });
-	expect(develops(await go({ ...entered, STUB_ID: "null" }))).toEqual(develop);
+	]);
+	const uncached = await runIn(dir, { all: true, cache: false }, { ...env, ...entered });
+	expect(ran(uncached)).toHaveLength(3);
+	expect(develops(uncached)).toEqual([]);
 });
 
 test.runIf(posix)(
@@ -743,8 +737,8 @@ test.runIf(posix)(
 		write(dir, { "src/a": "2" });
 		expect(ran(await go())).toContain("test  | built");
 		expect(ran(await go({ cache: false }))).toContain("test  | built");
-		// Inside a dev shell with no identity matching the flake's, every Nix task, the build the cached task reads
-		// included, still runs in the shell the digests name.
+		// Inside the dev shell, the cached task and the build it reads still run in the shell the digests name, while
+		// lint, which no digest keys, runs directly.
 		write(dir, { "src/a": "3" });
 		const inside = await runIn(
 			dir,
@@ -754,7 +748,6 @@ test.runIf(posix)(
 		expect(ran(inside)).toContain("test  | built");
 		expect(inside.log.filter((line) => line.startsWith("nix develop")).sort()).toEqual([
 			`nix develop ${dir} --command bash -eo pipefail -c cat out/build; echo '<testsuites/>' > out/junit.xml`,
-			`nix develop ${dir} --command bash -eo pipefail -c echo linted`,
 			`nix develop ${dir} --command bash -eo pipefail -c mkdir -p out; echo built > out/build`,
 		]);
 
@@ -766,6 +759,40 @@ test.runIf(posix)(
 		// A cache another user can write is refused, since every pass in it is trusted.
 		chmodSync(join(env.XDG_CACHE_HOME, "quest", "tasks"), 0o777);
 		await expect(go()).rejects.toThrow("must belong to this user and be writable by no one else");
+	},
+);
+
+test.runIf(posix)(
+	"a cached task and what it runs after see only the variables their digests key, and others keep the caller's",
+	async () => {
+		const show = 'echo "$NAME flags=${RUSTFLAGS-unset} secret=${SECRET-unset} home=${HOME-unset}"';
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": [
+				`[tasks.build]\ntier = "pr"\nrun = '${show.replace("$NAME", "build")}'\n`,
+				`[tasks.test]\ntier = "pr"\nrun = '${show.replace("$NAME", "test")}'\nafter = ["build"]\n`,
+				`[tasks.lint]\ntier = "pr"\nrun = '${show.replace("$NAME", "lint")}'\ncache = false\n`,
+			].join(""),
+		});
+		const env = { XDG_CACHE_HOME: tempDir(), HOME: "/home/someone", SECRET: "hidden" };
+		const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
+		expect(ran(await go())).toEqual([
+			"build | build flags=unset secret=unset home=/home/someone",
+			"lint  | lint flags=unset secret=hidden home=/home/someone",
+			"test  | test flags=unset secret=unset home=/home/someone",
+		]);
+		// A variable the digest leaves out reaches neither, so the pass holds; a carried one is not keyed.
+		expect(ran(await go({ SECRET: "other", HOME: "/home/other" }))).toEqual([
+			"build | build flags=unset secret=unset home=/home/other",
+			"lint  | lint flags=unset secret=other home=/home/other",
+		]);
+		// A keyed one misses the pass recorded without it, and reaches both.
+		expect(ran(await go({ RUSTFLAGS: "-D warnings" }))).toEqual([
+			"build | build flags=-D warnings secret=unset home=/home/someone",
+			"lint  | lint flags=-D warnings secret=hidden home=/home/someone",
+			"test  | test flags=-D warnings secret=unset home=/home/someone",
+		]);
+		expect((await go({ RUSTFLAGS: "-D warnings" })).stderr).toContain("quest: cached (hit) test\n");
 	},
 );
 

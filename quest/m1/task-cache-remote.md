@@ -13,7 +13,7 @@
 
 Decided 2026-11-27 (maintainer, `/quest-run`): the m0 client half landed first with a per-host cache, and this quest adds the remote half (see the [CI epic](/quest/m0/ci/README.md)).
 
-- Send the m0 digest unchanged: it covers the dev shell's derivation, run script, environment, report paths, OS and CPU, the tasks run first, and Git blob ids under paths from the repository root, so two checkouts of the same content on the same toolchain agree.
+- Send the m0 digest unchanged: it covers the dev shell's derivation, run script, environment, the caller's keyed variables (the only ones a cached task sees), report paths, OS and CPU, the tasks run first, and Git blob ids under paths from the repository root, so two checkouts of the same content on the same toolchain agree.
 - Prove trust with a runner credential from Kixel Quest, not a person's `quest login` token, which cannot show that the run built reviewed code.
 - Keep `--no-cache` and `cache = false` bypassing the remote cache as they bypass the local one.
 
@@ -22,10 +22,6 @@ Tests: against a mocked Kixel Quest, a trusted run uploads a miss's pass, a seco
 ## Waiting
 
 - kixel-ai/kixel.quest: the task-result lookup and upload endpoints its `quest/m1/ci/task-cache.md` plans, which wait on its runner credential in `quest/m1/ci/runner.md`; check that quest file is gone and the endpoints are documented.
-
-## Required
-
-- [A cached task pass covers the environment the task ran with](/quest/m0/ci/task-cache-environment.md) - a digest that covers what reaches the task, before other hosts trust it
 
 ## Related
 

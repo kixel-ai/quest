@@ -131,19 +131,11 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 	return `${cpu}-${os}`;
 }
 
-/** The shell `nix develop` enters for a flake. */
-export interface DevShell {
-	/** The store path of its derivation, which pins every tool a Nix task runs with. */
-	derivation: string;
-	/** What `quest.lib.mkFlake`'s shell of this toolchain exports as `QUEST_DEV_SHELL_ID`; null for any other shell. */
-	identity: string | null;
-}
-
 /**
- * The shell `nix develop` enters for the flake at `top`, trying the outputs it tries in its order. Evaluating it costs
- * a few seconds, which a run pays once.
+ * The store path of the derivation of the shell `nix develop` enters for the flake at `top`, which pins every tool a
+ * Nix task runs with, trying the outputs it tries in its order. Evaluating it costs a few seconds, which a run pays once.
  */
-export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevShell {
+export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): string {
 	const system = nixSystem();
 	const outputs = [
 		`devShells.${system}.default`,
@@ -152,8 +144,7 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const apply = "d: { drv = d.drvPath; id = d.questShell or null; }";
-		const result = spawnSync(nix, ["eval", "--json", `${top}#${output}`, "--apply", apply], {
+		const result = spawnSync(nix, ["eval", "--json", `${top}#${output}.drvPath`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
@@ -161,9 +152,8 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		});
 		if (result.error) throw result.error;
 		if (result.status === 0) {
-			const { drv, id } = JSON.parse(result.stdout) as { drv: unknown; id: unknown };
-			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv) && (id === null || typeof id === "string"))
-				return { derivation: drv, identity: id };
+			const drv = JSON.parse(result.stdout) as unknown;
+			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv)) return drv;
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
 		throw new Error(
