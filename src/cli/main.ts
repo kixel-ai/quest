@@ -92,6 +92,8 @@ import {
 	WRITERS,
 	questWriters,
 	writerAt,
+	ADVISORS,
+	type AskHarness,
 } from "./models";
 import { canonicalModel } from "./models-record";
 import {
@@ -99,12 +101,14 @@ import {
 	ReviewOutageError,
 	type Started,
 	ReviewerUnavailableError,
+	UnansweredError,
 	ask,
 	review,
 	nextStep,
 	roundLines,
 } from "./review";
-import { type Recorded, pullModels, recordRounds, requirePosting } from "./review-record";
+import { type Recorded, pullBody, pullModels, recordRounds, requirePosting } from "./review-record";
+import { AdviseCapError, advise, adviceLines, unavailable } from "./advise";
 import {
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_HOOKS,
@@ -176,12 +180,28 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			warn(line);
 		},
 	});
-	const claimDependencies = (): ClaimDependencies => ({
-		github: () => gitHubDependencies(warn),
-		forge: (repository) => forgeFor(repository, forgeDependencies()),
+	/** `deps` with its waits and requests ended by `signal`, so an interrupt stops a lookup backing off at once. */
+	const cancellable = <D extends { fetch: typeof fetch; sleep(milliseconds: number): Promise<unknown> }>(
+		deps: D,
+		signal: AbortSignal | undefined,
+	): D =>
+		signal === undefined
+			? deps
+			: {
+					...deps,
+					fetch: ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+						deps.fetch(input, {
+							...init,
+							signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+						})) as typeof fetch,
+					sleep: (milliseconds: number) => sleep(milliseconds, undefined, { signal }),
+				};
+	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
+		github: () => cancellable(gitHubDependencies(warn), signal),
+		forge: (repository) => forgeFor(repository, cancellable(forgeDependencies(), signal)),
 		kixel: {
 			hosted: (url) => hostedRepository(kixelUrl(process.env), url),
-			forge: (repository) => hostedForge(repository, forgeDependencies()),
+			forge: (repository) => hostedForge(repository, cancellable(forgeDependencies(), signal)),
 		},
 		warn,
 	});
@@ -296,10 +316,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"through nix develop --command. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
 				"and nix outside that dev shell or while the run uses the cache.\n\n" +
-				"A task that passes must write the junit and metrics files it declares, and metrics must hold a JSON " +
-				"object; --report copies them to <dir>/<task>/junit.xml and <dir>/<task>/metrics.json, where <dir> " +
-				"must not exist yet. A failed task skips the tasks after it, and with --fail-fast also stops every " +
-				"running task. Exits 1 when a task fails.\n\n" +
+				"A task that passes must write the junit and metrics files it declares; --report copies them to " +
+				"<dir>/<task>/junit.xml and <dir>/<task>/metrics.json, where <dir> must not exist yet. Each must pass " +
+				"Kixel Quest's reader: UTF-8 JUnit XML whose root is testsuites or testsuite, with no DTD and a named " +
+				"testcase only inside a testsuite, and metrics of units and a non-empty list of samples in the " +
+				"Bencher Metric Format. A malformed report is named, left out of --report, and fails the run, while " +
+				"its task passes uncached, so the tasks after it run. A failed task skips the tasks after it, and " +
+				"with --fail-fast also stops every running task. Exits 1 when a task fails or a report is " +
+				"malformed.\n\n" +
 				"A task with cargo = true runs once per crate of the Cargo workspace at the repository root, which " +
 				"cargo metadata --locked --all-features lists, with QUEST_CRATE naming the crate, one crate at a " +
 				"time; its reports copy to <dir>/<task>/<crate>/.\n\n" +
@@ -884,7 +908,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reviewer's latest review, marked current or stale against the head; a checkpoint line per bot " +
 				"reviewer that approves or requests changes, its round, and its review, when that review is of the " +
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
-				"where /quest-review stops for the user's decision; a reacted:<content> line per " +
+				"where /quest-review stops, asks quest advise once, and hands the PR back unless the advice applies; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and last, " +
 				"for an open PR, a duplicate line per quest it adds that another open PR also adds, at the same path or under the same title " +
@@ -1466,7 +1490,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
-				"ANTHROPIC*, CODEX_* (except CODEX_HOME), OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, " +
+				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, " +
 				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's. " +
 				"--advisor turns on Claude Code's advisor tool with that model, setting CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1, " +
 				"without which Claude Code drops the tool silently on an account its rollout has not reached; it is refused for Codex.\n\n" +
@@ -1652,7 +1676,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
 				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR whose every Implementer line names the same arm, cohort, harness, model, effort (unknown matching any), and advisor, as (arm B, cohort advisor-2026-11, advisor claude-opus-5-5), under its first line's writer with the spend of every session on it, its advisor's included, local reviewers by size, harness, model, effort, and shadow or second, with their " +
-				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same for each RISK.md ## Automatic class the classifiers named, with how many were low, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; incident <id>), either part alone allowed, and how long after the culprit merged the fix opened. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same for each RISK.md ## Automatic class the classifiers named, with how many were low, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting open fixes and a closed fix a later one replaces, by its incident or replaces link, at the closed fix's opening. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
@@ -1735,20 +1759,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 	program
 		.command("logout")
-		.summary("Remove this host's Kixel Quest token")
+		.summary("Revoke and remove this host's Kixel Quest token")
 		.description(
-			`Remove the token quest login stored for Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} ` +
-				"names) from this host, after removing the two credential.<url>/.helper entries quest login wrote to the " +
-				"global git config; a git config it cannot write fails the command and keeps the token. Kixel Quest " +
-				"still takes the token until it is revoked on its Tokens page.",
+			`Revoke the token quest login stored for Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} ` +
+				"names) at its /login/revoke, so it stops working at once, then remove the two credential.<url>/.helper " +
+				"entries quest login wrote to the global git config and the token from this host. A refused revoke or a " +
+				"git config it cannot write fails the command and keeps the token, so running it again retries.",
 		)
 		.action(() => {
-			const { url, removed } = logout(process.env);
-			print(
-				removed
-					? `removed this host's token for ${url}; revoke it at ${url}/tokens`
-					: `this host held no token for ${url}`,
-			);
+			settle(logout({ env: process.env, fetch: globalThis.fetch }), ({ url, removed }) => {
+				print(
+					removed ? `revoked and removed this host's token for ${url}` : `this host held no token for ${url}`,
+				);
+			});
 		});
 
 	program
@@ -1782,7 +1805,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"transcript not labeled yet with a category of work, and about one part in ten is labeled again by " +
 				`${SPLIT_CHECKERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ")}; the record's split sums each ` +
 				"category's time, less its timed waits, and tokens, with a line on what went wrong. Only the categories and " +
-				"notes leave the host. A session no model could label is sent without its split, and the next stop says why. " +
+				"notes leave the host, except for a person who agreed at quest login to upload transcripts: each sent session's " +
+				"transcript is then uploaded gzipped too, and again only once it, the sign-in, or its repository changes. A session no model could label is sent without its split, and the next stop says why. " +
 				"Exactly one sender runs per user, " +
 				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",
 		)
@@ -1948,7 +1972,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		return `rung ${index} (${cells}): ${rung.reviewers.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(joiner)}`;
 	}).join("; ");
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
-	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
+	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
 	const reviewFailure = (error: unknown): number => {
 		const outage = error instanceof ReviewerUnavailableError || error instanceof ReviewOutageError;
 		if (error instanceof ReviewInputError || outage) {
@@ -2037,7 +2061,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`${classifiers}, reads the diff and the base's RISK.md, if any, which says what is customer-facing, ` +
 				"in one read-only turn and replies with a tier and its reason. One that is logged out, whose login the " +
 				"API rejects, or at its usage limit passes the turn to the next; when none is left, the run fails on the " +
-				"limit that resets first if every one whose CLI is installed hit its own, else as a usage error naming why each failed. A later round on the same head, base " +
+				"limit that resets first if every one whose CLI is installed hit its own, else as an outage naming why each failed when none could run, and otherwise as a usage error. A later round on the same head, base " +
 				"RISK.md, and built-in defaults reuses the tier unless --new. Reviewers never judge it. " +
 				"A change that adds or changes a line under quest/, a new quest or a move included, is at least medium whatever " +
 				"RISK.md says, since agents start that work unattended: the classifier may answer only medium or high and is offered no class. " +
@@ -2061,7 +2085,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
 				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
 				"`next decide` when a reviewer's third or later round still reports findings, to stop until the user picks " +
-				"fixing them as recommended, accepting them, or dropping the PR, `next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
+				"fixing them as recommended, accepting them, or dropping the PR, unless quest advise, which the author runs " +
+				"once first, prints `next apply`, which it follows with a `Design change:` PR comment and a quest review --new " +
+				"round, `next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
 				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun src/cli/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
@@ -2081,7 +2107,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub and Kixel Quest, it prints `record skipped: <why>` and changes nothing.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
-				"or a checkout that cannot be reviewed, 3 when no eligible reviewer could run, each not installed, logged " +
+				"or a checkout that cannot be reviewed, 3 when no eligible reviewer or no classifier could run, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
 				"refuses, or a status GitHub refuses. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
 				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A usage limit of the only " +
@@ -2277,6 +2303,120 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						return reviewFailure(error);
 					},
 				);
+			},
+		);
+
+	const advisorList = ADVISORS.map((entry) => `${entry.harness} ${entry.model} ${entry.effort}`).join(", then ");
+	program
+		.command("advise")
+		.summary("Ask a stronger model, read-only, for a fresh approach when stuck on a branch")
+		.description(
+			"Ask a stronger model for a fresh approach to the checkout's committed branch, for an agent that is stuck, " +
+				"such as a review that keeps raising findings or an implementation loop that does not converge; not for " +
+				"routine work or a broken environment. The question says what the agent tried and where it is stuck; - " +
+				"reads it from stdin. The advisor also gets the quest file the branch names, the open PR's body, the review " +
+				"rounds saved for the branch, and the base's agent instructions in place of the checkout's, and is asked " +
+				"to compare two or three approaches, such as patching, redesigning, or dropping the change, and recommend " +
+				"one, with a verdict: revise the PR, however far, accept the review's open findings, or drop the PR. " +
+				"--limit passes an explicit limit the caller's request states, such as fix the packaging only, and the " +
+				"advisor says whether its recommendation goes past it. The output ends with a `next` line: `next apply` " +
+				"for a revision within the limit, which a caller whose task lets it edit and push the PR applies, posting a " +
+				"`Design change:` PR comment and reviewing it with quest review --new; else `next decide`, handing the PR " +
+				"back for the maintainer's pick, for advice to drop the PR, advice past the limit, or advice to accept the " +
+				"findings, which quest review --accept would still record as the maintainer's.\n\n" +
+				`The first advisor that can run answers: ${advisorList}. One that is not installed, logged out, at its ` +
+				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
+				"not fit the schema. --harness asks only that advisor, at its listed model and effort unless --model or " +
+				"--effort replaces them. Each runs read-only as `quest review` runs its reviewers: Claude Code and Codex " +
+				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
+				"an export of the head and the change's diff from a private directory outside any repository, past deny " +
+				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
+				"rules case-sensitively, so a host whose path to that directory matches names case-insensitively, as " +
+				"macOS's default volume, passes it over. It runs agy on the user's own Antigravity login with no " +
+				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
+				"Each PR gets one answered call, as does each line of history on a branch with no PR, and one call runs on a branch at a time: a second refuses before any advisor runs, naming the first's time " +
+				"and model, unless --force. Every call is kept under the clone's common Git directory in quest/advise/, " +
+				"with each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +
+				"reported, priced at the model's API list rate, or marked incomplete where no rate is known. Each " +
+				"session is queued for Kixel Quest with role advising, and `quest usage` counts it so.\n\n" +
+				"Exits 0 with the advice, 1 when the branch was already advised or on another failure, 2 on a usage " +
+				"error, and 3 when no advisor could run.",
+		)
+		.argument("<question...>", "What you tried and where you are stuck; - reads it from stdin")
+		.option("--base <remote/branch>", "Base branch the change is against (default: origin's default branch)")
+		.option(
+			"--branch <name>",
+			"Branch whose quest, PR, and saved rounds the checkout's HEAD stands for, instead of the checked-out one or its upstream",
+		)
+		.option("--force", "Ask again on a branch that was already advised")
+		.option("--limit <text>", "An explicit limit the request you work on states, such as fix the packaging only")
+		.addOption(new Option("--harness <name>", "The only advisor to ask").choices(ADVISORS.map((e) => e.harness)))
+		.option("--model <model>", "Model --harness's advisor runs instead")
+		.option("--effort <level>", "Reasoning effort --harness's advisor runs at instead, never max", effortLevel)
+		.action(
+			(
+				words: string[],
+				options: {
+					base?: string;
+					branch?: string;
+					force?: boolean;
+					harness?: AskHarness;
+					model?: string;
+					effort?: string;
+					limit?: string;
+				},
+			) => {
+				const question = words.length === 1 && words[0] === "-" ? readFileSync(0, "utf8") : words.join(" ");
+				// An interrupt stops the PR lookup and the running advisor, whose CLI it also reaches, and asks no other.
+				const interrupted = new AbortController();
+				const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+				const stop = () => interrupted.abort(new Error("quest advise was interrupted"));
+				for (const name of signals) process.on(name, stop);
+				const github = claimDependencies(interrupted.signal);
+				pending = advise(
+					{ ...options, root: root(), question },
+					{
+						env: process.env,
+						pull: (dir, base, branch) => pullBody(dir, base, branch, github),
+						signal: interrupted.signal,
+						queue: (session) => {
+							// Only the dashboard loses a session that is not queued, so it never fails the call.
+							try {
+								for (const notice of queue(session, process.env).notices)
+									warn(notice.replace(/^quest: /, ""));
+							} catch (error) {
+								warn(
+									`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
+								);
+							}
+						},
+					},
+				)
+					.then(
+						(advised) => {
+							for (const line of adviceLines(advised)) print(line);
+							return 0;
+						},
+						(error) => {
+							if (error instanceof AdviseCapError) {
+								out.stderr(`error: ${error.message}\n`);
+								return 1;
+							}
+							if (unavailable(error)) {
+								out.stderr(`error: ${(error as Error).message}\n`);
+								return 3;
+							}
+							// Every advisor ran but none answered usably: a failure, not a usage error.
+							if (error instanceof UnansweredError) {
+								warn(error.message);
+								return 1;
+							}
+							return reviewFailure(error);
+						},
+					)
+					.finally(() => {
+						for (const name of signals) process.off(name, stop);
+					});
 			},
 		);
 
