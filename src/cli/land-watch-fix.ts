@@ -210,7 +210,7 @@ export function readRemoval(state: string, number: number): Removal | undefined 
  * The heads the watcher put back in the queue for the pick `history` keeps, while that pick lasts: a
  * handback ends it. An enqueue of one of them by the App continues the pick, whether the watcher made
  * it, GitHub's auto-merge did, or a workflow that picks every push to its PRs, as moq's Dependabot one does.
- * An `unreviewed` handback only pauses the pick at `paused`, which anyone's enqueue after its review continues.
+ * An `unreviewed` handback only pauses the pick at `paused`: from then on anyone's enqueue of one of them continues it.
  */
 export function requeuedHeads(
 	state: string,

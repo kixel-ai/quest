@@ -232,7 +232,7 @@ async function removalsOf(github: GitHub, pull: ObjectValue, since: string): Pro
  * workflow enqueues Dependabot's PRs with its token, except one continuing the watcher's own pick: an
  * App enqueue since that pick began, of a head the watcher put back in the queue for it
  * (`requeuedHeads`), which is the watcher's re-enqueue, GitHub's auto-merge of it, or such a workflow
- * picking the fixer's push, or anyone's enqueue of the head an `unreviewed` handback paused the pick at.
+ * picking the fixer's push, or, once an `unreviewed` handback paused the pick, anyone's enqueue.
  */
 async function pickOf(
 	github: GitHub,
@@ -248,12 +248,12 @@ async function pickOf(
 		(node) => typeof node.createdAt === "string" && node.createdAt <= at,
 	);
 	const continues = own !== undefined && own.heads.includes(head);
-	// A pick paused for a review of `head` continues on anyone's enqueue of it.
+	// A pick an `unreviewed` handback paused continues on anyone's enqueue since, which the review's resume is.
 	const picks = enqueues.filter(
 		(node) =>
 			!(
 				continues &&
-				(account(login(node.actor)) === app || own.paused === head) &&
+				(account(login(node.actor)) === app || own.paused !== undefined) &&
 				string(node.createdAt) > own.pick
 			),
 	);
@@ -378,6 +378,10 @@ async function dequeueSignaled(
 					? string(object(now.mergeQueueEntry).enqueuedAt)
 					: null;
 		if (pick === null) continue;
+		// The ejection ends a paused pick, which any enqueue would otherwise continue; ended before GitHub is
+		// asked, so a crash after it cannot keep the pick.
+		const own = requeuedHeads(state, number);
+		if (own?.paused) endPick(state, number, own.pick);
 		// Out of the queue, no later pass reads the PR, so its comment is kept from before the mutations, which a lost
 		// response or a crash may apply unseen, until GitHub takes it or it no longer holds.
 		(progress.unsaid ??= {})[number] = {
@@ -428,9 +432,6 @@ async function dequeueSignaled(
 				continue;
 			}
 		}
-		// The ejection ends a pick paused at this head, so a later enqueue of it starts afresh.
-		const own = requeuedHeads(state, number);
-		if (own?.paused === head) endPick(state, number, own.pick);
 		output.push(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${found.signals.length} signals`,
 		);
