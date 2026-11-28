@@ -428,6 +428,9 @@ async function dequeueSignaled(
 				continue;
 			}
 		}
+		// The ejection ends a pick paused at this head, so a later enqueue of it starts afresh.
+		const own = requeuedHeads(state, number);
+		if (own?.paused === head) endPick(state, number, own.pick);
 		output.push(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${found.signals.length} signals`,
 		);

@@ -277,7 +277,8 @@ class Queue {
 
 	/**
 	 * The pick an armed PR belongs to: its arm, unless the App armed a head the watcher put back in the
-	 * queue for a pick still going, which that arm continues.
+	 * queue for a pick still going, or anyone armed the head an `unreviewed` handback paused it at, which
+	 * that arm continues.
 	 */
 	async pickOf(entry: Entry): Promise<QueuePick> {
 		const data = await this.github.graphql(
@@ -287,7 +288,12 @@ class Queue {
 		const request = object(data.node).autoMergeRequest;
 		const by = request == null ? "" : login(object(request).enabledBy);
 		const own = requeuedHeads(this.queue.state, entry.number);
-		if (own && account(by) === this.app && own.heads.includes(entry.approved) && entry.enabledAt > own.pick)
+		if (
+			own &&
+			(account(by) === this.app || own.paused === entry.approved) &&
+			own.heads.includes(entry.approved) &&
+			entry.enabledAt > own.pick
+		)
 			return { by, at: own.pick };
 		return { by, at: entry.enabledAt };
 	}

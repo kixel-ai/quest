@@ -755,8 +755,9 @@ async function collect(
 	// Every handback ends the pick with a round of its own, a crash's or a timeout's too, so the App's
 	// next enqueue of a head this pick put back starts a new pick. One that only waits for a review of
 	// the head the round put back pauses the pick instead, keeping its rounds for the stop rules.
-	if (job.unreviewed && round && round.outcome !== "handback" && round.after) {
-		save(historyPath(state, number), { ...history(state, number)!, paused: round.after } satisfies History);
+	// `unreviewed` is saved with the handback, so a retry of its comment pauses rather than ends the pick too.
+	if (job.unreviewed) {
+		save(historyPath(state, number), { ...history(state, number)!, paused: head } satisfies History);
 	} else if (round?.outcome !== "handback") {
 		saveRound(state, number, history(state, number)!, {
 			...(round ?? { job: name, before: entry.head, failure }),

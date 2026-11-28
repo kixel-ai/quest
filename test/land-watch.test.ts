@@ -1719,9 +1719,8 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			// The handback only paused the pick: its fixed round stays, so the stop rules still see it.
 			expect(history(state, 5)).toMatchObject({ pick: at(1), paused: fixed, rounds: [{ outcome: "fixed" }] });
 
-			// Reviewed, the maintainer enqueues the same head again, and it fails the same way: the pick goes on,
+			// After its review, the maintainer enqueues the same head again, and it fails the same way: the pick goes on,
 			// and the repeat reaches the maintainer instead of another fixer round.
-			pull.body = `${body}\n\n## Review\n\nreviewed by Codex (head ${fixed})\n`;
 			pull.enqueues.push({ createdAt: at(20), actor: "maintainer" });
 			pull.removals.push({
 				id: "R2",
@@ -1743,7 +1742,6 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(fixed);
 			expect(github.comments[5].at(-1)!.body).toContain("stop rule (repeated failure)");
 			expect(history(state, 5)!.rounds.map((round) => round.outcome)).toEqual(["fixed", "handback"]);
-			expect(history(state, 5)!.paused).toBeUndefined();
 		}
 	});
 
