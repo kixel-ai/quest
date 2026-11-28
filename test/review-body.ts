@@ -19,12 +19,9 @@ function code(text: string): string {
 
 const capitalized = (word: string) => word[0]!.toUpperCase() + word.slice(1);
 
-/**
- * A block's Reviewer line, ending in `, second` for the
- * second reviewer a high-risk head gets.
- */
-const reviewerLine = (seat: Pick<Tally, "reviewer" | "model" | "effort" | "second">) =>
-	`- Reviewer: ${HARNESSES[seat.reviewer]}, ${seat.model}, ${seat.effort} effort${seat.second ? ", second" : ""}`;
+/** A block's Reviewer line, ending in its seat, such as `, second`, for a reviewer beside the pick. */
+const reviewerLine = (seat: Pick<Tally, "reviewer" | "model" | "effort" | "seat">) =>
+	`- Reviewer: ${HARNESSES[seat.reviewer]}, ${seat.model}, ${seat.effort} effort${seat.seat ? `, ${seat.seat}` : ""}`;
 
 /** A tally's counts, where a finding neither fixed nor refuted is open. */
 const counted = ({ first, ...tally }: Tally): Counts => ({

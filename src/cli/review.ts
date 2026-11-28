@@ -51,13 +51,13 @@ import {
 import {
 	LINE_LIMIT,
 	LOGINS,
-	HARNESSES,
 	type HarnessName,
 	agentDirectory,
 	boundedLines,
 	privateDirectory,
 	strippedEnvironment,
 } from "./agent";
+import type { Untracked } from "./advise";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
 import { AGY_LIMIT, LIMIT, agyReset, codexReset } from "./limit";
@@ -96,8 +96,8 @@ export class ResponsesError extends ReviewInputError {}
  * limit. `reason` is the short form the review record names it by.
  */
 export class ReviewerUnavailableError extends Error {
-	/** Whether the second reviewer, rather than the pick, could not run. */
-	second = false;
+	/** The seat whose reviewer could not run, when it is not the pick. */
+	seat?: ExtraSeat;
 
 	constructor(
 		readonly harness: AskHarness,
@@ -132,7 +132,7 @@ export class ReviewLimitError extends ReviewerUnavailableError {
 }
 
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
-export interface Skip extends Model {
+export interface Skip extends Asked {
 	reason: string;
 }
 
@@ -195,11 +195,18 @@ export interface Usage {
 	output: number;
 }
 
+/**
+ * A seat beside the pick: a two-seat rung's second reviewer, from the other vendor of its list, or the third, Neon
+ * through `agy`, on rungs 5–6.
+ */
+export type ExtraSeat = "second" | "third";
+const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
+
 /** One reviewer's finished round, as `quest review` prints it. */
 export interface Round {
-	reviewer: HarnessName;
-	/** The round is the second reviewer's, from a vendor other than the pick's, on a two-seat rung. */
-	second?: true;
+	reviewer: AskHarness;
+	/** The seat the round is in, absent for the pick's. */
+	seat?: ExtraSeat;
 	model: string;
 	effort: string;
 	/** The branch whose session the round continues. */
@@ -345,10 +352,10 @@ export interface Choice {
  * writer, the model of the last Implementer line in the PR's `## Models` record (`latest`). The writer's own model
  * may review, in a session of its own. With no writer known, nothing is avoided.
  */
-export function authored(choice: Choice, latest?: string): (entry: Model) => boolean {
+export function authored(choice: Choice, latest?: string): (entry: Asked) => boolean {
 	// Another spelling of a model, such as `openai/gpt-6.2-sol` from a flag, a record, or a saved session, is that
 	// model; the CLI still gets the spelling given, which a gateway may need.
-	const as = (entry: Model): Model => ({ ...entry, model: canonicalModel(entry.model) });
+	const as = (entry: Asked): Asked => ({ ...entry, model: canonicalModel(entry.model) });
 	const exclude = (choice.exclude ?? []).map((model) => unfit(canonicalModel(model)));
 	if (exclude.length > 0) return (entry) => exclude.some((each) => each(as(entry)));
 	if (latest === undefined || latest === "unknown") return () => false;
@@ -498,6 +505,8 @@ export interface Started {
 	start: number;
 	branch: string;
 	role: "classifying" | "reviewing";
+	/** The session's tokens, for one token-max cannot read, as agy's, which the sender prices itself. */
+	untracked?: Untracked;
 }
 
 /** A session a round started, before the run adds the branch it reviews. */
@@ -505,9 +514,9 @@ type Spent = Omit<Started, "branch">;
 
 /** One reviewer's findings across every round on a branch, which a `--new` session continues. */
 export interface Tally {
-	reviewer: HarnessName;
-	/** The second reviewer's tally, kept apart from the pick's. */
-	second?: true;
+	reviewer: AskHarness;
+	/** The seat's tally, kept apart from the pick's; absent for the pick's. */
+	seat?: ExtraSeat;
 	/** Its latest round's model, effort, and session, which the record names even once a run leaves it out. */
 	model: string;
 	effort: string;
@@ -583,12 +592,14 @@ interface State {
 
 /** One reviewer's session on a branch. */
 interface Session {
-	reviewer: HarnessName;
-	/** The second reviewer's session; the branch keeps at most one. */
-	second?: true;
+	reviewer: AskHarness;
+	/** The seat's session, absent for the pick's; the branch keeps at most one per seat. */
+	seat?: ExtraSeat;
 	session: string;
 	/** The instant, epoch ms, before its first turn, so the record sender reads all of it. */
 	started: number;
+	/** Every token its turns reported, for a CLI whose transcript token-max cannot read, as agy's. */
+	spent?: Omit<Usage, "turn">;
 	/** Each round's head, the merge base its change started from, and its findings. */
 	rounds: { head: string; mergeBase: string; findings: Finding[] }[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
@@ -1142,7 +1153,7 @@ function caseSensitive(dir: string, names: string[]): void {
 			"agy",
 			"not supported",
 			`agy cannot be kept to its workspace, since ${dir} matches names case-insensitively and agy matches its ` +
-				"read rules case-sensitively; advise with agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux",
+				"read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux",
 		);
 	}
 }
@@ -1273,7 +1284,7 @@ function exportHead(root: string, head: string, into: string): void {
 }
 
 /**
- * The advisor agent: its tool list replaces every tool Antigravity offers, and it inherits none of the user's hooks,
+ * The agent every agy turn runs as: its tool list replaces every tool Antigravity offers, and it inherits none of the user's hooks,
  * rules, plugins, or MCP servers. Its body is the system prompt. Antigravity 1.5.14 hands an agent no search or
  * directory tool, so `view_file` is all it reads with; `finish` returns a `--json-schema` reply.
  */
@@ -1281,7 +1292,7 @@ function agyAgent(context: Context): string {
 	return [
 		"---",
 		`name: ${AGY_AGENT}`,
-		"description: Advises on a change by reading its files.",
+		"description: Reviews or advises on a change by reading its files.",
 		"tools:",
 		"  - view_file",
 		"  - finish",
@@ -1379,7 +1390,9 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 }
 
 /**
- * Google's Antigravity CLI, which only answers questions, as `quest advise` asks; no review runs it. It runs on the user's own login and configuration directory, where
+ * Google's Antigravity CLI, which answers `quest advise`'s questions and reviews in the third seat of rungs 5–6. Having no
+ * review command of its own, its review turn reads the review prompt alone, and the report turn resumes the
+ * conversation with the schema, as later rounds do. It runs on the user's own login and configuration directory, where
  * it keeps its login when no keyring holds it, as over ssh; the reviewer agent keeps the user's customizations out,
  * except their skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the
  * account's models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
@@ -1399,12 +1412,9 @@ const agy: Reviewer = {
 	routes: () => [],
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
-	review: () => {
-		throw new Error("agy only advises; no review runs it");
-	},
-	resume: () => {
-		throw new Error("agy only advises; no review runs it");
-	},
+	review: (context, _session, prompt) => agyTurn(context, prompt, []),
+	resume: (context, session, prompt) =>
+		agyTurn(context, prompt, ["--resume", session, "--json-schema", context.schemaFile]),
 	ask: (context, _session, prompt) => agyTurn(context, prompt, ["--json-schema", context.schemaFile]),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
@@ -2072,7 +2082,7 @@ function scope({ base, mergeBase, head }: Change): string {
  */
 function reading(file: string): string {
 	return (
-		`The change's diff is in \`${file}\`, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`, ` +
+		`The change's diff is in ${file}, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`, ` +
 		"and replaces any diff step of the review command's own. " +
 		"Read the change from the diff files named here, never a plain `git diff`, `git show`, or `git log -p`: the " +
 		"checkout's git config and the head's own .gitmodules and .gitattributes can leave a submodule update out of " +
@@ -2150,7 +2160,7 @@ const TIER_SCALE =
 /** What a later round tells the resumed session, which reviewed the same range under the same rules. */
 export interface LaterRound extends Change {
 	previous: string;
-	/** The files holding the whole change's diff, and the diff from `previous`. */
+	/** The files holding the whole change's diff, and the diff from `previous`, as the prompt names them. */
 	diff: string;
 	since: string;
 	/** The findings of the review of `previous`. */
@@ -2173,8 +2183,8 @@ export function laterPrompt(round: LaterRound): string {
 		scope(round),
 		reading(round.diff),
 		`Check only what changed since ${previous} and the findings below; the rest of the change was reviewed ` +
-			`already. \`${round.since}\` holds the diff from ${previous} to ${head}, which shows what changed along with any base commits merged in ` +
-			"since, which are not part of the change.",
+			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
+			"merged in since, which are not part of the change.",
 	];
 	if (round.earlier.length > 0) parts.push(earlierList(round.earlier, round.first ?? 1), settling("in `earlier`"));
 	parts.push(
@@ -2435,7 +2445,7 @@ export function savedRounds(root: string, common: string, branch: string, head: 
 			(round, index) =>
 				`Round ${index + 1} on ${round.head}:\n${round.findings.map(finding).join("\n") || "- no findings"}`,
 		);
-		return `${session.reviewer}${session.second ? " (second seat)" : ""} ${session.last.model}:\n${rounds.join("\n")}`;
+		return `${session.reviewer}${session.seat ? ` (${session.seat} seat)` : ""} ${session.last.model}:\n${rounds.join("\n")}`;
 	});
 	const past = (state.history ?? []).map((f) => `${finding(f)}\n  ${f.disposition}: ${f.reason}`);
 	if (past.length > 0) parts.push(`Refuted or accepted:\n${past.join("\n")}`);
@@ -2453,9 +2463,9 @@ function load(path: string): unknown {
 	}
 }
 
-/** A reviewer's seat on a branch: its harness, and whether it is the second reviewer. */
-export type SeatId = { reviewer: HarnessName; second?: true };
-const seatKey = (seat: SeatId) => `${seat.reviewer}${seat.second ? " second" : ""}`;
+/** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
+export type SeatId = { reviewer: AskHarness; seat?: ExtraSeat };
+const seatKey = (seat: SeatId) => `${seat.reviewer}${seat.seat ? ` ${seat.seat}` : ""}`;
 /** Whether two reviewers hold the same seat: the same harness and role. */
 export const sameSeat = (a: SeatId, b: SeatId) => seatKey(a) === seatKey(b);
 
@@ -2496,9 +2506,11 @@ export function parseState(value: unknown): State {
 		state.tallies.every(
 			(tally) =>
 				typeof tally?.reviewer === "string" &&
-				// A shadow, the pick one effort away, no longer runs: state that holds one needs --new.
+				// Neither a shadow, the pick one effort away, nor a `second` flag in place of `seat` is read: state that
+				// holds either needs --new.
 				!("shadow" in tally) &&
-				(tally.second === undefined || tally.second === true) &&
+				!("second" in tally) &&
+				(tally.seat === undefined || EXTRA_SEATS.includes(tally.seat)) &&
 				(tally.session === undefined || typeof tally.session === "string") &&
 				typeof tally.rounds === "number" &&
 				typeof tally.fixed === "number" &&
@@ -2511,7 +2523,8 @@ export function parseState(value: unknown): State {
 			(session) =>
 				typeof session?.reviewer === "string" &&
 				!("shadow" in session) &&
-				(session.second === undefined || session.second === true) &&
+				!("second" in session) &&
+				(session.seat === undefined || EXTRA_SEATS.includes(session.seat)) &&
 				(session.posted === undefined || postedOn(session.posted)) &&
 				state.tallies!.some((tally) => sameSeat(tally, session)) &&
 				typeof session.session === "string" &&
@@ -2525,7 +2538,7 @@ export function parseState(value: unknown): State {
 				typeof session.given === "object" &&
 				session.given !== null,
 		) &&
-		state.sessions.filter((session) => session.second).length <= 1 &&
+		EXTRA_SEATS.every((seat) => state.sessions!.filter((session) => session.seat === seat).length <= 1) &&
 		(state.pending === undefined || pendingOutcomes(state.pending)) &&
 		(state.history === undefined ||
 			(Array.isArray(state.history) &&
@@ -2550,7 +2563,7 @@ export function parseState(value: unknown): State {
  * Whether quest still runs `seat`'s reviewer. A retired one has no CLI to resume its session or settle its findings,
  * so its session is dropped, open findings included, and the routed reviewer reviews the whole branch.
  */
-const runs = (seat: { reviewer: string }) => (HARNESSES as readonly string[]).includes(seat.reviewer);
+const runs = (seat: { reviewer: string }) => Object.hasOwn(CLIS, seat.reviewer);
 
 /**
  * The branch whose session a round continues: `name`, checked as a branch
@@ -3001,10 +3014,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		has: (model: string) => passedOver.has(canonicalModel(model)),
 		get: (model: string) => passedOver.get(canonicalModel(model)),
 	};
-	const plan = (routed: Model, second: Model | null = null) =>
+	const plan = (routed: Model, second: Model | null = null, third: Asked | null = null) =>
 		seatsFor({
 			routed,
 			second,
+			third,
 			auto,
 			sessions,
 			firsts,
@@ -3133,9 +3147,15 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			(max, round) => (SIZES.indexOf(round.size) > SIZES.indexOf(max) ? round.size : max),
 			sized.size,
 		);
-		if (reviewRung(acceptSize, risk.tier).seats === 2 && !last.some((round) => round.second))
+		const needed = reviewRung(acceptSize, risk.tier);
+		const missing = EXTRA_SEATS.find(
+			(seat) =>
+				(seat === "second" ? needed.seats === 2 : needed.third !== undefined) &&
+				!last.some((round) => round.seat === seat),
+		);
+		if (missing !== undefined)
 			throw new ReviewInputError(
-				`a head at ${acceptSize} ${risk.tier} needs its second reviewer's round before its findings are accepted; review it again`,
+				`a head at ${acceptSize} ${risk.tier} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
 			);
 		if (last.every((round) => round.findings.length === 0))
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
@@ -3205,7 +3225,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const twoSeats = auto && rung.seats === 2;
 	// On a one-seat rung, a second reviewer still settles the findings it left open: its own model while that may review,
 	// else another, whose new session settles them by number as a replaced pick's does.
-	const seconded = sessions.find((session) => session.second);
+	const seconded = sessions.find((session) => session.seat === "second");
 	const unsettledSecond = auto && seconded !== undefined && seconded.rounds.at(-1)!.findings.length > 0;
 	const secondFor = (routed: Model): Model | null => {
 		if (!twoSeats && !unsettledSecond) return null;
@@ -3221,8 +3241,15 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		}
 		return secondTo(routed);
 	};
+	// The third reviewer, the rung's, has no fallback: one that cannot run fails the run as an outage, and one that is
+	// avoided refuses it. Off rungs 5–6, a third session with open findings still settles them, as `seatsFor` seats it.
+	const third = auto ? (rung.third ?? null) : null;
+	if (third !== null && avoided(third))
+		throw new ReviewInputError(
+			`a head at ${sized.size} ${risk.tier} needs its third reviewer, ${third.model}, which is avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
+		);
 	let second = secondFor(candidates[0]!);
-	let planned = plan(candidates[0]!, second);
+	let planned = plan(candidates[0]!, second, third);
 	let done: Seated[];
 	for (;;) {
 		try {
@@ -3231,12 +3258,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		} catch (error) {
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
 			if (!(error instanceof ReviewLimitError)) down.set(error.harness, error);
-			if (error.second && second !== null) {
+			if (error.seat === "third") {
+				const seated = planned.seats.find((each) => each.seat === "third")!.reviewer;
+				skipped.push({ ...seated, reason: error.reason });
+				messages.push(error.message);
+				throw new ReviewOutageError(sized.size, risk.tier, skipped, messages);
+			}
+			if (error.seat === "second" && second !== null) {
 				skipped.push({ ...second, reason: error.reason });
 				messages.push(error.message);
 				out.set(second.model, error);
 				second = secondTo(candidates[at]!);
-				planned = plan(candidates[at]!, second);
+				planned = plan(candidates[at]!, second, third);
 				continue;
 			}
 			if (candidates.length === 1) throw error;
@@ -3260,7 +3293,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			}
 			if (at === candidates.length) throw new ReviewOutageError(sized.size, risk.tier, skipped, messages);
 			if (second !== null) second = secondFor(candidates[at]!);
-			planned = plan(candidates[at]!, second);
+			planned = plan(candidates[at]!, second, third);
 		}
 	}
 	const { seats, kept } = planned;
@@ -3339,11 +3372,13 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 	return all;
 }
 
-/** What picks a run's seats: the routed reviewer and the second, whether the size picked them, and the branch's sessions. */
+/** What picks a run's seats: the routed reviewer, the second and third, whether the size picked them, and the branch's sessions. */
 interface Seating {
 	routed: Model;
 	/** The second reviewer a two-seat rung gets, or null. */
 	second: Model | null;
+	/** The third reviewer rungs 5–6 get, or null. */
+	third: Asked | null;
 	auto: boolean;
 	sessions: Session[];
 	/** Each session's first finding number, as the last run printed them. */
@@ -3355,7 +3390,7 @@ interface Seating {
  * The seats a run of `routed` fills, the saved sessions it keeps without a round, and the refusals that stop it
  * before any reviewer runs: a session whose findings no seat settles, or responses missing or given for nothing.
  */
-function seatsFor({ routed, second, auto, sessions, firsts, responses }: Seating): {
+function seatsFor({ routed, second, third, auto, sessions, firsts, responses }: Seating): {
 	seats: Seat[];
 	kept: Session[];
 } {
@@ -3366,7 +3401,7 @@ function seatsFor({ routed, second, auto, sessions, firsts, responses }: Seating
 	const seats: Seat[] = [
 		{
 			reviewer: routed,
-			...seated(sessions.find((each) => each.reviewer === routed.harness && !each.second)),
+			...seated(sessions.find((each) => each.reviewer === routed.harness && each.seat === undefined)),
 		},
 	];
 	const unseated = () => sessions.filter((each) => !seats.some((seat) => seat.session === each));
@@ -3375,23 +3410,30 @@ function seatsFor({ routed, second, auto, sessions, firsts, responses }: Seating
 	// session settles the open findings of the reviewer it replaces, by their numbers, so they are never dropped
 	// unanswered.
 	const replaced =
-		auto && seats[0]!.session === undefined ? unsettled(unseated()).find((each) => !each.second) : undefined;
+		auto && seats[0]!.session === undefined
+			? unsettled(unseated()).find((each) => each.seat === undefined)
+			: undefined;
 	if (replaced !== undefined) seats[0] = { ...seats[0]!, ...seated(replaced) };
-	// The second reviewer reviews every head while the tier is high, and settles its open findings once it is not.
-	const seconded = sessions.find((each) => each.second);
-	if (auto && (second !== null || (seconded !== undefined && unsettled([seconded]).length > 0))) {
-		const last = seconded?.last;
-		const reviewer = second ?? { harness: seconded!.reviewer, model: last!.model, effort: last!.effort };
-		seats.push({ reviewer, second: true, ...seated(seconded) });
+	// The second and third reviewers review every head while the rung seats them, and settle their open findings,
+	// on their own models, once it does not.
+	for (const [seat, given] of [
+		["second", second],
+		["third", third],
+	] as const) {
+		const held = sessions.find((each) => each.seat === seat);
+		if (!auto || (given === null && (held === undefined || unsettled([held]).length === 0))) continue;
+		const last = held?.last;
+		const reviewer = given ?? { harness: held!.reviewer, model: last!.model, effort: last!.effort };
+		seats.push({ reviewer, seat, ...seated(held) });
 	}
 	// A run of the size's pick drops the other sessions but a second reviewer's. A run of --harness's reviewer alone
 	// keeps them all for the pick's next run. Either refuses to pass a head while one of them still has findings it
 	// cannot settle.
 	const others = unseated();
-	const kept = auto ? others.filter((each) => each.second) : others;
+	const kept = auto ? others.filter((each) => each.seat !== undefined) : others;
 	const held = unsettled(others);
 	if (held.length > 0) {
-		const names = held.map((each) => `${each.reviewer}${each.second ? " (second)" : ""}`).join(" and ");
+		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		// A run of the size's pick seats a second reviewer with findings, so what it holds is a reviewer only --harness runs.
 		const run = auto
 			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its size's model is avoided,`
@@ -3428,7 +3470,7 @@ async function runSeats(
 			reviewWith({ ...shared, signal }, seat, responses).catch((error: unknown) => {
 				// The seats it stops may reject with this same error, which must keep naming the seat that failed.
 				if (controller.signal.aborted) throw error;
-				if (error instanceof ReviewerUnavailableError) error.second = seat.second === true;
+				if (error instanceof ReviewerUnavailableError) error.seat = seat.seat;
 				controller.abort(error);
 				throw error;
 			}),
@@ -3488,7 +3530,7 @@ export function tallied(tallies: Tally[], rounds: { round: Round; settles?: Seat
 		}
 		const own = by.get(seatKey(round)) ?? {
 			reviewer: round.reviewer,
-			...(round.second && { second: true as const }),
+			...(round.seat && { seat: round.seat }),
 			model: round.model,
 			effort: round.effort,
 			rounds: 0,
@@ -3540,8 +3582,8 @@ interface Shared {
  * or the replaced reviewer's, whose findings its new session settles.
  */
 interface Seat {
-	reviewer: Model;
-	second?: true;
+	reviewer: Asked;
+	seat?: ExtraSeat;
 	session?: Session;
 	first: number;
 }
@@ -3555,7 +3597,7 @@ interface Seated {
 /** One reviewer's round, resuming its session when nothing but the head changed. */
 async function reviewWith(shared: Shared, seat: Seat, responses: string | undefined): Promise<Seated> {
 	const { root, change, given, rules } = shared;
-	const { reviewer: picked, session: stored, first, second } = seat;
+	const { reviewer: picked, session: stored, first, seat: role } = seat;
 	const harness = picked.harness;
 	const reviewer = CLIS[harness];
 	const previous = stored?.rounds.at(-1);
@@ -3570,7 +3612,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const resume =
 		previous !== undefined &&
 		last !== undefined &&
-		sameSeat(stored!, { reviewer: harness, second }) &&
+		sameSeat(stored!, { reviewer: harness, seat: role }) &&
 		stored!.given.instructions === given.instructions &&
 		stored!.given.rules === given.rules &&
 		sameModel(last.model, picked.model) &&
@@ -3591,12 +3633,16 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const replySchema = schema(earlier.length);
 	const schemaFile = saveSchema(shared.dir, replySchema);
 	// The same directory every round of the seat, since it is one of Claude's flags, which the prompt cache keys on.
-	const readable = `${shared.diffs}-${harness}${second ? "-second" : ""}`;
+	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
+	// A CLI with no shell, as agy, reads an export of the head and the diff of each range its turn writes beside it,
+	// which the turn's prompt names; it can read nothing else.
+	const isolated = reviewer.isolated === true;
 	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
-	const write = (name: string, range: string[]) => {
+	const write = (name: string, range: string) => {
+		if (isolated) return `the file named above that holds \`git diff ${range}\``;
 		const file = join(readable, name);
-		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range]);
-		return file;
+		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
+		return `\`${file}\``;
 	};
 	const context: Context = {
 		mergeBase: change.mergeBase,
@@ -3614,40 +3660,73 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// A session's record is sent whatever its turns end in, since each spent tokens.
 	const started = resume ? stored!.started : Date.now();
 	let session: string | undefined = resume ? stored!.session : undefined;
+	// The session's tokens across every round, which the sender prices for a CLI token-max cannot read.
+	let spent = resume ? stored!.spent : undefined;
+	const spend = (turn: Omit<Usage, "turn"> | undefined) => {
+		if (!isolated || !reported(turn)) return;
+		spent = {
+			input: (spent?.input ?? 0) + turn.input,
+			cached: (spent?.cached ?? 0) + turn.cached,
+			output: (spent?.output ?? 0) + turn.output,
+		};
+	};
 	let reply: Reply;
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
-		const diff = write("change.patch", [`${change.mergeBase}..${change.head}`]);
+		const whole = `${change.mergeBase}..${change.head}`;
+		const diff = write("change.patch", whole);
 		if (!resume) {
 			const prompts = {
 				review: reviewPrompt(change, diff, rules, earlier, answered, first, shared.past),
 				report: reportPrompt(change.head, earlier, first),
 			};
-			const opened = await turn(cli, reviewer.review(context, randomUUID(), prompts.review), root, context.model);
+			const reading = { ...context, head: change.head, ranges: [whole] };
+			const opened = await turn(cli, reviewer.review(reading, randomUUID(), prompts.review), root, context.model);
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
+			spend(opened.usage);
 			if (reported(opened.usage)) usage.push({ turn: "review", ...opened.usage });
 			reply = await turn(cli, reviewer.resume(context, session, prompts.report), root, context.model);
+			spend(reply.usage);
 		} else {
+			const since = `${previous!.head} ${change.head}`;
 			const prompt = laterPrompt({
 				...change,
 				previous: previous!.head,
 				diff,
-				since: write("since.patch", [previous!.head, change.head]),
+				since: write("since.patch", since),
 				earlier,
 				first,
 				responses: answered,
 				past: shared.past,
 			});
-			reply = await turn(cli, reviewer.resume(context, session!, prompt), root, context.model);
+			const reading = { ...context, head: change.head, ranges: [whole, since] };
+			reply = await turn(cli, reviewer.resume(reading, session!, prompt), root, context.model);
+			spend(reply.usage);
 		}
 	} catch (error) {
 		// A first turn that failed or was cancelled after its session opened still spent tokens.
 		session ??= cli.failed;
+		spend(cli.failedUsage);
 		throw error;
 	} finally {
-		if (session !== undefined) shared.queued({ harness, session, cwd: root, start: started, role: "reviewing" });
+		if (session !== undefined)
+			shared.queued({
+				harness,
+				session,
+				cwd: root,
+				start: started,
+				role: "reviewing",
+				...(isolated && {
+					untracked: {
+						model: context.model,
+						effort: context.effort,
+						...(spent ?? { input: 0, cached: 0, output: 0 }),
+						end: Date.now(),
+					},
+				}),
+			});
 		rmSync(readable, { recursive: true, force: true });
 	}
 	// Either turn that failed threw, so a session is open here.
@@ -3664,7 +3743,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	];
 	const round: Round = {
 		reviewer: harness,
-		...(second && { second }),
+		...(role && { seat: role }),
 		model: context.model,
 		effort: context.effort,
 		branch: shared.branch,
@@ -3700,11 +3779,12 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		round,
 		session: {
 			reviewer: harness,
-			...(second && { second }),
+			...(role && { seat: role }),
 			session: sessionId,
 			started,
 			rounds,
 			last: round,
+			...(spent && { spent }),
 			given,
 		},
 	};
@@ -3753,7 +3833,7 @@ export function roundLines({ rounds, risk, skipped, head, base, sized, accepted 
 	for (const round of rounds) {
 		lines.push(
 			"",
-			`reviewer ${round.reviewer} ${round.model} ${round.effort}${round.second ? " second" : ""}`,
+			`reviewer ${round.reviewer} ${round.model} ${round.effort}${round.seat ? ` ${round.seat}` : ""}`,
 			`session ${round.session}`,
 			`round ${round.round}`,
 			...(accepted !== undefined

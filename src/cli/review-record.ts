@@ -26,6 +26,7 @@ import { type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, par
 export const HARNESSES: Record<Round["reviewer"], string> = {
 	claude: "Claude Code",
 	codex: "Codex",
+	agy: "Antigravity",
 };
 
 /** A tally's counts, as the record's `Rounds:` line and `quest usage` write them. */
@@ -446,7 +447,7 @@ export function reviewRun(
 			harness: round.reviewer,
 			model: round.model,
 			effort: round.effort,
-			seat: round.second ? "second" : "pick",
+			seat: round.seat ?? "pick",
 			session: round.session,
 			round: round.round,
 			score: round.score,

@@ -1969,7 +1969,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			TIERS.filter((_, t) => s + t === index).map((tier) => `${size} ${tier}`),
 		).join("/");
 		const joiner = rung.seats === 2 ? " + " : ", then ";
-		return `rung ${index} (${cells}): ${rung.reviewers.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(joiner)}`;
+		const third = rung.third ? ` + ${rung.third.harness} ${rung.third.model} ${rung.third.effort}` : "";
+		return `rung ${index} (${cells}): ${rung.reviewers.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(joiner)}${third}`;
 	}).join("; ");
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
@@ -1987,11 +1988,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its (size + risk) rung, never one " +
-				`weaker than the model that changed it last, which may review its own work. The 7 rungs (harness, model, effort; rungs 0-2 run 1 seat with fallback, rungs 3-6 run both seats): ${reviewers}. The ` +
+				`weaker than the model that changed it last, which may review its own work. The 7 rungs (harness, model, effort; rungs 0-2 run 1 seat with fallback, rungs 3-6 run both seats, and rungs 5-6 a third): ${reviewers}. The ` +
 				"first whose model is not avoided reviews. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. On a one-seat rung, a reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes the round to the next whose model is not avoided: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
-				"only itself; the run's report and record name each it passed over and why. On a two-seat rung, both seats are required, so either being unavailable fails as an outage. A reviewer --harness, --model, " +
+				"only itself; the run's report and record name each it passed over and why. On a two- or three-seat rung, every seat is required, so any being unavailable fails as an outage, the third included: agy not installed, logged out, at its usage limit, or unable to be confined on this host, as on a case-insensitive volume. A reviewer --harness, --model, " +
 				"or --effort names never passes the round on. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
@@ -2071,15 +2072,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"every changed path, either side of a rename: each path must match one pattern whole, so a directory " +
 				"needs a trailing / or /**, and a change that touches no path falls in no class. " +
 				"The tier combines with size to pick the rung: every low head runs a local reviewer; rungs 0-2 (XS low/medium/high, S low/medium, M low) run one reviewer, falling from Sol to Opus when Sol cannot run; rungs 3-6 (S high, M medium, L low and up) run a second reviewer beside the pick: the rung's entry from the other " +
-				"vendor, in its own session, which reviews every head on a two-seat rung and settles its findings after. " +
-				"--model and --effort change only the pick, so a two-seat rung's second reviewer still runs; excluding either vendor's model on a two-seat rung requires --harness to run one reviewer alone. " +
+				"vendor, in its own session, which reviews every head on a two-seat rung and settles its findings after; and rungs 5-6 (L high, XL medium/high) " +
+				"run Neon third through agy, with no shell, reading an export of the head and the diffs quest writes, in its own session, which likewise settles its findings once the rung drops. " +
+				"--model and --effort change only the pick, so a two-seat rung's second and third reviewers still run; excluding either vendor's model on a two-seat rung, or Neon on rungs 5-6, requires --harness to run one reviewer alone. " +
 				"--override and --reason record the maintainer's tier for the branch, which holds until the reviewed " +
 				"tier grows riskier than the one overridden, other than to the override's own tier.\n\n" +
 				"Prints the size and where it came from, base, and head, its risk tier and reason, the classifier's tier, " +
 				"an overridden line with the tier the maintainer overrode, " +
 				"how it was set (model or paths), and reason, a class line naming the class, and for a model a classifier line (harness, model, " +
 				"effort, session) and its usage line, a skipped line (harness, model, effort, reason) for each reviewer passed over, then for each reviewer its harness, model, and " +
-				"effort, followed by second for the second reviewer, session, round, an " +
+				"effort, followed by second or third for those seats, session, round, an " +
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
@@ -2098,11 +2100,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"its description the head's risk tier, class, and risk file and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. " +
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier, class, and who set it, " +
-				"and each reviewer's round, its seat (pick or second), session, round number, score and rationale, and findings with their file, line, and severity, " +
+				"and each reviewer's round, its seat (pick, second, or third), session, round number, score and rationale, and findings with their file, line, and severity, " +
 				"with the outcome of each finding of an earlier posted round that this run fixed or refuted, sent to the PR that round was posted on, and kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from there; the PR body is left as is. " +
 				"--accept <reason> runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
-				"when none classified and reviewed it, when a two-seat rung lacks its second reviewer's round, or when no finding is open; sets the status to failure " +
+				"when none classified and reviewed it, when a rung lacks its second or third reviewer's round, or when no finding is open; sets the status to failure " +
 				"described `findings accepted`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub and Kixel Quest, it prints `record skipped: <why>` and changes nothing.\n\n" +
@@ -2120,7 +2122,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(
 			new Option(
 				"--harness <name>",
-				"The only reviewer to run, instead of the pick and the second reviewer",
+				"The only reviewer to run, instead of the pick and the second and third reviewers",
 			).choices(HARNESSES),
 		)
 		.option("--model <model>", "Model the pick, or --harness's reviewer, runs instead")

@@ -15,7 +15,7 @@ export interface Model {
 	advisor?: string;
 }
 
-/** The CLIs a one-turn question runs: every agent harness, and Google's Antigravity CLI, `agy`, which only advises. */
+/** The CLIs a question or review runs: every agent harness, and Google's Antigravity CLI, `agy`, which never writes. */
 export type AskHarness = HarnessName | "agy";
 
 /** One CLI running one model at one effort for a one-turn question, as an advisor. */
@@ -32,6 +32,7 @@ const sol = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-sol"
 const opus = (effort: string): Model => ({ harness: "claude", model: "claude-opus-5-5", effort });
 const sonnet = (effort: string): Model => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
 const advised = (entry: Model, advisor: string): Model => ({ ...entry, advisor });
+const neon = (effort: string): Asked => ({ harness: "agy", model: "gemini-4-neon", effort });
 
 /**
  * Each size's writers, ranked: a spawn starts the quest on the first that can
@@ -65,23 +66,25 @@ export const weaker = (reviewer: string, writer: string): boolean =>
  */
 export const unfit =
 	(model: string) =>
-	(entry: Model): boolean =>
+	(entry: Asked): boolean =>
 		entry.model === model || weaker(entry.model, model);
 
 /** One rung of the `(size + risk)` reviewer ladder: how many seats run at once, and the ranked reviewers for it. */
 export interface ReviewRung {
-	/** How many gating reviewers run at once (1 on rungs 0–2; 2 on rungs 3–6 until Neon joins rungs 5–6). */
+	/** How many of `reviewers` run at once: 1 on rungs 0–2, 2 on rungs 3–6. */
 	seats: 1 | 2;
 	/** Ordered reviewers: on a 1-seat rung, the pick with its fallback; on a 2-seat rung, both required seats. */
 	reviewers: readonly Model[];
+	/** A third required seat beside both, with no fallback: Neon through `agy` on rungs 5–6. */
+	third?: Asked;
 }
 
 /**
  * The 7-rung `(size + risk)` reviewer ladder (`SIZES.indexOf(size) + TIERS.indexOf(tier)` → `0..6`):
  * every `low` head runs Sol (no unreviewed tier), `sol("low")` is retired, rungs `0..2` run 1 seat (falling from Sol
- * to Opus when Sol cannot run), and rungs `3..6` run both Sol and Opus. No rung names Fable, whose xhigh reviews
- * measured at ten times Sol xhigh's cost per PR for half its high findings, or Astra, which no review showed finding
- * what these two missed.
+ * to Opus when Sol cannot run), rungs `3..6` run both Sol and Opus, and rungs `5..6` add Neon as a third vendor. No
+ * rung names Fable, whose xhigh reviews measured at ten times Sol xhigh's cost per PR for half its high findings, or
+ * Astra, which no review showed finding what these two missed.
  */
 export const REVIEW_RUNGS: readonly ReviewRung[] = [
 	// 0: XS low
@@ -95,9 +98,9 @@ export const REVIEW_RUNGS: readonly ReviewRung[] = [
 	// 4: M high, L medium, XL low
 	{ seats: 2, reviewers: [sol("xhigh"), opus("high")] },
 	// 5: L high, XL medium
-	{ seats: 2, reviewers: [sol("xhigh"), opus("high")] },
+	{ seats: 2, reviewers: [sol("xhigh"), opus("high")], third: neon("medium") },
 	// 6: XL high
-	{ seats: 2, reviewers: [sol("xhigh"), opus("xhigh")] },
+	{ seats: 2, reviewers: [sol("xhigh"), opus("xhigh")], third: neon("high") },
 ];
 
 /** The rung index (`0..6`) for `(size, tier)`: `XS..XL` (`0..4`) plus `low..high` (`0..2`). */
@@ -125,10 +128,10 @@ export const CLASSIFIERS: readonly Model[] = [
 /**
  * The stronger models `quest advise` asks for a fresh approach when an agent is stuck, ranked: the first that can run
  * answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host. Neon runs
- * only here, through `agy`; writes stay Claude's and reviews Codex's and Claude's.
+ * only here and in the third review seat, through `agy`; writes stay Claude's.
  */
 export const ADVISORS: readonly Asked[] = [
-	{ harness: "agy", model: "gemini-4-neon", effort: "high" },
+	neon("high"),
 	{ harness: "codex", model: "gpt-6.2-astra", effort: "high" },
 	{ harness: "claude", model: "claude-fable-5-2", effort: "medium" },
 ];
