@@ -195,7 +195,8 @@ The PR that finishes a quest deletes its file and every link to it.
 A PR that leaves work rewrites the quest to what remains, not just the PR body.
 `quest check --base <ref>` flags a quest branch whose diff does neither.
 
-When a quest is complete, review it locally and mark its PR ready for review with `/quest-review`, even if you made choices without asking; list those choices in the PR body for review.
+When a quest is complete, review it locally and mark its PR ready for review with `/quest-review`.
+Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`; never take one and list it afterwards. List minor local choices under the PR body's `## Decisions`.
 Only a decision left for the maintainer, an outside condition, or unfinished work keeps it a draft: hand it back with a `## Waiting` section in the body listing them, in the same form as a quest's.
 Tools read only whether that heading is present; a draft without it still belongs to its starter.
 A draft suggests `/quest-iterate`; a PR ready for review suggests `/quest-merge`.
