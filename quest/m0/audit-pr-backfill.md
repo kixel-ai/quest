@@ -38,7 +38,7 @@ Recommended, for the implementer to confirm:
   - concrete recommendations for the writer and review ladders' entries, put to the maintainer as choices in the PR.
 - Defer comparing the **new `XXL` panel** (`Astra xhigh + Fable high + Neon high`) to post-rollout ongoing audits once [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) has accumulated posted reviews in Kixel Quest, rather than extrapolating from older `Fable xhigh` runs.
 
-Tests: dry-run verification that `--since <14d> --all` selects every merged PR in the 14-day window (including XS/S low/medium PRs), assigns Astra `high` to every size in both passes, re-reads `GET /audits` before each PR and posts idempotently via `POST /audits` using the shared `AuditRecord` schema (including `missedFindings[]` and `recommendations[]`), and aggregates per-model/per-effort rankings without double-counting.
+Tests: dry-run verification that `--since <14d> --all` selects every merged PR in the 14-day window merged before the audit ladder's ship date (including XS/S low/medium PRs) and excludes one merged on that date, assigns Astra `high` to every size in both passes, re-reads `GET /audits` before each PR and posts idempotently via `POST /audits` using the shared `AuditRecord` schema (including `missedFindings[]` and `recommendations[]`), and aggregates per-model/per-effort rankings without double-counting.
 
 ## Required
 

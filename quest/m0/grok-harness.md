@@ -16,7 +16,7 @@ Decided 2026-11-28 (maintainer, `/quest-run`, on [kixel-ai/quest#1009](https://g
 
 Recommended, for the implementer to confirm:
 
-- `src/cli/models.ts`: put `grok-4.7` first on the `XXS` level's list. Use the effort that matches Sol `medium`, checked against the values `grok --reasoning-effort` takes. The 25% skip then skips Grok on a quarter of `XXS` PRs, as it skips every level's first model, so Sol's `XXS` reviews keep a randomized baseline to compare Grok against.
+- `src/cli/models.ts`: put `grok-4.7` first on the `XXS` level's list. Use the effort that matches Sol `medium`, checked against the values `grok --reasoning-effort` takes. The 25% skip then skips Grok on a quarter of `XXS` PRs, as it skips every level's first model, so Sol's `XXS` reviews keep a randomized baseline to compare Grok against. That readout counts only `XXS` PRs first reviewed on or after Grok ships, a date kept beside the ladder, since before then the same hash split Sol from Opus.
 - `src/cli/review.ts`: add a `grok` reviewer beside the `agy` one, whose read-only runner it follows:
   - first turns review an export of the head with `--json-schema` for the verdict;
   - later rounds resume the session;

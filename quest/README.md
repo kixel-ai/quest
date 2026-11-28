@@ -104,7 +104,7 @@ and one up for a stall, at most `XXL`; `XXS` and `XXL` only come from those
 steps. A stall after that step, or any stall at `XXL`, hands the PR back to
 the maintainer with `/quest-advise` offered, until the level-escalation A/B
 shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
-higher, and Neon and Fable never at low. Codex leads reviews and audits, Neon
+higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS`) and audits, Neon
 then Fable advice, and Claude writing; every ladder's fallbacks are a plain
 priority order, with models from a vendor the level already seats last on the
 list rather than behind a condition. Each ladder fills
