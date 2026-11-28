@@ -8,7 +8,8 @@ import { expect, test } from "vitest";
 import { SKILL_DIRS } from "../src/core";
 import { CONTEXT_LIMIT } from "../src/cli/hooks";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/cli/context";
-import { CONTEXT, GUIDE_SECTIONS, INLINE_LIMIT, SKILLS, guideSections, skill } from "../src/cli/skills";
+import { reportPrompt } from "../src/cli/review";
+import { CONTEXT, GUIDE, GUIDE_SECTIONS, INLINE_LIMIT, SKILLS, guideSections, skill } from "../src/cli/skills";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
 	expect(skill.description).not.toBe("");
@@ -118,4 +119,33 @@ test("the rules every task loads fit in one hook's context", () => {
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# TypeScript");
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# Shared review rules");
 	expect(() => contextPack("nope")).toThrow("no context pack named nope");
+});
+
+/** Away, the session queues decisions and merges; it never takes them or lowers a bar for the user. */
+test("afk takes no decision, accept, advice, or merge, and has no merge mode", () => {
+	const afk = skill("afk")!;
+	expect(afk.body).not.toMatch(/afk merge|`merge`|take your recommendation|recommended answers/);
+	expect(afk.description).not.toContain("afk merge");
+	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge/);
+	expect(afk.body).toMatch(/run no `quest advise` and apply no advice/);
+});
+
+test("consequential decisions block and every unasked choice shows at the pick", () => {
+	expect(CONTEXT).toMatch(/consequential, and yours to ask, never to take/);
+	expect(CONTEXT).toMatch(/Minor local choices need no ask, with no count cap/);
+	expect(GUIDE).not.toContain("even if you made choices without asking");
+	expect(GUIDE).toMatch(
+		/Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`/,
+	);
+	// The run skill composes merge's pick prompt, so the inline display is stated once there.
+	expect(skill("merge")!.body).toMatch(/every `Agent:` entry of the PR's `## Decisions` quoted in the prompt/);
+	expect(skill("run")!.instructions).toContain("quoting its `Agent:` decisions");
+});
+
+test("review severity makes medium a bug someone will hit, never a settled or speculative case", () => {
+	const prompt = reportPrompt("abc123");
+	expect(prompt).not.toContain("happens less often");
+	expect(prompt).toMatch(/real bug someone will hit/);
+	expect(prompt).toMatch(/a challenge to a decision the base's quest Plan settled/);
+	expect(contextPack("review")).not.toContain("Give the three");
 });

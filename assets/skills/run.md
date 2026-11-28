@@ -7,14 +7,12 @@ skills: grill, merge
 This session is the project's one orchestrator: it starts ready quests, takes each open PR to its next step, settles what quests and drafts wait on, and loops until only the user's decisions remain.
 The skill argument, if any, filters the quests, PRs, and waits in scope and sets their order, such as `prs` to start no quests.
 
-Never let a question hold up work that needs none.
 Each round, first start every quest you recommend and dispatch every PR action that needs no answer, then ask the round's questions, one PR to a prompt, so each answer is acted on while the next is asked; agents keep running while a prompt is open.
-Run a round at the start and whenever an agent reports or a merge lands.
 A brief gives the task, its reason and context, such as the quest or PR and the user's picks and answers, and the result expected: it sets settled decisions apart from recommendations, prescribes no steps, and restates no rule the agent's skill or the repository gives it.
 
 ## Quests
 
-Starting quests asks the user nothing: each agent works headless, and its decisions surface in its PR.
+Starting quests asks the user nothing: each agent works headless, and its consequential decisions wait in its PR's `## Waiting`.
 
 `quest unblocked --unclaimed --json` ranks the unclaimed ready quests, reading the upstream tree afresh; start them in that order, each once `quest agent admit` admits it, as the guide's Coordination section describes.
 It lists each skipped claim on stderr, with how long ago it was last active when it has an open PR; name any that look stale in the summary, for the user to take over.
@@ -42,7 +40,7 @@ A PR with open decisions, its `## Waiting` section's or an issue you would solve
 A PR you would skip or delete rather than fix, such as a superseded one, gets that question instead.
 Leave a PR whose required checks are still running for a later round; an automated reviewer is not waited on, since the queue waits for an approval the base requires.
 
-A PR whose author has write access carries a standing `/quest-merge` pick, unless the repository's `CONTRIBUTING.md` opts out, when `quest status` shows it low for the head with a counting `local-review` `review-record`, in a class it names, built in or the base `RISK.md`'s `## Automatic` one, adding or expanding no quests: run `/quest-merge` on it without asking, and name it as auto-picked in the summary.
+A PR whose author has write access carries a standing `/quest-merge` pick, unless the repository's `CONTRIBUTING.md` opts out, when `quest status` shows it low for the head with a counting `local-review` `review-record`, in a class it names, built in or the base `RISK.md`'s `## Automatic` one, adding or expanding no quests: run `/quest-merge` on it without asking, and name it as auto-picked in the summary, quoting its `Agent:` decisions.
 A trivial PR, such as a dependency bump, carries it too whatever its author, under the same opt-out, unless it is high for more than a dependency or pin bump: `quest status` shows it high for the head, it changes a path quest or the base `RISK.md` holds high, whatever its record says, or you judge it high against that file; it merges only once its `review-record` line counts, as `/quest-merge` reads it, and its last field is exactly `local-review`, not `no-local-review`.
 Judge the diff against the class's rule before every `/quest-merge` run, and ask when unsure: the standing pick ends at the first head that does not qualify, or once a person takes the PR out of the queue.
 Ask about a high PR with every reviewer's results.
