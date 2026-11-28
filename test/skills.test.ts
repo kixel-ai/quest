@@ -122,11 +122,11 @@ test("the rules every task loads fit in one hook's context", () => {
 });
 
 /** Away, the session queues decisions and merges; it never takes them or lowers a bar for the user. */
-test("afk takes no decision, accept, advice, or merge, and has no merge mode", () => {
+test("afk takes no decision, accept, advice, or merge pick of its own, and has no merge mode", () => {
 	const afk = skill("afk")!;
 	expect(afk.body).not.toMatch(/afk merge|`merge`|take your recommendation|recommended answers/);
 	expect(afk.description).not.toContain("afk merge");
-	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge/);
+	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge pick of your own/);
 	expect(afk.body).toMatch(/run no `quest advise` and apply no advice/);
 });
 
