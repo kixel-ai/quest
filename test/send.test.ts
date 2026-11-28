@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 import { expect, test } from "vitest";
 
@@ -15,7 +16,7 @@ import {
 	runSender,
 	sendPass,
 } from "../src/cli/send";
-import { tokensPath } from "../src/cli/tokens";
+import { saveLogin, tokensPath } from "../src/cli/tokens";
 import type { Session } from "../src/cli/usage";
 import { tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
@@ -114,8 +115,11 @@ function sender(
 	during: () => void = () => {},
 	pulls: object[] = [],
 	served: string[] = ["acme/proj"],
+	transcriptStatus = 200,
+	refusedRecords: string[] = [],
 ) {
 	const uploads: { token: string; body: unknown }[] = [];
+	const transcripts: { path: string; token: string; text: string }[] = [];
 	const asked: string[] = [];
 	const windows: Date[] = [];
 	const slept: number[] = [];
@@ -188,16 +192,32 @@ function sender(
 				asked.push(String((init?.headers as Record<string, string>).Authorization));
 				return json({ login: "me", repositories: served });
 			}
+			if (String(input).startsWith(`${URL_}/transcripts/`)) {
+				expect(init?.method).toBe("PUT");
+				const headers = init?.headers as Record<string, string>;
+				const body = init?.body as Uint8Array;
+				expect(headers["content-length"]).toBe(String(body.length));
+				transcripts.push({
+					path: String(input).slice(URL_.length),
+					token: headers.authorization!,
+					text: gunzipSync(body).toString("utf8"),
+				});
+				return new Response("", { status: transcriptStatus });
+			}
 			expect(String(input)).toBe(ENDPOINT);
 			uploads.push({
 				token: String((init?.headers as Record<string, string>).authorization),
 				body: JSON.parse(String(init?.body)),
 			});
 			during();
-			return new Response("", { status: typeof status === "number" ? status : status() });
+			const answered = typeof status === "number" ? status : status();
+			const body = parseUpload(JSON.parse(String(init?.body)));
+			return answered === 200
+				? json({ records: body.records.length, breakages: body.breakages.length, refused: refusedRecords })
+				: new Response("", { status: answered });
 		}) as typeof fetch,
 	};
-	return { deps, uploads, asked, windows, slept, clock };
+	return { deps, uploads, transcripts, asked, windows, slept, clock };
 }
 
 /** A merged PR older than any window, which later PRs name as a culprit. */
@@ -259,6 +279,143 @@ test("the sender posts with the token quest login stored", async () => {
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	await sendPass(deps);
 	expect(uploads.map((upload) => upload.token)).toEqual(["Bearer issued-1"]);
+});
+
+/** A session's transcript file holding `text`. */
+function transcriptFile(text: string): string {
+	const path = join(tempDir(), "t.jsonl");
+	writeFileSync(path, text);
+	return path;
+}
+
+test("an opted-in session's transcript is uploaded, sub-agents' too, once until it changes", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	const parent = transcriptFile("parent\n");
+	const sub = transcriptFile("sub\n");
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [parent] }),
+		session("sub/1", "quest/m0/a", { parent: "s1", files: [sub] }),
+		// Not queued nor a sub-agent of one queued, so neither its record nor its transcript is sent.
+		session("other", "quest/m0/a", { files: [transcriptFile("other\n")] }),
+	];
+	const { deps, transcripts } = sender(env, 200, sessions);
+	queue(stopped(root), env);
+	await sendPass(deps);
+	expect(transcripts).toEqual([
+		{ path: "/transcripts/claude/s1", token: "Bearer secret", text: "parent\n" },
+		{ path: "/transcripts/claude/sub%2F1", token: "Bearer secret", text: "sub\n" },
+	]);
+	// The session stops again unchanged: its record is resent, its transcript is not.
+	queue(stopped(root), env);
+	await sendPass(deps);
+	expect(transcripts).toHaveLength(2);
+	// Once it grows, it is sent again whole.
+	writeFileSync(parent, "parent\nmore\n");
+	queue(stopped(root), env);
+	await sendPass(deps);
+	expect(transcripts.slice(2)).toEqual([
+		{ path: "/transcripts/claude/s1", token: "Bearer secret", text: "parent\nmore\n" },
+	]);
+});
+
+test("an opted-out session's transcript is not uploaded", async () => {
+	const env = home();
+	const root = checkout();
+	const { deps, uploads, transcripts } = sender(env, 200, [
+		session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] }),
+	]);
+	queue(stopped(root), env);
+	await sendPass(deps);
+	expect(uploads).toHaveLength(1);
+	expect(transcripts).toEqual([]);
+});
+
+test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-in, records still sent", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	const sessions = [session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] })];
+	const refused = sender(env, 200, sessions, () => {}, [], ["acme/proj"], 403);
+	queue(stopped(root), env);
+	expect(await sendPass(refused.deps)).toEqual([
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, refused: false },
+	]);
+	expect(refused.transcripts).toHaveLength(1);
+	expect(pending(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("uploads none until `quest login`")]);
+	await sendPass(refused.deps);
+	expect(refused.uploads).toHaveLength(2);
+	expect(refused.transcripts).toHaveLength(1);
+	// Signing in again, agreeing, issues a new token, which uploads again.
+	saveLogin(URL_, { token: "renewed", transcripts: true }, env);
+	const renewed = sender(env, 200, sessions);
+	queue(stopped(root), env);
+	await sendPass(renewed.deps);
+	expect(renewed.transcripts.map((t) => t.token)).toEqual(["Bearer renewed"]);
+});
+
+test("a transcript Kixel Quest refuses for good is said and not sent again until it changes", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	const { deps, transcripts } = sender(
+		env,
+		200,
+		[session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] })],
+		() => {},
+		[],
+		["acme/proj"],
+		413,
+	);
+	queue(stopped(root), env);
+	await sendPass(deps);
+	expect(pending(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("/transcripts/claude/s1 answered 413")]);
+	await sendPass(deps);
+	expect(transcripts).toHaveLength(1);
+});
+
+// A 404 says the record Kixel Quest just took is not derived yet.
+test.each([500, 404])("a transcript upload answered %i keeps the session queued, records and all", async (status) => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	const { deps } = sender(
+		env,
+		200,
+		[session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] })],
+		() => {},
+		[],
+		["acme/proj"],
+		status,
+	);
+	queue(stopped(root), env);
+	await expect(sendPass(deps)).rejects.toThrow(`/transcripts/claude/s1 answered ${status}`);
+	expect(pending(env)).toHaveLength(1);
+});
+
+test("a session whose record Kixel Quest left out has no transcript uploaded", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	const { deps, transcripts } = sender(
+		env,
+		200,
+		[
+			session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] }),
+			session("sub", "quest/m0/a", { parent: "s1", files: [transcriptFile("sub\n")] }),
+		],
+		() => {},
+		[],
+		["acme/proj"],
+		200,
+		["session claude s1: only people who can push to acme/proj post its sessions, for now"],
+	);
+	queue(stopped(root), env);
+	await sendPass(deps);
+	expect(transcripts.map((t) => t.path)).toEqual(["/transcripts/claude/sub"]);
 });
 
 test("a session `quest review` queued is sent on the PR it recorded on, as the role it played", async () => {
@@ -1299,4 +1456,47 @@ test("each Kixel Quest that does not serve a repository says so once, whichever 
 	const [notice] = queue({ ...stopped(root), session: "s3" }, env).notices;
 	expect(notice).toContain(`${URL_} does not serve acme/proj`);
 	expect(notice).toContain(`${OTHER} does not serve acme/proj`);
+});
+
+test("an agy advisor's session, which token-max cannot read, is priced from its queued tokens and kept for its PR", async () => {
+	const env = home();
+	const root = checkout();
+	const start = Date.parse("2026-11-06T10:00:00Z");
+	const untracked = {
+		model: "gemini-4-neon",
+		effort: "high",
+		input: 1000,
+		cached: 400,
+		output: 90,
+		end: start + 60_000,
+	};
+	const advising = (session: string, pull: string | null, branch: string) =>
+		queue({ harness: "agy", session, cwd: root, start, pull, branch, role: "advising", untracked }, env);
+	advising("on-pr", "https://github.com/acme/proj/pull/7", "quest/m0/a");
+	// Queued twice, as a resend does, it is still one record.
+	advising("early", null, "fix/x");
+	advising("early", null, "fix/x");
+	const first = sender(env, 200, []);
+	await sendPass(first.deps);
+	const records = parseUpload(first.uploads[0]!.body).records;
+	// The queue lists its files in no set order, so sessions that start together go by their IDs.
+	expect(records.map((r) => [r.harness, r.session, r.pulls, r.role, r.models[0]!.cacheRead])).toEqual([
+		["agy", "early", [], "advising", 400],
+		["agy", "on-pr", [7], "advising", 400],
+	]);
+	expect(records[1]!.models[0]!.cost).toBeCloseTo((600 * 3 + 400 * 0.15 + 90 * 15) / 1e6);
+	expect(records[1]!.complete).toBe(true);
+	// With no transcript to prune, it waits for a PR on its branch through later passes.
+	expect(remembered(env)).toEqual(["early"]);
+	const s2 = later(env, root, "s2");
+	await sendPass(sender(env, 200, [s2]).deps);
+	expect(remembered(env)).toEqual(["early", "s2"]);
+	const pr = opened(9, "fix/x", "2026-11-06T13:30:00Z");
+	const s3 = later(env, root, "s3");
+	await sendPass(sender(env, 200, [s2, s3], () => {}, [pr]).deps);
+	const resend = sender(env, 200, [s2, s3], () => {}, [pr]);
+	await sendPass(resend.deps);
+	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role])).toEqual([
+		["early", [9], "advising"],
+	]);
 });
