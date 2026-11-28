@@ -50,7 +50,7 @@ effort; Opus writes every size above XS, S's Sonnet arm aside while the
 writer A/B runs; and no rung, shadow, or vendor
 quorum runs. A high head waits for both: while either cannot run, its round
 fails as an outage (rejected: review with the one left). Excepted 2026-11-28
-(maintainer, `/quest-plan`): half of rung 3-4 PRs run Sol alone while the
+(maintainer, `/quest-plan`): half of level `M`–`L` PRs run Sol alone while the
 [second-seat ablation](/quest/m0/second-seat-ablation.md) measures what the
 second seat buys (parked later on 2026-11-28 while raising the review bar:
 "never lower rungs").
@@ -85,10 +85,9 @@ count: `>= 9/10` requires zero open `high`/`medium` findings in the verdict
 parser, and one lowest-effort review round on the nit fixes completes review,
 leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` or keeping a
 refuted finding open stalls) and unresolved-dispute stalling
-that steps up `+1` rung on the 7-rung `(size + risk)` ladder (ceiling at rung 6:
-Neon `high` + Astra `high` + Fable `medium`, never lowering a PR's rung mid-PR,
+that steps up `+1` level (ceiling `XXL`, never lowering a PR's level mid-PR,
 parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
-([stall detection and rung step-up](/quest/m0/advise-stop.md), [rung escalation A/B](/quest/m0/rung-escalation-ab.md));
+([stall detection and level step-up](/quest/m0/advise-stop.md), [level escalation A/B](/quest/m0/rung-escalation-ab.md));
 make `quest advise` strictly manual and offer `/quest-advise` in decision/pick
 prompts ([manual quest advise](/quest/m0/advise.md)); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
@@ -96,6 +95,40 @@ so Kixel Quest pins once before ingesting structured decision/agreement telemetr
 ([decision telemetry](/quest/m0/telemetry/decisions.md)) and manual post-hoc 0–10
 frontier PR audits ([audit-pr](/quest/m0/audit-pr.md), plus a 14-day
 [historical Astra ranking and backfill](/quest/m0/audit-pr-backfill.md)).
+Amended 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder
+above, the 2026-11-25 rule that a head fails as an outage while either of
+its seats cannot run, and the 2026-11-25 and 2026-11-26 writer and advisor
+orders: ✅ A PR's
+review level is its size, one step down for low risk, one up for high risk,
+and one up for a stall, at most `XXL`; `XXS` and `XXL` only come from those
+steps. A stall after that step, or any stall at `XXL`, hands the PR back to
+the maintainer with `/quest-advise` offered, until the level-escalation A/B
+shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
+higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS`) and audits, Neon
+then Fable advice, and Claude writing; every ladder's fallbacks are a plain
+priority order, with models from a vendor the level already seats last on the
+list rather than behind a condition. Each ladder fills
+its seats from the models that can run, records each skip, and fails as an
+outage only when fewer can run than the level has seats, except that a
+writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR
+from a hash that readouts recompute, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Grok
+`grok-4.7`, then Sol `medium`, then Opus `medium` ([Grok
+harness](/quest/m0/grok-harness.md), Grok's small yearly allowance falling
+through to Sol at its usage limit); `XS` Sol `high`, then Opus `medium`; `S` Sol
+`xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
+`medium`; `L` Sol `xhigh` + Opus `high`, then Neon `high`; `XL` Astra `high` +
+Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
+`medium`; and `XXL`, the ceiling, Astra `xhigh` + Fable
+`high` + Neon `high`, then Sol `xhigh`, then Opus `xhigh`
+([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
+Fable, then Astra ([manual quest advise](/quest/m0/advise.md)); audits run
+Astra `high`, then Neon, then Fable ([audit-pr](/quest/m0/audit-pr.md)); and
+Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
+it ([writer ladder](/quest/m0/writer-ladder.md)) (rejected: the 0–6 rung
+numbering; stepping up on every stall until `XXL`; fallbacks gated on which
+vendors are missing; Grok at `XS` or as an `XS` writer; waiting on usage limits
+for reviews, advice, and audits; Sol-first or Claude-only writers; a
+separate `ADVICE.md` config; a skip-arm wire field).
 
 Decided 2026-11-21 (maintainer, `/quest-plan` in
 [kixel-ai/kixel.quest#85](https://github.com/kixel-ai/kixel.quest/pull/85)),

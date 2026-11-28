@@ -2,19 +2,26 @@
 
 ## Goal
 
-Make `quest advise` and `/quest-advise` strictly manual — keeping [kixel-ai/quest#993](https://github.com/kixel-ai/quest/pull/993)'s read-only `agy` runner, sandbox, and `advising` telemetry, while stripping every automatic trigger from review stops and stripping all hands-off advisor authority (`revise` auto-pivots and advisor `--accept`). Scale the advisor model to the PR's review rung instead of always jumping straight to a frontier model (stepping up from the PR's current rung on the unified reviewer ladder so an `XS` PR does not burn Neon/Astra/Fable unless escalated or overridden). Whenever a skill prompts the maintainer on a stalled PR, review dispute, or merge pick, offer `/quest-advise` as a choice (replacing `"Rethink it"` and bare `/quest-iterate`, keeping `/quest-iterate` only when the maintainer gives concrete fix instructions).
+Make `quest advise` and `/quest-advise` strictly manual — keeping [kixel-ai/quest#993](https://github.com/kixel-ai/quest/pull/993)'s read-only `agy` runner, sandbox, and `advising` telemetry, while stripping every automatic trigger from review stops and stripping all hands-off advisor authority (`revise` auto-pivots and advisor `--accept`). Pick the advisor from a fixed one-seat advice ladder by the PR's review level: `XXS`–`S` ask Neon `medium`, then Fable `medium`, then Astra `high`; `M`–`XXL` ask Neon `high`, then Fable `high`, then Astra `xhigh`. Whenever a skill prompts the maintainer on a stalled PR, review dispute, or merge pick, offer `/quest-advise` as a choice (replacing `"Rethink it"` and bare `/quest-iterate`, keeping `/quest-iterate` only when the maintainer gives concrete fix instructions).
 
-Non-goals: automatic rung step-up on review stalls ([Score-progress and dispute stall detection](/quest/m0/advise-stop.md)); Neon, Astra, and Fable as regular review-rung seats ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md)).
+Non-goals: automatic level step-up on review stalls ([Score-progress and dispute stall detection](/quest/m0/advise-stop.md)); Neon, Astra, and Fable as regular review seats, and the shared level, fallthrough, and 25% skip machinery ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md)).
 
 ## Plan
 
 Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar — reversing the earlier 2026-11-28 decision in [kixel-ai/quest#993](https://github.com/kixel-ai/quest/pull/993) that made `quest advise` automatic at round 3 and let the advisor replace the maintainer on pivots and `--accept`):
 
-- Advisor authority & triggers? ✅ Make `quest advise` / `/quest-advise` manual; use the regular review rung ladder for automatic escalation instead of automatic advisors; strip hands-off advisor pivots and advisor `--accept`; when prompting the maintainer on what to do, offer `/quest-advise` (replacing `"Rethink it"` and bare `/quest-iterate`, keeping `/quest-iterate` only when the maintainer supplies fix instructions) (rejected: automatic round-3 `quest advise`; hands-off advisor pivots; recording advisor `--accept` as passing the land gate).
-- Advisor model selection? ✅ Scale `quest advise` up the review rung ladder from the PR's current rung (and step up again on repeated advice calls on the same branch) so an `XS` PR gets a proportionally cheaper stronger model rather than always calling Neon/Astra/Fable, while keeping `--harness`/`--model`/`--effort` for explicit overrides (rejected: flat `Neon high -> Astra high -> Fable medium` for every PR size).
+- Advisor authority & triggers? ✅ Make `quest advise` / `/quest-advise` manual; use the regular review level ladder for automatic escalation instead of automatic advisors; strip hands-off advisor pivots and advisor `--accept`; when prompting the maintainer on what to do, offer `/quest-advise` (replacing `"Rethink it"` and bare `/quest-iterate`, keeping `/quest-iterate` only when the maintainer supplies fix instructions) (rejected: automatic round-3 `quest advise`; hands-off advisor pivots; recording advisor `--accept` as passing the land gate).
+- Advisor model selection? ✅ Scale the advisor to the PR, keeping `--harness`/`--model`/`--effort` for explicit overrides (rejected: flat `Neon high -> Astra high -> Fable medium` for every PR size). The ladder itself was replaced below.
 - Reuse #993 plumbing? ✅ Keep #993's read-only `agy` runner, deny rules, API-list pricing, and `role: "advising"` telemetry (rejected: reverting #993 and rebuilding from scratch).
 
-Why: letting an advisor silently pivot scope or `--accept` findings without the maintainer conflicts with keeping important decisions visible while calibrating agreement metrics. Keeping `quest advise` manual as a clean second-opinion button gives the maintainer on-demand architectural advice while regular rung step-ups handle review escalation.
+Decided 2026-11-28 (maintainer, `/quest-run`), replacing rung-scaled advisor selection above:
+
+- Advice ladder? ✅ One seat, kept in `src/cli/models.ts` beside the writer, review, and audit ladders, by the PR's review level (its size, one down for low risk, one up for high risk, one up for a stall, `XXS`–`XXL`): `XXS`–`S` use Neon `medium`, then Fable `medium`, then Astra `high`; `M`–`XXL` use Neon `high`, then Fable `high`, then Astra `xhigh` (rejected: scaling the advisor up the review rungs; always Neon `high`; a separate `ADVICE.md` config file, since quest ships one fixed order with no per-repository or per-user config).
+- Vendor preference and effort? ✅ Neon then Fable for advice; Neon and Fable run at the same effort and every Codex model one step higher (Fable `medium` ≈ Astra `high`); Neon and Fable never run at `low`.
+- Availability? ✅ The ladder falls through a model that isn't installed, is logged out, or is at its usage limit, records the skip in the report and telemetry, and fails as an outage only when no model can run (rejected: waiting on usage limits for advice).
+- Exploration? ✅ 25% of PRs skip the first model (Neon), decided once per PR from a hash so repeated calls on a branch keep the same arm and candidate order (the answering model still follows availability), and telemetry records it as an arm, which readouts recompute from the PR's identity rather than a wire field, since each `advising` session already names its model (rejected: skipping only on reviews).
+
+Why: letting an advisor silently pivot scope or `--accept` findings without the maintainer conflicts with keeping important decisions visible while calibrating agreement metrics. Keeping `quest advise` manual as a clean second-opinion button gives the maintainer on-demand architectural advice while regular level step-ups handle review escalation.
 
 This decision authorizes the edits needed in `assets/skills/advise.md`, `assets/skills/review.md`, `assets/skills/iterate.md`, `assets/skills/merge.md`, `assets/skills/run.md`, `assets/skills/afk.md`, and `README.md`.
 
@@ -22,22 +29,22 @@ Recommended, for the implementer to confirm:
 
 - **`src/cli/advise.ts`, `src/cli/models.ts`, & `assets/skills/advise.md`:**
   - Strip automatic `next apply` / auto-iteration and advisor `--accept` handling: `quest advise` is read-only and always returns its approaches, recommendation, and rationale for the maintainer (or the caller who manually invoked it) to decide.
-  - Replace the flat `ADVISORS` list with rung-scaled advisor selection derived from the PR's current review rung (picking the strongest eligible model from the next rung up, `min(currentRung + 1, 6)`, and stepping up one further rung on each subsequent advice call on the branch, falling through the rung's other models on outage/limit; explicit `--harness`/`--model`/`--effort` still override).
-  - Drop the 1-call-per-branch hard cap (no arbitrary caps; keep per-branch advice history under `.git/quest/advise/` for audit/telemetry, context, and rung step-up tracking).
+  - Replace the flat `ADVISORS` list with the advice ladder above, read at the PR's current review level (stall step-ups included) through the shared level, fallthrough, and 25% skip helpers [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) builds, hashing with the advice ladder's own salt so its arm is independent of the PR's review, audit, and writer arms. A branch with no PR yet takes the level its size gives at medium risk (its quest's size, else `M`, as `quest review` sizes it) and draws no skip, so only calls on a PR enter the experiment. Explicit `--harness`/`--model`/`--effort` still override and never fall through.
+  - Drop the 1-call-per-branch hard cap (no arbitrary caps; keep per-branch advice history under `.git/quest/advise/` for audit/telemetry and context).
 - **`src/core/reviews.ts` & `src/github/review-trust.ts`:**
   - Remove `"findings accepted by advisor"` from `RUN_OUTCOMES` and the land-gate status parser (nothing writes it yet, per `AGENTS.md`'s no-back-compat rule; coordinate with `kixel-ai/kixel.quest` if its pin imported it).
 - **`assets/skills/review.md`, `assets/skills/iterate.md`, `assets/skills/merge.md`, `assets/skills/run.md`, `src/cli/review.ts`:**
   - Remove automatic `/quest-advise` invocation at `next decide` in `/quest-review` and `/quest-iterate`, and remove `quest advise` from `nextStep()`'s automatic stop text (stall handling belongs to [Score-progress and dispute stall detection](/quest/m0/advise-stop.md)).
   - In `/quest-merge`, `/quest-review`, and `/quest-run` pick/stall prompts, replace `"Rethink it"` and bare `/quest-iterate` with `/quest-advise` (keeping `/quest-iterate` when the maintainer provides specific fix instructions or answers).
 
-Tests: `quest advise` never prints `next apply` or authorizes `--accept`; `quest advise` selects a rung-scaled advisor above the PR's current rung (so `XS` does not call Neon/Astra/Fable on its first call) and steps up on repeated calls while honoring explicit `--harness`/`--model`/`--effort` overrides; `RUN_OUTCOMES` and `review-trust.ts` do not treat advisor acceptance as a passing land status; skill tests verify `/quest-review` and `/quest-iterate` do not auto-invoke `quest advise`, and pick/stall prompts offer `/quest-advise`.
+Tests: `quest advise` never prints `next apply` or authorizes `--accept`; `quest advise` picks Neon `medium` at levels `XXS`–`S` and Neon `high` at `M`–`XXL`, falls through to Fable and then Astra at the level's effort when a model can't run (recording the skip), keeps a PR's arm and candidate order on every call while the answering model follows availability, and honors explicit `--harness`/`--model`/`--effort` overrides; `RUN_OUTCOMES` and `review-trust.ts` do not treat advisor acceptance as a passing land status; skill tests verify `/quest-review` and `/quest-iterate` do not auto-invoke `quest advise`, and pick/stall prompts offer `/quest-advise`.
 
 ## Required
 
-- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - puts models stronger than the writing and reviewing Sol and Opus on the rungs the advisor scales up to
+- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - builds the shared review levels, fallthrough, and 25% skip the advice ladder reuses
 
 ## Related
 
-- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - replaces the fixed round-3 stop with score-progress/dispute stalling and rung step-up
+- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - replaces the fixed round-3 stop with score-progress/dispute stalling and level step-up
 - [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - reuses #993's read-only `agy` runner for regular reviews
 - [Try and promote quest advise](/quest/m1/try-advise.md) - maintainer trial of manual `quest advise`
