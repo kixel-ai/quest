@@ -16,7 +16,7 @@ Decided 2026-11-28 (maintainer, `/quest-run`, on [kixel-ai/quest#1009](https://g
 
 Recommended, for the implementer to confirm:
 
-- `src/cli/models.ts`: put `grok-4.7` first on the `XXS` level's list. Use the effort that matches Sol `medium`, checked against the values `grok --reasoning-effort` takes. The 25% skip then skips Grok on a quarter of `XXS` PRs, as it skips every level's first model, so Sol's `XXS` reviews keep a randomized baseline to compare Grok against. That readout counts only `XXS` PRs first reviewed on or after Grok ships, a date kept beside the ladder, since before then the same hash split Sol from Opus.
+- `src/cli/models.ts`: put `grok-4.7` first on the `XXS` level's list. Use the effort that matches Sol `medium`, checked against the values `grok --reasoning-effort` takes. The 25% skip then skips Grok on a quarter of `XXS` PRs, as it skips every level's first model, so Sol's `XXS` reviews keep a randomized baseline to compare Grok against. That readout enrolls an `XXS` PR only when its first `XXS` review's posted rounds show the Grok ladder ran: in the Grok arm, a Grok seat or a recorded Grok fallthrough; in the skip arm, a Sol seat or a recorded Sol fallthrough to Opus. A build without Grok, such as a repository pinned to an older release, runs Sol in the Grok arm and Opus in the skip arm with no such record, so its reviews stay out instead of pooling the earlier Sol-versus-Opus split into Grok's.
 - `src/cli/review.ts`: add a `grok` reviewer beside the `agy` one, whose read-only runner it follows:
   - first turns review an export of the head with `--json-schema` for the verdict;
   - later rounds resume the session;
@@ -26,7 +26,7 @@ Recommended, for the implementer to confirm:
 - Telemetry: read each turn's tokens from `--output-format json` and queue the session's running total the way `agy` sessions' `untracked` tokens are queued. Price it at Grok's API list rates, as `quest advise` prices `agy`. `harness` is a free string on the wire (`src/core/record.ts`, `src/core/reviews.ts`), so posts need no schema change; check that Kixel Quest's views show the new harness.
 - Docs: README's review table and `quest review --help` name Grok at `XXS`.
 
-Tests: `XXS` seats Grok first and falls through to Sol, then Opus, on a usage limit, a missing CLI, or a logout, recording the skip; a skip-arm `XXS` PR starts on Sol; `XS` and above never seat Grok; Grok's verdict parses from its JSON output; and its session's tokens reach the sender. Add a `just review-sandbox` case that runs `grok` read-only and shows that edits, shell, network, and reads outside the export are refused. It needs `grok` installed and logged in, as the other cases need their CLIs, so a missing `grok` fails the run.
+Tests: `XXS` seats Grok first and falls through to Sol, then Opus, on a usage limit, a missing CLI, or a logout, recording the skip; a skip-arm `XXS` PR starts on Sol; the readout enrolls only PRs whose first `XXS` review shows the Grok ladder; `XS` and above never seat Grok; Grok's verdict parses from its JSON output; and its session's tokens reach the sender. Add a `just review-sandbox` case that runs `grok` read-only and shows that edits, shell, network, and reads outside the export are refused. It needs `grok` installed and logged in, as the other cases need their CLIs, so a missing `grok` fails the run.
 
 ## Required
 
