@@ -11,7 +11,7 @@
 - the `## Caused by` parser, `culprits()` in `src/cli/breakage.ts`, which also accepts `[owner/repo#k<n>](https://kixel.quest/<owner>/<repo>/pull/k<n>)`, in a culprit and in `replaces`;
 - the PR argument of `quest merge`, `status`, `wait`, and every other command that takes one (`locate()` in `src/cli/forge.ts`): a hosted PR's URL, `https://kixel.quest/<owner>/<repo>/pull/k<n>`, or a bare `k<n>`.
 
-It lands before Kixel Quest issues any `k<n>`: a GitHub PR goes on the wire as it does today, so the deployed Worker sees no change.
+It lands before Kixel Quest issues any `k<n>`: a GitHub PR goes on the wire as it does today, so the deployed Worker sees no change. The Worker must accept `k<n>` on `POST /reviews` as well as `/forge/*` and `POST /records` before it issues one, or a passing review of a hosted PR cannot be recorded; its quest's rollout check gains `/reviews`, a follow-up for kixel-ai/kixel.quest.
 
 Non-goal: the Worker's side (storage, the hosted counter, its `/forge/*` and `POST /records` parsers, `forge.reverted`, URLs), which kixel-ai/kixel.quest's `quest/m0/forge/migrate/pr-identity.md` owns.
 
