@@ -1,5 +1,14 @@
 // Strict field checks for the records `quest` sends, so a store never keeps one in part.
 
+import { SIZES } from "./doc";
+
+/**
+ * A review level: a PR's size, one step down for low risk, one up for high risk, and one up per stall. No quest is
+ * sized `XXS` or `XXL`, so those two are reachable only by that arithmetic.
+ */
+export const LEVELS = ["XXS", ...SIZES, "XXL"] as const;
+export type Level = (typeof LEVELS)[number];
+
 /** Checks that throw `malformed <what>: <field>` on any missing, extra, or ill-typed field. */
 export function parser(what: string) {
 	const fail = (field: string): never => {
@@ -34,5 +43,45 @@ export function parser(what: string) {
 		const name = text(value, field);
 		return /^[a-z\d._-]+\/[a-z\d._-]+$/.test(name) ? name : fail(`${field} is not a lowercase owner/repo`);
 	};
-	return { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull, repository };
+	const sha = (value: unknown, field: string): string =>
+		typeof value === "string" && /^[0-9a-f]{40}$/.test(value)
+			? value
+			: fail(`${field} is not a full lowercase SHA`);
+	const ordinal = (value: unknown, field: string): number =>
+		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fail(field);
+	const score = (value: unknown, field: string): number =>
+		Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 10
+			? (value as number)
+			: fail(`${field} is not 0 to 10`);
+	/** A round's id as `harness:session:round`, which a finding's outcome names by the same three fields. */
+	const roundId = (value: unknown, field: string): string => {
+		const id = text(value, field);
+		return /^[^:\s]+:.+:[1-9]\d*$/.test(id) ? id : fail(`${field} is not harness:session:round`);
+	};
+	/** A line range as `start` and `end`, both null where none fits, else both from 1 with `end` no earlier. */
+	const lines = (start: unknown, end: unknown, field: string): { start: number | null; end: number | null } => {
+		const first = start === null ? null : ordinal(start, `${field}'s start`);
+		const last = end === null ? null : ordinal(end, `${field}'s end`);
+		if ((first === null) !== (last === null) || (first !== null && last !== null && last < first))
+			fail(`${field}'s lines are not a range`);
+		return { start: first, end: last };
+	};
+	return {
+		fail,
+		isObject,
+		text,
+		maybe,
+		count,
+		flag,
+		instant,
+		oneOf,
+		exact,
+		pull,
+		repository,
+		sha,
+		ordinal,
+		score,
+		roundId,
+		lines,
+	};
 }
