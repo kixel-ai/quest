@@ -24,7 +24,7 @@ Decided 2026-11-27 (maintainer, `/quest-plan`):
 
 Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar):
 
-- Top rungs & ceiling? ✅ Make rung 6 the ceiling (no duplicate rung 7; stalls at rung 6 hand back to the maintainer), include `gpt-6.2-astra` (`high` via `codex`) and `claude-fable-5-2` (`medium` via `claude`, instead of capping out at Opus `xhigh`, preferring Neon first on rungs 5–6 and recalibrating Fable's ROI daily from cost/quality stats and [historical Astra audits](/quest/m0/audit-pr-backfill.md)), and enforce that a PR's rung never lowers mid-PR across heads or reclassifications:
+- Top rungs & ceiling? ✅ Make rung 6 the ceiling (no duplicate rung 7; stalls at rung 6 hand back to the maintainer), include `gpt-6.2-astra` (`high` via `codex`) and `claude-fable-5-2` (`medium` via `claude`, instead of capping out at Opus `xhigh`, preferring Neon first on rungs 5–6 and recalibrating Fable's ROI per N reviewed PRs from cost/quality stats, since `XL high` PRs are too rare for meaningful daily recalibration), and enforce that a PR's rung never lowers mid-PR across heads or reclassifications:
   - Rung 5 (`L high`, `XL med`): Sol `xhigh` + Opus `high` + Neon `medium`
   - Rung 6 (`XL high`, ceiling): Neon `high` + Astra `high` + Fable `medium`
   (rejected: duplicate rung 7; keeping Sol on rung 6; capping rung 6 at Opus `xhigh`; replacing Sol with Astra on rung 5; keeping `second-seat-ablation` active).
@@ -61,8 +61,7 @@ Recommended, for the implementer to confirm:
   - When `agy`, `codex` (Astra), or `claude` (Fable) cannot run (missing CLI, logged out, usage limit, or unsupported
     case-insensitive filesystem), fail the run as a `ReviewOutageError` naming
     the reason rather than dropping a seat.
-- `src/cli/usage.ts`: surface `third`-seat tallies, Astra and Fable spend, and `agy` API-list spend
-  alongside `pick` and `second`.
+- `src/cli/usage.ts`: surface `third`-seat tallies, Astra and Fable spend, `agy` API-list spend, and **unique valid findings per seat** (findings only one seat raised on multi-seat heads that were fixed rather than refuted, giving observational 2nd/3rd-seat value while [second-seat ablation](/quest/m0/second-seat-ablation.md) is parked) alongside `pick` and `second`.
 
 Tests: unit tests for 3-seat scheduling on rungs `5` and `6` (Neon + Sol + Opus on 5; Neon + Astra + Fable on 6), monotonic rung floor (a later lower-tier head never drops below a PR's prior rung), finding numbering
 and settlement across 3 seats, outage failure when any required seat is unavailable or `agy` is on a
