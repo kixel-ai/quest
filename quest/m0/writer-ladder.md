@@ -39,10 +39,6 @@ Recommended, for the implementer to confirm:
 
 Tests: each size lists Claude, then Sol; the skip draw is stable for a quest path, takes about 25% of paths, and skipped quests, like armed quests that fall through to Sol, carry no advisor arm; an unskipped quest falls to Sol only on a missing or logged-out Claude, and waits on Claude's usage limit; a skipped quest never runs Claude, and one with an open `Maintainer:` decision runs Sol at the next size's entry; `quest usage` recomputes the skip from the quest's path and reports each arm.
 
-## Required
-
-- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - builds the shared level, fallthrough, and 25% skip machinery every ladder reuses
-
 ## Related
 
 - [Advisor trial readout](/quest/m0/advisor-readout.md) - ends the advisor arms the skip shares quests with

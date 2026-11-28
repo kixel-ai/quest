@@ -28,10 +28,6 @@ Recommended, for the implementer to confirm:
 
 Tests: `XXS` seats Grok first and falls through to Sol, then Opus, on a usage limit, a missing CLI, or a logout, recording the skip; a skip-arm `XXS` PR starts on Sol; the readout enrolls only PRs whose first `XXS` review shows the Grok ladder; `XS` and above never seat Grok; Grok's verdict parses from its JSON output; and its session's tokens reach the sender. Add a `just review-sandbox` case that runs `grok` read-only and shows that edits, shell, network, and reads outside the export are refused. It needs `grok` installed and logged in, as the other cases need their CLIs, so a missing `grok` fails the run.
 
-## Required
-
-- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - builds the review levels, the fallthrough, and the 25% skip that seat Grok at `XXS`
-
 ## Related
 
 - [Routing evidence](/quest/m0/routing-evidence/README.md) - tracks reviewer quality per dollar, Grok's `XXS` reviews included
