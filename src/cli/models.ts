@@ -33,6 +33,8 @@ const opus = (effort: string): Model => ({ harness: "claude", model: "claude-opu
 const sonnet = (effort: string): Model => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
 const advised = (entry: Model, advisor: string): Model => ({ ...entry, advisor });
 const neon = (effort: string): Asked => ({ harness: "agy", model: "gemini-4-neon", effort });
+const astra = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-astra", effort });
+const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
  * Each size's writers, ranked: a spawn starts the quest on the first that can
@@ -69,45 +71,63 @@ export const unfit =
 	(entry: Asked): boolean =>
 		entry.model === model || weaker(entry.model, model);
 
-/** One rung of the `(size + risk)` reviewer ladder: how many seats run at once, and the ranked reviewers for it. */
-export interface ReviewRung {
-	/** How many of `reviewers` run at once: 1 on rungs 0–2, 2 on rungs 3–6. */
-	seats: 1 | 2;
-	/** Ordered reviewers: on a 1-seat rung, the pick with its fallback; on a 2-seat rung, both required seats. */
-	reviewers: readonly Model[];
-	/** A third required seat beside both, with no fallback: Neon through `agy` on rungs 5–6. */
-	third?: Asked;
+/** The review levels: a PR's size, one step down for low risk and one up for high, so XXS and XXL come only from those steps. */
+export const LEVELS = ["XXS", "XS", "S", "M", "L", "XL", "XXL"] as const;
+export type Level = (typeof LEVELS)[number];
+
+/** The level a PR of `(size, tier)` reviews at. */
+export const reviewLevel = (size: Size, tier: Tier): Level =>
+	LEVELS[SIZES.indexOf(size) + 1 + TIERS.indexOf(tier) - TIERS.indexOf("medium")]!;
+
+/** The higher of two levels, since a PR's level never lowers. */
+export const higher = (a: Level, b: Level): Level => (LEVELS.indexOf(a) >= LEVELS.indexOf(b) ? a : b);
+
+/**
+ * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
+ * can run, so a model past the first `seats` runs only in place of one before it that cannot. All models on one CLI
+ * are available or not together, so a level names a second model of a vendor it already seats only to stand in for
+ * a missing vendor.
+ */
+export interface Ladder {
+	seats: number;
+	models: readonly Asked[];
 }
 
 /**
- * The 7-rung `(size + risk)` reviewer ladder (`SIZES.indexOf(size) + TIERS.indexOf(tier)` → `0..6`):
- * every `low` head runs Sol (no unreviewed tier), `sol("low")` is retired, rungs `0..2` run 1 seat (falling from Sol
- * to Opus when Sol cannot run), rungs `3..6` run both Sol and Opus, and rungs `5..6` add Neon as a third vendor. No
- * rung names Fable, whose xhigh reviews measured at ten times Sol xhigh's cost per PR for half its high findings, or
- * Astra, which no review showed finding what these two missed.
+ * The review ladder. Codex reviews first; Neon and Fable run at the same effort and Codex one step above them, so
+ * Fable medium matches Astra high, and neither runs at low. M and L add Neon only in place of a missing vendor; XL
+ * and XXL seat all three vendors, taking a second Codex or Claude model only without Neon or Codex.
  */
-export const REVIEW_RUNGS: readonly ReviewRung[] = [
-	// 0: XS low
-	{ seats: 1, reviewers: [sol("medium"), opus("medium")] },
-	// 1: XS medium, S low
-	{ seats: 1, reviewers: [sol("high"), opus("medium")] },
-	// 2: XS high, S medium, M low
-	{ seats: 1, reviewers: [sol("xhigh"), opus("high")] },
-	// 3: S high, M medium, L low
-	{ seats: 2, reviewers: [sol("xhigh"), opus("medium")] },
-	// 4: M high, L medium, XL low
-	{ seats: 2, reviewers: [sol("xhigh"), opus("high")] },
-	// 5: L high, XL medium
-	{ seats: 2, reviewers: [sol("xhigh"), opus("high")], third: neon("medium") },
-	// 6: XL high
-	{ seats: 2, reviewers: [sol("xhigh"), opus("xhigh")], third: neon("high") },
-];
+export const REVIEWS: Record<Level, Ladder> = {
+	XXS: { seats: 1, models: [sol("medium"), opus("medium")] },
+	XS: { seats: 1, models: [sol("high"), opus("medium")] },
+	S: { seats: 1, models: [sol("xhigh"), opus("high")] },
+	M: { seats: 2, models: [sol("xhigh"), opus("medium"), neon("medium")] },
+	L: { seats: 2, models: [sol("xhigh"), opus("high"), neon("high")] },
+	XL: { seats: 3, models: [astra("high"), opus("high"), neon("medium"), sol("xhigh"), fable("medium")] },
+	// The ceiling: a stall here hands the PR back to the maintainer.
+	XXL: { seats: 3, models: [astra("xhigh"), fable("high"), neon("high"), sol("xhigh"), opus("xhigh")] },
+};
 
-/** The rung index (`0..6`) for `(size, tier)`: `XS..XL` (`0..4`) plus `low..high` (`0..2`). */
-export const reviewRungIndex = (size: Size, tier: Tier): number => SIZES.indexOf(size) + TIERS.indexOf(tier);
+/** The share of PRs, in 256ths, that skip each ladder's first model to measure the ones after it. */
+const EXPLORED = 64;
 
-/** The reviewer rung for `(size, tier)`. */
-export const reviewRung = (size: Size, tier: Tier): ReviewRung => REVIEW_RUNGS[reviewRungIndex(size, tier)]!;
+/**
+ * Whether the PR `key` names, such as its branch, skips ladder `name`'s first model: a quarter of PRs, drawn from a
+ * hash of both, so its seats stay the same across rounds and hosts and each ladder draws apart from the others.
+ */
+export const explores = (name: string, key: string): boolean =>
+	createHash("sha256").update(`${name}:${key}`).digest()[0]! < EXPLORED;
+
+/**
+ * The models that fill `ladder`'s seats, left to right from those `runs` allows, skipping its first model when
+ * `explore`; fewer than its seats when too few can run.
+ */
+export const fill = (ladder: Ladder, explore: boolean, runs: (entry: Asked) => boolean): Asked[] =>
+	ladder.models
+		.slice(explore ? 1 : 0)
+		.filter(runs)
+		.slice(0, ladder.seats);
 
 /** One side of the writer A/B: A runs the size's own first writer, B the alternative. */
 export type Arm = "A" | "B";
@@ -130,11 +150,7 @@ export const CLASSIFIERS: readonly Model[] = [
  * answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host. Neon runs
  * only here and in the third review seat, through `agy`; writes stay Claude's.
  */
-export const ADVISORS: readonly Asked[] = [
-	neon("high"),
-	{ harness: "codex", model: "gpt-6.2-astra", effort: "high" },
-	{ harness: "claude", model: "claude-fable-5-2", effort: "medium" },
-];
+export const ADVISORS: readonly Asked[] = [neon("high"), astra("high"), fable("medium")];
 
 /**
  * The models that sort a finished session's time into categories, ranked as

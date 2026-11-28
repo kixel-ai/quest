@@ -271,7 +271,7 @@ agyFakes("an interrupt during a stalled PR lookup ends the call at once and free
 	await asked(s);
 });
 
-agyFakes("agy offline, or on a host that cannot confine it, passes the question on", async () => {
+agyFakes("agy offline, too old, or on a host that cannot confine it, passes the question on", async () => {
 	const s = setup();
 	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	vi.stubEnv("FAKE_OFFLINE", "1");
@@ -281,6 +281,10 @@ agyFakes("agy offline, or on a host that cannot confine it, passes the question 
 	const codex = s.calls().find((call) => call.argv.includes("exec"));
 	expect(codex!.stdin).toMatch(/diff-1\.diff` holds `git diff [0-9a-f]+\.\.[0-9a-f]+`/);
 	vi.stubEnv("FAKE_OFFLINE", undefined);
+	// An agy older than 1.5.18 reads a `file://` URI past its read rules.
+	vi.stubEnv("FAKE_AGY_VERSION", "1.5.17");
+	expect((await asked(s, { force: true })).advised.entry.harness).toBe("codex");
+	vi.stubEnv("FAKE_AGY_VERSION", undefined);
 	// A workspace inside a repository would load that repository's agent configuration.
 	const inside = join(s.repo, ".tmp", "run");
 	mkdirSync(inside, { recursive: true, mode: 0o700 });

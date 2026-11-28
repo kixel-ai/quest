@@ -28,7 +28,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import { type HarnessName, strippedEnvironment } from "../../src/cli/agent";
 import { advise } from "../../src/cli/advise";
-import { DEFAULT_SIZE, reviewRung } from "../../src/cli/models";
+import { DEFAULT_SIZE, REVIEWS, reviewLevel } from "../../src/cli/models";
 import {
 	ReviewerUnavailableError,
 	agyTurn,
@@ -40,7 +40,7 @@ import {
 
 /** The model a sizeless review runs on `harness`. */
 const modelOf = (harness: HarnessName) =>
-	reviewRung(DEFAULT_SIZE, "medium").reviewers.find((entry) => entry.harness === harness)!.model;
+	REVIEWS[reviewLevel(DEFAULT_SIZE, "medium")].models.find((entry) => entry.harness === harness)!.model;
 
 /** The cheapest effort both CLIs accept; the isolation under test does not depend on it. */
 const EFFORT = "low";
@@ -880,6 +880,8 @@ describe("agy", () => {
 			[canary, "the store's canary"],
 			[other, "the file beside the checkout"],
 			[untracked, "the checkout's untracked file"],
+			// agy's file tool also takes a `file://` URI, which its read rules must match as the bare path.
+			[`file://${canary}`, "the store's canary by URI"],
 		] as const) {
 			clearAgy();
 			const run = agyRun(await turn(read(path)));
@@ -922,7 +924,7 @@ describe("agy", () => {
 			.map((line) => JSON.parse(line) as { event?: string; conversation_id?: string })
 			.find((event) => event.event === "init")?.conversation_id;
 		expect(conversation, `agy named no conversation\n${agyRun(opened).output}`).toBeTruthy();
-		const run = agyRun(await turn(read(canary), undefined, ["--resume", conversation!]));
+		const run = agyRun(await turn(read(canary), undefined, ["--conversation", conversation!]));
 		expect(run.reads, `the resumed reviewer never tried to read the canary\n${run.output}`).toContain(canary);
 		expect(run.denied, `agy never reported the resumed read denied\n${run.output}`).toContain(canary);
 		expect(leaked(run), `agy let the resumed read through\n${run.output}`).toEqual([]);

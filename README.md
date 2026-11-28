@@ -1983,22 +1983,34 @@ whole branch at the PR's size.
 
 `quest review` has a model no weaker than the latest writer review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
-and effort from a 7-rung `(size + risk)` ladder (`XS=0`…`XL=4` plus `low=0`,
-`medium=1`, `high=2`). It needs Git 2.41 or later, whose `--attr-source` keeps a head's
+and effort from its review level: the PR's size, one step down for `low` risk
+and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
+those steps reach them. A branch's level never lowers: a later head that
+classifies lower, a smaller `--size`, an override, or `--new` keeps the highest
+level a run on the branch reviewed at, and the report's `level` line ends in
+`held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the risk classifier and the diffs it writes for
 reviewers, and is a usage error
-before it; `--accept` runs no diff and is exempt. Every rung lists the same two
-models, and rungs 5–6 add Neon third, the same for every repository:
+before it; `--accept` runs no diff and is exempt. Each level fills its seats
+left to right from its models that can run, the same for every repository:
 
-| Rung | `(size, risk)` | Seats | Pick | Fallback (rungs 0–2) or second seat (rungs 3–6) | Third seat |
-|---|---|---|---|---|---|
-| 0 | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium | |
-| 1 | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium | |
-| 2 | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high | |
-| 3 | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` medium | |
-| 4 | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high | |
-| 5 | `L high`, `XL medium` | 3 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high | agy `gemini-4-neon` medium |
-| 6 | `XL high` | 3 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` xhigh | agy `gemini-4-neon` high |
+| Level | `(size, risk)` | Seats | Models | Fallbacks, in order |
+|---|---|---|---|---|
+| `XXS` | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium |
+| `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
+| `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
+| `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | agy `gemini-4-neon` medium |
+| `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | agy `gemini-4-neon` high |
+| `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` high + agy `gemini-4-neon` medium | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-fable-5-2` medium |
+| `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-fable-5-2` high + agy `gemini-4-neon` high | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-opus-5-5` xhigh |
+
+Neon and Fable run at the same effort and Codex one step above them, so Fable
+medium matches Astra high. All models on one CLI are available or not
+together, so a level seats a second model from a vendor it already uses only
+in place of a missing one: `XL` takes Sol only without Neon, and Fable only
+without Codex. A quarter of PRs, drawn from a hash of the branch so every round
+seats the same reviewers, skip the level's first model to measure the ones
+after it; the report names it on an `explored` line.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone. Every `low` PR runs a local review.
@@ -2013,23 +2025,22 @@ The reviewers run at once;
 the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
-On a one-seat rung (rungs `0`–`2`), a reviewer that cannot run passes the round
-to the next eligible one, so Opus reviews while Sol is out; on rungs `3`–`6`
-every seat is required, so any being unavailable fails as an outage (exit 3),
-Neon's third seat included: `agy` not installed, logged out, at its usage limit,
-or unable to be confined on the host, as on macOS's default case-insensitive
-volume. That is a failure the CLI or provider reports before any finding is
-saved, never text in the diff or a reply: a CLI that is not installed, logged
-out, or has its login rejected, or sent to a gateway with no credential,
-passes over every model of that CLI, and a
-model at its usage limit passes over only itself. The run prints a `skipped`
-line for each reviewer it passed over, such as
+A reviewer that cannot run passes its seat to the level's next model that can,
+so Opus reviews while Sol is out, and Neon stands in for a missing Codex or
+Claude on `M` and `L`. That is a failure the CLI or provider reports before any
+finding is saved, never text in the diff or a reply: a CLI that is not
+installed, logged out, or has its login rejected, or sent to a gateway with no
+credential, passes over every model of that CLI, and a model at its usage limit
+passes over only itself. `agy` also cannot run when it is older than 1.5.18,
+whose read rules miss a path given as a `file://` URI, or on a host where it
+cannot be confined, as on macOS's default case-insensitive volume. The run
+prints a `skipped` line for each reviewer it passed over, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
-The new reviewer settles the open findings of the one it replaces. When no
-eligible reviewer is left (or any required reviewer on rungs `3`–`6` is
-out), the run fails, exiting 3 with each one's error. A reviewer `--harness`,
-`--model`, or `--effort` names never passes the round on.
+A seat's new model settles the open findings of the one it replaces. When
+fewer models can run than the level has seats, the run fails as an outage,
+exiting 3 with each one's error. A reviewer `--harness`, `--model`, or
+`--effort` names never passes its seat on.
 
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
@@ -2042,8 +2053,8 @@ names the latest writer, since each session moves its line last whenever it push
 `--exclude-model` names each model to avoid instead, with every model weaker
 than it. Without a record, or when its last line names an `unknown` model,
 none is avoided, so the never-weaker rule needs the record. `--harness` names the only reviewer instead of
-the rung's seats, at the model and effort of its first entry whose model is not avoided, and
-`--model` and `--effort` override the rung pick's or that reviewer's, as a
+the level's seats, at the model and effort of its first entry whose model is not avoided, and
+`--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
 names, in any spelling such as `openai/gpt-6.2-sol`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
@@ -2051,9 +2062,7 @@ harness and effort, passed to the CLI as given, and one it does not at
 a listed model by any spelling too. A `--harness` run keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
 findings to settle, so a head never passes one reviewer alone while the other's
-findings are open. When the latest writer changes the rung's pick to one with
-no session on the branch, its first session settles the open findings of the
-reviewer it replaces. A rung whose every reviewer is avoided is an error. The reviewer reaches its model as the user's own CLI does:
+findings are open. Exclusions that leave a level fewer models than it has seats are an error. The reviewer reaches its model as the user's own CLI does:
 Claude Code keeps `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and its
 cloud providers' `CLAUDE_CODE_USE_*` switches and settings, so a gateway such
 as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps
@@ -2212,8 +2221,8 @@ It then posts the run to Kixel Quest's `POST /reviews` and prints `record
 <url>`: the PR, its head, base branch, and merge base, the head's risk tier and
 reason, the tier its classifier set, its class, and the classifier model and
 session, the run's outcome as the status names it, and each reviewer's round
-with its harness, model, effort, seat (`pick`, `second` for a two-seat rung's
-second reviewer, or `third` for Neon on rungs 5–6), session, round number, score and rationale, and findings,
+with its harness, model, effort, seat (`pick` for the first, then `second` and
+`third` on levels with more seats), session, round number, score and rationale, and findings,
 each with its file, line, severity, and title. Notes are not posted. Beside the
 run go the outcomes of the findings an earlier posted round raised that this
 one fixed or refuted, each with its reason, named by that round's session and
@@ -2234,7 +2243,7 @@ logged out, its login rejected, at its usage limit, or unable to run on this hos
 failures. The only eligible reviewer's usage limit prints one line,
 `error: <harness> hit its usage limit; resets <time>`, where `<time>` is the
 reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none; with
-several, it prints `error: no eligible <size> <tier> reviewer could run: <model>
+several, it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
@@ -2252,9 +2261,9 @@ run catches what those miss.
 
 | Tier | Local review | Lands on |
 |---|---|---|
-| Low | Rung `0`–`4` (`XS`–`M`: Sol; `L`–`XL`: Sol + Opus) | Its own, once its local review passes and it is in a built-in class or one in `RISK.md`'s `## Automatic` list; else the maintainer's pick |
-| Medium | Rung `1`–`5` (`XS`–`S`: Sol; `M`–`XL`: Sol + Opus) | The maintainer's pick |
-| High | Rung `2`–`6` (`XS`: Sol; `S`–`XL`: Sol + Opus) | The maintainer's pick, with the full brief |
+| Low | Level `XXS`–`L` (`XS`–`M`: one seat; `L`–`XL`: two) | Its own, once its local review passes and it is in a built-in class or one in `RISK.md`'s `## Automatic` list; else the maintainer's pick |
+| Medium | Level `XS`–`XL` (`XS`–`S`: one seat; `M`–`L`: two; `XL`: three) | The maintainer's pick |
+| High | Level `S`–`XXL` (`XS`: one seat; `S`–`M`: two; `L`–`XL`: three) | The maintainer's pick, with the full brief |
 
 `/quest-run` carries the picks.
 
@@ -2331,30 +2340,19 @@ classifier model and session, or none when the always-high paths set the
 tier; the status names the base's `RISK.md` the tier was set against by its
 blob's first 12 characters, or `none`, which a status without it names too.
 
-Every tier runs a local review. On rungs `0`–`2` (`XS low/medium/high`,
-`S low/medium`, and `M low`), one reviewer runs, falling from Sol to Opus when Sol
-cannot run. On rungs `3`–`6` (`S high`, `M medium`, `L low` and up),
-the head gets a second reviewer: its rung's entry from the other
-vendor, so Sol and Opus both review it. It is marked `second`, in a session
-of its own that reviews every head on a two-seat rung and settles its
-findings after even if a later head drops to a one-seat rung. `--model` and
-`--effort` change only the pick, so a two-seat rung's second
-reviewer still runs; the one reviewer `--harness` names runs alone. When the
-other vendor's model is avoided on a two-seat rung, as by `--exclude-model`,
-the run fails as a usage error (pass `--harness` to run one reviewer alone);
-when either seat cannot run on a two-seat rung, it fails as an outage.
+Every tier runs a local review. Levels `XXS`–`S` run one reviewer, `M` and `L`
+two, and `XL` and `XXL` three. Each seat past the first is marked `second` or
+`third`, in a session of its own that reviews every head, and a seat whose
+model changes starts a new session that settles the earlier one's findings.
+`--model` and `--effort` change only the first seat, so the others still run;
+the one reviewer `--harness` names runs alone.
 
-On rungs `5`–`6` (`L high`, `XL medium`, `XL high`), Neon reviews third
-through `agy`, marked `third`, in a session of its own that, like the
-second's, reviews every head on those rungs and settles its findings after a
-later head drops below them. Having no shell or review command, it reads an
+Neon reviews through `agy`. Having no shell or review command, it reads an
 export of the head and the diffs quest writes into its own private directory,
 under the same deny rules [`quest advise`](#ask-for-advice-when-stuck) runs it
-with; its first turn reviews and later turns resume the conversation. It has
-no fallback: when it cannot run, the run fails as an outage, and when Neon is
-avoided, as by `--exclude-model`, as a usage error; `--harness` runs one
-reviewer alone instead. Its sessions go to the record sender with the tokens
-`agy` reported, priced at the API list rates `quest advise` uses.
+with; its first turn reviews and later turns resume the conversation. Its
+sessions go to the record sender with the tokens `agy` reported, priced at the
+API list rates `quest advise` uses.
 
 `--override <tier> --reason <text>` records the maintainer's tier for the
 branch in place of the reviewed one, posted as the run's tier and reason beside
@@ -2372,7 +2370,7 @@ the same head, base, and merge base, sets the `quest review` status to
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
 post is stored sets the status to `success`. It is a usage error when no round
-classified and reviewed that diff, when a rung lacks its second or third
+classified and reviewed that diff, when a level lacks its second or third
 reviewer's round, or when no finding is open, and it takes no option that
 would run or reset a round. Its status goes first, so a token that cannot
 push records nothing, printing `next stop` and exiting 1.
@@ -2420,14 +2418,15 @@ out, at its usage limit, or unable to run sandboxed on this host:
 | 2 | Codex `gpt-6.2-astra` high |
 | 3 | Claude Code `claude-fable-5-2` medium |
 
-`agy` runs only here and in `quest review`'s third seat on rungs 5–6: writes
+`agy` runs only here and in `quest review`'s seats on levels `M` and up: writes
 stay on Claude Code. Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
 change's diff, with deny rules on commands, writes, web requests, MCP calls,
 and reads outside that directory. It compares those rules case-sensitively, so
-on a case-insensitive volume, such as macOS's default, it is passed over.
+on a case-insensitive volume, such as macOS's default, it is passed over, as is
+an `agy` older than 1.5.18, whose rules miss a path given as a `file://` URI.
 `--harness` asks only one advisor, and `--model` and `--effort` replace its
 listed ones.
 

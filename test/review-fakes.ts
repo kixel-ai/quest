@@ -64,7 +64,7 @@ try {
 `;
 
 /**
- * A one-turn question's reply: FAKE_ASK, as an advisor's, else the classifier's, FAKE_RISK, or low (a one-seat rung
+ * A one-turn question's reply: FAKE_ASK, as an advisor's, else the classifier's, FAKE_RISK, or low (one-seat level S
  * on DEFAULT_SIZE M).
  */
 const RISK_REPLY = `(process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
@@ -283,6 +283,11 @@ if (argv[1] === "review") {
 const fs = require("node:fs");
 const path = require("node:path");${LOG}
 const argv = process.argv.slice(2);
+// FAKE_AGY_VERSION stands for an install too old for quest to confine.
+if (argv[0] === "--version") {
+	console.log(process.env.FAKE_AGY_VERSION ?? "1.5.18");
+	process.exit(0);
+}
 const raw = fs.readFileSync(0, "utf8");
 const stdin = raw ? JSON.parse(raw).message.content : "";
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|ANTIGRAVITY|AGY|FAKE_HOST|PATH$)/.test(k)));
@@ -306,7 +311,7 @@ if (argv[0] === "models") {
 	process.exit(0);
 }
 const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-const conversation = at("--resume") ?? (at("--json-schema") ? "conversation-ask" : "conversation-review");
+const conversation = at("--conversation") ?? (at("--json-schema") ? "conversation-ask" : "conversation-review");
 const event = (value) => console.log(JSON.stringify(value));
 const result = (fields, ...steps) => {
 	for (const [index, step] of steps.entries())
@@ -321,7 +326,7 @@ const fail = (error) => {
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
 // FAKE_DENY ends a first turn on a denied read, as agy's print mode does, and lets a resumed one through.
-if (fake("FAKE_DENY") && !at("--resume")) {
+if (fake("FAKE_DENY") && !at("--conversation")) {
 	result({ denied_actions: [{ action: "read_file(/etc/hosts)" }] }, { input_tokens: 100, output_tokens: 5, cache_read_tokens: 0 });
 	process.exit(0);
 }
@@ -333,7 +338,7 @@ if (fake("FAKE_CUT")) {
 }
 if (!at("--json-schema")) {
 	result({ response: "Found an off-by-one." }, { input_tokens: 500, output_tokens: 60, cache_read_tokens: 0 });
-} else if (at("--resume")) {
+} else if (at("--conversation")) {
 	${REPLY}
 	let structured;
 	try { structured = JSON.parse(reply); } catch {}

@@ -67,8 +67,15 @@ import {
 	type Asked,
 	CLASSIFIERS,
 	DEFAULT_SIZE,
-	reviewRung,
+	LEVELS,
+	type Ladder,
+	type Level,
 	type Model,
+	REVIEWS,
+	explores,
+	fill,
+	higher,
+	reviewLevel,
 	unfit,
 	weaker,
 } from "./models";
@@ -145,11 +152,10 @@ export interface Skip extends Asked {
 	reason: string;
 }
 
-/** Every eligible reviewer of a rung was unavailable, each for the reason `skipped` names. */
+/** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
 export class ReviewOutageError extends Error {
 	constructor(
-		size: Size,
-		tier: Tier,
+		level: Level,
 		readonly skipped: Skip[],
 		messages: string[],
 	) {
@@ -158,7 +164,7 @@ export class ReviewOutageError extends Error {
 			const models = skipped.filter((_, i) => messages[i] === message).map((s) => `${s.model} ${s.effort}`);
 			return `${models.join(" and ")} (${message})`;
 		});
-		super(`no eligible ${size} ${tier} reviewer could run: ${why.join(", ")}`);
+		super(`too few level ${level} reviewers could run: ${why.join(", ")}`);
 	}
 }
 
@@ -205,8 +211,7 @@ export interface Usage {
 }
 
 /**
- * A seat beside the pick: a two-seat rung's second reviewer, from the other vendor of its list, or the third, Neon
- * through `agy`, on rungs 5–6.
+ * A seat beside the pick, on a level of two or three seats.
  */
 export type ExtraSeat = "second" | "third";
 const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
@@ -373,50 +378,69 @@ export function authored(choice: Choice, latest?: string): (entry: Asked) => boo
 }
 
 /**
- * The reviewer for a PR of `(size, tier)`: the first entry of its rung's list
- * whose model is not avoided, or `--harness`'s first such entry, else its first,
- * with `--model` and `--effort` overriding its model and effort. A `--model` the
- * list names runs on its own entry's harness and effort; one it does not
- * runs at `--harness`'s first entry. An override never brings back an
- * avoided model.
+ * The reviewer `--harness`, `--model`, or `--effort` names at `level`, and the index of the ladder entry it stands in
+ * for: the ladder's first entry whose model is not avoided, or `--harness`'s first such entry, else its first, with
+ * `--model` and `--effort` overriding its model and effort. A `--model` the ladder names runs on its own entry's
+ * harness and effort; one it does not runs at that first entry's. An override never brings back an avoided model.
  */
-export function pickReviewer(size: Size, tier: Tier, choice: Choice, avoided: (entry: Model) => boolean): Model {
-	const list = reviewRung(size, tier).reviewers;
+export function pickReviewer(
+	level: Level,
+	choice: Choice,
+	avoided: (entry: Asked) => boolean,
+): { picked: Asked; at: number } {
+	const list = REVIEWS[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
 	const first = choice.harness === undefined ? undefined : ours[0];
 	const entry = named ?? (choice.model === undefined ? undefined : first) ?? ours.find((e) => !avoided(e)) ?? first;
 	if (entry === undefined && choice.harness === undefined) {
 		const models = [...new Set(list.map((e) => e.model))].join(", ");
-		throw new ReviewInputError(`every ${size} reviewer (${models}) is avoided; pass --harness and --model`);
+		throw new ReviewInputError(`every ${level} reviewer (${models}) is avoided; pass --harness and --model`);
 	}
 	const harness = choice.harness ?? entry!.harness;
 	const model = choice.model ?? entry?.model;
 	const effort = choice.effort ?? entry?.effort;
 	if (model === undefined || effort === undefined) {
-		throw new ReviewInputError(`no ${harness} reviewer in the ${size} list; pass --model and --effort`);
+		throw new ReviewInputError(`no ${harness} reviewer at level ${level}; pass --model and --effort`);
 	}
 	const picked = { harness, model, effort };
 	if (avoided(picked))
 		throw new ReviewInputError(
 			`${model} is avoided, as excluded or weaker than the latest writer; pass --model to name another ${harness} model`,
 		);
-	return picked;
+	return { picked, at: entry === undefined ? -1 : list.indexOf(entry) };
 }
 
-/** The reviewers that may take a two-seat rung's second seat beside `pick`, ranked: its rung's from another vendor. */
-export const secondsTo = (size: Size, tier: Tier, pick: Model, avoided: (entry: Model) => boolean): Model[] =>
-	reviewRung(size, tier).reviewers.filter((each) => !avoided(each) && each.harness !== pick.harness);
+/** The ladder a run at a level seats from, whether it skips its first model, and the reviewer the options name. */
+interface Lineup {
+	ladder: Ladder;
+	explore: boolean;
+	/** The reviewer the options name, which must run in the first seat, since a run that names one never measures another. */
+	named?: Asked;
+}
 
 /**
- * The reviewers a run tries in turn, each when those before it cannot run: every entry of the rung's list whose
- * model is not avoided, or only the one `--harness`, `--model`, or `--effort` names, so a run that names its
- * reviewer never measures another.
+ * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
+ * `--effort` names first, in place of the entry it stands in for; or the ladder as it is, less its first model when the
+ * PR `explore`s. Too few models left once the avoided ones are, to fill its seats, is a usage error.
  */
-export function rankedReviewers(size: Size, tier: Tier, choice: Choice, avoided: (entry: Model) => boolean): Model[] {
-	const first = pickReviewer(size, tier, choice, avoided);
-	if (choice.harness !== undefined || choice.model !== undefined || choice.effort !== undefined) return [first];
-	return reviewRung(size, tier).reviewers.filter((entry) => !avoided(entry));
+function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolean, explore: boolean): Lineup {
+	const ladder = REVIEWS[level];
+	const lineup = ((): Lineup => {
+		if (choice.harness !== undefined) {
+			const { picked } = pickReviewer(level, choice, avoided);
+			return { ladder: { seats: 1, models: [picked] }, explore: false, named: picked };
+		}
+		if (choice.model === undefined && choice.effort === undefined) return { ladder, explore };
+		const { picked, at } = pickReviewer(level, choice, avoided);
+		const rest = ladder.models.filter((_, i) => i !== at);
+		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, explore: false, named: picked };
+	})();
+	const left = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry)).length;
+	if (left >= lineup.ladder.seats) return lineup;
+	throw new ReviewInputError(
+		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
+	);
 }
 
 /**
@@ -548,7 +572,11 @@ export interface Reviewed {
 	rounds: Round[];
 	tallies: Tally[];
 	risk: Risk;
-	/** The size's reviewers ranked before the one that ran, which could not run, in the order they were tried. */
+	/** The level the run reviewed at: the size moved by the risk, or the branch's earlier level, which never lowers. */
+	level: Level;
+	/** The ladder's first model, which this PR skips to measure the ones after it. */
+	explored?: Asked;
+	/** The level's reviewers passed over before the last one seated, since they could not run, in the ladder's order. */
 	skipped: Skip[];
 	/** The branch whose session the run continued, and the head, base, and size it reviewed. */
 	branch: string;
@@ -592,6 +620,8 @@ interface State {
 	classified?: { key: string; value: Omit<Classified, "usage" | "riskFile"> };
 	/** The maintainer's override of the branch's tier. */
 	override?: Override;
+	/** The highest level a run on the branch reviewed at, below which no later run goes, `--new` included. */
+	level?: Level;
 	/**
 	 * The outcomes a failed post carried, for the next post: kept for the branch rather than a session, so a run that
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
@@ -698,8 +728,8 @@ interface Reviewer {
 	 * `unauthorized`, and any other, as of the network, fails as it is.
 	 */
 	remoteStatus?: true;
-	/** Throws when this host cannot run the CLI as quest confines it, given the status check's empty workspace. */
-	supported?(workspace: string): void;
+	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
+	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1142,6 +1172,24 @@ export function beside(root: string, later: string[] = []): string[] {
 	return [...new Set([...listed, ...later].filter(outside))].sort();
 }
 
+/** The first agy release whose read rules match a `file://` URI as the path it names, which earlier ones let through. */
+const AGY_MIN = [1, 5, 18] as const;
+
+/** Refuse an agy older than {@link AGY_MIN}, whose file tool reads any path given as a `file://` URI past every rule. */
+function agyVersion(dir: string, env: NodeJS.ProcessEnv): void {
+	const printed = spawnSync(installed("agy", env), ["--version"], { cwd: dir, env, encoding: "utf8" });
+	const found = /(\d+)\.(\d+)\.(\d+)/.exec(printed.stdout ?? "");
+	const version = found?.slice(1).map(Number);
+	// The first part that differs from the minimum's decides, and none differing meets it.
+	const at = version?.findIndex((part, i) => part !== AGY_MIN[i]) ?? 0;
+	if (version !== undefined && (at === -1 || version[at]! > AGY_MIN[at]!)) return;
+	throw new ReviewerUnavailableError(
+		"agy",
+		"not supported",
+		`quest needs agy ${AGY_MIN.join(".")} or later, whose read rules also bind \`file://\` URIs, and \`agy --version\` printed ${found?.[0] ?? (JSON.stringify(`${printed.stdout ?? ""}${printed.stderr ?? ""}`.trim()) || `exit ${printed.status}`)}; upgrade agy`,
+	);
+}
+
 /** `name` with each letter's case swapped, as `Users` to `uSERS`. */
 const swapped = (name: string) =>
 	[...name].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join("");
@@ -1401,7 +1449,7 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions and reviews in the third seat of rungs 5–6. Having no
+ * Google's Antigravity CLI, which answers `quest advise`'s questions and reviews on levels M and up. Having no
  * review command of its own, its review turn reads the review prompt alone, and the report turn resumes the
  * conversation with the schema, as later rounds do. It runs on the user's own login and configuration directory, where
  * it keeps its login when no keyring holds it, as over ssh; the reviewer agent keeps the user's customizations out,
@@ -1413,7 +1461,8 @@ const agy: Reviewer = {
 	status: ["agy", "models"],
 	isolated: true,
 	remoteStatus: true,
-	supported: (dir) => {
+	supported: (dir, env) => {
+		agyVersion(dir, env);
 		beside(dir);
 	},
 	login: "agy",
@@ -1425,7 +1474,7 @@ const agy: Reviewer = {
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
 	review: (context, _session, prompt) => agyTurn(context, prompt, []),
 	resume: (context, session, prompt) =>
-		agyTurn(context, prompt, ["--resume", session, "--json-schema", context.schemaFile]),
+		agyTurn(context, prompt, ["--conversation", session, "--json-schema", context.schemaFile]),
 	ask: (context, _session, prompt) => agyTurn(context, prompt, ["--json-schema", context.schemaFile]),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
@@ -1676,7 +1725,7 @@ async function prepare(
 		};
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
-			reviewer.supported?.(dir);
+			reviewer.supported?.(dir, env);
 			const { code, stderr } = await run(reviewer.status, dir, env, "", reader, signal);
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
@@ -2562,6 +2611,7 @@ export function parseState(value: unknown): State {
 				typeof state.classified.value.reason === "string" &&
 				["model", "paths"].includes(state.classified.value.by?.kind) &&
 				(state.classified.value.class === null || typeof state.classified.value.class === "string"))) &&
+		(state.level === undefined || LEVELS.includes(state.level)) &&
 		(state.override === undefined ||
 			(TIERS.includes(state.override?.tier) &&
 				TIERS.includes(state.override.from) &&
@@ -2955,15 +3005,13 @@ export function overridden(risk: Risk, override: Override | undefined): Risk {
 }
 
 /**
- * Review the checkout's committed branch: one round of each reviewer on the same head, the rung's pick and any
- * second reviewer, or only `--harness`'s, each resuming its session on the branch unless `fresh`.
- * Every reviewer runs at once, and the first to fail stops the others and fails the whole, saving no round. On a
- * one-seat rung, a pick that cannot run, logged out, not installed, or at its usage limit, passes the round to the
- * rung's next eligible reviewer, unless the options name the reviewer; once none is left, or on a two-seat rung when
- * either required seat cannot run, the run fails as an outage.
+ * Review the checkout's committed branch: one round of each of its level's seats on the same head, or only
+ * `--harness`'s, each resuming its session on the branch unless `fresh`. Every reviewer runs at once, and the first to
+ * fail stops the others and fails the whole, saving no round. A seat whose model cannot run, logged out, not installed,
+ * or at its usage limit, passes to the level's next model that can, unless the options name it; too few left to fill
+ * the seats is an outage.
  *
- * The head's `(size + risk)` rung scales the review: every tier runs a local reviewer, rungs 0–2 run one seat, and
- * rungs 3–6 seat a second reviewer from another vendor beside the pick.
+ * The level is the head's size moved by its risk, and never lower than the branch's earlier runs reviewed at.
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	// Native Windows installs the reviewer CLIs as batch shims, which `run` cannot start without a shell.
@@ -2993,11 +3041,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
 	const sized = reviewSize(root, baseSha, options.sizeBranch ?? branch, options.size, recordedSize(record, options));
 	const avoided = authored(options, recordedLatest(record, options));
-	// Accepting runs no reviewer, so it picks none. Every rung names the same two models, so pre-checking against
-	// `medium` rejects bad flags, avoided models, and missing `--responses` before the classifier spends a turn.
-	const pre = options.accept === undefined ? rankedReviewers(sized.size, "medium", options, avoided) : [];
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
+	// Drawn from the branch, so every round and host of the PR seats the same reviewers.
+	const explore = explores("review", branch);
 
 	const statePath = sessionFile(
 		git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
@@ -3027,30 +3074,26 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		has: (model: string) => passedOver.has(canonicalModel(model)),
 		get: (model: string) => passedOver.get(canonicalModel(model)),
 	};
-	const plan = (routed: Model, second: Model | null = null, third: Asked | null = null) =>
-		seatsFor({
-			routed,
-			second,
-			third,
-			auto,
-			sessions,
-			firsts,
-			responses: options.responses,
-		});
+	const plan = (seated: Asked[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
+	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
+	const floor = saved?.level ?? LEVELS[0];
+	const levelAt = (size: Size, tier: Tier) => higher(reviewLevel(size, tier), floor);
 
-	// The first candidate's seats are checked before the classifier spends a turn. When every tier at `sized.size`
-	// requires two seats (L and XL), an avoided second vendor also fails before classifying.
-	let at = 0;
+	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
+	// are checked before the classifier spends a turn, at the medium tier's level, or another tier's when only it can
+	// seat enough reviewers.
 	if (options.accept === undefined) {
-		if (
-			auto &&
-			TIERS.every((t) => reviewRung(sized.size, t).seats === 2) &&
-			secondsTo(sized.size, "medium", pre[0]!, avoided).length === 0
-		)
-			throw new ReviewInputError(
-				`a head at ${sized.size} needs a second reviewer from a vendor other than ${pre[0]!.harness}'s, and every such model of its rung's list is avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
-			);
-		plan(pre[0]!);
+		const tried = (["medium", "low", "high"] as const).map((tier) => {
+			try {
+				return seating(levelAt(sized.size, tier), options, avoided, explore);
+			} catch (error) {
+				if (error instanceof ReviewInputError) return error;
+				throw error;
+			}
+		});
+		const usable = tried.find((each): each is Lineup => !(each instanceof ReviewInputError));
+		if (usable === undefined) throw tried[0]!;
+		plan(fill(usable.ladder, usable.explore, (entry) => !avoided(entry)));
 	}
 
 	const head = git(root, ["rev-parse", "HEAD"]);
@@ -3134,6 +3177,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		history,
 		...(pending.length > 0 && { pending }),
 		classified: { key: classified.key, value },
+		level: levelAt(sized.size, risk.tier),
 		// A riskier change than the one the maintainer judged ends their override, unless it is riskier only up to the
 		// override's own tier, which agrees with it.
 		...(override !== undefined &&
@@ -3142,7 +3186,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			) && { override }),
 	});
 	const risk = overridden(before, override);
-	const rung = reviewRung(sized.size, risk.tier);
+	const level = levelAt(sized.size, risk.tier);
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
 		const last = sessions
@@ -3155,20 +3199,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				`no round reviewed ${head} against ${baseRef} from ${mergeBase}; review it before accepting its findings`,
 			);
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
-		// accepted with a smaller default size that skips the second-seat requirement.
+		// accepted with a smaller default size that skips a seat it requires.
 		const acceptSize = last.reduce<Size>(
 			(max, round) => (SIZES.indexOf(round.size) > SIZES.indexOf(max) ? round.size : max),
 			sized.size,
 		);
-		const needed = reviewRung(acceptSize, risk.tier);
-		const missing = EXTRA_SEATS.find(
-			(seat) =>
-				(seat === "second" ? needed.seats === 2 : needed.third !== undefined) &&
-				!last.some((round) => round.seat === seat),
+		const needed = levelAt(acceptSize, risk.tier);
+		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
+			(seat) => !last.some((round) => round.seat === seat),
 		);
 		if (missing !== undefined)
 			throw new ReviewInputError(
-				`a head at ${acceptSize} ${risk.tier} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
+				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
 			);
 		if (last.every((round) => round.findings.length === 0))
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
@@ -3206,6 +3248,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
 			tallies,
 			risk,
+			level,
 			skipped: [],
 			branch,
 			head,
@@ -3218,58 +3261,30 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		};
 	}
 
-	const candidates = rankedReviewers(sized.size, risk.tier, options, avoided);
+	const lineup = seating(level, options, avoided, explore);
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
-	// The second reviewer: the first of the rung's list from a vendor other than the pick's that can run. A list with
-	// no such model, as when every other one is avoided, cannot review a two-seat rung; one whose others cannot run is
-	// out. It comes from the whole list, since --model or --effort narrows only the pick.
-	const secondTo = (routed: Model): Model => {
-		const others = secondsTo(sized.size, risk.tier, routed, avoided);
-		if (others.length === 0)
-			throw new ReviewInputError(
-				`a head at ${sized.size} ${risk.tier} needs a second reviewer from a vendor other than ${routed.harness}'s, and every such model of its rung's list is avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
-			);
-		const next = others.find((each) => !out.has(each.model) && !down.has(each.harness));
-		if (next === undefined) throw new ReviewOutageError(sized.size, risk.tier, skipped, messages);
-		return next;
-	};
-	// --model or --effort changes only the pick, so a two-seat rung still gets its second reviewer; --harness's runs alone.
-	const twoSeats = auto && rung.seats === 2;
-	// On a one-seat rung, a second reviewer still settles the findings it left open: its own model while that may review,
-	// else another, whose new session settles them by number as a replaced pick's does.
-	const seconded = sessions.find((session) => session.seat === "second");
-	const unsettledSecond = auto && seconded !== undefined && seconded.rounds.at(-1)!.findings.length > 0;
-	const secondFor = (routed: Model): Model | null => {
-		if (!twoSeats && !unsettledSecond) return null;
-		if (!twoSeats) {
-			const own = secondsTo(sized.size, risk.tier, routed, avoided).find(
-				(each) =>
-					each.harness === seconded!.reviewer &&
-					sameModel(each.model, seconded!.last.model) &&
-					!out.has(each.model) &&
-					!down.has(each.harness),
-			);
-			if (own !== undefined) return own;
+	const failed = (entry: Asked) => down.get(entry.harness) ?? out.get(entry.model);
+	// The ladder's models that can run fill its seats left to right; each passed over before the last one seated is
+	// named once in the report, and too few left is an outage.
+	const seat = (): Asked[] => {
+		const seated = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry) && failed(entry) === undefined);
+		const eligible = fill({ ...lineup.ladder, seats: Infinity }, lineup.explore, (entry) => !avoided(entry));
+		const through = seated.length < lineup.ladder.seats ? eligible.length : eligible.indexOf(seated.at(-1)!) + 1;
+		for (const each of eligible.slice(0, through)) {
+			const why = failed(each);
+			const same = (skip: Skip) =>
+				skip.harness === each.harness && skip.model === each.model && skip.effort === each.effort;
+			if (why === undefined || skipped.some(same)) continue;
+			skipped.push({ ...each, reason: why.reason });
+			messages.push(why.message);
 		}
-		return secondTo(routed);
+		// A run that names its reviewer never measures another in its place.
+		if (lineup.named !== undefined && seated[0] !== lineup.named) throw failed(lineup.named)!;
+		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
+		return seated;
 	};
-	// The third reviewer, the rung's, has no fallback: one that cannot run fails the run as an outage, and one that is
-	// avoided refuses it. Off rungs 5–6, a third session with open findings still settles them on its own model.
-	const thirded = sessions.find((session) => session.seat === "third");
-	const settler =
-		thirded !== undefined && thirded.rounds.at(-1)!.findings.length > 0
-			? { harness: thirded.reviewer, model: thirded.last.model, effort: thirded.last.effort }
-			: null;
-	const third = auto ? (rung.third ?? settler) : null;
-	if (third !== null && avoided(third))
-		throw new ReviewInputError(
-			rung.third === undefined
-				? `${third.model} must settle the findings it left open on this branch, and it is avoided, as excluded or weaker than the latest writer; pass --new to drop them`
-				: `a head at ${sized.size} ${risk.tier} needs its third reviewer, ${third.model}, which is avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
-		);
-	let second = secondFor(candidates[0]!);
-	let planned = plan(candidates[0]!, second, third);
+	let planned = plan(seat());
 	let done: Seated[];
 	for (;;) {
 		try {
@@ -3278,42 +3293,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		} catch (error) {
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
 			if (!(error instanceof ReviewLimitError)) down.set(error.harness, error);
-			if (error.seat === "third") {
-				const seated = planned.seats.find((each) => each.seat === "third")!.reviewer;
-				skipped.push({ ...seated, reason: error.reason });
-				messages.push(error.message);
-				throw new ReviewOutageError(sized.size, risk.tier, skipped, messages);
-			}
-			if (error.seat === "second" && second !== null) {
-				skipped.push({ ...second, reason: error.reason });
-				messages.push(error.message);
-				out.set(second.model, error);
-				second = secondTo(candidates[at]!);
-				planned = plan(candidates[at]!, second, third);
-				continue;
-			}
-			if (candidates.length === 1) throw error;
-			let why: ReviewerUnavailableError | undefined = error;
-			// A candidate whose harness is down, or whose model failed this run in another seat, is passed over too,
-			// named once in the report.
-			while (why !== undefined) {
-				const passed = candidates[at]!;
-				const same = (each: Skip) =>
-					each.harness === passed.harness && each.model === passed.model && each.effort === passed.effort;
-				if (!skipped.some(same)) {
-					skipped.push({ ...passed, reason: why.reason });
-					messages.push(why.message);
-				}
-				out.set(passed.model, why);
-				at++;
-				why =
-					at < candidates.length
-						? (down.get(candidates[at]!.harness) ?? out.get(candidates[at]!.model))
-						: undefined;
-			}
-			if (at === candidates.length) throw new ReviewOutageError(sized.size, risk.tier, skipped, messages);
-			if (second !== null) second = secondFor(candidates[at]!);
-			planned = plan(candidates[at]!, second, third);
+			out.set(planned.seats.find((each) => each.seat === error.seat)!.reviewer.model, error);
+			planned = plan(seat());
 		}
 	}
 	const { seats, kept } = planned;
@@ -3344,6 +3325,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		rounds,
 		tallies: after,
 		risk,
+		level,
+		...(lineup.explore && { explored: lineup.ladder.models[0]! }),
 		skipped,
 		branch,
 		head,
@@ -3392,13 +3375,9 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 	return all;
 }
 
-/** What picks a run's seats: the routed reviewer, the second and third, whether the size picked them, and the branch's sessions. */
+/** What picks a run's seats: the reviewers seated, pick first, whether the level picked them, and the branch's sessions. */
 interface Seating {
-	routed: Model;
-	/** The second reviewer a two-seat rung gets, or null. */
-	second: Model | null;
-	/** The third reviewer rungs 5–6 get, or null. */
-	third: Asked | null;
+	seated: Asked[];
 	auto: boolean;
 	sessions: Session[];
 	/** Each session's first finding number, as the last run printed them. */
@@ -3410,7 +3389,7 @@ interface Seating {
  * The seats a run of `routed` fills, the saved sessions it keeps without a round, and the refusals that stop it
  * before any reviewer runs: a session whose findings no seat settles, or responses missing or given for nothing.
  */
-function seatsFor({ routed, second, third, auto, sessions, firsts, responses }: Seating): {
+function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, responses }: Seating): {
 	seats: Seat[];
 	kept: Session[];
 } {
@@ -3420,8 +3399,8 @@ function seatsFor({ routed, second, third, auto, sessions, firsts, responses }: 
 	});
 	const seats: Seat[] = [
 		{
-			reviewer: routed,
-			...seated(sessions.find((each) => each.reviewer === routed.harness && each.seat === undefined)),
+			reviewer: routed!,
+			...seated(sessions.find((each) => each.reviewer === routed!.harness && each.seat === undefined)),
 		},
 	];
 	const unseated = () => sessions.filter((each) => !seats.some((seat) => seat.session === each));
@@ -3434,17 +3413,10 @@ function seatsFor({ routed, second, third, auto, sessions, firsts, responses }: 
 			? unsettled(unseated()).find((each) => each.seat === undefined)
 			: undefined;
 	if (replaced !== undefined) seats[0] = { ...seats[0]!, ...seated(replaced) };
-	// The second and third reviewers review every head while the rung seats them, and settle their open findings,
-	// on their own models, once it does not.
-	for (const [seat, given] of [
-		["second", second],
-		["third", third],
-	] as const) {
-		const held = sessions.find((each) => each.seat === seat);
-		if (!auto || (given === null && (held === undefined || unsettled([held]).length === 0))) continue;
-		const last = held?.last;
-		const reviewer = given ?? { harness: held!.reviewer, model: last!.model, effort: last!.effort };
-		seats.push({ reviewer, seat, ...seated(held) });
+	// Each other seat continues its session, which a new model in it starts over, settling the earlier one's findings.
+	for (const [i, reviewer] of extra.entries()) {
+		const seat = EXTRA_SEATS[i]!;
+		seats.push({ reviewer, seat, ...seated(sessions.find((each) => each.seat === seat)) });
 	}
 	// A run of the size's pick drops the other sessions but a second reviewer's. A run of --harness's reviewer alone
 	// keeps them all for the pick's next run. Either refuses to pass a head while one of them still has findings it
@@ -3454,11 +3426,11 @@ function seatsFor({ routed, second, third, auto, sessions, firsts, responses }: 
 	const held = unsettled(others);
 	if (held.length > 0) {
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
-		// A run of the size's pick seats a second reviewer with findings, so what it holds is a reviewer only --harness runs.
-		// agy's third seat runs only beside the pick, never under --harness.
+		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
+		// only --harness runs. agy runs only in the level's seats, never under --harness.
 		const alone = held.every((each) => (HARNESSES as readonly string[]).includes(each.reviewer));
 		const run = auto
-			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its size's model is avoided,`
+			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
 			: `the size's pick${alone ? ", or of that reviewer with --harness," : ""}`;
 		throw new ReviewInputError(
 			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of ${run} with --responses, or pass --new to drop them`,
@@ -3700,7 +3672,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// reports one.
 	const again = (at: Context, prompt: string, schema: boolean) => (id: string) =>
 		agyTurn(at, `${DENIED_AGAIN}\n\n${prompt}`, [
-			"--resume",
+			"--conversation",
 			id,
 			...(schema ? ["--json-schema", at.schemaFile] : []),
 		]);
@@ -3859,12 +3831,22 @@ export function nextStep(rounds: Round[]): string {
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
- * The plain report: the size, base, and head the reviewers share, the head's risk and how it was classified, each
- * reviewer skipped since it could not run, then
+ * The plain report: the size, base, and head the reviewers share, the head's risk and how it was classified, its
+ * level and the first model the PR skips, if any, each reviewer skipped since it could not run, then
  * each reviewer's round, one record per line, and its findings, numbered across the reviewers in order, each with its
  * body indented.
  */
-export function roundLines({ rounds, risk, skipped, head, base, sized, accepted }: Reviewed): string[] {
+export function roundLines({
+	rounds,
+	risk,
+	level,
+	explored,
+	skipped,
+	head,
+	base,
+	sized,
+	accepted,
+}: Reviewed): string[] {
 	const { classified } = risk;
 	const by = classified.by;
 	const lines = [
@@ -3877,6 +3859,9 @@ export function roundLines({ rounds, risk, skipped, head, base, sized, accepted 
 		...(classified.class === null ? [] : [`class ${classified.class}`]),
 		...(by.kind === "model" ? [`classifier ${by.harness} ${by.model} ${by.effort} ${by.session}`] : []),
 		...classified.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
+		// Held when an earlier head of the branch reviewed higher than this one's size and risk reach.
+		`level ${level}${reviewLevel(sized.size, risk.tier) === level ? "" : " held"}`,
+		...(explored === undefined ? [] : [`explored ${explored.harness} ${explored.model} ${explored.effort}`]),
 		...skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 	];
 	let number = 0;

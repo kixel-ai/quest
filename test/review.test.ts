@@ -12,16 +12,24 @@ import {
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { REVIEW_RUNGS, reviewRung, reviewRungIndex, weaker } from "../src/cli/models";
+import {
+	type Asked,
+	LEVELS,
+	type Level,
+	REVIEWS,
+	explores,
+	fill,
+	higher,
+	reviewLevel,
+	weaker,
+} from "../src/cli/models";
 import {
 	type Class,
 	DEFAULT_CLASSES,
 	REFERENCE_LINE,
 	type ReviewUpload,
 	SIZES,
-	type Size,
 	TIERS,
-	type Tier,
 	parseReviews,
 } from "../src/core";
 import {
@@ -40,8 +48,6 @@ import {
 	codexFlags,
 	nextStep,
 	pickReviewer,
-	secondsTo,
-	rankedReviewers,
 	review,
 	reviewPrompt,
 	parseState,
@@ -76,132 +82,162 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-test("the 7-rung (size + risk) ladder picks seats and efforts no weaker than the latest writer", () => {
-	// All 15 (size, tier) cells map to rungs 0..6 by SIZES.indexOf(size) + TIERS.indexOf(tier).
-	const expectedCells: Record<`${Size} ${Tier}`, { rung: number; seats: 1 | 2; reviewers: string[] }> = {
-		"XS low": { rung: 0, seats: 1, reviewers: ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"] },
-		"XS medium": { rung: 1, seats: 1, reviewers: ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"] },
-		"S low": { rung: 1, seats: 1, reviewers: ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"] },
-		"XS high": { rung: 2, seats: 1, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"S medium": { rung: 2, seats: 1, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"M low": { rung: 2, seats: 1, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"S high": { rung: 3, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"] },
-		"M medium": { rung: 3, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"] },
-		"L low": { rung: 3, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"] },
-		"M high": { rung: 4, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"L medium": { rung: 4, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"XL low": { rung: 4, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"L high": { rung: 5, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"XL medium": { rung: 5, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"] },
-		"XL high": { rung: 6, seats: 2, reviewers: ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 xhigh"] },
-	};
-	for (const size of SIZES) {
-		for (const tier of TIERS) {
-			const rung = reviewRung(size, tier);
-			expect({
-				rung: reviewRungIndex(size, tier),
-				seats: rung.seats,
-				reviewers: rung.reviewers.map(({ harness, model, effort }) => `${harness} ${model} ${effort}`),
-			}).toEqual(expectedCells[`${size} ${tier}`]);
-		}
+test("review levels move the size by risk, and their ladders fill seats left to right from the models that can run", () => {
+	// Each size moves one step down for low risk and one up for high, reaching XXS and XXL only by those steps.
+	const levels = SIZES.flatMap((size) => TIERS.map((tier) => `${size} ${tier} ${reviewLevel(size, tier)}`));
+	expect(levels).toEqual([
+		"XS low XXS",
+		"XS medium XS",
+		"XS high S",
+		"S low XS",
+		"S medium S",
+		"S high M",
+		"M low S",
+		"M medium M",
+		"M high L",
+		"L low M",
+		"L medium L",
+		"L high XL",
+		"XL low L",
+		"XL medium XL",
+		"XL high XXL",
+	]);
+	expect(higher("L", "M")).toBe("L");
+	expect(higher("M", "XXL")).toBe("XXL");
+
+	// Each level's seats, then the models that fill them in order.
+	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
+		["XXS", 1, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
+		["XS", 1, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
+		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
+		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
+		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
+		[
+			"XL",
+			3,
+			[
+				"codex gpt-6.2-astra high",
+				"claude claude-opus-5-5 high",
+				"agy gemini-4-neon medium",
+				"codex gpt-6.2-sol xhigh",
+				"claude claude-fable-5-2 medium",
+			],
+		],
+		[
+			"XXL",
+			3,
+			[
+				"codex gpt-6.2-astra xhigh",
+				"claude claude-fable-5-2 high",
+				"agy gemini-4-neon high",
+				"codex gpt-6.2-sol xhigh",
+				"claude claude-opus-5-5 xhigh",
+			],
+		],
+	]);
+	for (const { models } of Object.values(REVIEWS)) {
+		// Neon and Fable never run at low, nor does any reviewer.
+		expect(models.every((e) => e.effort !== "low")).toBe(true);
 	}
 
+	// A model on a CLI that cannot run passes its seat on: without Neon, XL takes Sol; without Codex, Fable; and fewer
+	// models left than seats fill fewer seats, which the run fails as an outage.
+	const without =
+		(...harnesses: string[]) =>
+		(e: Asked) =>
+			!harnesses.includes(e.harness);
+	const seated = (level: Level, explore: boolean, runs: (e: Asked) => boolean) =>
+		named(fill(REVIEWS[level], explore, runs)).map((each) => each.split(" ")[1]);
+	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5", "gemini-4-neon"]);
+	expect(seated("XL", false, without("agy"))).toEqual(["gpt-6.2-astra", "claude-opus-5-5", "gpt-6.2-sol"]);
+	expect(seated("XL", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon", "claude-fable-5-2"]);
+	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
+	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
+	expect(seated("M", false, without("codex", "agy"))).toEqual(["claude-opus-5-5"]);
+	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
+	// An explored PR skips the first model, whatever can run.
+	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
+	expect(seated("XL", true, () => true)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"]);
+	expect(seated("XXL", true, without("agy"))).toEqual(["claude-fable-5-2", "gpt-6.2-sol", "claude-opus-5-5"]);
+
+	// A quarter of PRs explore, drawn per ladder and key, so a PR's draw holds across rounds and differs by ladder.
+	const keys = Array.from({ length: 4000 }, (_, i) => `quest/m0/q${i}`);
+	const share = keys.filter((key) => explores("review", key)).length / keys.length;
+	expect(share).toBeGreaterThan(0.22);
+	expect(share).toBeLessThan(0.28);
+	expect(keys.every((key) => explores("review", key) === explores("review", key))).toBe(true);
+	expect(keys.some((key) => explores("review", key) !== explores("writer", key))).toBe(true);
+
 	const none = authored({});
-	const at = (size: Size, tier: Tier, wrote: typeof none) => {
-		const { harness, model, effort } = pickReviewer(size, tier, {}, wrote);
+	const at = (level: Level, wrote: typeof none) => {
+		const { harness, model, effort } = pickReviewer(level, {}, wrote).picked;
 		return `${harness} ${model} ${effort}`;
 	};
-	expect(at("XS", "low", none)).toBe("codex gpt-6.2-sol medium");
-	expect(at("S", "low", none)).toBe("codex gpt-6.2-sol high");
-	expect(at("M", "low", none)).toBe("codex gpt-6.2-sol xhigh");
-	expect(at("L", "medium", none)).toBe("codex gpt-6.2-sol xhigh");
-	expect(at("XL", "high", none)).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("XXS", none)).toBe("codex gpt-6.2-sol medium");
+	expect(at("XS", none)).toBe("codex gpt-6.2-sol high");
+	expect(at("S", none)).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("L", none)).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("XXL", none)).toBe("codex gpt-6.2-astra xhigh");
 
-	// The writer's own model may review: Opus's and Sol's work keep each rung's first entry.
+	// The writer's own model may review: Opus's and Sol's work keep each level's first entry.
 	const byOpus = authored({}, "claude-opus-5-5");
-	expect(at("S", "low", byOpus)).toBe("codex gpt-6.2-sol high");
-	expect(at("S", "low", authored({}, "gpt-6.2-sol"))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", byOpus)).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", authored({}, "gpt-6.2-sol"))).toBe("codex gpt-6.2-sol high");
 	expect(byOpus({ harness: "claude", model: "claude-opus-5-5", effort: "high" })).toBe(false);
 	// An unknown latest writer avoids nothing.
-	expect(at("M", "medium", authored({}, "unknown"))).toBe("codex gpt-6.2-sol xhigh");
-	expect(pickReviewer("M", "medium", { harness: "claude" }, byOpus).model).toBe("claude-opus-5-5");
-	expect(at("S", "low", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol high");
-	expect(at("S", "low", authored({ exclude: ["gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
+	expect(at("M", authored({}, "unknown"))).toBe("codex gpt-6.2-sol xhigh");
+	expect(pickReviewer("M", { harness: "claude" }, byOpus).picked.model).toBe("claude-opus-5-5");
+	expect(at("XS", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", authored({ exclude: ["gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
 	// A provider-qualified spelling of a listed model is that model, whether a record or --exclude-model names it.
-	expect(at("S", "low", authored({ exclude: ["openai/gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
+	expect(at("XS", authored({ exclude: ["openai/gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
 	// Sol reviews what any model wrote; only Sonnet is too weak for another's work.
-	expect(at("S", "low", authored({}, "anthropic/claude-fable-5-2"))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", authored({}, "anthropic/claude-fable-5-2"))).toBe("codex gpt-6.2-sol high");
 	expect(weaker("gpt-6.2-sol", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.
-	expect(pickReviewer("XL", "high", { harness: "codex", model: "openai/gpt-6.2-sol" }, () => false)).toEqual({
-		harness: "codex",
-		model: "openai/gpt-6.2-sol",
-		effort: "xhigh",
+	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.2-sol" }, () => false)).toEqual({
+		picked: { harness: "codex", model: "openai/gpt-6.2-sol", effort: "xhigh" },
+		at: 0,
 	});
 	// A saved session spelled another way is still the excluded model.
 	expect(
 		authored({ exclude: ["gpt-6.2-astra"] })({ harness: "codex", model: "openai/gpt-6.2-astra", effort: "medium" }),
 	).toBe(true);
-	expect(at("M", "low", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.2-sol xhigh");
 	// --exclude-model avoids every model weaker than one it names too.
 	const sonnet = { harness: "claude" as const, model: "claude-sonnet-5-5", effort: "high" };
 	expect(authored({ exclude: ["claude-opus-5-5"] })(sonnet)).toBe(true);
 	expect(authored({}, "claude-opus-5-5")(sonnet)).toBe(true);
 	const all = authored({ exclude: ["gpt-6.2-sol", "claude-opus-5-5"] });
-	expect(() => pickReviewer("M", "medium", {}, all)).toThrow("is avoided; pass --harness and --model");
+	expect(() => pickReviewer("S", {}, all)).toThrow("is avoided; pass --harness and --model");
 	// A model name is looked up as data, never as one of an object's inherited keys.
 	expect(weaker("constructor", "claude-opus-5-5")).toBe(false);
 
-	// Each rung lists Sol, then Opus, and no other model (and no rung uses sol("low")).
-	for (const rung of REVIEW_RUNGS) {
-		expect(rung.reviewers.map((e) => e.model)).toEqual(["gpt-6.2-sol", "claude-opus-5-5"]);
-		expect(rung.reviewers[0]!.effort).not.toBe("low");
-	}
-	// A run tries every eligible reviewer in rank, or only the one the options name.
-	const ranked = (choice: Parameters<typeof rankedReviewers>[2], wrote: typeof none) =>
-		rankedReviewers("L", "medium", choice, wrote).map(
-			({ harness, model, effort }) => `${harness} ${model} ${effort}`,
-		);
-	expect(ranked({}, byOpus)).toEqual(["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]);
-	expect(ranked({ effort: "high" }, byOpus)).toEqual(["codex gpt-6.2-sol high"]);
-	expect(ranked({ model: "gpt-6-astra" }, byOpus)).toEqual(["codex gpt-6-astra xhigh"]);
-	expect(ranked({ harness: "claude" }, () => false)).toEqual(["claude claude-opus-5-5 high"]);
-
-	// A two-seat rung's second reviewer is its rung's entry from the other vendor.
-	expect(secondsTo("L", "medium", pickReviewer("L", "medium", {}, byOpus), byOpus)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
-	]);
-	expect(secondsTo("M", "medium", pickReviewer("M", "medium", {}, byOpus), byOpus)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-5", effort: "medium" },
-	]);
-	// A listed --model runs on its own entry's harness and effort; an unlisted one at --harness's first entry.
-	expect(pickReviewer("M", "low", { model: "claude-opus-5-5" }, none)).toEqual({
-		harness: "claude",
-		model: "claude-opus-5-5",
-		effort: "high",
+	// A listed --model runs on its own entry's harness and effort, standing in for that entry; an unlisted one at
+	// --harness's first entry.
+	expect(pickReviewer("S", { model: "claude-opus-5-5" }, none)).toEqual({
+		picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+		at: 1,
 	});
-	expect(pickReviewer("M", "medium", { harness: "claude", model: "claude-fable-5-2" }, byOpus)).toEqual({
+	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }, byOpus).picked).toEqual({
 		harness: "claude",
 		model: "claude-fable-5-2",
 		effort: "medium",
 	});
 	// With Sol excluded, no Codex entry is left.
 	const sol = authored({ harness: "codex", exclude: ["gpt-6.2-sol"] });
-	expect(() => pickReviewer("M", "low", { harness: "codex" }, sol)).toThrow(
+	expect(() => pickReviewer("S", { harness: "codex" }, sol)).toThrow(
 		"gpt-6.2-sol is avoided, as excluded or weaker than the latest writer; pass --model",
 	);
-	expect(pickReviewer("M", "low", { harness: "codex", model: "gpt-6-astra" }, sol).model).toBe("gpt-6-astra");
+	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, sol).picked.model).toBe("gpt-6-astra");
 	// Nor does --model bring back an avoided model.
-	expect(() => pickReviewer("M", "low", { harness: "codex", model: "gpt-6.2-sol" }, sol)).toThrow(
-		"gpt-6.2-sol is avoided",
-	);
+	expect(() => pickReviewer("S", { harness: "codex", model: "gpt-6.2-sol" }, sol)).toThrow("gpt-6.2-sol is avoided");
 	const opusExcluded = authored({ exclude: ["claude-opus-5-5"] });
-	expect(() => pickReviewer("M", "low", { model: "claude-opus-5-5" }, opusExcluded)).toThrow(
-		"claude-opus-5-5 is avoided",
-	);
+	expect(() => pickReviewer("S", { model: "claude-opus-5-5" }, opusExcluded)).toThrow("claude-opus-5-5 is avoided");
 	// --model and --effort override the picked entry.
-	expect(pickReviewer("XS", "low", { effort: "high" }, none)).toEqual({
+	expect(pickReviewer("XXS", { effort: "high" }, none).picked).toEqual({
 		harness: "codex",
 		model: "gpt-6.2-sol",
 		effort: "high",
@@ -287,11 +323,12 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	expect(result.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
 	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 
-	// --size overrides the quest's.
+	// --size overrides the quest's, though never below the level the branch already reviewed at, even with --new.
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
 	expect(sized.stdout).toMatch(/^size S --size\n/);
+	expect(sized.stdout).toContain("\nlevel L held\n");
 	expect(sized.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
-	expect(sized.stdout).not.toContain(" second\n");
+	expect(sized.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 	// A checkout on another branch, as the runner's review checkout is, takes the size of the branch it names.
 	git(s.repo, "checkout", "-qb", "kix-review/job1");
 	const {
@@ -347,13 +384,14 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 	const all = ["gpt-6.2-sol", "claude-opus-5-5"].flatMap((m) => ["--exclude-model", m]);
 	const none = await quest("--root", s.repo, "review", ...all, "--new");
 	expect(none.code).toBe(2);
-	expect(none.stderr).toContain("every M reviewer (gpt-6.2-sol, claude-opus-5-5) is avoided");
+	expect(none.stderr).toContain("level M seats 2 reviewers, and only 1 of its models are not avoided");
 
-	// On L/XL, every tier requires two seats, so excluding a vendor fails before spending a classifier turn.
+	// Exclusions that leave no tier's level enough models fail before spending a classifier turn.
 	const twoSeat = setup(null);
-	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", "--exclude-model", "claude-opus-5-5");
+	const avoided = ["gpt-6.2-sol", "gemini-4-neon", "claude-fable-5-2"].flatMap((m) => ["--exclude-model", m]);
+	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", ...avoided);
 	expect(excluded.code).toBe(2);
-	expect(excluded.stderr).toContain("needs a second reviewer from a vendor other than codex's");
+	expect(excluded.stderr).toContain("level L seats 2 reviewers, and only 1 of its models are not avoided");
 	expect(twoSeat.calls()).toEqual([]);
 });
 
@@ -439,11 +477,11 @@ const codexReset = new Date(2026, 10, 5, 15, 15).toISOString().replace(".000Z", 
 fakes.for([
 	[
 		"reset",
-		`no eligible M low reviewer could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), claude-opus-5-5 high (claude hit its usage limit; resets 2030-03-17T17:46:40Z)`,
+		`too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), claude-opus-5-5 high (claude hit its usage limit; resets 2030-03-17T17:46:40Z)`,
 	],
 	[
 		"unknown",
-		"no eligible M low reviewer could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown), claude-opus-5-5 high (claude hit its usage limit; resets unknown)",
+		"too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown), claude-opus-5-5 high (claude hit its usage limit; resets unknown)",
 	],
 ] as const)(
 	"a usage limit with no reviewer left exits 3 with its reset, and records no round (%s)",
@@ -484,6 +522,8 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	// Sol hits its limit after opening thread-1, once Claude's review turn is running.
 	vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
 	vi.stubEnv("FAKE_LIMITED", "reset");
+	// Without agy, Neon cannot stand in for Sol, so the limit ends the run.
+	rmSync(join(s.bin, "agy"));
 	const started = join(s.bin, "..", "claude-turn");
 	execFileSync("mkfifo", [started]);
 	vi.stubEnv("FAKE_HANG_CLAUDE", started);
@@ -502,6 +542,8 @@ fakes("a seat cancelled by its sibling's usage limit still queues the session it
 	// Opus hits its limit on its findings turn, once Sol has opened its thread and while its first turn is still running.
 	vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
 	vi.stubEnv("FAKE_LIMITED", "reset");
+	// Without agy, Neon cannot stand in for Opus, so the limit ends the run.
+	rmSync(join(s.bin, "agy"));
 	const opened = join(s.bin, "..", "codex-thread");
 	execFileSync("mkfifo", [opened]);
 	vi.stubEnv("FAKE_HANG_CODEX", opened);
@@ -588,7 +630,7 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 	vi.stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	const pooled = await quest("--root", s.repo, "review");
 	expect(pooled.stderr).toBe(
-		"error: no eligible M low reviewer could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown), claude-opus-5-5 high (claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`)\n",
+		"error: too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown), claude-opus-5-5 high (claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`)\n",
 	);
 	expect(pooled.code).toBe(3);
 	vi.stubEnv("FAKE_LIMITED", undefined);
@@ -1145,6 +1187,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"classified low model It changes what the library returns.",
 			`classifier claude claude-haiku-5-5 low ${session}`,
 			"usage classify input 40 cached 0 output 3",
+			"level S",
 			"",
 			"reviewer codex gpt-6.2-sol xhigh",
 			"session thread-1",
@@ -1213,7 +1256,7 @@ fakes("--base reviews against another branch, fetched first, with that branch's 
 	git(s.repo, "push", "-q", "origin", "release");
 	const base = git(s.repo, "rev-parse", "HEAD");
 	git(s.repo, "update-ref", "-d", "refs/remotes/origin/release");
-	git(s.repo, "checkout", "-qb", "backport");
+	git(s.repo, "checkout", "-qb", "backports");
 	write(s.repo, "src/lib.ts", "export const x = 5;\n");
 	git(s.repo, "commit", "-qam", "backport");
 
@@ -1623,7 +1666,7 @@ fakes(
 					riskFile: "none",
 				},
 			});
-			// The body's `## Models` record sizes the PR S (rung 2 on medium: Sol xhigh).
+			// The body's `## Models` record sizes the PR S (level S on medium: Sol xhigh).
 			const seat = {
 				harness: "codex",
 				model: "gpt-6.2-sol",
@@ -1793,35 +1836,41 @@ agyFakes(
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
-		// A high head is reviewed by both of its size's reviewers: Sol, then Opus second.
-		const listed = await quest("--root", s.repo, "review");
-		expect(listed.code, listed.stderr).toBe(0);
+		// XS high is level S: one seat, Sol xhigh, rather than adding Opus on a tiny diff.
+		const tiny = await quest("--root", s.repo, "review", "--size", "XS");
+		expect(tiny.code, tiny.stderr).toBe(0);
 		const reason = "it changes src/lib.ts, which is always high: customers' averages run on it";
-		expect(listed.stdout).toContain(`\nrisk high ${reason}\nclassified high paths ${reason}\n`);
+		expect(tiny.stdout).toContain(`\nrisk high ${reason}\nclassified high paths ${reason}\n`);
+		expect(tiny.stdout).toContain("\nlevel S\n");
+		expect(reviewersOf(tiny.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
+		// M high is level L: Sol, then Opus second.
+		const listed = await quest("--root", s.repo, "review", "--new");
+		expect(listed.code, listed.stderr).toBe(0);
 		expect(reviewersOf(listed.stdout)).toEqual([
 			"reviewer codex gpt-6.2-sol xhigh",
 			"reviewer claude claude-opus-5-5 high second",
 		]);
-		// XS high is rung 2: one seat (Sol xhigh) rather than adding Opus on a tiny diff.
-		const tiny = await quest("--root", s.repo, "review", "--new", "--size", "XS");
-		expect(tiny.code, tiny.stderr).toBe(0);
-		expect(reviewersOf(tiny.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
-		// An L PR seats L high's (rung 5), Neon medium third.
+		// L high is level XL: Astra, Opus, and Neon.
 		const large = await quest("--root", s.repo, "review", "--new", "--size", "L");
 		expect(large.code, large.stderr).toBe(0);
 		expect(reviewersOf(large.stdout)).toEqual([
-			"reviewer codex gpt-6.2-sol xhigh",
+			"reviewer codex gpt-6.2-astra high",
 			"reviewer claude claude-opus-5-5 high second",
 			"reviewer agy gemini-4-neon medium third",
 		]);
-		// An XL PR seats XL high's (rung 6: Sol xhigh + Opus xhigh + Neon high).
+		// XL high is level XXL, the ceiling: Astra xhigh, Fable high, and Neon high.
 		const huge = await quest("--root", s.repo, "review", "--new", "--size", "XL");
 		expect(huge.code, huge.stderr).toBe(0);
 		expect(reviewersOf(huge.stdout)).toEqual([
-			"reviewer codex gpt-6.2-sol xhigh",
-			"reviewer claude claude-opus-5-5 xhigh second",
+			"reviewer codex gpt-6.2-astra xhigh",
+			"reviewer claude claude-fable-5-2 high second",
 			"reviewer agy gemini-4-neon high third",
 		]);
+		// The branch never reviews lower again, whatever the size says.
+		const smaller = await quest("--root", s.repo, "review", "--new", "--size", "XS");
+		expect(smaller.code, smaller.stderr).toBe(0);
+		expect(smaller.stdout).toContain("\nlevel XXL held\n");
+		expect(reviewersOf(smaller.stdout)).toEqual(reviewersOf(huge.stdout));
 		expect(classifying(s.calls())).toEqual([]);
 
 		// A rename out of a path held high counts.
@@ -1846,43 +1895,57 @@ agyFakes(
 
 const reviewersOf = (out: string) => out.split("\n").filter((line) => line.startsWith("reviewer "));
 
-fakes("a high head whose Sol or Opus cannot run is an outage naming the one that could not", async () => {
-	const s = setup();
-	moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
-	try {
-		// Sol is at its limit, so Opus picks, and no other vendor's model is left to be second.
-		vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-		vi.stubEnv("FAKE_LIMITED", "reset");
-		const sol = await quest("--root", s.repo, "review");
-		expect(sol.stderr).toBe(
-			`error: no eligible M high reviewer could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset})\n`,
-		);
-		expect(sol.code).toBe(3);
-		// Opus is at its limit as the second while Sol's turn hangs: the outage names Opus alone, and stops Sol.
-		vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
-		vi.stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
-		const before = s.calls().length;
-		const opusOut = await quest("--root", s.repo, "review", "--new");
-		expect(opusOut.code, opusOut.stderr).toBe(3);
-		expect(opusOut.stderr).toBe(
-			"error: no eligible M high reviewer could run: claude-opus-5-5 high (claude hit its usage limit; resets 2030-03-17T17:46:40Z)\n",
-		);
-		// Opus ran one attempt, its review turn and the findings turn that hit the limit.
-		const opus = s
-			.calls()
-			.slice(before)
-			.filter((c) => effortOf(c) !== null && c.argv[c.argv.indexOf("--model") + 1] === "claude-opus-5-5");
-		expect(opus).toHaveLength(2);
-	} finally {
-		vi.unstubAllGlobals();
-	}
-});
+agyFakes(
+	"a high head's seat that cannot run passes to Neon, and too few left to fill its seats is an outage",
+	async () => {
+		const s = setup();
+		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
+		try {
+			// Sol is at its limit, so Opus takes the first seat and Neon the second.
+			vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+			vi.stubEnv("FAKE_LIMITED", "reset");
+			const sol = await quest("--root", s.repo, "review");
+			expect(sol.code, sol.stderr).toBe(0);
+			expect(sol.stdout).toContain(`\nskipped codex gpt-6.2-sol xhigh usage limit, resets ${codexReset}\n`);
+			expect(reviewersOf(sol.stdout)).toEqual([
+				"reviewer claude claude-opus-5-5 high",
+				"reviewer agy gemini-4-neon high second",
+			]);
+			// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, then runs again beside Neon.
+			vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
+			vi.stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
+			const before = s.calls().length;
+			const opusOut = await quest("--root", s.repo, "review", "--new");
+			expect(opusOut.code, opusOut.stderr).toBe(0);
+			expect(reviewersOf(opusOut.stdout)).toEqual([
+				"reviewer codex gpt-6.2-sol xhigh",
+				"reviewer agy gemini-4-neon high second",
+			]);
+			// Opus ran one attempt, its review turn and the findings turn that hit the limit.
+			const opus = s
+				.calls()
+				.slice(before)
+				.filter((c) => effortOf(c) !== null && c.argv[c.argv.indexOf("--model") + 1] === "claude-opus-5-5");
+			expect(opus).toHaveLength(2);
+			// With Sol and Neon both at their limits, Opus alone cannot fill level L's two seats.
+			vi.stubEnv("FAKE_HANG", undefined);
+			vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol,agy");
+			const out = await quest("--root", s.repo, "review", "--new");
+			expect(out.stderr).toBe(
+				`error: too few level L reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), gemini-4-neon high (agy hit its usage limit; resets 2030-03-17T17:46:40Z)\n`,
+			);
+			expect(out.code).toBe(3);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	},
+);
 
 /** The agy turns a run made, leaving out its status checks. */
 const neonTurns = (calls: Call[]) => calls.filter((call) => call.argv.includes("gemini-4-neon"));
 
 agyFakes(
-	"rungs 5 and 6 seat Neon third, numbering its findings after the others', and it settles them off those rungs",
+	"level XL seats Neon third, numbering its findings after the others', and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -1891,7 +1954,7 @@ agyFakes(
 			const first = await quest("--root", s.repo, "review", "--size", "L");
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol xhigh",
+				"reviewer codex gpt-6.2-astra high",
 				"reviewer claude claude-opus-5-5 high second",
 				"reviewer agy gemini-4-neon medium third",
 			]);
@@ -1909,7 +1972,7 @@ agyFakes(
 			const [review, report, ...more] = neonTurns(s.calls());
 			expect(more).toEqual([]);
 			expect(review!.argv).not.toContain("--json-schema");
-			expect(review!.argv).not.toContain("--resume");
+			expect(review!.argv).not.toContain("--conversation");
 			expect(review!.argv[review!.argv.indexOf("--effort") + 1]).toBe("medium");
 			expect(review!.workspace!["head/src/lib.ts"]).toBe("export const x = 2;\n");
 			expect(review!.workspace!["diff-1.diff"]).toContain("+export const x = 2;");
@@ -1917,31 +1980,15 @@ agyFakes(
 				`The change's diff is in the file named above that holds \`git diff ${mergeBase}..${reviewed}\``,
 			);
 			expect(review!.stdin).not.toContain("change.patch");
-			expect(report!.argv[report!.argv.indexOf("--resume") + 1]).toBe("conversation-review");
+			expect(report!.argv[report!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
 			expect(report!.argv).toContain("--json-schema");
 			expect(report!.workspace!["head/src/lib.ts"]).toBeUndefined();
 
-			// M high is rung 4, which seats no third, but Neon still settles the finding it left open, by its number.
+			// A later head sized M is still level XL, which never lowers, so Neon settles its finding by its number.
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
 			vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-			// An exclusion still holds Neon back from settling them.
-			const excluded = await quest(
-				"--root",
-				s.repo,
-				"review",
-				"--size",
-				"M",
-				"--exclude-model",
-				"gemini-4-neon",
-				"--responses",
-				join(s.repo, ".tmp", "responses.md"),
-			);
-			expect(excluded.code).toBe(2);
-			expect(excluded.stderr).toContain(
-				"gemini-4-neon must settle the findings it left open on this branch, and it is avoided",
-			);
 			const before = s.calls().length;
 			const settled = await quest(
 				"--root",
@@ -1953,15 +2000,16 @@ agyFakes(
 				join(s.repo, ".tmp", "responses.md"),
 			);
 			expect(settled.code, settled.stderr).toBe(0);
+			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol xhigh",
+				"reviewer codex gpt-6.2-astra high",
 				"reviewer claude claude-opus-5-5 high second",
 				"reviewer agy gemini-4-neon medium third",
 			]);
 			expect(settled.stdout).toContain("\n3. fixed high src/lib.ts:2 Off by one\n");
 			const [later, ...rest] = neonTurns(s.calls().slice(before));
 			expect(rest).toEqual([]);
-			expect(later!.argv[later!.argv.indexOf("--resume") + 1]).toBe("conversation-review");
+			expect(later!.argv[later!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
 			expect(later!.stdin).toContain("3. high src/lib.ts:2 Off by one");
 			expect(later!.stdin).toContain("3. Fixed.");
 			const head = git(s.repo, "rev-parse", "HEAD");
@@ -1969,16 +2017,6 @@ agyFakes(
 				`The diff from ${reviewed} to ${head} is in the file named above that holds \`git diff ${reviewed} ${head}\``,
 			);
 			expect(later!.workspace!["diff-2.diff"]).toContain("+export const x = 4;");
-
-			// Once settled, it no longer reviews below rung 5.
-			const after = s.calls().length;
-			const clean = await quest("--root", s.repo, "review", "--size", "M");
-			expect(clean.code, clean.stderr).toBe(0);
-			expect(reviewersOf(clean.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol xhigh",
-				"reviewer claude claude-opus-5-5 high second",
-			]);
-			expect(neonTurns(s.calls().slice(after))).toEqual([]);
 		} finally {
 			vi.unstubAllGlobals();
 		}
@@ -1986,37 +2024,77 @@ agyFakes(
 	20_000,
 );
 
-agyFakes("a rung 5 head whose agy cannot run is an outage naming Neon, never a two-seat pass", async () => {
+agyFakes(
+	"a Neon that cannot run passes its XL seat to Sol, and too few left to fill the seats is an outage",
+	async () => {
+		const s = setup();
+		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+		vi.stubEnv("FAKE_FAILS", "agy");
+		vi.stubEnv("FAKE_LOGGED_OUT", "1");
+		const sol = await quest("--root", s.repo, "review", "--size", "L");
+		expect(sol.code, sol.stderr).toBe(0);
+		expect(sol.stdout).toContain("\nskipped agy gemini-4-neon medium logged out\n");
+		expect(reviewersOf(sol.stdout)).toEqual([
+			"reviewer codex gpt-6.2-astra high",
+			"reviewer claude claude-opus-5-5 high second",
+			"reviewer codex gpt-6.2-sol xhigh third",
+		]);
+		// Without Codex as well, Opus and Fable cannot fill three seats.
+		vi.stubEnv("FAKE_FAILS", "agy,codex");
+		const out = await quest("--root", s.repo, "review", "--size", "L", "--new");
+		expect(out.stderr).toContain(
+			"error: too few level XL reviewers could run: gpt-6.2-astra high and gpt-6.2-sol xhigh (codex is not logged in",
+		);
+		expect(out.stderr).toContain("), gemini-4-neon medium (agy is not logged in; run `agy`)\n");
+		expect(out.code).toBe(3);
+		// An agy whose read rules miss a `file://` URI is never run, whatever its login.
+		vi.stubEnv("FAKE_FAILS", "codex");
+		vi.stubEnv("FAKE_AGY_VERSION", "1.5.17");
+		const before = s.calls().length;
+		const old = await quest("--root", s.repo, "review", "--size", "L", "--new");
+		expect(old.stderr).toContain(
+			"gemini-4-neon medium (quest needs agy 1.5.18 or later, whose read rules also bind `file://` URIs, and `agy --version` printed 1.5.17; upgrade agy)",
+		);
+		expect(old.code).toBe(3);
+		expect(neonTurns(s.calls().slice(before))).toEqual([]);
+		vi.stubEnv("FAKE_AGY_VERSION", undefined);
+		vi.stubEnv("FAKE_LOGGED_OUT", undefined);
+		// --harness runs one reviewer alone, which a person may pass while too few can run.
+		const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
+		expect(alone.code, alone.stderr).toBe(0);
+		expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-astra high"]);
+	},
+);
+
+agyFakes("a quarter of PRs skip the level's first model, the same one every round", async () => {
 	const s = setup();
 	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	vi.stubEnv("FAKE_FAILS", "agy");
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	const out = await quest("--root", s.repo, "review", "--size", "L");
-	expect(out.stderr).toBe(
-		"error: no eligible L high reviewer could run: gemini-4-neon medium (agy is not logged in; run `agy`)\n",
-	);
-	expect(out.code).toBe(3);
-	vi.stubEnv("FAKE_LOGGED_OUT", undefined);
-	vi.stubEnv("FAKE_LIMITED", "1");
-	const limited = await quest("--root", s.repo, "review", "--size", "XL");
-	expect(limited.stderr).toBe(
-		"error: no eligible XL high reviewer could run: gemini-4-neon high (agy hit its usage limit; resets 2030-03-17T17:46:40Z)\n",
-	);
-	expect(limited.code).toBe(3);
-	// --harness runs one reviewer alone, which a person may pass while agy is out.
-	const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
-	expect(alone.code, alone.stderr).toBe(0);
-	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
+	// The branch `other` draws the exploring arm.
+	git(s.repo, "checkout", "-qb", "other");
+	const first = await quest("--root", s.repo, "review", "--size", "L", "--json");
+	expect(first.code, first.stderr).toBe(0);
+	const { rounds, explored } = JSON.parse(first.stdout);
+	expect(explored).toEqual({ harness: "codex", model: "gpt-6.2-astra", effort: "high" });
+	expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort} ${r.seat ?? "pick"}`)).toEqual([
+		"claude claude-opus-5-5 high pick",
+		"agy gemini-4-neon medium second",
+		"codex gpt-6.2-sol xhigh third",
+	]);
+	// A named reviewer is not skipped.
+	const named = await quest("--root", s.repo, "review", "--size", "L", "--effort", "xhigh", "--new");
+	expect(named.code, named.stderr).toBe(0);
+	expect(named.stdout).not.toContain("\nexplored ");
+	expect(reviewersOf(named.stdout)[0]).toBe("reviewer codex gpt-6.2-astra xhigh");
 });
 
 test.runIf(process.platform !== "win32" && caseInsensitive)(
-	"a rung 5 head is an outage where agy cannot be confined, as on a case-insensitive volume",
+	"Neon passes its seat on where agy cannot be confined, as on a case-insensitive volume",
 	async () => {
 		const s = setup();
 		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 		const out = await quest("--root", s.repo, "review", "--size", "L");
-		expect(out.stderr).toContain("no eligible L high reviewer could run: gemini-4-neon medium (agy cannot be kept");
-		expect(out.code).toBe(3);
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium not supported\n");
 	},
 );
 
@@ -2029,8 +2107,8 @@ agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather 
 	expect(reviewersOf(out.stdout)).toContain("reviewer agy gemini-4-neon medium third");
 	const [denied, retried, report, ...more] = neonTurns(s.calls());
 	expect(more).toEqual([]);
-	expect(denied!.argv).not.toContain("--resume");
-	expect(retried!.argv[retried!.argv.indexOf("--resume") + 1]).toBe("conversation-review");
+	expect(denied!.argv).not.toContain("--conversation");
+	expect(retried!.argv[retried!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
 	expect(retried!.argv).not.toContain("--json-schema");
 	expect(retried!.stdin).toContain("Your last turn ended when you tried an action this session refuses");
 	expect(retried!.stdin).toContain("The change's diff is in the file named above");
@@ -2041,17 +2119,17 @@ agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather 
 	);
 });
 
-agyFakes("accepting a rung 5 head's findings needs Neon's round", async () => {
+agyFakes("accepting a level XL head's findings needs its third seat's round", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
 	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
-		// M high is rung 4, which seats Sol and Opus alone.
+		// M high is level L, which seats Sol and Opus alone.
 		const two = await quest("--root", s.repo, "review", "--size", "M");
 		expect(two.code, two.stderr).toBe(0);
 		const lone = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(lone.code).toBe(2);
-		expect(lone.stderr).toContain("a head at L high needs its third reviewer's round");
+		expect(lone.stderr).toContain("a head at level XL needs its third reviewer's round");
 		const three = await quest("--root", s.repo, "review", "--size", "L", "--new");
 		expect(three.code, three.stderr).toBe(0);
 		const accepted = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
@@ -2126,6 +2204,7 @@ fakes(
 				"classified medium model Only a constant changes.",
 				`classifier claude claude-haiku-5-5 low ${session}`,
 				"usage classify input 40 cached 0 output 3",
+				"level M",
 				"",
 			].join("\n"),
 		);
@@ -2149,7 +2228,7 @@ fakes(
 		// The same head and risk file reuse the tier, so no model runs again.
 		const again = await quest("--root", s.repo, "review");
 		expect(again.code, again.stderr).toBe(0);
-		expect(again.stdout).toContain(`classifier claude claude-haiku-5-5 low ${session}\n\nreviewer`);
+		expect(again.stdout).toContain(`classifier claude claude-haiku-5-5 low ${session}\nlevel M\n\nreviewer`);
 		expect(classifying(s.calls())).toHaveLength(1);
 		// --new classifies again.
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
@@ -2580,33 +2659,38 @@ fakes("a classifier session that hit its usage limit is queued though no classif
 	expect(queued.map((each) => each.harness).sort()).toEqual(["claude", "codex"]);
 });
 
-fakes("a second reviewer with open findings settles them on a one-seat rung, even at a named effort", async () => {
-	const s = setup();
-	const responses = join(s.repo, ".tmp", "responses.md");
-	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
-	const seconds = (out: string) => out.split("\n").filter((line) => /^reviewer .* second$/.test(line));
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	const high = await quest("--root", s.repo, "review");
-	expect(high.code, high.stderr).toBe(0);
-	expect(seconds(high.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
+fakes(
+	"a later head of lower risk keeps the branch's level and its second reviewer, even at a named effort",
+	async () => {
+		const s = setup();
+		const responses = join(s.repo, ".tmp", "responses.md");
+		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
+		const seconds = (out: string) => out.split("\n").filter((line) => /^reviewer .* second$/.test(line));
+		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+		const high = await quest("--root", s.repo, "review");
+		expect(high.code, high.stderr).toBe(0);
+		expect(seconds(high.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
 
-	// The next head drops to a one-seat rung (M low), yet Opus's finding is open, so Opus settles it.
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "It changes a constant." }));
-	write(s.repo, "src/lib.ts", "export const x = 3;\n");
-	git(s.repo, "commit", "-qam", "another constant");
-	const low = await quest("--root", s.repo, "review", "--responses", responses);
-	expect(low.code, low.stderr).toBe(0);
-	expect(low.stdout).toContain("\nrisk low It changes a constant.\n");
-	expect(seconds(low.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
+		// The next head classifies low, whose level S seats one reviewer, yet the branch stays at level L, so Opus reviews
+		// it and settles its finding.
+		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "It changes a constant." }));
+		write(s.repo, "src/lib.ts", "export const x = 3;\n");
+		git(s.repo, "commit", "-qam", "another constant");
+		const low = await quest("--root", s.repo, "review", "--responses", responses);
+		expect(low.code, low.stderr).toBe(0);
+		expect(low.stdout).toContain("\nrisk low It changes a constant.\n");
+		expect(low.stdout).toContain("\nlevel L held\n");
+		expect(seconds(low.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
 
-	// --effort narrows only the pick, so the second reviewer still settles what it left open.
-	write(s.repo, "src/lib.ts", "export const x = 4;\n");
-	git(s.repo, "commit", "-qam", "a third constant");
-	const named = await quest("--root", s.repo, "review", "--effort", "high", "--responses", responses);
-	expect(named.code, named.stderr).toBe(0);
-	expect(named.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
-	expect(seconds(named.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
-});
+		// --effort narrows only the pick, so the second reviewer still runs.
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "a third constant");
+		const named = await quest("--root", s.repo, "review", "--effort", "high", "--responses", responses);
+		expect(named.code, named.stderr).toBe(0);
+		expect(named.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
+		expect(seconds(named.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
+	},
+);
 
 fakes("each session a round starts is queued with the PR its record went to, or none", async () => {
 	const s = setup();
@@ -2747,7 +2831,7 @@ fakes(
 			expect(low.code, low.stderr).toBe(0);
 			expect(low.stdout).toContain("\nrisk low Only a constant changes.\n");
 			expect(low.stdout).toContain("\nclass constants\n");
-			// S low is rung 1: Sol high runs locally and passes the head.
+			// S low is level XS: Sol high runs locally and passes the head.
 			expect(reviewersOf(low.stdout)).toEqual(["reviewer codex gpt-6.2-sol high"]);
 			expect(low.stdout).toContain("\nnext done: no findings remain on this head\n");
 			const [call] = classifying(s.calls());
@@ -2785,7 +2869,7 @@ fakes(
 				{ ...attested, state: "success" },
 			]);
 
-			// The maintainer holds it high: S high is rung 3 (Sol xhigh + Opus medium).
+			// The maintainer holds it high: S high is level M (Sol xhigh + Opus medium).
 			const held = await quest("--root", s.repo, "review", "--override", "high", "--reason", "It ships tonight.");
 			expect(held.code, held.stderr).toBe(0);
 			expect(held.stdout).toContain("\nrisk high It ships tonight.\noverridden low by the maintainer\n");
@@ -2800,7 +2884,7 @@ fakes(
 			git(s.repo, "commit", "-qam", "another constant");
 			const kept = await quest("--root", s.repo, "review");
 			expect(kept.stdout).toContain("\nrisk high It ships tonight.\n");
-			// --effort changes only the pick, so a two-seat rung still gets its second reviewer.
+			// --effort changes only the pick, so a two-seat level still gets its second reviewer.
 			write(s.repo, "src/lib.ts", "export const x = 7;\n");
 			git(s.repo, "commit", "-qam", "a constant at a named effort");
 			const effort = await quest("--root", s.repo, "review", "--effort", "high");
@@ -2830,8 +2914,10 @@ fakes(
 				"--override and --reason go together",
 			);
 
-			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside.
-			// On a new head Codex runs until the failure stops it, so its seats fail with that same error.
+			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside, once no
+			// Neon is installed to stand in. On a new head Codex runs until the failure stops it, so its seats fail with
+			// that same error.
+			rmSync(join(s.bin, "agy"));
 			write(s.repo, "src/lib.ts", "export const x = 5;\n");
 			git(s.repo, "commit", "-qam", "a constant for the outage");
 			vi.stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
@@ -2839,7 +2925,7 @@ fakes(
 			vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
 			const out = await quest("--root", s.repo, "review", "--override", "high", "--reason", "It ships tonight.");
 			expect(out.code).toBe(3);
-			expect(out.stderr).toContain("no eligible S high reviewer could run: claude-opus-5-5 medium (");
+			expect(out.stderr).toContain("too few level M reviewers could run: claude-opus-5-5 medium (");
 			expect(out.stderr).not.toContain("gpt-6.2-sol");
 		} finally {
 			vi.unstubAllGlobals();
@@ -2906,7 +2992,7 @@ fakes("a maintainer's checkout records on a contributor's fork PR and reads its 
 		expect(alone.stdout).toContain(
 			"record skipped: no open PR from feature into main from acme or with a head this checkout holds: https://github.com/acme/widget/pull/13\n",
 		);
-		// Its size went unread: no size picks the default, M (M low = rung 2: Sol xhigh rather than XS low's medium).
+		// Its size went unread: no size picks the default, M (M low = level S: Sol xhigh rather than XS low's medium).
 		expect(alone.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
 		expect(stranger.body).toBe("Stranger.\n\n## Models\n\n- Size: XS\n");
 
@@ -2914,8 +3000,9 @@ fakes("a maintainer's checkout records on a contributor's fork PR and reads its 
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code, result.stderr).toBe(0);
 		expect(result.stdout).toContain("record https://github.com/acme/widget/pull/12\n");
-		// Size S on low picks Sol at high (rung 1).
-		expect(result.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
+		// Size S on low is level XS, held at the branch's earlier level S.
+		expect(result.stdout).toMatch(/^size S ## Models\n/);
+		expect(result.stdout).toContain("\nlevel S held\n");
 		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({ repository: "acme/widget", number: 12 });
 		expect(pull.body).toBe("Body.\n\n## Models\n\n- Size: S\n");
 		expect(stranger.body).toBe("Stranger.\n\n## Models\n\n- Size: XS\n");
@@ -2968,14 +3055,17 @@ agyFakes("a round on the head the last round passed runs no reviewer and repeats
 	expect(JSON.parse(again.stdout).rounds).toEqual(
 		rounds.map((round: object) => ({ ...round, usage: [], unchanged: true })),
 	);
-	// XL medium (rung 5) seats the same Codex + Claude reviewers as L medium (rung 4), which repeat unchanged, and adds
-	// Neon third, which reviews the head.
+	// XL medium (level XL) keeps L medium's Opus high, which repeats unchanged, and seats Astra in Sol's place and Neon
+	// third, which review the head.
 	const resized = await quest("--root", s.repo, "review", "--json", "--size", "XL");
 	expect(resized.code, resized.stderr).toBe(0);
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
-	expect(grown.slice(0, 2)).toMatchObject(rounds.map(() => ({ size: "XL", sizeFrom: "--size", unchanged: true })));
-	expect(grown[2]).toMatchObject({ reviewer: "agy", model: "gemini-4-neon", effort: "medium", seat: "third" });
-	expect(grown[2]!.unchanged).toBe(false);
+	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
+		["gpt-6.2-astra", "pick", false],
+		["claude-opus-5-5", "second", true],
+		["gemini-4-neon", "third", false],
+	]);
+	expect(grown[1]).toMatchObject({ size: "XL", sizeFrom: "--size" });
 	const thirdCalls = s.calls().length;
 	const repeated = (await quest("--root", s.repo, "review", "--size", "XL")).stdout;
 	expect(s.calls()).toHaveLength(thirdCalls);
@@ -3106,26 +3196,28 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 	const pull: FakePull = { number: 9, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// L low (rung 3) runs Sol xhigh + Opus medium, whoever wrote it.
-		const wrote = await quest("--root", s.repo, "review");
-		expect(wrote.stderr).toBe(OVERRIDDEN);
-		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.2-sol xhigh\n/);
-		expect(wrote.stdout).toContain("\nreviewer claude claude-opus-5-5 medium second\n");
-
-		// Flags override the record: XS low (rung 0) runs Sol medium.
-		const flagged = await quest("--root", s.repo, "review", "--new", "--size", "XS", "--exclude-model", "x");
+		// Flags override the record: XS low (level XXS) runs Sol medium. Each run below reviews at a higher level,
+		// since a branch's level never lowers.
+		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
+		expect(flagged.stderr).toBe(OVERRIDDEN);
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer codex gpt-6.2-sol medium\n/);
 
-		// The writer's own model may review it: Sol reviews Sol's work (S low = rung 1: Sol high).
+		// The writer's own model may review it: Sol reviews Sol's work (S low = level XS: Sol high).
 		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.2-sol, high effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
 			"reviewer codex gpt-6.2-sol high\n",
 		);
-		// A latest implementer whose model is unknown avoids nothing (M low = rung 2: Sol xhigh).
+		// A latest implementer whose model is unknown avoids nothing (M low = level S: Sol xhigh).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
 			"reviewer codex gpt-6.2-sol xhigh\n",
 		);
+
+		// L low (level M) runs Sol xhigh + Opus medium, whoever wrote it.
+		pull.body = body("- Size: L", fable);
+		const wrote = await quest("--root", s.repo, "review", "--new");
+		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.2-sol xhigh\n/);
+		expect(wrote.stdout).toContain("\nreviewer claude claude-opus-5-5 medium second\n");
 
 		// A malformed field fails the round, unless the flag that replaces it is given.
 		pull.body = body("- Size: XXL", "- Implementer: Codex");
@@ -3135,8 +3227,23 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 		const nameless = await quest("--root", s.repo, "review", "--new", "--size", "S");
 		expect(nameless.code).toBe(2);
 		expect(nameless.stderr).toContain("names no model it can read in: Implementer: Codex");
-		const both = await quest("--root", s.repo, "review", "--new", "--size", "S", "--exclude-model", "gpt-6.2-sol");
-		expect(both.stdout).toMatch(/^size S --size\n[\s\S]*\nreviewer claude claude-opus-5-5 medium\n/);
+		const both = await quest(
+			...[
+				"--root",
+				s.repo,
+				"review",
+				"--new",
+				"--size",
+				"S",
+				"--exclude-model",
+				"gpt-6.2-sol",
+				"--harness",
+				"claude",
+			],
+		);
+		expect(both.stdout).toMatch(
+			/^size S --size\n[\s\S]*\nlevel M held\n[\s\S]*\nreviewer claude claude-opus-5-5 medium\n/,
+		);
 		pull.body = body("- Size: S", "- Size: M");
 		expect((await quest("--root", s.repo, "review", "--new")).stderr).toContain("names 2 sizes");
 
@@ -3436,7 +3543,7 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		vi.unstubAllGlobals();
 	}
 
-	// A two-seat rung (such as M medium) reviewed by --harness alone also needs its second round before --accept.
+	// A two-seat level (such as M medium's) reviewed by --harness alone also needs its second round before --accept.
 	const mid = setup();
 	onGitHub(mid.repo, [
 		{ number: 7, body: "## Models\n\n- Size: M\n- Implementer: Claude Code, claude-opus-5-5, high effort" },
@@ -3448,7 +3555,7 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		expect(out.stdout).not.toContain(" second\n");
 		const lone = await quest("--root", mid.repo, "review", "--accept", "Fine.");
 		expect(lone.code, lone.stderr).toBe(2);
-		expect(lone.stderr).toContain("a head at M medium needs its second reviewer's round");
+		expect(lone.stderr).toContain("a head at level M needs its second reviewer's round");
 	} finally {
 		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
@@ -3463,7 +3570,7 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		expect(out.stdout).not.toContain(" second\n");
 		const lone = await quest("--root", sized.repo, "review", "--accept", "Fine.");
 		expect(lone.code, lone.stderr).toBe(2);
-		expect(lone.stderr).toContain("a head at L low needs its second reviewer's round");
+		expect(lone.stderr).toContain("a head at level M needs its second reviewer's round");
 	} finally {
 		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
@@ -3814,7 +3921,7 @@ fakes("a reviewer a --harness run left with findings is named for its own run", 
 	const held = await quest("--root", s.repo, "review");
 	expect(held.code).toBe(2);
 	expect(held.stderr).toContain(
-		"claude still has findings to settle on this branch; settle them in a run of --harness claude, adding --model or --exclude-model when its size's model is avoided, with --responses",
+		"claude still has findings to settle on this branch; settle them in a run of --harness claude, adding --model or --exclude-model when its level's model is avoided, with --responses",
 	);
 });
 
