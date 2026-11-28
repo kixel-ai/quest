@@ -2,7 +2,7 @@
 
 ## Goal
 
-Kixel Quest receives, with every `quest review` run, the level it reviewed at, the model the PR's exploration arm skipped, if any, and each reviewer the run passed over with why. `quest usage` then reads them back to report each seat's unique valid findings, each level's exploring arm against its first model, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
+Kixel Quest receives, with every `quest review` run, the level it reviewed at, the first model the PR's exploration arm moved last, if any, and each reviewer the run passed over with why. `quest usage` then reads them back to report each seat's unique valid findings, each level's exploring arm against its first model, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
 
 Non-goals: the advice, audit, and writer ladders, which a planning PR moves into [advise](/quest/m0/advise.md), [audit-pr](/quest/m0/audit-pr.md), and a new writer quest; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
 
@@ -28,7 +28,7 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 
 Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.
 
-[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the first-model skip (`explores("review", branch)`), and the local level floor in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the skipped model, and each skip in the report and `--json`. What remains needs the wire:
+[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm (`explores("review", branch)`, which moves the first model last so it still stands in for one that cannot run), and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. What remains needs the wire:
 
 - `src/core/reviews.ts`: optional `level` (`XXS`..`XXL`), `explored` (`{ harness, model, effort }`), and `skipped` (`{ harness, model, effort, reason }[]`) on `ReviewRun`, strict when present and absent on stored runs, as `riskFile` is. `level` replaces the `rung` (`0..6`) [calibration schemas](/quest/m0/telemetry/calibration-schemas.md) plans; put all three in that schema-only PR if it has not landed, so kixel.quest pins once.
 - `src/cli/review-record.ts`: send them from `Reviewed` once kixel.quest stores them.

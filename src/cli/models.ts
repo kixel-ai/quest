@@ -84,9 +84,8 @@ export const higher = (a: Level, b: Level): Level => (LEVELS.indexOf(a) >= LEVEL
 
 /**
  * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
- * can run, so a model past the first `seats` runs only in place of one before it that cannot. All models on one CLI
- * are available or not together, so a level names a second model of a vendor it already seats only to stand in for
- * a missing vendor.
+ * can run, a second model of a vendor already seated only when no other vendor's can, so a model past the first
+ * `seats` runs only in place of one before it that cannot.
  */
 export interface Ladder {
 	seats: number;
@@ -95,7 +94,7 @@ export interface Ladder {
 
 /**
  * The review ladder. Codex reviews first; Neon and Fable run at the same effort and Codex one step above them, so
- * Fable medium matches Astra high, and neither runs at low. M and L add Neon only in place of a missing vendor; XL
+ * Fable medium matches Astra high, and neither runs at low. M and L seat Neon only in place of Sol or Opus; XL
  * and XXL seat all three vendors, taking a second Codex or Claude model only without Neon or Codex.
  */
 export const REVIEWS: Record<Level, Ladder> = {
@@ -109,25 +108,32 @@ export const REVIEWS: Record<Level, Ladder> = {
 	XXL: { seats: 3, models: [astra("xhigh"), fable("high"), neon("high"), sol("xhigh"), opus("xhigh")] },
 };
 
-/** The share of PRs, in 256ths, that skip each ladder's first model to measure the ones after it. */
+/** The share of PRs, in 256ths, that move each ladder's first model last to measure the ones after it. */
 const EXPLORED = 64;
 
 /**
- * Whether the PR `key` names, such as its branch, skips ladder `name`'s first model: a quarter of PRs, drawn from a
+ * Whether the PR `key` names, such as its branch, moves ladder `name`'s first model last: a quarter of PRs, drawn from a
  * hash of both, so its seats stay the same across rounds and hosts and each ladder draws apart from the others.
  */
 export const explores = (name: string, key: string): boolean =>
 	createHash("sha256").update(`${name}:${key}`).digest()[0]! < EXPLORED;
 
+/** `ladder`'s models in the order they take its seats: the first moved last when the PR `explore`s, so it runs only in place of a model that cannot. */
+export const ranked = (ladder: Ladder, explore: boolean): Asked[] =>
+	explore ? [...ladder.models.slice(1), ladder.models[0]!] : [...ladder.models];
+
 /**
- * The models that fill `ladder`'s seats, left to right from those `runs` allows, skipping its first model when
- * `explore`; fewer than its seats when too few can run.
+ * The models that fill `ladder`'s seats from those `runs` allows, in {@link ranked} order, taking a second model of a
+ * vendor already seated only when no other vendor's can run; fewer than its seats when too few can run.
  */
-export const fill = (ladder: Ladder, explore: boolean, runs: (entry: Asked) => boolean): Asked[] =>
-	ladder.models
-		.slice(explore ? 1 : 0)
-		.filter(runs)
-		.slice(0, ladder.seats);
+export function fill(ladder: Ladder, explore: boolean, runs: (entry: Asked) => boolean): Asked[] {
+	const order = ranked(ladder, explore).filter(runs);
+	const seated: Asked[] = [];
+	for (const entry of order)
+		if (seated.length < ladder.seats && !seated.some((each) => each.harness === entry.harness)) seated.push(entry);
+	for (const entry of order) if (seated.length < ladder.seats && !seated.includes(entry)) seated.push(entry);
+	return order.filter((entry) => seated.includes(entry));
+}
 
 /** One side of the writer A/B: A runs the size's own first writer, B the alternative. */
 export type Arm = "A" | "B";

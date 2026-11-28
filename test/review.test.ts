@@ -29,6 +29,7 @@ import {
 	REFERENCE_LINE,
 	type ReviewUpload,
 	SIZES,
+	type Size,
 	TIERS,
 	parseReviews,
 } from "../src/core";
@@ -156,8 +157,23 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
 	expect(seated("M", false, without("codex", "agy"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	// An explored PR skips the first model, whatever can run.
+	// A model unable to run on a CLI that still can passes its seat to another vendor's before a second of its own.
+	const but = (model: string) => (e: Asked) => e.model !== model;
+	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "claude-fable-5-2"]);
+	expect(seated("XXL", false, but("claude-fable-5-2"))).toEqual([
+		"gpt-6.2-astra",
+		"gemini-4-neon",
+		"claude-opus-5-5",
+	]);
+	// A reviewer named first keeps the other vendors seated.
+	const [astraXL, opusXL, neonXL, solXL, fableXL] = REVIEWS.XL.models;
+	expect(
+		named(fill({ seats: 3, models: [solXL!, astraXL!, opusXL!, neonXL!, fableXL!] }, false, () => true)),
+	).toEqual(["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon medium"]);
+	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
+	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
+	expect(seated("M", true, without("agy"))).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
 	expect(seated("XL", true, () => true)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"]);
 	expect(seated("XXL", true, without("agy"))).toEqual(["claude-fable-5-2", "gpt-6.2-sol", "claude-opus-5-5"]);
 
@@ -1941,6 +1957,25 @@ agyFakes(
 	},
 );
 
+fakes("a branch's level holds for its PR, and a later PR from a branch of the same name starts over", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const at = async (size: Size, number: number) =>
+		(
+			await review(
+				{ root: s.repo, size, fresh: true },
+				{ env: process.env, queue: () => {}, posting: async () => ({ repository: "acme/widget", number }) },
+			)
+		).level;
+	expect(await at("L", 7)).toBe("L");
+	// The same PR never reviews lower.
+	expect(await at("S", 7)).toBe("L");
+	// Another PR from the branch's name earns its own.
+	expect(await at("S", 8)).toBe("S");
+	expect(await at("XS", 8)).toBe("S");
+});
+
 /** The agy turns a run made, leaving out its status checks. */
 const neonTurns = (calls: Call[]) => calls.filter((call) => call.argv.includes("gemini-4-neon"));
 
@@ -2039,6 +2074,9 @@ agyFakes(
 			"reviewer claude claude-opus-5-5 high second",
 			"reviewer codex gpt-6.2-sol xhigh third",
 		]);
+		// Neon failed its check before any seat took a turn, so Astra and Opus reviewed once each.
+		for (const model of ["gpt-6.2-astra", "claude-opus-5-5"])
+			expect(s.calls().filter((c) => effortOf(c) !== null && c.argv.includes(model))).toHaveLength(2);
 		// Without Codex as well, Opus and Fable cannot fill three seats.
 		vi.stubEnv("FAKE_FAILS", "agy,codex");
 		const out = await quest("--root", s.repo, "review", "--size", "L", "--new");

@@ -75,6 +75,7 @@ import {
 	explores,
 	fill,
 	higher,
+	ranked,
 	reviewLevel,
 	unfit,
 	weaker,
@@ -411,7 +412,7 @@ export function pickReviewer(
 	return { picked, at: entry === undefined ? -1 : list.indexOf(entry) };
 }
 
-/** The ladder a run at a level seats from, whether it skips its first model, and the reviewer the options name. */
+/** The ladder a run at a level seats from, whether it moves its first model last, and the reviewer the options name. */
 interface Lineup {
 	ladder: Ladder;
 	explore: boolean;
@@ -421,8 +422,8 @@ interface Lineup {
 
 /**
  * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
- * `--effort` names first, in place of the entry it stands in for; or the ladder as it is, less its first model when the
- * PR `explore`s. Too few models left once the avoided ones are, to fill its seats, is a usage error.
+ * `--effort` names first, in place of the entry it stands in for; or the ladder as it is, its first model moved last when
+ * the PR `explore`s. Too few models left once the avoided ones are, to fill its seats, is a usage error.
  */
 function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolean, explore: boolean): Lineup {
 	const ladder = REVIEWS[level];
@@ -518,8 +519,11 @@ export interface ReviewDependencies {
 	 * it, as in the runner, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
-	/** Fails unless the run's record can be posted, before any reviewer spends a round; without it, nothing is checked. */
-	posting?: (root: string, base: string, branch: string) => Promise<void>;
+	/**
+	 * Fails unless the run's record can be posted, before any reviewer spends a round, and returns the open PR it posts
+	 * to, or null when there is none; without it, nothing is checked.
+	 */
+	posting?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
 	/**
 	 * Queues a session for the record sender, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
@@ -574,7 +578,7 @@ export interface Reviewed {
 	risk: Risk;
 	/** The level the run reviewed at: the size moved by the risk, or the branch's earlier level, which never lowers. */
 	level: Level;
-	/** The ladder's first model, which this PR skips to measure the ones after it. */
+	/** The ladder's first model, which this PR moves last to measure the ones after it. */
 	explored?: Asked;
 	/** The level's reviewers passed over before the last one seated, since they could not run, in the ladder's order. */
 	skipped: Skip[];
@@ -620,8 +624,11 @@ interface State {
 	classified?: { key: string; value: Omit<Classified, "usage" | "riskFile"> };
 	/** The maintainer's override of the branch's tier. */
 	override?: Override;
-	/** The highest level a run on the branch reviewed at, below which no later run goes, `--new` included. */
-	level?: Level;
+	/**
+	 * The highest level a run on the branch reviewed at, below which no later run goes, `--new` included, and the open
+	 * PR it reviewed, if any: a later PR from a branch of the same name starts over.
+	 */
+	floor?: { level: Level; pull?: PostedOn };
 	/**
 	 * The outcomes a failed post carried, for the next post: kept for the branch rather than a session, so a run that
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
@@ -1177,7 +1184,13 @@ const AGY_MIN = [1, 5, 18] as const;
 
 /** Refuse an agy older than {@link AGY_MIN}, whose file tool reads any path given as a `file://` URI past every rule. */
 function agyVersion(dir: string, env: NodeJS.ProcessEnv): void {
-	const printed = spawnSync(installed("agy", env), ["--version"], { cwd: dir, env, encoding: "utf8" });
+	// Bounded, since this blocks every seat's status check while it runs.
+	const printed = spawnSync(installed("agy", env), ["--version"], {
+		cwd: dir,
+		env,
+		encoding: "utf8",
+		timeout: 60_000,
+	});
 	const found = /(\d+)\.(\d+)\.(\d+)/.exec(printed.stdout ?? "");
 	const version = found?.slice(1).map(Number);
 	// The first part that differs from the minimum's decides, and none differing meets it.
@@ -1186,7 +1199,7 @@ function agyVersion(dir: string, env: NodeJS.ProcessEnv): void {
 	throw new ReviewerUnavailableError(
 		"agy",
 		"not supported",
-		`quest needs agy ${AGY_MIN.join(".")} or later, whose read rules also bind \`file://\` URIs, and \`agy --version\` printed ${found?.[0] ?? (JSON.stringify(`${printed.stdout ?? ""}${printed.stderr ?? ""}`.trim()) || `exit ${printed.status}`)}; upgrade agy`,
+		`quest needs agy ${AGY_MIN.join(".")} or later, whose read rules also bind \`file://\` URIs, and \`agy --version\` printed ${found?.[0] ?? (printed.error?.message || JSON.stringify(`${printed.stdout ?? ""}${printed.stderr ?? ""}`.trim()))}; upgrade agy`,
 	);
 }
 
@@ -2611,7 +2624,8 @@ export function parseState(value: unknown): State {
 				typeof state.classified.value.reason === "string" &&
 				["model", "paths"].includes(state.classified.value.by?.kind) &&
 				(state.classified.value.class === null || typeof state.classified.value.class === "string"))) &&
-		(state.level === undefined || LEVELS.includes(state.level)) &&
+		(state.floor === undefined ||
+			(LEVELS.includes(state.floor?.level) && (state.floor.pull === undefined || postedOn(state.floor.pull)))) &&
 		(state.override === undefined ||
 			(TIERS.includes(state.override?.tier) &&
 				TIERS.includes(state.override.from) &&
@@ -3035,7 +3049,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: await fetchBase(root, options.base);
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = sessionBranch(root, options.branch, baseBranch);
-	await deps.posting?.(root, baseRef, branch);
+	const pull = (await deps.posting?.(root, baseRef, branch)) ?? undefined;
 	// The PR's own record names its size and implementers, so the author passes neither as a flag.
 	const needed = options.size === undefined || (options.exclude ?? []).length === 0;
 	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
@@ -3076,7 +3090,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	const plan = (seated: Asked[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
 	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
-	const floor = saved?.level ?? LEVELS[0];
+	const earned = saved?.floor;
+	const floor =
+		earned === undefined || (pull !== undefined && earned.pull !== undefined && !samePull(pull, earned.pull))
+			? LEVELS[0]
+			: earned.level;
+	const floorPull = pull ?? earned?.pull;
 	const levelAt = (size: Size, tier: Tier) => higher(reviewLevel(size, tier), floor);
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
@@ -3177,7 +3196,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		history,
 		...(pending.length > 0 && { pending }),
 		classified: { key: classified.key, value },
-		level: levelAt(sized.size, risk.tier),
+		floor: { level: levelAt(sized.size, risk.tier), ...(floorPull !== undefined && { pull: floorPull }) },
 		// A riskier change than the one the maintainer judged ends their override, unless it is riskier only up to the
 		// override's own tier, which agrees with it.
 		...(override !== undefined &&
@@ -3269,7 +3288,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// named once in the report, and too few left is an outage.
 	const seat = (): Asked[] => {
 		const seated = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry) && failed(entry) === undefined);
-		const eligible = fill({ ...lineup.ladder, seats: Infinity }, lineup.explore, (entry) => !avoided(entry));
+		const eligible = ranked(lineup.ladder, lineup.explore).filter((entry) => !avoided(entry));
 		const through = seated.length < lineup.ladder.seats ? eligible.length : eligible.indexOf(seated.at(-1)!) + 1;
 		for (const each of eligible.slice(0, through)) {
 			const why = failed(each);
@@ -3429,8 +3448,13 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
 		// only --harness runs. agy runs only in the level's seats, never under --harness.
 		const alone = held.every((each) => (HARNESSES as readonly string[]).includes(each.reviewer));
+		// agy takes no --harness, so its session is named by its model.
+		const flag = (each: Session) =>
+			(HARNESSES as readonly string[]).includes(each.reviewer)
+				? `--harness ${each.reviewer}`
+				: `--model ${each.last.model}`;
 		const run = auto
-			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
+			? `${[...new Set(held.map(flag))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
 			: `the size's pick${alone ? ", or of that reviewer with --harness," : ""}`;
 		throw new ReviewInputError(
 			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of ${run} with --responses, or pass --new to drop them`,
@@ -3450,18 +3474,35 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 	return { seats, kept };
 }
 
-/** Every seat's round at once, the first failure stopping the others and failing the whole. */
+/**
+ * Every seat's round at once, none spending a turn until every seat's CLI is ready, and the first failure stopping the
+ * others and failing the whole.
+ */
 async function runSeats(
-	shared: Omit<Shared, "signal">,
+	shared: Omit<Shared, "signal" | "ready">,
 	seats: Seat[],
 	responses: string | undefined,
 	stop: AbortSignal | undefined,
 ): Promise<Seated[]> {
 	const controller = new AbortController();
 	const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
+	let waiting = seats.length;
+	let release = () => {};
+	const all = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const stopped = new Promise<never>((_, reject) => {
+		if (signal.aborted) reject(signal.reason);
+		else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+	});
+	stopped.catch(() => {});
+	const ready = () => {
+		if (--waiting === 0) release();
+		return Promise.race([all, stopped]);
+	};
 	const results = await Promise.allSettled(
 		seats.map((seat) =>
-			reviewWith({ ...shared, signal }, seat, responses).catch((error: unknown) => {
+			reviewWith({ ...shared, signal, ready }, seat, responses).catch((error: unknown) => {
 				// The seats it stops may reject with this same error, which must keep naming the seat that failed.
 				if (controller.signal.aborted) throw error;
 				if (error instanceof ReviewerUnavailableError) error.seat = seat.seat;
@@ -3569,6 +3610,11 @@ interface Shared {
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
 	signal: AbortSignal;
+	/**
+	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
+	 * turn before another's CLI is found unable to run; it rejects once the run stops.
+	 */
+	ready: () => Promise<void>;
 }
 
 /**
@@ -3619,10 +3665,12 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// and size.
 	if (resume && previous!.head === change.head && previous!.mergeBase === change.mergeBase && earlier.length === 0) {
 		const { size, from: sizeFrom } = shared.sized;
+		shared.ready().catch(() => {});
 		return { round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true }, session: stored! };
 	}
 
 	const cli = await prepare(harness, root, shared.env, shared.signal);
+	await shared.ready();
 
 	const replySchema = schema(earlier.length);
 	const schemaFile = saveSchema(shared.dir, replySchema);
@@ -3832,7 +3880,7 @@ const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
  * The plain report: the size, base, and head the reviewers share, the head's risk and how it was classified, its
- * level and the first model the PR skips, if any, each reviewer skipped since it could not run, then
+ * level and the first model the PR moves last, if any, each reviewer skipped since it could not run, then
  * each reviewer's round, one record per line, and its findings, numbered across the reviewers in order, each with its
  * body indented.
  */

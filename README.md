@@ -1985,9 +1985,10 @@ whole branch at the PR's size.
 committed and pushed branch before it is marked ready for review, picking seats
 and effort from its review level: the PR's size, one step down for `low` risk
 and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
-those steps reach them. A branch's level never lowers: a later head that
+those steps reach them. A PR's level never lowers: a later head that
 classifies lower, a smaller `--size`, an override, or `--new` keeps the highest
-level a run on the branch reviewed at, and the report's `level` line ends in
+level a run on the PR reviewed at, while a later PR from a branch of the same
+name starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the risk classifier and the diffs it writes for
 reviewers, and is a usage error
@@ -2007,10 +2008,11 @@ left to right from its models that can run, the same for every repository:
 Neon and Fable run at the same effort and Codex one step above them, so Fable
 medium matches Astra high. All models on one CLI are available or not
 together, so a level seats a second model from a vendor it already uses only
-in place of a missing one: `XL` takes Sol only without Neon, and Fable only
-without Codex. A quarter of PRs, drawn from a hash of the branch so every round
-seats the same reviewers, skip the level's first model to measure the ones
-after it; the report names it on an `explored` line.
+when no other vendor's can run: `XL` takes Sol only without Neon, and Fable
+only without Codex. A quarter of PRs, drawn from a hash of the branch so every
+round seats the same reviewers, move the level's first model last, so it runs
+only in place of one that cannot, to measure the ones after it; the report
+names it on an `explored` line.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone. Every `low` PR runs a local review.

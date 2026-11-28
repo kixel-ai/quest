@@ -20,7 +20,7 @@ import { contains } from "./land";
 import { requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
 import { kixelUrl, requireToken } from "./tokens";
-import { type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
+import { type PostedOn, type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
 
 /** The name a PR body's review record gives each reviewer's CLI. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
@@ -343,24 +343,27 @@ export async function pullBody(
 /**
  * Fail unless this host can post a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it must
  * be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it does
- * not. A branch with no such PR posts nothing, so it needs only the sign-in.
+ * not. A branch with no such PR posts nothing, so it needs only the sign-in. Returns the PR, or null without one.
  */
 export async function requirePosting(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
-): Promise<void> {
+): Promise<PostedOn | null> {
 	const url = kixelUrl(deps.env);
 	const token = requireToken(url, deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull) return null;
+	const at = { repository: pull.repository, number: pull.number };
 	// A repository Kixel Quest hosts is one it serves.
-	if ("skipped" in pull || pull.hosted) return;
+	if (pull.hosted) return at;
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	if (!(await new KixelQuest(url, token, deps, false).serves({ owner, repo })))
 		throw new Error(
 			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
 		);
+	return at;
 }
 
 /**
