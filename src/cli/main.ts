@@ -1803,7 +1803,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"has its sessions dropped, said once. A sent session whose " +
 				"latest branch, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
-				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
+				"refuses the token (401 or 403) is sent nothing more until quest login signs in again, with hosted sessions kept queued. Any other failure keeps the " +
 				"sessions queued, retried after a minute and then twice as long each time up to six hours, and the next " +
 				"stop hook says so once. Before a record is built, a cheap model, " +
 				`${SPLITTERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ")}, labels each step of its session's ` +

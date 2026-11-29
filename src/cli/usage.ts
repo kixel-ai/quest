@@ -82,8 +82,8 @@ export interface Session {
 	repositories: string[] | null;
 	/** Repositories on the sender's Kixel Quest, when it asked token-max for hosted evidence. */
 	hostedRepositories?: string[] | null;
-	/** Whether token-max found a repository URL, including ones on another forge. */
-	repositoryKnown?: boolean;
+	/** The repository URLs token-max found, including aliases and other forges. */
+	repositoryUrls?: string[] | null;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
 	branches: { name: string; first: number; last: number }[];
 	/** Epoch milliseconds of its first and last request in the window. */
@@ -400,7 +400,7 @@ export function parseSessions(text: string, hostedUrl?: string): Session[] {
 					? {}
 					: {
 							hostedRepositories: names((url) => hostedRepository(hostedUrl, url)),
-							repositoryKnown: Boolean(urls?.length),
+							repositoryUrls: urls,
 						}),
 				branches: branches.map((b: Record<string, unknown>) => ({
 					name: word(b?.name, "a branch name"),
@@ -787,6 +787,7 @@ function owners(sessions: Session[]): (session: Session) => string[] | null {
 		}
 	return (session) => {
 		if (session.repositories?.length) return session.repositories;
+		if (session.repositoryUrls?.length) return [];
 		const names = session.cwd === null ? undefined : known.get(where(session));
 		return names ? [...names] : null;
 	};

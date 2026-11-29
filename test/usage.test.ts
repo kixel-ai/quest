@@ -88,6 +88,7 @@ describe("parseSessions", () => {
 		expect(parseSessions(JSON.stringify(row), "https://kixel.example")[0]).toMatchObject({
 			repositories: ["acme/proj"],
 			hostedRepositories: ["acme/hosted"],
+			repositoryUrls: row.repositories,
 		});
 	});
 

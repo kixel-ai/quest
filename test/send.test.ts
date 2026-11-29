@@ -267,9 +267,14 @@ function hostedSender(env: NodeJS.ProcessEnv, sessions: Session[] | null, refuse
 	};
 	return {
 		...fake,
-		forge(read: (since: number, cursor: string | null) => Response, token = "secret") {
+		forge(read: (since: number, cursor: string | null) => Response, token = "secret", probe = 200) {
 			fake.deps.fetch = ((input: string, init?: RequestInit) => {
-				if (input === ENDPOINT) return post(input, init);
+				if (input === ENDPOINT) {
+					const upload = parseUpload(JSON.parse(String(init?.body)));
+					if (upload.records.length || upload.breakages.length) return post(input, init);
+					expect(init?.headers).toMatchObject({ authorization: `Bearer ${token}` });
+					return Promise.resolve(Response.json({ records: 0, breakages: 0, refused: [] }, { status: probe }));
+				}
 				expect(init?.method).toBe("POST");
 				expect(init?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
 				const { repository, since, cursor, pull, from } = JSON.parse(String(init?.body));
@@ -353,7 +358,7 @@ test("a hosted sender reads every page before advancing its cursor and dates a b
 			cwd: join(root, "removed-github-clone"),
 			repositories: ["acme/proj"],
 			hostedRepositories: [],
-			repositoryKnown: true,
+			repositoryUrls: ["https://github.com/acme/proj.git"],
 		}),
 	]);
 	const from = Date.parse("2026-11-06T10:00:00Z");
@@ -425,6 +430,25 @@ test("a hosted 404 with a token replaced during the read leaves records for the 
 	expect(pending(env)).toHaveLength(0);
 });
 
+test("a revoked hosted token leaves the queue in place before its replacement reaches disk", async () => {
+	const env = home();
+	const root = checkout(`${URL_}/acme/proj.git`);
+	queue(stopped(root), env);
+	const fake = hostedSender(env, [
+		session("s1", "quest/m0/a", { cwd: root, repositories: [], hostedRepositories: ["acme/proj"] }),
+	]);
+	fake.forge(hostedUnserved, "secret", 401);
+	expect(await sendPass(fake.deps)).toEqual([expect.objectContaining({ refused: true })]);
+	expect(pending(env)).toHaveLength(1);
+	expect(await sendPass(fake.deps)).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
+	writeTokens(env, { [URL_]: "fresh" });
+	fake.forge(() => hostedPage([hostedPull(7, "quest/m0/a")]), "fresh");
+	expect(await sendPass(fake.deps)).toEqual([expect.objectContaining({ records: 1 })]);
+	expect(fake.uploads[0]?.token).toBe("Bearer fresh");
+	expect(pending(env)).toHaveLength(0);
+});
+
 test("a hosted sender reports the accepted counts and names refused sessions", async () => {
 	const env = home();
 	const root = checkout(`${URL_}/acme/proj.git`);
@@ -482,6 +506,24 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 		["sub", [7], "implementing", "quest/m0/a.md"],
 	]);
 	expect(pending(env)).toEqual([]);
+});
+
+test("the sender resolves a checkout's recorded Git origin alias for the root session and its child", async () => {
+	const env = home();
+	const alias = "gh:acme/proj.git";
+	const root = checkout(alias);
+	execFileSync("git", ["-C", root, "config", "url.https://github.com/.insteadOf", "gh:"]);
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const evidence = { cwd: root, repositories: [], repositoryUrls: [alias] };
+	const fake = sender(env, 200, [
+		session("s1", "quest/m0/a", evidence),
+		session("sub", "quest/m0/a", { ...evidence, parent: "s1" }),
+	]);
+	await sendPass(fake.deps);
+	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => [record.session, record.pulls])).toEqual([
+		["s1", [7]],
+		["sub", [7]],
+	]);
 });
 
 test("the sender posts with the token quest login stored", async () => {

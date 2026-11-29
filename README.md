@@ -2736,8 +2736,7 @@ the token is sent only to the URL the user's own file pairs it with. The URL is
 another Kixel Quest, such as one running locally, as the stop hook's environment names it.
 A host not signed in to it sends nothing, and the hook says once, as a system message, to run `quest login`.
 The hook queues each record with that URL, and the sender sends it there with that URL's token whatever
-its own environment names, so one queue can serve several Kixel Quests; it drops a record only when the
-host signed out of that Kixel Quest or it refused the token.
+its own environment names, so one queue can serve several Kixel Quests. Signing out clears that host's pending records.
 
 No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex session it starts or resumes
 the same way, its classifier's and each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
@@ -2789,10 +2788,10 @@ steps for its [time split](#time-splits), and posts
 PRs among them name under `## Caused by`, as `quest usage` reports them, with
 `Authorization: Bearer <token>`, one upload per repository, each
 queued session with its sub-agents, which stop without the hook naming them.
-Each upload is checked with `parseUpload` before it is posted. A 2xx drops the
-sessions from the queue, unless the hook queued one again meanwhile. A 401 or
-403 drops them and sends Kixel Quest nothing more until `quest login` signs in
-again; a token a new sign-in replaced during the pass keeps them queued.
+Each upload is checked with `parseUpload` before it is posted. A successful response
+reports the accepted counts and any refusals and clears those sessions from the queue.
+A 401 or 403 stops uploads to that Kixel Quest until `quest login` signs in again.
+Hosted sessions wait in the queue for the new token.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository backs off, waiting a minute and doubling up to six
 hours, and sits out the passes meanwhile, so it never widens the others'

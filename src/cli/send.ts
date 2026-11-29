@@ -245,7 +245,7 @@ export interface Sent {
 	repository: string;
 	records: number;
 	breakages: number;
-	/** The endpoint refused the token, so the records were dropped. */
+	/** The endpoint refused the token. */
 	refused: boolean;
 }
 
@@ -286,7 +286,7 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 			for (const each of await sendPass(deps))
 				log(
 					each.refused
-						? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
+						? `${each.endpoint} refused the token for ${each.repository}`
 						: `sent ${each.records} records and ${each.breakages} breakages of ${each.repository} to ${each.endpoint}`,
 				);
 		} catch (error) {
@@ -299,9 +299,9 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 /**
  * Send every queued session's record once, with those of its sub-agents on this host, one upload per repository, to
  * the Kixel Quest its hook queued it for, with that URL's token. A repository Kixel Quest does not serve has its sessions dropped,
- * said once, so it costs no later request. An upload refused for access drops its sessions and says so once; any other
- * failure keeps them queued for the next pass, records it for the stop hook, and throws. A session queued again while
- * an upload ran stays queued.
+ * said once, so it costs no later request. A refused token leaves hosted sessions queued for a new sign-in and drops
+ * GitHub sessions. Any other failure keeps them queued for the next pass, records it for the stop hook, and throws.
+ * A session queued again while an upload ran stays queued.
  */
 export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 	const dir = stateDirectory(deps.env);
@@ -358,9 +358,9 @@ async function sendTo(
 ): Promise<boolean> {
 	const { sent, failures, notes } = out;
 	const token = tokenFor(url, deps.env);
-	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
+	// Keep hosted stops while a sign-in replaces a refused token. An explicit sign-out drops all stops for this host.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
-		for (const q of queued) settle(q);
+		for (const q of queued) if (token === null || !q.pending.hosted) settle(q);
 		return false;
 	}
 	const groups = new Map<string, typeof queued>();
@@ -392,12 +392,12 @@ async function sendTo(
 	};
 	const kixel = new KixelQuest(url, token, forgeDeps, false);
 	const hostedForge = new KixelQuestForge(new KixelQuest(url, token, forgeDeps, true));
-	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
+	/** Kixel Quest refused the token every group shares. Keep hosted stops for the replacement token. */
 	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
 		if (tokenFor(url, deps.env) !== token) return;
 		refuse(deps.env, url, token);
-		for (const q of queued) settle(q);
+		for (const q of queued) if (!q.pending.hosted) settle(q);
 		for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
 		notes.push(
 			`${url} refused this host's token (${status}), so it is sent no more session records until \`quest login\` signs in again`,
@@ -420,6 +420,17 @@ async function sendTo(
 		);
 		if (unserved !== null) notes.push(unserved);
 	};
+	const checkToken = async () => {
+		// An empty upload checks the bearer token without looking up any repository or writing records.
+		const endpoint = `${url}/records`;
+		const empty = { records: [], breakages: [] };
+		const response = await post(deps.fetch, endpoint, token, empty);
+		if (response.status === 401 || response.status === 403) return response.status;
+		if (!response.ok)
+			throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+		await acknowledgement(response, endpoint, empty);
+		return null;
+	};
 	for (const [id, group] of [...groups]) {
 		const { origin, prefix, hosted } = group[0]!.pending;
 		const [owner, repo] = origin.split("/") as [string, string];
@@ -430,7 +441,23 @@ async function sendTo(
 				const read = deps.now() - CLOCK_SKEW;
 				const from = window(id, group, Math.min(...group.map((q) => q.pending.start)));
 				const pulls: RecordPull[] = [];
-				for await (const pull of hostedForge.updated(named, from)) pulls.push({ ...pull, repository: origin });
+				try {
+					for await (const pull of hostedForge.updated(named, from))
+						pulls.push({ ...pull, repository: origin });
+				} catch (error) {
+					if (!(error instanceof Unserved)) throw error;
+					// Hosted reads conceal unauthorized repositories behind the same 404 as missing ones.
+					if (tokenFor(url, deps.env) === token) {
+						const refused = await checkToken();
+						if (refused !== null) {
+							refuseAll(refused, origin, 0, 0);
+							return true;
+						}
+						if (tokenFor(url, deps.env) === token) drop(id, group, named);
+					}
+					groups.delete(id);
+					continue;
+				}
 				bases.set(id, { repository: named, hosted: { pulls, from, read } });
 				continue;
 			}
@@ -447,10 +474,7 @@ async function sendTo(
 				refuseAll(error.status, origin, 0, 0);
 				return true;
 			}
-			if (error instanceof Unserved) {
-				// Hosted reads conceal unauthorized repositories behind the same 404 as missing ones.
-				if (tokenFor(url, deps.env) === token) drop(id, group, named);
-			} else failed(id, origin, error);
+			failed(id, origin, error);
 		}
 		groups.delete(id);
 	}
@@ -482,6 +506,19 @@ async function sendTo(
 			const read = hostedRead?.read ?? deps.now() - CLOCK_SKEW;
 			const from = hostedRead?.from ?? window(id, group, since);
 			const pulls = hostedRead?.pulls ?? (await updatedPulls(github(), repository, from));
+			const here = await current(origin);
+			const aliasOrigin = (s: Session, root: string) => {
+				if (s.repositories?.length || !s.repositoryUrls?.length) return null;
+				const remote = readRemote(root, "origin");
+				// A different URL still rules out this checkout, even if it now contains the session's folder.
+				return remote && s.repositoryUrls.includes(remote.configured.fetch)
+					? remoteHost(remote, (value) => hostedRepository(url, value))
+					: null;
+			};
+			const matchesOrigin = async (named: ReturnType<typeof recordOrigin>) =>
+				named !== null &&
+				named.forge === (hosted ? "kixel" : "github") &&
+				(await current(key(named.repository))) === here;
 			const emit = new Set<Session>();
 			const missing: typeof group = [];
 			// Sessions token-max cannot read, built from the tokens their queue entries carry.
@@ -500,7 +537,13 @@ async function sendTo(
 			for (const q of group) {
 				const session = byId.get(`${q.pending.harness}\0${q.pending.session}`);
 				if (session) {
-					if (hosted && !session.repositories?.length) session.repositories = [origin];
+					if (
+						!session.repositories?.length &&
+						(hosted ||
+							(existsSync(join(q.pending.root, ".git")) &&
+								(await matchesOrigin(aliasOrigin(session, q.pending.root)))))
+					)
+						session.repositories = [here];
 					emit.add(session);
 				} else missing.push(q);
 			}
@@ -515,7 +558,6 @@ async function sendTo(
 				);
 			}
 			// Pinned under the origin's current name, so a repository renamed since the review still matches its PR.
-			const here = await current(origin);
 			const pins: Pins = new Map(
 				[...bySession(group)].flatMap(([name, pending]) =>
 					pending.reviewed ? [[name, { ...pending.reviewed, origin: here }] as const] : [],
@@ -527,7 +569,6 @@ async function sendTo(
 			// name the same origin. With no checkout left, every repository token-max resolved for it
 			// must be this group's.
 			const routed = async (s: Session): Promise<boolean> => {
-				if (!s.repositories?.length && s.repositoryKnown) return false;
 				// Repositories token-max resolved that are none of this group's, as for a deleted nested clone of
 				// another, rule it out whatever checkout now holds its folder.
 				if (
@@ -539,13 +580,11 @@ async function sendTo(
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;
-					const named = roots.has(own) ? null : recordOrigin(own, url);
-					const matches =
-						roots.has(own) ||
-						(named !== null &&
-							named.forge === (hosted ? "kixel" : "github") &&
-							(await current(key(named.repository))) === here);
-					if (matches && hosted && !s.repositories?.length) s.repositories = [here];
+					const alias = !s.repositories?.length && Boolean(s.repositoryUrls?.length);
+					// Token-max may have recorded the raw spelling of this checkout's origin, before `insteadOf`.
+					const named = alias ? aliasOrigin(s, own) : roots.has(own) ? null : recordOrigin(own, url);
+					const matches = (!alias && roots.has(own)) || (await matchesOrigin(named));
+					if (matches && (hosted || alias) && !s.repositories?.length) s.repositories = [here];
 					return matches;
 				}
 				return (
