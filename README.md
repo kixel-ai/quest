@@ -949,7 +949,10 @@ Each pick starts with an enqueue, by a writer or by the App, as when a
 workflow enqueues Dependabot's PRs with the App's token. An App enqueue of a
 head the watcher itself put back in the queue continues the watcher's pick
 instead, until a handback ends it: the watcher's re-enqueue, GitHub's
-auto-merge of it, or such a workflow picking the fixer's push. A failed build
+auto-merge of it, or such a workflow picking the fixer's push. An `unreviewed`
+handback only pauses the pick: from then on anyone's enqueue of a head the
+watcher put back continues it, so the stop rules still see its earlier rounds,
+until a push, a removal, or a signal's ejection ends it. A failed build
 or a conflict is recorded for the land fixer in `removal-<n>.json`, with the
 full log beside it. A push since the removal, a person's removal, a hold, or a
 reason the watcher does not know ends the pick, and the comment says the PR
