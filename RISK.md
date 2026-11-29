@@ -74,5 +74,7 @@ person.
 - `src/cli/rules.ts` - the rules `quest context` prints and `quest hook`
   enforces on every agent's tool calls
 - `scripts/installer.sh` - users pipe it to a shell, and a release
-  publishes it as it is
+  publishes it with its repository and tag filled in
+- `scripts/installer-release.sh` - it fills in the installer a release
+  publishes for users to pipe to a shell
 - `scripts/release-plan.sh` - it decides which merges publish a release
