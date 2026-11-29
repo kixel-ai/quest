@@ -331,7 +331,7 @@ test.if(posix)("inside nix develop, mbx's Cargo shim goes back in front of the d
 	expect(plain.log).toContain(`nix develop ${dir} --command env A=1 bash -eo pipefail -c echo first=\${PATH%%:*}`);
 });
 
-test.runIf(posix)("only --query accepts tasks for another operating system", async () => {
+test.if(posix)("only --query accepts tasks for another operating system", async () => {
 	const here = nativeOs();
 	const other = here === "linux" ? "macos" : "linux";
 	const dir = repository({ "quest.toml": task("port", "touch ran", `os = ["${other}"]`) });
