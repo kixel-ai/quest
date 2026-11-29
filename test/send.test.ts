@@ -205,16 +205,14 @@ function sender(
 				return new Response("", { status: transcriptStatus });
 			}
 			expect(String(input)).toBe(ENDPOINT);
-			// A redirect must reach the sender, never be followed into a GET.
-			expect(init?.redirect).toBe("manual");
+			// A redirect fails the upload, never followed into a GET or off Kixel Quest with the token.
+			expect(init?.redirect).toBe("error");
 			uploads.push({
 				token: String((init?.headers as Record<string, string>).authorization),
 				body: JSON.parse(String(init?.body)),
 			});
 			during();
 			const answered = typeof status === "number" ? status : status();
-			if (answered >= 300 && answered < 400)
-				return new Response(null, { status: answered, headers: { location: "https://records.example/login" } });
 			const body = parseUpload(JSON.parse(String(init?.body)));
 			return answered === 200
 				? json({ records: body.records.length, breakages: body.breakages.length, refused: refusedRecords })
@@ -697,25 +695,6 @@ test("a token a new sign-in replaced during the pass keeps the queue for the new
 	const { deps, uploads } = sender(env, 200, sessions);
 	await sendPass(deps);
 	expect(uploads.map((upload) => upload.token)).toEqual(["Bearer fresh"]);
-	expect(pending(env)).toEqual([]);
-});
-
-test("a redirected upload keeps the queue and its cursor, since the endpoint received nothing", async () => {
-	const env = home();
-	const root = checkout();
-	queue(stopped(root), env);
-	for (const code of [301, 302, 307]) {
-		const moved = sender(env, code, [session("s1", "quest/m0/a")]);
-		await expect(sendPass(moved.deps)).rejects.toThrow(
-			`answered a redirect (${code} to https://records.example/login), so nothing was sent`,
-		);
-		moved.clock.now += 24 * 3_600_000;
-		expect(pending(env)).toHaveLength(1);
-	}
-	const ok = sender(env, 200, [session("s1", "quest/m0/a")]);
-	expect(await sendPass(ok.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, refused: false },
-	]);
 	expect(pending(env)).toEqual([]);
 });
 

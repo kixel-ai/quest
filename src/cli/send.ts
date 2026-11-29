@@ -718,21 +718,14 @@ async function post(
 	} catch (error) {
 		throw new Error(`this quest built an upload its own parseUpload refuses: ${(error as Error).message}`);
 	}
-	// A redirect would turn the POST into a GET on some other page, whose 200 would settle records the
-	// endpoint never received, so the endpoint must answer at the URL it is configured with.
-	const response = await fetch(endpoint, {
+	return fetch(endpoint, {
 		method: "POST",
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 		body: JSON.stringify(upload),
-		redirect: "manual",
+		// The token is Kixel Quest's alone, and a redirect that turns the POST into a GET could answer a 200
+		// that settles records the endpoint never received.
+		redirect: "error",
 	});
-	if (response.status >= 300 && response.status < 400) {
-		const location = response.headers.get("location");
-		throw new Error(
-			`${endpoint} answered a redirect (${response.status}${location ? ` to ${location}` : ""}), so nothing was sent; set the records endpoint to the URL that takes the upload`,
-		);
-	}
-	return response;
 }
 
 /** The longest a failing group waits between tries. */
