@@ -40,6 +40,9 @@ class FakePull {
 	state = "OPEN";
 	draft = false;
 	body = "Summary.";
+	fork = false;
+	viewerDidAuthor = false;
+	viewerCanLabel = true;
 	head = HEAD;
 	mergeState = "BLOCKED";
 	/** GitHub's review decision, null when the base requires no review. */
@@ -129,6 +132,7 @@ class FakePull {
 		if (url.pathname === "/graphql")
 			return json(200, this.graphql(String(body.query), body.variables as ObjectValue));
 		if (url.pathname === "/repos/example/project/issues/7/labels" && method === "POST") {
+			if (!this.viewerCanLabel) return json(403, { message: "Must have triage access" });
 			for (const name of body.labels as string[]) this.label(name);
 			this.writes.push(`add ${(body.labels as string[]).join(",")}`);
 			return json(
@@ -291,6 +295,9 @@ class FakePull {
 						state: this.state,
 						isDraft: this.draft,
 						body: this.body,
+						isCrossRepository: this.fork,
+						viewerDidAuthor: this.viewerDidAuthor,
+						viewerCanLabel: this.viewerCanLabel,
 						updatedAt: new Date(this.clock).toISOString(),
 						baseRefName: this.baseRef,
 						baseRefOid: this.base,
@@ -322,6 +329,65 @@ async function refused(work: Promise<unknown>): Promise<string> {
 }
 
 describe("taking a PR", () => {
+	test("a fork author who cannot label can iterate and mark a draft ready without a token", async () => {
+		const pull = new FakePull();
+		pull.fork = true;
+		pull.viewerDidAuthor = true;
+		pull.viewerCanLabel = false;
+		pull.draft = true;
+		pull.body = "## Waiting\n\n- Maintainer: pick one.";
+		stubEnv("GH_TOKEN", "token");
+		stubGlobal("fetch", pull.deps().fetch);
+		try {
+			let stdout = "";
+			let stderr = "";
+			const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+			expect(await main(["iterate", URL_], out)).toBe(0);
+			expect(stdout).toBe("");
+			expect(stderr).toContain("continuing without a hold");
+			expect(pull.writes).toEqual([]);
+
+			// A maintainer's hold still blocks both operations, including a hold taken after iterate.
+			pull.label("quest:active");
+			expect(await main(["iterate", URL_], out)).toBe(3);
+			expect(await main(["ready", URL_], out)).toBe(3);
+			expect(pull.writes).toEqual([]);
+			pull.labels = [];
+
+			// The session clears Waiting during its normal PR body edit once the decisions are settled.
+			expect(await main(["pr", "edit", URL_, "--body", "Summary."], out)).toBe(0);
+			expect(await main(["ready", URL_], out)).toBe(0);
+			expect(pull.draft).toBe(false);
+			expect(pull.body).toBe("Summary.");
+			expect(pull.writes).toEqual(["edit body", "markPullRequestReadyForReview"]);
+		} finally {
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
+	});
+
+	test("a fork author's no-label path still checks the PR state, starter, and supplied token", async () => {
+		const pull = new FakePull();
+		pull.fork = true;
+		pull.viewerDidAuthor = true;
+		pull.viewerCanLabel = false;
+		pull.state = "CLOSED";
+		expect(await refused(take(PR, null, pull.deps()))).toContain("is closed");
+		pull.state = "OPEN";
+		pull.draft = true;
+		expect(await refused(take(PR, null, pull.deps()))).toContain("its starter still holds");
+		expect(await refused(take(PR, "other-token", pull.deps()))).toContain("is not an event");
+		expect(pull.writes).toEqual([]);
+	});
+
+	test.each([
+		{ fork: true, viewerDidAuthor: false },
+		{ fork: false, viewerDidAuthor: true },
+	])("a viewer without label access cannot skip the hold on other PRs (%j)", async (viewer) => {
+		const pull = Object.assign(new FakePull(), viewer, { viewerCanLabel: false });
+		await expect(take(PR, null, pull.deps())).rejects.toThrow("Must have triage access");
+	});
+
 	test("labels it quest:active and prints the event that added the label as the token", async () => {
 		const pull = new FakePull();
 		const hold = await take(PR, null, pull.deps());
@@ -336,7 +402,7 @@ describe("taking a PR", () => {
 		expect(pull.writes).toEqual([]);
 
 		pull.body = "Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick one.\r\n";
-		expect((await take(PR, null, pull.deps())).label).toBe("quest:active");
+		expect((await take(PR, null, pull.deps()))?.label).toBe("quest:active");
 	});
 
 	test("refuses a merged or closed PR", async () => {
@@ -355,21 +421,21 @@ describe("taking a PR", () => {
 		const first = await take(PR, null, pull.deps());
 		const message = await refused(take(PR, null, pull.deps()));
 		expect(message).toContain("held by quest:active, added just now, so stop and report it");
-		expect(message).not.toContain(first.token);
+		expect(message).not.toContain(first!.token);
 		expect(pull.labels).toEqual(["quest:active"]);
 	});
 
 	test("ignores the quest:merge label older quest versions left on queued PRs", async () => {
 		const pull = new FakePull();
 		pull.label("quest:merge");
-		expect((await take(PR, null, pull.deps())).label).toBe("quest:active");
+		expect((await take(PR, null, pull.deps()))?.label).toBe("quest:active");
 		expect(pull.labels).toEqual(["quest:merge", "quest:active"]);
 	});
 
 	test("keeps the hold its token names", async () => {
 		const pull = new FakePull();
 		const hold = await take(PR, null, pull.deps());
-		expect(await take(PR, hold.token, pull.deps())).toEqual(hold);
+		expect(await take(PR, hold!.token, pull.deps())).toEqual(hold);
 		expect(pull.writes).toEqual(["add quest:active"]);
 	});
 
@@ -385,12 +451,12 @@ describe("taking a PR", () => {
 		const stale = await take(PR, null, pull.deps());
 		pull.labels = [];
 		const current = await take(PR, null, pull.deps());
-		expect(await refused(take(PR, stale.token, pull.deps()))).toContain(
-			`quest:active was added to ${URL_} again after ${stale.token}`,
+		expect(await refused(take(PR, stale!.token, pull.deps()))).toContain(
+			`quest:active was added to ${URL_} again after ${stale!.token}`,
 		);
 		expect(await refused(take(PR, "LabeledEvent_99", pull.deps()))).toContain("is not an event");
 		expect(pull.labels).toEqual(["quest:active"]);
-		expect(current.token).toBe("LabeledEvent_2");
+		expect(current?.token).toBe("LabeledEvent_2");
 	});
 });
 
@@ -400,7 +466,7 @@ describe("ready", () => {
 		pull.draft = true;
 		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.\n\n## Validation\n\nTests pass.";
 		const hold = await take(PR, null, pull.deps());
-		expect(await finish(PR, hold.token, pull.deps())).toEqual(hold);
+		expect(await finish(PR, hold!.token, pull.deps())).toEqual(hold);
 		expect(pull.body).toBe("Summary.\n\n## Validation\n\nTests pass.");
 		expect(pull.draft).toBe(false);
 		expect(pull.labels).toEqual(["quest:active"]);
@@ -660,7 +726,7 @@ describe("merge --land", () => {
 
 	test("takes no label, and refuses while a session holds the PR", async () => {
 		const pull = new FakePull();
-		const { token } = await take(PR, null, pull.deps());
+		const { token } = (await take(PR, null, pull.deps()))!;
 		const message = await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()));
 		expect(message).toContain("held by quest:active, added just now");
 		expect(message).not.toContain(token);
@@ -1061,14 +1127,14 @@ describe("merge --land", () => {
 describe("release", () => {
 	test("removes the label its token holds", async () => {
 		const pull = new FakePull();
-		const { token } = await take(PR, null, pull.deps());
+		const { token } = (await take(PR, null, pull.deps()))!;
 		expect(await release(PR, token, pull.deps())).toEqual({ label: "quest:active", token });
 		expect(pull.labels).toEqual([]);
 	});
 
 	test("refuses a stale token and treats a label already off as released", async () => {
 		const pull = new FakePull();
-		const stale = await take(PR, null, pull.deps());
+		const stale = (await take(PR, null, pull.deps()))!;
 		pull.labels = [];
 		const warnings: string[] = [];
 		expect((await release(PR, stale.token, pull.deps(warnings))).label).toBe("quest:active");

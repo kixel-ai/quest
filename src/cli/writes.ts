@@ -91,7 +91,7 @@ export class GitHubWrites implements ForgeWrites {
 		);
 	}
 
-	hold(pull: PullRequest, token: string | null): Promise<Hold> {
+	hold(pull: PullRequest, token: string | null): Promise<Hold | null> {
 		return take(pull, token, this.deps);
 	}
 
