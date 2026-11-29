@@ -242,20 +242,23 @@ describe("worktrees", () => {
 			advance(-1);
 			await expect(worktrees.create(repo, "third", 2 * reserve)).rejects.toThrow("disk capacity exceeded");
 		});
-		it("reports the current allocation from status and configure, however recent the walk", async () => {
+		it("reports the current allocation from status, however recent the walk", async () => {
 			const { worktrees } = await grown();
 			expect(worktrees.status().allocated).toBeGreaterThan(5 * reserve);
+		});
+		it("checks a lower capacity against the current allocation, however recent the walk", async () => {
+			const { worktrees } = await grown();
 			expect(() => worktrees.configure(5 * reserve)).toThrow("capacity is below existing allocations");
 		});
 		it("charges a released checkout what its release left, not its footprint before", async () => {
 			const { repo, worktrees } = clocked();
 			const record = await worktrees.create(repo, "work", reserve, "HEAD", ["cache"]);
 			mkdirSync(join(record.path, "cache"));
-			writeFileSync(join(record.path, "cache", "output"), Buffer.alloc(4_000_000, 1));
-			expect(worktrees.status().allocated).toBeGreaterThan(4_000_000);
-			worktrees.release(record.id);
-			expect(worktrees.status().records[0].footprint!.bytes).toBeLessThan(1_000_000);
-			expect(worktrees.status().allocated).toBeLessThan(reserve);
+			writeFileSync(join(record.path, "cache", "output"), Buffer.alloc(3_500_000, 1));
+			await worktrees.create(repo, "other", reserve); // Measures `work` at 3.5 MB.
+			worktrees.release(record.id); // Walks the checkout once its scratch is gone.
+			// Admission reuses what the release recorded: with the 3.5 MB still charged, this would not fit in 5 MB.
+			expect((await worktrees.create(repo, "third", 3 * reserve)).phase).toBe("active");
 		});
 	});
 	it("rejects a checkout the free space cannot hold when no capacity is set", async () => {
