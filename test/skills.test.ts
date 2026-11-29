@@ -179,9 +179,13 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advise` always beside another recommendation/);
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
-	expect(advise.body).toMatch(
-		/an accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch`, and only the user closes the PR on a drop/,
+	expect(advise.body).toContain(
+		"An accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch` and upstream write access.",
 	);
+	expect(advise.body).toContain(
+		"On your own fork PR without that access, hand off the head, findings, and proposed reason for an upstream maintainer's review and decision.",
+	);
+	expect(advise.body).toContain("Only the user closes the PR on a drop.");
 	expect(advise.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
 	const run = skill("run")!.body;
 	expect(run).toMatch(/but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it/);
