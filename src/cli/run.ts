@@ -559,18 +559,24 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const cargo = tasks.find((task) => task.cargo);
 	if (cargo !== undefined) {
 		const metadata = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"];
-		// The cache's digests read it, so it comes from the shell they name, in the environment the task gets, such as
-		// the registry credentials its pass list names.
-		const env = {
-			...(cargo.nix && keyedEnv !== null
-				? { ...keyedEnv, ...Object.fromEntries(variables(io.env, cargo.pass)) }
-				: io.env),
-			...cargo.environment,
-		};
-		const argv =
-			cargo.nix && keyedEnv === null && !direct
-				? inShell(metadata)
-				: [requireProgram("cargo", env), ...metadata.slice(1)];
+		// The cache's digests read it, so it comes from the shell they name, in the environment a Cargo task gets: its
+		// `environment`, and the registry credentials any Cargo task's pass list names. Inside `nix develop`, the task's
+		// settings apply once the shell is entered, as a task's do.
+		const passed = Object.fromEntries(
+			variables(
+				io.env,
+				tasks.flatMap((task) => (task.cargo ? task.pass : [])),
+			),
+		);
+		const keyedMetadata = cargo.nix && keyedEnv !== null;
+		const shelled = cargo.nix && keyedEnv === null && !direct;
+		const env = shelled
+			? io.env
+			: { ...(keyedMetadata ? { ...keyedEnv, ...passed } : io.env), ...cargo.environment };
+		const assigned = Object.entries(cargo.environment).map(([name, value]) => `${name}=${value}`);
+		const argv = shelled
+			? inShell([...(assigned.length === 0 ? [] : ["env", ...assigned]), ...metadata])
+			: [requireProgram("cargo", env), ...metadata.slice(1)];
 		const result = spawnSync(argv[0]!, argv.slice(1), {
 			cwd: top,
 			env,
