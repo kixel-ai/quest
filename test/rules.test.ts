@@ -27,7 +27,7 @@ test("parse splits commands and attaches redirections and here-documents", () =>
 	expect(
 		parse(
 			`A=1 git push 'a b' "c\\"d" && echo x | tee out.log >/dev/null 2>&1; cat > .tmp/body.md <<'EOF'\nline $x\nEOF\ngh x`,
-		),
+		).commands,
 	).toEqual([
 		{ argv: ["A=1", "git", "push", "a b", 'c"d'], redirects: [] },
 		{ argv: ["echo", "x"], redirects: [] },
@@ -41,14 +41,18 @@ test("parse splits commands and attaches redirections and here-documents", () =>
 		{ argv: ["cat"], redirects: [{ op: ">", target: ".tmp/body.md" }], stdin: "line $x\n" },
 		{ argv: ["gh", "x"], redirects: [] },
 	]);
-	expect(parse("echo $(git push) # git rebase")).toEqual([
+	expect(parse("echo $(git push) # git rebase").commands).toEqual([
 		{ argv: ["echo", "$(git push)"], redirects: [], expanded: [1], runs: true },
 	]);
-	expect(parse("cat 3<<EOF 4<<<x\n`date`\nEOF")).toEqual([{ argv: ["cat"], redirects: [], runs: true }]);
-	expect(parse("cat 3< in")).toEqual([{ argv: ["cat"], redirects: [{ op: "<", target: "in", fd: 3 }] }]);
-	expect(parse("cat <<EOF\n$x\nEOF")).toEqual([{ argv: ["cat"], redirects: [], stdin: "$x\n", stdinExpanded: true }]);
-	expect(parse("echo '$x' \"a $y\"")).toEqual([{ argv: ["echo", "$x", "a $y"], redirects: [], expanded: [2] }]);
-	expect(parse("cat <<-END\n\tbody\n\tEND")).toEqual([{ argv: ["cat"], redirects: [], stdin: "body\n" }]);
+	expect(parse("cat 3<<EOF 4<<<x\n`date`\nEOF").commands).toEqual([{ argv: ["cat"], redirects: [], runs: true }]);
+	expect(parse("cat 3< in").commands).toEqual([{ argv: ["cat"], redirects: [{ op: "<", target: "in", fd: 3 }] }]);
+	expect(parse("cat <<EOF\n$x\nEOF").commands).toEqual([
+		{ argv: ["cat"], redirects: [], stdin: "$x\n", stdinExpanded: true },
+	]);
+	expect(parse("echo '$x' \"a $y\"").commands).toEqual([
+		{ argv: ["echo", "$x", "a $y"], redirects: [], expanded: [2] },
+	]);
+	expect(parse("cat <<-END\n\tbody\n\tEND").commands).toEqual([{ argv: ["cat"], redirects: [], stdin: "body\n" }]);
 });
 
 test.each([
@@ -323,6 +327,45 @@ test("pkill and killall are blocked, while --help and pid-based kill pass", () =
 	expect(bash("printf '%s\\n' node | xargs -n 1 -I {} killall {}")).toEqual([RULES.pkill]);
 	expect(bash("pkill --help")).toEqual([]);
 	expect(bash("kill -TERM 12345")).toEqual([]);
+});
+
+test("PID polling cannot stand in for a harness wait", () => {
+	expect(bash('timeout 3200 tail --pid=$(pgrep -f "watch.sh" | head -1) -f /dev/null; cat result')).toEqual([
+		RULES.agentWait,
+	]);
+	expect(bash("tail -F --pid 123 /dev/null")).toEqual([RULES.agentWait]);
+	expect(bash('tail -fn0 --pid="$pid" /dev/null')).toEqual([RULES.agentWait]);
+	expect(bash("tail -vfn 0 --pid 123 -- /dev/null")).toEqual([RULES.agentWait]);
+	expect(bash("tail -fn0 --pid 123 /dev/null -")).toEqual([]);
+	expect(bash("tail -f --pid=123 build.log")).toEqual([]);
+	expect(bash("tail --pid=123 /dev/null")).toEqual([]);
+	expect(bash("printf '%s\\n' 'tail --pid=123 -f /dev/null'")).toEqual([]);
+});
+
+test("quest agent turns stay owned by the harness", () => {
+	expect(bash("setsid nohup quest agent resume worker session prompt > .tmp/worker.log &")).toEqual([
+		RULES.agentWait,
+	]);
+	expect(bash("nohup bash -c 'quest --root repo agent start worker prompt'")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent start worker prompt > .tmp/worker.log 2>&1 &")).toEqual([RULES.agentWait]);
+	expect(bash("bash -c 'quest agent resume worker session prompt' &")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent start worker prompt |&\ntee .tmp/worker.log &")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent start worker prompt && echo done &")).toEqual([RULES.agentWait]);
+	expect(bash("(quest agent start worker prompt) > .tmp/worker.log 2>&1 &")).toEqual([RULES.agentWait]);
+	expect(bash('for worker in one two; do quest agent start "$worker" prompt; done &')).toEqual([RULES.agentWait]);
+	expect(bash("if true; then quest agent start worker prompt; fi &")).toEqual([RULES.agentWait]);
+	expect(bash("(case x in x) quest agent start worker prompt;; esac) &")).toEqual([RULES.agentWait]);
+	expect(bash("(quest agent start worker prompt)\necho done &")).toEqual([RULES.agentWait]);
+	expect(bash("echo ready & bash -c 'quest agent start worker prompt'")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent start worker $'Don\\'t merge yet' &")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent start worker prompt")).toEqual([]);
+	expect(bash("quest agent start worker $'Don\\'t merge & publish'")).toEqual([]);
+	expect(bash("quest agent start worker 'one & two' &> .tmp/worker.log && echo done")).toEqual([]);
+	expect(bash("quest agent start worker one\\&two 2>&1 |& tee .tmp/worker.log")).toEqual([]);
+	expect(bash("quest agent start worker prompt <<'EOF' # &\nstandalone &\nEOF")).toEqual([]);
+	expect(bash("case x in x) quest agent start worker prompt ;& y) true ;;& esac")).toEqual([]);
+	expect(bash("nohup quest agent admit")).toEqual([]);
+	expect(bash("setsid nohup some-server > .tmp/server.log &")).toEqual([]);
 });
 
 test("stress-ng, stress, and yes into /dev/null are blocked, while help and yes into a pipe pass", () => {

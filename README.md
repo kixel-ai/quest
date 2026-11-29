@@ -3319,6 +3319,10 @@ as the reason:
 - a scratch file written under `/tmp`, outside the checkout, by a redirection,
   `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
+- running `quest agent start` or `resume` in a shell call that uses the `&`
+  background operator, under `nohup` or `setsid`, or using `tail --pid` on
+  `/dev/null` as a process wait. Give each worker its own harness-managed task
+  and collect its completion notification or use the harness's wait.
 - loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
   which starves sibling agents;
 - `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
@@ -3338,10 +3342,10 @@ as the reason:
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
 while a `quest gate`, `quest agent start` or `resume`, or `quest wait` command
-it started still runs in the background, naming each one and telling the agent
-to block on it or stop it: Claude Code stops a subagent's background commands
-when it ends, and a session that ends its turn on one leaves its result
-unread. A command is the agent's when its transcript holds the ID Claude Code
+it started still runs in the background. The hook names each command so the
+agent can wait for it through the harness or stop it if it no longer needs
+the result. Claude Code stops a subagent's background commands when it ends.
+A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are
 short, never by another agent's long turn or wait. Claude Code lists a command

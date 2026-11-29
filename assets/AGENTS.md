@@ -96,7 +96,7 @@ Abandon unneeded quests with `quest rm` (fix reported mentions, explain why in t
 
 ## Coordination
 
-- Run subagents in the background in isolated worktrees. Run `quest agent admit` first (`quest agent start`/`resume` admit themselves). Relay no interim updates; resume any subagent that stops early on one. Across compaction, trust freshly read forge/tree state over memory.
+- Run subagents in isolated worktrees as harness-managed tasks. Run `quest agent admit` first (`quest agent start`/`resume` admit themselves). Relay no interim updates; resume any subagent that stops early on one. Across compaction, trust freshly read forge/tree state over memory.
 - Report each finished subagent briefly (PR URL, draft state, open decisions with recommendations).
 - Before dispatching a session with the user's answers to PR decisions, post a PR comment opening with `Maintainer decision` (required by `quest merge`). Share blockers reported by two agents in later briefs and report once.
 - On transient API errors (rate limit, overload) or unrequested cancellations, resume the agent (or restart with its PR, worktree, and hold token from `quest status <pr>`). Wait out active rate limits without spawning.

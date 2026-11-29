@@ -32,10 +32,10 @@ const EXPANSION = /\$[\w{(@*#?$!-]|`/;
 const SEPARATORS = new Set([";", "&", "|", "(", ")", "\n"]);
 
 /**
- * The simple commands in `line`, in order, across `;`, `&&`, `||`, pipes,
- * subshells, and newlines. Command substitutions stay inside their word.
+ * The simple commands in `line`, in order, and whether the script uses a
+ * background operator. Command substitutions stay inside their word.
  */
-export function parse(line: string): Simple[] {
+export function parse(line: string): { commands: Simple[]; background: boolean } {
 	const commands: Simple[] = [];
 	const heredocs: { command: Simple; delimiter: string; tabs: boolean; literal: boolean; stdin: boolean }[] = [];
 	let command: Simple = { argv: [], redirects: [] };
@@ -46,6 +46,7 @@ export function parse(line: string): Simple[] {
 	let expands = false;
 	let quoted = false;
 	let i = 0;
+	let background = false;
 
 	const endWord = () => {
 		if (word === null) return;
@@ -134,9 +135,15 @@ export function parse(line: string): Simple[] {
 			append(text);
 			i++;
 		} else if (c === "$" && line[i + 1] === "'") {
-			const end = line.indexOf("'", i + 2);
-			append(line.slice(i + 2, end === -1 ? line.length : end).replace(/\\n/g, "\n"));
-			i = end === -1 ? line.length : end + 1;
+			quoted = true;
+			let end = i + 2;
+			while (end < line.length && line[end] !== "'") end += line[end] === "\\" ? 2 : 1;
+			append(
+				line
+					.slice(i + 2, end)
+					.replace(/\\([\\'n])/g, (_match, escaped: string) => (escaped === "n" ? "\n" : escaped)),
+			);
+			i = end + 1;
 		} else if (c === "$" && line[i + 1] === "(") {
 			const end = closing(i + 2);
 			append(line.slice(i, end));
@@ -162,7 +169,9 @@ export function parse(line: string): Simple[] {
 			redirect = op;
 		} else if (SEPARATORS.has(c)) {
 			endCommand();
-			i += c !== "\n" && line[i + 1] === c ? 2 : 1;
+			const separator = /^(;;&|;;|;&|&&|\|\||\|&)/.exec(line.slice(i, i + 3))?.[0] ?? c;
+			background ||= separator === "&";
+			i += separator.length;
 			if (c === "\n") i = readHeredocs(i);
 		} else {
 			append(c);
@@ -170,7 +179,7 @@ export function parse(line: string): Simple[] {
 		}
 	}
 	endCommand();
-	return commands;
+	return { commands, background };
 
 	/** Read the bodies of the here-documents opened on the line just ended, returning the index after them. */
 	function readHeredocs(from: number): number {
