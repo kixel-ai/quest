@@ -20,7 +20,7 @@ export async function openPullRequests(github: GitHubReader, repository: Reposit
 	return (await authored(github, repository)).map(({ pull }) => pull);
 }
 
-/** Every open PR in `repository` with its author's login, `null` once their account is deleted. */
+/** Every open PR in `repository` with its author's login, `null` where GitHub names no user (a deleted one reads as `ghost`). */
 async function authored(
 	github: GitHubReader,
 	repository: Repository,

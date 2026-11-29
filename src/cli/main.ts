@@ -602,7 +602,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest is listed on stderr with its PR and how long ago that PR was last " +
 				"active, so a stale claim can be offered for takeover. A claim whose PR author cannot push to the upstream is a " +
 				"contributor's: those are grouped under a line per author with their newest activity, so one answer can take " +
-				"over all of them; where the reader cannot see collaborator permissions, they are listed like the rest. " +
+				"over all of them; where the reading token cannot see collaborator permissions, they are listed like the rest. " +
 				"Off GitHub, only branches are checked. " +
 				FORGE_READS +
 				"Outside conditions are never checked.\n\n" +

@@ -141,8 +141,8 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 		"quest/m0/q5",
 		"quest/m0/q6",
 	]);
-	// A reader or someone who is no collaborator is a contributor; a writer, an unreadable permission, or a deleted
-	// account is not named.
+	// A reader or someone who is no collaborator is a contributor; a writer, an unreadable permission, or no user
+	// in the listing is not named.
 	expect(found.claims.map((claim) => claim.contributor)).toEqual([null, "reader", "reader", "gone", null, null]);
 	// Each author's permission is read once.
 	expect(requested.filter((path) => path.endsWith("/collaborators/reader/permission"))).toHaveLength(1);
