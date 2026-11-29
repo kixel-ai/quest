@@ -293,6 +293,11 @@ export interface Claim {
 	/** The PR holding the claim: the earliest open one. */
 	url: string | null;
 	pull: OpenPull | null;
+	/**
+	 * The PR author's login when they cannot push to the upstream, so their claim is a contributor's; `null` for a
+	 * writer, a claim without a PR, or when the forge cannot read their permission.
+	 */
+	contributor: string | null;
 }
 
 /** Which branches someone holds, and which landed branches a new claim replaces. */
@@ -796,7 +801,14 @@ const pullView = shape<PullView>({
 });
 
 const holdings = shape<Holdings>({
-	claims: list(shape<Claim>({ branch, url: nullable(string), pull: nullable(openPull) })),
+	claims: list(
+		shape<Claim>({
+			branch,
+			url: nullable(string),
+			pull: nullable(openPull),
+			contributor: maybe(nullable(name), null),
+		}),
+	),
 	landed: mapOf(branch, sha),
 });
 
