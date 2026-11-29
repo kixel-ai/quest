@@ -41,10 +41,6 @@ Recommended, for the implementer to confirm:
 
 Tests: `quest advise` never prints `next apply` or authorizes `--accept`; `quest advise` picks Neon `medium` at levels `XXS`–`S` and Neon `high` at `M`–`XXL`, falls through to Fable and then Astra at the level's effort when a model can't run (recording the skip), keeps a PR's arm and candidate order on every call while the answering model follows availability, and honors explicit `--harness`/`--model`/`--effort` overrides; `RUN_OUTCOMES` and `review-trust.ts` do not treat advisor acceptance as a passing land status; skill tests verify `/quest-review` and `/quest-iterate` do not auto-invoke `quest advise`, and pick/stall prompts offer `/quest-advise`.
 
-## Required
-
-- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - builds the shared review levels, fallthrough, and 25% skip the advice ladder reuses
-
 ## Related
 
 - [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - replaces the fixed round-3 stop with score-progress/dispute stalling and level step-up

@@ -65,7 +65,6 @@ Tests: deterministic qualifying filter (100% non-trivial and unknown size/tier; 
 ## Required
 
 - [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads posted review rounds and findings across hosts for each audited PR
-- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - builds the shared ladder fallthrough and 25% skip the audit ladder reuses
 
 ## Related
 

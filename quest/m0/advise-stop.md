@@ -57,7 +57,7 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 
 ## Required
 
-- [Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md) - defines the `XL` and `XXL` levels with Neon, Astra, and Fable and enforces local level monotonicity
+- [Post review levels, and read out each seat and exploration arm](/quest/m0/review-third-seat.md) - posts the level each review ran at, which the cross-host stall step-up reads
 - [Make quest advise manual](/quest/m0/advise.md) - removes automatic `quest advise` stop wiring
 - [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs (with scores, levels, disputes, and outcomes) across hosts
 
