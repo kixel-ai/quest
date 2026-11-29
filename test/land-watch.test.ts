@@ -1977,6 +1977,7 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 					post("maintainer", "OWNER", "Maintainer decision: no takeover", decision, at(2)),
 					post("maintainer", "OWNER", "Maintainer decision: takeover declined", `${decision}-3`, at(2)),
 					post("maintainer", "OWNER", "Maintainer decision: takeover?", `${decision}-4`, at(2)),
+					post("maintainer", "OWNER", "Maintainer decision: ❌ takeover", `${decision}-5`, at(2)),
 				),
 			),
 			// A writer's takeover pick, which a writer's later comment settled, and one a stranger wrote for themself.

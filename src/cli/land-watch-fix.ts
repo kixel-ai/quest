@@ -745,9 +745,7 @@ async function collect(
 					if (job.merged) {
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
-					} else {
-						// The launch-time check may be stale by now, such as a takeover comment since deleted.
-						await refuseContributor(github, job.repository, entry);
+					} else
 						await importFix(
 							context.root,
 							state,
@@ -760,13 +758,15 @@ async function collect(
 							entry.head,
 							deps.warn,
 						);
-					}
 					job.published = head;
 					save(path, job);
 				}
 				// Validating the fix takes a while, and a session may have taken the PR since. A head already
 				// pushed needs no push, and `requeue` checks the hold before any enqueue.
 				if (!ours && isHeld(await readPull(github, entry.id))) throw new Held();
+				// The launch-time check may be stale by now, such as a takeover comment since deleted, and a restart
+				// resumes here with the push still owed, so any push of a model's fix is checked just before.
+				if (!job.merged && current !== head) await refuseContributor(github, job.repository, entry);
 				await publishHead(github, context.root, job, entry, entry.head, current, head, deps, context.token, {
 					reason: result.reason,
 					attribution,
