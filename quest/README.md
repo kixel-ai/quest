@@ -123,7 +123,7 @@ Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
 Fable, then Astra ([manual quest advise](/quest/m0/advise.md)); audits run
 Astra `high`, then Neon, then Fable ([audit-pr](/quest/m0/audit-pr.md)); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
-it ([writer ladder](/quest/m0/writer-ladder.md)) (rejected: the 0–6 rung
+it ([kixel-ai/quest#1012](https://github.com/kixel-ai/quest/pull/1012)) (rejected: the 0–6 rung
 numbering; stepping up on every stall until `XXL`; fallbacks gated on which
 vendors are missing; Grok at `XS` or as an `XS` writer; waiting on usage limits
 for reviews, advice, and audits; Sol-first or Claude-only writers; a

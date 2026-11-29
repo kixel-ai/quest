@@ -28,7 +28,7 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 
 Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.
 
-[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm, and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. A PR explores when the first byte of `sha256("review:<owner/repo>#<number>")` is below 64 (`explores("review", pull)`), which moves the level's first model last so it still stands in for one that cannot run; a branch with no PR yet draws none. What remains:
+[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm, and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. A PR explores when the first byte of `sha256("review:<owner/repo>#<number>")` is below 64 (`explores("review", "<owner/repo>#<number>")`), which moves the level's first model last so it still stands in for one that cannot run; a branch with no PR yet draws none. What remains:
 
 - `src/cli/review-record.ts`: send `level`, which `ReviewRun` has carried since [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006), from `Reviewed` once kixel.quest stores it; its strict parser rejects a run carrying it until then.
 - `src/cli/usage.ts`, on [usage reviews](/quest/m0/telemetry/usage-reviews.md)' reader of posted runs:

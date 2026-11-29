@@ -174,15 +174,15 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(seated("XXL", true, without("agy"))).toEqual(["claude-fable-5-2", "gpt-6.2-sol", "claude-opus-5-5"]);
 
 	// A quarter of PRs explore, drawn per ladder and PR, so a PR's draw holds across rounds and differs by ladder.
-	const pulls = Array.from({ length: 4000 }, (_, i) => ({ repository: "kixel-ai/quest", number: i + 1 }));
+	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
 	const share = pulls.filter((pull) => explores("review", pull)).length / pulls.length;
 	expect(share).toBeGreaterThan(0.22);
 	expect(share).toBeLessThan(0.28);
 	expect(pulls.some((pull) => explores("review", pull) !== explores("writer", pull))).toBe(true);
 	// Kixel Quest recomputes the arm as the first byte of sha256("review:kixel-ai/quest#1002") (0x0c) below 64, as
 	// `sha256sum` gives it; #999's is 0xb2.
-	expect(explores("review", { repository: "kixel-ai/quest", number: 1002 })).toBe(true);
-	expect(explores("review", { repository: "kixel-ai/quest", number: 999 })).toBe(false);
+	expect(explores("review", "kixel-ai/quest#1002")).toBe(true);
+	expect(explores("review", "kixel-ai/quest#999")).toBe(false);
 
 	const none = authored({});
 	const at = (level: Level, wrote: typeof none) => {
