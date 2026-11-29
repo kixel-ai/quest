@@ -562,15 +562,16 @@ test.each([".", ".git"])("a nested checkout's alias cannot send through its pare
 	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1"]);
 });
 
-test("a hosted sender excludes transcripts identified only by the checkout currently at their directory", async () => {
+test("a hosted sub-agent needs a recorded origin that agrees with its live checkout", async () => {
 	const env = home();
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);
 	const root = checkout(`${URL_}/acme/proj.git`);
 	const nested = join(root, "nested");
 	mkdirSync(nested);
-	expect(queue(stopped(root), env).queued).toBe(true);
+	expect(queue({ ...stopped(root), harness: "codex" }, env).queued).toBe(true);
 	const open = hostedPull(7, "quest/m0/a");
-	const evidence = { repositories: [], hostedRepositories: ["acme/proj"] };
+	const evidence = { harness: "codex", repositories: [], hostedRepositories: ["acme/proj"] };
+	const switched = checkout(`${URL_}/acme/other.git`);
 	const fake = hostedSender(env, [
 		session("s1", open.branch, { ...evidence, cwd: root }),
 		session("live", open.branch, { ...evidence, parent: "s1", cwd: nested, files: [transcript()] }),
@@ -581,10 +582,17 @@ test("a hosted sender excludes transcripts identified only by the checkout curre
 			repositoriesRecorded: true,
 			files: [transcript()],
 		}),
+		session("switched", open.branch, {
+			...evidence,
+			parent: "s1",
+			cwd: switched,
+			repositoriesRecorded: true,
+			files: [transcript()],
+		}),
 	]);
 	fake.forge(() => hostedPage([open]));
 	await sendPass(fake.deps);
-	expect(fake.transcripts.map((upload) => upload.path)).toEqual(["/transcripts/claude/recorded"]);
+	expect(fake.transcripts.map((upload) => upload.path)).toEqual(["/transcripts/codex/recorded"]);
 	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1", "recorded"]);
 });
 

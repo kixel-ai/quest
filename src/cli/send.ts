@@ -578,11 +578,9 @@ async function sendTo(
 			const routed = async (s: Session): Promise<boolean> => {
 				// Token-max's live discovery can see the same surviving ancestor. A hosted upload
 				// requires the original repository from the sub-agent's own transcript.
-				if (hosted)
-					return (
-						s.repositoriesRecorded === true && s.repositories?.length === 1 && s.repositories[0] === here
-					);
-				if (!s.repositories?.some((r) => repositories.has(r))) return false;
+				const names = s.repositories;
+				if (!names?.some((r) => repositories.has(r))) return false;
+				if (hosted && (!s.repositoriesRecorded || names.length !== 1 || names[0] !== here)) return false;
 				const cwd = s.cwd === null ? null : liveDirectory(s.cwd);
 				if (cwd !== null && insideCheckout(cwd)) {
 					const own = questRoot(cwd);
@@ -593,7 +591,7 @@ async function sendTo(
 						matchesOrigin(urlHost(remote.configured.fetch, (value) => hostedRepository(url, value)))
 					);
 				}
-				return s.repositories.every((r) => repositories.has(r));
+				return names.every((r) => repositories.has(r));
 			};
 			for (let grew = true; grew;) {
 				grew = false;

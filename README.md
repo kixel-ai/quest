@@ -2797,7 +2797,9 @@ steps for its [time split](#time-splits), and posts
 PRs among them name under `## Caused by`, as `quest usage` reports them, with
 `Authorization: Bearer <token>`, one upload per repository. The sender includes
 a queued session's sub-agents only when token-max provides evidence of their repository.
-For a hosted repository, the sub-agent's transcript must name the repository itself.
+For a hosted repository, the sub-agent's transcript must name the repository itself,
+and any live checkout must still name it as its origin. Token-max reads the recorded
+repository from Codex transcripts. Claude sub-agent transcripts currently lack that field.
 The stop hook resolves Git aliases for the sessions it queues.
 Each upload is checked with `parseUpload` before it is posted. A successful response
 reports the accepted counts and any refusals and clears those sessions from the queue.
