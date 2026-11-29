@@ -28,7 +28,8 @@ export type Reason =
 	| "merge_refused"
 	| "fork_head"
 	| "unanswered_signal"
-	| "unreviewed";
+	| "unreviewed"
+	| "caused_by";
 
 /** The hidden line an ejection comment carries, which `quest status` reads. */
 export const EJECTED = /^<!-- quest land: ([a-z_]+) -->$/m;
