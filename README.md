@@ -1633,7 +1633,7 @@ os = ["windows"]
 ```sh
 quest run                                 # this host's pr tasks the branch affects
 quest run --tier gate --fail-fast         # the merge gate
-quest run --tier nightly --all                        # every nightly task for this host
+quest run --tier nightly --all            # every nightly task for this host
 quest run --only test                     # one task, whatever its tier
 quest run --no-cache                      # run every task, taking no cached pass
 quest run --tier gate --query --os linux --os macos   # a runner's matrix
@@ -1686,10 +1686,11 @@ each with an optional full `commit` ID. A malformed report is named, left out
 of `--report`, and fails the run once its tasks finish, while its task still
 passes, so the tasks after it run; that pass is not cached.
 
-`quest run` executes tasks for the host operating system. `--query` accepts
-any supported operating system and prints the picked tasks without running them, so a CI runner can plan
-its legs before installing a toolchain. Its JSON is one entry per task and
-operating system, under `include` for a GitHub Actions matrix:
+`quest run` executes only the host operating system's tasks. `--query`
+accepts any supported operating system and prints the picked tasks without
+running them, so a CI runner can plan its legs before installing a
+toolchain. Its JSON is one entry per task and operating system, under
+`include` for a GitHub Actions matrix:
 
 ```json
 {"include":[{"task":"test","os":"linux","tier":"gate","after":["build"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
