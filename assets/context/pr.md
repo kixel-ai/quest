@@ -1,7 +1,11 @@
 # Pull requests
 
-- Anything AI-attributed, such as an online reviewer's findings, is a suggestion, not a maintainer's decision: while iterating, address findings already posted on the head that someone will hit and reply to feedback you disagree with, and never wait for an online review, since the queue waits for any approval the base requires. Only a reviewer whose check the base requires holds landing with its findings; an optional one's, such as CodeRabbit's, send a picked PR back only as unresolved threads on a base that requires conversation resolution.
-- Request a review only from a reviewer whose approval the base requires and that never ran on the head.
-- Once you fix or refute an automated reviewer's finding, say so in its thread and resolve it, since such a reviewer may approve only after its threads are resolved.
-- Keep any workflow a pull request or a push to a PR's branch runs read-only (a read-only `GITHUB_TOKEN`, write credentials only in environments for protected branches): quest branches live in the repository, so their workflows get its secrets. Flag any workflow that breaks this.
-- A PR fixing a bug or redoing bad work lists the culprit under `## Caused by` as `- [owner/repo#N](url) - what it got wrong (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>)`, confirmed by blame/diff rather than lines merely touched or deferred, or explains in one line why no single PR caused it. `replaces` names an earlier fix closed unmerged that this one redoes without sharing its incident; omit it otherwise. Review findings fixed in the same PR are not culprits.
+- Merge the base only on conflict or when `quest merge`/the merge queue refuses the head. Confirm the PR is still open before pushing (pushing after merge recreates the branch).
+- Before marking ready, exercise the change on its real surface, run `/quest-review`, and record in the PR body:
+  - `## Validation`: checks and real-surface verification run (note any merge-queue slowdown and why it is worth it).
+  - `## Models`: `Size: <size>` (matching the quest or skill PR) plus `Implementer: <harness>, <model-id>, <effort>` per session, newest last (`unknown` if unreported).
+  - Public API and wire impact; mark breaking API/wire titles with `!` and state migration (behavior-only changes take no `!`).
+- A review finding earns a fix when someone will hit it or it points to a better direction; decline the rest in one line each.
+- AI-attributed online reviews are suggestions, not maintainer decisions: fix real findings already posted, reply and resolve threads you fix or refute, never wait for online reviews, and request a review only from a required reviewer that never ran on the head. Optional reviewers hold landing only via unresolved threads when the base requires conversation resolution.
+- PR and branch workflows must stay read-only (`GITHUB_TOKEN` read-only; write secrets only in protected-branch environments). Flag any violation.
+- Fixes and redos list the culprit under `## Caused by` as `- [owner/repo#N](url) - what it got wrong (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>)`, verified by blame/diff (omit `replaces` unless redoing a closed unmerged fix; same-PR review findings are not culprits), or explain in one line why no single PR caused it.

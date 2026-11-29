@@ -1,28 +1,19 @@
 ---
-description: Keep this session's non-decision work going while the user is away, queueing every decision and merge pick for their return. Use when the user says afk or afk soon.
+description: Use when the user says afk or afk soon to keep non-decision work running while away, queueing decisions and merge picks for their return. Not for unattended merging.
 guide: Summaries
 ---
 
-The user has stepped away and will not answer; a message of just `afk`, or `afk soon`, runs this skill.
-Keep this session's work going within its scope: the skill it is running, such as `/quest-run`, or else the task at hand. In a session with no work under way, run `/quest-run`.
-Take no decision, no `--accept`, and no merge pick of your own while the user is away: queue each for their return and go on with work that needs none.
-A queued question counts as asked, so a skill's loop goes on past it and finishes as that skill describes.
+The user is away (triggered by `afk` or `afk soon`). Keep the current session's work going (or run `/quest-run` if idle).
+Take no decision, no `--accept`, and no merge pick of your own: queue each for the user's return and continue work that needs none (a queued question counts as asked so loops proceed).
 
-What you may do: start ready quests, fix CI failures, conflicts, and review defects that are plainly bugs, push to open PRs, and run `/quest-review` on a PR with no queued `## Waiting` item, since `quest ready` drops them.
-Each brief to an agent says the user is away: it takes no decision, `--accept`, or merge pick of its own, and at `next decide` it runs no `quest advise` and applies no advice.
+- **Allowed**: start ready quests, fix plain bugs, CI failures, and conflicts, push to open PRs, and run `/quest-review` on PRs without queued `## Waiting` items (`quest ready` drops them). Tell dispatched agents the user is away: they take no decision, `--accept`, or merge pick, and run no `quest advise` and apply no advice.
+- **Wait for the user** (record as PR `## Waiting` or report as blockers):
+  - Any decision (consequential or minor) or `--accept`; follow-up decisions stay in their quest for the pick round.
+  - Review `next decide` stops: run no `quest advise` and apply no advice; return the PR to draft with the choice in `## Waiting`.
+  - Any new merge pick: run `/quest-merge` only for picks the user already gave (including `soon` answers); `/quest-run`'s standing pick waits for their return. Never implement a follow-up in place of its quest.
+  - Deleting/deprioritizing quests, closing PRs, taking over stale claims/holds, `/quest-plan`, and human-only actions.
 
-What waits for the user, each as a blocker:
+For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and queue anything unanswered.
 
-- Every decision, consequential or minor, that a skill or agent would ask, whatever your recommendation: record it as a `## Waiting` item on the PR, or hand it back in the report. This includes a PR's open decisions and a review finding's `--accept`; a follow-up's decisions stay in its quest, listed in your summary for the pick round.
-- A review's `next decide` stop: run no `quest advise` and apply no advice, and an agent that reaches it stops there too. Return the PR to draft with the stop's choice as a `## Waiting` decision.
-- Every new merge pick: run `/quest-merge` only on a pick the user gave, which includes `soon`'s answers; `/quest-run`'s standing pick waits for their return. Implement no follow-up in place of its quest.
-- Deleting or deprioritizing a quest, closing a PR, and taking over a stale claim or hold.
-- `/quest-plan` sessions, and actions only the user can take, such as granting access or providing a secret.
-
-`soon` means the user is about to leave. Ask every question the session has pending now, in one batch, as `/quest-run`'s "decisions" does, and act on the answers; once the prompt returns, go on as afk, queueing each question it left unanswered.
-
-Carry on each pick the user already made until it lands or needs them again.
-When the work finishes, end with a final summary holding only the blockers, each linked, with its options and your recommendation, so a fresh session can act on it; list the `Maintainer (PC):` steps, which need the user at a computer, apart from the rest.
-
-A message that adds to these instructions, such as more work, amends them, and afk continues.
-Any other message is the user's return: afk ends. Answer it, then resume the session's skill, or `/quest-run` on the blockers when it ran none, which asks the questions it deferred.
+Carry existing user picks until they land or need input. Finish with a blocker-only summary (linked, with options and recommendations; list `Maintainer (PC):` items separately).
+Messages adding work amend afk; any other user message ends afk and resumes the session (or `/quest-run` on the blockers).
