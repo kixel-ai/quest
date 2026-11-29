@@ -88,7 +88,7 @@ test("a skill that builds on nothing prints only its own instructions and guide 
 test("an internal skill composes into others but is neither installed nor listed", () => {
 	expect(skill("grill")).toBeUndefined();
 	expect(SKILLS.map((s) => s.name)).toEqual([
-		"advise",
+		"advice",
 		"afk",
 		"import",
 		"iterate",
@@ -156,41 +156,41 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 });
 
 /** A fresh approach may redesign what the quest settled, so only the user asks for it, at the prompts that stall on them. */
-test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advise", () => {
-	const advise = skill("advise")!;
-	expect(advise.description).toMatch(/Use only when the user asks/);
-	expect(advise.description).toMatch(/no skill or agent runs it on its own/);
-	expect(advise.body).not.toMatch(/next apply|next decide|--force/);
+test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
+	const advice = skill("advice")!;
+	expect(advice.description).toMatch(/Use only when the user asks/);
+	expect(advice.description).toMatch(/no skill or agent runs it on its own/);
+	expect(advice.body).not.toMatch(/next apply|next decide|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(
-			/run `\/quest-advise` once|run `quest advise` once|apply(?:ing)? (?:its )?advice/,
+			/run `\/quest-advice` once|run `quest advise` once|apply(?:ing)? (?:its )?advice/,
 		);
 	const review = skill("review")!.body;
 	expect(review).toMatch(/run no `quest advise`: hand back what remains/);
-	expect(review).toMatch(/accept, drop, or `\/quest-advise`/);
-	expect(review).toMatch(/with `\/quest-advise` among its choices/);
-	expect(review).toMatch(/else `\/quest-advise` for a stalled or disputed PR/);
+	expect(review).toMatch(/accept, drop, or `\/quest-advice`/);
+	expect(review).toMatch(/with `\/quest-advice` among its choices/);
+	expect(review).toMatch(/else `\/quest-advice` for a stalled or disputed PR/);
 	const iterate = skill("iterate")!.body;
 	expect(iterate).toMatch(
-		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advise`/,
+		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advice`/,
 	);
 	expect(iterate).toMatch(/a merge pick alone is no answer/);
-	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advise`, skip, or delete\)/);
-	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advise` always beside another recommendation/);
+	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
+	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advice` always beside another recommendation/);
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
-	expect(advise.body).toContain(
+	expect(advice.body).toContain(
 		"An accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch` and upstream write access.",
 	);
-	expect(advise.body).toContain(
+	expect(advice.body).toContain(
 		"On your own fork PR without that access, pass the acceptance pick to `/quest-review` to record and hand off its outside wait.",
 	);
-	expect(advise.body).toContain("Only the user closes the PR on a drop.");
-	expect(advise.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
+	expect(advice.body).toContain("Only the user closes the PR on a drop.");
+	expect(advice.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
 	const run = skill("run")!.body;
 	expect(run).toMatch(/but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it/);
 	expect(run).toMatch(
-		/when the user answers a decision with `\/quest-advise`, run it inline and keep the decision open/,
+		/when the user answers a decision with `\/quest-advice`, run it inline and keep the decision open/,
 	);
 	expect(run).toMatch(/no work beyond the claim pushed or in its checkout/);
 });

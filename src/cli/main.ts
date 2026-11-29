@@ -2098,7 +2098,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
 				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
 				"`next decide` when a reviewer's third or later round still reports findings, to stop until the user picks " +
-				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advise, " +
+				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice, " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
 				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the first model moved last or null, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
@@ -2358,7 +2358,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Ask a stronger model for a fresh approach to the checkout's committed branch, when someone is stuck, " +
 				"such as a review that keeps raising findings or an implementation loop that does not converge; not for " +
-				"routine work or a broken environment. The maintainer asks for it, as /quest-advise; no quest command " +
+				"routine work or a broken environment. The maintainer asks for it, as /quest-advice; no quest command " +
 				"or skill runs it on its own, and nothing it says is applied for the asker. The question says what was " +
 				"tried and where it is stuck; - reads it from stdin. The advisor also gets the quest file the branch " +
 				"names, the open PR's body, the review rounds saved for the branch, and the base's agent instructions in " +
