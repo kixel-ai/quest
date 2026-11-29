@@ -18,8 +18,6 @@ export interface Simple {
 	argv: string[];
 	redirects: Redirect[];
 	stdin?: string;
-	/** A shell `&` runs this command asynchronously, alone or inside a pipeline, list, or group. */
-	background?: true;
 	/** The indices in `argv` of the words holding a parameter expansion or command substitution, whose text only the shell knows. */
 	expanded?: number[];
 	/** Whether `stdin` holds an expansion, from a here-string or a here-document with an unquoted delimiter. */
@@ -32,13 +30,12 @@ export interface Simple {
 const EXPANSION = /\$[\w{(@*#?$!-]|`/;
 
 const SEPARATORS = new Set([";", "&", "|", "(", ")", "\n"]);
-const JOINED_SEPARATORS = new Set(["&&", "||", "|&", ";;"]);
 
 /**
- * The simple commands in `line`, in order, across `;`, `&&`, `||`, pipes,
- * subshells, and newlines. Command substitutions stay inside their word.
+ * The simple commands in `line`, in order, and whether the script uses a
+ * background operator. Command substitutions stay inside their word.
  */
-export function parse(line: string): Simple[] {
+export function parse(line: string): { commands: Simple[]; background: boolean } {
 	const commands: Simple[] = [];
 	const heredocs: { command: Simple; delimiter: string; tabs: boolean; literal: boolean; stdin: boolean }[] = [];
 	let command: Simple = { argv: [], redirects: [] };
@@ -49,24 +46,11 @@ export function parse(line: string): Simple[] {
 	let expands = false;
 	let quoted = false;
 	let i = 0;
-	let jobStart = 0;
-	const groups: { close: ")" | "}"; start: number }[] = [];
-
-	const openGroup = (close: ")" | "}") => {
-		groups.push({ close, start: jobStart });
-		jobStart = commands.length;
-	};
-	const closeGroup = (close: ")" | "}") => {
-		if (groups.at(-1)?.close === close) jobStart = groups.pop()!.start;
-	};
+	let background = false;
 
 	const endWord = () => {
 		if (word === null) return;
 		if (redirect === null) {
-			if (!quoted && command.argv.length === 0) {
-				if (word === "{") openGroup("}");
-				else if (word === "}") closeGroup("}");
-			}
 			if (expands) (command.expanded ??= []).push(command.argv.length);
 			command.argv.push(word);
 		} else if (redirect === "<<" || redirect === "<<-")
@@ -178,18 +162,9 @@ export function parse(line: string): Simple[] {
 			i += op.length;
 			redirect = op;
 		} else if (SEPARATORS.has(c)) {
-			const before = commands.length;
 			endCommand();
-			const joined = line.slice(i, i + 2);
-			const separator = JOINED_SEPARATORS.has(joined) ? joined : c;
-			if (separator === "(") openGroup(")");
-			else if (separator === ")") closeGroup(")");
-			else {
-				if (separator === "&")
-					for (let at = jobStart; at < commands.length; at++) commands[at]!.background = true;
-				if (!["&&", "||", "|", "|&"].includes(separator) && (c !== "\n" || commands.length !== before))
-					jobStart = commands.length;
-			}
+			const separator = /^(;;&|;;|;&|&&|\|\||\|&)/.exec(line.slice(i, i + 3))?.[0] ?? c;
+			background ||= separator === "&";
 			i += separator.length;
 			if (c === "\n") i = readHeredocs(i);
 		} else {
@@ -198,7 +173,7 @@ export function parse(line: string): Simple[] {
 		}
 	}
 	endCommand();
-	return commands;
+	return { commands, background };
 
 	/** Read the bodies of the here-documents opened on the line just ended, returning the index after them. */
 	function readHeredocs(from: number): number {

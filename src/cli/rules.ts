@@ -1,8 +1,6 @@
 // The rules from `quest context` that a program can check, enforced on an
 // agent's tool calls and turn ends by `quest hook` instead of read as prose.
-// Each check stays narrow enough to never block legitimate work: it judges
-// only what the call or stop itself shows, and lets through what it cannot
-// tell apart.
+// Each check judges only what the call or stop itself shows.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -28,7 +26,7 @@ export const RULES = {
 	tmp: "Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.",
 	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	agentWait:
-		"Use harness-managed tasks for `quest agent start` and `resume` and collect their completion notifications or use the harness's wait. Shell detachment hides workers from the harness, and `tail --pid` on `/dev/null` blocks new messages while waiting for a process.",
+		"Launch each `quest agent start` or `resume` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`. Collect completion notifications or use the harness's wait. `tail --pid` on `/dev/null` blocks incoming messages.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	nextest:
 		"Where a repository's `.config/nextest.toml` kills hung tests (`terminate-after`), run Rust tests through its test recipe or `cargo nextest run`, not plain `cargo test`, which skips that config, so a hung test never ends and holds the host's test slots. `cargo test --doc` runs the doctests nextest cannot.",
@@ -130,7 +128,7 @@ export function runningTasks(input: StopInput): string[] {
  */
 function questCalls(line: string): string[][] {
 	const calls: string[][] = [];
-	for (const simple of parse(line)) {
+	for (const simple of parse(line).commands) {
 		let argv = unwrap([...simple.argv], new Set());
 		while (argv !== null) {
 			const [name, ...args] = argv;
@@ -398,7 +396,7 @@ function dropXargsOptions(args: string[]): string[] {
 /** Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`. */
 export function shellCommands(line: string): string[][] {
 	const out: string[][] = [];
-	for (const simple of parse(line)) {
+	for (const simple of parse(line).commands) {
 		const env = new Set<string>();
 		const argv = ungate(unwrap([...simple.argv], env), env);
 		if (argv === null) continue;
@@ -452,7 +450,7 @@ function shell(
 	outerDetached = false,
 ) {
 	const { found, scratch } = check;
-	const commands = parse(line);
+	const { commands, background } = parse(line);
 	alone &&= commands.length === 1 && !commands[0]!.runs;
 	for (const simple of commands) {
 		const env = new Set(inherited);
@@ -465,7 +463,7 @@ function shell(
 			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target)) found.add("tmp");
 		if (argv === null) continue;
 		const [name, ...args] = argv;
-		const detached = outerDetached || simple.background === true || wrappers.has("nohup") || wrappers.has("setsid");
+		const detached = outerDetached || background || wrappers.has("nohup") || wrappers.has("setsid");
 		// A wrapper such as `env --chdir` moves where the command reads a relative path from.
 		const moved = words.slice(0, words.length - argv.length).some((word) => /^(-C|--chdir)/.test(word));
 		if (SHELLS.has(basename(name!))) {

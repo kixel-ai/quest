@@ -2658,7 +2658,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
 				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
 				"explicit refspec, a force-push or rebase, a GitHub post without its `(Written by ...)` footer, " +
-				"scratch files in /tmp, shell-backgrounded Quest workers, waits using `tail --pid` on `/dev/null`, " +
+				"scratch files in /tmp, Quest worker launches in calls with shell `&` or under `nohup` or `setsid`, " +
+				"waits using `tail --pid` on `/dev/null`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start` or `resume`, " +
 				"or `quest wait` command it started runs in the background. PreToolUse and the PostToolUse hooks also sample each " +
@@ -2696,7 +2697,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"additional context. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
 				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
-				"whose body lacks a `(Written by ...)` line, a file written under /tmp, a shell-backgrounded Quest worker, " +
+				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
+				"a Quest worker launch in a call with shell `&` or under `nohup` or `setsid`, " +
 				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
 				"options none of which ends with `(Recommended)`. A force-push or rebase the " +

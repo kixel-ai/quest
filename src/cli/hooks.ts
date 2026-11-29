@@ -309,7 +309,7 @@ export interface HookDependencies {
 
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
 const BLOCK_ON_TASKS =
-	"Use completion notifications or the harness's own wait to collect the results. Stop any task whose result you no longer need. A shell watcher holds incoming messages until its command returns.";
+	"Use the harness's wait to finish each command, or stop it if you no longer need the result, then end your turn. A subagent's background commands stop when it ends. A shell watcher holds incoming messages until its command returns.";
 
 /**
  * What `quest hook` prints for the Claude Code or Codex hook event in `input`,
