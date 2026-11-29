@@ -84,7 +84,7 @@ refuted finding open stalls) and unresolved-dispute stalling
 that steps up `+1` level (ceiling `XXL`, never lowering a PR's level mid-PR,
 parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
 ([stall detection and level step-up](/quest/m0/advise-stop.md), [level escalation A/B](/quest/m0/rung-escalation-ab.md));
-make `quest advise` strictly manual and offer `/quest-advise` in decision/pick
+make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
 so Kixel Quest pins once before ingesting structured decision/agreement telemetry
@@ -96,7 +96,7 @@ orders: ✅ A PR's
 review level is its size, one step down for low risk, one up for high risk,
 and one up for a stall, at most `XXL`; `XXS` and `XXL` only come from those
 steps. A stall after that step, or any stall at `XXL`, hands the PR back to
-the maintainer with `/quest-advise` offered, until the level-escalation A/B
+the maintainer with `/quest-advice` offered, until the level-escalation A/B
 shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
 higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS`), Neon
 then Fable advice, and Claude writing; every ladder's fallbacks are a plain

@@ -20,7 +20,7 @@ Agent's choices, for the implementer to revisit:
 
 - **Capture points in `quest`:**
   - Extend `quest messages` / `quest sender` to extract asked prompt outcomes (`kind: "answer"` — skill, category, recommended vs. picked, session model/effort, time-to-answer, and prompt count per PR) and post them as `DecisionRecord`s.
-  - Capture merge picks in `quest merge` / `/quest-merge` (whether the maintainer agreed with the merge recommendation, picked `/quest-advise`, skipped, or deleted; and whether a PR that auto-merged later escaped or reverted).
+  - Capture merge picks in `quest merge` / `/quest-merge` (whether the maintainer agreed with the merge recommendation, picked `/quest-advice`, skipped, or deleted; and whether a PR that auto-merged later escaped or reverted).
   - Capture `quest review --accept`, stall escalations, and dispute outcomes (recording which side the escalated level or maintainer backed, attributed to the reviewer seat model and writer model).
   - Parse structured `## Decisions` bullets from PR bodies and `## Waiting` queue depth from `quest waiting` so unasked local choices and queue load are linked to the PR's writer model/effort and `rulesVersion`.
 - **`quest usage` readout:** add a `decisions` rollup (agreement rate with Wilson 95% confidence interval and N, surfaced vs. unflagged share, override rate, maintainer prompts/PR and median answer time, and dispute writer-vs-reviewer win rate per seat model) grouped by `rulesVersion`, category, role, model, effort, and arm.

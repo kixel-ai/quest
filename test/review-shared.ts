@@ -34,17 +34,40 @@ export function onGitHub(
 	repo: string,
 	pulls: FakePull[],
 	fork = false,
+	/** The fork's own open PRs, from `acme/widget` into itself, when `fork` is set. */
+	forkPulls: FakePull[] = [],
 ): { body: string }[] & {
 	statuses: { sha: string; state: string; context: string; description: string; target_url: string }[];
+	/** The repository each of `statuses` was set in. */
+	attestedIn: string[];
+	forkMergeBase: string | undefined;
+	/** The fork's base tip on GitHub, by default the checkout's fetched one. */
+	forkBaseTip: string | undefined;
+	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
+	forbidden: boolean;
+	/** How many times upstream's PRs were listed. */
+	upstreamLists: number;
+	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
+	listing: ((count: number) => void) | undefined;
+	/** The repositories Kixel Quest serves. */
+	served: string[];
 	posts: ReviewUpload[];
 } {
+	const upstreamPulls = pulls;
 	const local = git(repo, "remote", "get-url", "origin");
 	git(repo, "remote", "set-url", "origin", "https://github.com/acme/widget.git");
 	git(repo, "config", `url.${local}.insteadOf`, "https://github.com/acme/widget.git");
 	const owner = fork ? "upstream" : "acme";
 	const writes = Object.assign([] as { body: string }[], {
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
+		attestedIn: [] as string[],
 		posts: [] as ReviewUpload[],
+		forkMergeBase: undefined as string | undefined,
+		forkBaseTip: undefined as string | undefined,
+		forbidden: false,
+		upstreamLists: 0,
+		listing: undefined as ((count: number) => void) | undefined,
+		served: [`${fork ? "upstream" : "acme"}/widget`],
 	});
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 	const info = (login: string, parent: string | null) => ({
@@ -63,22 +86,28 @@ export function onGitHub(
 		if (url.origin === KIXEL) {
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
 			// It serves the repository, whose reads QUEST_FORGE keeps on GitHub.
-			if (url.pathname === "/forge") return json({ login: "agent", repositories: [`${owner}/widget`] });
+			if (url.pathname === "/forge") return json({ login: "agent", repositories: writes.served });
 			if (url.pathname === "/reviews" && init?.method === "POST") {
 				const upload = parseReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);
 				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
 			}
 		}
-		if (url.pathname === "/repos/acme/widget") return json(info("acme", fork ? "upstream" : null));
+		// GitHub follows a renamed repository's former name.
+		if (url.pathname === "/repos/acme/widget" || url.pathname === "/repos/acme/widget-old")
+			return json(info("acme", fork ? "upstream" : null));
 		if (url.pathname === "/repos/upstream/widget") return json(info("upstream", null));
 		if (url.pathname.startsWith("/repos/upstream/widget/contents/"))
 			return url.pathname.endsWith("/contents/quest/README.md") ? json({}) : json({}, 404);
-		if (url.pathname === `/repos/${owner}/widget/pulls`) {
+		const listed = /^\/repos\/(acme|upstream)\/widget\/pulls$/.exec(url.pathname);
+		if (listed && (listed[1] === owner || fork)) {
 			expect(url.searchParams.get("state")).toBe("open");
+			const at = listed[1]!;
+			if (at === owner) writes.listing?.(++writes.upstreamLists);
+			const pulls = at === owner ? upstreamPulls : forkPulls;
 			const row = ({ head, sha, author: _, ...p }: FakePull, ref: string, base: string) => ({
 				...p,
-				html_url: `https://github.com/${owner}/widget/pull/${p.number}`,
+				html_url: `https://github.com/${at}/widget/pull/${p.number}`,
 				head: { ref, repo: { full_name: head ?? "acme/widget" }, ...(sha === undefined ? {} : { sha }) },
 				base: { ref: base },
 				draft: false,
@@ -92,20 +121,35 @@ export function onGitHub(
 				row({ number: 91, body: "other" }, "feature", "release"),
 			]);
 		}
-		const patched = new RegExp(`^/repos/${owner}/widget/pulls/(\\d+)$`).exec(url.pathname);
+		const at = /^\/repos\/(acme|upstream)\/widget\/pulls\/(\d+)$/.exec(url.pathname);
+		const patched = at && (at[1] === owner || fork) ? [at[0], at[2]] : null;
+		const holding = at?.[1] === owner ? pulls : forkPulls;
 		if (patched && init?.method === "PATCH") {
 			const { body } = JSON.parse(String(init.body)) as { body: string };
 			writes.push({ body });
-			pulls.find((p) => p.number === Number(patched[1]))!.body = body;
+			holding.find((p) => p.number === Number(patched[1]))!.body = body;
 			return json({});
 		}
-		const attested = new RegExp(`^/repos/${owner}/widget/statuses/([0-9a-f]{40})$`).exec(url.pathname);
-		if (attested && init?.method === "POST") {
-			writes.statuses.push({ sha: attested[1]!, ...JSON.parse(String(init.body)) });
+		// GitHub's merge base for a fork PR's head, by default the checkout's own; `forkMergeBase` stands in for a fork
+		// whose base moved past what the checkout fetched.
+		if (url.pathname === "/repos/acme/widget/branches/main" && fork)
+			return json({ commit: { sha: writes.forkBaseTip ?? git(repo, "rev-parse", "origin/main") } });
+		const compared = /^\/repos\/acme\/widget\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+		if (compared && fork)
+			return json({
+				merge_base_commit: {
+					sha: writes.forkMergeBase ?? git(repo, "merge-base", "origin/main", compared[1]!),
+				},
+			});
+		const attested = /^\/repos\/(acme|upstream)\/widget\/statuses\/([0-9a-f]{40})$/.exec(url.pathname);
+		if (attested && (attested[1] === owner || fork) && init?.method === "POST") {
+			if (writes.forbidden) return json({ message: "Resource not accessible by integration" }, 403);
+			writes.statuses.push({ sha: attested[2]!, ...JSON.parse(String(init.body)) });
+			writes.attestedIn.push(`${attested[1]}/widget`);
 			return json({}, 201);
 		}
 		if (patched && (init?.method ?? "GET") === "GET") {
-			const pull = pulls.find((p) => p.number === Number(patched[1]))!;
+			const pull = holding.find((p) => p.number === Number(patched[1]))!;
 			return json({
 				body: pull.body,
 				user: { login: pull.author?.login ?? "acme", type: "User" },

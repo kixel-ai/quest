@@ -96,7 +96,7 @@ Abandon unneeded quests with `quest rm` (fix reported mentions, explain why in t
 
 ## Coordination
 
-- Run subagents in the background in isolated worktrees. Run `quest agent admit` first (`quest agent start`/`resume` admit themselves). Relay no interim updates; resume any subagent that stops early on one. Across compaction, trust freshly read forge/tree state over memory.
+- Run subagents in isolated worktrees as harness-managed tasks. Run `quest agent admit` first (`quest agent start`/`resume` admit themselves). Relay no interim updates; resume any subagent that stops early on one. Across compaction, trust freshly read forge/tree state over memory.
 - Report each finished subagent briefly (PR URL, draft state, open decisions with recommendations).
 - Before dispatching a session with the user's answers to PR decisions, post a PR comment opening with `Maintainer decision` (required by `quest merge`). Share blockers reported by two agents in later briefs and report once.
 - On transient API errors (rate limit, overload) or unrequested cancellations, resume the agent (or restart with its PR, worktree, and hold token from `quest status <pr>`). Wait out active rate limits without spawning.
@@ -119,7 +119,7 @@ For an agent acting for an account with write access, a contributor PR is one by
 - Ask synchronously with a blocking question tool (never async). If unavailable, list numbered choices in your final reply and end the turn. Never treat silence, timeouts, or preselected recommendations as approval. An answer like "whatever you recommend" selects your recommendations.
 - Decision, plan, and follow-up dialogs include `"Explain it first"` (walk through trade-offs, then re-ask without it).
 - `Maintainer (action):` / `Maintainer (PC):` dialogs offer, in order: agent takes the step (if plausible, e.g. browser), `"Done / I'll do it now"`, `"Not at my PC (defer)"`, and `"Drop the wait"`.
-- **Pick prompt** (for ready/reviewed PRs): quote every `Agent:` entry from PR `## Decisions` (never just a count). Offer your recommended action (`/quest-merge`, `/quest-advise`, skip, or delete), with `/quest-merge` and `/quest-advise` always beside another recommendation, and `"Explain it first"`. Fix instructions in a free-text answer run `/quest-iterate`; offer no bare `/quest-iterate`. `/quest-advise` runs inline on the PR from a checkout of its head, then re-ask the prompt, noting where its recommendation differs.
+- **Pick prompt** (for ready/reviewed PRs): quote every `Agent:` entry from PR `## Decisions` (never just a count). Offer your recommended action (`/quest-merge`, `/quest-advice`, skip, or delete), with `/quest-merge` and `/quest-advice` always beside another recommendation, and `"Explain it first"`. Fix instructions in a free-text answer run `/quest-iterate`; offer no bare `/quest-iterate`. `/quest-advice` runs inline on the PR from a checkout of its head, then re-ask the prompt, noting where its recommendation differs.
 - Honor explicit unattended instructions within scope without asking then silently choosing.
 
 ## Prompting

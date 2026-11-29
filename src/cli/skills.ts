@@ -11,7 +11,7 @@
 import { PREFIX, type SkillDir } from "../core";
 import guide from "../../assets/AGENTS.md";
 import context from "../../assets/CONTEXT.md";
-import advise from "../../assets/skills/advise.md";
+import advice from "../../assets/skills/advice.md";
 import afk from "../../assets/skills/afk.md";
 import finish from "../../assets/skills/finish.md";
 import grill from "../../assets/skills/grill.md";
@@ -166,7 +166,7 @@ export function compose(skills: readonly Skill[]): string {
 
 /** Every skill a repository installs, sorted by name. */
 export const SKILLS: readonly Skill[] = Object.entries({
-	advise,
+	advice,
 	afk,
 	finish,
 	import: importSkill,

@@ -212,7 +212,7 @@ test("the next step hands the user the findings a reviewer's third round still r
 		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
 	);
 	// Advice is the user's to ask for: the stop runs none itself.
-	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advise, as \/quest-review describes$/);
+	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes$/);
 	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);

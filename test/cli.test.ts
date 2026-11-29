@@ -139,6 +139,7 @@ test("version", () => {
 test("skill lists every skill", () => {
 	const out = run("skill");
 	expect(out.code).toBe(0);
+	expect(out.stdout).toMatch(/^advice - /m);
 	expect(out.stdout).toMatch(/^start - /m);
 });
 
@@ -159,7 +160,7 @@ test("guide prints the named sections in the guide's order", () => {
 test("skill rejects an unknown name", () => {
 	const out = run("skill", "nope");
 	expect(out.code).toBe(1);
-	expect(out.stderr).toMatch(/^quest: no skill named nope \(have: advise, afk, finish, import, /);
+	expect(out.stderr).toMatch(/^quest: no skill named nope \(have: advice, afk, finish, import, /);
 });
 
 test("audit lists the pack, and prints a definition with how every run plans the next", () => {

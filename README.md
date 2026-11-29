@@ -638,7 +638,7 @@ comes last, and a missing value prints as `-`:
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
-| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advise`](#ask-for-advice-when-stuck). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
+| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice-when-stuck). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
@@ -2202,7 +2202,7 @@ and their refutations still decide when the loop ends. Later rounds take
 reported findings requires. From a reviewer's third round on, a round that
 still reports findings prints `next decide`: the author stops, and the user
 picks fixing them as recommended, accepting them, dropping the PR, or asking
-the [advisor](#ask-for-advice-when-stuck) with `/quest-advise`, which no
+the [advisor](#ask-for-advice-when-stuck) with `/quest-advice`, which no
 author runs on its own. Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
@@ -2310,8 +2310,15 @@ outcome for its findings; the outcomes a failed post carried are kept for
 the branch, and its next post sends them, after `--new` too. Kixel Quest counts a run toward merging only when its poster
 can push, so a contributor's own runs are recorded but a maintainer's review
 decides, and `quest status` reads the review from there; the PR body is left
-as written. With no such PR, or a remote off GitHub and Kixel Quest, it posts
-nothing and prints `record skipped: <why>`. A post Kixel Quest refuses, or a
+as written. A fork whose upstream keeps the quest tree records on its
+upstream's PR, or, with none there, on the fork's own open PR from the branch
+into the same base, which posts only where Kixel Quest serves the fork; else it
+prints `; post skipped: <why>` after the record's URL and the status alone
+records the run, or, for a token that cannot push, nothing does and it prints
+`record skipped: <why>`. With no such PR, or a remote off GitHub and Kixel Quest, it
+posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
+after the round was sized, as by one opening upstream mid-round, records nothing
+and fails. A post Kixel Quest refuses, or a
 status GitHub refuses, fails the command after the round's report, with exit
 status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
@@ -2478,7 +2485,7 @@ push records nothing, printing `next stop` and exiting 1.
 `quest advise` asks a stronger model, read-only, for a fresh approach when a
 branch is stuck, such as a review that keeps raising findings or an
 implementation loop that does not converge. It is not for routine work or a
-broken environment. The maintainer asks for it, as `/quest-advise`, and
+broken environment. The maintainer asks for it, as `/quest-advice`, and
 no skill or agent runs it on its own: `/quest-merge`, `/quest-review`, and
 `/quest-run` offer it among their choices when a PR stalls or its pick is in
 doubt, and an away session never runs it. Its advice is the maintainer's to
@@ -2718,7 +2725,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
-  advising (`/quest-advise`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
+  advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
   `/quest-finish`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
@@ -2807,7 +2814,7 @@ beside the writer's. A round that reuses its sessions runs no turn and queues no
 session queues it again, and its record replaces the earlier copy. A failure to queue is said on stderr and never fails the round.
 Each carries the PR the round recorded on, the branch it reviewed, and its role, classifier or reviewer, which the
 sender takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
-fork's included, as is a sub-agent it starts anywhere in that checkout, and a classifier whose reply was unusable is still
+fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout, and a classifier whose reply was unusable is still
 counted as one. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
@@ -3250,7 +3257,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
-| `quest-advise` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
+| `quest-advice` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
 | `quest-merge` | Queue a PR to land, running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, take PRs to merge, and settle what quests and drafts wait on you, in a loop until only your decisions remain, then plan the follow-ups no quest owns yet. A filter such as `m0`, or `prs` to start none, narrows only which quests start; PR work always covers every open PR. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, still take ready PRs to merge, then plan the follow-ups no quest owns yet. |
@@ -3313,6 +3320,10 @@ as the reason:
 - a scratch file written under `/tmp`, outside the checkout, by a redirection,
   `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
+- running `quest agent start` or `resume` in a shell call that uses the `&`
+  background operator, under `nohup` or `setsid`, or using `tail --pid` on
+  `/dev/null` as a process wait. Give each worker its own harness-managed task
+  and collect its completion notification or use the harness's wait.
 - loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
   which starves sibling agents;
 - `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
@@ -3332,10 +3343,10 @@ as the reason:
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
 while a `quest gate`, `quest agent start` or `resume`, or `quest wait` command
-it started still runs in the background, naming each one and telling the agent
-to block on it or stop it: Claude Code stops a subagent's background commands
-when it ends, and a session that ends its turn on one leaves its result
-unread. A command is the agent's when its transcript holds the ID Claude Code
+it started still runs in the background. The hook names each command so the
+agent can wait for it through the harness or stop it if it no longer needs
+the result. Claude Code stops a subagent's background commands when it ends.
+A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are
 short, never by another agent's long turn or wait. Claude Code lists a command

@@ -131,6 +131,8 @@ export interface Advising {
 	start: number;
 	branch: string;
 	pull: string | null;
+	/** The fork, as `owner/repo`, when `pull` is its own PR, whose sessions are sent there rather than upstream. */
+	base?: string;
 	role: "advising";
 	untracked?: Untracked;
 }
@@ -142,7 +144,7 @@ export interface AdviseDependencies {
 		root: string,
 		base: string,
 		branch: string,
-	): Promise<{ url: string; body: string; repository: string; number: number } | null>;
+	): Promise<{ url: string; body: string; repository: string; number: number; fork?: string } | null>;
 	/** Queues a session for the record sender; must not throw. */
 	queue(session: Advising): void;
 	now?(): number;
@@ -509,6 +511,7 @@ async function adviseLocked(
 					start,
 					branch,
 					pull: call.pull,
+					...(pull?.fork && { base: pull.fork }),
 					role: "advising",
 					...(session.harness === "agy" && { untracked: untracked(session, end) }),
 				});

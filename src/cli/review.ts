@@ -626,10 +626,10 @@ export interface ReviewDependencies {
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
 	/**
-	 * Fails unless the run's record can be posted, before any reviewer spends a round, and returns the open PR it posts
-	 * to, or null when there is none; without it, nothing is checked.
+	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
+	 * or null when there is none; without it, nothing is checked.
 	 */
-	posting?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
+	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<PostedOn | null>;
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
 	identify?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
 	/**
@@ -700,6 +700,8 @@ export interface Reviewed {
 	head: string;
 	base: Round["base"];
 	sized: { size: Size; from: string };
+	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
+	pull?: PostedOn;
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
 	/**
@@ -708,10 +710,17 @@ export interface Reviewed {
 	 * its rounds to; and those a failed post left for a later one.
 	 */
 	outcomes: (at: PostedOn) => FindingOutcome[];
-	/** Keeps the accepted findings among those the branch settled; for the caller to run once the acceptance is attested. */
-	remember?: () => void;
-	/** Marks the run's rounds as posted on PR `at`, so the next run settles their findings there; for the caller to run once they are. */
-	posted?: (at: PostedOn) => void;
+	/**
+	 * Keeps the accepted findings among those the branch settled; for the caller to run once the acceptance is attested.
+	 * `unposted` says nothing was posted where it was attested, so the outcomes are kept for a later post; else `left`, the
+	 * outcomes the post left out, are.
+	 */
+	remember?: (unposted: boolean, left: FindingOutcome[]) => void;
+	/**
+	 * Marks the run's rounds as posted on PR `at`, so the next run settles their findings there, keeping `left`, the
+	 * outcomes the post left out, for a later one; for the caller to run once they are.
+	 */
+	posted?: (at: PostedOn, left: FindingOutcome[]) => void;
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */
@@ -727,6 +736,14 @@ export interface PostedOn {
 }
 
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
+
+/** Whether two outcomes settle the same finding of the same posted round. */
+const sameFinding = (a: FindingOutcome, b: FindingOutcome) =>
+	samePull(a, b) &&
+	a.harness === b.harness &&
+	a.session === b.session &&
+	a.round === b.round &&
+	a.finding === b.finding;
 
 /** Whether `head` continues the head `floor` last reviewed, while the base does not yet hold that, as it does once the PR landed. */
 const continued = (root: string, floor: State["floor"], head: string, baseSha: string): boolean =>
@@ -3542,7 +3559,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: await fetchBase(root, options.base);
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = sessionBranch(root, options.branch, baseBranch);
-	const pull = (await (deps.posting ?? deps.identify)?.(root, baseRef, branch)) ?? undefined;
+	const pull = (await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
 	// Read once, before any reviewer spends a round, and never for an acceptance, which runs none.
 	const contributor =
 		options.accept === undefined ? ((await deps.contributor?.(root, baseRef, branch)) ?? null) : null;
@@ -3777,9 +3794,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		// Kixel Quest stores no outcome of an accepted finding, so it keeps one left to later work: on the PR this run
 		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
 		// holds them too.
-		const outcomes = (at: PostedOn) => [
-			...carried,
-			...last.flatMap((round) => {
+		const outcomes = (at: PostedOn) => {
+			const deferred = last.flatMap((round) => {
 				const posted = sessions.find((session) => session.last === round)?.posted;
 				const prs = posted === undefined || samePull(posted, at) ? [at] : [at, posted];
 				return prs.flatMap((pr) =>
@@ -3793,8 +3809,27 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 						reason: options.accept!,
 					})),
 				);
-			}),
-		];
+			});
+			// A deferral an earlier unposted acceptance left goes once, as this one's.
+			return [...carried.filter((left) => !deferred.some((each) => sameFinding(each, left))), ...deferred];
+		};
+		const unsent = () => {
+			const deferred = last.flatMap((round) => {
+				const posted = sessions.find((session) => session.last === round)?.posted;
+				return posted === undefined
+					? []
+					: round.findings.map((_, i) => ({
+							...posted,
+							harness: round.reviewer,
+							session: round.session,
+							round: round.round,
+							finding: i + 1,
+							outcome: "deferred" as const,
+							reason: options.accept!,
+						}));
+			});
+			return [...carried.filter((left) => !deferred.some((each) => sameFinding(each, left))), ...deferred];
+		};
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
 			tallies,
@@ -3805,10 +3840,14 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			head,
 			base,
 			sized: acceptSized,
+			...(pull && { pull }),
 			accepted: options.accept,
 			outcomes,
-			// Run once the acceptance is attested, which is after its post.
-			remember: () => save(statePath, state(sessions, tallies, risk, kept)),
+			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
+			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
+			// round was posted, on the PR it was posted on, which may be the one attested if it was served then.
+			remember: (unposted, left) =>
+				save(statePath, state(sessions, tallies, risk, kept, unposted ? unsent() : left)),
 		};
 	}
 
@@ -3857,9 +3896,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		past,
 		done.map((each) => each.round),
 	);
-	const outcomes = [...carried, ...done.flatMap((each, i) => settledOutcomes(seats[i]!, each.round))];
+	const settled = done.flatMap((each, i) => settledOutcomes(seats[i]!, each.round));
+	// A finding this run settles again, as one an unposted acceptance deferred and a round since fixed, takes the newer
+	// outcome alone, since a post settles each finding once.
+	const outcomes = [...carried.filter((left) => !settled.some((each) => sameFinding(each, left))), ...settled];
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-	const store = (at: PostedOn | null) =>
+	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
 		save(
 			statePath,
 			state(
@@ -3867,7 +3909,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				after,
 				risk,
 				history,
-				at === null ? outcomes : [],
+				at === null ? outcomes : left,
 			),
 		);
 	store(null);
@@ -3884,8 +3926,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		head,
 		base,
 		sized,
+		...(pull && { pull }),
 		outcomes: () => outcomes,
-		posted: (at) => store(at),
+		posted: (at, left) => store(at, left),
 	};
 }
 
@@ -4425,7 +4468,7 @@ export function nextStep(rounds: Round[]): string {
 			? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"
 			: "next done: no findings remain on this head";
 	if (rounds.some((round) => round.findings.length > 0 && round.round >= 3))
-		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advise, as /quest-review describes";
+		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes";
 	return "next respond: fix each finding as its body recommends, or refute it with evidence the reviewer cannot rebut, commit, rerun the checks, push, then run the next round with --responses, one response per finding by its number";
 }
 

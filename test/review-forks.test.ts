@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Round, authored } from "../src/cli/review";
+import { type Round, authored, sessionFile } from "../src/cli/review";
 import { implementer, recorded, sameModel } from "../src/cli/models-record";
 import { FINDING, KIXEL, at, agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -24,6 +25,126 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 		unstubAllGlobals();
 	}
 });
+
+fakes(
+	"a fork with no PR upstream records its status on its own PR, posting only where Kixel Quest serves it",
+	async () => {
+		const s = setup();
+		const own: FakePull[] = [];
+		const up: FakePull[] = [];
+		const writes = onGitHub(s.repo, up, true, own);
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		try {
+			const none = await quest("--root", s.repo, "review");
+			expect(none.code, none.stderr).toBe(0);
+			expect(none.stdout).toContain(
+				"record skipped: no open PR from feature into main in upstream/widget or acme/widget\n",
+			);
+
+			// Another repository's PR in the fork is not the fork's own.
+			own.push({ number: 4, body: "Theirs.", head: "stranger/widget" });
+			const stranger = await quest("--root", s.repo, "review");
+			expect(stranger.stdout).toContain("record skipped: no open PR from feature into main");
+
+			own.push({ number: 5, body: "Own." });
+			const result = await quest("--root", s.repo, "review");
+			expect(result.code, result.stderr).toBe(0);
+			expect(result.stdout).toContain(
+				`record https://github.com/acme/widget/pull/5; post skipped: ${KIXEL} does not serve acme/widget\n`,
+			);
+			expect(writes.posts).toEqual([]);
+			const head = git(s.repo, "rev-parse", "HEAD");
+			// With nothing to post, the status is set once, as the run ends.
+			expect(writes.statuses.map(({ sha, state }) => ({ sha, state }))).toEqual([
+				{ sha: head, state: "success" },
+			]);
+			expect(writes.attestedIn).toEqual(["acme/widget"]);
+
+			// A token that cannot push sets no status, so with no post either, nothing records the run.
+			writes.forbidden = true;
+			const outsider = await quest("--root", s.repo, "review");
+			expect(outsider.code, outsider.stderr).toBe(0);
+			expect(outsider.stdout).toContain(
+				`record skipped: nothing recorded on https://github.com/acme/widget/pull/5: you cannot push to acme/widget, so only a maintainer's round counts, and ${KIXEL} does not serve acme/widget\n`,
+			);
+			expect(writes.statuses).toHaveLength(1);
+			writes.forbidden = false;
+
+			// An upstream PR from the branch that opens during the round, after it was sized on the fork's, gets no status.
+			const lists: number[] = [];
+			writes.listing = (count) => {
+				lists.push(count);
+				if (lists.length === 4) up.push({ number: 12, body: "Up." });
+			};
+			const opened = await quest("--root", s.repo, "review");
+			expect(lists).toHaveLength(4);
+			expect(opened.code).toBe(1);
+			expect(opened.stderr).toContain(
+				"the round was sized for acme/widget#5, but feature's open PR is now https://github.com/upstream/widget/pull/12; review it again",
+			);
+			expect(writes.statuses).toHaveLength(1);
+			writes.listing = undefined;
+			up.length = 0;
+
+			// A fetch that reads another base than the fork's, as through a mirror behind it, sets no status GitHub's
+			// merge base would not bind.
+			writes.forkMergeBase = "e".repeat(40);
+			const mirrored = await quest("--root", s.repo, "review");
+			expect(mirrored.code).toBe(1);
+			expect(mirrored.stdout).toContain(
+				`; status refused: GitHub's merge base of ${head} with acme/widget's main is ${"e".repeat(40)}, but this checkout reviewed it from `,
+			);
+			expect(writes.statuses).toHaveLength(1);
+			writes.forkMergeBase = undefined;
+
+			// A fetched base behind the fork's, even with the same merge base, fails before any reviewer runs, since the
+			// head would be classified against a risk file the fork may have changed.
+			writes.forkBaseTip = "f".repeat(40);
+			const calls = s.calls().length;
+			const behind = await quest("--root", s.repo, "review");
+			expect(behind.code).not.toBe(0);
+			expect(behind.stderr).toContain(
+				`but acme/widget's main is at ${"f".repeat(40)}; fetch main from acme/widget itself`,
+			);
+			expect(s.calls()).toHaveLength(calls);
+			expect(writes.statuses).toHaveLength(1);
+			writes.forkBaseTip = undefined;
+			expect(writes.statuses[0]!.target_url).toMatch(/^https:\/\/github\.com\/acme\/widget\/compare\//);
+
+			// A remote still naming the fork by a former name fetches from the fork, as GitHub names it now.
+			const former = /^url\.(.+)\.insteadof /.exec(
+				git(s.repo, "config", "--get-regexp", "^url\\..*\\.insteadof$"),
+			)![1]!;
+			git(s.repo, "config", "--add", `url.${former}.insteadOf`, "https://github.com/acme/widget-old.git");
+			git(s.repo, "remote", "set-url", "origin", "https://github.com/acme/widget-old.git");
+			const renamed = await quest("--root", s.repo, "review");
+			expect(renamed.code, renamed.stderr).toBe(0);
+			expect(renamed.stdout).toContain(`record https://github.com/acme/widget/pull/5; post skipped: `);
+			expect(writes.statuses).toHaveLength(2);
+
+			// A remote that fetches upstream and pushes to the fork reads upstream's base, which the fork's PR may not
+			// share, so it records nothing there and names the remote to use instead.
+			const local = /^url\.(.+)\.insteadof /.exec(
+				git(s.repo, "config", "--get-regexp", "^url\\..*\\.insteadof$"),
+			)![1]!;
+			git(s.repo, "config", "--unset-all", `url.${local}.insteadOf`);
+			git(s.repo, "config", "--add", `url.${local}.insteadOf`, "https://github.com/upstream/widget.git");
+			git(s.repo, "config", "--add", `url.${local}.pushInsteadOf`, "https://github.com/acme/widget.git");
+			git(s.repo, "remote", "set-url", "origin", "https://github.com/upstream/widget.git");
+			git(s.repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git");
+			write(s.repo, "src/lib.ts", "export const x = 9;\n");
+			git(s.repo, "commit", "-qam", "another constant");
+			const split = await quest("--root", s.repo, "review");
+			expect(split.code, split.stderr).toBe(0);
+			expect(split.stdout).toContain(
+				"record skipped: no open PR from feature into main in upstream/widget; for a PR into acme/widget, pass a base on a remote that fetches from it\n",
+			);
+			expect(writes.attestedIn).toHaveLength(2);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
 
 agyFakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
 	const s = setup();
@@ -585,6 +706,118 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 		expect(accepted.code).toBe(1);
 		expect(accepted.stdout).toContain("\nnext stop: the acceptance was not recorded;");
 		expect(writes.statuses).toMatchObject([{ state: "failure" }, { state: "failure" }]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes(
+	"an acceptance on a fork's unposted PR keeps the deferrals of findings posted upstream for a later post",
+	async () => {
+		const s = setup();
+		const upstream: FakePull[] = [{ number: 7, body: "" }];
+		const own: FakePull[] = [];
+		const writes = onGitHub(s.repo, upstream, true, own);
+		try {
+			const first = await quest("--root", s.repo, "review");
+			expect(first.code, first.stderr).toBe(0);
+			expect(first.stdout).toContain("record https://github.com/upstream/widget/pull/7\n");
+			expect(writes.posts).toHaveLength(1);
+			// The work moves to a PR in the fork, which Kixel Quest does not serve.
+			upstream.length = 0;
+			own.push({ number: 5, body: "" });
+			const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+			expect(accepted.code, accepted.stderr).toBe(0);
+			expect(accepted.stdout).toContain(
+				`record https://github.com/acme/widget/pull/5; post skipped: ${KIXEL} does not serve acme/widget\n`,
+			);
+			expect(writes.posts).toHaveLength(1);
+			expect(writes.statuses.at(-1)).toMatchObject({ state: "success" });
+			// The branch keeps the deferral the acceptance could not send, for the PR that holds the finding.
+			const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+				pending?: unknown[];
+			};
+			expect(saved.pending).toEqual([
+				expect.objectContaining({
+					repository: "upstream/widget",
+					number: 7,
+					finding: 1,
+					outcome: "deferred",
+					reason: "Fine.",
+				}),
+			]);
+			// Back on the upstream PR, a round that fixes the finding sends its newer outcome alone.
+			own.length = 0;
+			upstream.push({ number: 7, body: "" });
+			write(s.repo, "src/lib.ts", "export const x = 4;\n");
+			git(s.repo, "commit", "-qam", "fix");
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+			const next = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+			expect(next.code, next.stderr).toBe(0);
+			expect(writes.posts).toHaveLength(2);
+			expect(writes.posts[1]!.outcomes).toMatchObject([
+				{ repository: "upstream/widget", number: 7, finding: 1, outcome: "fixed" },
+			]);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferrals for that PR", async () => {
+	const s = setup();
+	const own: FakePull[] = [{ number: 5, body: "" }];
+	const up: FakePull[] = [];
+	const writes = onGitHub(s.repo, up, true, own);
+	writes.served.push("acme/widget");
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		expect(first.stdout).toContain("record https://github.com/acme/widget/pull/5\n");
+		expect(writes.posts).toHaveLength(1);
+		writes.served.pop();
+		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		expect(accepted.code, accepted.stderr).toBe(0);
+		expect(accepted.stdout).toContain("; post skipped: ");
+		const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+			pending?: unknown[];
+		};
+		expect(saved.pending).toEqual([
+			expect.objectContaining({ repository: "acme/widget", number: 5, finding: 1, outcome: "deferred" }),
+		]);
+
+		// Once the branch's PR is upstream's, a post there leaves out the deferrals kept for the unserved fork, which
+		// Kixel Quest would refuse the whole upload for, and keeps the outcome its fix settles for a post once the fork is
+		// served again.
+		up.push({ number: 7, body: "" });
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
+		const upstream = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(upstream.code, upstream.stderr).toBe(0);
+		expect(upstream.stdout).toContain("record https://github.com/upstream/widget/pull/7");
+		expect(writes.posts).toHaveLength(2);
+		expect(writes.posts[1]!.outcomes.filter((each) => each.repository === "acme/widget")).toEqual([]);
+		const pending = () =>
+			(
+				JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+					pending?: { repository: string; number: number; outcome: string }[];
+				}
+			).pending ?? [];
+		expect(pending()).toContainEqual(
+			expect.objectContaining({ repository: "acme/widget", number: 5, finding: 1, outcome: "fixed" }),
+		);
+
+		writes.served.push("acme/widget");
+		const served = await quest("--root", s.repo, "review");
+		expect(served.code, served.stderr).toBe(0);
+		expect(writes.posts).toHaveLength(3);
+		expect(writes.posts[2]!.outcomes).toContainEqual(
+			expect.objectContaining({ repository: "acme/widget", number: 5, finding: 1, outcome: "fixed" }),
+		);
+		expect(pending()).toEqual([]);
 	} finally {
 		unstubAllGlobals();
 	}
