@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 import { type AdmissionDependencies, PENDING_MS, admissionMode, admit } from "../src/cli/admission";
 import { type Admission, type Host, RECENT_MS, SETTLE_MS, fileHost, processStart } from "../src/cli/gate";
 import { tempDir } from "./fixture";

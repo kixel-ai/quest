@@ -1,10 +1,10 @@
 // Fails a test that spends more than CPU_BUDGET_MS of CPU, counting its hooks and the processes it
 // spawned and waited for. A wall-clock limit would instead measure the host's load, so the wall
-// timeout in vitest.config.ts only catches a test awaiting what never comes.
+// timeout in scripts/test.ts only catches a test awaiting what never comes.
 
 import { readFileSync } from "node:fs";
 
-import { afterEach, beforeEach } from "vitest";
+import { afterEach, beforeEach } from "bun:test";
 
 /** The CPU one test may spend, five times the 2 s a test should stay under (the heaviest: 1.6 s on Linux, 2026-11-28). */
 const CPU_BUDGET_MS = 10_000;

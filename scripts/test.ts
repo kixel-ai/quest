@@ -1,0 +1,53 @@
+// Runs the test suite as `bun run test`, forwarding its arguments to `bun test`, such as
+// `--changed=origin/main`, `-t <name>`, or file paths. Bun's own `--parallel` runs each file in a
+// worker process, one test at a time, so test/budget.ts's per-process CPU stays exact.
+//
+// Bun has no global setup, so this runner marks the run and sweeps what tests leak: the scopes of
+// test/scopes.ts and the land fixers of test/fixers.ts, including when it is signalled.
+//
+// `test/live` runs the real agent CLIs on the user's logins, so it runs only with QUEST_LIVE=1, and alone
+// (`just review-sandbox`). A reviewer turn takes minutes; its timeout only bounds a hung CLI.
+
+import { spawn } from "node:child_process";
+
+import fixers from "../test/fixers";
+import scopes from "../test/scopes";
+
+const live = process.env.QUEST_LIVE === "1";
+
+const given = process.argv.slice(2);
+
+// A live run selects only the live file: Bun treats each positional argument as one more path to run, which would
+// add unit tests to a run on the user's logins. Only a name filter can narrow it.
+const filter =
+	(given.length === 2 && ["-t", "--test-name-pattern"].includes(given[0])) ||
+	(given.length === 1 && given[0].startsWith("--test-name-pattern="));
+if (live && given.length > 0 && !filter)
+	throw new Error("a live run takes only `-t <name>`, such as `just review-sandbox -t codex`");
+
+const args = live
+	? ["--timeout", String(30 * 60_000), "test/live/", ...given]
+	: [
+			"--parallel",
+			// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
+			// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
+			"--timeout",
+			String(5 * 60_000),
+			"--path-ignore-patterns",
+			"test/live/**",
+			...given,
+		];
+
+const teardowns = live ? [] : [await scopes(), fixers()];
+let code = 1;
+try {
+	const child = spawn(process.execPath, ["test", ...args], { stdio: "inherit" });
+	code = await new Promise<number>((resolve, reject) => {
+		child.once("error", reject);
+		// A signalled child has no code: fail the run.
+		child.once("close", (status) => resolve(status ?? 1));
+	});
+} finally {
+	for (const teardown of teardowns) await teardown?.();
+}
+process.exit(code);

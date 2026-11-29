@@ -109,7 +109,7 @@ contend() {
     for ((i = 0; i < suites; i++)); do
         read -r begin admitted end status <"$work/tree.$i/result"
         ((status == 0)) || failed=$((failed + 1))
-        timeouts=$((timeouts + $(grep -c 'timed out in [0-9]*ms' "$work/tree.$i/log" || true)))
+        timeouts=$((timeouts + $(grep -c 'this test timed out after [0-9]*ms' "$work/tree.$i/log" || true)))
         waits+=($((admitted - begin)))
         runs+=($((end - admitted)))
         ((end < last)) || last=$end
@@ -120,7 +120,7 @@ contend() {
         END { printf "makespan_ms=%d peak_load1=%s peak_cpu_psi10=%s min_mem_available_gib=%.1f\n", span, l, p, m / 2^20 }' \
         "$work/samples"
     # The tests that failed most often, with how many suites they failed in.
-    grep -h '^ *FAIL ' "$work"/tree.*/log | sed 's/^ *//' | sort | uniq -c | sort -rn | head -n 10 || true
+    grep -h '^(fail) ' "$work"/tree.*/log | sed 's/ \[[0-9.]*ms\]$//' | sort | uniq -c | sort -rn | head -n 10 || true
 }
 
 case ${1:-} in

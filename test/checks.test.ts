@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { checksState, contextOutcome, currentContexts, latestContexts, type WorkflowRun } from "../src/github/checks";
 

@@ -1,5 +1,5 @@
 // The land daemons delete their finished logs after the retention window, never one a record still reads.
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,7 +57,11 @@ test("prunes expired logs of both daemons and keeps every cited or unrelated fil
 		write(join("codex-repro-1", "failure.log"));
 		mkdirSync(join(state, "batch-1730000000004-5.log"));
 
-		expect(pruneLogs(state, now, (message) => expect.fail(message)).sort()).toEqual([...gone].sort());
+		expect(
+			pruneLogs(state, now, (message) => {
+				throw new Error(message);
+			}).sort(),
+		).toEqual([...gone].sort());
 		const left = readdirSync(state);
 		for (const name of gone) expect(left).not.toContain(name);
 		for (const name of [

@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterAll, afterEach, expect } from "vitest";
+import { afterAll, afterEach, expect } from "bun:test";
 
 import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../src/core";
 import { type Output, main } from "../src/cli/main";
@@ -68,9 +68,18 @@ Another quest.
 `;
 
 const dirs: string[] = [];
-afterEach(() => {
+const closers: (() => Promise<void>)[] = [];
+// One hook runs both lists in order: Bun runs a file's after-hooks in registration order, so separate hooks
+// could not make a process exit before its directory is removed and before the CPU budget (test/budget.ts) samples.
+afterEach(async () => {
+	for (const close of closers.splice(0)) await close();
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+/** Runs `close` when the test ends, before its temporary directories are removed. */
+export function onTestEnd(close: () => Promise<void>): void {
+	closers.push(close);
+}
 
 /** A fresh temporary directory, removed after the test, by its real path as Git and Cargo name it. */
 export function tempDir(): string {

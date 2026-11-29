@@ -30,10 +30,6 @@ Implementation notes:
 
 Tests: verify a clean second run hits the local task cache on every cacheable task; a `quest/`-only edit skips `test`, `tsc`, and both `lifecycle-*` tasks in both `just check` and `just test` and finishes in ~1–3s; edits to `docs/context.md`, `scripts/executable.mjs`, and `assets/skills/**` trigger `test`, `lifecycle-js`, and `quest-check` respectively; a `src/` edit runs typechecks, linters, tests, and both lifecycle checks in parallel; `--all` runs every gate task; both `just check` and `just test` still work without `nix` on `PATH`; and `just check`, `just test`, and `nix flake check` pass.
 
-## Required
-
-- [Migrate quest's test suite to bun test and split giant test files](/quest/m0/fast-check/bun-test.md) - settles the test runner and parallel file layout before wiring tasks into `quest.toml` and `queue-build.yml`
-
 ## Related
 
 - [Unified Nix-backed CI runner, flake helper, and shared workflows](/quest/m0/ci/README.md) - validates `quest run --tier gate` on a real repository

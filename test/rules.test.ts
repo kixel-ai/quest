@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "bun:test";
 
 import { CHECKED_CONTEXT, RULES, USER_ASKED, broken } from "../src/cli/rules";
 import { CONTEXT } from "../src/cli/skills";

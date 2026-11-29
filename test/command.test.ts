@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { COMMAND_LIMIT, argvName, commandName, isCommandName } from "../src/core";
 import { runs } from "../src/cli/program";

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { landingCheck } from "../src/cli/landed";
 import { Tree, initRepository, tempDir } from "./fixture";

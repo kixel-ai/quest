@@ -16,7 +16,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../src/cli/supervise";
 import { GitHub, mergedHolds } from "../src/github/client";
 import { REFERENCE_LINE } from "../src/core";
@@ -24,6 +24,7 @@ import { main } from "../src/cli/main";
 import { Worktrees, canonical, derivedDefaults, diskUsage } from "../src/cli/worktree";
 import { claudeHook } from "../src/cli/worktree-hook";
 import { initRepository, run, template } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const source = dirname(dirname(fileURLToPath(import.meta.url)));
 const roots: string[] = [];
@@ -75,7 +76,7 @@ function deadOwner() {
 	return { host: hostname(), pid: spawnSync(process.execPath, ["-e", ""]).pid!, start: "0" };
 }
 afterEach(() => {
-	vi.unstubAllEnvs();
+	unstubAllEnvs();
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -333,7 +334,7 @@ describe("worktrees", () => {
 	});
 	it("initializes nested submodules before returning a new checkout and preserves them on restore", async () => {
 		const { root, repo, worktrees } = fixture();
-		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const inner = repository(join(root, "inner"));
 		const sub = repository(join(root, "sub"));
 		git(sub, "submodule", "add", "--quiet", inner, "nested/inner");
@@ -414,16 +415,16 @@ describe("worktrees", () => {
 	});
 	it("ignores inherited Git location variables that select a submodule", async () => {
 		const { root, repo, worktrees } = fixture();
-		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
 		git(repo, "submodule", "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		const module = join(repo, "sub");
 		// A Git hook or `git submodule foreach` running the session exports these for the submodule.
 		const store = git(module, "rev-parse", "--absolute-git-dir");
-		vi.stubEnv("GIT_DIR", store);
-		vi.stubEnv("GIT_WORK_TREE", module);
-		vi.stubEnv("GIT_INDEX_FILE", join(store, "index"));
+		stubEnv("GIT_DIR", store);
+		stubEnv("GIT_WORK_TREE", module);
+		stubEnv("GIT_INDEX_FILE", join(store, "index"));
 		const path = (await claudeHook(
 			{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: module, name: "agent-located" },
 			worktrees,
@@ -441,7 +442,7 @@ describe("worktrees", () => {
 	});
 	it("charges cloned module stores and keeps one that serves another worktree", async () => {
 		const { root, repo, worktrees } = fixture();
-		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
 		// Incompressible, so the module store holds about as much as the checked-out file.
 		writeFileSync(join(sub, "blob"), randomBytes(1 << 20));
@@ -472,7 +473,7 @@ describe("worktrees", () => {
 	});
 	it("records remotely fetched module pins and tags outside the branch-prune namespace", async () => {
 		const { root, repo, worktrees } = fixture();
-		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
 		git(sub, "commit", "--allow-empty", "-m", "published pin");
 		const pin = git(sub, "rev-parse", "HEAD");
@@ -493,7 +494,7 @@ describe("worktrees", () => {
 	});
 	it("keeps a partly initialized creation charged and gives recovery advice for its lock and submodules", async () => {
 		const { root, repo, worktrees } = fixture();
-		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
 		git(repo, "submodule", "add", "--quiet", sub, "first");
 		git(repo, "submodule", "add", "--quiet", sub, "second");
@@ -511,7 +512,7 @@ describe("worktrees", () => {
 	});
 	it("keeps nested submodule files and commits, including branches whose HEAD is back at the pin", async () => {
 		const { root, repo, worktrees } = fixture();
-		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const inner = repository(join(root, "inner"));
 		const sub = repository(join(root, "sub"));
 		git(sub, "submodule", "add", "--quiet", inner, "nested/inner");
@@ -686,7 +687,7 @@ describe("worktrees", () => {
 	});
 	it("wires capacity, reservation, scratch, stop, and removal through the command line", async () => {
 		const { repo, home } = fixture();
-		vi.stubEnv("QUEST_WORKTREE_HOME", home);
+		stubEnv("QUEST_WORKTREE_HOME", home);
 		expect(run("worktree", "create", "cli", "--root", repo).code).toBe(2);
 		expect(run("worktree", "capacity", "0").code).toBe(2);
 		let created = "";
@@ -867,7 +868,7 @@ describe("supervised runs", () => {
 		"fails explicitly without a supported backend",
 		async () => {
 			const { repo, home } = fixture();
-			vi.stubEnv("QUEST_WORKTREE_HOME", home);
+			stubEnv("QUEST_WORKTREE_HOME", home);
 			expect(
 				await main(["--root", repo, "worktree", "create", "cli", "--reserve", "10000000"], {
 					stdout: () => {},

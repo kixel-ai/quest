@@ -17,7 +17,8 @@ import {
 import { constants, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import * as fs from "node:fs";
+import { afterEach, describe, expect, mock, test, vi } from "bun:test";
 import {
 	admit,
 	alive,
@@ -51,24 +52,7 @@ import { argumentBoundary, main } from "../src/cli/main";
 import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../src/cli/supervise";
 import { readWaits } from "../src/cli/waits";
 import { created, onTerminal, run, signalled, tempDir } from "./fixture";
-
-// Linux reports a /proc read that races a process's exit as ESRCH rather than ENOENT, so fail
-// one process's stat read with either code, without timing.
-const racing = vi.hoisted(() => ({ read: undefined as { path: string; code: string } | undefined }));
-vi.mock("node:fs", async (importOriginal) => {
-	const fs = await importOriginal<typeof import("node:fs")>();
-	return {
-		...fs,
-		readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
-			if (racing.read && args[0] === racing.read.path) {
-				throw Object.assign(new Error(`${racing.read.code}: no such process, read`), {
-					code: racing.read.code,
-				});
-			}
-			return fs.readFileSync(...args);
-		},
-	};
-});
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const GiB = 2 ** 30;
 
@@ -87,7 +71,7 @@ const me = { pid: process.pid, start: processStart(process.pid) };
 /** What a ledger file keeps of `me`: JSON drops a start that Windows cannot read. */
 const recorded = Object.fromEntries(Object.entries(me).filter(([, value]) => value !== undefined));
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => unstubAllEnvs());
 
 test("limits derive from the host's CPUs and memory", () => {
 	// The host-wide load average is compared with every host CPU, not the
@@ -1041,25 +1025,25 @@ test("a command runs in place with the given environment and its exact exit stat
 
 test("a nested gate runs at once and keeps the exact exit status", async () => {
 	// A gated recipe that calls another one must not wait for admission twice.
-	vi.stubEnv("QUEST_GATE_ADMITTED", "1");
+	stubEnv("QUEST_GATE_ADMITTED", "1");
 	expect(await gate([process.execPath, "-e", "process.exit(23)"])).toBe(23);
 });
 
 test("a priority gate schedules mbx at normal priority unless the command sets its own", async () => {
-	vi.stubEnv("QUEST_GATE_ADMITTED", "1");
-	vi.stubEnv("QUEST_GATE_PRIORITY", undefined);
-	vi.stubEnv("MBX_SCHEDULER_PRIORITY", undefined);
+	stubEnv("QUEST_GATE_ADMITTED", "1");
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	stubEnv("MBX_SCHEDULER_PRIORITY", undefined);
 	const exits = "process.exit({ normal: 3, low: 4 }[process.env.MBX_SCHEDULER_PRIORITY] ?? 5)";
 	expect(await gate([process.execPath, "-e", exits])).toBe(5);
-	vi.stubEnv("QUEST_GATE_PRIORITY", "1");
+	stubEnv("QUEST_GATE_PRIORITY", "1");
 	expect(await gate([process.execPath, "-e", exits])).toBe(3);
-	vi.stubEnv("MBX_SCHEDULER_PRIORITY", "low");
+	stubEnv("MBX_SCHEDULER_PRIORITY", "low");
 	expect(await gate([process.execPath, "-e", exits])).toBe(4);
 });
 
 // Bun 1.4.2 marked the gate's own piped output O_NONBLOCK, a flag its command shares, and uv
 // aborts on the EAGAIN that follows (astral-sh/uv#22170). Bun 1.4.4 clears it before spawning.
-test.runIf(process.platform === "linux")("a gated command's piped output blocks", () => {
+test.if(process.platform === "linux")("a gated command's piped output blocks", () => {
 	const O_NONBLOCK = 0o4000;
 	const fds = ["/proc/self/fdinfo/1", "/proc/self/fdinfo/2"];
 	const result = spawnSync(process.execPath, [config, bin, "gate", "--", "grep", "-h", "^flags:", ...fds], {
@@ -1385,7 +1369,7 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 	});
 });
 
-describe.runIf(process.platform === "linux")("a systemd scope", () => {
+describe.if(process.platform === "linux")("a systemd scope", () => {
 	test("also stops a descendant that left its process group", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
 		expect(await scoped(command, process.env, cancellation().cancel)).toBe(3);
@@ -1462,7 +1446,7 @@ describe.runIf(process.platform === "linux")("a systemd scope", () => {
 		const unit = `quest-gate-${randomUUID()}.scope`;
 		const { stop, cancel } = cancellation();
 		const tick = () => new Promise((resolve) => setImmediate(resolve));
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.useFakeTimers();
 		try {
 			let settled = false;
 			const result = measuredRun(unit, process.cwd(), ["/bin/sh", "-c", "exit 0"], {
@@ -1574,7 +1558,7 @@ async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) =
 	return JSON.parse(readFileSync(result, "utf8"));
 }
 
-describe.runIf(process.platform === "linux")("a gate inside a Quest scope", () => {
+describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 	test("runs its command in a background scope beside the enclosing one", async () => {
 		const report = await insideScope((command, env) => scoped(command, env, cancellation().cancel), true);
 		expect(report).toMatchObject({ kind: "scope", status: 7, stopped: true, removed: true });
@@ -1695,10 +1679,27 @@ function detached(dir: string, rest: string) {
 	};
 }
 
-describe.runIf(process.platform === "linux")("a process that exits while its stat is read", () => {
+// Linux reports a /proc read that races a process's exit as ESRCH rather than ENOENT, so fail
+// one process's stat read with either code, without timing. Bun applies a module mock to the modules that
+// already imported `node:fs`, which a spy on its exports does not reach.
+const racing: { read?: { path: string; code: string } } = {};
+const realFs = { ...fs };
+mock.module("node:fs", () => ({
+	...realFs,
+	default: realFs,
+	readFileSync: (...args: Parameters<typeof realFs.readFileSync>) => {
+		if (racing.read && args[0] === racing.read.path)
+			throw Object.assign(new Error(`${racing.read.code}: no such process, read`), { code: racing.read.code });
+		return realFs.readFileSync(...args);
+	},
+}));
+
+describe.if(process.platform === "linux")("a process that exits while its stat is read", () => {
 	const pid = 4242;
 	const identity = { host: hostname(), pid, start: "1" };
-	afterEach(() => (racing.read = undefined));
+	afterEach(() => {
+		racing.read = undefined;
+	});
 
 	test.each(["ENOENT", "ESRCH"])("reads as gone when the stat read fails with %s", (code) => {
 		racing.read = { path: `/proc/${pid}/stat`, code };
@@ -1783,7 +1784,7 @@ test("the checkout's Bun config hands a gated command no .env files from its dir
 	expect(seen).not.toHaveProperty("LEAK");
 });
 
-describe.runIf(process.platform === "win32")("a job object", () => {
+describe.if(process.platform === "win32")("a job object", () => {
 	test("is the gate's owner outside an admitted command", () => {
 		expect(owner({})).toEqual({ run: job });
 	});
@@ -1855,7 +1856,7 @@ test.skipIf(process.platform === "win32")("a signal is left to reach the child w
 	expect(forwards(AbortSignal.abort("SIGTERM"), false)).toBe(true);
 	// The group owner, and a Quest scope's owner, deliver each to everything they hold.
 	for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) expect(forwards(AbortSignal.abort(name), true)).toBe(false);
-	vi.stubEnv("QUEST_GATE_GROUP", "1");
+	stubEnv("QUEST_GATE_GROUP", "1");
 	expect(forwards(AbortSignal.abort("SIGTERM"))).toBe(false);
 	// pid (comm with spaces) state ppid pgrp session tty_nr tpgid ...
 	expect(foregroundStat("42 (a ) b) S 1 42 42 34816 42 4194560")).toBe(true);
@@ -1865,7 +1866,7 @@ test.skipIf(process.platform === "win32")("a signal is left to reach the child w
 	expect(statProcess("42 (a ) b) S 1 7 42 34816 42 4194560")).toEqual({ name: "a ) b", group: "7" });
 });
 
-test.runIf(process.platform === "linux")("a terminal Ctrl-C reaches the gated command once", async () => {
+test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated command once", async () => {
 	const child = join(tempDir(), "child.js");
 	writeFileSync(
 		child,
@@ -1904,7 +1905,7 @@ test("the gated command keeps its own flags, even ones Quest also parses", () =>
 
 test("global options after gate keep working", async () => {
 	expect(run("gate", "--version").stdout).toMatch(/^quest /);
-	vi.stubEnv("QUEST_GATE_ADMITTED", "1");
+	stubEnv("QUEST_GATE_ADMITTED", "1");
 	const out = { stdout: () => {}, stderr: () => {} };
 	expect(await main(["gate", "--root", ".", process.execPath, "-e", "process.exit(5)"], out)).toBe(5);
 });
@@ -1932,9 +1933,9 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 
 	/** An outermost gate recording to `file`. */
 	function outermost(file: string) {
-		vi.stubEnv("QUEST_GATE_ADMITTED", undefined);
-		vi.stubEnv("QUEST_GATE_PRIORITY", undefined);
-		vi.stubEnv("QUEST_GATE_RECORD", file);
+		stubEnv("QUEST_GATE_ADMITTED", undefined);
+		stubEnv("QUEST_GATE_PRIORITY", undefined);
+		stubEnv("QUEST_GATE_RECORD", file);
 	}
 
 	const lines = (file: string) =>
@@ -1981,8 +1982,8 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 	test("in an agent session, an outermost run logs its command, wait, run, and CPU for the session's record", async () => {
 		const state = tempDir();
 		outermost("");
-		vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-		vi.stubEnv("XDG_STATE_HOME", state);
+		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+		stubEnv("XDG_STATE_HOME", state);
 		const scoped = owner(process.env).unit !== undefined;
 		const spin = ["/bin/sh", "-c", "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done"];
 		const before = Date.now();
@@ -2007,8 +2008,8 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 	test("a nested gate records nothing, and an empty variable is unset", async () => {
 		const dir = tempDir();
 		const file = join(dir, "record.jsonl");
-		vi.stubEnv("QUEST_GATE_RECORD", file);
-		vi.stubEnv("QUEST_GATE_ADMITTED", "1");
+		stubEnv("QUEST_GATE_RECORD", file);
+		stubEnv("QUEST_GATE_ADMITTED", "1");
 		expect(await gate([process.execPath, "-e", "process.exit(5)"])).toBe(5);
 		expect(existsSync(file)).toBe(false);
 		outermost("");
@@ -2057,7 +2058,7 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 	});
 
 	// /dev/full opens for appending, then fails every write.
-	test.runIf(process.platform === "linux")(
+	test.if(process.platform === "linux")(
 		"a line it cannot write fails the gate, and a cancelled one keeps its status",
 		async () => {
 			outermost("/dev/full");

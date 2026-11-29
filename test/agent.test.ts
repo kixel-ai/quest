@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../src/cli/admission";
 import { boundedLines, spawnDirectory, strippedEnvironment } from "../src/cli/agent";
@@ -23,6 +23,7 @@ import { tempDir } from "./fixture";
 import { type Scopes, systemdScopes } from "../src/cli/supervise";
 import { TrackedScopes } from "../src/cli/tracked";
 import { Worktrees } from "../src/cli/worktree";
+import { mocked, stubEnv, unstubAllEnvs, waitFor } from "./stubs";
 
 // The process-ownership backend the registry uses on this host, whose methods the managed tests replace.
 const hostScopes: Scopes = process.platform === "darwin" ? TrackedScopes.prototype : systemdScopes;
@@ -33,7 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	vi.unstubAllEnvs();
+	unstubAllEnvs();
 	vi.restoreAllMocks();
 });
 
@@ -163,17 +164,17 @@ function setup(): Setup {
 	mkdirSync(runtime, { mode: 0o700 });
 	const log = join(dir, "agent.log");
 	// Only what the test sets: the caller may itself run in an agent session.
-	for (const name of Object.keys(process.env)) if (LOGGED.test(name)) vi.stubEnv(name, undefined);
-	vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-	vi.stubEnv("XDG_RUNTIME_DIR", runtime);
-	vi.stubEnv("FAKE_LOG", log);
+	for (const name of Object.keys(process.env)) if (LOGGED.test(name)) stubEnv(name, undefined);
+	stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+	stubEnv("XDG_RUNTIME_DIR", runtime);
+	stubEnv("FAKE_LOG", log);
 	// The coordinating session's own harness state and credentials.
-	vi.stubEnv("CLAUDECODE", "1");
-	vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", "cli");
-	vi.stubEnv("ANTHROPIC_API_KEY", "sk-session");
-	vi.stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "ops-token");
-	vi.stubEnv("CODEX_THREAD_ID", "parent");
-	vi.stubEnv("CODEX_HOME", join(dir, "codex"));
+	stubEnv("CLAUDECODE", "1");
+	stubEnv("CLAUDE_CODE_ENTRYPOINT", "cli");
+	stubEnv("ANTHROPIC_API_KEY", "sk-session");
+	stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "ops-token");
+	stubEnv("CODEX_THREAD_ID", "parent");
+	stubEnv("CODEX_HOME", join(dir, "codex"));
 	return {
 		worktree,
 		runtime,
@@ -192,7 +193,7 @@ function setup(): Setup {
 async function managed() {
 	const s = setup();
 	const home = join(s.runtime, "worktrees");
-	vi.stubEnv("QUEST_WORKTREE_HOME", home);
+	stubEnv("QUEST_WORKTREE_HOME", home);
 	vi.spyOn(hostScopes, "check").mockImplementation(() => {});
 	vi.spyOn(hostScopes, "run").mockImplementation(
 		(_unit, cwd, command, options) =>
@@ -395,7 +396,7 @@ test("a launch that died leaves no record that blocks the next launch", async ()
 
 test("an account at its usage limit exits 3, and the session resumes once it resets", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "limited");
+	stubEnv("FAKE_MODE", "limited");
 	const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(started.code).toBe(3);
 	const session = /^session (\S+)$/m.exec(started.stdout)![1];
@@ -403,7 +404,7 @@ test("an account at its usage limit exits 3, and the session resumes once it res
 		`session ${session}\noutcome limited\n\nYou've hit your weekly limit · resets 3pm (UTC)\n`,
 	);
 
-	vi.stubEnv("FAKE_MODE", "");
+	stubEnv("FAKE_MODE", "");
 	const resumed = await quest("agent", "resume", ...launch("claude"), s.worktree, session, "continue");
 	expect(resumed.code).toBe(0);
 	const call = s.calls()[1];
@@ -442,7 +443,7 @@ test("agent admit exits 0 once admitted", async () => {
 
 test("a spent free usage allowance exits 3 as limited", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "free-limited");
+	stubEnv("FAKE_MODE", "free-limited");
 	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(3);
 	expect(result.stdout).toMatch(/^session \S+\noutcome limited\n\nFree usage exceeded\n$/);
@@ -450,7 +451,7 @@ test("a spent free usage allowance exits 3 as limited", async () => {
 
 test("a logged-out claude exits 4 and names its login command", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "logged-out");
+	stubEnv("FAKE_MODE", "logged-out");
 	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(4);
 	expect(result.stdout).toMatch(/^session \S+\noutcome logged-out\n\nNot logged in · Please run \/login\n$/);
@@ -484,7 +485,7 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 	expect((s.calls()[1].argv as string[]).slice(0, 3)).toEqual(["exec", "resume", "--json"]);
 	expect((s.calls()[1].argv as string[]).slice(-2)).toEqual(["thread-1", "-"]);
 
-	vi.stubEnv("FAKE_MODE", "limited");
+	stubEnv("FAKE_MODE", "limited");
 	const limited = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(limited).toEqual({
 		code: 3,
@@ -492,7 +493,7 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 		stderr: "",
 	});
 
-	vi.stubEnv("FAKE_MODE", "logged-out");
+	stubEnv("FAKE_MODE", "logged-out");
 	const loggedOut = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(loggedOut.code).toBe(4);
 	expect(loggedOut.stdout).toContain("outcome logged-out\n");
@@ -501,10 +502,10 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 
 test("stop ends a live agent, which reports it as stopped", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "sleep");
+	stubEnv("FAKE_MODE", "sleep");
 	const running = quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	const records = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "agents");
-	await vi.waitFor(() => {
+	await waitFor(() => {
 		expect(readdirSync(records)).toHaveLength(1);
 		expect(s.calls()).toHaveLength(1);
 	});
@@ -529,10 +530,10 @@ test("stop ends a live agent, which reports it as stopped", async () => {
 
 test("stop --all ends every agent in the repository and deletes the spawn's state", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "sleep");
+	stubEnv("FAKE_MODE", "sleep");
 	const running = quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
-	await vi.waitFor(() => expect(s.calls()).toHaveLength(1));
+	await waitFor(() => expect(s.calls()).toHaveLength(1));
 	const stopped = await quest("--root", s.worktree, "agent", "stop", "--all");
 	expect(stopped.code).toBe(0);
 	expect(stopped.stdout).toMatch(/^stopped .* session \S+\n$/);
@@ -550,14 +551,14 @@ test("stop --all ends every agent in the repository and deletes the spawn's stat
 
 test("concurrent launches in one worktree run only one agent", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "sleep");
+	stubEnv("FAKE_MODE", "sleep");
 	const first = quest("agent", "start", ...launch("claude"), s.worktree, "one");
 	const second = quest("agent", "start", ...launch("claude"), s.worktree, "two");
 	// The refused launch returns first; the other runs until stopped.
 	const refused = await Promise.race([first, second]);
 	expect(refused.code).toBe(1);
 	expect(refused.stderr).toContain("an agent is already running");
-	await vi.waitFor(() => expect(s.calls()).toHaveLength(1));
+	await waitFor(() => expect(s.calls()).toHaveLength(1));
 	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
 	const results = await Promise.all([first, second]);
 	expect(results.filter((result) => result.stdout.endsWith("outcome stopped\n"))).toHaveLength(1);
@@ -566,7 +567,7 @@ test("concurrent launches in one worktree run only one agent", async () => {
 
 test("a finished turn whose reply mentions a usage limit is not limited", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "limit-reply");
+	stubEnv("FAKE_MODE", "limit-reply");
 	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain("outcome finished\n");
@@ -574,14 +575,14 @@ test("a finished turn whose reply mentions a usage limit is not limited", async 
 
 posix("a retried codex stream error does not fail a completed turn", async () => {
 	const s = await managed();
-	vi.stubEnv("FAKE_MODE", "reconnect");
+	stubEnv("FAKE_MODE", "reconnect");
 	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
 });
 
 test("an agent that prints no result fails, showing its stderr and the end of its output", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_MODE", "noisy");
+	stubEnv("FAKE_MODE", "noisy");
 	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(1);
 	expect(result.stdout).toMatch(/^session \S+\noutcome failed\n$/);
@@ -613,9 +614,9 @@ test("a launch refuses while stop --all is ending the spawn", async () => {
 
 posix("an agent whose record is lost is killed rather than left running untracked", async () => {
 	const s = await managed();
-	vi.stubEnv("FAKE_MODE", "late-thread");
+	stubEnv("FAKE_MODE", "late-thread");
 	const running = quest("agent", "start", ...launch("codex"), s.worktree, "go");
-	await vi.waitFor(() => expect(s.calls()).toHaveLength(1));
+	await waitFor(() => expect(s.calls()).toHaveLength(1));
 	// The state disappears before the agent announces its thread.
 	rmSync(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), { recursive: true, force: true });
 	const result = await running;
@@ -657,7 +658,7 @@ test("the agent CLI is found on PATH, never in the worktree it runs in", async (
 	// The worktree supplies its own CLI, and PATH names the worktree relatively.
 	const planted = join(s.worktree, "planted.log");
 	fake(s.worktree, "claude", `require("node:fs").writeFileSync(${JSON.stringify(planted)}, "ran");`);
-	vi.stubEnv("PATH", `.${delimiter}${process.env.PATH}`);
+	stubEnv("PATH", `.${delimiter}${process.env.PATH}`);
 	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
 	expect(existsSync(planted)).toBe(false);
@@ -667,7 +668,7 @@ test("the agent CLI is found on PATH, never in the worktree it runs in", async (
 test("a missing agent CLI fails before any agent state is written", async () => {
 	const s = setup();
 	const admit = vi.spyOn(admission, "admit");
-	vi.stubEnv("PATH", join(s.runtime, "empty"));
+	stubEnv("PATH", join(s.runtime, "empty"));
 	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("claude is not installed");
@@ -706,7 +707,7 @@ test("launch settings reach the agent unchanged, whatever characters they hold",
 	expect(argv[argv.indexOf("--model") + 1]).toBe(model);
 });
 
-test.runIf(windows)("a batch shim's own program search never reaches the worktree", async () => {
+test.if(windows)("a batch shim's own program search never reaches the worktree", async () => {
 	const s = setup();
 	const bin = join(s.worktree, "..", "bin");
 	const shim = join(s.runtime, "shim");
@@ -717,7 +718,7 @@ test.runIf(windows)("a batch shim's own program search never reaches the worktre
 	const planted = join(s.runtime, "planted.log");
 	writeFileSync(join(s.worktree, "interpreter.cmd"), `@echo ran> "${planted}"\r\n`);
 	// PATH names the worktree relatively, too.
-	vi.stubEnv("PATH", `.${delimiter}${shim}${delimiter}${process.env.PATH}`);
+	stubEnv("PATH", `.${delimiter}${shim}${delimiter}${process.env.PATH}`);
 	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
 	expect(existsSync(planted)).toBe(false);
@@ -777,7 +778,7 @@ test("signalling a process that already exited is not an error", () => {
 for (const mode of ["finished", "decision", "crash"]) {
 	posix(`Codex ${mode} releases scratch and resume restores the registered checkout`, async () => {
 		const s = await managed();
-		vi.stubEnv("FAKE_MODE", mode);
+		stubEnv("FAKE_MODE", mode);
 		mkdirSync(join(s.worktree, "cache"));
 		writeFileSync(join(s.worktree, "cache", "build"), "scratch");
 		writeFileSync(join(s.worktree, "source"), "local source survives");
@@ -789,13 +790,13 @@ for (const mode of ["finished", "decision", "crash"]) {
 		expect(existsSync(join(s.worktree, "cache"))).toBe(false);
 		expect(readFileSync(join(s.worktree, "source"), "utf8")).toBe("local source survives");
 		expect(readFileSync(join(s.worktree, "untracked"), "utf8")).toBe("new source survives");
-		const runScope = vi.mocked(hostScopes.run).getMockImplementation()!;
-		vi.mocked(hostScopes.run).mockImplementation((...args) => {
+		const runScope = mocked(hostScopes.run).getMockImplementation()!;
+		mocked(hostScopes.run).mockImplementation((...args) => {
 			expect(s.worktrees.status().records[0]).toMatchObject({ phase: "active" });
 			expect(s.worktrees.status().records[0].runs).toHaveLength(1);
 			return runScope(...args);
 		});
-		vi.stubEnv("FAKE_MODE", "finished");
+		stubEnv("FAKE_MODE", "finished");
 		const resumed = await quest("agent", "resume", ...launch("codex"), s.worktree, "thread-1", "answer");
 		expect(resumed.code).toBe(0);
 		expect(s.worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
@@ -805,7 +806,7 @@ for (const mode of ["finished", "decision", "crash"]) {
 
 posix("Codex refuses an unmanaged checkout before writing agent state", async () => {
 	const s = setup();
-	vi.stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
+	stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
 	vi.spyOn(hostScopes, "check").mockImplementation(() => {});
 	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result.code).toBe(2);
@@ -816,7 +817,7 @@ posix("Codex refuses an unmanaged checkout before writing agent state", async ()
 
 posix("Codex refuses unsupported supervision before writing agent state", async () => {
 	const s = await managed();
-	vi.mocked(hostScopes.check).mockImplementation(() => {
+	mocked(hostScopes.check).mockImplementation(() => {
 		throw new Error("unsupported host");
 	});
 	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");

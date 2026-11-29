@@ -12,12 +12,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, vi } from "vitest";
+import { test } from "bun:test";
 
 import { type Output, main } from "../src/cli/main";
 import { grokUnconfinable, sessionFile } from "../src/cli/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
+import { stubEnv } from "./stubs";
 
 /** The Kixel Quest every review run posts to, signed in by `setup`. */
 export const KIXEL = "https://kixel.example";
@@ -480,8 +481,8 @@ export function setup(host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECOD
 
 	const log = join(dir, "calls");
 	mkdirSync(log);
-	vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
-	vi.stubEnv("FAKE_LOG", log);
+	stubEnv("PATH", `${bin}:${process.env.PATH}`);
+	stubEnv("FAKE_LOG", log);
 	// The session's own profile would change the logged-out errors.
 	const unset = [
 		...HOST_CREDENTIALS,
@@ -510,16 +511,16 @@ export function setup(host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECOD
 		"FAKE_UNCONFINED",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
-		vi.stubEnv(name, undefined);
+		stubEnv(name, undefined);
 	}
 	// Every run that records posts to Kixel Quest, so the host is signed in.
 	const config = join(dir, "config");
-	vi.stubEnv("XDG_CONFIG_HOME", config);
-	vi.stubEnv("QUEST_KIXEL_URL", KIXEL);
-	vi.stubEnv("QUEST_FORGE", undefined);
+	stubEnv("XDG_CONFIG_HOME", config);
+	stubEnv("QUEST_KIXEL_URL", KIXEL);
+	stubEnv("QUEST_FORGE", undefined);
 	writeTokens({ XDG_CONFIG_HOME: config }, { [KIXEL]: "secret" });
-	if (host === "CLAUDECODE") vi.stubEnv("CLAUDECODE", "1");
-	if (host === "CODEX_THREAD_ID") vi.stubEnv("CODEX_THREAD_ID", "parent");
+	if (host === "CLAUDECODE") stubEnv("CLAUDECODE", "1");
+	if (host === "CODEX_THREAD_ID") stubEnv("CODEX_THREAD_ID", "parent");
 	// Only whole calls: a fake's unfinished write stays a .tmp file.
 	const read = (path: string) =>
 		readdirSync(path)
