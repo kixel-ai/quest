@@ -155,10 +155,49 @@ export function signals(pull: Activity, writers: ReadonlySet<string>, carried?: 
 	return found;
 }
 
+/** An account whose push access is in question: its login, whether it is a bot, and its association with the repository. */
+export interface Account {
+	login: string;
+	bot: boolean;
+	association: unknown;
+}
+
 /**
- * Which of `logins` can push to `repository`. An author association of OWNER can; MEMBER and COLLABORATOR may only
- * read, so their permission is read; any other association cannot.
+ * Whether `account` can push to `repository`. An author association of OWNER can; MEMBER and COLLABORATOR may only
+ * read, so their permission is read; any other association, and any bot, cannot. A failed read throws, so no failure
+ * makes an account a writer.
  */
+export async function canPush(client: GitHubReader, repository: Repository, account: Account): Promise<boolean> {
+	if (account.bot) return false;
+	if (account.association === "OWNER") return true;
+	if (account.association !== "MEMBER" && account.association !== "COLLABORATOR") return false;
+	const response = await client.request(
+		`/repos/${repository.owner}/${repository.repo}/collaborators/${encodeURIComponent(account.login)}/permission`,
+		{ allow: [404] },
+	);
+	return response.status !== 404 && WRITE.includes(string(object(await response.json()).permission));
+}
+
+/** A PR author's login and whether they can push to the PR's base repository. */
+export interface Author {
+	login: string;
+	access: "write" | "read";
+}
+
+/** The access of a PR's GraphQL `author`, or null when GitHub shows none, as for a deleted account. */
+export async function authorAccess(
+	client: GitHubReader,
+	repository: Repository,
+	author: unknown,
+	association: unknown,
+): Promise<Author | null> {
+	const name = login(author);
+	if (name === null) return null;
+	const writer = await canPush(client, repository, { login: name, bot: isBot(author), association });
+	return { login: name, access: writer ? "write" : "read" };
+}
+
+/** Which of `actors` can push to `repository`. */
 async function writersOf(
 	client: GitHubReader,
 	repository: Repository,
@@ -168,17 +207,10 @@ async function writersOf(
 	const asked = new Set<string>();
 	for (const { actor, association } of actors) {
 		const name = login(actor);
-		if (name === null || isBot(actor)) continue;
-		if (association === "OWNER") writers.add(name);
-		else if ((association === "MEMBER" || association === "COLLABORATOR") && !asked.has(name)) {
-			asked.add(name);
-			const response = await client.request(
-				`/repos/${repository.owner}/${repository.repo}/collaborators/${encodeURIComponent(name)}/permission`,
-				{ allow: [404] },
-			);
-			if (response.status !== 404 && WRITE.includes(string(object(await response.json()).permission)))
-				writers.add(name);
-		}
+		const key = `${name}\0${String(association)}`;
+		if (name === null || asked.has(key)) continue;
+		asked.add(key);
+		if (await canPush(client, repository, { login: name, bot: isBot(actor), association })) writers.add(name);
 	}
 	return writers;
 }
@@ -290,4 +322,45 @@ export async function readSignals(
 /** Signals as one line each, for a refusal or a comment. */
 export function describe(found: Signal[]): string {
 	return found.map((signal) => `${signal.kind} by ${signal.author}: ${signal.text} (${signal.url})`).join("; ");
+}
+
+/**
+ * The first line of a writer's comment that picks a takeover of a contributor's PR, after the markup a decision's
+ * opening allows: `Maintainer decision: takeover`.
+ */
+export const TAKEOVER = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[^\n]*\btake ?over\b/i;
+
+/** Whether an account that can push to `repository` recorded a takeover of PR `number` in a comment. */
+export async function tookOver(client: GitHubReader, repository: Repository, number: number): Promise<boolean> {
+	const pull = (await readActivity(client, repository, [number])).get(number)!;
+	const picks = pull.comments.filter((comment) => TAKEOVER.test(String(comment.body ?? "")));
+	const writers = await writersOf(
+		client,
+		repository,
+		picks.map((comment) => ({ actor: comment.author, association: comment.authorAssociation })),
+	);
+	return picks.some((comment) => !isBot(comment.author) && writers.has(login(comment.author) ?? ""));
+}
+
+/**
+ * The author of PR `number` as the REST API shows them now, whether they are a bot and can push to `repository`, and
+ * the body they wrote. A deleted account shows as ghost, who can push nowhere.
+ */
+export async function pullAuthor(
+	client: GitHubReader,
+	repository: Repository,
+	number: number,
+): Promise<{ login: string; bot: boolean; writer: boolean; body: string }> {
+	const data = object(
+		await (await client.request(`/repos/${repository.owner}/${repository.repo}/pulls/${number}`)).json(),
+	);
+	const user = data.user == null ? {} : object(data.user);
+	const name = typeof user.login === "string" ? user.login : "ghost";
+	const bot = user.type === "Bot";
+	return {
+		login: name,
+		bot,
+		writer: await canPush(client, repository, { login: name, bot, association: data.author_association }),
+		body: typeof data.body === "string" ? data.body : "",
+	};
 }

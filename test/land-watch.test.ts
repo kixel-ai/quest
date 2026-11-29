@@ -77,6 +77,8 @@ interface Pull {
 	/** Its head branch's pushes, oldest first, in place of those its removals imply. */
 	pushes?: { sha: string; at: string }[];
 	labels?: string[];
+	/** Its author's login and association with the base, a maintainer who owns it by default. */
+	author?: { login: string; association: string; bot?: boolean };
 	/** Its reviews, threads, and comments as the signal reader reads them; none by default. */
 	activity?: Record<string, unknown>;
 	/** The accounts that post a commit status its base requires, by commit; none by default. */
@@ -469,6 +471,8 @@ function deps(world: World): GitHubDependencies {
 					number: pull.number,
 					head: { sha: headOf(world, pull) },
 					body: pull.body ?? "",
+					user: { login: pull.author?.login ?? "maintainer", type: pull.author?.bot ? "Bot" : "User" },
+					author_association: pull.author?.association ?? "OWNER",
 				});
 			}
 			const comments = /^\/repos\/upstream\/project\/issues\/(\d+)\/comments$/.exec(path);
@@ -1926,6 +1930,91 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		expect(readRemoval(state, 7)!.pick).toEqual({ by: `${APP}[bot]`, at: at(50) });
 		expect(history(state, 7)).toEqual({ pick: at(50), rounds: [] });
 		await exited(state);
+	});
+
+	test("a contributor's head is handed back unrepaired, unless a writer picked a takeover; a bot's is repaired", async () => {
+		const { repo, state, fix, context } = setup();
+		const base = repo.main();
+		const decision = "https://github.com/upstream/project/pull/6#issuecomment-1";
+		const post = (login: string, association: string, body: string, url: string, createdAt: string) => ({
+			author: { __typename: "User", login },
+			authorAssociation: association,
+			body,
+			url,
+			createdAt,
+		});
+		const comments = (...nodes: ReturnType<typeof post>[]) => ({
+			comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
+		});
+		const removed = (number: number, author: NonNullable<Pull["author"]>, activity?: Pull["activity"]): Pull => {
+			const head = repo.pull(number, { [`feature-${number}.txt`]: "new\n" });
+			return {
+				number,
+				head,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{
+						id: `R${number}`,
+						createdAt: at(5),
+						reason: "failed_checks",
+						actor: "github-merge-queue",
+						before: head,
+					},
+				],
+				author,
+				activity,
+			};
+		};
+		const stranger = { login: "stranger", association: "NONE" };
+		const pulls = [
+			removed(5, stranger),
+			// A writer's takeover pick, which a writer's later comment settled, and one a stranger wrote for themself.
+			removed(
+				6,
+				stranger,
+				comments(
+					post("maintainer", "OWNER", "Maintainer decision: takeover", decision, at(2)),
+					post("maintainer", "OWNER", `Settled in ${decision}.`, `${decision}-2`, at(3)),
+				),
+			),
+			removed(7, stranger, comments(post("stranger", "NONE", "Maintainer decision: takeover", decision, at(2)))),
+		];
+		const github = {
+			...world(
+				pulls,
+				pulls.map((pull) => ({ ...failedRun(pull.number, at(3), base), id: pull.number })),
+			),
+			origin: repo.origin,
+		};
+		github.now = Date.parse(at(6));
+		for (const pull of pulls) fix.round(pull.number, fixScript("fixed.txt"));
+		// Two fixer slots at first: 7 waits for one.
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		await exited(state, 2);
+		github.now = Date.parse(at(7));
+		const output = await watchPass(REPOSITORY, { state }, deps(github), context);
+		await exited(state);
+		github.now = Date.parse(at(8));
+		output.push(...(await watchPass(REPOSITORY, { state }, deps(github), context)));
+		expect(output.filter((line) => line.startsWith("handback"))).toEqual(["handback 5", "handback 7"]);
+		const tip = (number: number) => git(repo.origin, "rev-parse", `refs/heads/branch-${number}`);
+		for (const number of [5, 7]) {
+			expect(tip(number)).toBe(pulls.find((pull) => pull.number === number)!.head);
+			expect(github.comments[number]!.at(-1)!.body).toContain("stranger cannot push to upstream/project");
+		}
+		expect(tip(6)).not.toBe(pulls[1]!.head);
+
+		// A bot's PR is its installer's, so its repair is pushed, as for Dependabot's.
+		const bot = removed(8, { login: "renovate[bot]", association: "NONE", bot: true });
+		github.pulls.push(bot);
+		github.runs.push({ ...failedRun(8, at(8), base), id: 8 });
+		fix.round(8, fixScript("fixed.txt"));
+		github.now = Date.parse(at(10));
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		await exited(state);
+		github.now = Date.parse(at(11));
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(tip(8)).not.toBe(bot.head);
 	});
 
 	test("a failure on the base or from the runner is requeued with no flaky verdict, and one with no cause goes back", async () => {

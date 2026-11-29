@@ -369,6 +369,22 @@ test("reviewPrompt always includes shared review rules and layers repo REVIEW.md
 	expect(withRepo.indexOf("<shared-review-rules>")).toBeLessThan(withRepo.indexOf("<review-rules>"));
 });
 
+test("contributorPrompt fails a pass over a PR body it could not show in full", () => {
+	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
+	const short = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
+		login: "stranger",
+		body: "Fix.",
+	});
+	expect(short).toContain("cannot push to the base");
+	expect(short).not.toContain("which fails the pass");
+	const long = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
+		login: "stranger",
+		body: "x".repeat(20_001),
+	});
+	expect(long).toContain("The body is 20001 characters and was cut at 20000, which fails the pass.");
+	expect(long).not.toContain("x".repeat(20_001));
+});
+
 fakes("claude reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
 	// The rules travel inside the command's one double-quoted argument.

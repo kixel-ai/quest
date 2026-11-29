@@ -15,7 +15,7 @@ import {
 import { type Queued, lacksApproval, queueHead } from "../github/merge";
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "../github/review-trust";
-import { type Carried, describe, readSignals } from "../github/signals";
+import { type Carried, describe, pullAuthor, readSignals, tookOver } from "../github/signals";
 import { baseRemote, enqueue, type Entry, type LandMethod, mergeBase, type RemoteRead } from "./land";
 import { resolutionSection, type Resolution } from "./land-apply";
 import { checksSection } from "./land-checks";
@@ -148,6 +148,22 @@ const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 
 export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
 	return object((await github.graphql(PULL, { id })).node);
+}
+
+/**
+ * Refuse to push a repair to a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
+ * and the repair would requeue their head with no security pass having read it, so it goes back to its author. A bot's
+ * head, such as Dependabot's or a flaky test's disable, is its installer's, so it is repaired like any other.
+ */
+async function refuseContributor(github: GitHub, repository: string, entry: Pick<Entry, "number">): Promise<void> {
+	const [owner, repo] = repository.split("/") as [string, string];
+	const author = await pullAuthor(github, { owner, repo }, entry.number);
+	if (author.writer || author.bot) return;
+	if (await tookOver(github, { owner, repo }, entry.number)) return;
+	throw new FixerRefusal(
+		`${author.login} cannot push to ${repository}, so the fixer pushes nothing to their head, which no security pass has read: ` +
+			"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
+	);
 }
 
 /** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
@@ -698,6 +714,7 @@ async function collect(
 		try {
 			if (result.action === "fixed") {
 				if (job.published === undefined) {
+					await refuseContributor(github, job.repository, entry);
 					if (job.merged) {
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");

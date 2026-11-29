@@ -14,13 +14,23 @@ import { recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
 import { pullsFrom } from "../github/claims";
 import { object, repositoryPath } from "../github/client";
+import { pullAuthor } from "../github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "../github/review-trust";
 import { git } from "./git";
 import { contains } from "./land";
 import { requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
 import { kixelUrl, requireToken } from "./tokens";
-import { type PostedOn, type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
+import {
+	type Contributor,
+	type PostedOn,
+	type PullModels,
+	type Reviewed,
+	type Round,
+	SEVERITIES,
+	type Tally,
+	parseBase,
+} from "./review";
 
 /** The name a PR body's review record gives each reviewer's CLI. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
@@ -240,6 +250,8 @@ async function openPull(
 			hosted: boolean;
 			/** The PR's body as it is now. */
 			body(): Promise<string>;
+			/** The PR author as the forge shows them now, with their push access; throws where the forge does not say. */
+			author(): Promise<{ login: string; writer: boolean; body: string }>;
 			/** Set the `quest review` status on `head`, for its diff from the merge base `from`, or say why not. */
 			attest(status: {
 				head: string;
@@ -292,6 +304,13 @@ async function openPull(
 							await github.client.request(`${repositoryPath(repository)}/pulls/${pull.number}`)
 						).json(),
 					).body as string | null) ?? ""),
+		author: async () => {
+			if (github === null)
+				throw new Error(
+					`cannot tell whether the author of ${pull.url} can push: Kixel Quest does not report it for the repository it hosts`,
+				);
+			return pullAuthor(github.client, repository, pull.number);
+		},
 		// The status goes on the person's own token, which the land gate counts only when it can push. Another forge
 		// has no commit statuses here, and counts only a writer's post.
 		attest: async ({ head: sha, from, state, description }) => {
@@ -339,6 +358,22 @@ export async function pullOn(
 ): Promise<PostedOn | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+}
+
+/**
+ * The author and body of `branch`'s open PR into `baseRef` when the author cannot push to its base, or null when they
+ * can or the branch has no PR. Throws where the forge cannot say, so no failure makes an author a writer.
+ */
+export async function pullContributor(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<Contributor | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull) return null;
+	const { login, writer, body } = await pull.author();
+	return writer ? null : { login, body };
 }
 
 /** The URL, body, repository, and number of `branch`'s open PR into `baseRef`, or null when it has none. */

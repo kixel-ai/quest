@@ -109,7 +109,15 @@ import {
 	nextStep,
 	roundLines,
 } from "./review";
-import { type Recorded, pullBody, pullModels, pullOn, recordRounds, requirePosting } from "./review-record";
+import {
+	type Recorded,
+	pullBody,
+	pullContributor,
+	pullModels,
+	pullOn,
+	recordRounds,
+	requirePosting,
+} from "./review-record";
 import { AdviseBusyError, advise, adviceLines, unavailable } from "./advise";
 import {
 	BASH_MAX_TIMEOUT_MS,
@@ -892,7 +900,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print a pull request's head, checks, merge state, reviews, reactions, and unresolved review threads " +
 				"in one call. It reports facts; it does not decide whether the PR is ready.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, class, auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, class, auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest link-list conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
@@ -907,7 +915,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
 				"activity, which GitHub lists up to minutes late); landing-stopped is the latest exit from the merge queue, auto-merge, or " +
 				"quest land's queue, with the reason (such as merge_conflict, failed_checks, manual, or manually_disabled), " +
-				"actor, and time, until the PR enters the merge queue or auto-merge again. Then " +
+				"actor, and time, until the PR enters the merge queue or auto-merge again; author gives the PR author's login and whether they can push to " +
+				"the base, write or read (an owner, or a collaborator whose permission allows it; a bot or anyone else reads), or - when the forge does not say, " +
+				"where QUEST_FORGE=github asks GitHub; read marks a contributor's PR. Then " +
 				"a check line per failing or pending check, marked required or optional, counting only each check's latest run (by name, app, and workflow file) " +
 				"and dropping a cancelled check once a newer GitHub Actions run of its workflow exists on the head (reading the head's " +
 				"workflow runs, which needs Actions read access); a required check or workflow nothing reports prints as pending required " +
@@ -2242,6 +2252,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						posting,
+						// A PR's own build reads no forge, so it can tell no contributor.
+						contributor: own
+							? undefined
+							: (dir, base, branch) => pullContributor(dir, base, branch, github),
 						// A build that posts nothing needs no forge login, so without one it tells PRs apart by their heads.
 						...(own && {
 							identify: (dir: string, base: string, branch: string) =>
