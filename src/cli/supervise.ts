@@ -186,17 +186,21 @@ export function killable(cgroups = "/sys/fs/cgroup", self = "/proc/self/cgroup")
 
 /** SIGKILL every process in the cgroup; one already removed has none. */
 export function kill(group: string): void {
+	let fd: number;
 	try {
-		// Never create the file: a missing one means the cgroup is gone or cannot be killed.
-		const fd = openSync(join(group, "cgroup.kill"), fs.O_WRONLY);
-		try {
-			writeSync(fd, "1");
-		} finally {
-			closeSync(fd);
-		}
+		fd = openSync(join(group, "cgroup.kill"), fs.O_WRONLY);
 	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code ?? "";
-		if (!["ENOENT", "ENODEV"].includes(code) || existsSync(group)) throw error;
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENODEV" || (code === "ENOENT" && !existsSync(group))) return;
+		throw error;
+	}
+	try {
+		writeSync(fd, "1");
+	} catch (error) {
+		// Removal can deactivate the open file while the empty cgroup's directory is still visible.
+		if (!["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+	} finally {
+		closeSync(fd);
 	}
 }
 

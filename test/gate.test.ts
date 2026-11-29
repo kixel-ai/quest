@@ -1267,14 +1267,21 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 	test("killing stops a command that ignores the request", async () => {
 		const dir = tempDir();
 		const ready = join(dir, "ready");
-		const { command, pid } = descendant(dir, `trap '' TERM; : > ${JSON.stringify(ready)}; wait`);
+		const pid = join(dir, "descendant");
+		// The descendant must inherit the ignored signal so TERM cannot make wait return.
+		const command = [
+			"/bin/sh",
+			"-c",
+			`trap '' TERM; sleep 1000 & echo $! > ${quote(pid)}; : > ${quote(ready)}; wait`,
+		];
 		const { stop, kill, cancel } = cancellation();
 		const result = run(command, process.env, cancel);
 		await created(ready);
 		stop.abort("SIGTERM");
 		kill.abort();
 		expect(await result).not.toBe(0);
-		await until(() => stopped(pid()));
+		const descendantPid = Number(readFileSync(pid, "utf8"));
+		await until(() => stopped(descendantPid));
 	});
 });
 

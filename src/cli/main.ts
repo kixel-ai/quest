@@ -364,7 +364,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--base <ref>", "Diff against the merge base of HEAD and this ref")
 		.option(
 			"--os <os>",
-			`Run the tasks for this operating system, one of ${HOST.join(", ")} (repeatable; default: this host's)`,
+			`Pick tasks for ${HOST.join(", ")} (repeatable; default: this host's). Only --query accepts other operating systems`,
 			(value: string, previous: Host[]) => {
 				if (!HOST.includes(value as Host)) throw new InvalidArgumentError(`expected one of ${HOST.join(", ")}`);
 				return [...previous, value as Host];
@@ -2459,7 +2459,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Move a quest or epic and rewrite the links to it")
 		.description(
 			"Move a quest, or an epic directory and everything under it, with git mv, and rewrite every " +
-				"root-absolute link to it under quest/. The change is staged.\n\n" +
+				"root-absolute link to it under quest/. The change is staged, except edits to untracked drafts.\n\n" +
 				"Refuses the root epic and milestones, which are permanent. Refuses outside a git work tree, when " +
 				"the destination exists, and while a moved quest has a claim branch or open PR on origin, or on " +
 				"the upstream that holds origin's claims (see quest start), since the old branch would no longer name it. A " +
@@ -2485,9 +2485,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Delete a quest, or an epic and the quests under it, with git rm, and drop every Required, Related, " +
 				"or Closes entry that links to it, with any heading left empty. It also drops every Required link to a " +
 				"finished milestone, one whose directory holds no other quest and whose README has no Required left, " +
-				"and every epic's Required entry naming a quest in its own directory. The change is staged.\n\n" +
+				"and every epic's Required entry naming a quest in its own directory. The change is staged, except edits " +
+				"to untracked drafts.\n\n" +
 				"Refuses outside a git work tree. An epic is its directory or README; removing one that holds other " +
-				"quests requires -r. The root epic and milestones are permanent.\n\n" +
+				"tracked quests requires -r. The root epic and milestones are permanent. Only quest documents git " +
+				"tracks are deleted: an epic's other tracked files and its untracked drafts stay, each named on stderr, " +
+				"and an untracked draft alone is refused.\n\n" +
 				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +
 				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
 				"exits 1 if it fails.",

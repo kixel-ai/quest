@@ -424,17 +424,20 @@ under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
 that links to what it deleted, and the heading if that was the last entry.
 It also drops every `Required` link to a finished milestone, including one it
 just finished, and every epic's `Required` link to a quest in its own folder.
-Both stage the change, print one line per file (`R from -> to`, `D path`, or
-`M path`), and report on stderr any other mention of the path, such as prose
-or files outside `quest/`, without editing it. They run `quest check` on the
-result and exit 1 if it fails, for example when a quest moved into a folder
-with no README.
+Both stage the change, except edits to untracked drafts, print one line per
+file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
+mention of the path, such as prose or files outside `quest/`, without editing
+it. They run `quest check` on the result and exit 1 if it fails, for example
+when a quest moved into a folder with no README.
 
-An epic is its directory or README; removing one that holds other quests needs
-`-r`. The root and milestones are never moved or removed. `mv` refuses a
-destination that exists, and refuses to move a quest while it has a claim
-branch or open PR on `origin`, or on the upstream that holds its claims,
-since the branch would no longer name it.
+An epic is its directory or README; removing one that holds other tracked
+quests needs `-r`. The root and milestones are never moved or removed. `rm`
+deletes only the quest documents git tracks: an epic's other tracked files,
+such as designs, and its untracked drafts stay and are named on stderr, and it
+refuses an untracked draft on its own. `mv` refuses a destination that exists,
+and refuses to move a quest while it has a claim branch or open PR on
+`origin`, or on the upstream that holds its claims, since the branch would no
+longer name it.
 Neither command touches branches or PRs.
 
 ## Merge quest lists
@@ -949,7 +952,10 @@ Each pick starts with an enqueue, by a writer or by the App, as when a
 workflow enqueues Dependabot's PRs with the App's token. An App enqueue of a
 head the watcher itself put back in the queue continues the watcher's pick
 instead, until a handback ends it: the watcher's re-enqueue, GitHub's
-auto-merge of it, or such a workflow picking the fixer's push. A failed build
+auto-merge of it, or such a workflow picking the fixer's push. An `unreviewed`
+handback only pauses the pick: from then on anyone's enqueue of a head the
+watcher put back continues it, so the stop rules still see its earlier rounds,
+until a push, a removal, or a signal's ejection ends it. A failed build
 or a conflict is recorded for the land fixer in `removal-<n>.json`, with the
 full log beside it. A push since the removal, a person's removal, a hold, or a
 reason the watcher does not know ends the pick, and the comment says the PR
@@ -1634,7 +1640,7 @@ os = ["windows"]
 ```sh
 quest run                                 # this host's pr tasks the branch affects
 quest run --tier gate --fail-fast         # the merge gate
-quest run --tier nightly --os macos --all # every nightly task for macOS
+quest run --tier nightly --all            # every nightly task for this host
 quest run --only test                     # one task, whatever its tier
 quest run --no-cache                      # run every task, taking no cached pass
 quest run --tier gate --query --os linux --os macos   # a runner's matrix
@@ -1684,9 +1690,11 @@ each with an optional full `commit` ID. A malformed report is named, left out
 of `--report`, and fails the run once its tasks finish, while its task still
 passes, so the tasks after it run; that pass is not cached.
 
-`--query` prints the picked tasks and runs nothing, so a CI runner can plan
-its legs before installing a toolchain. Its JSON is one entry per task and
-operating system, under `include` for a GitHub Actions matrix:
+`quest run` executes only the host operating system's tasks. `--query`
+accepts any supported operating system and prints the picked tasks without
+running them, so a CI runner can plan its legs before installing a
+toolchain. Its JSON is one entry per task and operating system, under
+`include` for a GitHub Actions matrix:
 
 ```json
 {"include":[{"task":"test","os":"linux","tier":"gate","after":["build"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
