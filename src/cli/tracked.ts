@@ -25,6 +25,18 @@ const DRAIN_MS = 25;
 /** The environment variable naming the run each of its processes belongs to. */
 export const MARKER = "QUEST_WORKTREE_RUN";
 
+/**
+ * The environment variable naming the process group whose held processes an enclosing run signals,
+ * so a nested run in that group leaves forwarding to it (see `forwards`).
+ */
+export const OWNED = "QUEST_WORKTREE_GROUP";
+
+/** The process group of a running process. */
+function processGroup(pid: number): number {
+	const output = execFileSync("/bin/ps", ["-o", "pgid=", "-p", String(pid)], { ...PS_OPTIONS, encoding: "utf8" });
+	return Number(output.trim());
+}
+
 /** A process in a `ps` snapshot. */
 export interface Proc {
 	pid: number;
@@ -34,8 +46,8 @@ export interface Proc {
 	start: string;
 	/** Exited but not yet reaped: it runs no code. */
 	zombie: boolean;
-	/** Its arguments and environment, space-separated, when the snapshot read them. */
-	words?: string[];
+	/** Its environment entries, when the snapshot read them. */
+	environment?: string[];
 }
 
 /** What a run holds: its processes by PID, with their start times, and the process groups they lead. */
@@ -45,10 +57,17 @@ export interface Held {
 }
 
 /**
- * This user's processes in `ps -o uid=,pid=,ppid=,pgid=,stat=,lstart=[,command=]` output, with
- * their arguments and environment where `ps -E` printed them.
+ * This user's processes in `ps -o uid=,pid=,ppid=,pgid=,stat=,lstart=[,command=]` output. Where
+ * `ps -E` printed each one's arguments followed by its environment, `args` holds `ps -o pid=,command=`
+ * output, the arguments alone, which tells the two apart; a process whose arguments differ there,
+ * such as one that started or executed in between, gets no environment.
  */
-export function parse(output: string, uid: number): Proc[] {
+export function parse(output: string, uid: number, args?: string): Proc[] {
+	const argv = new Map<number, string[]>();
+	for (const line of args?.split("\n") ?? []) {
+		const [pid, ...words] = line.trim().split(/\s+/);
+		argv.set(Number(pid), words);
+	}
 	const procs: Proc[] = [];
 	for (const line of output.split("\n")) {
 		const [owner, pid, ppid, pgid, stat, ...rest] = line.trim().split(/\s+/);
@@ -59,32 +78,39 @@ export function parse(output: string, uid: number): Proc[] {
 			pgid: Number(pgid),
 			start: rest.slice(0, 5).join(" "),
 			zombie: stat.startsWith("Z"),
-			...(rest.length > 5 ? { words: rest.slice(5) } : {}),
+			...(args === undefined ? {} : { environment: environment(rest.slice(5), argv.get(Number(pid))) }),
 		});
 	}
 	return procs;
+}
+
+/** The words after a process's arguments, or none when they do not start with those arguments. */
+function environment(words: string[], args: string[] | undefined): string[] {
+	if (args === undefined || args.some((word, index) => words[index] !== word)) return [];
+	return words.slice(args.length);
 }
 
 const FIELDS = "uid=,pid=,ppid=,pgid=,stat=,lstart=";
 // A fixed zone and locale keep start times comparable across supervisors.
 const PS_OPTIONS = { env: { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" }, maxBuffer: 256 * 1024 * 1024 };
 const ps = promisify(execFile);
+const ARGS = ["-ww", "-A", "-o", "pid=,command="];
+const ENVIRONMENTS = ["-wwE", "-A", "-o", `${FIELDS},command=`];
 
 /**
  * Every process of this user; with `environments`, also each one's arguments and environment, which
  * costs about a hundred milliseconds, too much for every poll.
  */
 async function snapshot(environments = false): Promise<Proc[]> {
-	const args = environments ? ["-wwE", "-A", "-o", `${FIELDS},command=`] : ["-A", "-o", FIELDS];
-	return parse((await ps("/bin/ps", args, PS_OPTIONS)).stdout, process.getuid!());
+	if (!environments) return parse((await ps("/bin/ps", ["-A", "-o", FIELDS], PS_OPTIONS)).stdout, process.getuid!());
+	const args = (await ps("/bin/ps", ARGS, PS_OPTIONS)).stdout;
+	return parse((await ps("/bin/ps", ENVIRONMENTS, PS_OPTIONS)).stdout, process.getuid!(), args);
 }
 
 function snapshotSync(): Proc[] {
-	const output = execFileSync("/bin/ps", ["-wwE", "-A", "-o", `${FIELDS},command=`], {
-		...PS_OPTIONS,
-		encoding: "utf8",
-	});
-	return parse(output, process.getuid!());
+	const read = (args: string[]) => execFileSync("/bin/ps", args, { ...PS_OPTIONS, encoding: "utf8" });
+	const args = read(ARGS);
+	return parse(read(ENVIRONMENTS), process.getuid!(), args);
 }
 
 /**
@@ -105,7 +131,7 @@ export function adopt(held: Held, procs: readonly Proc[], mark?: string, verify 
 		for (const proc of procs) {
 			if (!held.processes.has(proc.pid)) {
 				if (proc.zombie) continue;
-				const marked = mark !== undefined && proc.words?.includes(mark);
+				const marked = mark !== undefined && proc.environment?.includes(mark);
 				if (!marked && !held.processes.has(proc.ppid) && !held.groups.has(proc.pgid)) continue;
 				held.processes.set(proc.pid, proc.start);
 				grew = true;
@@ -163,15 +189,15 @@ class Tree {
 
 	/**
 	 * Send `name` to every held process, or only those in `group`, repeating until a pass finds none
-	 * it has not signalled, so one forked meanwhile gets it too. Returns the processes it signalled.
+	 * it has not signalled, so one forked meanwhile gets it too. Adds each process it signals, all
+	 * verified by a snapshot just before, to `signalled`.
 	 */
-	async signal(name: NodeJS.Signals, group?: number): Promise<Set<number>> {
-		const signalled = new Set<number>();
+	async signal(name: NodeJS.Signals, group?: number, signalled = new Set<number>()): Promise<void> {
 		for (;;) {
 			const fresh = this.update(await snapshot(true)).filter(
 				(proc) => !signalled.has(proc.pid) && (group === undefined || proc.pgid === group),
 			);
-			if (!fresh.length) return signalled;
+			if (!fresh.length) return;
 			for (const proc of fresh) {
 				signalled.add(proc.pid);
 				send(proc.pid, name);
@@ -194,11 +220,13 @@ class Tree {
 	 * kill reaches every process the tree held, and those forked before their parent stopped.
 	 */
 	async kill(): Promise<void> {
+		const stopped = new Set<number>();
 		try {
-			await this.signal("SIGSTOP");
+			await this.signal("SIGSTOP", undefined, stopped);
 		} finally {
-			// Also once stopping failed partway, so no process is left stopped.
-			for (const pid of this.held.processes.keys()) send(pid, "SIGKILL");
+			// Also once stopping failed partway, so no process is left stopped; a saved PID no snapshot
+			// confirmed may belong to another process by now, so only the stopped ones.
+			for (const pid of stopped) send(pid, "SIGKILL");
 		}
 		await this.vacated(DRAIN_MS);
 	}
@@ -260,25 +288,26 @@ export class TrackedScopes implements Scopes {
 	}
 
 	run(unit: string, cwd: string, command: string[], options: Parameters<Scopes["run"]>[3] = {}): Promise<number> {
-		mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-		const tree = new Tree(this.file(unit), unit);
 		return new Promise((resolve, reject) => {
+			// Throwing here rejects the run before its command starts, so the registry drops it.
+			mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+			const tree = new Tree(this.file(unit), unit);
+			// Quest's own process group, which the command shares.
+			const group = processGroup(process.pid);
 			const own = options.cancel ? undefined : interrupts();
 			const cancel = options.cancel ?? own!;
 			const pipe = options.spawned ? "pipe" : "inherit";
 			// The command stays in Quest's session and process group, keeping the terminal, so a terminal's
 			// Ctrl-C reaches it as it reaches Quest. Quest signals every process it holds in that group, so a nested
-			// Quest (see `GROUP`) leaves its own command, which stays in the group too, to it.
+			// Quest in that group (see `OWNED`) leaves its own command, which stays in the group too, to it.
 			const child = spawn("/bin/sh", ["-c", HANDSHAKE, "quest-worktree", ...command], {
 				cwd,
-				env: { ...(options.env ?? process.env), [MARKER]: unit, [GROUP]: "1" },
+				env: { ...(options.env ?? process.env), [MARKER]: unit, [OWNED]: String(group) },
 				stdio: [pipe, pipe, pipe, "pipe"],
 			});
 			options.spawned?.(child as ChildProcessWithoutNullStreams);
 			const admission = child.stdio[3] as Writable;
 			admission.on("error", () => {}); // A shell refused admission exits without reading.
-			// Quest's own process group, which the command shares; read with the command's shell.
-			let group: number | undefined;
 			let admitted = false;
 			let exited = false;
 			let interrupted = 0;
@@ -301,7 +330,8 @@ export class TrackedScopes implements Scopes {
 				}
 				// Whether Quest forwards it or the terminal already delivered it, the command's group got the signal.
 				signalled = true;
-				if (!forwards(cancel.signal)) return;
+				if (!forwards(cancel.signal, process.env[GROUP] === "1" || process.env[OWNED] === String(group)))
+					return;
 				// As a terminal signals its foreground group. Other groups, such as Codex's tool commands or a
 				// nested gate's command, are left to the process that started them, and killed with the rest
 				// once the command's group has stopped.
@@ -324,7 +354,6 @@ export class TrackedScopes implements Scopes {
 				if (exited) return;
 				if (!root) throw new Error(`cannot find the shell of ${unit}`);
 				tree.held.processes.set(root.pid, root.start);
-				group = root.pgid;
 				tree.save(); // Before the command starts, so a crash never loses it.
 				if (interrupted) return;
 				admitted = true;

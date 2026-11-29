@@ -73,15 +73,30 @@ describe("adopt", () => {
 describe("adopt by the run's mark", () => {
 	const mark = "QUEST_WORKTREE_RUN=run-1";
 
-	test("parses each process's words and holds an unwatched orphan that carries the mark", () => {
+	test("reads the mark only in environments, and holds an unwatched orphan that carries it", () => {
 		const output = [
 			"  501   10     5     1 S    Sat Nov 28 19:36:26 2026 /bin/sh -c x QUEST_WORKTREE_RUN=run-1",
 			"  501   30     1    20 S    Sat Nov 28 19:36:27 2026 server --port 1 HOME=/ QUEST_WORKTREE_RUN=run-1",
 			"  501   40     1    40 S    Sat Nov 28 19:36:28 2026 server QUEST_WORKTREE_RUN=run-10",
-			"  501   50     1    50 S    Sat Nov 28 19:36:29 2026 grep QUEST_WORKTREE_RUN=run-1x",
+			"  501   50     1    50 S    Sat Nov 28 19:36:29 2026 grep QUEST_WORKTREE_RUN=run-1",
+			"  501   60     1    60 S    Sat Nov 28 19:36:30 2026 server QUEST_WORKTREE_RUN=run-1",
 		].join("\n");
-		const procs = parse(output, 501);
-		expect(procs[1].words).toEqual(["server", "--port", "1", "HOME=/", "QUEST_WORKTREE_RUN=run-1"]);
+		// Process 60 executed another program between the two snapshots, so its environment is unknown.
+		const args = [
+			"10 /bin/sh -c x",
+			"30 server --port 1",
+			"40 server",
+			"50 grep QUEST_WORKTREE_RUN=run-1",
+			"60 sh",
+		];
+		const procs = parse(output, 501, args.join("\n"));
+		expect(procs.map((p) => p.environment)).toEqual([
+			["QUEST_WORKTREE_RUN=run-1"],
+			["HOME=/", "QUEST_WORKTREE_RUN=run-1"],
+			["QUEST_WORKTREE_RUN=run-10"],
+			[],
+			[],
+		]);
 		const held: Held = { processes: new Map(), groups: new Set() };
 		expect(pids(adopt(held, procs, mark))).toEqual([10, 30]);
 	});
