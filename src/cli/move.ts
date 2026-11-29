@@ -255,9 +255,10 @@ function workTree(root: string, why = "quest mv and rm stage their change with g
 function write(root: string, texts: Map<string, string>) {
 	if (texts.size === 0) return;
 	for (const [path, text] of texts) writeFileSync(join(root, path), text);
+	// Exact paths only: a pathspec also matches what an index directory of the same name holds.
 	const tracked = git(root, ["ls-files", "-z", "--", ...[...texts.keys()].map(literal)])
 		.split("\0")
-		.filter(Boolean);
+		.filter((path) => texts.has(path));
 	if (tracked.length > 0) git(root, ["add", "--", ...tracked.map(literal)]);
 }
 
