@@ -485,9 +485,12 @@ export function reviewSize(
 /** The sections that hold a quest's plan; a change to any other, such as `quest check --fix`'s, plans nothing new. */
 const PLAN_SECTIONS = ["Goal", "Plan"];
 
-/** A quest's planned text: its title and the lines of its `## Goal` and `## Plan` sections. */
+/**
+ * A quest's planned text: its title and the lines of its `## Goal` and `## Plan` sections, with every link's target
+ * dropped, since `quest mv` rewrites links without changing any plan.
+ */
 function plannedText(doc: Doc, text: string): string {
-	const lines = text.split("\n");
+	const lines = text.replace(/\]\([^)\s]*\)/g, "]()").split("\n");
 	const sections = doc.headings.flatMap((heading, i) =>
 		PLAN_SECTIONS.includes(heading.text)
 			? [
@@ -517,22 +520,34 @@ function largest(sizes: readonly (Size | null)[]): Size | null {
  */
 export function plannedSize(root: string, change: Pick<Change, "mergeBase" | "head" | "empty">): Sized | null {
 	const { mergeBase, head, empty } = change;
-	const fields = modelDiff(root, empty, ["--name-status", "--no-renames", "-z", `${mergeBase}..${head}`, "--", PLANS])
+	// Renames found, so a moved quest compares with its old path, as `quest mv` moves it, rather than reading as new.
+	const fields = modelDiff(root, empty, [
+		"--name-status",
+		"--find-renames",
+		"-z",
+		`${mergeBase}..${head}`,
+		"--",
+		PLANS,
+	])
 		.split("\0")
 		.filter(Boolean);
 	const quests = git(root, ["ls-tree", "-r", "--name-only", "-z", head, "--", PLANS])
 		.split("\0")
 		.filter((path) => path !== "" && isQuest(path));
 	const counted: { path: string; size: Size }[] = [];
-	for (let i = 0; i + 1 < fields.length; i += 2) {
-		const [status, path] = [fields[i]!, fields[i + 1]!];
+	for (let i = 0; i + 1 < fields.length;) {
+		const status = fields[i]!;
+		const renamed = status.startsWith("R");
+		const from = fields[i + 1]!;
+		const path = renamed ? fields[i + 2]! : from;
+		i += renamed ? 3 : 2;
 		if (status === "D" || !matches(PLANS, path) || !isQuest(path)) continue;
 		// An epic holds another quest; a README whose children all merged is a leaf like any other.
 		if (permanent(path) || quests.some((each) => epicHolds(path, each))) continue;
 		const text = show(root, head, path);
 		const doc = parse(path, text);
-		const before = status === "A" ? null : show(root, mergeBase, path);
-		const was = before === null ? null : parse(path, before);
+		const before = status === "A" || !isQuest(from) ? null : show(root, mergeBase, from);
+		const was = before === null ? null : parse(from, before);
 		if (was !== null && plannedText(was, before!) === plannedText(doc, text)) continue;
 		const size = largest([questSize(doc), was === null ? null : questSize(was)]);
 		if (size !== null) counted.push({ path, size });
@@ -3675,11 +3690,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			);
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
 		// accepted with a smaller default size that skips a seat it requires.
-		const acceptSize = last.reduce<Size>(
-			(max, round) => (SIZES.indexOf(round.size) > SIZES.indexOf(max) ? round.size : max),
-			sized.size,
+		// Reported too, since the rounds were reviewed at it, as at a planned size this run does not read.
+		const acceptSized = last.reduce<Sized>(
+			(max, round) =>
+				SIZES.indexOf(round.size) > SIZES.indexOf(max.size) ? { size: round.size, from: round.sizeFrom } : max,
+			sized,
 		);
-		const needed = levelAt(acceptSize, risk.tier);
+		const needed = levelAt(acceptSized.size, risk.tier);
 		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
 			(seat) => !last.some((round) => round.seat === seat),
 		);
@@ -3728,7 +3745,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			branch,
 			head,
 			base,
-			sized,
+			sized: acceptSized,
 			accepted: options.accept,
 			outcomes,
 			// Run once the acceptance is attested, which is after its post.

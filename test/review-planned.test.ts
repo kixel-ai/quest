@@ -89,6 +89,16 @@ test("an edited quest counts only for its title, goal, or plan, at the larger of
 		planned(base, { "quest/m0/a.md": questText("L", "Do it.", "\n## Waiting\n\n- Maintainer (action): x\n") }).size,
 	).toBeNull();
 	expect(planned(base, { "quest/m0/a.md": null }).size).toBeNull();
+	// A move, as `quest mv` makes with the links it rewrites, plans nothing, and a moved quest keeps its old size.
+	const linking = { ...base, "quest/m1/c.md": questText("XL", "See [a](/quest/m0/a.md).") };
+	const moved = { "quest/m0/a.md": null, "quest/m1/a.md": questText("L") };
+	expect(
+		planned(linking, { ...moved, "quest/m1/c.md": questText("XL", "See [a](/quest/m1/a.md).") }).size,
+	).toBeNull();
+	expect(planned(base, { "quest/m0/a.md": null, "quest/m1/a.md": questText("XS", "Do it.\n\nMore.") }).size).toEqual({
+		size: "L",
+		from: "planned (quest/m1/a.md)",
+	});
 	// A base that edits a quest past the merge base is not the branch's edit.
 	expect(planned(base, { "src/lib.ts": "x\n" }, { "quest/m0/a.md": questText("XL", "New.") }).size).toBeNull();
 });
@@ -128,10 +138,10 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n/);
 	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
-	// Accepting keeps the saved rounds' size and reads no diff.
+	// Accepting reports the size its rounds were reviewed at, reading no diff.
 	const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
-	expect(accepted.stdout).toContain("\nlevel L held\n");
+	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[^]*\nlevel L\n/);
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
 	expect(sized.stdout).toMatch(/^size S --size\n/);
 });
