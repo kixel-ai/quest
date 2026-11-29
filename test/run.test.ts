@@ -868,6 +868,27 @@ test.runIf(posix)("a pass is not recorded when what a task it runs after reads c
 	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
 });
 
+test.runIf(posix)(
+	"a Cargo configuration the repository ignores, or in a passed Cargo home, is in the digest",
+	async () => {
+		const home = tempDir();
+		const dir = repository({
+			"flake.nix": "{}",
+			".gitignore": ".cargo/\n",
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n`,
+		});
+		const env = { XDG_CACHE_HOME: tempDir(), CARGO_HOME: home };
+		const go = async () => (await runIn(dir, { all: true, cache: true }, env)).stdout;
+		expect(await go()).toBe("test | tested\n");
+		expect(await go()).toBe("");
+		write(dir, { ".cargo/config.toml": "[build]\n" });
+		expect(await go()).toBe("test | tested\n");
+		write(home, { "config.toml": "[build]\n" });
+		expect(await go()).toBe("test | tested\n");
+		expect(await go()).toBe("");
+	},
+);
+
 test.runIf(posix)("a crate that may build a path crate cargo metadata lists nowhere is never cached", async () => {
 	const dir = repository({
 		"flake.nix": "{}",

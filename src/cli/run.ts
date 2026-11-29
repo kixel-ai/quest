@@ -391,13 +391,14 @@ const CARRIED_VARIABLES = [
 const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
 
 /**
- * Each Cargo configuration file outside the repository that Cargo reads from its root, with its text: one in each
- * directory above it, then the Cargo home's, which `HOME` and `CARGO_HOME` name; or the path of one that exists but
+ * Each Cargo configuration file that Cargo reads from the repository's root, with its text: one in the root's
+ * `.cargo`, which may be ignored and so missing from the tree's files, and in each directory above it, then the Cargo
+ * home's, which `HOME` and `CARGO_HOME` name; or the path of one that exists but
  * cannot be read, which no digest can name.
  */
 function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] | { unreadable: string } {
 	const dirs: string[] = [];
-	for (let dir = dirname(top); ; dir = dirname(dir)) {
+	for (let dir = top; ; dir = dirname(dir)) {
 		dirs.push(join(dir, ".cargo"));
 		if (dirname(dir) === dir) break;
 	}
@@ -637,11 +638,14 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (!task.nix) return { uncached: "it runs without Nix, which pins none of its tools" };
-			// Cargo reads its configuration from the Cargo home the task's environment, then the keyed one names.
-			const cargoConfig = cargoConfigs(top, {
-				HOME: task.environment.HOME ?? keyedEnv!.HOME,
-				CARGO_HOME: task.environment.CARGO_HOME ?? keyedEnv!.CARGO_HOME,
-			});
+			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
+			// pass list's, then its environment table's.
+			const effective: NodeJS.ProcessEnv = {
+				...keyedEnv,
+				...Object.fromEntries(variables(io.env, task.pass)),
+				...task.environment,
+			};
+			const cargoConfig = cargoConfigs(top, { HOME: effective.HOME, CARGO_HOME: effective.CARGO_HOME });
 			if ("unreadable" in cargoConfig)
 				return { uncached: `it cannot read the Cargo configuration ${cargoConfig.unreadable}` };
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
