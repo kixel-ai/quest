@@ -49,6 +49,7 @@ Hooks inject this context automatically and lazy-load topic packs (`pr`, `rust`,
 - Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.
 - Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.
 - Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.
+- Use harness-managed tasks for `quest agent start` and `resume` and collect their completion notifications or use the harness's wait. Shell detachment hides workers from the harness, and `tail --pid` on `/dev/null` blocks new messages while waiting for a process.
 - Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.
 - Where a repository's `.config/nextest.toml` kills hung tests (`terminate-after`), run Rust tests through its test recipe or `cargo nextest run`, not plain `cargo test`, which skips that config, so a hung test never ends and holds the host's test slots. `cargo test --doc` runs the doctests nextest cannot.
 - In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.

@@ -325,6 +325,26 @@ test("pkill and killall are blocked, while --help and pid-based kill pass", () =
 	expect(bash("kill -TERM 12345")).toEqual([]);
 });
 
+test("PID polling cannot stand in for a harness wait", () => {
+	expect(bash('timeout 3200 tail --pid=$(pgrep -f "watch.sh" | head -1) -f /dev/null; cat result')).toEqual([
+		RULES.agentWait,
+	]);
+	expect(bash("tail -F --pid 123 /dev/null")).toEqual([RULES.agentWait]);
+	expect(bash("tail -f --pid=123 build.log")).toEqual([]);
+	expect(bash("tail --pid=123 /dev/null")).toEqual([]);
+	expect(bash("printf '%s\\n' 'tail --pid=123 -f /dev/null'")).toEqual([]);
+});
+
+test("quest agent turns stay owned by the harness", () => {
+	expect(bash("setsid nohup quest agent resume worker session prompt > .tmp/worker.log &")).toEqual([
+		RULES.agentWait,
+	]);
+	expect(bash("nohup bash -c 'quest --root repo agent start worker prompt'")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent start worker prompt")).toEqual([]);
+	expect(bash("nohup quest agent admit")).toEqual([]);
+	expect(bash("setsid nohup some-server > .tmp/server.log &")).toEqual([]);
+});
+
 test("stress-ng, stress, and yes into /dev/null are blocked, while help and yes into a pipe pass", () => {
 	expect(bash("stress-ng --cpu 64 --quiet &")).toEqual([RULES.load]);
 	expect(bash("/nix/store/abc-stress-ng-0.22.02/bin/stress-ng --cpu 4")).toEqual([RULES.load]);

@@ -27,6 +27,8 @@ export const RULES = {
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
 	tmp: "Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.",
 	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
+	agentWait:
+		"Use harness-managed tasks for `quest agent start` and `resume` and collect their completion notifications or use the harness's wait. Shell detachment hides workers from the harness, and `tail --pid` on `/dev/null` blocks new messages while waiting for a process.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	nextest:
 		"Where a repository's `.config/nextest.toml` kills hung tests (`terminate-after`), run Rust tests through its test recipe or `cargo nextest run`, not plain `cargo test`, which skips that config, so a hung test never ends and holds the host's test slots. `cargo test --doc` runs the doctests nextest cannot.",
@@ -326,7 +328,7 @@ function applyPatch(patch: string, check: Check) {
  * `quest` script are peeled off, each wrapper by its name or path, with the
  * variable assignments in front of it added to `env`; `null` for none.
  */
-function unwrap(argv: string[], env: Set<string>): string[] | null {
+function unwrap(argv: string[], env: Set<string>, wrappers?: Set<string>): string[] | null {
 	let rest = argv;
 	for (;;) {
 		while (rest.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0]!)) env.add(rest.shift()!);
@@ -340,7 +342,7 @@ function unwrap(argv: string[], env: Set<string>): string[] | null {
 			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
 		)
 			return null;
-		else if (["command", "exec", "nohup", "time", "builtin", "env", "nice"].includes(name))
+		else if (["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice"].includes(name))
 			rest = dropOptions(args);
 		else if (name === "timeout") rest = dropOptions(args).slice(1);
 		else if (name === "xargs") rest = dropXargsOptions(args);
@@ -352,6 +354,7 @@ function unwrap(argv: string[], env: Set<string>): string[] | null {
 			if (at === -1) return rest;
 			rest = args.slice(at + 1);
 		} else return rest;
+		wrappers?.add(name);
 	}
 }
 
@@ -362,9 +365,9 @@ const KEYWORDS = new Set(["!", "{", "if", "then", "elif", "else", "while", "unti
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 
 /** The command `argv` runs, as `unwrap` finds it, once each `quest gate` in front of it is peeled off too. */
-function ungate(argv: string[] | null, env: Set<string>): string[] | null {
+function ungate(argv: string[] | null, env: Set<string>, wrappers?: Set<string>): string[] | null {
 	while (argv !== null && basename(argv[0]!) === "quest" && questCommand(argv.slice(1))[0] === "gate")
-		argv = unwrap(questCommand(argv.slice(1)).slice(1), env);
+		argv = unwrap(questCommand(argv.slice(1)).slice(1), env, wrappers);
 	return argv;
 }
 
@@ -421,6 +424,19 @@ function literal(word: string): string | undefined {
 	return word.endsWith(OPAQUE) ? undefined : word;
 }
 
+/** A tail that follows only /dev/null uses the PID as a wait, with no log to read. */
+function pidWait(args: string[]): boolean {
+	const end = args.indexOf("--");
+	const options = end === -1 ? args : args.slice(0, end);
+	if (!options.some((arg) => /^--pid(?:=|$)/.test(arg))) return false;
+	if (!options.some((arg) => /^--follow(?:=|$)|^-[qv]*[fF][fqvF]*$/.test(arg))) return false;
+	const files = positionals(
+		args,
+		new Set(["--pid", "-s", "--sleep-interval", "--max-unchanged-stats", "-n", "--lines", "-c", "--bytes"]),
+	);
+	return files.length === 1 && files[0] === "/dev/null";
+}
+
 /**
  * Check each simple command in a shell command line, following `sh -c` into
  * its script, which inherits the assignments in `inherited`. A body file is
@@ -433,27 +449,30 @@ function shell(
 	inherited: ReadonlySet<string> = new Set(),
 	alone = true,
 	elsewhere = false,
+	outerDetached = false,
 ) {
 	const { found, scratch } = check;
 	const commands = parse(line);
 	alone &&= commands.length === 1 && !commands[0]!.runs;
 	for (const simple of commands) {
 		const env = new Set(inherited);
+		const wrappers = new Set<string>();
 		const words = simple.argv.map((word, i) => (simple.expanded?.includes(i) ? `${word}${OPAQUE}` : word));
-		const argv = ungate(unwrap([...words], env), env);
+		const argv = ungate(unwrap([...words], env, wrappers), env, wrappers);
 		// From a `cd` on, gh may run in another checkout than the one the hook reads.
 		elsewhere ||= ["cd", "pushd", "popd"].includes(argv?.[0] ?? "");
 		for (const { op, target } of simple.redirects)
 			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target)) found.add("tmp");
 		if (argv === null) continue;
 		const [name, ...args] = argv;
+		const detached = outerDetached || wrappers.has("nohup") || wrappers.has("setsid");
 		// A wrapper such as `env --chdir` moves where the command reads a relative path from.
 		const moved = words.slice(0, words.length - argv.length).some((word) => /^(-C|--chdir)/.test(word));
 		if (SHELLS.has(basename(name!))) {
 			const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
 			// The script's own parse finds its expansions.
 			if (flag !== -1 && args[flag + 1] !== undefined)
-				shell(args[flag + 1]!.replace(/\0$/, ""), check, env, alone && !moved, elsewhere || moved);
+				shell(args[flag + 1]!.replace(/\0$/, ""), check, env, alone && !moved, elsewhere || moved, detached);
 			continue;
 		}
 		const asked = env.has(USER_ASKED);
@@ -476,6 +495,8 @@ function shell(
 		} else if (name === "mktemp") mktemp(args, env, check);
 		else if (["pkill", "killall"].includes(basename(name!))) {
 			if (!args.some((arg) => arg === "--help" || arg === "-h")) found.add("pkill");
+		} else if (basename(name!) === "tail") {
+			if (pidWait(args)) found.add("agentWait");
 		} else if (["stress", "stress-ng"].includes(basename(name!))) {
 			if (!args.some((arg) => ["--help", "-h", "--version", "-V"].includes(arg))) found.add("load");
 		} else if (basename(name!) === "yes") {
@@ -497,9 +518,11 @@ function shell(
 			if (!elsewhere && !moved) kixel({ args: command, env }, check);
 		}
 		// `quest pr` posts as `gh pr` does, to GitHub or Kixel Quest, with the same flags, after any `--root`.
-		else if (name === "quest") {
+		else if (basename(name!) === "quest") {
 			const command = questCommand(args);
-			if (command[0] === "pr") gh(command, input, check);
+			if (name === "quest" && command[0] === "pr") gh(command, input, check);
+			if (detached && command[0] === "agent" && ["start", "resume"].includes(command[1] ?? ""))
+				found.add("agentWait");
 		}
 	}
 }
