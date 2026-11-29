@@ -45,6 +45,8 @@ export interface RecordInput {
 	own: Map<Session, Pull>;
 	/** The repositories a session is known to be in, or null when unknown. */
 	known?: (session: Session) => string[] | null;
+	/** Sessions with incomplete forge history whose PR cannot be inferred, even through lineage. */
+	ambiguous?: Set<Session>;
 	/** The sessions `quest review` started, whose branch and role stand over every inference below. */
 	pins?: Pins;
 	/** Session IDs a PR's review record names as reviewers, and as its risk classifier. */
@@ -110,6 +112,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	};
 	// Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
 	const pullsOf = (s: Session, depth = 0): { pulls: Pull[]; via: "own" | "parent" | "children" | "none" } => {
+		if (input.ambiguous?.has(s)) return { pulls: [], via: "none" };
 		const own = ownOf(s);
 		if (own) return { pulls: [own], via: "own" };
 		const parent = parentOf(s);

@@ -898,19 +898,32 @@ function attribute(
 	sessions: Session[],
 	evidence: Session[],
 	pulls: Pull[],
-	pins?: Pins,
-): { own: Map<Session, Pull>; known: (session: Session) => string[] | null } {
+	pins: Pins | undefined,
+	hostedHistoryUnavailable: boolean,
+) {
 	const branches = byBranch(pulls);
 	const own = new Map<Session, Pull>();
+	const ambiguous = new Set<Session>();
 	const owned = owners(evidence);
 	for (const session of sessions) {
 		const url = pinOf(session, pins)?.pull?.toLowerCase();
-		if (url !== undefined) {
-			const recorded = pulls.find((each) => each.url.toLowerCase() === url);
-			if (recorded) own.set(session, recorded);
+		const recorded = url === undefined ? undefined : pulls.find((each) => each.url.toLowerCase() === url);
+		if (recorded) {
+			own.set(session, recorded);
 			continue;
 		}
-		for (const reached of reaches(session, owned(session), pins)) {
+		const known = owned(session);
+		// A GitHub PR that matches the branch may have a hosted counterpart missing from this report's history.
+		if (
+			hostedHistoryUnavailable &&
+			known?.some((name) => name.includes("://")) &&
+			known.some((name) => !name.includes("://"))
+		) {
+			ambiguous.add(session);
+			continue;
+		}
+		if (url !== undefined) continue;
+		for (const reached of reaches(session, known, pins)) {
 			const found = headed(branches, reached);
 			if (found) {
 				own.set(session, found);
@@ -918,7 +931,7 @@ function attribute(
 			}
 		}
 	}
-	return { own, known: owned };
+	return { own, known: owned, ambiguous };
 }
 
 /**
@@ -948,6 +961,8 @@ export interface RecordSources {
 	evidence: Session[];
 	/** The repository's PRs in the window. */
 	pulls: Pull[];
+	/** Whether paired hosted PRs are missing from the report's history. */
+	hostedHistoryUnavailable?: boolean;
 	/** The waits logged on this host. */
 	waits: LoggedWait[];
 	/** The shell calls sampled on this host. */
@@ -972,7 +987,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 	return buildRecords({
 		repository,
 		sessions,
-		...attribute(sessions, evidence, pulls, pins),
+		...attribute(sessions, evidence, pulls, pins, sources.hostedHistoryUnavailable ?? false),
 		pins,
 		reviewers,
 		classifiers,
@@ -1554,6 +1569,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			pins: await currentPins(current, advised.pins, all),
 			evidence: exported,
 			pulls: all,
+			hostedHistoryUnavailable: hostedPulls === null,
 			waits: deps.waits(since),
 			calls: deps.calls(since),
 			since,

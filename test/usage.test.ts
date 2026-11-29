@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "vitest";
@@ -1799,6 +1799,81 @@ describe("usage", () => {
 			"Kixel Quest refused the token",
 		);
 	});
+
+	test.each(["signed out", "history read fails"])(
+		"leaves mixed-forge sessions unassigned when %s",
+		async (outage) => {
+			const branch = "fix/shared";
+			const { root, deps } = setup({ pulls: [pr(42, branch, "", "2026-11-06T00:00:00Z")] });
+			const changes = {
+				branches: [{ name: branch, first: "2026-11-06T10:00:00Z", last: "2026-11-06T10:01:00Z" }],
+			};
+			const mixed = {
+				...changes,
+				cwd: removed(),
+				repositories: ["https://github.com/acme/proj.git", "https://kixel.quest/acme/proj.git"],
+			};
+			const sessions = parseSessions(
+				[
+					exported(THREAD, "gpt-6.2-sol", "high", 1, changes),
+					exported(BOTH, "gpt-6.2-sol", "high", 2, mixed),
+					exported(OWNED, "gpt-6.2-sol", "high", 3, mixed),
+					exported(HELPER, "gpt-6.2-sol", "high", 4, {
+						...mixed,
+						repositories: null,
+						branches: [],
+						parent: THREAD,
+					}),
+				]
+					.map((row) => JSON.stringify(row))
+					.join("\n"),
+				KIXEL_QUEST,
+			);
+			const advice = join(root, ".git", "quest", "advise");
+			mkdirSync(advice, { recursive: true });
+			writeFileSync(
+				join(advice, "shared.json"),
+				JSON.stringify({
+					branch,
+					calls: [
+						{
+							branch,
+							end: "2026-11-06T10:06:00Z",
+							pull: "https://github.com/acme/proj/pull/42",
+							sessions: [{ harness: "codex", session: OWNED }],
+						},
+					],
+				}),
+			);
+			const dependencies = deps(sessions);
+			const report = await usage(
+				root,
+				{ since: "2026-11-05" },
+				{
+					...dependencies,
+					hosted: () =>
+						outage === "signed out"
+							? null
+							: {
+									async *updatedPulls() {
+										throw new Error("hosted history read failed");
+									},
+									async findUpdatedPulls() {
+										throw new Error("unexpected culprit lookup");
+									},
+									async view() {
+										throw new Error("unexpected view");
+									},
+								},
+				},
+			);
+			expect(report.pulls.find((row) => row.number === 42)!.sessions.map((session) => session.session)).toEqual([
+				THREAD,
+				OWNED,
+			]);
+			expect(report.unattributed).toMatchObject({ sessions: 2, cost: 6 });
+		},
+	);
 
 	test("online review coverage counts merged GitHub PRs in a mixed quest report", async () => {
 		const { root, deps } = setup();
