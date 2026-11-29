@@ -576,6 +576,12 @@ async function sendTo(
 			// Sub-agents have no stop-hook origin. Require their own repository evidence before consulting a live
 			// checkout, which can be a surviving ancestor and can have different rewrite rules.
 			const routed = async (s: Session): Promise<boolean> => {
+				// Token-max's live discovery can see the same surviving ancestor. A hosted upload
+				// requires the original repository from the sub-agent's own transcript.
+				if (hosted)
+					return (
+						s.repositoriesRecorded === true && s.repositories?.length === 1 && s.repositories[0] === here
+					);
 				if (!s.repositories?.some((r) => repositories.has(r))) return false;
 				const cwd = s.cwd === null ? null : liveDirectory(s.cwd);
 				if (cwd !== null && insideCheckout(cwd)) {

@@ -345,7 +345,9 @@ test("a hosted sender reads every page before advancing its cursor and dates a b
 	const merged = hostedPull(8, "quest/m0/b", {
 		state: "merged",
 		closed: Date.parse("2026-11-06T11:00:00Z"),
-		body: `## Caused by\n\n- [acme/proj#3](${URL_}/acme/proj/pull/3) - lost a frame (found by canary)\n`,
+		body:
+			`## Caused by\n\n- [acme/proj#3](${URL_}/acme/proj/pull/3) - lost a frame (found by canary)\n` +
+			`- [acme/proj#0](${URL_}/acme/proj/pull/0) - invalid PR number\n`,
 	});
 	const fake = hostedSender(env, [
 		session("s1", open.branch, { cwd: root, repositories: [], hostedRepositories: ["acme/proj"] }),
@@ -354,6 +356,7 @@ test("a hosted sender reads every page before advancing its cursor and dates a b
 			cwd: clone,
 			repositories: [],
 			hostedRepositories: ["acme/proj"],
+			repositoriesRecorded: true,
 		}),
 		session("github", open.branch, { parent: "s1", cwd: github, hostedRepositories: [] }),
 		session("removed", open.branch, {
@@ -557,6 +560,32 @@ test.each([".", ".git"])("a nested checkout's alias cannot send through its pare
 	await sendPass(fake.deps);
 	expect(fake.transcripts).toEqual([]);
 	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1"]);
+});
+
+test("a hosted sender excludes transcripts identified only by the checkout currently at their directory", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout(`${URL_}/acme/proj.git`);
+	const nested = join(root, "nested");
+	mkdirSync(nested);
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const open = hostedPull(7, "quest/m0/a");
+	const evidence = { repositories: [], hostedRepositories: ["acme/proj"] };
+	const fake = hostedSender(env, [
+		session("s1", open.branch, { ...evidence, cwd: root }),
+		session("live", open.branch, { ...evidence, parent: "s1", cwd: nested, files: [transcript()] }),
+		session("recorded", open.branch, {
+			...evidence,
+			parent: "s1",
+			cwd: nested,
+			repositoriesRecorded: true,
+			files: [transcript()],
+		}),
+	]);
+	fake.forge(() => hostedPage([open]));
+	await sendPass(fake.deps);
+	expect(fake.transcripts.map((upload) => upload.path)).toEqual(["/transcripts/claude/recorded"]);
+	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1", "recorded"]);
 });
 
 test("the sender posts with the token quest login stored", async () => {

@@ -82,6 +82,8 @@ export interface Session {
 	repositories: string[] | null;
 	/** Repositories on the sender's Kixel Quest, when it asked token-max for hosted evidence. */
 	hostedRepositories?: string[] | null;
+	/** Whether token-max read the remote from the transcript itself. */
+	repositoriesRecorded?: boolean;
 	/** The repository URLs token-max found, including aliases and other forges. */
 	repositoryUrls?: string[] | null;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
@@ -400,6 +402,7 @@ export function parseSessions(text: string, hostedUrl?: string): Session[] {
 					? {}
 					: {
 							hostedRepositories: names((url) => hostedRepository(hostedUrl, url)),
+							repositoriesRecorded: row.repositoriesSource === "recorded",
 							repositoryUrls: urls,
 						}),
 				branches: branches.map((b: Record<string, unknown>) => ({

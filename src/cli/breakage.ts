@@ -55,15 +55,19 @@ export function causeLines(body: string, repository: Repository, origin = "https
 	const replacement = new RegExp(`^(?:\\[${name}#\\d+\\]\\()?${url}(\\d+)\\)?$`, "i");
 	return [...section.matchAll(culprit)]
 		.filter((match) => match[1] === match[2])
-		.map((match) => {
+		.flatMap((match) => {
+			const number = Number(match[1]);
+			if (!Number.isSafeInteger(number) || number < 1) return [];
 			const [, by, replaced, named] = tail.exec(match[0]) ?? [];
 			const replaces = replacement.exec(replaced?.trim() ?? "")?.[1];
-			return {
-				number: Number(match[1]),
-				found: (by?.toLowerCase() as Finder | undefined) ?? null,
-				incident: named?.trim() || null,
-				replaces: replaces === undefined ? null : Number(replaces),
-			};
+			return [
+				{
+					number,
+					found: (by?.toLowerCase() as Finder | undefined) ?? null,
+					incident: named?.trim() || null,
+					replaces: replaces === undefined ? null : Number(replaces),
+				},
+			];
 		});
 }
 

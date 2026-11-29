@@ -84,10 +84,12 @@ describe("parseSessions", () => {
 	test("keeps hosted remote evidence separate from GitHub in the sender", () => {
 		const row = exported(THREAD, "gpt-6.2-sol", "high", 0.5, {
 			repositories: ["https://kixel.example/Acme/Hosted.git", "https://github.com/acme/proj.git"],
+			repositoriesSource: "recorded",
 		});
 		expect(parseSessions(JSON.stringify(row), "https://kixel.example")[0]).toMatchObject({
 			repositories: ["acme/proj"],
 			hostedRepositories: ["acme/hosted"],
+			repositoriesRecorded: true,
 			repositoryUrls: row.repositories,
 		});
 	});
