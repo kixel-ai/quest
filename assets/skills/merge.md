@@ -1,6 +1,6 @@
 ---
 description: Use when a reviewed PR is picked to land and needs readiness checks and queueing. Not for fixing PRs, pushing commits, or waiting on GitHub checks.
-guide: Creation, Deletion, Summaries, Questions
+guide: Creation, Deletion, Contributors, Summaries, Questions
 ---
 
 Run inline in the picking session (never a subagent). Never fix, push, or wait on GitHub; hand work back to `/quest-iterate`. Release any hold you hold on the PR first (`quest release <pr> <token>`).
