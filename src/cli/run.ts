@@ -313,10 +313,10 @@ export function manifestProblems(read: (path: string) => RootFile): string[] {
 export const DEV_SHELL = "QUEST_DEV_SHELL";
 
 /**
- * The caller's variables a keyed unit gets over the dev shell's, each recorded in its digest by value where it differs
- * from the shell's: the locale and time zone, `CI`, which test frameworks such as insta read, and the flags Cargo,
- * rustc, and nextest build and test with. Every variable neither these, the carried ones, nor the shell names is
- * cleared, so nothing outside the digest reaches it.
+ * The caller's variables a keyed unit gets over the dev shell's, each recorded in its digest by value, as is the
+ * shell's own where the caller sets none: the locale and time zone, `CI`, which test frameworks such as insta read,
+ * and the flags Cargo, rustc, and nextest build and test with. Every variable neither these, the carried ones, nor the
+ * shell names is cleared, so nothing outside the digest reaches it.
  */
 const KEYED_VARIABLES = [
 	"LANG",
@@ -401,7 +401,8 @@ function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] |
 		dirs.push(join(dir, ".cargo"));
 		if (dirname(dir) === dir) break;
 	}
-	const home = env.CARGO_HOME || (env.HOME ? join(env.HOME, ".cargo") : null);
+	// Cargo, run from the repository's root, resolves a relative home from there.
+	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
 	if (home !== null) dirs.push(home);
 	const found: [string, string][] = [];
 	for (const dir of dirs)
@@ -518,21 +519,22 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const shell = nix === null ? null : devShell(nix, top, io.env);
 	// The environment a keyed unit runs in directly: the dev shell's, its hook run, captured once from the carried
 	// variables alone, so the shell's own values, a Cargo home its hook sets included, are told apart from the caller's.
-	// The keyed variables the caller sets over it are those that differ from it, which the digest records; one equal to
-	// the shell's, such as an entered shell's own, is the shell's, which its derivation pins.
+	// The caller's keyed variables go over it, and the digest records the keyed variables that result, whether the
+	// shell or the caller set them, so a hook that reads flags from an untracked file cannot replay a stale pass.
 	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES));
 	const captured = shell === null ? null : shellEnvironment(nix!, top, carried);
 	// mbx's Cargo shim, which Quest's setup-nix action names, goes back in front of the shell's Cargo.
 	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
 		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
-	const keyedCaller =
-		captured === null
-			? []
-			: variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES).filter(
-					([name, value]) => captured[name] !== value,
-				);
 	const keyedEnv: NodeJS.ProcessEnv | null =
-		captured === null ? null : { ...captured, ...Object.fromEntries(keyedCaller) };
+		captured === null
+			? null
+			: {
+					...captured,
+					...Object.fromEntries(variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
+				};
+	const keyedEffective =
+		keyedEnv === null ? [] : variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
 	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly, and a keyed one in
 	// the captured environment, the shell its digest names however stale the entered one is.
 	const direct = inDevShell(io.env, top);
@@ -557,8 +559,14 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const cargo = tasks.find((task) => task.cargo);
 	if (cargo !== undefined) {
 		const metadata = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"];
-		// The cache's digests read it, so it comes from the shell they name, in the environment a keyed unit gets.
-		const env = cargo.nix && keyedEnv !== null ? keyedEnv : io.env;
+		// The cache's digests read it, so it comes from the shell they name, in the environment the task gets, such as
+		// the registry credentials its pass list names.
+		const env = {
+			...(cargo.nix && keyedEnv !== null
+				? { ...keyedEnv, ...Object.fromEntries(variables(io.env, cargo.pass)) }
+				: io.env),
+			...cargo.environment,
+		};
 		const argv =
 			cargo.nix && keyedEnv === null && !direct
 				? inShell(metadata)
@@ -632,7 +640,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				shell: shell!.derivation,
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
-				variables: keyedCaller,
+				variables: keyedEffective,
 				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds.
 				cargoConfig,
 				junit: task.junit,

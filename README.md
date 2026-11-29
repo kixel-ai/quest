@@ -1748,9 +1748,9 @@ keyed task gets:
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
   `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
-  dev shell's, each recorded in the digest by value where it differs from the
-  shell's; one equal to the shell's, as an entered shell's own is, is the
-  shell's, which its derivation pins
+  dev shell's; the digest records each of these variables the task ends up
+  with by value, whether the shell or the caller set it, so a flag a shell
+  hook reads from an untracked file still misses
 - the rest of the captured dev shell's environment, such as its `PATH` and
   whatever its hook exports
 - unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,

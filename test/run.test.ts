@@ -37,7 +37,7 @@ function write(dir: string, files: Record<string, string>): void {
 
 /**
  * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
- * runs its command in a dev shell exporting `RUSTFLAGS=shell`, a session `TMPDIR`, a Cargo home of its own in the
+ * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session `TMPDIR`, a Cargo home of its own in the
  * repository's `.git/cargo-home`, and `STUB_METADATA` (unless set, the repository's `.git/stub-metadata.json`), whose
  * hook prints a line before the capture of its environment, and whose `eval` prints the derivation `$STUB_SHELL` of
  * the shell it enters, and a `cargo` whose `metadata` prints the file `$STUB_METADATA` names, each logging its
@@ -57,9 +57,11 @@ function stubs(): { bin: string; log: string } {
 				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
 				// A dev shell that sets a flag of its own.
 				'export CARGO_HOME="$2/.git/cargo-home"',
+				// Its flags come from a file the repository does not track, as a hook may read them.
+				'flags=$(cat "$2/.git/stub-rustflags" 2>/dev/null || echo shell)',
 				"shift 3",
 				'case "$*" in *quest-env*) echo "shell hook says hi" ;; esac',
-				'IN_NIX_SHELL=impure RUSTFLAGS=shell TMPDIR=/nix-shell.session exec "$@"',
+				'IN_NIX_SHELL=impure RUSTFLAGS="$flags" TMPDIR=/nix-shell.session exec "$@"',
 			].join("\n"),
 		),
 		{ mode: 0o755 },
@@ -812,6 +814,12 @@ test.runIf(posix)(
 			]);
 			expect((await go({ [name]: value })).stderr).toContain("quest: cached (hit) test\n");
 		}
+		// So does a flag the dev shell's hook reads from a file no digest names.
+		write(dir, { ".git/stub-rustflags": "-W unused" });
+		expect(ran(await go())).toContain(
+			`test  | test flags=-W unused profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
+		);
+		rmSync(join(dir, ".git", "stub-rustflags"));
 		// So does a Cargo configuration in the Cargo home the dev shell's hook sets, which Cargo reads, while one in the
 		// caller's home, which that Cargo home hides, changes nothing.
 		const config = join(dir, ".git", "cargo-home", "config.toml");
