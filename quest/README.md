@@ -17,11 +17,7 @@ Decided 2026-11-23 (maintainer, `/quest-run`): "please stop doing evals",
 and drop only the quests' eval steps; drop only `AGENTS.md`'s eval rule).
 Reviewer routing is judged from real PRs instead: `quest usage`'s per-reviewer
 findings, share fixed, and cost, and the `## Caused by` escapes it lists
-against each culprit's reviewers. Amended 2026-11-28 (maintainer, `/quest-plan`
-raising the bar): the `advise-replay.md` exception is deleted; instead, manual
-[post-hoc frontier PR audits](/quest/m0/audit-pr.md) rate real merged PRs'
-plans, decisions, and findings 0–10 as live production metrics (not synthetic
-evals).
+against each culprit's reviewers. On 2026-11-29 the maintainer dropped the broad PR audit and historical backfill. Future audits will be scoped from the review metrics.
 
 Decided 2026-11-22 (maintainer, `/quest-plan` in
 [kixel-ai/kixel.quest#104](https://github.com/kixel-ai/kixel.quest/pull/104)),
@@ -92,9 +88,7 @@ make `quest advise` strictly manual and offer `/quest-advise` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
 so Kixel Quest pins once before ingesting structured decision/agreement telemetry
-([decision telemetry](/quest/m0/telemetry/decisions.md)) and manual post-hoc 0–10
-frontier PR audits ([audit-pr](/quest/m0/audit-pr.md), plus a 14-day
-[historical Astra ranking and backfill](/quest/m0/audit-pr-backfill.md)).
+([decision telemetry](/quest/m0/telemetry/decisions.md)).
 Amended 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder
 above, the 2026-11-25 rule that a head fails as an outage while either of
 its seats cannot run, and the 2026-11-25 and 2026-11-26 writer and advisor
@@ -104,7 +98,7 @@ and one up for a stall, at most `XXL`; `XXS` and `XXL` only come from those
 steps. A stall after that step, or any stall at `XXL`, hands the PR back to
 the maintainer with `/quest-advise` offered, until the level-escalation A/B
 shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
-higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS`) and audits, Neon
+higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS`), Neon
 then Fable advice, and Claude writing; every ladder's fallbacks are a plain
 priority order, with models from a vendor the level already seats last on the
 list rather than behind a condition. Each ladder fills
@@ -120,8 +114,7 @@ Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
 `medium`; and `XXL`, the ceiling, Astra `xhigh` + Fable
 `high` + Neon `high`, then Sol `xhigh`, then Opus `xhigh`
 ([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
-Fable, then Astra (landed in `src/cli/models.ts`); audits run
-Astra `high`, then Neon, then Fable ([audit-pr](/quest/m0/audit-pr.md)); and
+Fable, then Astra (landed in `src/cli/models.ts`); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
 it ([kixel-ai/quest#1012](https://github.com/kixel-ai/quest/pull/1012)) (rejected: the 0–6 rung
 numbering; stepping up on every stall until `XXL`; fallbacks gated on which

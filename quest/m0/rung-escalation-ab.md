@@ -11,7 +11,6 @@ Non-goals: automatic `quest advise` calls (the advisor is manual); lowering leve
 Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + adopting Fable's `quest advise` review on PR #1003):
 
 - Escalation design? ✅ Unified review ladder (step up one step on stall, to a ceiling) + A/B test step-up escalation against handing straight to the maintainer on stall, with one primary metric, minimum enrolled N, and a stop date (starting level as a secondary cut) (rejected: jumping straight to Neon on every stall; duplicate rung 7; separate automatic `quest advise` trigger A/B; unpowered multi-metric readout across six cells).
-- Superseded quests? ✅ Deleted `quest/m0/advise-replay.md` and `quest/m1/advise-trigger.md`; this live A/B plus [Manual post-hoc frontier PR audits](/quest/m0/audit-pr.md) replace them.
 
 Decided 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder above:
 
@@ -22,7 +21,7 @@ Agent's choices, for the implementer to revisit:
 
 - **Enrollment & arm draw:** Draw the arm per PR from a salted hash `sha256("level-escalation:" + owner/repo + "#" + pr)` so it stays independent of writer A/B arms and stable across heads, sessions, and hosts. Enroll a PR only when it first hits a stall on levels `XXS`–`XL`; PRs that converge cleanly or stall at the ceiling (`XXL`) never enter either arm.
 - **Primary metric, minimum N, & stop date:**
-  - **Primary metric:** share of stalled PRs that converge and merge **without** maintainer stall intervention AND without regressing quality (guardrailed by post-hoc 0–10 audit overall score and 7-day escape rate `escaped["7"]`), reported alongside maintainer agreement rate, dispute outcomes, review rounds, and mean cost per merged PR (including rework/fixes).
+  - **Primary metric:** share of stalled PRs that converge and merge **without** maintainer stall intervention AND without regressing quality (guardrailed by the 7-day escape rate `escaped["7"]`), reported alongside maintainer agreement rate, dispute outcomes, review rounds, and mean cost per merged PR (including rework/fixes).
   - **Minimum sample & stop date:** pool across starting levels `XXS`–`XL` for the primary readout with a minimum of **100 enrolled stalled PRs per arm** (enough to detect a ~20 percentage-point difference in autonomous resolution rate at 80% power near a 50% baseline; or ~170/arm if tightening to 15pp) OR a **30-day stop date** after enrollment begins — whichever comes first — reporting weekly PR and stall counts per starting level so thin cells are explicit and starting-level breakdowns stay a secondary cut.
 - **Wire recording:** Record `escalation: { cohort, arm, startingLevel, escalatedLevel }` on `ReviewRun` using the consolidated `quest/core` schema ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006)).
 - **Arm behavior:**
@@ -41,6 +40,5 @@ Tests: deterministic per-PR arm draw independent of head/host changes; Arm A ste
 
 ## Related
 
-- [Manual post-hoc frontier PR audits](/quest/m0/audit-pr.md) - supplies 0–10 decision and finding scores for the readout guardrail
 - [Decision and maintainer-agreement telemetry](/quest/m0/telemetry/decisions.md) - supplies maintainer agreement rates and dispute outcomes
 - [Routing evidence](/quest/m0/routing-evidence/README.md) - tracks experiments and readouts
