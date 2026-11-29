@@ -269,6 +269,7 @@ function hostedSender(env: NodeJS.ProcessEnv, sessions: Session[] | null, refuse
 		...fake,
 		forge(read: (since: number, cursor: string | null) => Response, token = "secret", probe = 200) {
 			fake.deps.fetch = ((input: string, init?: RequestInit) => {
+				if (input.startsWith(`${URL_}/transcripts/`)) return post(input, init);
 				if (input === ENDPOINT) {
 					const upload = parseUpload(JSON.parse(String(init?.body)));
 					if (upload.records.length || upload.breakages.length) return post(input, init);
@@ -508,13 +509,18 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 	expect(pending(env)).toEqual([]);
 });
 
-test("the sender resolves a checkout's recorded Git origin alias for the root session and its child", async () => {
+test.each([
+	["gh:", "https://github.com/"],
+	["git@gh:", "git@github.com:"],
+	["ssh://git@gh/", "ssh://git@github.com/"],
+])("the sender resolves a checkout's %s alias from the spelling token-max exports", async (alias, github) => {
 	const env = home();
-	const alias = "gh:acme/proj.git";
-	const root = checkout(alias);
-	execFileSync("git", ["-C", root, "config", "url.https://github.com/.insteadOf", "gh:"]);
+	const root = checkout(`${alias}acme/proj.git`);
+	const cwd = join(root, "subdirectory");
+	mkdirSync(cwd);
+	execFileSync("git", ["-C", root, "config", `url.${github}.insteadOf`, alias]);
 	expect(queue(stopped(root), env).queued).toBe(true);
-	const evidence = { cwd: root, repositories: [], repositoryUrls: [alias] };
+	const evidence = { cwd, repositories: [], repositoryUrls: [`${alias.replace("git@", "")}acme/proj.git`] };
 	const fake = sender(env, 200, [
 		session("s1", "quest/m0/a", evidence),
 		session("sub", "quest/m0/a", { ...evidence, parent: "s1" }),
@@ -524,6 +530,32 @@ test("the sender resolves a checkout's recorded Git origin alias for the root se
 		["s1", [7]],
 		["sub", [7]],
 	]);
+});
+
+test("a deleted nested checkout's alias cannot send its transcript through a parent's rewrite", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const alias = "forge:acme/proj.git";
+	const root = checkout(alias);
+	execFileSync("git", ["-C", root, "config", `url.${URL_}/.insteadOf`, "forge:"]);
+	const nested = join(root, "nested");
+	execFileSync("git", ["init", "-q", nested]);
+	execFileSync("git", ["-C", nested, "remote", "add", "origin", alias]);
+	execFileSync("git", ["-C", nested, "config", "url.https://github.com/.insteadOf", "forge:"]);
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const open = hostedPull(7, "quest/m0/a");
+	const evidence = { repositories: [], hostedRepositories: [], repositoryUrls: [alias] };
+	const child = { ...evidence, parent: "s1", cwd: nested, files: [transcript()] };
+	const fake = hostedSender(env, [
+		session("s1", open.branch, { ...evidence, cwd: root }),
+		session("nested", open.branch, child),
+		session("unknown", open.branch, { ...child, repositoryUrls: null }),
+	]);
+	fake.forge(() => hostedPage([open]));
+	rmSync(nested, { recursive: true });
+	await sendPass(fake.deps);
+	expect(fake.transcripts).toEqual([]);
+	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1"]);
 });
 
 test("the sender posts with the token quest login stored", async () => {
@@ -1056,7 +1088,7 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 		// Live checkouts: this one, another of the same origin, and another origin's.
 		session("here", "quest/m0/a", { parent: "s1", cwd: root }),
 		session("twin", "quest/m0/a", { parent: "s1", cwd: checkout() }),
-		// A deleted folder routes by the checkout still holding its nearest existing parent.
+		// A deleted folder still routes by its resolved repository.
 		session("hereGone", "quest/m0/a", { parent: "s1", cwd: join(root, "deleted", "sub") }),
 		// A deleted nested clone of another repository, inside this checkout.
 		session("nestedGone", "main", {

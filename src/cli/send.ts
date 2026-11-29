@@ -3,7 +3,17 @@
 // posts them, keeping what failed for the next pass, and queues a sent session again once a PR opens on a branch its
 // record could not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -511,7 +521,7 @@ async function sendTo(
 				if (s.repositories?.length || !s.repositoryUrls?.length) return null;
 				const remote = readRemote(root, "origin");
 				// A different URL still rules out this checkout, even if it now contains the session's folder.
-				return remote && s.repositoryUrls.includes(remote.configured.fetch)
+				return remote && s.repositoryUrls.includes(exportedRemote(remote.configured.fetch))
 					? remoteHost(remote, (value) => hostedRepository(url, value))
 					: null;
 			};
@@ -565,9 +575,8 @@ async function sendTo(
 			);
 			const repositories = new Set([here, key(repository)]);
 			// A sub-agent stops without the stop hook naming it, so each queued session brings its own, routed as its
-			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
-			// name the same origin. With no checkout left, every repository token-max resolved for it
-			// must be this group's.
+			// own checkout routes it: a checkout must be a queued one's, or name the same origin.
+			// With no checkout left, every repository token-max resolved for it must be this group's.
 			const routed = async (s: Session): Promise<boolean> => {
 				// Repositories token-max resolved that are none of this group's, as for a deleted nested clone of
 				// another, rule it out whatever checkout now holds its folder.
@@ -577,8 +586,10 @@ async function sendTo(
 					!s.repositories.some((r) => repositories.has(r))
 				)
 					return false;
-				if (s.cwd !== null && insideCheckout(s.cwd)) {
-					const own = questRoot(s.cwd);
+				// A surviving ancestor's rewrite rules tell nothing about a deleted nested checkout.
+				const cwd = s.cwd === null ? null : liveDirectory(s.cwd);
+				if (cwd !== null && insideCheckout(cwd)) {
+					const own = questRoot(cwd);
 					if (own === null) return false;
 					const alias = !s.repositories?.length && Boolean(s.repositoryUrls?.length);
 					// Token-max may have recorded the raw spelling of this checkout's origin, before `insteadOf`.
@@ -1081,7 +1092,25 @@ function readRemembered(path: string): Remembered | null {
 	}
 }
 
-/** Whether a checkout still holds `dir` or the nearest of its parents that exists, as `questRoot` finds it. */
+/** Token-max omits userinfo from URL authorities and scp-like remotes, keeping the rest of the spelling. */
+function exportedRemote(url: string): string {
+	const scheme = url.indexOf("://");
+	if (scheme === -1) return url.replace(/^[^/:]*@(?=[^/:]*:)/, "");
+	const authority = scheme + 3;
+	return url.slice(0, authority) + url.slice(authority).replace(/^[^/?#]*@/, "");
+}
+
+/** The directory Git would use, or null if the recorded path is gone or unreadable. */
+function liveDirectory(cwd: string): string | null {
+	try {
+		const dir = realpathSync(cwd);
+		return statSync(dir).isDirectory() ? dir : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Whether a checkout holds this directory, even when it has not opted in to Quest. */
 function insideCheckout(dir: string): boolean {
 	for (let at = dir; ; at = dirname(at)) {
 		if (existsSync(join(at, ".git"))) return true;
