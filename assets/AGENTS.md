@@ -110,7 +110,7 @@ Abandon unneeded quests with `quest rm` (fix reported mentions, explain why in t
 - Ask synchronously with a blocking question tool (never async). If unavailable, list numbered choices in your final reply and end the turn. Never treat silence, timeouts, or preselected recommendations as approval. An answer like "whatever you recommend" selects your recommendations.
 - Decision, plan, and follow-up dialogs include `"Explain it first"` (walk through trade-offs, then re-ask without it).
 - `Maintainer (action):` / `Maintainer (PC):` dialogs offer, in order: agent takes the step (if plausible, e.g. browser), `"Done / I'll do it now"`, `"Not at my PC (defer)"`, and `"Drop the wait"`.
-- **Pick prompt** (for ready/reviewed PRs): quote every `Agent:` entry from PR `## Decisions` (never just a count). Offer your recommended action (`/quest-merge`, `/quest-iterate`, skip, or delete), `/quest-merge` when recommending another, `"Explain it first"`, and `"Rethink it"` (spawns a fresh subagent with the PR, reviews, and base quest but without your recommendation to propose alternatives from scratch, then re-asks without it).
+- **Pick prompt** (for ready/reviewed PRs): quote every `Agent:` entry from PR `## Decisions` (never just a count). Offer your recommended action (`/quest-merge`, `/quest-advise`, skip, or delete), with `/quest-merge` and `/quest-advise` always beside another recommendation, and `"Explain it first"`. Fix instructions in a free-text answer run `/quest-iterate`; offer no bare `/quest-iterate`. `/quest-advise` runs inline on the PR from a checkout of its head, then re-ask the prompt, noting where its recommendation differs.
 - Honor explicit unattended instructions within scope without asking then silently choosing.
 
 ## Prompting

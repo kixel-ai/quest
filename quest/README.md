@@ -89,7 +89,7 @@ that steps up `+1` level (ceiling `XXL`, never lowering a PR's level mid-PR,
 parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
 ([stall detection and level step-up](/quest/m0/advise-stop.md), [level escalation A/B](/quest/m0/rung-escalation-ab.md));
 make `quest advise` strictly manual and offer `/quest-advise` in decision/pick
-prompts ([manual quest advise](/quest/m0/advise.md)); and consolidate all new
+prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
 so Kixel Quest pins once before ingesting structured decision/agreement telemetry
 ([decision telemetry](/quest/m0/telemetry/decisions.md)) and manual post-hoc 0–10
@@ -120,7 +120,7 @@ Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
 `medium`; and `XXL`, the ceiling, Astra `xhigh` + Fable
 `high` + Neon `high`, then Sol `xhigh`, then Opus `xhigh`
 ([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
-Fable, then Astra ([manual quest advise](/quest/m0/advise.md)); audits run
+Fable, then Astra (landed in `src/cli/models.ts`); audits run
 Astra `high`, then Neon, then Fable ([audit-pr](/quest/m0/audit-pr.md)); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
 it ([kixel-ai/quest#1012](https://github.com/kixel-ai/quest/pull/1012)) (rejected: the 0–6 rung

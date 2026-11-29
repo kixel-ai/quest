@@ -16,7 +16,7 @@ Replace the fixed round-3 `next decide` cap in `quest review` with progress- and
 - Refuse every unattested `quest review --accept` and every round after a maintainer hand-back: **only** `QUEST_USER_ASKED=1` (`USER_ASKED` in `src/cli/rules.ts`) authorizes `--accept` or clears a maintainer hand-back (no `--level` or `Design change:` escape hatches). An agent sets it on the maintainer's own answer to that `--accept` or hand-back decision, a pick of a prompt option included, and `USER_ASKED`'s doc comment widens from force-pushes to cover that answer.
 - Track per-seat score calibration/drift (score distribution per seat vs. audit overall score and 7-day escapes) in `quest usage`.
 
-Non-goals: A/B splitting step-up against immediate handback ([Level-escalation A/B test](/quest/m0/rung-escalation-ab.md)); defining the Neon/Astra/Fable seats on levels `XL`–`XXL` and the ladders' fallthrough and 25% skip ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md)); manual `quest advise` ([Make quest advise manual](/quest/m0/advise.md)); `afk` and tiered decision surfacing (landed).
+Non-goals: A/B splitting step-up against immediate handback ([Level-escalation A/B test](/quest/m0/rung-escalation-ab.md)); defining the Neon/Astra/Fable seats on levels `XL`–`XXL` and the ladders' fallthrough and 25% skip ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md)); manual `quest advise` (landed); `afk` and tiered decision surfacing (landed).
 
 ## Plan
 
@@ -58,7 +58,6 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 ## Required
 
 - [Post review levels, and read out each seat and reviewing model](/quest/m0/review-third-seat.md) - posts the level each review ran at, which the cross-host stall step-up reads
-- [Make quest advise manual](/quest/m0/advise.md) - removes automatic `quest advise` stop wiring
 - [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs (with scores, levels, disputes, and outcomes) across hosts
 
 ## Related

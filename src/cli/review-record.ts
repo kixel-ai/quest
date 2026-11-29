@@ -341,15 +341,17 @@ export async function pullOn(
 	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
 }
 
-/** The URL and body of `branch`'s open PR into `baseRef`, or null when it has none. */
+/** The URL, body, repository, and number of `branch`'s open PR into `baseRef`, or null when it has none. */
 export async function pullBody(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies,
-): Promise<{ url: string; body: string } | null> {
+): Promise<{ url: string; body: string; repository: string; number: number } | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull ? null : { url: pull.url, body: await pull.body() };
+	return "skipped" in pull
+		? null
+		: { url: pull.url, body: await pull.body(), repository: pull.repository, number: pull.number };
 }
 
 /**

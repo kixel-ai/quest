@@ -113,7 +113,7 @@ const EXPLORED = 64;
  * Whether ladder `name` skips its first model for `key`, the work's identity: a quarter of keys, the first byte of
  * `sha256("<name>:<key>")` below 64, so the draw holds across rounds, restarts, and hosts and each ladder draws apart
  * from the others. It only gives the later models samples: readouts credit each result to the model that ran, so no
- * field goes on the wire. Reviews key on the PR, as `owner/repo#number`; writers on the quest's path, as
+ * field goes on the wire. Reviews and advice key on the PR, as `owner/repo#number`; writers on the quest's path, as
  * `quest/m0/foo.md`.
  */
 export const explores = (name: string, key: string): boolean =>
@@ -143,12 +143,24 @@ export const CLASSIFIERS: readonly Model[] = [
 	sol("low"),
 ];
 
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };
+
 /**
- * The stronger models `quest advise` asks for a fresh approach when an agent is stuck, ranked: the first that can run
- * answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host. Neon runs
- * here and in review levels M and up, through `agy`, and never writes.
+ * The advice ladder: the one model `quest advise` asks for a fresh approach at each review level, ranked, so the first
+ * that can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this
+ * host. Neon then Fable, at the same effort, and Astra one step above them; no model runs at low. Small levels ask
+ * for less thought than M and up, which cost more to get wrong.
  */
-export const ADVISORS: readonly Asked[] = [neon("high"), astra("high"), fable("medium")];
+export const ADVICE: Record<Level, Ladder> = {
+	XXS: SMALL,
+	XS: SMALL,
+	S: SMALL,
+	M: LARGE,
+	L: LARGE,
+	XL: LARGE,
+	XXL: LARGE,
+};
 
 /**
  * The models that sort a finished session's time into categories, ranked as

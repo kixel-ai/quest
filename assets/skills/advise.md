@@ -1,12 +1,8 @@
 ---
-description: Use when stuck on a branch, such as review rounds that keep finding issues or fixes that do not converge, to ask a stronger model for a fresh approach. Not for routine work or broken environments.
+description: Use only when the user asks for a fresh approach to a stuck branch, such as review rounds that keep finding issues or fixes that do not converge; no skill or agent runs it on its own. Not for routine work or broken environments.
 guide: Questions
 ---
 
-Run `quest advise "<what you tried, what failed, and what keeps recurring>"` from the branch's checkout (see `quest advise --help` for `--base`, `--branch`, `--limit`, `--force`).
-Use only when stuck, not for routine work or environment failures. It runs once per PR (pass `--force` only if the user asks); if already advised or exit 3 (no advisor available), report that and hand back to the user on a review `next decide` stop.
+Run `quest advise "<what was tried, what failed, and what keeps recurring>"` from a checkout of the branch's committed head, the PR's head when it has one (detached if another worktree holds the branch), passing the PR's `--base <remote>/<base>` and, when detached, `--branch <head-branch>` (see `quest advise --help` for those and `--limit`). It asks the first model of the PR's review level that can run, as often as the user asks. Exit 3 (no advisor available) is an outage: report it.
 
-- **Standalone**: summarize each approach with your take and stop without editing or posting to GitHub.
-- **Inside a PR task** (`/quest-start`, `/quest-iterate`, `/quest-run`), follow the last line:
-  - `next apply`: apply the recommended approach even past settled quest scope/architecture, refuting any bad step in a line and handing back any step outside the active user request (`--limit`). Post a PR comment starting with `Design change:`, update the quest and PR body, and run `quest review --new`.
-  - `next decide`: change nothing and ask the user to pick (or put under PR `## Waiting` if unable to prompt).
+Summarize each approach with your take and the recommendation, then stop whatever its verdict: no edits, nothing posted to GitHub. Run from a pick prompt or review stop, return the advice there, which asks its own choices again. Standalone, ask the user to pick, with your recommendation: fix the findings as their reviewer recommends, take the advisor's approach, accept the findings, or drop the PR. A fix or approach pick goes to `/quest-iterate` as fix instructions (an approach with a `Design change:` comment), an accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch`, and only the user closes the PR on a drop. An agent that cannot prompt returns the choices in its report and leaves any `## Waiting` entry to the calling workflow.

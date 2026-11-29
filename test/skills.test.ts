@@ -127,7 +127,8 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).not.toMatch(/afk merge|`merge`|take your recommendation|recommended answers/);
 	expect(afk.description).not.toContain("afk merge");
 	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge pick of your own/);
-	expect(afk.body).toMatch(/run no `quest advise` and apply no advice/);
+	expect(afk.body).toMatch(/stop at `next decide`/);
+	expect(afk.body).not.toMatch(/apply no advice/);
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
@@ -152,4 +153,40 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 	expect(prompt).toMatch(/real bug someone will hit less often/);
 	expect(prompt).toMatch(/a challenge to a decision the base's quest Plan settled/);
 	expect(contextPack("review")).not.toContain("Give the three");
+});
+
+/** A fresh approach may redesign what the quest settled, so only the user asks for it, at the prompts that stall on them. */
+test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advise", () => {
+	const advise = skill("advise")!;
+	expect(advise.description).toMatch(/Use only when the user asks/);
+	expect(advise.description).toMatch(/no skill or agent runs it on its own/);
+	expect(advise.body).not.toMatch(/next apply|next decide|--force/);
+	for (const name of ["review", "iterate", "afk"])
+		expect(skill(name)!.body, name).not.toMatch(
+			/run `\/quest-advise` once|run `quest advise` once|apply(?:ing)? (?:its )?advice/,
+		);
+	const review = skill("review")!.body;
+	expect(review).toMatch(/run no `quest advise`: hand back what remains/);
+	expect(review).toMatch(/accept, drop, or `\/quest-advise`/);
+	expect(review).toMatch(/with `\/quest-advise` among its choices/);
+	expect(review).toMatch(/else `\/quest-advise` for a stalled or disputed PR/);
+	const iterate = skill("iterate")!.body;
+	expect(iterate).toMatch(
+		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advise`/,
+	);
+	expect(iterate).toMatch(/a merge pick alone is no answer/);
+	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advise`, skip, or delete\)/);
+	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advise` always beside another recommendation/);
+	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
+	expect(GUIDE).not.toMatch(/Rethink it/);
+	expect(advise.body).toMatch(
+		/an accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch`, and only the user closes the PR on a drop/,
+	);
+	expect(advise.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
+	const run = skill("run")!.body;
+	expect(run).toMatch(/but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it/);
+	expect(run).toMatch(
+		/when the user answers a decision with `\/quest-advise`, run it inline and keep the decision open/,
+	);
+	expect(run).toMatch(/no work beyond the claim pushed or in its checkout/);
 });

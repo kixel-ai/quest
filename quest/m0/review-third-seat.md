@@ -4,7 +4,7 @@
 
 Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings, each level's results by the model and effort that reviewed, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
 
-Non-goals: the advice, audit, and writer ladders, which a planning PR moves into [advise](/quest/m0/advise.md), [audit-pr](/quest/m0/audit-pr.md), and a new writer quest; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
+Non-goals: the advice ladder, landed with manual `quest advise`; the audit and writer ladders, which a planning PR moves into [audit-pr](/quest/m0/audit-pr.md), and a new writer quest; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
 
 ## Plan
 

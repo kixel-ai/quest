@@ -12,12 +12,12 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 
 - Run `quest unblocked --unclaimed --json` (list stale claims from stderr in the summary) and fetch open PRs with changed files once to skip already-implemented quests (name file-overlapping PRs by URL in briefs).
 - Start every well-planned, non-conflicting ready quest without asking (check outside waits first); skip dubious quests and list them in the summary recommending `/quest-plan` or deletion.
-- Dispatch `/quest-start` on the first runnable entry in each quest's `models`; pass `arm`, `cohort`, and `advisor` (so the agent appends them to `Implementer:`) only when running the first entry (`models[0]`), never on fallback writers. Fall through only if a CLI is missing/logged-out/unsupported before work beyond the claim is pushed; keep worktree/session to wait out usage limits. If all writers fail after a claim-only push, run `quest start --release <quest>` from that checkout; report outages once (noting `explore` skips).
+- Dispatch `/quest-start` on the first runnable entry in each quest's `models`; pass `arm`, `cohort`, and `advisor` (so the agent appends them to `Implementer:`) only when running the first entry (`models[0]`), never on fallback writers. Fall through only if a CLI is missing/logged-out/unsupported before work beyond the claim is pushed; keep worktree/session to wait out usage limits. If all writers fail with no work beyond the claim pushed or in its checkout, run `quest start --release <quest>` from that checkout; report outages once (noting `explore` skips).
 
 ## Pull requests
 
 - Inspect every open PR (drafts included) with `quest status`. Skip PRs held by another session (offer takeover only if stale). Run `/quest-merge` inline; dispatch `/quest-iterate` and `/quest-review` to subagents.
-- **No-ask dispatch**: dispatch `/quest-iterate` for PRs needing work without decisions (conflicts, failed checks, unaddressed findings, missing counting review). Skip PRs with required checks still running (don't wait for automated reviewers).
+- **No-ask dispatch**: dispatch `/quest-iterate` for PRs needing work without decisions (conflicts, failed checks, unaddressed findings, missing counting review), but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it (fix as recommended, accept open local findings, drop, or `/quest-advise`), then act on the answer. Skip PRs with required checks still running (don't wait for automated reviewers).
 - **Decisions**: settle open PR decisions (`## Waiting` or approach disagreements) via grill, then dispatch `/quest-iterate` with the answers. Ask directly if recommending skip/delete (e.g. superseded).
 - **Standing `/quest-merge` pick** (unless `CONTRIBUTING.md` opts out; verify diff against class rule each time; ends on first non-qualifying head or manual dequeue):
   - A PR with `Agent:` decisions gets no standing pick below; it goes to the pick prompt.
@@ -31,7 +31,7 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 
 - Read `quest waiting --json` (pass `--no-pc` when user says remote/phone; ask `Maintainer (PC):` first when at PC). Skip held drafts; rewrite prose waits into structured `## Waiting` items.
 - Check outside conditions in parallel subagents (ask user only if they can advance one). Ask maintainer items in ranked order, saying what each unblocks (give exact steps + verification check for actions; use host secret prompt for secrets).
-- Settle draft waits via `/quest-iterate`; apply quest wait resolutions (`Decided <date> (maintainer, /quest-run): ...` in Plan, or delete wait-only quests with reason in PR `## Decisions`) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
+- Settle draft waits via `/quest-iterate`; when the user answers a decision with `/quest-advise`, run it inline and keep the decision open; apply quest wait resolutions (`Decided <date> (maintainer, /quest-run): ...` in Plan, or delete wait-only quests with reason in PR `## Decisions`) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
 
 ## Loop
 
