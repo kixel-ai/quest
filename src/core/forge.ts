@@ -117,6 +117,8 @@ export interface Duplicate {
 /** Everything `quest status` reports about a PR. */
 export interface Status {
 	url: string;
+	/** The PR author and whether they can push to its base, or null when the forge does not say. */
+	author: { login: string; access: "write" | "read" } | null;
 	state: "open" | "closed" | "merged";
 	draft: boolean;
 	head: string;
@@ -603,8 +605,11 @@ const optional = new WeakMap<Parse<unknown>, [] | [unknown]>();
  * release. The fallback is the value that permits the least, since an older server never decided it.
  */
 function maybe<T>(parse: Parse<T>): Parse<T | undefined>;
-function maybe<T extends boolean | string | null>(parse: Parse<T>, fallback: T): Parse<T>;
-function maybe<T>(parse: Parse<T>, ...fallback: [] | [T]): Parse<T | undefined> {
+function maybe<T extends boolean | string | object | null>(
+	parse: Parse<T>,
+	fallback: T extends object ? null : T,
+): Parse<T>;
+function maybe<T>(parse: Parse<T>, ...fallback: [] | [unknown]): Parse<T | undefined> {
 	const parsed: Parse<T | undefined> = (value, at, strict) => parse(value, at, strict);
 	optional.set(parsed, fallback);
 	return parsed;
@@ -634,6 +639,11 @@ const tier = oneOf<Tier>(TIERS);
 
 const statusFields = shape<Status>({
 	url: string,
+	// A server older than this field sends none, which prints as `author -`.
+	author: maybe(
+		nullable(shape<NonNullable<Status["author"]>>({ login: string, access: oneOf(["write", "read"] as const) })),
+		null,
+	),
 	state: oneOf(["open", "closed", "merged"]),
 	draft: boolean,
 	head: string,

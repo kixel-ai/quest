@@ -248,7 +248,7 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		started: 1_000,
 		rounds: [{ head: "a", mergeBase: "m", findings: [finding] }],
 		last: { notes: [] },
-		given: { instructions: "i", rules: null },
+		given: { instructions: "i", rules: null, body: null },
 	};
 	const tally = {
 		reviewer: "codex",

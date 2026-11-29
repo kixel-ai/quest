@@ -73,6 +73,7 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 	expect(fixture.queries[0]).toMatchObject({ number: 1, moreChecks: true, moreReviews: true, moreThreads: true });
 	expect(statusLines(status)).toEqual([
 		`url ${URL_}`,
+		"author maintainer write",
 		"state open",
 		"draft false",
 		`head ${A}`,
@@ -154,7 +155,7 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		threads: page([]),
 	});
 	const status = await pullRequestStatus(pr, setup([body]).deps);
-	expect(statusLines(status).slice(2, 14)).toEqual([
+	expect(statusLines(status).slice(3, 15)).toEqual([
 		"draft true",
 		`head ${A}`,
 		"mergeable mergeable",
@@ -1334,5 +1335,48 @@ describe("duplicate quests", () => {
 		const closed = pull({ checks: null, reviews: page([]), threads: page([]), state: "CLOSED" });
 		const opened = { pulls: [{ ...open.pulls[0]!, files: files([["quest/m0/a.md", "ADDED"]]) }, open.pulls[1]!] };
 		expect((await pullRequestStatus(pr, setup([closed], { open: opened }).deps)).duplicates).toEqual([]);
+	});
+});
+
+describe("author", () => {
+	const read = async (author: Record<string, unknown>, permissions?: Record<string, string | number>) => {
+		const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]), ...author })], {
+			permissions,
+		});
+		return {
+			line: statusLines(await pullRequestStatus(pr, fixture.deps))[1],
+			asked: fixture.permissionRequests,
+		};
+	};
+	const user = (login: string) => ({ __typename: "User", login });
+
+	test("names an owner a writer, and an outsider or a bot a reader, without asking the permission API", async () => {
+		expect(await read({ author: user("kixelated"), authorAssociation: "OWNER" })).toEqual({
+			line: "author kixelated write",
+			asked: [],
+		});
+		expect(await read({ author: user("stranger"), authorAssociation: "NONE" })).toEqual({
+			line: "author stranger read",
+			asked: [],
+		});
+		expect(await read({ author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE" })).toEqual({
+			line: "author dependabot[bot] read",
+			asked: [],
+		});
+	});
+
+	test("reads a member's permission, so a member who can only read is a reader", async () => {
+		const member = { author: user("writer"), authorAssociation: "MEMBER" };
+		expect(await read(member, { writer: "write" })).toEqual({ line: "author writer write", asked: ["writer"] });
+		expect(await read(member, { writer: "read" })).toEqual({ line: "author writer read", asked: ["writer"] });
+		expect(await read(member, {})).toEqual({ line: "author writer read", asked: ["writer"] });
+	});
+
+	test("fails where the permission cannot be read, never naming the author a writer", async () => {
+		await expect(read({ author: user("writer"), authorAssociation: "MEMBER" }, { writer: 500 })).rejects.toThrow();
+	});
+
+	test("prints - for a deleted account", async () => {
+		expect((await read({ author: null, authorAssociation: "NONE" })).line).toBe("author -");
 	});
 });
