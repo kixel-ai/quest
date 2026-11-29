@@ -69,3 +69,33 @@ describe("adopt", () => {
 		expect([...held.groups]).toEqual([20]);
 	});
 });
+
+describe("adopt by the run's mark", () => {
+	const mark = "QUEST_WORKTREE_RUN=run-1";
+
+	test("parses each process's words and holds an unwatched orphan that carries the mark", () => {
+		const output = [
+			"  501   10     5     1 S    Sat Nov 28 19:36:26 2026 /bin/sh -c x QUEST_WORKTREE_RUN=run-1",
+			"  501   30     1    20 S    Sat Nov 28 19:36:27 2026 server --port 1 HOME=/ QUEST_WORKTREE_RUN=run-1",
+			"  501   40     1    40 S    Sat Nov 28 19:36:28 2026 server QUEST_WORKTREE_RUN=run-10",
+			"  501   50     1    50 S    Sat Nov 28 19:36:29 2026 grep QUEST_WORKTREE_RUN=run-1x",
+		].join("\n");
+		const procs = parse(output, 501);
+		expect(procs[1].words).toEqual(["server", "--port", "1", "HOME=/", "QUEST_WORKTREE_RUN=run-1"]);
+		const held: Held = { processes: new Map(), groups: new Set() };
+		expect(pids(adopt(held, procs, mark))).toEqual([10, 30]);
+	});
+
+	test("an unwatched tree drops a saved group no held process still belongs to", () => {
+		// The supervisor saved group 20; after a crash its members exited and an unrelated group took the ID.
+		const held: Held = { processes: new Map([[20, "start-20"]]), groups: new Set([20]) };
+		const procs = [proc(20, 1, 20, { start: "later" }), proc(21, 20, 20, { start: "later" })];
+		expect(adopt(held, procs, mark, true)).toEqual([]);
+		expect([...held.groups]).toEqual([]);
+	});
+
+	test("an unwatched tree keeps a saved group a held process still belongs to", () => {
+		const held: Held = { processes: new Map([[21, "start-21"]]), groups: new Set([20]) };
+		expect(pids(adopt(held, [proc(21, 1, 20), proc(22, 1, 20)], mark, true))).toEqual([21, 22]);
+	});
+});

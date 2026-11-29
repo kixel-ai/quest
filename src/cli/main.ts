@@ -1378,7 +1378,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Run a command in the checkout, restoring it first when released, without the repository-location " +
 				"variables, such as GIT_DIR, that a Git hook exports. On Linux the command and its descendants " +
 				"run in a new systemd user scope; on macOS Quest tracks its process tree instead. Once the command " +
-				"exits, descendants still in the scope are killed. A `quest gate` inside it runs its command in a scope of its own, bound to this one. " +
+				"exits, descendants still in the scope are killed. On Linux, a `quest gate` inside it runs its command in a scope of its own, bound to this one. " +
 				"When no other supervised run remains, the scratch declared at creation is pruned. Put the whole job, " +
 				"such as an agent session or a script that installs, builds, and tests, in one run.\n\n" +
 				"A supervisor that crashes leaves its run recorded; the next worktree command drops it once its scope " +

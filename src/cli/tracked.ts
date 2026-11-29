@@ -1,17 +1,19 @@
 // macOS process ownership for supervised checkout commands. macOS has no cgroup to hold a run, and
 // Codex starts each tool command in a session of its own, so neither a process group nor a session
-// holds one either. Instead the supervisor polls `ps` and tracks the run's process tree: it holds
-// every child of a process it holds, and every member of a process group one of them leads. A
-// process escapes only by leaving its group and losing its held parent within one poll, as a
-// daemon that double-forks into a session of its own does.
+// holds one either. Instead the supervisor tracks the run two ways. It polls `ps` and holds every
+// child of a process it holds and every member of a process group one of them leads. It also marks
+// the command's environment with the run (`MARKER`), which every descendant inherits unless it clears
+// its environment, and holds every process carrying the mark whenever it stops the run. A process
+// escapes only by clearing its environment and then leaving its group and losing its held parent
+// within one poll, as a daemon started with `env -i` that double-forks does.
 import { type ChildProcessWithoutNullStreams, execFile, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { constants, homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { constants } from "node:os";
+import { join } from "node:path";
 import type { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { GROUP, cancelled, follow, interrupts, requested } from "./interrupt";
+import { cancelled, follow, forwards, interrupts, requested } from "./interrupt";
 import { Retained, type Scopes, UNSUPPORTED } from "./supervise";
 
 /** How often a run's tree is read: the longest a process can lose its held parent and still be found. */
@@ -19,6 +21,9 @@ export const POLL_MS = 250;
 
 /** How often a run that was killed is read until it is empty. */
 const DRAIN_MS = 25;
+
+/** The environment variable naming the run each of its processes belongs to. */
+export const MARKER = "QUEST_WORKTREE_RUN";
 
 /** A process in a `ps` snapshot. */
 export interface Proc {
@@ -29,6 +34,8 @@ export interface Proc {
 	start: string;
 	/** Exited but not yet reaped: it runs no code. */
 	zombie: boolean;
+	/** Its arguments and environment, space-separated, when the snapshot read them. */
+	words?: string[];
 }
 
 /** What a run holds: its processes by PID, with their start times, and the process groups they lead. */
@@ -37,51 +44,69 @@ export interface Held {
 	groups: Set<number>;
 }
 
-/** This user's processes in `ps -o uid=,pid=,ppid=,pgid=,stat=,lstart=` output. */
+/**
+ * This user's processes in `ps -o uid=,pid=,ppid=,pgid=,stat=,lstart=[,command=]` output, with
+ * their arguments and environment where `ps -E` printed them.
+ */
 export function parse(output: string, uid: number): Proc[] {
 	const procs: Proc[] = [];
 	for (const line of output.split("\n")) {
-		const [owner, pid, ppid, pgid, stat, ...start] = line.trim().split(/\s+/);
-		if (start.length === 0 || Number(owner) !== uid) continue;
+		const [owner, pid, ppid, pgid, stat, ...rest] = line.trim().split(/\s+/);
+		if (rest.length < 5 || Number(owner) !== uid) continue;
 		procs.push({
 			pid: Number(pid),
 			ppid: Number(ppid),
 			pgid: Number(pgid),
-			start: start.join(" "),
+			start: rest.slice(0, 5).join(" "),
 			zombie: stat.startsWith("Z"),
+			...(rest.length > 5 ? { words: rest.slice(5) } : {}),
 		});
 	}
 	return procs;
 }
 
-const PS = ["/bin/ps", ["-A", "-o", "uid=,pid=,ppid=,pgid=,stat=,lstart="]] as const;
+const FIELDS = "uid=,pid=,ppid=,pgid=,stat=,lstart=";
 // A fixed zone and locale keep start times comparable across supervisors.
-const PS_OPTIONS = { env: { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" }, maxBuffer: 64 * 1024 * 1024 };
+const PS_OPTIONS = { env: { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" }, maxBuffer: 256 * 1024 * 1024 };
 const ps = promisify(execFile);
 
-/** Every process of this user. */
-async function snapshot(): Promise<Proc[]> {
-	return parse((await ps(...PS, PS_OPTIONS)).stdout, process.getuid!());
+/**
+ * Every process of this user; with `environments`, also each one's arguments and environment, which
+ * costs about a hundred milliseconds, too much for every poll.
+ */
+async function snapshot(environments = false): Promise<Proc[]> {
+	const args = environments ? ["-wwE", "-A", "-o", `${FIELDS},command=`] : ["-A", "-o", FIELDS];
+	return parse((await ps("/bin/ps", args, PS_OPTIONS)).stdout, process.getuid!());
 }
 
 function snapshotSync(): Proc[] {
-	return parse(execFileSync(...PS, { ...PS_OPTIONS, encoding: "utf8" }), process.getuid!());
+	const output = execFileSync("/bin/ps", ["-wwE", "-A", "-o", `${FIELDS},command=`], {
+		...PS_OPTIONS,
+		encoding: "utf8",
+	});
+	return parse(output, process.getuid!());
 }
 
 /**
  * Update `held` from a snapshot and return the held processes still running. It forgets processes
- * that exited, including a PID reused since, adopts each child of a held process and each member of
- * a held group until none is left, and forgets groups no process belongs to any more, since only
- * then can their ID be reused.
+ * that exited, including a PID reused since, then adopts each process carrying `mark`, each child
+ * of a held process, and each member of a held group until none is left. It forgets groups no
+ * process belongs to any more, since only then can their ID be reused; with `verify`, as for a tree
+ * no supervisor watched, it also forgets groups no held process belongs to, since that ID may have
+ * been reused unseen.
  */
-export function adopt(held: Held, procs: readonly Proc[]): Proc[] {
+export function adopt(held: Held, procs: readonly Proc[], mark?: string, verify = false): Proc[] {
 	const byPid = new Map(procs.map((proc) => [proc.pid, proc]));
 	for (const [pid, start] of held.processes) if (byPid.get(pid)?.start !== start) held.processes.delete(pid);
+	const used = new Set(procs.filter((proc) => !verify || held.processes.has(proc.pid)).map((proc) => proc.pgid));
+	for (const group of held.groups) if (!used.has(group)) held.groups.delete(group);
 	for (let grew = true; grew;) {
 		grew = false;
 		for (const proc of procs) {
 			if (!held.processes.has(proc.pid)) {
-				if (proc.zombie || !(held.processes.has(proc.ppid) || held.groups.has(proc.pgid))) continue;
+				if (proc.zombie) continue;
+				const marked = mark !== undefined && proc.words?.includes(mark);
+				if (!marked && !held.processes.has(proc.ppid) && !held.groups.has(proc.pgid)) continue;
 				held.processes.set(proc.pid, proc.start);
 				grew = true;
 			}
@@ -92,8 +117,6 @@ export function adopt(held: Held, procs: readonly Proc[]): Proc[] {
 			}
 		}
 	}
-	const used = new Set(procs.map((proc) => proc.pgid));
-	for (const group of held.groups) if (!used.has(group)) held.groups.delete(group);
 	return procs.filter((proc) => !proc.zombie && held.processes.has(proc.pid));
 }
 
@@ -103,64 +126,52 @@ export function adopt(held: Held, procs: readonly Proc[]): Proc[] {
  */
 class Tree {
 	readonly held: Held = { processes: new Map(), groups: new Set() };
+	readonly mark: string;
 	private saved = "";
+	private removed = false;
 
-	constructor(readonly file: string) {}
-
-	static file(unit: string): string {
-		if (!/^[\w.-]+$/.test(unit)) throw new Error(`invalid run name: ${unit}`);
-		const state = process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state");
-		return join(state, "quest", "scopes", `${unit}.json`);
-	}
-
-	/** The tree a crashed supervisor saved, or undefined when it left none. */
-	static load(unit: string): Tree | undefined {
-		const tree = new Tree(Tree.file(unit));
-		try {
-			tree.saved = readFileSync(tree.file, "utf8");
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-			throw error;
-		}
-		const { processes, groups } = JSON.parse(tree.saved) as { processes: [number, string][]; groups: number[] };
-		for (const [pid, start] of processes) tree.held.processes.set(pid, start);
-		for (const group of groups) tree.held.groups.add(group);
-		return tree;
+	constructor(
+		readonly file: string,
+		unit: string,
+		/** Whether no supervisor watched it, as for a crashed one's (see `adopt`). */
+		private readonly unwatched = false,
+	) {
+		this.mark = `${MARKER}=${unit}`;
 	}
 
 	/** Adopt from `procs` and save the result, returning the held processes still running. */
 	update(procs: readonly Proc[]): Proc[] {
-		const running = adopt(this.held, procs);
+		const running = adopt(this.held, procs, this.mark, this.unwatched);
 		this.save();
 		return running;
 	}
 
 	save(): void {
 		const text = JSON.stringify({ processes: [...this.held.processes], groups: [...this.held.groups] });
-		if (text === this.saved) return;
-		mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+		if (this.removed || text === this.saved) return;
 		const temporary = `${this.file}.${process.pid}.tmp`;
 		writeFileSync(temporary, text, { mode: 0o600 });
 		renameSync(temporary, this.file);
 		this.saved = text;
 	}
 
+	/** Delete the saved tree once nothing is left to find; it is never saved again. */
 	remove(): void {
+		this.removed = true;
 		rmSync(this.file, { force: true });
-		this.saved = "";
 	}
 
 	/**
 	 * Send `name` to every held process, or only those in `group`, repeating until a pass finds none
-	 * it has not signalled, so one forked meanwhile gets it too.
+	 * it has not signalled, so one forked meanwhile gets it too. Returns the processes it signalled.
 	 */
-	async signal(name: NodeJS.Signals, group?: number): Promise<void> {
+	async signal(name: NodeJS.Signals, group?: number): Promise<Set<number>> {
 		const signalled = new Set<number>();
 		for (;;) {
-			const fresh = this.update(await snapshot()).filter(
+			const fresh = this.update(await snapshot(true)).filter(
 				(proc) => !signalled.has(proc.pid) && (group === undefined || proc.pgid === group),
 			);
-			if (!fresh.length) return;
+			if (!fresh.length) return signalled;
 			for (const proc of fresh) {
 				signalled.add(proc.pid);
 				send(proc.pid, name);
@@ -171,7 +182,7 @@ class Tree {
 	/** Resolves once no held process, or none in `group`, runs, or once `until` aborts. */
 	async vacated(interval: number, until?: AbortSignal, group?: number): Promise<void> {
 		while (!until?.aborted) {
-			const running = this.update(await snapshot());
+			const running = this.update(await snapshot(true));
 			if (!running.some((proc) => group === undefined || proc.pgid === group)) return;
 			await sleep(interval);
 		}
@@ -180,11 +191,15 @@ class Tree {
 	/**
 	 * Kill every held process and resolve once none runs. Each is stopped first, reading the tree again
 	 * until a pass finds no new one: a stopped process can neither fork nor orphan its children, so the
-	 * kill reaches the whole tree.
+	 * kill reaches every process the tree held, and those forked before their parent stopped.
 	 */
 	async kill(): Promise<void> {
-		await this.signal("SIGSTOP");
-		for (const pid of this.held.processes.keys()) send(pid, "SIGKILL");
+		try {
+			await this.signal("SIGSTOP");
+		} finally {
+			// Also once stopping failed partway, so no process is left stopped.
+			for (const pid of this.held.processes.keys()) send(pid, "SIGKILL");
+		}
 		await this.vacated(DRAIN_MS);
 	}
 }
@@ -200,44 +215,69 @@ function send(pid: number, name: NodeJS.Signals): void {
 /** The shell waits until the supervisor saved it as the tree's root before it executes the command. */
 const HANDSHAKE = 'read -r admitted <&3 || exit 125; exec 3<&-; exec "$@"';
 
-export const trackedScopes: Scopes = {
-	check() {
-		if (process.platform !== "darwin") throw new Error(UNSUPPORTED);
-	},
+/** Owns runs by their tracked process trees, saved in `directory`. */
+export class TrackedScopes implements Scopes {
+	constructor(private readonly directory: string) {}
 
-	live(unit) {
-		const tree = Tree.load(unit);
+	private file(unit: string): string {
+		if (!/^[\w.-]+$/.test(unit)) throw new Error(`invalid run name: ${unit}`);
+		return join(this.directory, `${unit}.json`);
+	}
+
+	/** The tree a crashed supervisor saved, or undefined when it left none. */
+	private load(unit: string): Tree | undefined {
+		const tree = new Tree(this.file(unit), unit, true);
+		let text: string;
+		try {
+			text = readFileSync(tree.file, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+			throw error;
+		}
+		const { processes, groups } = JSON.parse(text) as { processes: [number, string][]; groups: number[] };
+		for (const [pid, start] of processes) tree.held.processes.set(pid, start);
+		for (const group of groups) tree.held.groups.add(group);
+		return tree;
+	}
+
+	check(): void {
+		if (process.platform !== "darwin") throw new Error(UNSUPPORTED);
+	}
+
+	live(unit: string): boolean {
+		const tree = this.load(unit);
 		if (!tree) return false;
 		if (tree.update(snapshotSync()).length) return true;
 		tree.remove();
 		return false;
-	},
+	}
 
-	async stop(unit) {
-		const tree = Tree.load(unit);
+	async stop(unit: string): Promise<void> {
+		const tree = this.load(unit);
 		if (!tree) return;
 		await tree.kill();
 		tree.remove();
-	},
+	}
 
-	run(unit, cwd, command, options = {}) {
-		const tree = new Tree(Tree.file(unit));
+	run(unit: string, cwd: string, command: string[], options: Parameters<Scopes["run"]>[3] = {}): Promise<number> {
+		mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+		const tree = new Tree(this.file(unit), unit);
 		return new Promise((resolve, reject) => {
 			const own = options.cancel ? undefined : interrupts();
 			const cancel = options.cancel ?? own!;
 			const pipe = options.spawned ? "pipe" : "inherit";
-			// The command leads a session of its own, so its group holds every descendant that stays in it, even
-			// once orphaned. It has no controlling terminal: a terminal's signals reach it only through Quest,
-			// which forwards them to its group, so a nested Quest (see `GROUP`) does not forward them again.
+			// The command stays in Quest's session and process group, keeping the terminal, so a terminal's
+			// Ctrl-C reaches it as it reaches Quest.
 			const child = spawn("/bin/sh", ["-c", HANDSHAKE, "quest-worktree", ...command], {
 				cwd,
-				env: { ...(options.env ?? process.env), [GROUP]: "1" },
+				env: { ...(options.env ?? process.env), [MARKER]: unit },
 				stdio: [pipe, pipe, pipe, "pipe"],
-				detached: true,
 			});
 			options.spawned?.(child as ChildProcessWithoutNullStreams);
 			const admission = child.stdio[3] as Writable;
 			admission.on("error", () => {}); // A shell refused admission exits without reading.
+			// Quest's own process group, which the command shares; read with the command's shell.
+			let group: number | undefined;
 			let admitted = false;
 			let exited = false;
 			let interrupted = 0;
@@ -258,10 +298,12 @@ export const trackedScopes: Scopes = {
 					admission.destroy(); // The shell reads end-of-file and never starts the command.
 					return;
 				}
+				if (!forwards(cancel.signal)) return;
 				signalled = true;
-				// As a terminal signals its foreground group. Other groups, such as Codex's tool commands, are left to
-				// the process that started them, and killed with the rest once the command's group has stopped.
-				tree.signal(requested(cancel.signal), child.pid).catch((error) => {
+				// As a terminal signals its foreground group. Other groups, such as Codex's tool commands or a
+				// nested gate's command, are left to the process that started them, and killed with the rest
+				// once the command's group has stopped.
+				tree.signal(requested(cancel.signal), group).catch((error) => {
 					// Such as EPERM from a process running as another user: signal what this process can.
 					process.stderr.write(`quest: cannot signal every process in ${unit}, only its command: ${error}\n`);
 					child.kill(requested(cancel.signal));
@@ -280,7 +322,7 @@ export const trackedScopes: Scopes = {
 				if (exited) return;
 				if (!root) throw new Error(`cannot find the shell of ${unit}`);
 				tree.held.processes.set(root.pid, root.start);
-				tree.held.groups.add(root.pid);
+				group = root.pgid;
 				tree.save(); // Before the command starts, so a crash never loses it.
 				if (interrupted) return;
 				admitted = true;
@@ -311,7 +353,7 @@ export const trackedScopes: Scopes = {
 					if (admitted) {
 						try {
 							// The command's group got the signal, so let each member finish its own cleanup until a second signal.
-							if (signalled) await tree.vacated(POLL_MS, drain.signal, child.pid);
+							if (signalled) await tree.vacated(POLL_MS, drain.signal, group);
 							// Descendants that outlive the command are orphans of this run: stop them.
 							await tree.kill();
 						} catch (error) {
@@ -335,5 +377,5 @@ export const trackedScopes: Scopes = {
 				}
 			});
 		});
-	},
-};
+	}
+}

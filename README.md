@@ -3015,19 +3015,22 @@ one run, since the next run starts without scratch.
 On Linux, `run` owns processes through a systemd user scope per run, so it needs
 Linux 5.14+ with a systemd 254+ user manager and unified cgroup v2, and fails a
 run whose scope its user manager has not started within 60 seconds. On macOS,
-which has no cgroups, `run` starts the command as the leader of a new session
-and polls `ps` every 250 ms. It holds every child of a process it holds and
-every member of a process group one of those leads, even after the member is
-orphaned, so it also holds tool commands that Codex starts in sessions of their
-own. A process escapes only by leaving its group and losing its held parent
-between two polls, as a daemon that double-forks does. To stop the run, `run`
-SIGSTOPs everything it holds until a pass finds nothing new, then SIGKILLs it,
-so nothing can fork its way out. The session has no controlling terminal, so as
-with the gate's process group, a terminal's signals reach the command only
-through Quest, which forwards them to the command's group; other groups are
-killed once that group has stopped. The tree is saved under
-`$XDG_STATE_HOME/quest/scopes/` so that a crashed supervisor's run can still be
-found and stopped. Other hosts fail.
+which has no cgroups, `run` tracks the command's processes two ways. It polls
+`ps` every 250 ms and holds every child of a process it holds and every member
+of a process group one of those leads, even once orphaned, which covers tool
+commands that Codex starts in sessions of their own. It also sets
+`QUEST_WORKTREE_RUN` in the command's environment, which descendants inherit,
+and when it stops the run it reads every process's environment and holds each
+one that carries the variable. A process escapes only by clearing its
+environment and then leaving its group and losing its held parent between two
+polls. To stop the run, `run` SIGSTOPs everything it holds until a pass finds
+nothing new, then SIGKILLs it, so no process it holds forks its way out. The
+command keeps Quest's terminal and process group, so a terminal's Ctrl-C
+reaches it directly. Quest forwards any other signal to the processes it holds
+in that group, and kills the rest once that group has stopped. The tree is saved
+under the worktree registry's `scopes/` directory so that a crashed
+supervisor's run can still be found and stopped. Other hosts fail.
+
 
 On Linux, `run` handles signals as the gate does there: SIGINT, SIGTERM, or
 SIGHUP reaches every process in the run's scope, the run waits until the scope

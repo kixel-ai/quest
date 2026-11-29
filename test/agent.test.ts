@@ -20,7 +20,12 @@ import { boundedLines, spawnDirectory, strippedEnvironment } from "../src/cli/ag
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../src/cli/program";
 import { type Output, main } from "../src/cli/main";
 import { tempDir } from "./fixture";
-import { Worktrees, hostScopes } from "../src/cli/worktree";
+import { type Scopes, systemdScopes } from "../src/cli/supervise";
+import { TrackedScopes } from "../src/cli/tracked";
+import { Worktrees } from "../src/cli/worktree";
+
+// The process-ownership backend the registry uses on this host, whose methods the managed tests replace.
+const hostScopes: Scopes = process.platform === "darwin" ? TrackedScopes.prototype : systemdScopes;
 
 // Launches here are admitted at once, whatever the host running the tests carries.
 beforeEach(() => {
