@@ -15,8 +15,11 @@ export interface Model {
 	advisor?: string;
 }
 
-/** The CLIs a question or review runs: every agent harness, and Google's Antigravity CLI, `agy`, which never writes. */
-export type AskHarness = HarnessName | "agy";
+/**
+ * The CLIs a question or review runs: every agent harness, Google's Antigravity CLI, `agy`, and xAI's Grok Build CLI,
+ * `grok`; neither of the last two ever writes.
+ */
+export type AskHarness = HarnessName | "agy" | "grok";
 
 /** One CLI running one model at one effort for a one-turn question, as an advisor. */
 export interface Asked {
@@ -35,6 +38,7 @@ const advised = (entry: Model, advisor: string): Model => ({ ...entry, advisor }
 const neon = (effort: string): Asked => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-astra", effort });
 const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fable-5-2", effort });
+const grok = (effort: string): Asked => ({ harness: "grok", model: "grok-4.7", effort });
 
 /**
  * Each size's writers, ranked: a spawn starts the quest on the first that can
@@ -88,12 +92,13 @@ export interface Ladder {
 }
 
 /**
- * The review ladder. Codex reviews first; Neon and Fable run at the same effort and Codex one step above them, so
- * Fable medium matches Astra high, and neither runs at low. M and L seat Neon only in place of Sol or Opus; XL
- * and XXL seat all three vendors, with a second Codex and a second Claude model last.
+ * The review ladder. Codex reviews first, but on XXS, where Grok runs ahead of Sol at Sol's effort and only there,
+ * since the maintainer's Grok plan holds a small allowance. Neon and Fable run at the same effort and Codex one step
+ * above them, so Fable medium matches Astra high, and neither runs at low. M and L seat Neon only in place of Sol or
+ * Opus; XL and XXL seat all three vendors, with a second Codex and a second Claude model last.
  */
 export const REVIEWS: Record<Level, Ladder> = {
-	XXS: { seats: 1, models: [sol("medium"), opus("medium")] },
+	XXS: { seats: 1, models: [grok("medium"), sol("medium"), opus("medium")] },
 	XS: { seats: 1, models: [sol("high"), opus("medium")] },
 	S: { seats: 1, models: [sol("xhigh"), opus("high")] },
 	M: { seats: 2, models: [sol("xhigh"), opus("medium"), neon("medium")] },
