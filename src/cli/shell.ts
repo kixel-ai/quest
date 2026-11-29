@@ -135,9 +135,15 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 			append(text);
 			i++;
 		} else if (c === "$" && line[i + 1] === "'") {
-			const end = line.indexOf("'", i + 2);
-			append(line.slice(i + 2, end === -1 ? line.length : end).replace(/\\n/g, "\n"));
-			i = end === -1 ? line.length : end + 1;
+			quoted = true;
+			let end = i + 2;
+			while (end < line.length && line[end] !== "'") end += line[end] === "\\" ? 2 : 1;
+			append(
+				line
+					.slice(i + 2, end)
+					.replace(/\\([\\'n])/g, (_match, escaped: string) => (escaped === "n" ? "\n" : escaped)),
+			);
+			i = end + 1;
 		} else if (c === "$" && line[i + 1] === "(") {
 			const end = closing(i + 2);
 			append(line.slice(i, end));

@@ -334,6 +334,9 @@ test("PID polling cannot stand in for a harness wait", () => {
 		RULES.agentWait,
 	]);
 	expect(bash("tail -F --pid 123 /dev/null")).toEqual([RULES.agentWait]);
+	expect(bash('tail -fn0 --pid="$pid" /dev/null')).toEqual([RULES.agentWait]);
+	expect(bash("tail -vfn 0 --pid 123 -- /dev/null")).toEqual([RULES.agentWait]);
+	expect(bash("tail -fn0 --pid 123 /dev/null -")).toEqual([]);
 	expect(bash("tail -f --pid=123 build.log")).toEqual([]);
 	expect(bash("tail --pid=123 /dev/null")).toEqual([]);
 	expect(bash("printf '%s\\n' 'tail --pid=123 -f /dev/null'")).toEqual([]);
@@ -354,7 +357,9 @@ test("quest agent turns stay owned by the harness", () => {
 	expect(bash("(case x in x) quest agent start worker prompt;; esac) &")).toEqual([RULES.agentWait]);
 	expect(bash("(quest agent start worker prompt)\necho done &")).toEqual([RULES.agentWait]);
 	expect(bash("echo ready & bash -c 'quest agent start worker prompt'")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent start worker $'Don\\'t merge yet' &")).toEqual([RULES.agentWait]);
 	expect(bash("quest agent start worker prompt")).toEqual([]);
+	expect(bash("quest agent start worker $'Don\\'t merge & publish'")).toEqual([]);
 	expect(bash("quest agent start worker 'one & two' &> .tmp/worker.log && echo done")).toEqual([]);
 	expect(bash("quest agent start worker one\\&two 2>&1 |& tee .tmp/worker.log")).toEqual([]);
 	expect(bash("quest agent start worker prompt <<'EOF' # &\nstandalone &\nEOF")).toEqual([]);

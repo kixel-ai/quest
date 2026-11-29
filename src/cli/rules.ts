@@ -424,15 +424,33 @@ function literal(word: string): string | undefined {
 
 /** A tail that follows only /dev/null uses the PID as a wait, with no log to read. */
 function pidWait(args: string[]): boolean {
-	const end = args.indexOf("--");
-	const options = end === -1 ? args : args.slice(0, end);
-	if (!options.some((arg) => /^--pid(?:=|$)/.test(arg))) return false;
-	if (!options.some((arg) => /^--follow(?:=|$)|^-[qv]*[fF][fqvF]*$/.test(arg))) return false;
-	const files = positionals(
-		args,
-		new Set(["--pid", "-s", "--sleep-interval", "--max-unchanged-stats", "-n", "--lines", "-c", "--bytes"]),
-	);
-	return files.length === 1 && files[0] === "/dev/null";
+	let pid = false;
+	let follow = false;
+	const files: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") {
+			files.push(...args.slice(i + 1));
+			break;
+		}
+		if (arg.startsWith("--")) {
+			const option = arg.split("=", 1)[0]!;
+			pid ||= option === "--pid";
+			follow ||= option === "--follow";
+			if (["--pid", "--sleep-interval", "--max-unchanged-stats", "--lines", "--bytes"].includes(arg)) i++;
+		} else if (arg.startsWith("-") && arg !== "-") {
+			for (let j = 1; j < arg.length; j++) {
+				const option = arg[j]!;
+				follow ||= option === "f" || option === "F";
+				// A value takes the rest of the cluster, or the next word.
+				if ("ncs".includes(option)) {
+					if (j === arg.length - 1) i++;
+					break;
+				}
+			}
+		} else files.push(arg);
+	}
+	return pid && follow && files.length === 1 && files[0] === "/dev/null";
 }
 
 /**
