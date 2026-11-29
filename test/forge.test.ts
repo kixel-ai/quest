@@ -20,6 +20,7 @@ import {
 	parseForgeRequest,
 } from "../src/core";
 import { type ForgeDependencies, forgeFor, KixelQuest, KixelQuestForge } from "../src/cli/forge";
+import { statusLines } from "../src/cli/status";
 import { waitForActivity, WaitTimeout } from "../src/cli/wait";
 import { type GitHubReadDependencies } from "../src/github/client";
 import { GitHubForge } from "../src/github/forge";
@@ -184,38 +185,6 @@ describe("status", () => {
 					}),
 				]),
 		],
-		...[
-			[
-				"a passing status on the head",
-				{
-					[status.A]: status.reviewStatus(
-						"SUCCESS",
-						`Risk high, class wire, risk file ${status.RISK_ID}: passed`,
-						status.A,
-					),
-				},
-				{},
-			],
-			[
-				"a passing status on an earlier commit with another diff",
-				{
-					[status.B]: status.reviewStatus(
-						"SUCCESS",
-						`Risk low, risk file ${status.RISK_ID}: passed`,
-						status.B,
-					),
-				},
-				{ diffs: { [status.A]: "new", [status.B]: "old" } },
-			],
-		].map(([name, statuses, options]): (typeof scenarios)[number] => [
-			name as string,
-			() =>
-				status.setup([status.pull({ checks: null, reviews: status.page([]), threads: status.page([]) })], {
-					permissions: { maintainer: "admin" },
-					statuses,
-					...(options as object),
-				} as Parameters<typeof status.setup>[1]),
-		]),
 		[
 			"a maintainer decision and a hold",
 			() =>
@@ -279,6 +248,35 @@ describe("status", () => {
 		// `quest status --json` prints the same bytes either way.
 		expect(JSON.stringify(served.value)).toBe(JSON.stringify(direct.value));
 		expect([direct.asOf, served.asOf]).toEqual([null, "2026-10-07T12:10:00Z"]);
+	});
+
+	test.each([
+		{
+			name: "a passing status on the head",
+			head: status.A,
+			verdict: `Risk high, class wire, risk file ${status.RISK_ID}: passed`,
+			lines: [`review-record current ${status.A} local-review`, "risk high current - -", "class wire"],
+		},
+		{
+			name: "a passing status without a local reviewer on a different diff",
+			head: status.B,
+			verdict: `Risk low, risk file ${status.RISK_ID}: passed with no local reviewer`,
+			lines: [`review-record stale ${status.B} no-local-review`, "risk low stale - -", "class -"],
+		},
+	])("$name prints its attestation through Kixel Quest", async ({ head, verdict, lines }) => {
+		const scenario = () =>
+			status.setup([status.pull({ checks: null, reviews: status.page([]), threads: status.page([]) })], {
+				diffs: { [status.A]: "new", [status.B]: "old" },
+				permissions: { maintainer: "admin" },
+				statuses: { [head]: status.reviewStatus("SUCCESS", verdict, head) },
+			});
+		const direct = await new GitHubForge(scenario().deps).status(status.pr);
+		const fixture = scenario();
+		const { forge } = await throughKixelQuest(() => fixture.deps, { asOf: "2026-10-07T12:10:00Z" });
+		const served = await forge.status(status.pr);
+		expect(JSON.stringify(served.value)).toBe(JSON.stringify(direct.value));
+		expect([direct.asOf, served.asOf]).toEqual([null, "2026-10-07T12:10:00Z"]);
+		expect(statusLines(served.value).filter((line) => /^(review-record|risk|class) /.test(line))).toEqual(lines);
 	});
 });
 
