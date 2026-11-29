@@ -17,8 +17,8 @@ import {
 import { constants, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
+import * as fs from "node:fs";
+import { afterEach, describe, expect, mock, test, vi } from "bun:test";
 import {
 	admit,
 	alive,
@@ -1680,24 +1680,25 @@ function detached(dir: string, rest: string) {
 }
 
 // Linux reports a /proc read that races a process's exit as ESRCH rather than ENOENT, so fail
-// one process's stat read with either code, without timing.
+// one process's stat read with either code, without timing. Bun applies a module mock to the modules that
+// already imported `node:fs`, which a spy on its exports does not reach.
+const racing: { read?: { path: string; code: string } } = {};
+const realFs = { ...fs };
+mock.module("node:fs", () => ({
+	...realFs,
+	default: realFs,
+	readFileSync: (...args: Parameters<typeof realFs.readFileSync>) => {
+		if (racing.read && args[0] === racing.read.path)
+			throw Object.assign(new Error(`${racing.read.code}: no such process, read`), { code: racing.read.code });
+		return realFs.readFileSync(...args);
+	},
+}));
+
 describe.if(process.platform === "linux")("a process that exits while its stat is read", () => {
 	const pid = 4242;
 	const identity = { host: hostname(), pid, start: "1" };
-	const racing: { read?: { path: string; code: string } } = {};
-	beforeEach(() => {
-		const real = fs.readFileSync;
-		vi.spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof real>) => {
-			if (racing.read && args[0] === racing.read.path)
-				throw Object.assign(new Error(`${racing.read.code}: no such process, read`), {
-					code: racing.read.code,
-				});
-			return real(...args);
-		}) as typeof real);
-	});
 	afterEach(() => {
 		racing.read = undefined;
-		vi.restoreAllMocks();
 	});
 
 	test.each(["ENOENT", "ESRCH"])("reads as gone when the stat read fails with %s", (code) => {
