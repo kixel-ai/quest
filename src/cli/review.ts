@@ -531,8 +531,8 @@ export interface ReviewDependencies {
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
 	/**
-	 * Fails unless the run's record can be posted, before any reviewer spends a round, and returns the open PR it posts
-	 * to, or null when there is none; without it, nothing is checked.
+	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
+	 * or null when there is none; without it, nothing is checked.
 	 */
 	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<PostedOn | null>;
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
@@ -610,9 +610,9 @@ export interface Reviewed {
 	outcomes: (at: PostedOn) => FindingOutcome[];
 	/**
 	 * Keeps the accepted findings among those the branch settled; for the caller to run once the acceptance is attested.
-	 * `unposted` names the PR it was attested on when nothing was posted there, so the outcomes are kept for a later post.
+	 * `unposted` says nothing was posted where it was attested, so the outcomes are kept for a later post.
 	 */
-	remember?: (unposted?: PostedOn) => void;
+	remember?: (unposted: boolean) => void;
 	/** Marks the run's rounds as posted on PR `at`, so the next run settles their findings there; for the caller to run once they are. */
 	posted?: (at: PostedOn) => void;
 }
@@ -3680,8 +3680,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
 			// round was posted, on the PR it was posted on, which may be the one attested if it was served then.
-			remember: (unposted) =>
-				save(statePath, state(sessions, tallies, risk, kept, unposted === undefined ? [] : unsent())),
+			remember: (unposted) => save(statePath, state(sessions, tallies, risk, kept, unposted ? unsent() : [])),
 		};
 	}
 

@@ -54,8 +54,11 @@ export interface Upstream {
 	readonly push: string;
 	/** The forge PRs open on, or null off GitHub and Kixel Quest. */
 	hosting: Hosting | null;
-	/** `hosting` on GitHub, with its client for what only GitHub answers; null elsewhere. */
-	github: (Hosting & { client: GitHub }) | null;
+	/**
+	 * `hosting` on GitHub, with its client for what only GitHub answers and the repository the remote fetches from, as
+	 * GitHub names it now; null elsewhere.
+	 */
+	github: (Hosting & { client: GitHub; fetched: Repository }) | null;
 }
 
 /**
@@ -112,6 +115,7 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 	const { owner, repo } = up.repository;
 	const github = {
 		client,
+		fetched: self.repository,
 		repository: up.repository,
 		head,
 		defaultBranch: up.defaultBranch,

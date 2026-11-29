@@ -17,7 +17,7 @@ import { object, repositoryPath } from "../github/client";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "../github/review-trust";
 import { git } from "./git";
 import { contains } from "./land";
-import { remoteRepository, requireRemote } from "./github";
+import { requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
 import { kixelUrl, requireToken } from "./tokens";
 import { type PostedOn, type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
@@ -217,8 +217,8 @@ export type Recorded =
 	| {
 			url: string;
 			status?: Unattested;
-			/** Why nothing was posted, and the PR the run would have been posted on, as Kixel Quest names it. */
-			post?: { skipped: string; at: { repository: string; number: number } };
+			/** Why nothing was posted, so the status alone records the run. */
+			post?: { skipped: string };
 	  }
 	| { skipped: string };
 
@@ -285,8 +285,7 @@ async function openPull(
 	let fork = false;
 	const github = up.github;
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
-	const fetched = remoteRepository(requireRemote(top, remote)).repository;
-	const fetchesHead = fetched !== null && same(fetched, head);
+	const fetchesHead = github !== null && same(github.fetched, head);
 	if (pull === undefined && held.length === 0 && github !== null && !same(head, repository) && fetchesHead) {
 		pull = pullsFrom((await (await deps.forge(head)).pulls(head)).value, branch).find(
 			(each) => each.base === base && each.head?.toLowerCase() === name,
@@ -409,9 +408,10 @@ export async function pullBody(
 }
 
 /**
- * Fail unless this host can post a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it must
- * be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it does
- * not. A branch with no such PR posts nothing, so it needs only the sign-in. Returns the PR, or null without one.
+ * Fail unless this host can record a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it
+ * must be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it
+ * does not, except on a fork's own PR, which its status alone can record once `baseRef` is at the fork's base. A
+ * branch with no such PR posts nothing, so it needs only the sign-in. Returns the PR, or null without one.
  */
 export async function requirePosting(
 	root: string,
@@ -451,6 +451,7 @@ export async function requirePosting(
  * and post it to Kixel Quest for its branch's open PR, which counts it only when its poster can push. Either failing
  * fails the run. The status goes first as a failure, which a passing run turns to success only once the post is stored,
  * so a post that fails leaves the head failing, never an earlier pass or a pending status the land gate would pass over.
+ * A fork's own PR that Kixel Quest does not serve gets no post, so its status, set once as the run ends, records it.
  */
 export async function recordRounds(
 	root: string,
@@ -500,8 +501,11 @@ export async function recordRounds(
 	const at = { repository: pull.repository, number: pull.number };
 	// With nothing to post, the run's status is set once, as it ends.
 	if (unposted !== null) {
-		const post = { post: { skipped: unposted, at } };
 		const status = await attest(outcome === "findings open" ? "failure" : "success");
+		// A token that cannot push sets no status, which leaves nothing at all recording the run.
+		if (status !== null && "skipped" in status)
+			return { skipped: `nothing recorded on ${pull.url}: ${status.skipped}, and ${unposted}` };
+		const post = { post: { skipped: unposted } };
 		return status === null ? { url: pull.url, ...post } : { url: pull.url, status, ...post };
 	}
 	const status = await attest("failure");

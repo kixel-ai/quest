@@ -1562,6 +1562,8 @@ function onGitHub(
 	forkMergeBase: string | undefined;
 	/** The fork's base tip on GitHub, by default the checkout's fetched one. */
 	forkBaseTip: string | undefined;
+	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
+	forbidden: boolean;
 	/** The repositories Kixel Quest serves. */
 	served: string[];
 	posts: ReviewUpload[];
@@ -1577,6 +1579,7 @@ function onGitHub(
 		posts: [] as ReviewUpload[],
 		forkMergeBase: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
+		forbidden: false,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
 	});
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
@@ -1603,7 +1606,9 @@ function onGitHub(
 				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
 			}
 		}
-		if (url.pathname === "/repos/acme/widget") return json(info("acme", fork ? "upstream" : null));
+		// GitHub follows a renamed repository's former name.
+		if (url.pathname === "/repos/acme/widget" || url.pathname === "/repos/acme/widget-old")
+			return json(info("acme", fork ? "upstream" : null));
 		if (url.pathname === "/repos/upstream/widget") return json(info("upstream", null));
 		if (url.pathname.startsWith("/repos/upstream/widget/contents/"))
 			return url.pathname.endsWith("/contents/quest/README.md") ? json({}) : json({}, 404);
@@ -1650,6 +1655,7 @@ function onGitHub(
 			});
 		const attested = /^\/repos\/(acme|upstream)\/widget\/statuses\/([0-9a-f]{40})$/.exec(url.pathname);
 		if (attested && (attested[1] === owner || fork) && init?.method === "POST") {
+			if (writes.forbidden) return json({ message: "Resource not accessible by integration" }, 403);
 			writes.statuses.push({ sha: attested[2]!, ...JSON.parse(String(init.body)) });
 			writes.attestedIn.push(`${attested[1]}/widget`);
 			return json({}, 201);
@@ -3572,6 +3578,16 @@ fakes(
 			]);
 			expect(writes.attestedIn).toEqual(["acme/widget"]);
 
+			// A token that cannot push sets no status, so with no post either, nothing records the run.
+			writes.forbidden = true;
+			const outsider = await quest("--root", s.repo, "review");
+			expect(outsider.code, outsider.stderr).toBe(0);
+			expect(outsider.stdout).toContain(
+				`record skipped: nothing recorded on https://github.com/acme/widget/pull/5: you cannot push to acme/widget, so only a maintainer's round counts, and ${KIXEL} does not serve acme/widget\n`,
+			);
+			expect(writes.statuses).toHaveLength(1);
+			writes.forbidden = false;
+
 			// A fetch that reads another base than the fork's, as through a mirror behind it, sets no status GitHub's
 			// merge base would not bind.
 			writes.forkMergeBase = "e".repeat(40);
@@ -3597,6 +3613,17 @@ fakes(
 			writes.forkBaseTip = undefined;
 			expect(writes.statuses[0]!.target_url).toMatch(/^https:\/\/github\.com\/acme\/widget\/compare\//);
 
+			// A remote still naming the fork by a former name fetches from the fork, as GitHub names it now.
+			const former = /^url\.(.+)\.insteadof /.exec(
+				git(s.repo, "config", "--get-regexp", "^url\\..*\\.insteadof$"),
+			)![1]!;
+			git(s.repo, "config", "--add", `url.${former}.insteadOf`, "https://github.com/acme/widget-old.git");
+			git(s.repo, "remote", "set-url", "origin", "https://github.com/acme/widget-old.git");
+			const renamed = await quest("--root", s.repo, "review");
+			expect(renamed.code, renamed.stderr).toBe(0);
+			expect(renamed.stdout).toContain(`record https://github.com/acme/widget/pull/5; post skipped: `);
+			expect(writes.statuses).toHaveLength(2);
+
 			// A remote that fetches upstream and pushes to the fork reads upstream's base, which the fork's PR may not
 			// share, so it records nothing there and names the remote to use instead.
 			const local = /^url\.(.+)\.insteadof /.exec(
@@ -3614,7 +3641,7 @@ fakes(
 			expect(split.stdout).toContain(
 				"record skipped: no open PR from feature into main in upstream/widget; for a PR into acme/widget, pass a base on a remote that fetches from it\n",
 			);
-			expect(writes.attestedIn).toHaveLength(1);
+			expect(writes.attestedIn).toHaveLength(2);
 		} finally {
 			vi.unstubAllGlobals();
 		}
