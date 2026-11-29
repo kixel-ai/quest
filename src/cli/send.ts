@@ -587,7 +587,13 @@ async function sendTo(
 			});
 			const upload: RecordUpload = {
 				records: [...records.values()],
-				breakages: await fixBreakages({ client, repository, pulls, hosted: () => new KixelQuestForge(kixel) }),
+				breakages: await fixBreakages({
+					client,
+					repository,
+					pulls,
+					hosted: () => new KixelQuestForge(kixel),
+					hostedBase: url,
+				}),
 			};
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;

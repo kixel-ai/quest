@@ -962,7 +962,7 @@ test("the sender sends the breakages a merged fix in its window names, reading a
 	]);
 });
 
-test("the sender finds a hosted culprit on a later forge page and uploads its distinct identity", async () => {
+test.each([true, false])("the sender uploads records whether a hosted culprit is reachable (%s)", async (hosted) => {
 	const env = home();
 	queue(stopped(checkout()), env);
 	const fix = {
@@ -973,13 +973,13 @@ test("the sender finds a hosted culprit on a later forge page and uploads its di
 		created_at: "2026-11-06T10:20:00Z",
 		updated_at: "2026-11-06T10:50:00Z",
 		closed_at: "2026-11-06T10:50:00Z",
-		body: "## Caused by\n\n- [acme/proj#k42](https://kixel.quest/acme/proj/pull/k42) - lost a frame\n",
+		body: `## Caused by\n\n- [acme/proj#k42](${URL_}/acme/proj/pull/k42) - lost a frame\n`,
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
 	const fetch = deps.fetch;
 	const cursors: (string | null)[] = [];
 	const culprit = {
-		url: "https://kixel.quest/acme/proj/pull/k42",
+		url: `${URL_}/acme/proj/pull/k42`,
 		branch: "feature",
 		state: "merged",
 		created: Date.parse("2026-09-30"),
@@ -992,13 +992,23 @@ test("the sender finds a hosted culprit on a later forge page and uploads its di
 		const { cursor, repository, since } = JSON.parse(String(init?.body));
 		expect({ repository, since }).toEqual({ repository: { owner: "acme", repo: "proj" }, since: 0 });
 		cursors.push(cursor);
+		if (!hosted)
+			return Response.json(
+				{ error: "Repository is not hosted here, so updated is not served." },
+				{ status: 404 },
+			);
 		const value =
 			cursor === null
 				? { pulls: [{ ...culprit, number: 42, url: "https://github.com/acme/proj/pull/42" }], next: "older" }
 				: { pulls: [{ ...culprit, number: "k42" }], next: null };
 		return Response.json({ value, asOf: null });
 	};
-	expect(await sendPass(deps)).toMatchObject([{ records: 1, breakages: 1 }]);
+	expect(await sendPass(deps)).toMatchObject([{ records: 1, breakages: hosted ? 1 : 0 }]);
+	if (!hosted) {
+		expect(cursors).toEqual([null]);
+		expect(parseUpload(uploads[0]!.body).breakages).toEqual([]);
+		return;
+	}
 	expect(cursors).toEqual([null, "older"]);
 	expect(parseUpload(uploads[0]!.body).breakages).toMatchObject([
 		{

@@ -15,6 +15,7 @@ import {
 import { canonicalModel, recorded } from "./models-record";
 import { parseReview } from "./review-record";
 import type { Pull } from "./usage";
+import { KIXEL_QUEST, kixelPath } from "./tokens";
 
 /** One culprit a `## Caused by` section names, and who or what found the breakage and its incident, when its line says. */
 export interface Cause {
@@ -31,16 +32,17 @@ export interface Line extends Cause {
 }
 
 /** A PR of this repository, by its URL or a Markdown link with a matching label. */
-function reference(value: string, repository: Repository): PullIdentity | null {
+function reference(value: string, repository: Repository, hostedBase: string): PullIdentity | null {
 	const link = /^\[([\w.-]+\/[\w.-]+)#([^\]]+)\]\(([^)]+)\)$/.exec(value);
-	const url = /^https:\/\/(github\.com|kixel\.quest)\/([\w.-]+\/[\w.-]+)\/pull\/([^/?#\s]+)$/i.exec(
-		link?.[3] ?? value,
-	);
+	const address = link?.[3] ?? value;
+	const github = /^https:\/\/github\.com\/(.+)$/i.exec(address);
+	const path = github?.[1] ?? kixelPath(address, hostedBase);
+	const url = /^([\w.-]+\/[\w.-]+)\/pull\/([^/?#\s]+)$/i.exec(path ?? "");
 	const name = (repository.owner + "/" + repository.repo).toLowerCase();
-	if (url === null || url[2]!.toLowerCase() !== name) return null;
-	const number = pullIdentityFromText(url[3]!);
-	if (number === null || (url[1]!.toLowerCase() === "github.com") !== (typeof number === "number")) return null;
-	if (link !== null && (link[1]!.toLowerCase() !== name || link[2] !== url[3])) return null;
+	if (url === null || url[1]!.toLowerCase() !== name) return null;
+	const number = pullIdentityFromText(url[2]!);
+	if (number === null || (github !== null) !== (typeof number === "number")) return null;
+	if (link !== null && (link[1]!.toLowerCase() !== name || link[2] !== url[2])) return null;
 	return number;
 }
 
@@ -51,7 +53,7 @@ function reference(value: string, repository: Repository): PullIdentity | null {
  * `(found by customer; replaces <PR URL>; incident <id>)`: who found it, an article allowed, the closed fix of
  * `repository` it redoes, as its URL or a Markdown link to it, and the incident the fix closes.
  */
-export function causeLines(body: string, repository: Repository): Line[] {
+export function causeLines(body: string, repository: Repository, hostedBase = KIXEL_QUEST): Line[] {
 	const heading = /^## Caused by[ \t]*\r?$/m.exec(body);
 	if (!heading) return [];
 	const rest = body.slice(heading.index + heading[0].length);
@@ -62,7 +64,7 @@ export function causeLines(body: string, repository: Repository): Line[] {
 		"i",
 	);
 	return [...section.matchAll(culprit)].flatMap((match) => {
-		const number = reference(match[1]!, repository);
+		const number = reference(match[1]!, repository, hostedBase);
 		if (number === null) return [];
 		const [, by, replaced, named] = tail.exec(match[0]) ?? [];
 		return [
@@ -70,7 +72,7 @@ export function causeLines(body: string, repository: Repository): Line[] {
 				number,
 				found: (by?.toLowerCase() as Finder | undefined) ?? null,
 				incident: named?.trim() || null,
-				replaces: replaced === undefined ? null : reference(replaced.trim(), repository),
+				replaces: replaced === undefined ? null : reference(replaced.trim(), repository, hostedBase),
 			},
 		];
 	});
@@ -80,9 +82,9 @@ export function causeLines(body: string, repository: Repository): Line[] {
  * The culprits of `repository` that `body`'s `## Caused by` section names, read from its {@link causeLines}. Each culprit
  * and incident keeps its first line, and a culprit whose lines name incidents drops its line naming none.
  */
-export function culprits(body: string, repository: Repository): Cause[] {
+export function culprits(body: string, repository: Repository, hostedBase?: string): Cause[] {
 	const found = new Map<string, Cause>();
-	for (const { number, found: by, incident } of causeLines(body, repository)) {
+	for (const { number, found: by, incident } of causeLines(body, repository, hostedBase)) {
 		const id = JSON.stringify([number, incident]);
 		if (!found.has(id)) found.set(id, { number, found: by, incident });
 	}

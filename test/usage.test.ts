@@ -23,8 +23,9 @@ import {
 	usageLines,
 } from "../src/cli/usage";
 import type { LoggedWait } from "../src/cli/waits";
-import { SPLIT_CATEGORIES, type TimeSplit } from "../src/core";
+import { type PullView, SPLIT_CATEGORIES, type TimeSplit } from "../src/core";
 import { tempDir } from "./fixture";
+import { KIXEL_QUEST } from "../src/cli/tokens";
 
 test("Caused by distinguishes hosted PRs, GitHub numbers, and hosted replacements", () => {
 	const repository = { owner: "acme", repo: "proj" };
@@ -39,6 +40,7 @@ test("Caused by distinguishes hosted PRs, GitHub numbers, and hosted replacement
 	].join("\n");
 	expect(culprits(body, repository).map((line) => line.number)).toEqual(["k42", 42]);
 	expect(causeLines(body, repository).map((line) => line.replaces)).toEqual(["k17", "k19"]);
+	expect(causeLines(body, repository, "https://staging.example").map((line) => line.replaces)).toEqual([null]);
 });
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
@@ -265,6 +267,7 @@ describe("escapes", () => {
 		state,
 		draft: false,
 		created: day(created),
+		updated: day(closed ?? created),
 		closed: closed === null ? null : day(closed),
 		body,
 	});
@@ -1052,9 +1055,8 @@ describe("usage", () => {
 				warn: () => {},
 			}),
 			forge: () => Promise.reject(new Error("usage reads no forge")),
-			hosted: () => {
-				throw new Error("usage reads no hosted PR");
-			},
+			hosted: () => null,
+			hostedBase: KIXEL_QUEST,
 			warn: () => {},
 			sessions: (since: Date, ssh: string[]) => {
 				calls.push([since, ssh]);
@@ -1680,7 +1682,9 @@ describe("usage", () => {
 					sleep: async () => {},
 					fetch: async (input, init) => {
 						expect(String(input)).toBe("https://kixel.quest/forge/updated");
-						expect(JSON.parse(String(init?.body))).toEqual({
+						const request = JSON.parse(String(init?.body));
+						if (request.since > 0) return Response.json({ value: { pulls: [], next: null }, asOf: null });
+						expect(request).toEqual({
 							repository: { owner: "acme", repo: "proj" },
 							since: 0,
 							cursor: null,
@@ -1723,6 +1727,110 @@ describe("usage", () => {
 			},
 		]);
 		expect(requests).not.toContain("/repos/acme/proj/pulls/k42");
+	});
+
+	test("keeps the GitHub usage report when no Kixel Quest sign-in can read a hosted culprit", async () => {
+		const { root, deps } = setup({
+			pulls: [
+				pr(
+					42,
+					"fix/frame",
+					"## Caused by\n\n- [acme/proj#k42](https://kixel.quest/acme/proj/pull/k42) - missed a frame",
+					"2026-11-07T00:00:00Z",
+				),
+			],
+		});
+		const warnings: string[] = [];
+		const report = await usage(
+			root,
+			{ since: "2026-11-05", pr: 42 },
+			{
+				...deps(null),
+				warn: (warning) => warnings.push(warning),
+			},
+		);
+		expect(report.pulls.map((pull) => pull.number)).toEqual([42]);
+		expect(report.breakages).toEqual([]);
+		expect(warnings).toEqual([expect.stringContaining("hosted PR history is unavailable")]);
+	});
+
+	test("a narrowed usage report follows hosted replacements and matches sessions on their own forge", async () => {
+		const branch = "fix/shared";
+		const { root, deps } = setup({
+			pulls: [
+				pr(
+					43,
+					branch,
+					"## Caused by\n\n- [acme/proj#42](https://github.com/acme/proj/pull/42) - missed a frame (replaces https://kixel.quest/acme/proj/pull/k42)",
+					"2026-11-16T00:00:00Z",
+					{
+						closed_at: "2026-11-17T00:00:00Z",
+						merged_at: "2026-11-17T00:00:00Z",
+						updated_at: "2026-11-17T00:00:00Z",
+					},
+				),
+				pr(42, "initial", "", "2026-11-06T00:00:00Z"),
+			],
+		});
+		const changes = { branches: [{ name: branch, first: "2026-11-08T10:00:00Z", last: "2026-11-08T10:01:00Z" }] };
+		const sessions = parseSessions(
+			[
+				exported(THREAD, "gpt-6.2-sol", "high", 1, changes),
+				exported(OWNED, "gpt-6.2-sol", "high", 1, {
+					...changes,
+					repositories: ["https://kixel.quest/acme/proj.git"],
+					cwd: "/hosted",
+				}),
+				exported(GONE, "gpt-6.2-sol", "high", 1, {
+					...changes,
+					repositories: null,
+					cwd: "/unknown",
+				}),
+			]
+				.map((row) => JSON.stringify(row))
+				.join("\n"),
+			KIXEL_QUEST,
+		);
+		const previous = {
+			number: "k42" as const,
+			url: "https://kixel.quest/acme/proj/pull/k42",
+			branch,
+			state: "closed" as const,
+			body: "",
+			created: Date.parse("2026-11-09"),
+			closed: Date.parse("2026-11-10"),
+			updated: Date.parse("2026-11-10"),
+		};
+		const hosted = {
+			async *updatedPulls() {
+				yield previous;
+			},
+			async findUpdatedPulls() {
+				return new Map([[previous.number, previous]]);
+			},
+			async view() {
+				const value: PullView = {
+					url: previous.url,
+					title: "Earlier fix",
+					draft: false,
+					state: "closed",
+					author: "acme",
+					body: "",
+					comments: [],
+					reviews: [],
+					threads: [],
+				};
+				return { value, asOf: null };
+			},
+		};
+		const options = { since: "2026-11-05" };
+		const dependencies = { ...deps(sessions), hosted: () => hosted };
+		const culprit = await usage(root, { ...options, pr: 42 }, dependencies);
+		expect(culprit.pulls[0]!.escaped[7]).toBe(true);
+		const report = await usage(root, { ...options, pr: "k42" }, dependencies);
+		expect(report.pulls[0]!.sessions.map((session) => session.session)).toEqual([OWNED]);
+		const github = await usage(root, { ...options, pr: 43 }, dependencies);
+		expect(github.pulls[0]!.sessions.map((session) => session.session)).toEqual([THREAD]);
 	});
 
 	test("narrows to one PR, and reports the records alone without token-max", async () => {

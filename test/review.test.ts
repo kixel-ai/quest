@@ -1662,6 +1662,7 @@ fakes(
 		git(s.repo, "config", `url.${local}.insteadOf`, remote);
 		const head = git(s.repo, "rev-parse", "HEAD");
 		const posts: ReviewUpload[] = [];
+		let hosted = true;
 		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 		vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			const url = new URL(input);
@@ -1681,7 +1682,7 @@ fakes(
 				return Response.json({
 					value: [
 						{ ...pull, number: 42, url: "https://github.com/acme/widget/pull/42" },
-						{ ...pull, number: "k42", url: `${KIXEL}/acme/widget/pull/k42` },
+						...(hosted ? [{ ...pull, number: "k42", url: `${KIXEL}/acme/widget/pull/k42` }] : []),
 					],
 					asOf: null,
 				});
@@ -1701,6 +1702,11 @@ fakes(
 			]);
 			const saved = parseState(JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")));
 			expect(saved.floor?.pull).toEqual({ repository: "acme/widget", number: "k42" });
+			hosted = false;
+			const skipped = await quest("--root", s.repo, "review");
+			expect(skipped.code, skipped.stderr).toBe(0);
+			expect(skipped.stdout).toContain("record skipped: no open PR from feature into main");
+			expect(posts).toHaveLength(1);
 		} finally {
 			vi.unstubAllGlobals();
 		}

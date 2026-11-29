@@ -19,6 +19,7 @@ import {
 } from "./claims";
 import { GitError, git } from "./git";
 import { requireRemote } from "./github";
+import { pullOnForge } from "./forge";
 import { ago } from "../github/hold";
 import { Worktrees, canonical, derivedDefaults, mainCheckout, waiting } from "./worktree";
 import { mergedPull, pullsFrom } from "../github/claims";
@@ -351,15 +352,12 @@ export async function releaseQuest(
 	if (hosting) {
 		const head = `${hosting.head.owner}/${hosting.head.repo}`.toLowerCase();
 		const open = (await (await hosting.forge()).pulls(hosting.repository)).value;
-		for (const pull of pullsFrom(open, branch)) {
-			if (pull.head?.toLowerCase() !== head) continue;
-			// A paired GitHub PR can share the branch name but its head lives on the GitHub remote.
-			const local =
-				up.github !== null
-					? typeof pull.number === "number"
-					: typeof pull.number === "string" || URL.parse(pull.url)?.hostname !== "github.com";
-			if (local) pulls.push(pull);
-		}
+		// A paired PR can share this branch name while its head lives on the other forge.
+		pulls.push(
+			...pullsFrom(open, branch).filter(
+				(pull) => pull.head?.toLowerCase() === head && pullOnForge(pull, up.github === null),
+			),
+		);
 	}
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);

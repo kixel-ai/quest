@@ -515,6 +515,7 @@ describe("buildRecords", () => {
 		state: "open",
 		draft: false,
 		created: at(created),
+		updated: at(created),
 		closed: null,
 		body: "",
 	});

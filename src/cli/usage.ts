@@ -32,7 +32,7 @@ import { type Implementer, canonicalModel, recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
 import { repositoryPath } from "../github/client";
 import { git } from "./git";
-import type { KixelQuestForge } from "./forge";
+import { type ForgeDependencies, KixelQuestForge, hostedRepository, kixelQuest } from "./forge";
 import { type Line, causeLines, culpritOf, culprits } from "./breakage";
 import { fixes } from "./land-fixer";
 import { MERGER } from "./land-watch-fix";
@@ -54,6 +54,7 @@ import { stateDirectory } from "./send";
 import { keptSplit } from "./split";
 import { type LoggedWait, readWaits } from "./waits";
 import { type CallLine, readCalls } from "./calls";
+import { kixelUrl } from "./tokens";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
 export interface Tokens {
@@ -80,7 +81,7 @@ export interface Session {
 	parent: string | null;
 	review: boolean;
 	cwd: string | null;
-	/** The GitHub repositories, as lowercase `owner/repo`, its host resolved for it; null when it could not. */
+	/** The repositories its host resolved, by lowercase name on GitHub or full URL on Kixel Quest. */
 	repositories: string[] | null;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
 	branches: { name: string; first: number; last: number }[];
@@ -105,7 +106,7 @@ export interface PullRow {
 	url: string;
 	title: string;
 	branch: string;
-	/** The head repository, lowercased as `owner/repo`, or null once a fork's is deleted. */
+	/** Head repository, by lowercase name on GitHub or full URL on Kixel Quest, or null once deleted. */
 	repository: string | null;
 	/** When it opened, in epoch milliseconds. */
 	created: number;
@@ -316,8 +317,10 @@ export interface UsageOptions {
 }
 
 export interface UsageDependencies extends ClaimDependencies {
-	/** Reads hosted PRs in the GitHub repository's pair. Called only for a hosted identity. */
-	hosted(repository: Repository): Pick<KixelQuestForge, "findUpdatedPulls" | "view">;
+	/** The Kixel Quest origin used for hosted PRs and their links. */
+	hostedBase: string;
+	/** Reads hosted PRs in the GitHub repository's pair when this host has a Kixel Quest token. */
+	hosted(): Pick<KixelQuestForge, "findUpdatedPulls" | "updatedPulls" | "view"> | null;
 	/** token-max's sessions since an instant on this host and each SSH destination, or null when it is not installed. */
 	sessions(since: Date, ssh: string[]): Session[] | null;
 	/** The waits logged on this host that ended since an instant, epoch ms. */
@@ -339,7 +342,7 @@ export function daysBefore(now: Date, days: number): string {
 }
 
 /** Run `token-max sessions` from PATH, or return null when it is not installed. It always reads this host. */
-export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
+export function runTokenMax(since: Date, ssh: string[], hostedBase?: string): Session[] | null {
 	const hosts = ssh.flatMap((host) => ["--ssh", host]);
 	const args = ["sessions", "--since", since.toISOString(), ...hosts];
 	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
@@ -350,11 +353,11 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 	if (result.error) throw result.error;
 	// token-max prints its error as one JSON object, naming the host that failed.
 	if (result.status !== 0) throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}`);
-	return parseSessions(result.stdout);
+	return parseSessions(result.stdout, hostedBase);
 }
 
 /** The sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
-export function parseSessions(text: string): Session[] {
+export function parseSessions(text: string, hostedBase?: string): Session[] {
 	const fail = (what: string): never => {
 		throw new Error(`token-max printed a session without ${what}`);
 	};
@@ -388,13 +391,15 @@ export function parseSessions(text: string): Session[] {
 				parent: optional(row.parent, "a parent"),
 				review: flag(row.review, "a review mark"),
 				cwd: optional(row.cwd, "a directory"),
-				// A repository that is not on GitHub can head no PR here, so only GitHub's count.
 				repositories:
 					repositories === null
 						? null
 						: (repositories as unknown[]).flatMap((url) => {
-								const named = githubRepository(word(url, "a repository URL"));
-								return named ? [key(named)] : [];
+								const address = word(url, "a repository URL");
+								const github = githubRepository(address);
+								if (github !== null) return [key(github)];
+								const hosted = hostedBase === undefined ? null : hostedRepository(hostedBase, address);
+								return hosted === null ? [] : [`${hostedBase}/${key(hosted)}`];
 							}),
 				branches: branches.map((b: Record<string, unknown>) => ({
 					name: word(b?.name, "a branch name"),
@@ -451,7 +456,7 @@ export async function currentNames(
 ): Promise<Session[]> {
 	const now = new Map<string, string>();
 	for (const name of new Set(sessions.flatMap((session) => session.repositories ?? [])))
-		now.set(name, await current(name));
+		now.set(name, name.includes("://") ? name : await current(name));
 	return sessions.map((session) =>
 		session.repositories === null
 			? session
@@ -486,11 +491,12 @@ export interface Pull {
 	url: string;
 	title: string;
 	branch: string;
-	/** The head repository, lowercased as `owner/repo`, or null once a fork's is deleted. */
+	/** Head repository, by lowercase name on GitHub or full URL on Kixel Quest, or null once deleted. */
 	repository: string | null;
 	state: PullRow["state"];
 	draft: boolean;
 	created: number;
+	updated: number;
 	closed: number | null;
 	body: string;
 }
@@ -511,6 +517,7 @@ function pull(row: ObjectValue): Pull {
 		state: row.merged_at ? "merged" : row.state === "open" ? "open" : "closed",
 		draft: row.draft === true,
 		created: Date.parse(String(row.created_at)),
+		updated: Date.parse(String(row.updated_at)),
 		closed: typeof row.closed_at === "string" ? Date.parse(row.closed_at) : null,
 		body: typeof row.body === "string" ? row.body : "",
 	};
@@ -533,8 +540,8 @@ export async function updatedPulls(client: GitHub, repository: Repository, since
 }
 
 /** The PR numbers of `repository` that `body`'s `## Caused by` section names as culprits, as {@link culprits} reads them. */
-export const causes = (body: string, repository: Repository): PullIdentity[] => [
-	...new Set(culprits(body, repository).map((cause) => cause.number)),
+export const causes = (body: string, repository: Repository, hostedBase?: string): PullIdentity[] => [
+	...new Set(culprits(body, repository, hostedBase).map((cause) => cause.number)),
 ];
 
 /** PR `number` of `repository`, or null when GitHub has none, as for a mistyped `## Caused by` link. */
@@ -548,7 +555,8 @@ export interface FixSources {
 	client: GitHub;
 	repository: Repository;
 	pulls: Pull[];
-	hosted(): Pick<KixelQuestForge, "findUpdatedPulls">;
+	hosted(): Pick<KixelQuestForge, "findUpdatedPulls"> | null;
+	hostedBase: string;
 	/** The PRs a narrowed report shows; unset, every breakage. */
 	only?: ReadonlySet<PullIdentity>;
 }
@@ -558,14 +566,21 @@ export interface FixSources {
  * A culprit outside `pulls` is read from its own forge. An incident several fixes close is attributed to the fix
  * updated last, so no body can send one twice. Given `only`, keep breakages whose fix or culprit it names.
  */
-export async function fixBreakages({ client, repository, pulls, hosted, only }: FixSources): Promise<BreakageRecord[]> {
+export async function fixBreakages({
+	client,
+	repository,
+	pulls,
+	hosted,
+	hostedBase,
+	only,
+}: FixSources): Promise<BreakageRecord[]> {
 	const known = new Map<PullIdentity, Parameters<typeof culpritOf>[0] | null>(
 		pulls.map((each) => [each.number, each]),
 	);
 	const fixes = pulls
 		.filter((each) => each.state === "merged")
 		.flatMap((fix) =>
-			culprits(fix.body, repository)
+			culprits(fix.body, repository, hostedBase)
 				.filter(({ number }) => number !== fix.number && (!only || only.has(fix.number) || only.has(number)))
 				.map((cause) => ({ fix, cause })),
 		);
@@ -573,8 +588,8 @@ export async function fixBreakages({ client, repository, pulls, hosted, only }: 
 		fixes.map(({ cause }) => cause.number).filter((number) => typeof number === "string" && !known.has(number)),
 	);
 	if (hostedNumbers.size) {
-		const found = await hosted().findUpdatedPulls(repository, hostedNumbers);
-		for (const number of hostedNumbers) known.set(number, found.get(number) ?? null);
+		const found = await hosted()?.findUpdatedPulls(repository, hostedNumbers);
+		for (const number of hostedNumbers) known.set(number, found?.get(number) ?? null);
 	}
 	const breakages = new Map<string, BreakageRecord>();
 	// The listing is newest update first.
@@ -630,10 +645,10 @@ const DAY = 86_400_000;
  * `## Caused by`, and of each fix closed unmerged that one replaces, by sharing an incident or being named as
  * `replaces`. A closed fix nothing replaced, often a regression that wasn't, counts for nothing.
  */
-function escapeOpenings(pulls: Pull[], repository: Repository): Map<PullIdentity, number[]> {
+function escapeOpenings(pulls: Pull[], repository: Repository, hostedBase?: string): Map<PullIdentity, number[]> {
 	const closed = pulls.filter((each) => each.state === "closed");
 	// Each line as written, so a line takes over only the fixes it names or shares an incident with.
-	const written = new Map(pulls.map((each) => [each.number, causeLines(each.body, repository)]));
+	const written = new Map(pulls.map((each) => [each.number, causeLines(each.body, repository, hostedBase)]));
 	// The openings along the closed fixes `line` of `fix` replaces. Each fix and line is followed once, so a fix two
 	// lines reach is followed for each of its own lines.
 	const opened = (fix: Pull, line: Line, seen: Set<string>): number[] => {
@@ -674,13 +689,13 @@ function escapeOpenings(pulls: Pull[], repository: Repository): Map<PullIdentity
 }
 
 /** Each PR's record, without its sessions yet, its escapes judged at `now` over PRs updated since `since`, epoch ms. */
-function pullRows(pulls: Pull[], repository: Repository, since: number, now: number): PullRow[] {
+function pullRows(pulls: Pull[], repository: Repository, since: number, now: number, hostedBase: string): PullRow[] {
 	const fixedBy = new Map<PullIdentity, PullIdentity[]>();
 	// A fix counts once it lands: an open or abandoned one, such as a closed duplicate, fixed nothing.
 	for (const each of pulls.filter((pull) => pull.state === "merged"))
-		for (const cause of causes(each.body, repository))
+		for (const cause of causes(each.body, repository, hostedBase))
 			if (cause !== each.number) fixedBy.set(cause, [...(fixedBy.get(cause) ?? []), each.number]);
-	const escaped = escapes(pulls, repository, since, now);
+	const escaped = escapes(pulls, repository, since, now, hostedBase);
 	return pulls.map((each) => pullRow(each, fixedBy, escaped.get(each.number)!));
 }
 
@@ -693,8 +708,9 @@ export function escapes(
 	repository: Repository,
 	since: number,
 	now: number,
+	hostedBase?: string,
 ): Map<PullIdentity, PullRow["escaped"]> {
-	const openings = escapeOpenings(pulls, repository);
+	const openings = escapeOpenings(pulls, repository, hostedBase);
 	return new Map(
 		pulls.map((each) => {
 			const merged = each.state === "merged" && each.closed !== null && each.closed >= since ? each.closed : null;
@@ -868,9 +884,9 @@ function attribute(
 	const owned = owners(evidence);
 	for (const session of sessions) {
 		const url = pinOf(session, pins)?.pull?.toLowerCase();
-		const recorded = url === undefined ? undefined : pulls.find((each) => each.url.toLowerCase() === url);
-		if (recorded) {
-			own.set(session, recorded);
+		if (url !== undefined) {
+			const recorded = pulls.find((each) => each.url.toLowerCase() === url);
+			if (recorded) own.set(session, recorded);
 			continue;
 		}
 		for (const reached of reaches(session, owned(session), pins)) {
@@ -1439,27 +1455,48 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const up = await upstream(top, requireRemote(top, "origin"), deps);
 	if (up.github === null) throw new Error("origin is not on GitHub");
 	const { client, repository } = up.github;
-	const hosted = () => deps.hosted(repository);
+	const forge = deps.hosted();
+	const { hostedBase } = deps;
 	const since = new Date(`${options.since}T00:00:00`).getTime();
 	const branch = options.quest === undefined ? undefined : questBranch(options.quest);
+	const narrowed = options.pr !== undefined || branch !== undefined;
 	// Caused-by links come from every PR in the window, even when the report narrows to one.
 	const all = await updatedPulls(client, repository, since);
-	if (typeof options.pr === "string") {
-		const forge = hosted();
-		const found = (await forge.findUpdatedPulls(repository, new Set([options.pr]), since)).get(options.pr);
-		if (found && (branch === undefined || found.branch === branch)) {
-			const { value: view } = await forge.view({ ...repository, number: found.number });
-			all.push({ ...found, title: view.title, draft: view.draft, repository: key(repository) });
+	if (forge) {
+		const head = `${hostedBase}/${key(repository)}`;
+		const seen = new Set<string>();
+		for await (const found of forge.updatedPulls(repository, since)) {
+			if (typeof found.number !== "string" || seen.has(found.number)) continue;
+			seen.add(found.number);
+			all.push({ ...found, title: "", draft: false, repository: head });
 		}
+		all.sort((a, b) => b.updated - a.updated);
+	} else if (
+		typeof options.pr === "string" ||
+		all.some((pull) =>
+			causeLines(pull.body, repository, hostedBase).some(
+				(line) => typeof line.number === "string" || typeof line.replaces === "string",
+			),
+		)
+	) {
+		deps.warn("hosted PR history is unavailable; sign in with quest login and leave QUEST_FORGE unset to read it");
 	}
 	const pulls = all.filter(
 		(each) =>
+			(narrowed || typeof each.number === "number") &&
 			(options.pr === undefined || each.number === options.pr) &&
 			(branch === undefined || each.branch === branch),
 	);
-	const narrowed = options.pr !== undefined || branch !== undefined;
-	const allRows = pullRows(all, repository, since, deps.github().now());
-	const rows = allRows.filter((row) => pulls.some((each) => each.number === row.number));
+	for (const pull of pulls) {
+		if (typeof pull.number !== "string") continue;
+		// History has no title or draft flag. Read those only for hosted PRs the report shows.
+		const { value: view } = await forge!.view({ ...repository, number: pull.number });
+		pull.title = view.title;
+		pull.draft = view.draft;
+	}
+	const reportedNumbers = new Set(pulls.map((each) => each.number));
+	const allRows = pullRows(all, repository, since, deps.github().now(), hostedBase);
+	const rows = allRows.filter((row) => reportedNumbers.has(row.number));
 	const byNumber = new Map(rows.map((row) => [row.number, row]));
 	const read = deps.sessions(new Date(since), options.ssh ?? []);
 	const exported = read === null ? null : await currentNames(currentNamer(client), read);
@@ -1521,7 +1558,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		client,
 		repository,
 		pulls: all,
-		hosted,
+		hosted: () => forge,
+		hostedBase,
 		only: narrowed ? new Set(rows.map((row) => row.number)) : undefined,
 	});
 	return {
@@ -1916,12 +1954,17 @@ export function usageLines(report: Usage): string[] {
 }
 
 /** The dependencies `quest usage` runs with. */
-export function usageDependencies(github: ClaimDependencies, hosted: UsageDependencies["hosted"]): UsageDependencies {
+export function usageDependencies(github: ClaimDependencies, forge: ForgeDependencies): UsageDependencies {
 	const state = stateDirectory(process.env);
+	const hostedBase = kixelUrl(forge.env);
 	return {
 		...github,
-		hosted,
-		sessions: runTokenMax,
+		hostedBase,
+		hosted: () => {
+			const connection = kixelQuest(forge);
+			return connection === null ? null : new KixelQuestForge(connection);
+		},
+		sessions: (since, ssh) => runTokenMax(since, ssh, hostedBase),
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),
 		split: (session, waits, since) => keptSplit(state, session, waits, since),

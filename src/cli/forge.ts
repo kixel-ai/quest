@@ -131,10 +131,20 @@ export class Refused extends Error {
 	}
 }
 
+class NotHosted extends Error {}
+
 /** A PR named on the command line, and whether Kixel Quest hosts its repository rather than GitHub. */
 export interface Located {
 	pull: PullRequest;
 	hosted: boolean;
+}
+
+/** Whether an open PR's head is on this forge, including numeric hosted PRs from before the identity rollout. */
+export function pullOnForge(pull: OpenPull, hosted: boolean): boolean {
+	if (typeof pull.number === "string") return hosted;
+	if (!hosted) return true;
+	const url = URL.parse(pull.url);
+	return url !== null && url.hostname !== "github.com";
 }
 
 /**
@@ -313,6 +323,12 @@ export class KixelQuest {
 				`it is rate limiting your requests (HTTP 429${reason(text)})${wait === null ? "" : `; try again in ${wait} second${wait === 1 ? "" : "s"}`}`,
 			);
 		}
+		if (
+			path === "/forge/updated" &&
+			response.status === 404 &&
+			reason(text) === ", Repository is not hosted here, so updated is not served."
+		)
+			throw new NotHosted(failed(`HTTP 404${reason(text)}`).message);
 		if (!response.ok) throw failed(`HTTP ${response.status}${reason(text)}`);
 		try {
 			return JSON.parse(text);
@@ -361,21 +377,36 @@ export class KixelQuestForge implements Forge, ForgeWrites {
 		return this.kixel.call("files", { repository });
 	}
 
-	/** Find the requested PRs updated since `since` (epoch milliseconds), retaining only matching rows. */
+	/** Read hosted PR history since an epoch millisecond, newest update first, one page at a time. */
+	async *updatedPulls(repository: Repository, since: number): AsyncGenerator<UpdatedPull> {
+		let cursor: string | null = null;
+		for (;;) {
+			let page: UpdatedPage;
+			try {
+				page = (await this.kixel.call("updated", { repository, since, cursor })).value;
+			} catch (error) {
+				if (!(error instanceof NotHosted) || cursor !== null) throw error;
+				// The forge conceals hosted repositories from anonymous callers. Check that the token still works.
+				await this.kixel.info();
+				return;
+			}
+			yield* page.pulls;
+			if (page.next === null) return;
+			if (page.next === cursor) throw new Error("Kixel Quest returned the same cursor for two PR history pages");
+			cursor = page.next;
+		}
+	}
+
+	/** Find the requested hosted PRs in the repository's history, retaining only matching rows. */
 	async findUpdatedPulls(
 		repository: Repository,
 		numbers: ReadonlySet<PullIdentity>,
-		since = 0,
 	): Promise<Map<PullIdentity, UpdatedPull>> {
 		const found = new Map<PullIdentity, UpdatedPull>();
-		let cursor: string | null = null;
-		while (found.size < numbers.size) {
-			const page: UpdatedPage = (await this.kixel.call("updated", { repository, since, cursor })).value;
-			for (const pull of page.pulls)
-				if (numbers.has(pull.number) && !found.has(pull.number)) found.set(pull.number, pull);
-			if (page.next === null) break;
-			if (page.next === cursor) throw new Error("Kixel Quest returned the same cursor for two PR history pages");
-			cursor = page.next;
+		if (numbers.size === 0) return found;
+		for await (const pull of this.updatedPulls(repository, 0)) {
+			if (numbers.has(pull.number) && !found.has(pull.number)) found.set(pull.number, pull);
+			if (found.size === numbers.size) break;
 		}
 		return found;
 	}

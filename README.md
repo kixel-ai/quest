@@ -775,7 +775,7 @@ no override. `quest start` claims with a draft PR there, `quest iterate`,
 than labels, and `quest merge --land <sha>` records a pick of that head, which
 Kixel Quest's queue lands by fast-forwarding the base and drops once the head
 moves, so it takes no `--squash`, `--rebase`, or `--direct`. `quest review`
-records its rounds in the PR body there too.
+posts its rounds to Kixel Quest for the hosted PR.
 
 Where `gh` cannot reach, `quest pr` reads, opens, edits, and comments on PRs
 and resolves review threads, with `gh pr`'s flags; it works on GitHub too.
@@ -783,12 +783,12 @@ and resolves review threads, with `gh pr`'s flags; it works on GitHub too.
 with its comments, read from the forge itself rather than an index:
 
 ```sh
-quest pr view 12
+quest pr view k12
 quest pr list
 quest pr create --title "Plan the forge" --body-file .tmp/body.md --draft
-quest pr edit 12 --body-file .tmp/body.md
-quest pr comment 12 --thread <thread-id> --body "Fixed in the head."
-quest pr resolve 12 <thread-id>
+quest pr edit k12 --body-file .tmp/body.md
+quest pr comment k12 --thread <thread-id> --body "Fixed in the head."
+quest pr resolve k12 <thread-id>
 ```
 
 `quest pr list` prints a `file <url> <path>` line for each path each open PR
@@ -2490,10 +2490,13 @@ exits 3 when no advisor could run.
 
 ## Audit cost and accuracy
 
-`quest usage` reports `origin`'s PRs updated since `--since` (a local
+`quest usage` reports `origin`'s GitHub PRs updated since `--since` (a local
 `YYYY-MM-DD`, by default 7 days ago) and the agent sessions this host, and
 each host `--ssh` names, ran since then: which harness, model, and effort
 worked on each PR, in which role, at what token cost, and how the work went.
+With the token from `quest login`, it reads the paired repository's hosted
+history when matching sessions and tracing fixes. Use `--pr k42` to report a
+hosted PR or `--quest` to report the quest's PRs across both forges.
 This report is of a PR merged before Sol 6.2, so it names the models that ran.
 
 ```console

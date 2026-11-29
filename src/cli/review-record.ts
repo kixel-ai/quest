@@ -19,7 +19,7 @@ import { REVIEW_CONTEXT, attestation, reviewTarget } from "../github/review-trus
 import { git } from "./git";
 import { contains } from "./land";
 import { requireRemote } from "./github";
-import { type ForgeDependencies, KixelQuest } from "./forge";
+import { type ForgeDependencies, KixelQuest, pullOnForge } from "./forge";
 import { kixelUrl, requireToken } from "./tokens";
 import { type PostedOn, type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
 
@@ -261,14 +261,12 @@ async function openPull(
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
 	const hosted = up.github === null;
 	const candidates = pullsFrom((await (await hosting.forge()).pulls(repository)).value, branch).filter(
-		(each) => each.base === base && (hosted || typeof each.number === "number"),
+		(each) => each.base === base && pullOnForge(each, hosted),
 	);
-	const local = hosted ? candidates.filter((each) => typeof each.number === "string") : candidates;
-	const matching = local.length ? local : candidates;
-	const own = matching.find((each) => each.head?.toLowerCase() === name);
+	const own = candidates.find((each) => each.head?.toLowerCase() === name);
 	// Another repository's PR counts only when this checkout holds its pushed head, so a stranger's PR from a
 	// branch of the same name neither sets the round's size nor receives its record.
-	const held = matching.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
+	const held = candidates.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
 	const pull = own ?? (held.length === 1 ? held[0] : undefined);
 	if (pull === undefined)
 		return {

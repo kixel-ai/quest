@@ -156,6 +156,7 @@ test("an advising session is attributed to its pinned PR with the advising role"
 		state: "open",
 		draft: false,
 		created: Date.parse("2026-11-06T09:00:00Z"),
+		updated: Date.parse("2026-11-06T09:00:00Z"),
 		closed: null,
 		body: "",
 	};
