@@ -1,0 +1,26 @@
+# [M] Expand built-in rust and ts context packs and add a nix pack
+
+## Goal
+
+Universal Rust, TypeScript, API-design, and Nix/just best practices currently trapped in individual repositories (`moq`, `rust2`, `swole`, `crabx`, `kio`, `moq.pro`, `web-transport`) ship once in `quest`'s lazy built-in packs (`rust`, `ts`, `nix`), so every Quest repository inherits them on demand and can delete its copy-pasted rules.
+
+## Plan
+
+Decided 2026-11-29 (maintainer, `/quest-plan`, see the [context-packs epic](/quest/m0/context-packs/README.md)):
+
+- ✅ Expand built-in `rust` and `ts` packs and add a built-in `nix` pack (rejected: expand `rust` and `ts` only; also add a built-in `cloudflare` pack, since Cloudflare Workers/D1/DO belongs in user-level `~/.claude/rules/` rather than public `quest`).
+
+Rules to promote (keep each pack concise and non-overlapping with `assets/CONTEXT.md`, following `quest guide prompting`):
+
+- **`assets/context/rust.md`**:
+  - Lifecycle state modeling: one enum per lifecycle carrying its data; mark terminal only after fallible work (consuming `self`); one lock per value (currently only in `moq/AGENTS.md` and `moq/REVIEW.md`).
+  - Never match on errors; it is brittle (currently only in `moq/AGENTS.md`).
+  - API hygiene: no sentinel values (`u64::MAX`, reserved strings); enforce policy where objects are created instead of `allow-*` opt-out flags; prefer configless opinionated defaults ("each config key a consumer needs is a gap to close", currently repeated in `rust2`, `swole`, `crabx`).
+  - `unsafe` discipline: every `unsafe` block states its safety invariant inline and has tests exercising the ordering or lifetime rule it relies on (currently duplicated in `kio` and `moq/rs/kio`).
+- **`assets/context/ts.md`**:
+  - Model async and UI flow lifecycles as one discriminated union (failures included) rather than parallel flags/optionals.
+  - Shared Bun workspace hygiene where relevant (never mix npm/pnpm/Yarn in a Bun workspace).
+- **`assets/context/nix.md` (new pack)**:
+  - Trigger on `.nix` files (`flake.nix`, `*.nix`), `justfile`, and `just` / `nix` commands in `Bash` (only once per session via `claimSessionPacks`).
+  - Cover: outside the dev shell, run repo recipes via `nix develop --command just ...` so toolchain env vars match CI (currently copy-pasted across 8+ repos); get missing tools from Nix at the narrowest layer (repo dev shell, then `nix shell nixpkgs#<tool>`).
+- Update `src/cli/context.ts` (`CONTEXT_PACKS`, `packsForPath`, `packsForToolCall`), `docs/context.md`, and `test/hooks.test.ts` / `test/rules.test.ts`.
