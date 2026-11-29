@@ -25,7 +25,7 @@ import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
 import { KixelQuest, KixelQuestForge, Refused, Unserved, hostedRepository } from "./forge";
 import { discoveryEnv } from "./git";
-import { readRemote, remoteHost } from "./github";
+import { readRemote, remoteHost, urlHost } from "./github";
 import { eachLine } from "./messages";
 import { questRoot } from "./rules";
 import { type Labeled, type SplitDependencies, type Steps, labelSession, readSteps, splitOf } from "./split";
@@ -500,7 +500,6 @@ async function sendTo(
 	const calls = deps.calls(since);
 	for (const [id, group] of groups) {
 		const { origin, hosted } = group[0]!.pending;
-		const roots = new Set(group.map((q) => q.pending.root));
 		try {
 			const current = hosted ? async (name: string) => name : currentGitHub;
 			const { repository, hosted: hostedRead } = bases.get(id)!;
@@ -517,7 +516,7 @@ async function sendTo(
 			const from = hostedRead?.from ?? window(id, group, since);
 			const pulls = hostedRead?.pulls ?? (await updatedPulls(github(), repository, from));
 			const here = await current(origin);
-			const aliasOrigin = (s: Session, root: string) => {
+			const queuedAlias = (s: Session, root: string) => {
 				if (s.repositories?.length || !s.repositoryUrls?.length) return null;
 				const remote = readRemote(root, "origin");
 				// A different URL still rules out this checkout, even if it now contains the session's folder.
@@ -551,7 +550,7 @@ async function sendTo(
 						!session.repositories?.length &&
 						(hosted ||
 							(existsSync(join(q.pending.root, ".git")) &&
-								(await matchesOrigin(aliasOrigin(session, q.pending.root)))))
+								(await matchesOrigin(queuedAlias(session, q.pending.root)))))
 					)
 						session.repositories = [here];
 					emit.add(session);
@@ -574,35 +573,21 @@ async function sendTo(
 				),
 			);
 			const repositories = new Set([here, key(repository)]);
-			// A sub-agent stops without the stop hook naming it, so each queued session brings its own, routed as its
-			// own checkout routes it: a checkout must be a queued one's, or name the same origin.
-			// With no checkout left, every repository token-max resolved for it must be this group's.
+			// Sub-agents have no stop-hook origin. Require their own repository evidence before consulting a live
+			// checkout, which can be a surviving ancestor and can have different rewrite rules.
 			const routed = async (s: Session): Promise<boolean> => {
-				// Repositories token-max resolved that are none of this group's, as for a deleted nested clone of
-				// another, rule it out whatever checkout now holds its folder.
-				if (
-					s.repositories !== null &&
-					s.repositories.length > 0 &&
-					!s.repositories.some((r) => repositories.has(r))
-				)
-					return false;
-				// A surviving ancestor's rewrite rules tell nothing about a deleted nested checkout.
+				if (!s.repositories?.some((r) => repositories.has(r))) return false;
 				const cwd = s.cwd === null ? null : liveDirectory(s.cwd);
 				if (cwd !== null && insideCheckout(cwd)) {
 					const own = questRoot(cwd);
 					if (own === null) return false;
-					const alias = !s.repositories?.length && Boolean(s.repositoryUrls?.length);
-					// Token-max may have recorded the raw spelling of this checkout's origin, before `insteadOf`.
-					const named = alias ? aliasOrigin(s, own) : roots.has(own) ? null : recordOrigin(own, url);
-					const matches = (!alias && roots.has(own)) || (await matchesOrigin(named));
-					if (matches && (hosted || alias) && !s.repositories?.length) s.repositories = [here];
-					return matches;
+					const remote = readRemote(own, "origin");
+					return (
+						remote !== null &&
+						matchesOrigin(urlHost(remote.configured.fetch, (value) => hostedRepository(url, value)))
+					);
 				}
-				return (
-					s.repositories !== null &&
-					s.repositories.length > 0 &&
-					s.repositories.every((r) => repositories.has(r))
-				);
+				return s.repositories.every((r) => repositories.has(r));
 			};
 			for (let grew = true; grew;) {
 				grew = false;

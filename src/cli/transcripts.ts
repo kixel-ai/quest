@@ -115,7 +115,6 @@ export async function sendTranscripts(uploads: TranscriptUploads): Promise<strin
 	return notes;
 }
 
-/** The `refused` lines of a records upload's acknowledgement, failing on one that is not `{"refused": [string]}`. */
 class Over extends Error {}
 
 /**

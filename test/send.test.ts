@@ -515,7 +515,7 @@ test.each([
 	["gh:", "https://github.com/"],
 	["git@gh:", "git@github.com:"],
 	["ssh://git@gh/", "ssh://git@github.com/"],
-])("the sender resolves a checkout's %s alias from the spelling token-max exports", async (alias, github) => {
+])("the sender resolves a queued session's %s alias from the spelling token-max exports", async (alias, github) => {
 	const env = home();
 	const root = checkout(`${alias}acme/proj.git`);
 	const cwd = join(root, "subdirectory");
@@ -530,11 +530,10 @@ test.each([
 	await sendPass(fake.deps);
 	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => [record.session, record.pulls])).toEqual([
 		["s1", [7]],
-		["sub", [7]],
 	]);
 });
 
-test("a deleted nested checkout's alias cannot send its transcript through a parent's rewrite", async () => {
+test.each([".", ".git"])("a nested checkout's alias cannot send through its parent after removing %s", async (lost) => {
 	const env = home();
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);
 	const alias = "forge:acme/proj.git";
@@ -554,7 +553,7 @@ test("a deleted nested checkout's alias cannot send its transcript through a par
 		session("unknown", open.branch, { ...child, repositoryUrls: null }),
 	]);
 	fake.forge(() => hostedPage([open]));
-	rmSync(nested, { recursive: true });
+	rmSync(join(nested, lost), { recursive: true });
 	await sendPass(fake.deps);
 	expect(fake.transcripts).toEqual([]);
 	expect(parseUpload(fake.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1"]);
