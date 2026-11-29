@@ -2009,8 +2009,9 @@ Neon and Fable run at the same effort and Codex one step above them, so Fable
 medium matches Astra high. A level fills its seats left to right from the
 models that can run, a plain priority order with a vendor's second model last:
 at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
-PRs, drawn from a hash of the PR so every round seats the same reviewers and
-Kixel Quest can recompute the arm, move the level's first model last, so it
+PRs, drawn from a hash of the PR so the arm holds across rounds and Kixel Quest
+can recompute it, while the level and which models can run still decide who
+reviews, move the level's first model last, so it
 runs only in place of one that cannot, to measure the ones after it; the report
 names it on an `explored` line. A branch with no PR yet draws none.
 
@@ -2348,8 +2349,10 @@ Every tier runs a local review. Levels `XXS`–`S` run one reviewer, `M` and `L`
 two, and `XL` and `XXL` three. Each seat past the first is marked `second` or
 `third`, in a session of its own that reviews every head, and a seat whose
 model changes starts a new session that settles the earlier one's findings.
-`--model` and `--effort` change only the first seat, so the others still run;
-the one reviewer `--harness` names runs alone.
+`--model` and `--effort` pin the first reviewer and fill the level's other
+seats from the rest of its models in order, so the seat count holds, though the
+reviewer it displaces may move to another seat; the one reviewer `--harness`
+names runs alone.
 
 Neon reviews through `agy`. Having no shell or review command, it reads an
 export of the head and the diffs quest writes into its own private directory,

@@ -2039,11 +2039,65 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 			)
 		).level;
 	expect(await at("L")).toBe("L");
-	// The branch's name is reused for unrelated work, which a PR then claims: it starts over.
+	// The branch is rebased, or its name reused for unrelated work, before a PR opens: only its author can say which.
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 9;\n");
+	git(s.repo, "commit", "-qam", "rebased");
+	const deps = {
+		env: process.env,
+		queue: () => {},
+		identify: async () => ({ repository: "acme/widget", number: 7 }),
+	};
+	await expect(review({ root: s.repo, size: "S" }, deps)).rejects.toThrow(
+		"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
+	);
+	// --responses continues it, holding its level.
+	expect((await review({ root: s.repo, size: "S", responses: "Nothing was open.\n" }, deps)).level).toBe("L");
+});
+
+fakes("--new starts over from a branch's review the PR's head does not continue", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	expect((await review({ root: s.repo, size: "L" }, { env: process.env, queue: () => {} })).level).toBe("L");
 	git(s.repo, "reset", "-q", "--hard", "origin/main");
 	write(s.repo, "src/lib.ts", "export const x = 9;\n");
 	git(s.repo, "commit", "-qam", "unrelated");
-	expect(await at("S", 7)).toBe("S");
+	const deps = {
+		env: process.env,
+		queue: () => {},
+		identify: async () => ({ repository: "acme/widget", number: 7 }),
+	};
+	expect((await review({ root: s.repo, size: "S", fresh: true }, deps)).level).toBe("S");
+});
+
+fakes("a second seat's open findings send a --harness run back to a run of the level's reviewers", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	const first = await quest("--root", s.repo, "review", "--size", "M");
+	expect(first.code, first.stderr).toBe(0);
+	expect(reviewersOf(first.stdout)).toEqual([
+		"reviewer codex gpt-6.2-sol xhigh",
+		"reviewer claude claude-opus-5-5 medium second",
+	]);
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
+	const responses = join(s.repo, ".tmp", "responses.md");
+	// --harness codex settles Sol's pick, and no --harness reaches Opus's second seat.
+	const alone = await quest(
+		"--root",
+		s.repo,
+		"review",
+		"--size",
+		"M",
+		"--harness",
+		"codex",
+		"--responses",
+		responses,
+	);
+	expect(alone.code).toBe(2);
+	expect(alone.stderr).toContain(
+		"claude (second) still has findings to settle on this branch; settle them in a run of the level's reviewers, without --harness, with --responses, or pass --new to drop them",
+	);
 });
 
 agyFakes("a Neon refused an action twice passes its XL seat to Sol", async () => {

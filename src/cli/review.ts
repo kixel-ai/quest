@@ -3103,11 +3103,17 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const earned = saved?.floor;
 	const continues =
 		earned !== undefined && descends(root, earned.head, head) && !descends(root, earned.head, baseSha);
+	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
+	// unrelated work under a reused name: only the author can say which, with --responses or --new.
+	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !continues;
+	if (unclaimed && options.responses === undefined && !options.fresh)
+		throw new ReviewInputError(
+			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
+		);
 	const prior =
 		earned !== undefined &&
 		(continues ||
 			(pull !== undefined && earned.pull !== undefined && samePull(pull, earned.pull)) ||
-			// A PR claims the branch's state from before it opened only when its head continues it, or it answers it.
 			(earned.pull === undefined && (pull === undefined || options.responses !== undefined)))
 			? saved
 			: undefined;
@@ -3323,18 +3329,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: Asked) => down.get(entry.harness) ?? out.get(entry.model);
-	// The ladder's models that can run fill its seats; each that cannot is named once in the report, wherever it ranks,
-	// since a CLI that cannot run rules out its models ranked after the last seated too, and too few left is an outage.
+	const order = ranked(lineup.ladder, lineup.explore).filter((entry) => !avoided(entry));
+	// The ladder's models that can run fill its seats; each that cannot is named once in the report, in the ladder's
+	// order whichever failed first, wherever it ranks, since a CLI that cannot run rules out its models ranked after the
+	// last seated too, and too few left is an outage.
 	const seat = (): Asked[] => {
 		const seated = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry) && failed(entry) === undefined);
-		for (const each of ranked(lineup.ladder, lineup.explore).filter((entry) => !avoided(entry))) {
+		const passed = order.flatMap((each) => {
 			const why = failed(each);
-			const same = (skip: Skip) =>
-				skip.harness === each.harness && skip.model === each.model && skip.effort === each.effort;
-			if (why === undefined || skipped.some(same)) continue;
-			skipped.push({ ...each, reason: why.reason });
-			messages.push(why.message);
-		}
+			return why === undefined ? [] : [{ skip: { ...each, reason: why.reason }, message: why.message }];
+		});
+		skipped.splice(0, skipped.length, ...passed.map((each) => each.skip));
+		messages.splice(0, messages.length, ...passed.map((each) => each.message));
 		// A run that names its reviewer never measures another in its place.
 		if (lineup.named !== undefined && seated[0] !== lineup.named) throw failed(lineup.named)!;
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
@@ -3486,8 +3492,11 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 	if (held.length > 0) {
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
-		// only --harness runs. agy runs only in the level's seats, never under --harness.
-		const alone = held.every((each) => (HARNESSES as readonly string[]).includes(each.reviewer));
+		// only --harness runs. --harness reaches only a pick of its own harness, never a second or third seat, and agy
+		// runs only in the level's seats.
+		const alone = held.every(
+			(each) => each.seat === undefined && (HARNESSES as readonly string[]).includes(each.reviewer),
+		);
 		// agy takes no --harness, so its session is named by its model.
 		const flag = (each: Session) =>
 			(HARNESSES as readonly string[]).includes(each.reviewer)
@@ -3495,7 +3504,7 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 				: `--model ${each.last.model}`;
 		const run = auto
 			? `${[...new Set(held.map(flag))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
-			: `the size's pick${alone ? ", or of that reviewer with --harness," : ""}`;
+			: `the level's reviewers, without --harness,${alone ? " or of that reviewer with --harness," : ""}`;
 		throw new ReviewInputError(
 			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of ${run} with --responses, or pass --new to drop them`,
 		);

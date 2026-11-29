@@ -2071,7 +2071,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"needs a trailing / or /**, and a change that touches no path falls in no class. " +
 				"The tier combines with size to pick the level, so every low head runs a local reviewer. Each seat past the first is its own session, which reviews every head. " +
 				"Neon runs through agy with no shell, reading an export of the head and the diffs quest writes. " +
-				"--model and --effort change only the first seat, so the others still run; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
+				"--model and --effort pin the first reviewer and fill the level's other seats from the rest of its models in order, so the seat count holds, though the reviewer it displaces may move to another seat; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
 				"--override and --reason record the maintainer's tier for the branch, which holds until the reviewed " +
 				"tier grows riskier than the one overridden, other than to the override's own tier.\n\n" +
 				"Prints the size and where it came from, base, and head, its risk tier and reason, the classifier's tier, " +
