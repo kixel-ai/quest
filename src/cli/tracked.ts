@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { cancelled, follow, forwards, interrupts, requested } from "./interrupt";
+import { GROUP, cancelled, follow, forwards, interrupts, requested } from "./interrupt";
 import { Retained, type Scopes, UNSUPPORTED } from "./supervise";
 
 /** How often a run's tree is read: the longest a process can lose its held parent and still be found. */
@@ -267,10 +267,11 @@ export class TrackedScopes implements Scopes {
 			const cancel = options.cancel ?? own!;
 			const pipe = options.spawned ? "pipe" : "inherit";
 			// The command stays in Quest's session and process group, keeping the terminal, so a terminal's
-			// Ctrl-C reaches it as it reaches Quest.
+			// Ctrl-C reaches it as it reaches Quest. Quest signals every process it holds in that group, so a nested
+			// Quest (see `GROUP`) leaves its own command, which stays in the group too, to it.
 			const child = spawn("/bin/sh", ["-c", HANDSHAKE, "quest-worktree", ...command], {
 				cwd,
-				env: { ...(options.env ?? process.env), [MARKER]: unit },
+				env: { ...(options.env ?? process.env), [MARKER]: unit, [GROUP]: "1" },
 				stdio: [pipe, pipe, pipe, "pipe"],
 			});
 			options.spawned?.(child as ChildProcessWithoutNullStreams);
@@ -298,8 +299,9 @@ export class TrackedScopes implements Scopes {
 					admission.destroy(); // The shell reads end-of-file and never starts the command.
 					return;
 				}
-				if (!forwards(cancel.signal)) return;
+				// Whether Quest forwards it or the terminal already delivered it, the command's group got the signal.
 				signalled = true;
+				if (!forwards(cancel.signal)) return;
 				// As a terminal signals its foreground group. Other groups, such as Codex's tool commands or a
 				// nested gate's command, are left to the process that started them, and killed with the rest
 				// once the command's group has stopped.
