@@ -37,22 +37,20 @@ const astra = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-as
 const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
- * Each size's writers, ranked: a spawn starts the quest on the first that can
- * run, falling through only while nothing is written, since the model that
- * writes a PR runs all its iterates. Only Claude writes; a quest whose writers are all at their usage limit
- * waits for one rather than starting on another vendor. XS runs Sonnet rather
- * than the cheaper Haiku, whose surcharge past 100k input tokens leads users
- * to cap its compaction window there, barely above an agent's fixed load of
- * prompt, context, and skill. No size runs Opus at low, which misses too much.
- * XL runs Opus at xhigh rather than Fable, which costs several times as much
- * and draws on a limit a subscription caps at half the weekly one.
+ * Each size's writers, ranked: Claude, then Sol. A spawn starts the quest on the first that can run, falling to the
+ * next only when its CLI is missing or logged out, since the model that writes a PR runs all its iterates; a writer
+ * at its usage limit is waited out. A quarter of quests skip the first writer ({@link questWriters}). XS runs Sonnet
+ * rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap its compaction window
+ * there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at low, which misses too
+ * much. XL runs Opus at xhigh rather than Fable, which costs several times as much and draws on a limit a
+ * subscription caps at half the weekly one.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [sonnet("high")],
-	S: [opus("medium")],
-	M: [opus("high")],
-	L: [opus("high")],
-	XL: [opus("xhigh")],
+	XS: [sonnet("high"), sol("xhigh")],
+	S: [opus("medium"), sol("high")],
+	M: [opus("high"), sol("xhigh")],
+	L: [opus("high"), sol("xhigh")],
+	XL: [opus("xhigh"), sol("xhigh")],
 };
 
 /**
@@ -103,16 +101,17 @@ export const REVIEWS: Record<Level, Ladder> = {
 	XXL: { seats: 3, models: [astra("xhigh"), fable("high"), neon("high"), sol("xhigh"), opus("xhigh")] },
 };
 
-/** The share of PRs, in 256ths, that move each ladder's first model last to measure the ones after it. */
+/** The share of work, in 256ths, that skips each ladder's first model to measure the ones after it. */
 const EXPLORED = 64;
 
 /**
- * Whether `pull` moves ladder `name`'s first model last: a quarter of PRs, the first byte of
- * `sha256("<name>:<owner/repo>#<number>")` below 64, so its arm holds across rounds and hosts, each ladder
- * draws apart from the others, and Kixel Quest recomputes the arm from the PR, with no field on the wire.
+ * Whether ladder `name` skips its first model for `key`, the work's identity: a quarter of keys, the first byte of
+ * `sha256("<name>:<key>")` below 64, so the arm holds across rounds, restarts, and hosts, each ladder draws apart from
+ * the others, and a readout recomputes the arm from the key, with no field on the wire. Reviews key on the PR, as
+ * `owner/repo#number`; writers on the quest's path, as `quest/m0/foo.md`.
  */
-export const explores = (name: string, pull: { repository: string; number: number }): boolean =>
-	createHash("sha256").update(`${name}:${pull.repository}#${pull.number}`).digest()[0]! < EXPLORED;
+export const explores = (name: string, key: string): boolean =>
+	createHash("sha256").update(`${name}:${key}`).digest()[0]! < EXPLORED;
 
 /** `ladder`'s models in the order they take its seats: the first moved last when the PR `explore`s, so it runs only in place of a model that cannot. */
 export const ranked = (ladder: Ladder, explore: boolean): Asked[] =>
@@ -198,28 +197,33 @@ export const sameEntry = (a: Model, b: Model): boolean =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort && a.advisor === b.advisor;
 
 /**
- * The writers that start quest `doc`, ranked, and its writer A/B arm and cohort. A quest
- * whose size runs an arm starts on the arm's entry, then the size's list
- * without it, so an arm whose advisor cannot run falls to the size's own writer; the arm hashes the quest's path,
- * so a restart or respawn draws the same one. A `Maintainer:` decision or prose wait leaves it a decision to
- * settle, so it runs the next size's list and no arm, which keeps each arm at
- * its PR's size; an action is only a step for the maintainer, not part of the work.
+ * The writers that start quest `doc`, ranked, its writer A/B arm and cohort, and whether it `explore`s, skipping its
+ * size's first writer: a quarter of quests, hashed from the path by {@link explores}, so a restart or respawn draws
+ * the same. An exploring quest runs only the writers after the first and never falls back to Claude, so its arm stays
+ * clean; it leaves the advisor A/B, so no quest sits in both. Otherwise a quest whose size runs an advisor arm starts
+ * on the arm's entry, then the size's list without it, so an arm whose advisor cannot run falls to the size's own
+ * writer; that arm also hashes the path. A `Maintainer:` decision or prose wait leaves it a decision to settle, so it
+ * runs the next size's list and no advisor arm, which keeps each arm at its PR's size; an action is only a step for
+ * the maintainer, not part of the work.
  */
-export function questWriters(doc: Doc): { arm: Arm | null; cohort: string | null; models: readonly Model[] } {
+export function questWriters(doc: Doc): {
+	arm: Arm | null;
+	cohort: string | null;
+	explore: boolean;
+	models: readonly Model[];
+} {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
-	if (waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action"))
-		return {
-			arm: null,
-			cohort: null,
-			models: WRITERS[SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]!],
-		};
-	const arms = ARMS[sized];
-	if (!arms) return { arm: null, cohort: null, models: WRITERS[sized] };
+	const explore = explores("writer", doc.path);
+	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
+	const at = decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
+	if (explore) return { arm: null, cohort: null, explore, models: WRITERS[at].slice(1) };
+	const arms = decision ? undefined : ARMS[sized];
+	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[at] };
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
-	return { arm, cohort: COHORT, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
+	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }
 
 /**

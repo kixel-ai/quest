@@ -308,15 +308,11 @@ agyFakes(
 		const s = setup();
 		vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 		const pick = (explore: boolean) => {
-			for (let number = 1; ; number++)
-				if (explores("advice", { repository: "acme/proj", number }) === explore) return number;
+			for (let number = 1; ; number++) if (explores("advice", `acme/proj#${number}`) === explore) return number;
 		};
-		const sampled = (n: number) =>
-			Array.from({ length: n }, (_, i) => explores("advice", { repository: "acme/proj", number: i + 1 }));
+		const sampled = (n: number) => Array.from({ length: n }, (_, i) => explores("advice", `acme/proj#${i + 1}`));
 		// The draw is its own: it does not follow the review's, which hashes under another name.
-		expect(sampled(256).some((x, i) => x !== explores("review", { repository: "acme/proj", number: i + 1 }))).toBe(
-			true,
-		);
+		expect(sampled(256).some((x, i) => x !== explores("review", `acme/proj#${i + 1}`))).toBe(true);
 		const first = await asked(s, {}, { number: pick(false) });
 		expect(first.advised.entry.harness).toBe("agy");
 		expect(first.advised.call.explored).toBe(false);

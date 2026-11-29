@@ -139,7 +139,7 @@ Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), its writer A/B `arm` and
-`cohort`, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
+`cohort`, whether it `explore`s by skipping its size's first writer, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -1903,25 +1903,34 @@ script from the repository root, with its `environment`, the arguments as
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Only
-Claude Code writes, and a quest whose writer is at its usage limit waits for
-it:
+the same for every repository unless its `AGENTS.md` names others. Claude
+Code writes, and Codex's Sol stands behind it:
 
-| Size | Writer |
+| Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high |
-| S | Claude Code `claude-opus-5-5` medium |
-| M | Claude Code `claude-opus-5-5` high |
-| L | Claude Code `claude-opus-5-5` high |
-| XL | Claude Code `claude-opus-5-5` xhigh |
+| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.2-sol` xhigh |
+| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.2-sol` high |
+| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
+| L | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
+| XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's ranked `models`: its size's
 list, or the next size's while a `Maintainer:` item under its `## Waiting`,
 other than an action, leaves a decision open, since settling it is part of the work; an XL stays
 XL. `/quest-run` starts a quest on the first entry that can run, and falls
-to the next only while nothing is written: when the CLI is missing or logged
-out, or the agent stops at its usage limit with nothing beyond the claim
-commit. Once a model writes, the PR is its own.
+to the next only when its CLI is missing or logged out; a writer at its usage
+limit is waited out, since the model that starts a PR writes all of it.
+
+A quarter of quests skip their size's first writer, to measure Sol against
+Claude: a quest explores when the first byte of
+`sha256("writer:<path>")`, its path such as `quest/m0/foo.md`, is below 64, so
+a restart or respawn draws the same, and `quest usage` recomputes the arm from
+the PR's branch. `quest unblocked --json` marks it `explore: true` and lists
+only the writers after the first, so it never falls back to Claude; where Codex
+cannot run, its start is an outage of the skip arm, and the quest waits for a
+host or session that can run Sol. An exploring quest with a decision open runs
+the next size's Sol. It runs no writer A/B arm, so neither readout mixes Sol's
+quests with Claude's.
 
 While the writer A/B runs, every size's quests split 50/50 between two arms,
 to measure whether Claude Code's advisor tool, a stronger model the writer
@@ -1936,11 +1945,11 @@ pairs a writer with an advisor.
 | L | `claude-opus-5-5` high, advised by `claude-fable-5-2` |
 | XL | `claude-opus-5-5` xhigh, advised by `claude-fable-5-2` |
 
-A hash of the quest's path picks the arm, so a restart or respawn keeps it;
+A hash of the quest's path picks the arm among quests that do not explore, so a restart or respawn keeps it;
 `quest unblocked --json` names it as `arm`, `A` or `B`, with the A/B's
 `cohort`, `advisor-2026-11`, and puts its entry first in `models`, an advised
 entry naming its `advisor`. Arm B falls to the size's own writer when its entry
-cannot run. A quest with a `Maintainer:` decision open runs no arm, since it
+cannot run, and either arm to Sol, whose agent records no arm, so the A/B never counts a Codex writer. A quest with a `Maintainer:` decision open runs no arm, since it
 runs the next size's list, so an arm always runs at its PR's size; its `arm`
 and `cohort` are `null`. An entry with an advisor runs through
 `quest agent --advisor`, since no native sub-agent takes one. The agent that
@@ -1957,6 +1966,7 @@ XS, and `quest models` prints the entry to run:
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
+codex	gpt-6.2-sol	xhigh
 
 $ quest models XS --writer claude-opus-5-5
 claude	claude-opus-5-5	medium
@@ -1964,7 +1974,7 @@ claude	claude-opus-5-5	medium
 
 `--writer` prints the size's entry for that model, or else its entry at the
 nearest size that lists it, the larger on a tie. A model no list names, such
-as Codex's, is an error, and the coordinator then starts the iterate on its
+as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on its
 size's first entry that can run. An iterate on a PR whose first
 `Implementer:` line names an arm runs the model, effort, and advisor that line
 records instead, even after the PR is resized, and records it as
@@ -2540,7 +2550,10 @@ counts as unreviewed. An `Implementer:` line's own size, as
 `(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
 each of its `Implementer:` lines names the same arm, cohort, harness, model,
-effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`. Each implementer also carries its
+effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`.
+The writer skip reports by size and arm, `first` or `skip`, by intent to treat: every sized PR
+from a quest branch opened since 2026-12-01 counts in the arm its quest's path draws, whoever wrote it,
+with the same outcomes and spend, beside how many its arm's own writers started. Each implementer also carries its
 writing sessions' cost on the merged PRs they were found on, so cost per merged
 PR divides by those PRs, not the ones no host reported: a PR's spend on a
 model goes to its line of that model or the line it advises, whose tokens

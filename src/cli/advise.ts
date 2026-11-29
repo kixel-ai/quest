@@ -417,7 +417,7 @@ async function adviseLocked(
 			"medium",
 		);
 	// Drawn from the PR, so every call and host of it asks the same models in the same order; no PR draws none.
-	const explore = at !== undefined && explores("advice", at);
+	const explore = at !== undefined && explores("advice", `${at.repository}#${at.number}`);
 	const candidates = advisors(options, level, explore);
 	// Read before any advisor spends a turn, so unreadable history fails before it, and appended to once the turn ends.
 	const state = loadState(path, branch);
