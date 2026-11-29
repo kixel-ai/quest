@@ -17,7 +17,7 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 ## Pull requests
 
 - Inspect every open PR (drafts included) with `quest status`. Skip PRs held by another session (offer takeover only if stale). Run `/quest-merge` inline; dispatch `/quest-iterate` and `/quest-review` to subagents.
-- **No-ask dispatch**: dispatch `/quest-iterate` for PRs needing work without decisions (conflicts, failed checks, unaddressed findings, missing counting review), but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it (fix as recommended, accept, drop, or `/quest-advise`), then act on the answer. Skip PRs with required checks still running (don't wait for automated reviewers).
+- **No-ask dispatch**: dispatch `/quest-iterate` for PRs needing work without decisions (conflicts, failed checks, unaddressed findings, missing counting review), but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it (fix as recommended, accept open local findings, drop, or `/quest-advise`), then act on the answer. Skip PRs with required checks still running (don't wait for automated reviewers).
 - **Decisions**: settle open PR decisions (`## Waiting` or approach disagreements) via grill, then dispatch `/quest-iterate` with the answers. Ask directly if recommending skip/delete (e.g. superseded).
 - **Standing `/quest-merge` pick** (unless `CONTRIBUTING.md` opts out; verify diff against class rule each time; ends on first non-qualifying head or manual dequeue):
   - A PR with `Agent:` decisions gets no standing pick below; it goes to the pick prompt.
