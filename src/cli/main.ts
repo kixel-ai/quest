@@ -2269,7 +2269,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						const accepting = reviewed.accepted !== undefined;
 						const attested = failure === undefined && record !== undefined && "url" in record && !status;
 						if (accepting && attested)
-							reviewed.remember?.(record !== undefined && "url" in record && record.post !== undefined);
+							reviewed.remember?.(
+								record !== undefined && "url" in record && record.post !== undefined,
+								record !== undefined && "url" in record ? (record.left ?? []) : [],
+							);
 						const next = !accepting
 							? own && nextStep(rounds).startsWith("next done")
 								? `next stop: nothing was recorded, so ${OWN_REVIEW}`

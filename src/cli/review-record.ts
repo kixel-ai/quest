@@ -2,6 +2,7 @@
 // branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote, which `quest usage`
 // still reads from merged PRs.
 import {
+	type FindingOutcome,
 	REVIEW_MARK,
 	type ReviewRun,
 	type ReviewUpload,
@@ -221,6 +222,8 @@ export type Recorded =
 			post?: { skipped: string };
 			/** The fork, as `owner/repo`, when the PR is its own rather than upstream's. */
 			fork?: string;
+			/** The outcomes left out of the post, for repositories Kixel Quest does not serve, to keep for a later one. */
+			left?: FindingOutcome[];
 	  }
 	| { skipped: string };
 
@@ -534,7 +537,8 @@ export async function recordRounds(
 	// An acceptance no status records has not happened, so nothing posts it.
 	if (status !== null && reviewed.accepted !== undefined) return { ...on, status };
 	// Kixel Quest refuses a whole upload naming a repository it does not serve, so an outcome kept for a PR there, as a
-	// fork's no longer served, is dropped rather than failing this post and every later one.
+	// fork's no longer served, is left out rather than failing this post and every later one, and kept for a post once
+	// that repository is served again.
 	const kixel = new KixelQuest(url, token, deps, false);
 	const outcomes = reviewed.outcomes(at);
 	const unserved = new Set<string>();
@@ -547,13 +551,15 @@ export async function recordRounds(
 		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	});
-	reviewed.posted?.(at);
+	const left = outcomes.filter((each) => unserved.has(each.repository));
+	reviewed.posted?.(at, left);
+	const sent = { ...on, ...(left.length > 0 && { left }) };
 	// A status the token could not set before would fail the same way again.
 	if (status === null && outcome !== "findings open") {
 		const passed = await attest("success");
-		if (passed !== null) return { ...on, status: passed };
+		if (passed !== null) return { ...sent, status: passed };
 	}
-	return status === null ? on : { ...on, status };
+	return status === null ? sent : { ...sent, status };
 }
 
 /** How a run left its head, as its status and post name it. */

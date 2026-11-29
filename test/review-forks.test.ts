@@ -788,7 +788,8 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 		]);
 
 		// Once the branch's PR is upstream's, a post there leaves out the deferrals kept for the unserved fork, which
-		// Kixel Quest would refuse the whole upload for.
+		// Kixel Quest would refuse the whole upload for, and keeps the outcome its fix settles for a post once the fork is
+		// served again.
 		up.push({ number: 7, body: "" });
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix");
@@ -799,6 +800,24 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 		expect(upstream.stdout).toContain("record https://github.com/upstream/widget/pull/7");
 		expect(writes.posts).toHaveLength(2);
 		expect(writes.posts[1]!.outcomes.filter((each) => each.repository === "acme/widget")).toEqual([]);
+		const pending = () =>
+			(
+				JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+					pending?: { repository: string; number: number; outcome: string }[];
+				}
+			).pending ?? [];
+		expect(pending()).toContainEqual(
+			expect.objectContaining({ repository: "acme/widget", number: 5, finding: 1, outcome: "fixed" }),
+		);
+
+		writes.served.push("acme/widget");
+		const served = await quest("--root", s.repo, "review");
+		expect(served.code, served.stderr).toBe(0);
+		expect(writes.posts).toHaveLength(3);
+		expect(writes.posts[2]!.outcomes).toContainEqual(
+			expect.objectContaining({ repository: "acme/widget", number: 5, finding: 1, outcome: "fixed" }),
+		);
+		expect(pending()).toEqual([]);
 	} finally {
 		unstubAllGlobals();
 	}

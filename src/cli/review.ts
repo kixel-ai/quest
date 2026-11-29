@@ -707,11 +707,15 @@ export interface Reviewed {
 	outcomes: (at: PostedOn) => FindingOutcome[];
 	/**
 	 * Keeps the accepted findings among those the branch settled; for the caller to run once the acceptance is attested.
-	 * `unposted` says nothing was posted where it was attested, so the outcomes are kept for a later post.
+	 * `unposted` says nothing was posted where it was attested, so the outcomes are kept for a later post; else `left`, the
+	 * outcomes the post left out, are.
 	 */
-	remember?: (unposted: boolean) => void;
-	/** Marks the run's rounds as posted on PR `at`, so the next run settles their findings there; for the caller to run once they are. */
-	posted?: (at: PostedOn) => void;
+	remember?: (unposted: boolean, left: FindingOutcome[]) => void;
+	/**
+	 * Marks the run's rounds as posted on PR `at`, so the next run settles their findings there, keeping `left`, the
+	 * outcomes the post left out, for a later one; for the caller to run once they are.
+	 */
+	posted?: (at: PostedOn, left: FindingOutcome[]) => void;
 }
 
 /** The PR a session's round was posted on, as Kixel Quest names it: lowercase `owner/repo` and number. */
@@ -3783,7 +3787,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
 			// round was posted, on the PR it was posted on, which may be the one attested if it was served then.
-			remember: (unposted) => save(statePath, state(sessions, tallies, risk, kept, unposted ? unsent() : [])),
+			remember: (unposted, left) =>
+				save(statePath, state(sessions, tallies, risk, kept, unposted ? unsent() : left)),
 		};
 	}
 
@@ -3837,7 +3842,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// outcome alone, since a post settles each finding once.
 	const outcomes = [...carried.filter((left) => !settled.some((each) => sameFinding(each, left))), ...settled];
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-	const store = (at: PostedOn | null) =>
+	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
 		save(
 			statePath,
 			state(
@@ -3845,7 +3850,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				after,
 				risk,
 				history,
-				at === null ? outcomes : [],
+				at === null ? outcomes : left,
 			),
 		);
 	store(null);
@@ -3864,7 +3869,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		sized,
 		...(pull && { pull }),
 		outcomes: () => outcomes,
-		posted: (at) => store(at),
+		posted: (at, left) => store(at, left),
 	};
 }
 
