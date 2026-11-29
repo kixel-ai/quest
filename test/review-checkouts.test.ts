@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../src/core";
-import { type Started, type Tally, review, reviewPrompt } from "../src/cli/review";
+import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../src/cli/review";
 import { FINDING, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";
@@ -383,6 +383,17 @@ test("contributorPrompt fails a pass over a PR body it could not show in full", 
 	});
 	expect(long).toContain("The body is 20001 characters and was cut at 20000, which fails the pass.");
 	expect(long).not.toContain("x".repeat(20_001));
+	// A later round shows the body as it is now, so editing it needs no new session.
+	const later = laterPrompt({
+		...change,
+		previous: "ccc",
+		diff: "/d/change.patch",
+		since: "/d/since.patch",
+		earlier: [],
+		contributor: { login: "stranger", body: "Edited." },
+	});
+	expect(later).toContain("Edited.");
+	expect(later).toContain("Security pass: <what>");
 });
 
 fakes("claude reviews read-only with the base's instructions, then reports in the schema", async () => {

@@ -151,8 +151,9 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 }
 
 /**
- * Refuse to push a repair to a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
- * and the repair would requeue their head with no security pass having read it, so it goes back to its author. A bot's
+ * Refuse to run the fixer on a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
+ * and its checks would run their code and its repair would requeue it with no security pass having read it, so the PR
+ * goes back to its author. A bot's
  * head in the base repository, such as Dependabot's or a flaky test's disable, is its installer's, so it is repaired
  * like any other. The watcher's own base merge adds no repair, so it goes through.
  */
@@ -164,10 +165,10 @@ export async function refuseContributor(
 	const [owner, repo] = repository.split("/") as [string, string];
 	const author = await pullAuthor(github, { owner, repo }, entry.number);
 	// Only an installed App can push to a branch of the base itself, so a bot's fork head has no such guarantee.
-	if (author.writer || (author.bot && entry.repository === repository)) return;
+	if (author.writer || (author.bot && entry.repository.toLowerCase() === repository.toLowerCase())) return;
 	if (await tookOver(github, { owner, repo }, entry.number)) return;
 	throw new FixerRefusal(
-		`${author.login} cannot push to ${repository}, so the fixer pushes nothing to their head, which no security pass has read: ` +
+		`${author.login} cannot push to ${repository}, so the fixer runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
 			"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
 	);
 }
@@ -467,6 +468,27 @@ async function take(
 		if (existsSync(path)) log = path;
 	}
 	if (!slot) return undefined;
+	// The fixer runs the head's checks, so a contributor's head is handed back before anything of it runs.
+	try {
+		await refuseContributor(github, repository, entry);
+	} catch (error) {
+		if (!(error instanceof FixerRefusal)) throw error;
+		const name = `watch-job-contributor-${number}-${Date.now().toString(36)}.json`;
+		save(join(state, name), {
+			checkout: "",
+			started: deps.now(),
+			repository,
+			base,
+			entry,
+			dropped: removal.at,
+			reason: conflict ? "merge_conflict" : "failed_checks",
+			log,
+			failure: conflict ? conflictFailure(base.sha) : jobFailure(removal),
+			handback: error.message,
+		} satisfies WatchJob);
+		mark(`fixer ${name}`);
+		return `refused ${number} contributor`;
+	}
 	// The fixer reads the PR's own checks on the dropped head after the queue's log, as a signal only.
 	const input = join(state, `fixer-input-${number}-${deps.now().toString(36)}.log`);
 	writeFileSync(
@@ -723,8 +745,7 @@ async function collect(
 					if (job.merged) {
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
-					} else {
-						await refuseContributor(github, job.repository, entry);
+					} else
 						await importFix(
 							context.root,
 							state,
@@ -737,7 +758,6 @@ async function collect(
 							entry.head,
 							deps.warn,
 						);
-					}
 					job.published = head;
 					save(path, job);
 				}

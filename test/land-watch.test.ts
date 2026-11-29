@@ -1973,7 +1973,10 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 			removed(
 				5,
 				stranger,
-				comments(post("maintainer", "OWNER", "Maintainer decision: no takeover", decision, at(2))),
+				comments(
+					post("maintainer", "OWNER", "Maintainer decision: no takeover", decision, at(2)),
+					post("maintainer", "OWNER", "Maintainer decision: takeover declined", `${decision}-3`, at(2)),
+				),
 			),
 			// A writer's takeover pick, which a writer's later comment settled, and one a stranger wrote for themself.
 			removed(
@@ -1995,13 +1998,15 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		};
 		github.now = Date.parse(at(6));
 		for (const pull of pulls) fix.round(pull.number, fixScript("fixed.txt"));
-		// Two fixer slots at first: 7 waits for one.
-		await watchPass(REPOSITORY, { state }, deps(github), context);
-		await exited(state, 2);
-		github.now = Date.parse(at(7));
+		// No fixer runs on 5 or 7, whose heads it would run checks of.
 		const output = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(output.filter((line) => line.startsWith("fixing") || line.startsWith("refused"))).toEqual([
+			"refused 5 contributor",
+			"fixing 6",
+			"refused 7 contributor",
+		]);
 		await exited(state);
-		github.now = Date.parse(at(8));
+		github.now = Date.parse(at(7));
 		output.push(...(await watchPass(REPOSITORY, { state }, deps(github), context)));
 		expect(output.filter((line) => line.startsWith("handback"))).toEqual(["handback 5", "handback 7"]);
 		const tip = (number: number) => git(repo.origin, "rev-parse", `refs/heads/branch-${number}`);

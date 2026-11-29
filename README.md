@@ -1156,7 +1156,7 @@ repository borrows from the daemon's own. It ignores fixer configuration and nev
 follows the fixer's Git alternates. Pack indexes are rebuilt with
 `git index-pack` rather than trusted; the fetch into the daemon's repository
 checks every object and link, since the import enables `fetch.fsckObjects=true`. It records `mechanical fix by <recorded agent/model>: <reason>` and the new head in
-`## Review`. A fix to a head whose author cannot push to the base, unless the head is a bot's in the base repository or a writer's PR comment opens `Maintainer decision: takeover`, is handed back unpushed: no security pass has read it. The watcher's own merge of the base is no fix, and goes through. Forks refusing maintainer edits, refused pushes, invalid results,
+`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository or a writer's PR comment opens `Maintainer decision: takeover` on a line of its own, gets no fixer, whose checks would run it, and is handed back: no security pass has read it. The watcher's own merge of the base runs nothing and goes through. Forks refusing maintainer edits, refused pushes, invalid results,
 crashes, or the fixer deadline hand back with a marked comment naming the exit
 status or signal, with the tail of the job's retained log. A validated fix whose push
 GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
@@ -2065,7 +2065,7 @@ names it on an `explored` line. A branch with no PR yet draws none.
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push, as for a repository Kixel Quest hosts; a PR's own build,
+reviewer runs when the forge cannot say whether the author can push, as for a repository Kixel Quest hosts until its server sends the `author` line; a PR's own build,
 which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model

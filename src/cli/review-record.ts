@@ -305,11 +305,14 @@ async function openPull(
 						).json(),
 					).body as string | null) ?? ""),
 		author: async () => {
-			if (github === null)
+			if (github !== null) return pullAuthor(github.client, repository, pull.number);
+			// A repository Kixel Quest hosts is read through its status, which names the author once its server sends one.
+			const { author } = (await (await hosting.forge()).status({ ...repository, number: pull.number })).value;
+			if (author === null)
 				throw new Error(
-					`cannot tell whether the author of ${pull.url} can push: Kixel Quest does not report it for the repository it hosts`,
+					`cannot tell whether the author of ${pull.url} can push: Kixel Quest's status names no author, so its server needs to send one`,
 				);
-			return pullAuthor(github.client, repository, pull.number);
+			return { login: author.login, writer: author.access === "write", body: pull.body };
 		},
 		// The status goes on the person's own token, which the land gate counts only when it can push. Another forge
 		// has no commit statuses here, and counts only a writer's post.

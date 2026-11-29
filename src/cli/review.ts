@@ -2543,7 +2543,7 @@ export function contributorPrompt({ login, body }: Contributor): string {
 					? `The body is ${body.length} characters and was cut at ${BODY_LIMIT}, which fails the pass. `
 					: ""
 			}` +
-			"Report each failure as a high finding titled `Security pass: <what>`, at its line, and report no such finding " +
+			"Report each failure as a high finding titled `Security pass: <what>`, at its line (a failure in the PR body names the file `PR body`), and report no such finding " +
 			"when the pass is clear; the pass is part of the review, and its result counts like any finding.",
 	].join("\n\n");
 }
@@ -2620,6 +2620,8 @@ export interface LaterRound extends Change {
 	responses?: string;
 	/** What the branch's earlier rounds settled without a fix. */
 	past?: Past[];
+	/** The PR author who cannot push to the base, with the body as it is now. */
+	contributor?: Contributor | null;
 }
 
 /**
@@ -2640,6 +2642,7 @@ export function laterPrompt(round: LaterRound): string {
 	parts.push(
 		...responseParts(responses),
 		...pastParts(round.past ?? []),
+		...(round.contributor ? [contributorPrompt(round.contributor)] : []),
 		`Report as JSON matching the response schema every finding that holds at ${head}: those still open, and any new ` +
 			`one that what changed since ${previous} causes.`,
 		REPORT,
@@ -3564,7 +3567,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				REVIEW,
 				rules?.text ?? null,
 				DIFF_FLAGS,
-				contributor === null ? null : contributorPrompt(contributor),
+				// The body is shown afresh each round, so editing it restarts no session.
+				contributor === null ? null : contributorPrompt({ login: contributor.login, body: "" }),
 			]),
 		),
 	};
@@ -4219,6 +4223,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				first,
 				responses: answered,
 				past: shared.past,
+				contributor: shared.contributor,
 			});
 			const reading = { ...context, head: change.head, ranges: [whole, since] };
 			reply = await step(reviewer.resume(reading, session!, prompt), "findings", again(reading, prompt, true));
