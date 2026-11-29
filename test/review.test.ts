@@ -44,6 +44,7 @@ import {
 	review,
 	reviewPrompt,
 	parseState,
+	savedRounds,
 	sessionFile,
 	tallied,
 	verdict,
@@ -2021,6 +2022,29 @@ fakes(
 		expect(await at("S", 8)).toBe("S");
 	},
 );
+
+fakes("a PR claims the branch's state from before it opened only when its head continues it", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const at = async (size: Size, number?: number) =>
+		(
+			await review(
+				{ root: s.repo, size, fresh: true },
+				{
+					env: process.env,
+					queue: () => {},
+					...(number !== undefined && { identify: async () => ({ repository: "acme/widget", number }) }),
+				},
+			)
+		).level;
+	expect(await at("L")).toBe("L");
+	// The branch's name is reused for unrelated work, which a PR then claims: it starts over.
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 9;\n");
+	git(s.repo, "commit", "-qam", "unrelated");
+	expect(await at("S", 7)).toBe("S");
+});
 
 agyFakes("a Neon refused an action twice passes its XL seat to Sol", async () => {
 	const s = setup();
@@ -4082,6 +4106,11 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	// State with no level floor, as an earlier release saved it, needs --new rather than losing its open findings.
 	const { floor: __, ...floorless } = current;
 	expect(() => parseState(floorless)).toThrow("pass --new");
+	// `quest advise`, which reads the rounds and has no --new, names the review's.
+	const common = tempDir();
+	mkdirSync(join(common, "quest", "review"), { recursive: true });
+	writeFileSync(sessionFile(common, "feature"), JSON.stringify(floorless));
+	expect(() => savedRounds(common, common, "feature", "a")).toThrow("run `quest review --new`");
 	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
 	expect(parseState({ ...current, history })).toEqual({ ...current, history });
 	// A session saved before its start was kept cannot be queued whole, so it needs --new.

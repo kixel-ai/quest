@@ -2526,7 +2526,16 @@ export function sessionFile(common: string, branch: string, own = false): string
 export function savedRounds(root: string, common: string, branch: string, head: string): string | null {
 	const value = load(sessionFile(common, branch));
 	if (value === undefined) return null;
-	const state = parseState(value);
+	let state: State;
+	try {
+		state = parseState(value);
+	} catch (error) {
+		// Its caller, such as `quest advise`, has no --new of its own.
+		if (!(error instanceof ReviewInputError)) throw error;
+		throw new ReviewInputError(
+			"the branch's saved review sessions are not ones quest review reads; run `quest review --new` to start them over",
+		);
+	}
 	// A later PR that reuses the branch's name, as a quest's remainder does, keeps none of an earlier PR's rounds.
 	if (!state.sessions.some((session) => session.rounds.some((round) => descends(root, round.head, head))))
 		return null;
@@ -3092,11 +3101,14 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
 	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post.
 	const earned = saved?.floor;
+	const continues =
+		earned !== undefined && descends(root, earned.head, head) && !descends(root, earned.head, baseSha);
 	const prior =
 		earned !== undefined &&
-		(earned.pull === undefined ||
-			(pull !== undefined && samePull(pull, earned.pull)) ||
-			(descends(root, earned.head, head) && !descends(root, earned.head, baseSha)))
+		(continues ||
+			(pull !== undefined && earned.pull !== undefined && samePull(pull, earned.pull)) ||
+			// A PR claims the branch's state from before it opened only when its head continues it, or it answers it.
+			(earned.pull === undefined && (pull === undefined || options.responses !== undefined)))
 			? saved
 			: undefined;
 	const floor = prior?.floor.level ?? LEVELS[0];
