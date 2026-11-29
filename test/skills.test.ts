@@ -170,5 +170,7 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	expect(merge).not.toMatch(/Rethink it/);
 	expect(merge).toMatch(/always offering `\/quest-merge` and `\/quest-advise` beside another recommendation/);
 	expect(merge).toMatch(/offer no bare `\/quest-iterate`/);
-	expect(skill("run")!.body).toMatch(/run `\/quest-advise` inline and keep the decision open/);
+	expect(skill("run")!.body).toMatch(
+		/when the user answers a decision with `\/quest-advise`, run it inline and keep the decision open/,
+	);
 });

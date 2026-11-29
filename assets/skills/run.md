@@ -18,7 +18,7 @@ Starting quests asks the user nothing: agents work headless, and their consequen
 It lists each skipped claim on stderr, with how long ago it was last active when it has an open PR; name any that look stale in the summary.
 
 Start every quest you would recommend: well planned, with no blockers, and no conflict with work already started. For one waiting on an outside condition, first check whether it has cleared.
-Skip the rest, such as one you doubt is worth doing at all or now, and list each in the summary with why and your recommendation between `/quest-plan`, which redesigns it or moves it down, and deleting it.
+Skip the rest, such as one you doubt is worth doing at all or now, and list each in the summary with why and your recommendation between `/quest-plan` and deleting it.
 
 Before starting any, list the open PRs with their changed files once, and match each quest's path and its Plan's files against their titles, bodies, and changes: skip a quest a match already implements, and name in the brief, by URL, one that only touches the same files.
 Each agent runs `/quest-start`; its `quest start` refusing a quest claimed since is a skip, not a failure.
@@ -28,7 +28,7 @@ When it has an `arm` and runs that first entry, its brief says to end its `Imple
 Fall to the next, in that checkout and claim PR, only when `quest agent` reports its CLI missing, logged out, or unable to run here before anything beyond the claim is written.
 Otherwise keep its worktree and session id to resume after its usage limit resets or the user logs it in.
 Skip a quest whose list runs out, and report each harness's outage once, naming the writer skip when `explore` is true.
-When the list runs out after an agent pushed the claim but nothing beyond it, its checkout included, first release the claim with `quest start --release <quest>` from that checkout, so a later round or another coordinator starts it once a writer can run; it refuses with exit 3 once work was pushed, leaving the PR its writer's.
+When the list runs out after an agent pushed the claim but nothing beyond it, first release the claim with `quest start --release <quest>` from that checkout, so a later round or another coordinator starts it once a writer can run; it refuses with exit 3 once work was pushed, leaving the PR its writer's.
 
 ## Pull requests
 
@@ -72,7 +72,7 @@ Rewrite a prose `Maintainer:` item that stays waiting as a decision or action.
 A `Maintainer (PC):` item needs the user at one of their computers: when the argument says they are away from one, such as `remote` or `on my phone`, read the waits with `--no-pc` and leave those items for a later session; when it says they are at one, such as `at my PC`, ask those first.
 For an action only the user can take, give the exact steps and the check you will run once they report it done; take any secret through the host's secret prompt.
 
-Settle a draft's items with its PR, naming cleared ones in its `/quest-iterate` brief; run `/quest-advise` inline and keep the decision open.
+Settle a draft's items with its PR, naming cleared ones in its `/quest-iterate` brief; when the user answers a decision with `/quest-advise`, run it inline and keep the decision open.
 Remove a quest's cleared item, or its answered one after recording the answer and reason in its Plan as `Decided <date> (maintainer, /quest-run): ...`; delete a quest whose only purpose was that wait, recording why and any answer in the PR body's `## Decisions`.
 Make these edits in one draft PR on a `quest-run/<slug>` branch, run `quest check` on the edited tree, then dispatch `/quest-review` on it; it is then in scope like any PR.
 
