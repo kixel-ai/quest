@@ -344,9 +344,14 @@ test("quest agent turns stay owned by the harness", () => {
 	expect(bash("bash -c 'quest agent resume worker session prompt' &")).toEqual([RULES.agentWait]);
 	expect(bash("quest agent start worker prompt |&\ntee .tmp/worker.log &")).toEqual([RULES.agentWait]);
 	expect(bash("quest agent start worker prompt && echo done &")).toEqual([RULES.agentWait]);
+	expect(bash("(quest agent start worker prompt) > .tmp/worker.log 2>&1 &")).toEqual([RULES.agentWait]);
+	expect(bash("{ cd repo; quest agent start worker prompt; } &")).toEqual([RULES.agentWait]);
+	expect(bash("(echo queued; (quest agent start worker prompt)) &")).toEqual([RULES.agentWait]);
 	expect(bash("quest agent start worker prompt")).toEqual([]);
 	expect(bash("quest agent start worker prompt; echo done &")).toEqual([]);
 	expect(bash("quest agent start worker prompt &> .tmp/worker.log && echo done")).toEqual([]);
+	expect(bash("(quest agent start worker prompt); echo done &")).toEqual([]);
+	expect(bash("{ quest agent start worker prompt; }; echo done &")).toEqual([]);
 	expect(bash("nohup quest agent admit")).toEqual([]);
 	expect(bash("setsid nohup some-server > .tmp/server.log &")).toEqual([]);
 });
