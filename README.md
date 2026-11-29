@@ -2726,7 +2726,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
-  `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
+  `/quest-finish`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
   branch is planning; and the rest are implementing when their first request
@@ -3259,7 +3259,8 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
 | `quest-merge` | Queue a PR to land, running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: start ready quests, take PRs to merge, and settle what quests and drafts wait on you, in a loop until only your decisions remain, then plan the follow-ups no quest owns yet. Pass a filter such as `prs` to start no quests. |
+| `quest-run` | Orchestrate a project from one session: start ready quests, take PRs to merge, and settle what quests and drafts wait on you, in a loop until only your decisions remain, then plan the follow-ups no quest owns yet. A filter such as `m0`, or `prs` to start none, narrows only which quests start; PR work always covers every open PR. |
+| `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, still take ready PRs to merge, then plan the follow-ups no quest owns yet. |
 | `quest-afk` | Keep a session such as `quest-run` going while you are away: it starts quests and fixes CI and clear defects, but takes no decision, `--accept`, or merge pick of its own, queues each for you to answer when you return, and still carries out the merge picks you gave, while `quest-run`'s standing pick waits for your return; `afk soon` asks pending questions in one batch before you leave. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate

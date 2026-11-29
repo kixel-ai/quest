@@ -33,6 +33,9 @@ git init --quiet "$work/repo"
 cd "$work/repo"
 git config user.name test
 git config user.email test@example.com
+# A signing setup in the user's config would sign each tag, opening an editor for its message.
+git config commit.gpgSign false
+git config tag.gpgSign false
 commit() {
     mkdir -p "$(dirname -- "$1")"
     echo "$RANDOM" >>"$1"

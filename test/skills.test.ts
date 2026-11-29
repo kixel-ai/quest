@@ -90,6 +90,7 @@ test("an internal skill composes into others but is neither installed nor listed
 	expect(SKILLS.map((s) => s.name)).toEqual([
 		"advice",
 		"afk",
+		"finish",
 		"import",
 		"iterate",
 		"merge",
@@ -130,6 +131,18 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/stop at `next decide`/);
 	expect(afk.body).not.toMatch(/apply no advice/);
 	expect(afk.body).toMatch(/standing pick waits for their return/);
+});
+
+/** Winding down drains what runs and still plans follow-ups; run's argument narrows only quest starts. */
+test("finish starts no quests, keeps agents running, and plans follow-ups as run does", () => {
+	const finish = skill("finish")!;
+	expect(finish.skills).toEqual(["run"]);
+	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
+	expect(finish.body).toMatch(/stop no running agents/);
+	expect(finish.body).toMatch(/then `\/quest-plan` unowned follow-ups/);
+	const run = skill("run")!.body;
+	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
+	expect(run).toMatch(/filters\/orders only which quests start/);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {

@@ -4,7 +4,7 @@ guide: Creation, Deletion, Coordination, Contributors, Summaries, Questions
 skills: grill, merge
 ---
 
-You are the project's orchestrator: start ready quests, advance open PRs, settle waits, and loop until only user decisions remain. An optional argument filters/orders scope (e.g. `prs` starts no quests).
+You are the project's orchestrator: start ready quests, advance open PRs, settle waits, and loop until only user decisions remain. An optional argument filters/orders only which quests start (e.g. `m0`, or `prs` to start none); PR work, merge picks included, and waits always cover every open PR.
 
 Each round (at start and when an agent reports): dispatch all non-decision quest starts and PR work first, then ask pending questions one PR/wait per prompt so agents keep running while prompts are open. Write briefs with task, context, settled decisions vs recommendations, and expected result; don't restate repo or skill rules.
 
@@ -24,7 +24,7 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 - **Standing `/quest-merge` pick** (unless `CONTRIBUTING.md` opts out; verify diff against class rule each time; ends on first non-qualifying head or manual dequeue):
   - A PR with `Agent:` decisions gets no standing pick below; it goes to the pick prompt.
   - Otherwise auto-pick (only when adding/expanding no quests) and note in summary when: (a) write-access author, `low` risk with counting `local-review` in a built-in or base `RISK.md` `## Automatic` class; or (b) trivial PR in the base `RISK.md`'s `chore` class (e.g. dep/pin bump) from any author with counting `local-review` (never `no-local-review`) and, from a contributor, a clear security pass, unless high for more than a dep/pin bump (`quest status` shows it high, it changes a path quest or base `RISK.md` holds high regardless of its record, or you judge it high against `RISK.md`). Ask when neither path applies or you are unsure.
-- **User pick**: ask about every other PR one per prompt using the pick prompt (high PRs include all reviewers' results), plus separate questions for each follow-up/open decision. Blanket `"use your recommendations"` applies to all PRs and follow-ups in scope. PRs with auto-merge on the current head are already picked. Review comments are never merge approval.
+- **User pick**: ask about every other PR one per prompt using the pick prompt (high PRs include all reviewers' results), plus separate questions for each follow-up/open decision. Blanket `"use your recommendations"` applies to all PRs and follow-ups. PRs with auto-merge on the current head are already picked. Review comments are never merge approval.
 - **Active merge picks**: a `/quest-merge` pick stands until merge or user input (record it in briefs/reports to survive compaction; order conflicting merges). On `landing-stopped`:
   - `caused_by` (the queue dropped the pick over its `## Caused by` line): fix that line in the PR description yourself in the format `quest context pr` gives, adding the finder to the existing parenthetical and keeping its `incident` and `replaces` fields, then run `/quest-merge` again on the same head under the standing pick. Take the finder from recorded evidence (the failing check, review finding, incident, or canary alert), never a guess. It pushes nothing, so skip `/quest-iterate`, which stops where it cannot push, as on a fork. Ask when the evidence names no finder or the same head drops again for `caused_by`.
   - With a fixer (`quest land`): ask the user with its handback diagnosis/recommendation, except `unanswered_signal` (dispatch `/quest-iterate`) and `unreviewed` on the same head without a tier rise (dispatch `/quest-review`; re-run `/quest-merge` only if review pushed nothing).
@@ -39,5 +39,5 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 ## Loop
 
 - Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, block with `quest wait` only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
-- Stop when nothing is running, nothing waited on remains, and all in-scope PRs/waits are settled, skipped, or waiting externally. Then `/quest-plan` unowned follow-ups (including cross-repo follow-ups from this run's picks) and write the final summary (plan PRs, settled/remaining waits with options + recommendations).
-- Extra controls: `"decisions"` (batch-ask all pending questions now, then continue) and `"finish up"` (still run `/quest-merge` on reporting picked PRs, dispatch nothing new, plan nothing, list standing picks and unplanned follow-ups).
+- Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then `/quest-plan` unowned follow-ups (including cross-repo follow-ups from this run's picks) and write the final summary (plan PRs, settled/remaining waits with options + recommendations).
+- Extra controls: `"decisions"` (batch-ask all pending questions now, then continue) and `"finish up"` (run `/quest-finish`).
