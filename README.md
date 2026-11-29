@@ -153,6 +153,10 @@ included. A branch whose tip is the head of a merged PR holds nothing, since
 its work landed; a closed, unmerged PR's branch still holds its quest. It
 lists each one it skips on stderr with its PR and how long ago that PR was
 last active, so you can decide whether a stale claim should be taken over.
+Claims by PR authors who cannot push to the upstream come last, grouped under
+one line per contributor with their newest activity, so you can decide once
+per author; where the reading token cannot see collaborator permissions, they
+are listed with the rest.
 On GitHub, the upstream is found by walking up the remote's fork chain while
 each parent's default branch has `quest/README.md`. In a contributor's fork,
 the upstream is the project it forked, and the fork's own branches and PRs

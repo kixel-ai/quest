@@ -128,7 +128,7 @@ import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { installSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
-import { describe, notUpstream, releaseQuest, startQuest } from "./start";
+import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { credential } from "./git-credential";
 import { login, logout } from "./login";
 import { KIXEL_QUEST_URL, kixelUrl, tokensPath } from "./tokens";
@@ -600,7 +600,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"GitHub remote's upstream is its repository, or the furthest parent up its fork chain reached " +
 				"through parents whose default branch has quest/README.md, so a fork with its own quests is its own " +
 				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest is listed on stderr with its PR and how long ago that PR was last " +
-				"active, so a stale claim can be offered for takeover. Off GitHub, only branches are checked. " +
+				"active, so a stale claim can be offered for takeover. A claim whose PR author cannot push to the upstream is a " +
+				"contributor's: those are grouped under a line per author with their newest activity, so one answer can take " +
+				"over all of them; where the reading token cannot see collaborator permissions, they are listed like the rest. " +
+				"Off GitHub, only branches are checked. " +
 				FORGE_READS +
 				"Outside conditions are never checked.\n\n" +
 				"Given a path, piped output lists its blockers, one per line with nesting indented, with an " +
@@ -667,12 +670,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					(result) => {
 						if (result === null) return 1;
 						const byBranch = new Map(result.holdings.map((claim) => [claim.branch, claim]));
-						const now = Date.now();
-						for (const quest of result.ranked) {
-							const claim = byBranch.get(questBranch(quest.path));
-							if (claim)
-								warn(`skipped ${quest.path}: held by ${describe(claim.branch, claim.pull, now)}`);
-						}
+						const paths = result.ranked.map((quest) => quest.path);
+						for (const line of skipped(paths, result.holdings, Date.now())) warn(line);
 						show(
 							result.ranked.filter((quest) => !byBranch.has(questBranch(quest.path))),
 							result.docs,

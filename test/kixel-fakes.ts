@@ -154,8 +154,11 @@ export class FakeKixelQuest {
 			case "held": {
 				const claims = [...new Set<string>(request.branches)].sort().flatMap((branch): Claim[] => {
 					const open = this.pulls.find((each) => each.state === "open" && each.branch === branch);
-					if (open) return [{ branch, url: this.url(open.number), pull: this.#open(open) }];
-					return request.sources.upstream.tips?.has(branch) ? [{ branch, url: null, pull: null }] : [];
+					if (open)
+						return [{ branch, url: this.url(open.number), pull: this.#open(open), contributor: null }];
+					return request.sources.upstream.tips?.has(branch)
+						? [{ branch, url: null, pull: null, contributor: null }]
+						: [];
 				});
 				return { claims, landed: new Map() };
 			}

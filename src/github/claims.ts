@@ -10,28 +10,44 @@ import {
 	handedBack,
 	landed,
 } from "../core";
-import { type GitHubReader, object, repositoryPath, string } from "./client";
+import { type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+
+/** The permissions that can push. */
+const WRITE = ["admin", "maintain", "write"];
 
 /** Every open PR in `repository`, from any head repository. */
 export async function openPullRequests(github: GitHubReader, repository: Repository): Promise<OpenPull[]> {
+	return (await authored(github, repository)).map(({ pull }) => pull);
+}
+
+/** Every open PR in `repository` with its author's login, `null` where GitHub names no user (a deleted one reads as `ghost`). */
+async function authored(
+	github: GitHubReader,
+	repository: Repository,
+): Promise<{ pull: OpenPull; author: string | null }[]> {
 	const rows = await github.all(`${repositoryPath(repository)}/pulls?state=open&per_page=100`);
 	return rows.map((row) => {
-		const head = object(row.head);
-		const repo = head.repo === null || head.repo === undefined ? null : object(head.repo);
-		return {
-			number: Number(row.number),
-			url: string(row.html_url),
-			branch: string(head.ref),
-			base: string(object(row.base).ref),
-			head: repo === null ? null : string(repo.full_name),
-			...(typeof head.sha === "string" ? { sha: head.sha } : {}),
-			draft: row.draft === true,
-			created: Date.parse(string(row.created_at)),
-			updated: Date.parse(string(row.updated_at)),
-			handedBack: typeof row.body === "string" && handedBack(row.body),
-			body: typeof row.body === "string" ? row.body : "",
-		};
+		const user = row.user === null || row.user === undefined ? null : object(row.user);
+		return { pull: openPull(row), author: user === null ? null : string(user.login) };
 	});
+}
+
+function openPull(row: ObjectValue): OpenPull {
+	const head = object(row.head);
+	const repo = head.repo === null || head.repo === undefined ? null : object(head.repo);
+	return {
+		number: Number(row.number),
+		url: string(row.html_url),
+		branch: string(head.ref),
+		base: string(object(row.base).ref),
+		head: repo === null ? null : string(repo.full_name),
+		...(typeof head.sha === "string" ? { sha: head.sha } : {}),
+		draft: row.draft === true,
+		created: Date.parse(string(row.created_at)),
+		updated: Date.parse(string(row.updated_at)),
+		handedBack: typeof row.body === "string" && handedBack(row.body),
+		body: typeof row.body === "string" ? row.body : "",
+	};
 }
 
 /** The open PRs from `branch`, earliest first: the first one holds the claim. */
@@ -66,15 +82,25 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 		tips: source.tips ?? (await claimBranches(github, source.repository)),
 	});
 	const listed = fork ? [upstream, fork] : [upstream];
-	const [all, pulls] = await Promise.all([
+	const [all, rows] = await Promise.all([
 		Promise.all(listed.map(read)),
-		Promise.all(listed.map((source) => openPullRequests(github, source.repository))).then((each) => each.flat()),
+		Promise.all(listed.map((source) => authored(github, source.repository))).then((each) => each.flat()),
 	]);
+	const pulls = rows.map(({ pull }) => pull);
+	const authors = new Map(rows.map(({ pull, author }) => [pull.url, author]));
+	const access = new Map<string, Promise<boolean | null>>();
+	const contributor = async (pull: OpenPull): Promise<string | null> => {
+		const author = authors.get(pull.url) ?? null;
+		if (author === null) return null;
+		let writes = access.get(author);
+		if (writes === undefined) access.set(author, (writes = canPush(github, upstream.repository, author)));
+		return (await writes) === false ? author : null;
+	};
 	const pushTo = all[all.length - 1];
 	const landed = new Map<string, string>();
 	const holds = async (branch: string): Promise<Claim | null> => {
 		const pull = pullsFrom(pulls, branch)[0] ?? null;
-		if (pull !== null) return { branch, url: pull.url, pull };
+		if (pull !== null) return { branch, url: pull.url, pull, contributor: await contributor(pull) };
 		let holding = false;
 		for (const source of all) {
 			const tip = source.tips.get(branch);
@@ -85,10 +111,25 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 				holding = true;
 			}
 		}
-		return holding ? { branch, url: null, pull: null } : null;
+		return holding ? { branch, url: null, pull: null, contributor: null } : null;
 	};
 	const found = await Promise.all([...new Set(branches)].sort().map(holds));
 	return { claims: found.filter((claim): claim is Claim => claim !== null), landed };
+}
+
+/**
+ * Whether `login` can push to `repository`, or `null` when the reader may not see collaborator permissions, as
+ * GitHub answers someone who cannot push themselves.
+ */
+async function canPush(github: GitHubReader, repository: Repository, login: string): Promise<boolean | null> {
+	const response = await github.request(
+		`${repositoryPath(repository)}/collaborators/${encodeURIComponent(login)}/permission`,
+		{ allow: [403, 404] },
+	);
+	if (response.status === 403) return null;
+	// Someone who is no collaborator, a bot or a deleted account included, cannot push.
+	if (response.status === 404) return false;
+	return WRITE.includes(string(object(await response.json()).permission));
 }
 
 /** The URL of the PR from `head`'s `branch` that merged into `repository` with `tip` as its head, or `null`. */
