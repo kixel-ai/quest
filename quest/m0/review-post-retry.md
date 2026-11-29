@@ -9,7 +9,9 @@ refusal (a 429, a 503, or a network failure), the run waits for the
 send also fails, quest saves the whole run on the branch: its rounds with
 their findings, the risk, and the outcomes it carried. The next `quest
 review` on the branch sends the saved run before any classifier or reviewer
-runs. On the same head, that send is the whole run: no reviewer runs again.
+runs. When the head, base ref and merge base still match, that send is the
+whole run and no reviewer runs again. When the diff changed, as after a
+retarget, quest goes on to a normal review of the current diff.
 
 A resent run is the review the original run would have posted, judged by the
 usual `quest review` logic. It counts toward merging the same way, and it
@@ -50,6 +52,10 @@ Guidance, the implementer's to settle:
   sends its own round, even on a newer head. This matters because the `next
   respond` an agent follows has it fix and push before reviewing again, and
   that must not lose the findings it is fixing.
+- A successful re-send marks its sessions as posted (`posted`) in the saved
+  state before the run's own round settles anything. That way a finding
+  fixed or refuted in the same invocation records its outcome against the
+  re-sent round.
 - A saved run is sent only to the PR it was meant for. If the branch's open
   PR is now a different one, quest drops the run and keeps only its carried
   outcomes, under the PR each one was raised on, as `pending` does today.
@@ -72,7 +78,10 @@ Tests, with a mocked clock and fetch:
 - A saved run with open findings sends those findings and leaves the status
   failing.
 - A saved passing run sets the status to success once stored.
-- A run on a newer head sends the saved run first, then its own round.
+- A run on a newer head sends the saved run first, then its own round, and
+  that second upload settles the re-sent round's fixed finding.
+- A saved run on the same head whose PR was retargeted to a different base
+  is re-sent, and then the current diff is reviewed.
 - A saved run whose PR was replaced is dropped, but its outcomes are kept.
 - A response lost after storage, followed by a retry, leaves one record.
 - A 403 saves nothing.
