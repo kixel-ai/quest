@@ -141,7 +141,7 @@ export const CLASSIFIERS: readonly Model[] = [
 /**
  * The stronger models `quest advise` asks for a fresh approach when an agent is stuck, ranked: the first that can run
  * answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host. Neon runs
- * only here and in the third review seat, through `agy`; writes stay Claude's.
+ * here and in review levels M and up, through `agy`; writes stay Claude's.
  */
 export const ADVISORS: readonly Asked[] = [neon("high"), astra("high"), fable("medium")];
 

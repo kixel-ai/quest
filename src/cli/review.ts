@@ -143,6 +143,17 @@ export class ReviewLimitError extends ReviewerUnavailableError {
 /** agy ended a turn on an action its rules deny, such as a read outside its directory, which its reply reported. */
 export class DeniedError extends Error {}
 
+/** agy was refused an action again after it was told why, so its model passes its seat on, as at a usage limit. */
+export class ReviewDeniedError extends ReviewerUnavailableError {
+	constructor(
+		harness: AskHarness,
+		readonly model: string,
+		denied: string,
+	) {
+		super(harness, "denied", `${model} was refused an action twice: ${denied}`);
+	}
+}
+
 /** What a resumed agy turn is told after its last one ended on a denied action. */
 const DENIED_AGAIN =
 	"Your last turn ended when you tried an action this session refuses, such as reading a file outside the reviewed " +
@@ -631,7 +642,7 @@ interface State {
 	 * last reviewed, and the open PR it reviewed, if any: a later PR from a branch of the same name that
 	 * starts over from the base starts over here too.
 	 */
-	floor?: { level: Level; head: string; pull?: PostedOn };
+	floor: { level: Level; head: string; pull?: PostedOn };
 	/**
 	 * The outcomes a failed post carried, for the next post: kept for the branch rather than a session, so a run that
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
@@ -2629,10 +2640,11 @@ export function parseState(value: unknown): State {
 				typeof state.classified.value.reason === "string" &&
 				["model", "paths"].includes(state.classified.value.by?.kind) &&
 				(state.classified.value.class === null || typeof state.classified.value.class === "string"))) &&
-		(state.floor === undefined ||
-			(LEVELS.includes(state.floor?.level) &&
-				typeof state.floor.head === "string" &&
-				(state.floor.pull === undefined || postedOn(state.floor.pull)))) &&
+		typeof state.floor === "object" &&
+		state.floor !== null &&
+		LEVELS.includes(state.floor.level) &&
+		typeof state.floor.head === "string" &&
+		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.override === undefined ||
 			(TIERS.includes(state.override?.tier) &&
 				TIERS.includes(state.override.from) &&
@@ -3076,20 +3088,20 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	mkdirSync(dir, { recursive: true });
 	const saved = savedState(statePath, options.fresh);
 	const head = git(root, ["rev-parse", "HEAD"]);
+	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
+	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
+	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post.
 	const earned = saved?.floor;
-	// The same work as the run that earned it: the same PR, or a head descending from the one it reviewed, as a PR
-	// that replaced it keeps; a later PR from a branch of the same name that starts over from the base does not. Where
-	// either run names no PR, answering the last round with --responses says it is the same, as after an amend.
-	const named = pull !== undefined && earned?.pull !== undefined;
-	const sameWork =
+	const prior =
 		earned !== undefined &&
-		((named && samePull(pull, earned.pull!)) ||
-			descends(root, earned.head, head) ||
-			(!named && options.responses !== undefined));
-	const floor = sameWork ? earned.level : LEVELS[0];
-	const floorPull = pull ?? (sameWork ? earned.pull : undefined);
-	// Other work from a branch of the same name starts its reviewers over, keeping the outcomes left to post.
-	const all = options.fresh || saved === undefined || !sameWork ? [] : saved.sessions;
+		(earned.pull === undefined ||
+			(pull !== undefined && samePull(pull, earned.pull)) ||
+			(descends(root, earned.head, head) && !descends(root, earned.head, baseSha)))
+			? saved
+			: undefined;
+	const floor = prior?.floor.level ?? LEVELS[0];
+	const floorPull = pull ?? prior?.floor.pull;
+	const all = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it, a retired reviewer's
 	// included, which are then dropped.
 	const firsts = new Map<Session, number>();
@@ -3182,19 +3194,19 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		files,
 		rules,
 		given,
-		past: saved?.history ?? [],
+		past: prior?.history ?? [],
 		dir,
 		diffs: statePath.replace(/\.json$/, ""),
 		env: deps.env,
 		queued,
 	};
 	const before = settle(classified.value);
-	const override = options.override === undefined ? saved?.override : { ...options.override, from: before.tier };
+	const override = options.override === undefined ? prior?.override : { ...options.override, from: before.tier };
 	const base = { ref: baseRef, sha: baseSha };
-	// Sessions dropped for `--new` or other work take their open findings out of the tallies, since none can settle them.
-	const tallies = options.fresh || !sameWork ? dropped(saved) : (saved?.tallies ?? []);
+	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
+	const tallies = options.fresh ? dropped(prior) : (prior?.tallies ?? []);
 	// `--new` drops the sessions, never what the branch already settled.
-	const past = saved?.history ?? [];
+	const past = prior?.history ?? [];
 	const { usage: _, riskFile: __, ...value } = classified.value;
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
@@ -3324,7 +3336,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			break;
 		} catch (error) {
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
-			if (!(error instanceof ReviewLimitError)) down.set(error.harness, error);
+			// A usage limit or a refused action rules out the model; anything else, its whole CLI.
+			if (!(error instanceof ReviewLimitError) && !(error instanceof ReviewDeniedError))
+				down.set(error.harness, error);
 			out.set(planned.seats.find((each) => each.seat === error.seat)!.reviewer.model, error);
 			planned = plan(seat());
 		}
@@ -3730,8 +3744,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			output: had.output + turn.output,
 		});
 	};
-	// A turn agy ended on a denied read resumes once, told so, since its seat has no fallback; any other CLI never
-	// reports one.
+	// A turn agy ended on a denied read resumes once, told so, rather than give up a seat over one stray read; a second
+	// denial passes the seat to the level's next model. Any other CLI never reports one.
 	const again = (at: Context, prompt: string, schema: boolean) => (id: string) =>
 		agyTurn(at, `${DENIED_AGAIN}\n\n${prompt}`, [
 			"--conversation",
@@ -3755,7 +3769,13 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			// Set by the failed turn, past the reset above that narrows it for the compiler.
 			const denied = cli.failedUsage as Reply["usage"];
 			if (reported(denied)) usage.push({ turn: phase, ...denied });
-			return await step(retry(cli.failed), phase);
+			try {
+				return await step(retry(cli.failed), phase);
+			} catch (again) {
+				throw again instanceof DeniedError
+					? new ReviewDeniedError(cli.harness, context.model, again.message)
+					: again;
+			}
 		}
 	};
 	let reply: Reply;
@@ -3777,10 +3797,11 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			);
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
+			// The report may check a line against the head, so it reads the same files the review did.
 			reply = await step(
-				reviewer.resume(context, session, prompts.report),
+				reviewer.resume(reading, session, prompts.report),
 				"findings",
-				again(context, prompts.report, true),
+				again(reading, prompts.report, true),
 			);
 		} else {
 			const since = `${previous!.head} ${change.head}`;

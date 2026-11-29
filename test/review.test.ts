@@ -1982,47 +1982,58 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	expect(passed(next)).toBe(true);
 });
 
-fakes("before its PR opens, a branch holds the level while the head descends from the one that earned it", async () => {
+fakes(
+	"before its PR opens, a branch keeps its level, and a later PR once the base holds its head starts over",
+	async () => {
+		const s = setup();
+		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		// A checkout's own build names its PR through `identify`; with none, no PR is open yet.
+		const at = async (size: Size, number?: number) =>
+			(
+				await review(
+					{ root: s.repo, size, fresh: true },
+					{
+						env: process.env,
+						queue: () => {},
+						...(number !== undefined && { identify: async () => ({ repository: "acme/widget", number }) }),
+					},
+				)
+			).level;
+		const rebase = (x: number) => {
+			git(s.repo, "reset", "-q", "--hard", "origin/main");
+			write(s.repo, "src/lib.ts", `export const x = ${x};\n`);
+			git(s.repo, "commit", "-qam", "rebased");
+		};
+		expect(await at("L")).toBe("L");
+		// Until a run names its PR, the branch is the work, rebased or not.
+		rebase(3);
+		expect(await at("S")).toBe("L");
+		// The PR then opened claims it, and keeps it across a rebase.
+		expect(await at("S", 7)).toBe("L");
+		rebase(4);
+		expect(await at("S", 7)).toBe("L");
+		// Once that PR landed, as a merge keeping its head, a later PR from the branch's name starts over though its head
+		// descends from the one reviewed.
+		git(s.repo, "push", "-q", "origin", "HEAD:main");
+		write(s.repo, "src/lib.ts", "export const x = 5;\n");
+		git(s.repo, "commit", "-qam", "remainder");
+		expect(await at("S", 8)).toBe("S");
+	},
+);
+
+agyFakes("a Neon refused an action twice passes its XL seat to Sol", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	// No PR is open yet.
-	const at = async (size: Size) =>
-		(await review({ root: s.repo, size, fresh: true }, { env: process.env, queue: () => {} })).level;
-	expect(await at("L")).toBe("L");
-	write(s.repo, "src/lib.ts", "export const x = 3;\n");
-	git(s.repo, "commit", "-qam", "fix");
-	expect(await at("S")).toBe("L");
-	// A remainder PR reuses the branch's name from the base, so it starts over.
-	git(s.repo, "reset", "-q", "--hard", "origin/main");
-	write(s.repo, "src/lib.ts", "export const x = 5;\n");
-	git(s.repo, "commit", "-qam", "remainder");
-	expect(await at("S")).toBe("S");
-	// An amended head answers the last round's findings in the same session, since --responses says it is the same work.
-	vi.stubEnv("FAKE_REPLY", undefined);
-	const first = await review({ root: s.repo, size: "S", fresh: true }, { env: process.env, queue: () => {} });
-	expect(first.rounds[0]!.findings).toHaveLength(1);
-	write(s.repo, "src/lib.ts", "export const x = 8;\n");
-	git(s.repo, "commit", "-q", "--amend", "-am", "remainder");
-	const answered = await review(
-		{ root: s.repo, size: "S", responses: "1. Fixed.\n" },
-		{ env: process.env, queue: () => {} },
-	);
-	expect(answered.rounds.map((r) => r.round)).toEqual([2]);
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	// A checkout's own build, which never posts, names its PR all the same, so a rebased PR keeps its level.
-	const own = async (size: Size) =>
-		(
-			await review(
-				{ root: s.repo, size, fresh: true },
-				{ env: process.env, queue: () => {}, identify: async () => ({ repository: "acme/widget", number: 9 }) },
-			)
-		).level;
-	expect(await own("L")).toBe("L");
-	git(s.repo, "reset", "-q", "--hard", "origin/main");
-	write(s.repo, "src/lib.ts", "export const x = 6;\n");
-	git(s.repo, "commit", "-qam", "rebased");
-	expect(await own("S")).toBe("L");
+	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	vi.stubEnv("FAKE_DENY", "always");
+	const out = await quest("--root", s.repo, "review", "--size", "L");
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium denied\n");
+	expect(reviewersOf(out.stdout)).toEqual([
+		"reviewer codex gpt-6.2-astra high",
+		"reviewer claude claude-opus-5-5 high second",
+		"reviewer codex gpt-6.2-sol xhigh third",
+	]);
 });
 
 /** The agy turns a run made, leaving out its status checks. */
@@ -2066,7 +2077,8 @@ agyFakes(
 			expect(review!.stdin).not.toContain("change.patch");
 			expect(report!.argv[report!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
 			expect(report!.argv).toContain("--json-schema");
-			expect(report!.workspace!["head/src/lib.ts"]).toBeUndefined();
+			// It reads the same export, so a line it checks against the head is never a denied read.
+			expect(report!.workspace!["head/src/lib.ts"]).toBe("export const x = 2;\n");
 
 			// A later head sized M is still level XL, which never lowers, so Neon settles its finding by its number.
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
@@ -4064,8 +4076,12 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		fixed: 0,
 		refuted: 0,
 	};
-	const current = { branch: "feature", sessions: [session], tallies: [tally] };
+	const floor = { level: "S", head: "a" };
+	const current = { branch: "feature", sessions: [session], tallies: [tally], floor };
 	expect(parseState(current)).toEqual(current);
+	// State with no level floor, as an earlier release saved it, needs --new rather than losing its open findings.
+	const { floor: __, ...floorless } = current;
+	expect(() => parseState(floorless)).toThrow("pass --new");
 	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
 	expect(parseState({ ...current, history })).toEqual({ ...current, history });
 	// A session saved before its start was kept cannot be queued whole, so it needs --new.
@@ -4073,18 +4089,14 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	expect(() => parseState({ ...current, sessions: [unstarted] })).toThrow("pass --new");
 	// A shadow, the pick one effort away, no longer runs, so state holding its session or tally needs --new.
 	for (const shadowed of [
-		{ branch: "feature", sessions: [session, { ...session, shadow: true }], tallies: [tally] },
-		{ branch: "feature", sessions: [session], tallies: [tally, { ...tally, shadow: true }] },
+		{ ...current, sessions: [session, { ...session, shadow: true }] },
+		{ ...current, tallies: [tally, { ...tally, shadow: true }] },
 	])
 		expect(() => parseState(shadowed)).toThrow("pass --new");
 	// A retired reviewer's tally is dropped so the record never names it; its session stays for the run's numbering.
 	const retired = { ...session, reviewer: "opencode", session: "ses_1" };
 	expect(
-		parseState({
-			branch: "feature",
-			sessions: [session, retired],
-			tallies: [tally, { ...tally, reviewer: "opencode" }],
-		}),
+		parseState({ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] }),
 	).toEqual({ ...current, sessions: [session, retired] });
 	for (const older of [
 		null,
@@ -4094,16 +4106,16 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		{ sessions: [{ ...session, rounds: [] }] },
 		{ sessions: [{ ...session, last: undefined }] },
 		// Saved before notes, or with a malformed history.
-		{ branch: "feature", sessions: [{ ...session, last: {} }], tallies: [tally] },
-		{ branch: "feature", sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
+		{ branch: "feature", floor, sessions: [{ ...session, last: {} }], tallies: [tally] },
+		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
 		{ sessions: [{ ...session, given: undefined }] },
 		{ sessions: [{ ...session, session: undefined }] },
 		// Saved before tallies, or with a session no tally counts.
-		{ branch: "feature", sessions: [session] },
-		{ branch: "feature", sessions: [session], tallies: [] },
-		{ branch: "feature", sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
+		{ branch: "feature", floor, sessions: [session] },
+		{ branch: "feature", floor, sessions: [session], tallies: [] },
+		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
 		// Any shadow mark, even a malformed one.
-		{ branch: "feature", sessions: [{ ...session, shadow: false }], tallies: [tally] },
+		{ branch: "feature", floor, sessions: [{ ...session, shadow: false }], tallies: [tally] },
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
 });

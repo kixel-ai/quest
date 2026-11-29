@@ -325,8 +325,9 @@ const fail = (error) => {
 };
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
-// FAKE_DENY ends a first turn on a denied read, as agy's print mode does, and lets a resumed one through.
-if (fake("FAKE_DENY") && !at("--conversation")) {
+// FAKE_DENY ends a first turn on a denied read, as agy's print mode does, and lets a resumed one through; "always"
+// denies the resumed one too.
+if (fake("FAKE_DENY") && (fake("FAKE_DENY") === "always" || !at("--conversation"))) {
 	result({ denied_actions: [{ action: "read_file(/etc/hosts)" }] }, { input_tokens: 100, output_tokens: 5, cache_read_tokens: 0 });
 	process.exit(0);
 }
@@ -485,8 +486,8 @@ export async function classified(s: Setup): Promise<void> {
 	const first = await quest("--root", s.repo, "review");
 	if (first.code !== 0) throw new Error(first.stderr);
 	const path = sessionFile(join(s.repo, ".git"), "feature");
-	const { branch, classified } = JSON.parse(readFileSync(path, "utf8"));
-	writeFileSync(path, JSON.stringify({ branch, sessions: [], tallies: [], classified }));
+	const { branch, classified, floor } = JSON.parse(readFileSync(path, "utf8"));
+	writeFileSync(path, JSON.stringify({ branch, sessions: [], tallies: [], classified, floor }));
 	const log = join(s.bin, "..", "calls");
 	for (const name of readdirSync(log)) rmSync(join(log, name));
 }
