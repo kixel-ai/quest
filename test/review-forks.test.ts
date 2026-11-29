@@ -74,10 +74,10 @@ fakes(
 			const lists: number[] = [];
 			writes.listing = (count) => {
 				lists.push(count);
-				if (lists.length === 3) up.push({ number: 12, body: "Up." });
+				if (lists.length === 4) up.push({ number: 12, body: "Up." });
 			};
 			const opened = await quest("--root", s.repo, "review");
-			expect(lists).toHaveLength(3);
+			expect(lists).toHaveLength(4);
 			expect(opened.code).toBe(1);
 			expect(opened.stderr).toContain(
 				"the round was sized for acme/widget#5, but feature's open PR is now https://github.com/upstream/widget/pull/12; review it again",
