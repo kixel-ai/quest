@@ -4,7 +4,7 @@
 
 When a PR stalls in review (no score progress below `9/10` or an unresolved writer/reviewer dispute, as [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) detects), deterministically split PRs between two arms — Arm A steps up `+1` level on the review ladder (up to `XXL`, the ceiling: Astra `xhigh` + Fable `high` + Neon `high`) and re-reviews/arbitrates, while Arm B hands the stalled PR straight back to the maintainer — and record the arm, cohort, starting level, and escalated level in posted review runs so `quest usage` and Kixel Quest read out the experiment against one pre-registered primary metric, minimum sample size, and stop date to determine when stepping up review strength unsticks bad decisions cost-effectively.
 
-Non-goals: automatic `quest advise` calls (advisor is manual per [Make quest advise manual](/quest/m0/advise.md)); lowering levels below a PR's starting level; escalating past `XXL` (stalls at `XXL` hand back to the maintainer directly and are not enrolled); running an A/B on round numbers (superseded 2026-11-28).
+Non-goals: automatic `quest advise` calls (the advisor is manual); lowering levels below a PR's starting level; escalating past `XXL` (stalls at `XXL` hand back to the maintainer directly and are not enrolled); running an A/B on round numbers (superseded 2026-11-28).
 
 ## Plan
 

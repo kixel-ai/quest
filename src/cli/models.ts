@@ -139,11 +139,20 @@ export const CLASSIFIERS: readonly Model[] = [
 ];
 
 /**
- * The stronger models `quest advise` asks for a fresh approach when an agent is stuck, ranked: the first that can run
- * answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host. Neon runs
- * here and in review levels M and up, through `agy`; writes stay Claude's.
+ * The advice ladder: the one model `quest advise` asks for a fresh approach at each review level, ranked, so the first
+ * that can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this
+ * host. Neon then Fable, at the same effort, and Astra one step above them; no model runs at low. Small levels ask
+ * for less thought than M and up, which cost more to get wrong.
  */
-export const ADVISORS: readonly Asked[] = [neon("high"), astra("high"), fable("medium")];
+export const ADVICE: Record<Level, Ladder> = {
+	XXS: { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] },
+	XS: { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] },
+	S: { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] },
+	M: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
+	L: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
+	XL: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
+	XXL: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
+};
 
 /**
  * The models that sort a finished session's time into categories, ranked as

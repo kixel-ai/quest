@@ -304,9 +304,9 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		outcomes: [],
 	};
 	expect(parseReviews(thirdPayload)).toEqual(thirdPayload);
-	// The advisor's acceptance reads apart from the maintainer's, ahead of any client posting it.
+	// An advisor's acceptance is no outcome: advice is the maintainer's to pick from.
 	const advised = { ...thirdPayload, runs: [{ ...thirdPayload.runs[0]!, outcome: "findings accepted by advisor" }] };
-	expect(parseReviews(advised)).toEqual(advised);
+	expect(() => parseReviews(advised)).toThrow();
 });
 
 fakes("a quest branch is reviewed at its quest's size on the base, which its own change cannot lower", async () => {
@@ -4107,8 +4107,9 @@ test("the next step hands the user the findings a reviewer's third round still r
 	expect(nextStep([round(3, 1)])).toMatch(
 		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
 	);
-	// The one escalation it allows: advice within the quest's settled scope continues in a new review session.
-	expect(nextStep([round(3, 1)])).toMatch(/run `quest advise` once and follow its `next` line.*`quest review --new`/);
+	// Advice is the user's to ask for: the stop runs none itself.
+	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advise, as \/quest-review describes$/);
+	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(3, 0)])).toBe("next done: no findings remain on this head");

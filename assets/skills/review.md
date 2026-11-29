@@ -39,9 +39,9 @@ A finding the reviewer keeps against such a refutation is a decision for the use
 Write each round's `--responses` file in the checkout's `.tmp/`.
 
 At a `next decide` line, which prints once a reviewer's third round still reports findings, stop: fix nothing more, change no approach, and run no further round. `quest status <pr>` prints a `checkpoint` line when the third round of an online reviewer the base requires does the same.
-Then run `/quest-advise` once and follow it: advice it applies continues the review with `quest review --new`, and only what it hands back goes to the user. You may run it earlier too, when rounds keep raising findings on the same code.
-For what it hands back, report what remains, a line per finding with the fix its reviewer recommends, and the choices with the advisor's recommendation: its approaches, fixing them as recommended, accepting them, or dropping the PR. The user decides; an agent that cannot prompt hands the PR back with that choice as a `## Waiting` decision.
-Take up a reviewer's recommended approach only on the advisor's `next apply` or the user's pick. Record it in a PR comment that starts with `Design change:`, and review it with `quest review --new`, which starts new sessions and keeps what the branch already settled.
+Run no `quest advise`: a fresh approach is the user's to ask for, as `/quest-advise`.
+Report what remains, a line per finding with the fix its reviewer recommends, and the choices with your recommendation: fixing them as recommended, accepting them, dropping the PR, or `/quest-advise`. The user decides; an agent that cannot prompt hands the PR back with that choice as a `## Waiting` decision.
+Take up a reviewer's recommended approach, or an advisor's, only on the user's pick. Record it in a PR comment that starts with `Design change:`, and review it with `quest review --new`, which starts new sessions and keeps what the branch already settled.
 
 `quest review` passes a seat from a reviewer that is out of quota, logged out, not installed, or unable to run on this host to the level's next model that can, and records the skip.
 Once it exits 3, fewer reviewers can run than the level has seats, an outage rather than a skip: stop reviewing, keep the PR a draft, hand it back, and report the outage.
@@ -52,7 +52,7 @@ Push any commit not yet pushed, resolve each `duplicate` line `quest status <pr>
 
 Summarize the review, with its last round's score and rationale, any reviewer's recommended approach with your take on it, and CI from `quest status <pr>`.
 Name any decisions the review raised without answering them, then ask the user for the pick with `/quest-merge`'s prompt.
-Recommend `/quest-merge` when the PR is landable as it defines, or will be once fixed with no decision left for the user, such as failing checks or a required online reviewer's unaddressed findings, since `/quest-merge` runs `/quest-iterate` first; recommend `/quest-iterate` when the review raised significant issues or decisions.
+Recommend `/quest-merge` when the PR is landable as it defines, or will be once fixed with no decision left for the user, such as failing checks or a required online reviewer's unaddressed findings, since `/quest-merge` runs `/quest-iterate` first; recommend `/quest-advise` when the review raised significant issues or decisions.
 
 While its required checks are still running, report that instead of asking; `/quest-run` asks once they finish.
 

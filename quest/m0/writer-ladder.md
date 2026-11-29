@@ -14,7 +14,7 @@ Each quest size's writers become a two-model ladder with Sol behind Claude, and 
 
 Sol writes only where Claude Code isn't installed or is logged out, or when the 25% skip picks it. A writer at its usage limit waits instead of falling through, since the model that starts a PR writes all of it. The skip is drawn once per quest from a hash of its path, which readouts recompute rather than read from a tag or field, so `quest usage` reads out Sol's quests against Claude's.
 
-Non-goals: the writer advisor A/B's arms, which stay as they are; review, advice, and audit ladders ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md), [Make quest advise manual](/quest/m0/advise.md), [Manual post-hoc frontier PR audits](/quest/m0/audit-pr.md)); the `XXS` and `XXL` levels, which no quest is ever sized.
+Non-goals: the writer advisor A/B's arms, which stay as they are; review, advice, and audit ladders ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md), the landed manual advice ladder, [Manual post-hoc frontier PR audits](/quest/m0/audit-pr.md)); the `XXS` and `XXL` levels, which no quest is ever sized.
 
 ## Plan
 

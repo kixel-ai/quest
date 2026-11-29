@@ -1,6 +1,6 @@
 ---
 name: quest-advise
-description: Ask a stronger model for a fresh approach when you are stuck on a branch, such as review rounds that keep finding issues or an implementation that does not converge; not for routine work or a broken environment.
+description: Ask a stronger model, only when the user asks, for a fresh approach to a stuck branch; no skill or agent runs it on its own.
 allowed-tools: Bash(quest skill advise) PowerShell(quest skill advise)
 ---
 

@@ -629,7 +629,7 @@ comes last, and a missing value prints as `-`:
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
-| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally), asks [`quest advise`](#ask-for-advice-when-stuck) once, and hands the PR back for the user's decision unless the advice applies. A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
+| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advise`](#ask-for-advice-when-stuck). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
@@ -2126,10 +2126,9 @@ and their refutations still decide when the loop ends. Later rounds take
 `--responses`, the author's free-text fixes and refutations, which a round that
 reported findings requires. From a reviewer's third round on, a round that
 still reports findings prints `next decide`: the author stops, and the user
-picks fixing them as recommended, accepting them, or dropping the PR, unless
-the [advisor](#ask-for-advice-when-stuck), which the author runs once first,
-says to apply its advice: the author then revises the PR, posts a
-`Design change:` PR comment, and reviews it with `quest review --new`. Every
+picks fixing them as recommended, accepting them, dropping the PR, or asking
+the [advisor](#ask-for-advice-when-stuck) with `/quest-advise`, which no
+author runs on its own. Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again; `--new` keeps that list. A later round resumes the session and checks only
@@ -2384,21 +2383,26 @@ push records nothing, printing `next stop` and exiting 1.
 
 ## Ask for advice when stuck
 
-`quest advise` asks a stronger model, read-only, for a fresh approach when an
-agent is stuck on a branch, such as a review that keeps raising findings or an
+`quest advise` asks a stronger model, read-only, for a fresh approach when a
+branch is stuck, such as a review that keeps raising findings or an
 implementation loop that does not converge. It is not for routine work or a
-broken environment.
+broken environment. The maintainer asks for it, as `/quest-advise`, and
+no skill or agent runs it on its own: `/quest-merge`, `/quest-review`, and
+`/quest-run` offer it among their choices when a PR stalls or its pick is in
+doubt, and an away session never runs it. Its advice is the maintainer's to
+pick from: nothing it says is applied for the asker, closes a PR, or accepts a
+finding.
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
+level M
 advisor agy gemini-4-neon high
 verdict revise
 recommendation Key the cache by content hash
 ...
-next apply: when your task lets you edit and push the PR, take the recommended approach's steps, ...
 ```
 
-The question says what you tried and where you are stuck; `-` reads it from
+The question says what was tried and where it is stuck; `-` reads it from
 stdin. The advisor also reads the change, the quest file its branch names, the
 open PR's body, the review rounds saved for the branch, and the base's
 `AGENTS.md` and `REVIEW.md`. It compares two or three approaches, such as
@@ -2408,22 +2412,24 @@ architecture included; `accept` the review's open findings; or `drop` the PR.
 `--limit` passes an explicit limit the request states, such as "fix the
 packaging only", and the advisor says whether its recommendation goes past it.
 
-The last line says what to do. `next apply`, for a revision within the limit,
-has an agent whose task lets it edit and push the PR take the steps, post a
-`Design change:` PR comment, and review it with `quest review --new`.
-`next decide` hands the PR back for the maintainer's pick: for advice to drop
-the PR, which only the maintainer closes, advice past the limit, and advice to
-accept the findings, since `quest review --accept` would record that
-acceptance as the maintainer's.
+One model advises, chosen by the PR's review level: its size, one step down
+for low risk, one up for high risk, and held at the level its reviews reached
+(a stall's step-up included). Before any review, or with no PR, the level is
+its size's at medium risk, the size `quest review` reads. The first model that
+can run answers, past any that is not installed, logged out, at its usage
+limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
-The first advisor that can run answers, past any that is not installed, logged
-out, at its usage limit, or unable to run sandboxed on this host:
+| Levels | First | Then | Then |
+|---|---|---|---|
+| `XXS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium | Codex `gpt-6.2-astra` high |
+| `M`-`XXL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
 
-| Rank | Advisor |
-|---|---|
-| 1 | Antigravity (`agy`) `gemini-4-neon` high |
-| 2 | Codex `gpt-6.2-astra` high |
-| 3 | Claude Code `claude-fable-5-2` medium |
+Neon and Fable run at the same effort and Codex one step above them, and
+neither runs at `low`. A quarter of PRs ask Neon last instead, drawn from a hash
+of `owner/repo#number` apart from the review's, so a PR's candidates keep their
+order on every call and host, and an `explored` line names the model moved; a
+branch with no PR draws none. Kixel Quest recomputes the arm from the PR, since
+each `advising` session names its model.
 
 `agy` runs only here and in `quest review`'s seats on levels `M` and up: writes
 stay on Claude Code. Claude Code and Codex run as `quest review` runs its reviewers.
@@ -2434,19 +2440,18 @@ change's diff, with deny rules on commands, writes, web requests, MCP calls,
 and reads outside that directory. It compares those rules case-sensitively, so
 on a case-insensitive volume, such as macOS's default, it is passed over, as is
 an `agy` older than 1.5.18, whose rules miss a path given as a `file://` URI.
-`--harness` asks only one advisor, and `--model` and `--effort` replace its
-listed ones.
+`--harness` asks only that harness's model at the level, never passing it over,
+and `--model` and `--effort` replace its listed ones.
 
-Each PR gets one answered call, as does each line of history on a branch with
-no PR, so a later PR reusing the branch's name starts afresh and a rebased one
-does not; a second refuses before any advisor runs unless `--force`, and any
-call refuses while another runs on the branch, which holds an OS lock (`flock`
+Asking is not capped: a branch is advised as often as the maintainer asks. A call
+refuses while another runs on the branch, which holds an OS lock (`flock`
 from util-linux on Linux, the base system's `lockf` on macOS, either of which
 must be on `PATH`) that the kernel drops however the call ends. Ctrl-C
 stops the call at once, even mid PR lookup, and asks no further advisor. An advisor whose turn fails passes the question
 on, and Codex and Claude read the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
-`quest/advise/`, and each session is queued for Kixel Quest with the role
+`quest/advise/` with their level and the models passed over, and each session is
+queued for Kixel Quest with the role
 `advising`, which `quest usage` reports too. `token-max` reads no `agy`
 transcript, so an `agy` session's spend is the tokens it reported, priced at
 the model's API list rate, or marked incomplete where quest knows none. It
@@ -3136,7 +3141,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
-| `quest-advise` | [Ask a stronger model from another vendor for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; at a review's `next decide` stop, its advice stands in for your pick unless it hands the PR back. |
+| `quest-advise` | [Ask a stronger model from another vendor for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
 | `quest-merge` | Queue a PR to land, running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, take PRs to merge, and settle what quests and drafts wait on you, in a loop until only your decisions remain, then plan the follow-ups no quest owns yet. Pass a filter such as `prs` to start no quests. |
 | `quest-afk` | Keep a session such as `quest-run` going while you are away: it starts quests and fixes CI and clear defects, but takes no decision, `--accept`, or merge pick of its own, queues each for you to answer when you return, and still carries out the merge picks you gave, while `quest-run`'s standing pick waits for your return; `afk soon` asks pending questions in one batch before you leave. |

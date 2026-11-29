@@ -47,6 +47,7 @@ Judge the diff against the class's rule before every `/quest-merge` run, and ask
 Ask about a high PR with every reviewer's results.
 
 Ask about every other PR in a question of its own that summarizes it and picks only the action, with `/quest-merge`'s pick prompt; none covers several PRs.
+A `/quest-advise` pick runs inline, as `/quest-merge` describes, and the PR is asked about again with its advice.
 Ask about each of its follow-ups in a question of its own beside it, as the guide's Creation section describes; the answers count only on a `/quest-merge` pick, and go in the brief of the `/quest-iterate` it dispatches.
 A blanket answer such as "use your recommendations" picks your recommended action for every PR in scope, `/quest-merge` included, and your recommended answer to each follow-up question.
 Merge only on the user's or the standing pick; skip or delete only on the user's. A skip stands until the user lifts it.

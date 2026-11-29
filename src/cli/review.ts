@@ -461,7 +461,7 @@ function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolea
  * lower its own review, or else the size the PR's `## Models` record names
  * (`recorded`), or else the default.
  */
-function reviewSize(
+export function reviewSize(
 	root: string,
 	baseSha: string,
 	branch: string,
@@ -621,6 +621,35 @@ export interface PostedOn {
 }
 
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
+
+/** Whether `head` continues the head `floor` last reviewed, while the base does not yet hold that, as it does once the PR landed. */
+const continued = (root: string, floor: State["floor"], head: string, baseSha: string): boolean =>
+	descends(root, floor.head, head) && !descends(root, floor.head, baseSha);
+
+/** Whether the state `floor` heads belongs to the PR `pull` and `head` stand for: its head continues, its PR is `pull`, or neither names one. */
+const holds = (
+	root: string,
+	floor: State["floor"],
+	head: string,
+	baseSha: string,
+	pull: PostedOn | undefined,
+): boolean =>
+	continued(root, floor, head, baseSha) ||
+	(pull !== undefined && floor.pull !== undefined && samePull(pull, floor.pull)) ||
+	(floor.pull === undefined && pull === undefined);
+
+/** The level the branch's saved reviews reached for `pull` and `head`, or null when none belongs to them, as before the first review. */
+export function reviewedLevel(
+	root: string,
+	common: string,
+	branch: string,
+	head: string,
+	baseSha: string,
+	pull: PostedOn | undefined,
+): Level | null {
+	const state = savedState(sessionFile(common, branch), undefined);
+	return state !== undefined && holds(root, state.floor, head, baseSha, pull) ? state.floor.level : null;
+}
 
 /**
  * A branch's review sessions, one per reviewer, kept in the clone's common Git directory so every worktree
@@ -2734,8 +2763,8 @@ export type PullModels = ReturnType<typeof recorded>;
 type ModelsRecord = PullModels | null | undefined;
 
 /** The size the PR's record names, checked only when no `--size` replaces it. */
-function recordedSize(record: ModelsRecord, options: ReviewOptions): Size | null {
-	if (record == null || options.size !== undefined) return null;
+export function recordedSize(record: ModelsRecord, given: Size | undefined): Size | null {
+	if (record == null || given !== undefined) return null;
 	const [size, ...more] = record.sizes;
 	if (more.length > 0) throw new ReviewInputError(`the PR's ## Models record names ${record.sizes.length} sizes`);
 	if (size === undefined) return null;
@@ -2915,6 +2944,8 @@ export interface Answer<T = unknown, E extends Asked = Model> {
 	value: T;
 	usage: Omit<Usage, "turn"> | null;
 	spent: { entry: E; usage: Omit<Usage, "turn"> | null; session?: string }[];
+	/** The models asked before it that passed the question on, and why, in the order they were asked. */
+	skipped: Skip[];
 }
 
 /**
@@ -2942,6 +2973,7 @@ export async function ask<T, E extends Asked = Model>(
 			: `Read the change from these files, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`, ` +
 				`never a plain \`git diff\`, \`git show\`, or \`git log -p\`:${diffs.join("")}\n\n`;
 	const failures: (ReviewInputError | ReviewerUnavailableError)[] = [];
+	const skipped: Skip[] = [];
 	const spent = question.spent ?? [];
 	for (const entry of entries) {
 		let reply: Reply;
@@ -2980,10 +3012,13 @@ export async function ask<T, E extends Asked = Model>(
 				const usage = reported(cli.failedUsage) ? cli.failedUsage : null;
 				spent.push({ entry, usage, session: cli.failed });
 			}
-			if (error instanceof ReviewerUnavailableError) failures.push(error);
-			else if (question.failover && !question.signal?.aborted)
+			if (error instanceof ReviewerUnavailableError) {
+				failures.push(error);
+				skipped.push({ ...entry, reason: error.reason });
+			} else if (question.failover && !question.signal?.aborted) {
 				failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
-			else throw error;
+				skipped.push({ ...entry, reason: "failed" });
+			} else throw error;
 			continue;
 		}
 		const usage = reported(reply.usage) ? reply.usage : null;
@@ -2995,9 +3030,10 @@ export async function ask<T, E extends Asked = Model>(
 			value = question.parse(replied(reply, `the ${question.who}'s reply`));
 		} catch (error) {
 			failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
+			skipped.push({ ...entry, reason: "unusable reply" });
 			continue;
 		}
-		return { entry, session: reply.session!, value, usage, spent };
+		return { entry, session: reply.session!, value, usage, spent, skipped };
 	}
 	throw unanswered(failures, question, spent);
 }
@@ -3081,7 +3117,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// The PR's own record names its size and implementers, so the author passes neither as a flag.
 	const needed = options.size === undefined || (options.exclude ?? []).length === 0;
 	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
-	const sized = reviewSize(root, baseSha, options.sizeBranch ?? branch, options.size, recordedSize(record, options));
+	const sized = reviewSize(
+		root,
+		baseSha,
+		options.sizeBranch ?? branch,
+		options.size,
+		recordedSize(record, options.size),
+	);
 	const avoided = authored(options, recordedLatest(record, options));
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
@@ -3101,8 +3143,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
 	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post.
 	const earned = saved?.floor;
-	const continues =
-		earned !== undefined && descends(root, earned.head, head) && !descends(root, earned.head, baseSha);
+	const continues = earned !== undefined && continued(root, earned, head, baseSha);
 	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
 	// unrelated work under a reused name: only the author can say which, with --responses or --new.
 	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !continues;
@@ -3112,9 +3153,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		);
 	const prior =
 		earned !== undefined &&
-		(continues ||
-			(pull !== undefined && earned.pull !== undefined && samePull(pull, earned.pull)) ||
-			(earned.pull === undefined && (pull === undefined || options.responses !== undefined)))
+		(holds(root, earned, head, baseSha, pull) ||
+			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
 	const floor = prior?.floor.level ?? LEVELS[0];
@@ -3927,7 +3967,7 @@ export function nextStep(rounds: Round[]): string {
 			? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"
 			: "next done: no findings remain on this head";
 	if (rounds.some((round) => round.findings.length > 0 && round.round >= 3))
-		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run `quest advise` once and follow its `next` line, which applies its advice through `quest review --new` or hands the PR back, running no further round until the user picks to fix them as the reviewer recommends, accept them, or drop the PR, as /quest-review describes";
+		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advise, as /quest-review describes";
 	return "next respond: fix each finding as its body recommends, or refute it with evidence the reviewer cannot rebut, commit, rerun the checks, push, then run the next round with --responses, one response per finding by its number";
 }
 

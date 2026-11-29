@@ -9,12 +9,12 @@ Take no decision, no `--accept`, and no merge pick of your own while the user is
 A queued question counts as asked, so a skill's loop goes on past it and finishes as that skill describes.
 
 What you may do: start ready quests, fix CI failures, conflicts, and review defects that are plainly bugs, push to open PRs, and run `/quest-review` on a PR with no queued `## Waiting` item, since `quest ready` drops them.
-Each brief to an agent says the user is away: it takes no decision, `--accept`, or merge pick of its own, and at `next decide` it runs no `quest advise` and applies no advice.
+Each brief to an agent says the user is away: it takes no decision, `--accept`, or merge pick of its own, and it stops at `next decide`.
 
 What waits for the user, each as a blocker:
 
 - Every decision, consequential or minor, that a skill or agent would ask, whatever your recommendation: record it as a `## Waiting` item on the PR, or hand it back in the report. This includes a PR's open decisions and a review finding's `--accept`; a follow-up's decisions stay in its quest, listed in your summary for the pick round.
-- A review's `next decide` stop: run no `quest advise` and apply no advice, and an agent that reaches it stops there too. Return the PR to draft with the stop's choice as a `## Waiting` decision.
+- A review's `next decide` stop: an agent that reaches it stops there. Return the PR to draft with the stop's choice, `/quest-advise` among its options, as a `## Waiting` decision.
 - Every new merge pick: run `/quest-merge` only on a pick the user gave, which includes `soon`'s answers; `/quest-run`'s standing pick waits for their return. Implement no follow-up in place of its quest.
 - Deleting or deprioritizing a quest, closing a PR, and taking over a stale claim or hold.
 - `/quest-plan` sessions, and actions only the user can take, such as granting access or providing a secret.

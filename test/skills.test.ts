@@ -127,7 +127,8 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).not.toMatch(/afk merge|`merge`|take your recommendation|recommended answers/);
 	expect(afk.description).not.toContain("afk merge");
 	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge pick of your own/);
-	expect(afk.body).toMatch(/run no `quest advise` and apply no advice/);
+	expect(afk.body).toMatch(/it stops at `next decide`/);
+	expect(afk.body).not.toMatch(/apply no advice/);
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
@@ -151,4 +152,22 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 	expect(prompt).toMatch(/real bug someone will hit less often/);
 	expect(prompt).toMatch(/a challenge to a decision the base's quest Plan settled/);
 	expect(contextPack("review")).not.toContain("Give the three");
+});
+
+/** A fresh approach may redesign what the quest settled, so only the user asks for it, at the prompts that stall on them. */
+test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advise", () => {
+	expect(skill("advise")!.body).toMatch(/No skill, agent, or afk session runs it on its own/);
+	expect(skill("advise")!.body).not.toMatch(/next apply|next decide|--accept/);
+	for (const name of ["review", "iterate", "afk"])
+		expect(skill(name)!.body, name).not.toMatch(
+			/run `\/quest-advise` once|run `quest advise` once|apply(?:ing)? (?:its )?advice/,
+		);
+	expect(skill("review")!.body).toMatch(/Run no `quest advise`/);
+	expect(skill("review")!.body).toMatch(/dropping the PR, or `\/quest-advise`/);
+	expect(skill("iterate")!.body).toMatch(/hand the PR back for the user's pick.*run none yourself/);
+	const merge = skill("merge")!.body;
+	expect(merge).toMatch(/one of `\/quest-merge`, `\/quest-advise`, skip, or delete/);
+	expect(merge).not.toMatch(/Rethink it/);
+	expect(merge).toMatch(/offer no bare `\/quest-iterate`/);
+	expect(skill("run")!.body).toMatch(/A `\/quest-advise` pick runs inline/);
 });
