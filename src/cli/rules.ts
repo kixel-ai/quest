@@ -465,7 +465,7 @@ function shell(
 			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target)) found.add("tmp");
 		if (argv === null) continue;
 		const [name, ...args] = argv;
-		const detached = outerDetached || wrappers.has("nohup") || wrappers.has("setsid");
+		const detached = outerDetached || simple.background === true || wrappers.has("nohup") || wrappers.has("setsid");
 		// A wrapper such as `env --chdir` moves where the command reads a relative path from.
 		const moved = words.slice(0, words.length - argv.length).some((word) => /^(-C|--chdir)/.test(word));
 		if (SHELLS.has(basename(name!))) {

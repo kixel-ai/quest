@@ -18,6 +18,8 @@ export interface Simple {
 	argv: string[];
 	redirects: Redirect[];
 	stdin?: string;
+	/** A shell `&` runs this command asynchronously, alone or in a pipeline or conditional list. */
+	background?: true;
 	/** The indices in `argv` of the words holding a parameter expansion or command substitution, whose text only the shell knows. */
 	expanded?: number[];
 	/** Whether `stdin` holds an expansion, from a here-string or a here-document with an unquoted delimiter. */
@@ -46,6 +48,7 @@ export function parse(line: string): Simple[] {
 	let expands = false;
 	let quoted = false;
 	let i = 0;
+	let jobStart = 0;
 
 	const endWord = () => {
 		if (word === null) return;
@@ -161,8 +164,14 @@ export function parse(line: string): Simple[] {
 			i += op.length;
 			redirect = op;
 		} else if (SEPARATORS.has(c)) {
+			const before = commands.length;
 			endCommand();
-			i += c !== "\n" && line[i + 1] === c ? 2 : 1;
+			const separator =
+				c !== "\n" && (line[i + 1] === c || (c === "|" && line[i + 1] === "&")) ? line.slice(i, i + 2) : c;
+			if (separator === "&") for (let at = jobStart; at < commands.length; at++) commands[at]!.background = true;
+			if (!["&&", "||", "|", "|&"].includes(separator) && (c !== "\n" || commands.length !== before))
+				jobStart = commands.length;
+			i += separator.length;
 			if (c === "\n") i = readHeredocs(i);
 		} else {
 			append(c);
