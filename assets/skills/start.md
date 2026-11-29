@@ -7,4 +7,4 @@ Implement the named quest in its PR:
 
 1. Claim it with `quest start <quest>` (stop and report if refused). If it prints a worktree directory after the PR URL, do all work there. Release with `quest start --release <quest>` if you must stop before pushing work.
 2. Implement until complete or blocked, batching known file reads and searches into parallel tool calls, then push and update the PR description.
-3. If complete with no open non-followup decisions, run `/quest-review`. Otherwise ask open decisions (recording answers in PR `## Decisions`) before running `/quest-review`; if unable to prompt, leave the PR a draft with `Maintainer:` choice lists under `## Waiting`.
+3. If complete with no open non-followup decisions, run `/quest-review`. Otherwise ask open decisions (recording answers in PR `## Decisions`) before running `/quest-review`; if unable to prompt, or if work remains unfinished or blocked on an outside condition, keep the PR a draft and list every open decision (`Maintainer:` choice list), remaining work, or external blocker under `## Waiting`.

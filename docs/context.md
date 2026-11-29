@@ -23,7 +23,7 @@ Hooks inject this context automatically and lazy-load topic packs (`pr`, `rust`,
 
 ## Workspace
 
-- Work in your own worktree (reuse one you own; read-only work needs none) and leave it clean. Before pausing or handing off, commit a checkpoint and report remaining work and check status.
+- Work in your own worktree (reuse one you own; read-only work needs none) and finish clean: commit and push intended changes, restore only incidental edits, and preserve unrelated changes. Before pausing or handing off, commit a checkpoint and report remaining work and check status.
 - Run CPU-heavy commands (builds, tests, model checkers) in the foreground through `quest gate <command>` without piping; leave `quest review`, servers, and formatters ungated. Don't poll host load or cap agents yourself (`quest agent admit` does that).
 - Never end a turn with background work running or poll with `sleep`; block on harness waits or `quest wait` (re-running with `--since` on timeout).
 - Subagents end only with a final result or question, reporting only what the caller acts on (PR URL, state, head, open decisions with recommendations).
@@ -38,7 +38,7 @@ Hooks inject this context automatically and lazy-load topic packs (`pr`, `rust`,
 
 ## Pull requests & Quests
 
-- Run checks locally before pushing (PRs run no CI; the merge queue is the gate) and run `/quest-review` before marking a PR ready. PR conventions load via `quest context pr`.
+- Run checks locally before pushing (PRs run no CI; the merge queue is the gate), confirm a PR is still open before pushing to its branch (pushing after merge recreates it), and run `/quest-review` before marking a PR ready. Other PR conventions load via `quest context pr`.
 - In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills, add follow-ups to the PR rather than GitHub issues or session tasks, and run `/quest-plan` on unowned follow-ups before finishing (unless afk or unable to prompt).
 
 ## Checked
