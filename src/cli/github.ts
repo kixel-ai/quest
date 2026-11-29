@@ -22,11 +22,16 @@ export function pullRequest(value: string, root: string): Repository & { number:
 		if (!repository) throw new InputError(`origin does not name a github.com repository: ${outside}`);
 		return { ...repository, number: bare };
 	}
+	const pull = githubPullUrl(value);
+	if (pull === null) throw new InputError("expected a GitHub pull request URL or a PR number in origin");
+	return pull;
+}
+
+/** The repository and number in a GitHub PR URL, or null for anything else. */
+export function githubPullUrl(value: string): (Repository & { number: number }) | null {
 	const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?(?:[?#].*)?$/.exec(value);
 	const number = match === null ? null : pullIdentityFromText(match[3]!);
-	if (match === null || typeof number !== "number")
-		throw new InputError("expected a GitHub pull request URL or a PR number in origin");
-	return { owner: match[1]!, repo: match[2]!, number };
+	return match === null || typeof number !== "number" ? null : { owner: match[1]!, repo: match[2]!, number };
 }
 
 /**

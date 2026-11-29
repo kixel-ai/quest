@@ -506,6 +506,26 @@ test("a session that recorded a transferred repository's former name is sent on 
 	expect(records.map((r) => [r.session, r.pulls])).toEqual([["s1", [7]]]);
 });
 
+test("a review pinned before a repository transfer still credits its recorded PR", async () => {
+	const env = home();
+	const root = checkout();
+	queue(
+		{
+			...stopped(root),
+			start: Date.parse("2026-11-06T10:00:00Z"),
+			pull: "https://github.com/old/proj/pull/8",
+			branch: "fix/y",
+			role: "reviewing",
+		},
+		env,
+	);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [
+		opened(8, "fix/y", "2026-11-06T11:30:00Z"),
+	]);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [8]]]);
+});
+
 test("a repository Kixel Quest does not serve is dropped, unsent and without token-max, and is said once", async () => {
 	const env = home();
 	const root = checkout();

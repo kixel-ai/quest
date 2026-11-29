@@ -1754,6 +1754,97 @@ describe("usage", () => {
 		expect(warnings).toEqual([expect.stringContaining("hosted PR history is unavailable")]);
 	});
 
+	test("warns on incomplete hosted history while keeping a numeric GitHub report", async () => {
+		const { root, deps } = setup({
+			pulls: [
+				pr(
+					42,
+					"fix/frame",
+					"## Caused by\n\n- [acme/proj#k42](https://kixel.quest/acme/proj/pull/k42) - missed a frame",
+					"2026-11-07T00:00:00Z",
+				),
+			],
+		});
+		const warnings: string[] = [];
+		const dependencies = {
+			...deps(null),
+			warn: (warning: string) => warnings.push(warning),
+			hosted: () => ({
+				async *updatedPulls() {
+					yield {
+						number: "k42" as const,
+						url: "https://kixel.quest/acme/proj/pull/k42",
+						branch: "initial",
+						state: "merged" as const,
+						body: "",
+						created: Date.parse("2026-11-05"),
+						closed: Date.parse("2026-11-06"),
+						updated: Date.parse("2026-11-06"),
+					};
+					throw new Error("Kixel Quest refused the token");
+				},
+				async findUpdatedPulls() {
+					throw new Error("unexpected second read");
+				},
+				async view() {
+					throw new Error("unexpected view");
+				},
+			}),
+		};
+		const report = await usage(root, { since: "2026-11-05", pr: 42 }, dependencies);
+		expect(report.pulls.map((pull) => pull.number)).toEqual([42]);
+		expect(report.breakages).toEqual([]);
+		expect(warnings).toEqual([expect.stringContaining("Kixel Quest refused the token")]);
+		await expect(usage(root, { since: "2026-11-05", pr: "k42" }, dependencies)).rejects.toThrow(
+			"Kixel Quest refused the token",
+		);
+	});
+
+	test("online review coverage counts merged GitHub PRs in a mixed quest report", async () => {
+		const { root, deps } = setup();
+		const hosted = {
+			url: "https://kixel.quest/acme/proj/pull/k42",
+			state: "merged" as const,
+			body: "",
+		};
+		const report = await usage(
+			root,
+			{ since: "2026-11-05", quest: "quest/m0/a.md" },
+			{
+				...deps(null),
+				hosted: () => ({
+					async *updatedPulls() {
+						yield {
+							...hosted,
+							number: "k42" as const,
+							branch: "quest/m0/a",
+							created: Date.parse("2026-11-06"),
+							closed: Date.parse("2026-11-07"),
+							updated: Date.parse("2026-11-07"),
+						};
+					},
+					async findUpdatedPulls() {
+						return new Map();
+					},
+					async view() {
+						const value: PullView = {
+							...hosted,
+							title: "Hosted PR",
+							draft: false,
+							author: "acme",
+							comments: [],
+							reviews: [],
+							threads: [],
+						};
+						return { value, asOf: null };
+					},
+				}),
+			},
+		);
+		expect(report.pulls.some((row) => row.number === "k42")).toBe(true);
+		expect(report.online).toMatchObject([{ reviewer: "rabbit[bot]", merged: 3, reviewed: 1 }]);
+	});
+
 	test("a narrowed usage report follows hosted replacements and matches sessions on their own forge", async () => {
 		const branch = "fix/shared";
 		const { root, deps } = setup({

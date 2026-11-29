@@ -35,6 +35,7 @@ import {
 	fixBreakages,
 	currentNamer,
 	currentNames,
+	currentPins,
 	fold,
 	heading,
 	key,
@@ -494,7 +495,7 @@ async function sendTo(
 					`token-max lists no ${q.pending.harness} session ${q.pending.session} on this host, so its record was dropped`,
 				);
 			}
-			// Pinned under the origin's current name, so a repository renamed since the review still matches its PR.
+			// Pins without a PR use the checkout's current repository name to match their recorded branch.
 			const here = await current(origin);
 			const pins: Pins = new Map(
 				[...bySession(group)].flatMap(([name, pending]) =>
@@ -579,7 +580,7 @@ async function sendTo(
 				calls,
 				emit,
 				since,
-				pins,
+				pins: await currentPins(current, pins, pulls),
 				split: (s, waits, from) => {
 					const read = labeled.get(s);
 					return read ? splitOf(read.steps, read.labeled, waits, from) : null;

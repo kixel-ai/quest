@@ -2497,6 +2497,8 @@ worked on each PR, in which role, at what token cost, and how the work went.
 With the token from `quest login`, it reads the paired repository's hosted
 history when matching sessions and tracing fixes. Use `--pr k42` to report a
 hosted PR or `--quest` to report the quest's PRs across both forges.
+If hosted history cannot be read, GitHub reports warn and continue with the
+available history. An explicit hosted PR selector requires access.
 This report is of a PR merged before Sol 6.2, so it names the models that ran.
 
 ```console
@@ -2544,7 +2546,8 @@ findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs
 whose `## Caused by` names it on a bullet that opens with its link, as
 `- [owner/repo#N](url) - why`, never a link elsewhere on a line; and each
-online reviewer's record, read from GitHub.
+online reviewer's record, read from GitHub. Online review coverage uses the
+merged GitHub PRs in the report.
 
 An online reviewer is any bot account whose review has a body or opens a
 thread, as a reply-only review does not, or a review whose body opens with

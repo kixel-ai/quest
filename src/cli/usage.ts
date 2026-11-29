@@ -36,7 +36,7 @@ import { type ForgeDependencies, KixelQuestForge, hostedRepository, kixelQuest }
 import { type Line, causeLines, culpritOf, culprits } from "./breakage";
 import { fixes } from "./land-fixer";
 import { MERGER } from "./land-watch-fix";
-import { githubRepository, requireRemote } from "./github";
+import { githubPullUrl, githubRepository, requireRemote } from "./github";
 import { type GitHub, type GitHubReader, type ObjectValue, link, object } from "../github/client";
 import { type OnlineReview, readOnlineReviews } from "../github/online-review";
 import {
@@ -248,10 +248,10 @@ export interface ClassRow {
 	person: number;
 }
 
-/** One online reviewer over the merged PRs reported. */
+/** One online reviewer over the merged GitHub PRs reported. */
 export interface OnlineRow {
 	reviewer: string;
-	/** Merged PRs reported, whether or not it reviewed them. */
+	/** Merged GitHub PRs reported, whether or not it reviewed them. */
 	merged: number;
 	/** Those it reviewed, and those whose last head it reviewed. */
 	reviewed: number;
@@ -850,6 +850,27 @@ export interface Reviewed {
 /** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */
 export type Pins = Map<string, Reviewed & { origin: string }>;
 
+/** Update saved GitHub PR URLs to the repository's current name when matching a pin. */
+export async function currentPins(
+	current: (name: string) => Promise<string>,
+	pins: Pins,
+	pulls: Pull[],
+): Promise<Pins> {
+	const byNumber = new Map(pulls.map((pull) => [pull.number, pull.url.toLowerCase()]));
+	const normalized = new Map(pins);
+	for (const [id, pin] of pins) {
+		const url = pin.pull?.toLowerCase();
+		const named = url === undefined ? null : githubPullUrl(url);
+		if (named === null) continue;
+		const listed = byNumber.get(named.number);
+		if (listed === undefined || listed === url) continue;
+		const repo = await current(key(named));
+		const canonical = `https://github.com/${repo}/pull/${named.number}`;
+		if (listed === canonical) normalized.set(id, { ...pin, pull: canonical });
+	}
+	return normalized;
+}
+
 const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
 
@@ -1404,7 +1425,7 @@ function waitsByKind(sessions: SessionRow[]): Map<string, number> {
 }
 
 function onlineRows(pulls: PullRow[]): OnlineRow[] {
-	const merged = pulls.filter((each) => each.state === "merged");
+	const merged = pulls.filter((each) => each.state === "merged" && typeof each.number === "number");
 	const rows = new Map<string, OnlineRow>();
 	for (const each of merged)
 		for (const review of each.online) {
@@ -1460,46 +1481,64 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const since = new Date(`${options.since}T00:00:00`).getTime();
 	const branch = options.quest === undefined ? undefined : questBranch(options.quest);
 	const narrowed = options.pr !== undefined || branch !== undefined;
+	const wantsHosted = typeof options.pr === "string";
+	const selected = (each: Pull) =>
+		(narrowed || typeof each.number === "number") &&
+		(options.pr === undefined || each.number === options.pr) &&
+		(branch === undefined || each.branch === branch);
+	const signIn = "hosted PR history is unavailable; sign in with quest login and leave QUEST_FORGE unset to read it";
+	if (!forge && wantsHosted) throw new Error(signIn);
+	async function supplement<T>(read: () => Promise<T>): Promise<T | null> {
+		try {
+			return await read();
+		} catch (error) {
+			if (wantsHosted) throw error;
+			const reason = error instanceof Error ? error.message : String(error);
+			deps.warn(`Some hosted PR history is unavailable. ${reason}`);
+			return null;
+		}
+	}
 	// Caused-by links come from every PR in the window, even when the report narrows to one.
 	const all = await updatedPulls(client, repository, since);
-	if (forge) {
-		const head = `${hostedBase}/${key(repository)}`;
-		const seen = new Set<string>();
-		for await (const found of forge.updatedPulls(repository, since)) {
-			if (typeof found.number !== "string" || seen.has(found.number)) continue;
-			seen.add(found.number);
-			all.push({ ...found, title: "", draft: false, repository: head });
-		}
+	const hostedPulls =
+		forge &&
+		(await supplement(async () => {
+			const head = `${hostedBase}/${key(repository)}`;
+			const history = new Map<string, Pull>();
+			for await (const found of forge.updatedPulls(repository, since)) {
+				if (typeof found.number !== "string" || history.has(found.number)) continue;
+				history.set(found.number, { ...found, title: "", draft: false, repository: head });
+			}
+			for (const pull of history.values()) {
+				if (!selected(pull)) continue;
+				// History has no title or draft flag. Read those only for hosted PRs the report shows.
+				const { value } = await forge.view({ ...repository, number: pull.number });
+				pull.title = value.title;
+				pull.draft = value.draft;
+			}
+			return history.values();
+		}));
+	if (hostedPulls !== null) {
+		for (const pull of hostedPulls) all.push(pull);
 		all.sort((a, b) => b.updated - a.updated);
 	} else if (
-		typeof options.pr === "string" ||
+		!forge &&
 		all.some((pull) =>
 			causeLines(pull.body, repository, hostedBase).some(
 				(line) => typeof line.number === "string" || typeof line.replaces === "string",
 			),
 		)
 	) {
-		deps.warn("hosted PR history is unavailable; sign in with quest login and leave QUEST_FORGE unset to read it");
+		deps.warn(signIn);
 	}
-	const pulls = all.filter(
-		(each) =>
-			(narrowed || typeof each.number === "number") &&
-			(options.pr === undefined || each.number === options.pr) &&
-			(branch === undefined || each.branch === branch),
-	);
-	for (const pull of pulls) {
-		if (typeof pull.number !== "string") continue;
-		// History has no title or draft flag. Read those only for hosted PRs the report shows.
-		const { value: view } = await forge!.view({ ...repository, number: pull.number });
-		pull.title = view.title;
-		pull.draft = view.draft;
-	}
+	const pulls = all.filter(selected);
 	const reportedNumbers = new Set(pulls.map((each) => each.number));
 	const allRows = pullRows(all, repository, since, deps.github().now(), hostedBase);
 	const rows = allRows.filter((row) => reportedNumbers.has(row.number));
 	const byNumber = new Map(rows.map((row) => [row.number, row]));
 	const read = deps.sessions(new Date(since), options.ssh ?? []);
-	const exported = read === null ? null : await currentNames(currentNamer(client), read);
+	const current = currentNamer(client);
+	const exported = read === null ? null : await currentNames(current, read);
 	const { kept, dropped } = fold(exported ?? []);
 	let unattributed: Usage["unattributed"] = null;
 	let incomplete: Session[] = [];
@@ -1512,7 +1551,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const records = sessionRecords({
 			repository: key(repository),
 			sessions,
-			pins: advised.pins,
+			pins: await currentPins(current, advised.pins, all),
 			evidence: exported,
 			pulls: all,
 			waits: deps.waits(since),
@@ -1558,7 +1597,14 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		client,
 		repository,
 		pulls: all,
-		hosted: () => forge,
+		hosted: () =>
+			forge && hostedPulls !== null
+				? {
+						async findUpdatedPulls(repo, numbers) {
+							return (await supplement(() => forge.findUpdatedPulls(repo, numbers))) ?? new Map();
+						},
+					}
+				: null,
 		hostedBase,
 		only: narrowed ? new Set(rows.map((row) => row.number)) : undefined,
 	});
@@ -1896,7 +1942,7 @@ export function usageLines(report: Usage): string[] {
 	if (report.online.length)
 		lines.push(
 			"",
-			"Online reviewers over merged PRs:",
+			"Online reviewers over merged GitHub PRs:",
 			...table(
 				report.online.map((o) => [
 					" ",
