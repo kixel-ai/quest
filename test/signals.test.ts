@@ -1,4 +1,4 @@
-import { describe as group, expect, test } from "vitest";
+import { describe as group, expect, test } from "bun:test";
 
 import type { Activity } from "../src/github/online-review";
 import { signals } from "../src/github/signals";

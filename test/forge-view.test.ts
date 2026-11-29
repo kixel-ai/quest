@@ -1,24 +1,25 @@
 // `quest pr view`: a PR's title, body, and discussion, read from a fake Kixel Quest that never lets a request reach
 // GitHub, and from GitHub's GraphQL answers, and the wire it travels in.
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { type PullView, forgeJson, parseForgeAnswer, parseForgeRequest } from "../src/core";
 import { type Output, main } from "../src/cli/main";
 import type { GitHub } from "../src/github/client";
 import { pullView } from "../src/github/view";
 import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 let kixel: FakeKixelQuest;
 beforeEach(() => {
 	kixel = new FakeKixelQuest();
-	for (const [name, value] of Object.entries(kixelEnv())) vi.stubEnv(name, value);
-	vi.stubEnv("GH_TOKEN", "");
-	vi.stubEnv("GITHUB_TOKEN", "");
-	vi.stubGlobal("fetch", kixel.fetch);
+	for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
+	stubEnv("GH_TOKEN", "");
+	stubEnv("GITHUB_TOKEN", "");
+	stubGlobal("fetch", kixel.fetch);
 });
 afterEach(() => {
-	vi.unstubAllEnvs();
-	vi.unstubAllGlobals();
+	unstubAllEnvs();
+	unstubAllGlobals();
 });
 
 async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {

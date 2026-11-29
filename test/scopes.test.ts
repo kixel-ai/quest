@@ -4,13 +4,13 @@ import { once } from "node:events";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { alive, startTime, systemdScopes } from "../src/cli/supervise";
 import { created, tempDir } from "./fixture";
 import { RUN, sweep } from "./scopes";
 
-describe.runIf(process.platform === "linux")("the test run's scope sweep", () => {
+describe.if(process.platform === "linux")("the test run's scope sweep", () => {
 	test("marks every test process with the live run it belongs to", () => {
 		const [pid, start] = process.env[RUN]!.split(":");
 		expect(alive({ host: hostname(), pid: Number(pid), start })).toBe(true);

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { hostedForge } from "../src/cli/forge";
 import { HELPER, credential, helperKey } from "../src/cli/git-credential";

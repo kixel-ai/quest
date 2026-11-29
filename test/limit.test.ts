@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { AGY_LIMIT, EXHAUSTED, GROK_LIMIT, LIMIT, agyReset, codexReset } from "../src/cli/limit";
 

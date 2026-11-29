@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, mock, test, vi } from "bun:test";
 
 import { GitHub, type GitHubDependencies, requirements } from "../src/github/client";
 import { land } from "../src/cli/hold";
@@ -23,9 +23,10 @@ import {
 	unpin,
 } from "../src/cli/land-bump";
 import { configure, GIT_SETTINGS, tempDir } from "./fixture";
+import { mocked } from "./stubs";
 
-vi.mock("../src/cli/hold", () => ({ land: vi.fn(async () => {}) }));
-const landed = vi.mocked(land);
+mock.module("../src/cli/hold", () => ({ land: vi.fn(async () => {}) }));
+const landed = mocked(land);
 
 const SOURCE = { owner: "moq-dev", repo: "quest" };
 const OLD = "1".repeat(40);
@@ -386,7 +387,8 @@ describe("bumpPass", () => {
 		expect(target.pulls[0]).toMatchObject({ draft: false });
 		expect(target.pulls[0].body).toContain("drops the revision");
 		expect(target.pulls[0].body).toContain("changed `stub.md`");
-		expect(landed).toHaveBeenCalledExactlyOnceWith(
+		expect(landed).toHaveBeenCalledTimes(1);
+		expect(landed).toHaveBeenCalledWith(
 			{ ...target.target, number: 7 },
 			{ sha: head, direct: false, check: expect.any(Function) },
 			expect.anything(),
@@ -463,7 +465,8 @@ describe("bumpPass", () => {
 
 		target.runs[head] = [{ ...STARTED, status: "completed", conclusion: "success" }];
 		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
-		expect(landed).toHaveBeenCalledExactlyOnceWith(
+		expect(landed).toHaveBeenCalledTimes(1);
+		expect(landed).toHaveBeenCalledWith(
 			{ ...target.target, number: 7 },
 			{ sha: head, direct: true, check: expect.any(Function) },
 			expect.anything(),

@@ -1,7 +1,7 @@
 // Themed output on a terminal. Piped output is the plain contract, pinned in
 // cli.test.ts; these cover only what a terminal sees.
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { detect } from "../src/cli/theme";
 import { M0_README, ROOT_README, Tree, tempDir, runOn } from "./fixture";

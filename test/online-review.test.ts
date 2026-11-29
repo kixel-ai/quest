@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import type { GitHub } from "../src/github/client";
 import type { Repository } from "../src/core";

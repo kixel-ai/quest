@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { DIRTY, cargoWorkspace, inputFiles, nixSystem, treeFiles, workspaceManifest } from "../src/cli/task-cache";
 import type { ManifestTask } from "../src/core";
@@ -25,7 +25,7 @@ function files(): string {
 	return dir;
 }
 
-test.runIf(posix)("a checkout's files hash the same committed, modified, or untracked", () => {
+test.if(posix)("a checkout's files hash the same committed, modified, or untracked", () => {
 	const untracked = files();
 	const committed = files();
 	execFileSync("git", ["-C", committed, "add", "-A"], { stdio: "ignore" });
@@ -223,7 +223,7 @@ test("a crate reads shared Cargo files and the task's selected files even where 
 	]);
 });
 
-test.runIf(posix)("a file whose bytes differ from its commit's only by Git's filters still changes its id", () => {
+test.if(posix)("a file whose bytes differ from its commit's only by Git's filters still changes its id", () => {
 	const dir = initRepository(tempDir());
 	writeFileSync(join(dir, ".gitattributes"), "*.sh text eol=lf\n");
 	writeFileSync(join(dir, "run.sh"), "#!/bin/sh\n");
@@ -234,7 +234,7 @@ test.runIf(posix)("a file whose bytes differ from its commit's only by Git's fil
 	expect(treeFiles(dir).find(({ path }) => path === "run.sh")!.oid).not.toBe(clean);
 });
 
-test.runIf(posix)("a clean file that checkout writes with CRLF endings counts as its own bytes", () => {
+test.if(posix)("a clean file that checkout writes with CRLF endings counts as its own bytes", () => {
 	const dir = initRepository(tempDir());
 	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
 	writeFileSync(join(dir, ".gitattributes"), "*.sh text\n*.lf text eol=lf\n*.bin -text\n");
@@ -258,28 +258,22 @@ test.runIf(posix)("a clean file that checkout writes with CRLF endings counts as
 	expect(oids()).toEqual(lf);
 });
 
-test.runIf(posix)(
-	"a submodule with uncommitted changes has no id, and an untracked nested repository is left out",
-	() => {
-		const inner = initRepository(tempDir());
-		writeFileSync(join(inner, "file"), "1");
-		execFileSync("git", ["-C", inner, "add", "-A"], { stdio: "ignore" });
-		execFileSync("git", ["-C", inner, "commit", "-q", "-m", "inner"], { stdio: "ignore" });
-		const outer = initRepository(tempDir());
-		execFileSync("git", ["-C", outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "sub"], {
-			stdio: "ignore",
-		});
-		execFileSync("git", ["-C", outer, "commit", "-q", "-m", "outer"], { stdio: "ignore" });
-		expect(treeFiles(outer).map(({ path, mode }) => `${mode} ${path}`)).toEqual([
-			"100644 .gitmodules",
-			"160000 sub",
-		]);
-		writeFileSync(join(outer, "sub", "file"), "2");
-		initRepository(join(outer, "agent"));
-		writeFileSync(join(outer, "agent", "file"), "");
-		expect(treeFiles(outer).map(({ path, oid }) => (path === "sub" ? oid : path))).toEqual([".gitmodules", DIRTY]);
-	},
-);
+test.if(posix)("a submodule with uncommitted changes has no id, and an untracked nested repository is left out", () => {
+	const inner = initRepository(tempDir());
+	writeFileSync(join(inner, "file"), "1");
+	execFileSync("git", ["-C", inner, "add", "-A"], { stdio: "ignore" });
+	execFileSync("git", ["-C", inner, "commit", "-q", "-m", "inner"], { stdio: "ignore" });
+	const outer = initRepository(tempDir());
+	execFileSync("git", ["-C", outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "sub"], {
+		stdio: "ignore",
+	});
+	execFileSync("git", ["-C", outer, "commit", "-q", "-m", "outer"], { stdio: "ignore" });
+	expect(treeFiles(outer).map(({ path, mode }) => `${mode} ${path}`)).toEqual(["100644 .gitmodules", "160000 sub"]);
+	writeFileSync(join(outer, "sub", "file"), "2");
+	initRepository(join(outer, "agent"));
+	writeFileSync(join(outer, "agent", "file"), "");
+	expect(treeFiles(outer).map(({ path, oid }) => (path === "sub" ? oid : path))).toEqual([".gitmodules", DIRTY]);
+});
 
 test("the Nix system names the host's CPU and OS as flakes do", () => {
 	expect(nixSystem("linux", "x64")).toBe("x86_64-linux");
@@ -287,7 +281,7 @@ test("the Nix system names the host's CPU and OS as flakes do", () => {
 	expect(() => nixSystem("win32", "x64")).toThrow("not x64 win32");
 });
 
-test.runIf(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {
+test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {
 	const dir = initRepository(tempDir());
 	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
 	const hash = (bytes: Buffer) =>

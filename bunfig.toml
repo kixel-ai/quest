@@ -3,10 +3,14 @@
 env = false
 
 # Markdown assets (the bundled skills and guide) import as text, at runtime and
-# in `bun build`. vitest.config.ts mirrors this for the test runner.
+# in `bun build` and `bun test`.
 [loader]
 ".md" = "text"
 
 # Scripts run on Bun even when a tool declares a Node shebang.
 [run]
 bun = true
+
+[test]
+# Isolates each test's environment and state, and bounds its CPU (test/preload.ts).
+preload = ["./test/preload.ts"]

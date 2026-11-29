@@ -20,7 +20,7 @@
 		"compile": "bun build src/cli/bin.ts --compile --no-compile-autoload-dotenv --outfile dist/quest",
 		"quest": "bun src/cli/bin.ts",
 		"check": "tsc && tsc -p src/core && tsc -p src/github && prettier --check .",
-		"test": "vitest run",
+		"test": "bun scripts/test.ts",
 		"fix": "prettier --write ."
 	},
 	"dependencies": {
@@ -34,11 +34,11 @@
 		"smol-toml": "1.9.1"
 	},
 	"devDependencies": {
+		"@types/bun": "1.4.5",
 		"@types/mdast": "4.0.4",
 		"@types/node": "26.6.6",
 		"prettier": "3.10.1",
-		"typescript": "7.0.2",
-		"vitest": "5.1.0"
+		"typescript": "7.0.2"
 	},
 	"trustedDependencies": []
 }

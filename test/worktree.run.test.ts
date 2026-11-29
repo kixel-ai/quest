@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { scope } from "../src/cli/gate";
 import { Worktrees } from "../src/cli/worktree";
 import { created, onTerminal, signalled, tempDir } from "./fixture";
@@ -77,7 +77,7 @@ function stopped(pid: number): boolean {
 	}
 }
 
-describe.runIf(process.platform === "linux")("supervised runs under systemd", () => {
+describe.if(process.platform === "linux")("supervised runs under systemd", () => {
 	it("forwards arguments and status, stops orphaned descendants, then releases", async () => {
 		const { dir, home, worktrees, record } = await fixture();
 		const pidFile = join(dir, "orphan");

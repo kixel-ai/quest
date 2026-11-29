@@ -3,7 +3,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { SKILL_DIRS } from "../src/core";
 import { CONTEXT_LIMIT } from "../src/cli/hooks";
@@ -152,7 +152,7 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 	expect(prompt).not.toContain("happens less often");
 	expect(prompt).toMatch(/real bug someone will hit less often/);
 	expect(prompt).toMatch(/a challenge to a decision the base's quest Plan settled/);
-	expect(contextPack("review")).not.toContain("Give the three");
+	expect(contextPack("review").body).not.toContain("Give the three");
 });
 
 /** A fresh approach may redesign what the quest settled, so only the user asks for it, at the prompts that stall on them. */

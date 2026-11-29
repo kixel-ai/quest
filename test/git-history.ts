@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import { afterEach } from "vitest";
+import { afterEach } from "bun:test";
 
 import type { History, TreeEntry } from "../src/core";
 import { tempDir } from "./fixture";

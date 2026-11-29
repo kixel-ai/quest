@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { forgeJson, parseForgeAnswer, parseForgeRequest } from "../src/core";
 import { upstream } from "../src/cli/claims";
@@ -14,19 +14,20 @@ import { GitHubWrites } from "../src/cli/writes";
 import type { GitHubDependencies } from "../src/github/client";
 import { FakeKixelQuest, HEAD, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
 import { tempDir } from "./fixture";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 let kixel: FakeKixelQuest;
 beforeEach(() => {
 	kixel = new FakeKixelQuest();
-	for (const [name, value] of Object.entries(kixelEnv())) vi.stubEnv(name, value);
+	for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
 	// A GitHub call fails the test: none is expected, and no token is set to make one.
-	vi.stubEnv("GH_TOKEN", "");
-	vi.stubEnv("GITHUB_TOKEN", "");
-	vi.stubGlobal("fetch", kixel.fetch);
+	stubEnv("GH_TOKEN", "");
+	stubEnv("GITHUB_TOKEN", "");
+	stubGlobal("fetch", kixel.fetch);
 });
 afterEach(() => {
-	vi.unstubAllEnvs();
-	vi.unstubAllGlobals();
+	unstubAllEnvs();
+	unstubAllGlobals();
 });
 
 async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -153,11 +154,11 @@ describe("a PR on a repository Kixel Quest hosts", () => {
 
 	test("QUEST_FORGE=github cannot reach it, and without a token it names quest login", async () => {
 		const pull = kixel.add({ branch: "feature" });
-		vi.stubEnv("QUEST_FORGE", "github");
+		stubEnv("QUEST_FORGE", "github");
 		const forced = await cli("status", kixel.url(pull.number));
 		expect(forced.stderr).toBe("quest: Kixel Quest hosts example/project, so QUEST_FORGE=github cannot reach it\n");
-		vi.stubEnv("QUEST_FORGE", "");
-		vi.stubEnv("XDG_CONFIG_HOME", tempDir());
+		stubEnv("QUEST_FORGE", "");
+		stubEnv("XDG_CONFIG_HOME", tempDir());
 		const unpaired = await cli("iterate", kixel.url(pull.number));
 		expect(unpaired.code).toBe(1);
 		expect(unpaired.stderr).toBe(

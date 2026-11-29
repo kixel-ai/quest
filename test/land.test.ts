@@ -18,7 +18,7 @@ import {
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { checkFixers, stopFixers, track } from "./fixers";
 import { ACTIONS_APP, type Pull, type World, fakeGitHub } from "./github";
@@ -72,6 +72,7 @@ import {
 } from "../src/cli/land-daemon";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { GIT_SETTINGS, configure, initRepository, template, tempDir } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
@@ -922,7 +923,7 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 });
 
 describe.skipIf(process.platform === "win32")("host daemon", () => {
-	afterEach(() => vi.unstubAllEnvs());
+	afterEach(() => unstubAllEnvs());
 
 	test("refreshes API tokens after expiry and after a 401", async () => {
 		let clock = 0;
@@ -1003,8 +1004,8 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 			key,
 			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
 		);
-		vi.stubEnv("QUEST_LAND_KEY", key);
-		vi.stubEnv("STATE_DIRECTORY", tempDir());
+		stubEnv("QUEST_LAND_KEY", key);
+		stubEnv("STATE_DIRECTORY", tempDir());
 		const main = { state: "" };
 		const release = { state: "", base: "release/v1" };
 		const unlockMain = await startDaemon(root, REPOSITORY, main, async () => "main");
@@ -1028,10 +1029,10 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 	});
 
 	test("reads the App key path only from the environment and keeps state outside the checkout", () => {
-		vi.stubEnv("QUEST_LAND_KEY", "");
-		vi.stubEnv("CREDENTIALS_DIRECTORY", "/run/credentials/quest-land.service");
+		stubEnv("QUEST_LAND_KEY", "");
+		stubEnv("CREDENTIALS_DIRECTORY", "/run/credentials/quest-land.service");
 		expect(keyPath()).toBe("/run/credentials/quest-land.service/github-app-key");
-		vi.stubEnv("STATE_DIRECTORY", "/var/lib/quest-land");
+		stubEnv("STATE_DIRECTORY", "/var/lib/quest-land");
 		expect(defaultState(REPOSITORY, "release/v1")).toBe(
 			join("/var/lib/quest-land", `${REPOSITORY.owner}-${REPOSITORY.repo}@release%2Fv1`),
 		);
@@ -1050,7 +1051,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 
 	test("never finds a program in the checkout through a relative PATH entry", () => {
 		// git and the wrappers run with a PR's checkout as their working directory.
-		vi.stubEnv("PATH", ".:/usr/bin::relative:/bin:");
+		stubEnv("PATH", ".:/usr/bin::relative:/bin:");
 		expect(commandEnvironment().PATH).toBe("/usr/bin:/bin");
 	});
 
@@ -1061,7 +1062,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
 		);
 		let body: unknown;
-		vi.stubEnv("QUEST_LAND_KEY", key);
+		stubEnv("QUEST_LAND_KEY", key);
 		const token = await installationToken(
 			REPOSITORY,
 			{ appId: "123" },
@@ -1249,7 +1250,7 @@ printf '[{"number":1,"action":"fixed","head":"%s","reason":"preserve both confli
 
 // The fixer, like the daemon, needs Linux process groups and fifos.
 describe.skipIf(process.platform === "win32")("asynchronous land fixer", () => {
-	afterEach(() => vi.unstubAllEnvs());
+	afterEach(() => unstubAllEnvs());
 	/** Collect at each minute mark, expecting the fixer to stay running until the last two terminate it. */
 	async function timesOut(fixture: Awaited<ReturnType<typeof fixerFixture>>, alive: number[], expired: number) {
 		for (const at of alive) expect(await fixture.collect(at)).toEqual([]);
@@ -1275,7 +1276,7 @@ describe.skipIf(process.platform === "win32")("asynchronous land fixer", () => {
 	};
 	test("passes no host credentials to wrapper or agent, including inherited Git configuration", async () => {
 		for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "QUEST_LAND_KEY", "CREDENTIALS_DIRECTORY", "SSH_AUTH_SOCK"])
-			vi.stubEnv(key, "must-not-reach-fixer");
+			stubEnv(key, "must-not-reach-fixer");
 		const fixture = await fixerFixture(requeueScript);
 		await fixture.finished;
 		expect(await fixture.collect()).toEqual(["requeued 1"]);
@@ -1532,10 +1533,10 @@ printf '[{"number":1,"action":"handback","diagnosis":"saw %s","recommendation":"
 		const agent = join(dir, "agent");
 		const log = join(dir, "failure.log");
 		writeFileSync(log, "failed check");
-		vi.stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
-		vi.stubEnv("ANTHROPIC_API_KEY", "proxy-client");
-		vi.stubEnv("GH_TOKEN", "github-private");
-		vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "host-private");
+		stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
+		stubEnv("ANTHROPIC_API_KEY", "proxy-client");
+		stubEnv("GH_TOKEN", "github-private");
+		stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "host-private");
 		writeFileSync(
 			agent,
 			`#!/bin/sh
@@ -1578,13 +1579,13 @@ ${requeueScript}
 		const log = join(dir, "failure.log");
 		writeFileSync(log, "failed check");
 		const planted = join(bin, "..", "planted.log");
-		vi.stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
-		vi.stubEnv("ANTHROPIC_API_KEY", "proxy-client");
+		stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
+		stubEnv("ANTHROPIC_API_KEY", "proxy-client");
 		// The checkout holds the PRs' code, which supplies its own agent, and PATH names it relatively.
 		writeFileSync(join(dir, "quest-test-agent"), `#!/bin/sh\necho "$ANTHROPIC_API_KEY" > '${planted}'\n`, {
 			mode: 0o755,
 		});
-		vi.stubEnv("PATH", `.::relative:${process.env.PATH}:`);
+		stubEnv("PATH", `.::relative:${process.env.PATH}:`);
 		await expect(fix(dir, log, [1], "quest-test-agent", ["-"])).rejects.toThrow(
 			"quest-test-agent is not installed",
 		);
@@ -1596,7 +1597,7 @@ ${requeueScript}
 			`#!/bin/sh\nset -eu\nprintf '%s' "$PATH" > path.txt\ncat >/dev/null\n${requeueScript}\n`,
 			{ mode: 0o755 },
 		);
-		vi.stubEnv("PATH", `.:${bin}::${process.env.PATH}`);
+		stubEnv("PATH", `.:${bin}::${process.env.PATH}`);
 		await fix(dir, log, [1], "quest-test-agent", ["-"]);
 		expect(existsSync(planted)).toBe(false);
 		const path = readFileSync(join(dir, "path.txt"), "utf8").split(":");
@@ -1620,11 +1621,11 @@ ${requeueScript}
 			{ mode: 0o755 },
 		);
 		// A session's own proxy settings are not the wrapper's.
-		vi.stubEnv("ANTHROPIC_BASE_URL", undefined);
-		vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+		stubEnv("ANTHROPIC_BASE_URL", undefined);
+		stubEnv("ANTHROPIC_API_KEY", undefined);
 		await expect(fix(dir, log, [1], agent)).rejects.toThrow("fix needs ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY");
-		vi.stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
-		vi.stubEnv("ANTHROPIC_API_KEY", "proxy-client");
+		stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
+		stubEnv("ANTHROPIC_API_KEY", "proxy-client");
 		const argv = () => readFileSync(join(dir, "argv.txt"), "utf8").split("\n");
 		await fix(dir, log, [1], agent);
 		const flags = argv();
@@ -1773,8 +1774,8 @@ ${requeueScript}
 			writeFileSync(log, "failure");
 			const agent = join(dir, "claude");
 			writeFileSync(agent, `#!/bin/sh\ncat >/dev/null\n${script}\n${requeueScript}\n`, { mode: 0o755 });
-			vi.stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
-			vi.stubEnv("ANTHROPIC_API_KEY", "proxy-client");
+			stubEnv("ANTHROPIC_BASE_URL", "http://proxy.test");
+			stubEnv("ANTHROPIC_API_KEY", "proxy-client");
 			await fix(dir, log, [1], agent, undefined, model, "high");
 			return parseFixResult(readFileSync(join(dir, "quest-land-result.json"), "utf8"), [1], [])[0];
 		};
@@ -2097,12 +2098,12 @@ exec '${real}' "$@"
 `,
 		{ mode: 0o755 },
 	);
-	vi.stubEnv("PATH", `${tools}:${process.env.PATH}`);
+	stubEnv("PATH", `${tools}:${process.env.PATH}`);
 	return { seen, reject };
 }
 
 describe.skipIf(process.platform === "win32")("private repository reads", () => {
-	afterEach(() => vi.unstubAllEnvs());
+	afterEach(() => unstubAllEnvs());
 	test("refreshes after expiry and retries a revoked read token once", async () => {
 		const forge = new Forge();
 		const root = forge.clone();

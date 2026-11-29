@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { claims, openDrafts, target } from "../src/cli/claims";
 import { githubRepository, readRemote, remoteRepository } from "../src/cli/github";
@@ -22,6 +22,7 @@ import { Worktrees } from "../src/cli/worktree";
 import { ago } from "../src/github/hold";
 import { EPIC_README, GIT_SETTINGS, TWO, Tree, configure, initRepository, template, tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, kixelEnv } from "./kixel-fakes";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 const ONE = "quest/m0/epic/one.md";
 const BRANCH = "quest/m0/epic/one";
@@ -30,7 +31,7 @@ const FORK = "https://github.com/me/project.git";
 
 // Claims from a default-branch checkout add a worktree, so keep their registry out of the user's.
 beforeEach(() => {
-	vi.stubEnv("QUEST_WORKTREE_HOME", tempDir());
+	stubEnv("QUEST_WORKTREE_HOME", tempDir());
 });
 
 /** Where a claim from `work`, on the default branch, puts the worktree for `BRANCH`. */
@@ -755,16 +756,16 @@ describe("start on Kixel Quest", () => {
 	/** A clone whose origin is on the fake Kixel Quest, reaching a bare repository, with GitHub out of reach. */
 	function hosted(): { bare: string; work: string; kixel: FakeKixelQuest } {
 		const kixel = new FakeKixelQuest();
-		for (const [name, value] of Object.entries(kixelEnv())) vi.stubEnv(name, value);
-		vi.stubEnv("GH_TOKEN", "");
-		vi.stubEnv("GITHUB_TOKEN", "");
-		vi.stubGlobal("fetch", kixel.fetch);
+		for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
+		stubEnv("GH_TOKEN", "");
+		stubEnv("GITHUB_TOKEN", "");
+		stubGlobal("fetch", kixel.fetch);
 		const bare = upstream();
 		return { bare, work: clone(REMOTE, { [REMOTE]: bare }), kixel };
 	}
 	afterEach(() => {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	});
 
 	test("claims with a draft PR there, refuses a second claim, and releases it", async () => {
@@ -815,9 +816,9 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		kixel.served = ["example/project"];
 		const github = new FakeGitHub();
 		const asked: string[] = [];
-		for (const [name, value] of Object.entries(kixelEnv())) vi.stubEnv(name, value);
-		vi.stubEnv("GH_TOKEN", "person");
-		vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+		for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
+		stubEnv("GH_TOKEN", "person");
+		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
 			if (url.origin === KIXEL) return kixel.fetch(input, init);
 			asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
@@ -827,8 +828,8 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		return { bare, work: clone(UPSTREAM, { [UPSTREAM]: bare }), kixel, github, asked };
 	}
 	afterEach(() => {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	});
 
 	test("claims and releases on open-PR lists from the forge, never a GitHub list or a minted token", async () => {
@@ -888,7 +889,7 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		const { work, kixel } = served();
 		kixel.fail = { status: 429, error: "read budget spent", call: "pulls", retryAfter: "90" };
 		const served_ = globalThis.fetch;
-		vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
+		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
 			init?.method === "PATCH"
 				? Response.json({ message: "Validation Failed" }, { status: 422 })
 				: served_(input, init),
@@ -1073,8 +1074,8 @@ test("waiting lists a draft's items under its URL, ranked as the quest it carrie
 	github.open("example/project", "quest/m0/epic/two", "example/project", {
 		body: "Work.\n\n## Waiting\n\n- Maintainer: pick a name.\n",
 	});
-	vi.stubEnv("GH_TOKEN", "token");
-	vi.stubGlobal("fetch", github.deps().fetch);
+	stubEnv("GH_TOKEN", "token");
+	stubGlobal("fetch", github.deps().fetch);
 	try {
 		expect(await cli("--root", work, "waiting")).toEqual({
 			code: 0,
@@ -1084,8 +1085,8 @@ test("waiting lists a draft's items under its URL, ranked as the quest it carrie
 			stderr: "",
 		});
 	} finally {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	}
 });
 

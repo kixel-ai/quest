@@ -1,7 +1,7 @@
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { createHash } from "node:crypto";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, mock, test } from "bun:test";
 
 import type { GitHubDependencies, ObjectValue } from "../src/github/client";
 import { finish, land, release, take } from "../src/cli/hold";
@@ -10,10 +10,12 @@ import { reviewTarget } from "../src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import { type Output, main } from "../src/cli/main";
 import { Refusal } from "../src/core";
+import * as landedModule from "../src/cli/landed";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 // `quest merge` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
-vi.mock("../src/cli/landed", async (original) => ({
-	...(await original<typeof import("../src/cli/landed")>()),
+mock.module("../src/cli/landed", () => ({
+	...landedModule,
 	landingCheck: () => async () => [],
 }));
 
@@ -793,8 +795,8 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.allowAutoMerge = false;
 		pull.mergeState = "CLEAN";
-		vi.stubEnv("GH_TOKEN", "token");
-		vi.stubGlobal("fetch", pull.deps().fetch);
+		stubEnv("GH_TOKEN", "token");
+		stubGlobal("fetch", pull.deps().fetch);
 		try {
 			let stdout = "";
 			expect(
@@ -806,8 +808,8 @@ describe("merge --land", () => {
 			expect(pull.writes).toEqual([`mergePullRequest ${HEAD} MERGE`]);
 			expect(stdout).toBe("");
 		} finally {
-			vi.unstubAllEnvs();
-			vi.unstubAllGlobals();
+			unstubAllEnvs();
+			unstubAllGlobals();
 		}
 	});
 
@@ -1116,8 +1118,8 @@ describe("arguments", () => {
 // process.stdout.write returns a boolean; printing the token once made it the exit code.
 test("iterate and release exit 0 when stdout returns a value", async () => {
 	const pull = new FakePull();
-	vi.stubEnv("GH_TOKEN", "token");
-	vi.stubGlobal("fetch", pull.deps().fetch);
+	stubEnv("GH_TOKEN", "token");
+	stubGlobal("fetch", pull.deps().fetch);
 	try {
 		let stdout = "";
 		const out = { stdout: (text: string) => ((stdout += text), true), stderr: () => true } as Output;
@@ -1127,8 +1129,8 @@ test("iterate and release exit 0 when stdout returns a value", async () => {
 		expect(await main(["release", URL_, token], out)).toBe(0);
 		expect(pull.labels).toEqual([]);
 	} finally {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	}
 });
 

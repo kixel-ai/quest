@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test } from "bun:test";
 
 import { type Asked, REVIEWS, explores, fill, higher, reviewLevel, weaker } from "../src/cli/models";
 import {
@@ -75,9 +75,10 @@ import {
 	setup,
 	write,
 } from "./review-fakes";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
-	vi.unstubAllEnvs();
+	unstubAllEnvs();
 });
 
 test("review levels move the size by risk, and their ladders fill seats left to right from the models that can run", () => {
@@ -322,7 +323,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 
 fakes("a quest branch is reviewed at its quest's size on the base, which its own change cannot lower", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes a quest." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes a quest." }));
 	git(s.repo, "checkout", "-q", "main");
 	write(s.repo, "quest/m0/big.md", "# [L] Big\n\n## Goal\n\nBig.\n");
 	git(s.repo, "add", ".");
@@ -417,14 +418,14 @@ fakes("a missing or logged-out reviewer CLI with no reviewer after it is an outa
 	const only = join(s.bin, "..", "git-only");
 	mkdirSync(only);
 	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	vi.stubEnv("PATH", only);
+	stubEnv("PATH", only);
 	const missing = await quest("--root", s.repo, "review");
 	expect(missing.code).toBe(3);
 	expect(missing.stderr).toContain("codex is not installed");
 
 	const t = setup();
 	await classified(t);
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", t.repo, "review");
 	expect(out.code).toBe(3);
 	expect(out.stderr).toContain(CODEX_LOGGED_OUT);
@@ -447,8 +448,8 @@ fakes.each([
 	async (host, variable, flag, value, message) => {
 		const s = setup(host);
 		await classified(s);
-		vi.stubEnv(variable, "/work");
-		vi.stubEnv(flag, value);
+		stubEnv(variable, "/work");
+		stubEnv(flag, value);
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code, result.stderr).toBe(3);
 		expect(result.stderr).toContain(message);
@@ -466,7 +467,7 @@ fakes.each([
 	async (host, variant, message) => {
 		const s = setup(host);
 		await classified(s);
-		vi.stubEnv("FAKE_REJECTED", variant);
+		stubEnv("FAKE_REJECTED", variant);
 		const result = await quest("--root", s.repo, "review");
 		expect(result.stderr).toContain(message);
 		expect(result.code).toBe(3);
@@ -489,7 +490,7 @@ const codexReset = new Date(2026, 10, 5, 15, 15).toISOString().replace(".000Z", 
 
 // One test per case: each runs two full reviews, and all four in one test outran its timeout on loaded runners.
 // Each model's limit falls through to the next, Codex's and Claude's alike, until none is left.
-fakes.for([
+fakes.each([
 	[
 		"reset",
 		`too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), claude-opus-5-5 high (claude hit its usage limit; resets 2030-03-17T17:46:40Z)`,
@@ -500,14 +501,14 @@ fakes.for([
 	],
 ] as const)(
 	"a usage limit with no reviewer left exits 3 with its reset, and records no round (%s)",
-	async ([variant, message]) => {
+	async (variant, message) => {
 		const s = setup();
-		vi.stubEnv("FAKE_LIMITED", variant);
+		stubEnv("FAKE_LIMITED", variant);
 		const result = await quest("--root", s.repo, "review");
 		expect(result.stderr).toBe(`error: ${message}\n`);
 		expect(result.code).toBe(3);
 		expect(result.stdout).toBe("");
-		vi.stubEnv("FAKE_LIMITED", undefined);
+		stubEnv("FAKE_LIMITED", undefined);
 		// No round was recorded, so the next one needs no responses.
 		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	},
@@ -519,8 +520,8 @@ const CLAUDE_REVIEWS = ["--exclude-model", "gpt-6.2-sol"];
 
 fakes("a reviewer's first turn that hit its usage limit after its session opened is still queued", async () => {
 	const s = setup(null);
-	vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-	vi.stubEnv("FAKE_LIMITED", "reset");
+	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	stubEnv("FAKE_LIMITED", "reset");
 	const queued: { harness: string; session: string }[] = [];
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
 	// Sol's session spent tokens before the limit ended its turn, and Opus then answered in its place.
@@ -533,15 +534,15 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, []);
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	// Sol hits its limit after opening thread-1, once Claude's review turn is running.
-	vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-	vi.stubEnv("FAKE_LIMITED", "reset");
+	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	stubEnv("FAKE_LIMITED", "reset");
 	// Without agy, Neon cannot stand in for Sol, so the limit ends the run.
 	rmSync(join(s.bin, "agy"));
 	const started = join(s.bin, "..", "claude-turn");
 	execFileSync("mkfifo", [started]);
-	vi.stubEnv("FAKE_HANG_CLAUDE", started);
+	stubEnv("FAKE_HANG_CLAUDE", started);
 	const queued: { harness: string; session: string }[] = [];
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
 	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
@@ -553,15 +554,15 @@ fakes("a seat cancelled by its sibling's usage limit still queues the session it
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, []);
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	// Opus hits its limit on its findings turn, once Sol has opened its thread and while its first turn is still running.
-	vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
-	vi.stubEnv("FAKE_LIMITED", "reset");
+	stubEnv("FAKE_FAILS", "claude-opus-5-5");
+	stubEnv("FAKE_LIMITED", "reset");
 	// Without agy, Neon cannot stand in for Opus, so the limit ends the run.
 	rmSync(join(s.bin, "agy"));
 	const opened = join(s.bin, "..", "codex-thread");
 	execFileSync("mkfifo", [opened]);
-	vi.stubEnv("FAKE_HANG_CODEX", opened);
+	stubEnv("FAKE_HANG_CODEX", opened);
 	const queued: { harness: string; session: string }[] = [];
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
 	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
@@ -569,8 +570,8 @@ fakes("a seat cancelled by its sibling's usage limit still queues the session it
 
 fakes("a reviewer at its usage limit passes the round to the next eligible one, and the record names it", async () => {
 	const s = setup(null);
-	vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-	vi.stubEnv("FAKE_LIMITED", "reset");
+	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	stubEnv("FAKE_LIMITED", "reset");
 	const plain = await quest("--root", s.repo, "review");
 	expect(plain.code, plain.stderr).toBe(0);
 	expect(plain.stdout).toContain(`\nskipped codex gpt-6.2-sol xhigh usage limit, resets ${codexReset}\n`);
@@ -580,7 +581,7 @@ fakes("a reviewer at its usage limit passes the round to the next eligible one, 
 	expect(turns.filter((c) => c.argv.join(" ").includes("claude-opus-5-5"))).toHaveLength(2);
 
 	// The responses answer Opus's finding, which Sol settles once it is back, as a replaced reviewer's.
-	vi.stubEnv("FAKE_LIMITED", undefined);
+	stubEnv("FAKE_LIMITED", undefined);
 	const responses = join(s.bin, "..", "responses.md");
 	writeFileSync(responses, "1. Fixed: the average divides by the count.\n");
 	write(s.repo, "src/lib.ts", "export const x = 3;\n");
@@ -600,7 +601,7 @@ fakes("a reviewer CLI that is not installed passes the round to the next eligibl
 	mkdirSync(only);
 	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
 	symlinkSync(join(s.bin, "claude"), join(only, "claude"));
-	vi.stubEnv("PATH", only);
+	stubEnv("PATH", only);
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("\nskipped codex gpt-6.2-sol xhigh not installed\n");
@@ -614,8 +615,8 @@ fakes.each([
 ])("a reviewer named with %s %s never falls through", async (flag, value) => {
 	const s = setup(null);
 	await classified(s);
-	vi.stubEnv("FAKE_FAILS", "codex");
-	vi.stubEnv("FAKE_LIMITED", "reset");
+	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_LIMITED", "reset");
 	const result = await quest("--root", s.repo, "review", ...OPUS_WROTE, flag, value);
 	expect(result.stderr).toBe(`error: codex hit its usage limit; resets ${codexReset}\n`);
 	expect(result.code).toBe(3);
@@ -625,7 +626,7 @@ fakes.each([
 fakes("a failed turn whose reply only quotes a usage limit is no limit, so no other reviewer runs", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("FAKE_QUOTED", "1");
+	stubEnv("FAKE_QUOTED", "1");
 	const result = await quest("--root", s.repo, "review", ...CLAUDE_REVIEWS);
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("claude failed with exit status 1");
@@ -635,20 +636,20 @@ fakes("a failed turn whose reply only quotes a usage limit is no limit, so no ot
 fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the pool's usage limit", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv("CODEX_API_KEY", "proxy-key");
-	vi.stubEnv("FAKE_LIMITED", "retried");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_API_KEY", "proxy-key");
+	stubEnv("FAKE_LIMITED", "retried");
 	// From the provider itself, giving up on a 429 may be a brief throttle, so it is no limit.
 	const direct = await quest("--root", s.repo, "review");
 	expect(direct.code).toBe(1);
 	expect(direct.stderr).toContain("exceeded retry limit, last status: 429");
-	vi.stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	const pooled = await quest("--root", s.repo, "review");
 	expect(pooled.stderr).toBe(
 		"error: too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown), claude-opus-5-5 high (claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`)\n",
 	);
 	expect(pooled.code).toBe(3);
-	vi.stubEnv("FAKE_LIMITED", undefined);
+	stubEnv("FAKE_LIMITED", undefined);
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	// Codex reads no OPENAI_BASE_URL itself, so the review sets its openai_base_url.
 	for (const call of s
@@ -668,12 +669,12 @@ fakes.each([
 	async (loggedOut, blank) => {
 		const s = setup();
 		await classified(s);
-		vi.stubEnv("FAKE_LOGGED_OUT", loggedOut);
-		vi.stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-		vi.stubEnv("CODEX_API_KEY", blank);
-		vi.stubEnv("CODEX_ACCESS_TOKEN", blank);
+		stubEnv("FAKE_LOGGED_OUT", loggedOut);
+		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+		stubEnv("CODEX_API_KEY", blank);
+		stubEnv("CODEX_ACCESS_TOKEN", blank);
 		// OpenAI's own key is no credential Codex reads.
-		vi.stubEnv("OPENAI_API_KEY", "openai-key");
+		stubEnv("OPENAI_API_KEY", "openai-key");
 		const result = await quest("--root", s.repo, "review", "--harness", "codex");
 		expect(result.code).toBe(3);
 		expect(result.stderr).toContain(
@@ -692,8 +693,8 @@ fakes.each([
 ])("a gateway's %s wins over Codex's stored login, which its status check never needs", async (name, value) => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-	vi.stubEnv(name, value);
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv(name, value);
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
@@ -707,9 +708,9 @@ fakes.each([
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-	vi.stubEnv("CODEX_API_KEY", "gateway-key");
-	vi.stubEnv("FAKE_REJECTED", "turn");
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	stubEnv("FAKE_REJECTED", "turn");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain(
@@ -720,9 +721,9 @@ fakes("a gateway that rejects Codex's key names the key and the gateway", async 
 fakes("a reviewer with no stored login reviews with the credential its CLI reads from the environment", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv("CODEX_API_KEY", "codex-key");
-	vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
 	const codex = await quest("--root", s.repo, "review");
 	expect(codex.stderr).toBe("");
 	expect(codex.code).toBe(0);
@@ -735,10 +736,10 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 
 	const t = setup();
 	await classified(t);
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-	vi.stubEnv("CODEX_API_KEY", "codex-key");
-	vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
 	const claude = await quest("--root", t.repo, "review", "--harness", "claude");
 	expect(claude.stderr).toBe("");
 	expect(claude.code).toBe(0);
@@ -753,7 +754,7 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 fakes("an abort stops the reviewer's turn and records no round", async () => {
 	const s = setup();
 	const pid = join(s.bin, "..", "codex.pid");
-	vi.stubEnv("FAKE_HANG", pid);
+	stubEnv("FAKE_HANG", pid);
 	const controller = new AbortController();
 	const round = review({ root: s.repo, signal: controller.signal }, { env: process.env, queue: () => {} });
 	while (!existsSync(pid)) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -766,7 +767,7 @@ fakes("an abort stops the reviewer's turn and records no round", async () => {
 
 fakes("a stored login wins over an environment credential, so a shell's key never changes the billing", async () => {
 	const s = setup();
-	vi.stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
 	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
 	for (const call of s.calls()) expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
 });
@@ -774,9 +775,9 @@ fakes("a stored login wins over an environment credential, so a shell's key neve
 fakes("an environment credential the API rejects is named in the error", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv("CODEX_API_KEY", "codex-key");
-	vi.stubEnv("FAKE_REJECTED", "turn");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("FAKE_REJECTED", "turn");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain("codex rejected CODEX_API_KEY; replace it, or run `codex login`");
@@ -785,8 +786,8 @@ fakes("an environment credential the API rejects is named in the error", async (
 fakes("a stored login the API rejects names the credential quest review strips beside it", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-	vi.stubEnv("FAKE_REJECTED", "status");
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("FAKE_REJECTED", "status");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain(
@@ -799,19 +800,19 @@ fakes.each([
 	["over a stored login", undefined],
 ])("Claude keeps a gateway's URL, token, and headers %s, in every round", async (_, loggedOut) => {
 	const s = setup();
-	vi.stubEnv("FAKE_LOGGED_OUT", loggedOut);
-	vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
-	vi.stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
-	vi.stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review");
+	stubEnv("FAKE_LOGGED_OUT", loggedOut);
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review");
 	// Neither routes anything, nor changes the reviewer's plugins, model, or account.
-	vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "");
-	vi.stubEnv("CLAUDE_CODE_PLUGIN_DIRS", "/untrusted/plugins");
-	vi.stubEnv("CLAUDE_CODE_EFFORT_LEVEL", "max");
-	vi.stubEnv("ANTHROPIC_MODEL", "parent-model");
-	vi.stubEnv("CODEX_API_KEY", "other-provider-key");
-	vi.stubEnv("OPENAI_API_KEY", "other-provider-key");
-	vi.stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "secret-manager-token");
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "");
+	stubEnv("CLAUDE_CODE_PLUGIN_DIRS", "/untrusted/plugins");
+	stubEnv("CLAUDE_CODE_EFFORT_LEVEL", "max");
+	stubEnv("ANTHROPIC_MODEL", "parent-model");
+	stubEnv("CODEX_API_KEY", "other-provider-key");
+	stubEnv("OPENAI_API_KEY", "other-provider-key");
+	stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "secret-manager-token");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
 	expect(first.code, first.stderr).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
@@ -855,13 +856,13 @@ fakes.each([
 	async (loggedOut, blank) => {
 		const s = setup();
 		await classified(s);
-		vi.stubEnv("FAKE_LOGGED_OUT", loggedOut);
-		vi.stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-		vi.stubEnv("ANTHROPIC_API_KEY", blank);
-		vi.stubEnv("ANTHROPIC_AUTH_TOKEN", blank);
+		stubEnv("FAKE_LOGGED_OUT", loggedOut);
+		stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+		stubEnv("ANTHROPIC_API_KEY", blank);
+		stubEnv("ANTHROPIC_AUTH_TOKEN", blank);
 		// A tenant header and a login token give the gateway no credential of its own.
-		vi.stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\nX-Authorization: no");
-		vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-login");
+		stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\nX-Authorization: no");
+		stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-login");
 		const result = await quest("--root", s.repo, "review", "--harness", "claude");
 		expect(result.code).toBe(3);
 		expect(result.stderr).toContain(
@@ -876,8 +877,8 @@ fakes.each([
 
 fakes("an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's credential", async () => {
 	const s = setup();
-	vi.stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-	vi.stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\r\n  authorization :  Bearer gateway");
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\r\n  authorization :  Bearer gateway");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
@@ -889,8 +890,8 @@ fakes("an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's cred
 
 fakes("a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway credential", async () => {
 	const s = setup();
-	vi.stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-	vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	for (const call of s.calls()) expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("1");
@@ -898,11 +899,11 @@ fakes("a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway crede
 
 fakes("a host-managed provider is dropped, and the review runs on the stored login", async () => {
 	const s = setup();
-	vi.stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
-	vi.stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
-	vi.stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Host: t3");
-	vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
-	vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Host: t3");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
@@ -922,10 +923,10 @@ fakes("a host-managed provider is dropped, and the review runs on the stored log
 fakes("a host-managed provider with no stored login fails as logged out", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "true");
-	vi.stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
-	vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "true");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain(
@@ -939,9 +940,9 @@ fakes("a host-managed provider with no stored login fails as logged out", async 
 fakes("a gateway credential the API rejects is named with the gateway", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
-	vi.stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-	vi.stubEnv("FAKE_REJECTED", "status");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("FAKE_REJECTED", "status");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain(
@@ -951,9 +952,9 @@ fakes("a gateway credential the API rejects is named with the gateway", async ()
 
 fakes.each(["0", "false", ""])("a provider switch set to %j routes nothing", async (value) => {
 	const s = setup();
-	vi.stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-	vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", value);
-	vi.stubEnv("CLAUDE_CODE_USE_VERTEX", value);
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", value);
+	stubEnv("CLAUDE_CODE_USE_VERTEX", value);
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
@@ -974,11 +975,11 @@ fakes.each([
 	["ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_GOOGLE_CLOUD_LOCATION"],
 ])("Claude keeps the %s provider switch with its %s and skip-auth setting", async (provider, endpoint) => {
 	const s = setup();
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv(`CLAUDE_CODE_USE_${provider}`, "1");
-	vi.stubEnv(`CLAUDE_CODE_SKIP_${provider}_AUTH`, "1");
-	vi.stubEnv(endpoint, "https://provider.example");
-	vi.stubEnv("ANTHROPIC_MODEL", "parent-model");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv(`CLAUDE_CODE_USE_${provider}`, "1");
+	stubEnv(`CLAUDE_CODE_SKIP_${provider}_AUTH`, "1");
+	stubEnv(endpoint, "https://provider.example");
+	stubEnv("ANTHROPIC_MODEL", "parent-model");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
@@ -994,7 +995,7 @@ const PROVIDER_KEYS = ["ANTHROPIC_AWS_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY", "AN
 
 fakes("Claude gets no provider key over a stored login with no gateway or provider set", async () => {
 	const s = setup();
-	for (const key of PROVIDER_KEYS) vi.stubEnv(key, "provider-key");
+	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
 	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
 	expect(s.calls().length).toBeGreaterThan(1);
 	for (const call of s.calls()) for (const key of PROVIDER_KEYS) expect(call.env[key], key).toBeUndefined();
@@ -1003,8 +1004,8 @@ fakes("Claude gets no provider key over a stored login with no gateway or provid
 fakes("a provider's keys alone are no login, so the review stops before it starts", async () => {
 	const s = setup();
 	await classified(s);
-	for (const key of PROVIDER_KEYS) vi.stubEnv(key, "provider-key");
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
+	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
+	stubEnv("FAKE_LOGGED_OUT", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain("claude is not logged in");
@@ -1014,8 +1015,8 @@ fakes("a provider's keys alone are no login, so the review stops before it start
 
 fakes("Claude gets a provider's keys while the provider is set", async () => {
 	const s = setup();
-	for (const key of PROVIDER_KEYS) vi.stubEnv(key, "provider-key");
-	vi.stubEnv("CLAUDE_CODE_USE_FOUNDRY", "1");
+	for (const key of PROVIDER_KEYS) stubEnv(key, "provider-key");
+	stubEnv("CLAUDE_CODE_USE_FOUNDRY", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code, result.stderr).toBe(0);
 	for (const call of s.calls()) for (const key of PROVIDER_KEYS) expect(call.env[key], key).toBe("provider-key");
@@ -1024,8 +1025,8 @@ fakes("Claude gets a provider's keys while the provider is set", async () => {
 fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a stored login", async () => {
 	const s = setup();
 	await classified(s);
-	vi.stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
-	vi.stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
+	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
+	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	for (const call of s.calls()) {
 		expect(call.env.CODEX_CA_CERTIFICATE).toBe("/etc/gateway-ca.pem");
@@ -1034,10 +1035,10 @@ fakes("Codex keeps CODEX_CA_CERTIFICATE always, and CODEX_ACCESS_TOKEN without a
 
 	const t = setup();
 	await classified(t);
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
-	vi.stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
-	vi.stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_CA_CERTIFICATE", "/etc/gateway-ca.pem");
+	stubEnv("CODEX_ACCESS_TOKEN", "agent-identity");
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
 	const result = await quest("--root", t.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(t.calls().length).toBeGreaterThan(1);
@@ -1059,7 +1060,7 @@ fakes("the reviewer CLI is found on PATH, never in the checkout it reviews", asy
 		}
 		git(s.repo, "add", ".");
 		git(s.repo, "commit", "-qm", "plant");
-		vi.stubEnv("PATH", `.::relative:${s.bin}:${process.env.PATH}:`);
+		stubEnv("PATH", `.::relative:${s.bin}:${process.env.PATH}:`);
 		const result = await quest("--root", s.repo, "review", "--harness", harness);
 		expect(result.stderr).toBe("");
 		expect(result.code).toBe(0);
@@ -1105,7 +1106,7 @@ fakes("a detached checkout queues each session with the branch --branch names an
 	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, []);
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes one constant." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes one constant." }));
 	git(s.repo, "checkout", "-q", "--detach");
 	const queued: Started[] = [];
 	await review({ root: s.repo, branch: "feature" }, { env: process.env, queue: (session) => queued.push(session) });
@@ -1420,7 +1421,7 @@ fakes("a later round resumes the session with the new head and the author's resp
 	git(s.repo, "commit", "-qam", "fix");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const later = await quest("--root", s.repo, "review", "--responses", responses);
 	expect(later.code, later.stderr).toBe(0);
 	expect(later.stdout).toContain("round 2\n");
@@ -1486,7 +1487,7 @@ fakes.each([
 	"anything but the head changing, such as %s, starts a new session that reviews it all",
 	async (_, change) => {
 		const s = setup();
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		// The branch merges a base ahead of main, which the first round reviews against.
 		git(s.repo, "checkout", "-qb", "next", "main");
 		write(s.repo, "notes.md", "next\n");
@@ -1510,7 +1511,7 @@ fakes.each([
 
 fakes("a base that moved on keeps the session, which checks only what changed", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	moveBase(s.repo, (dir) => write(dir, "notes.md", "new\n"));
 	git(s.repo, "merge", "-q", "--no-edit", "origin/main");
@@ -1575,9 +1576,9 @@ function onGitHub(
 		clone_url: `https://github.com/${login}/widget.git`,
 		ssh_url: `git@github.com:${login}/widget.git`,
 	});
-	vi.stubEnv("GH_TOKEN", "token");
-	vi.stubEnv("QUEST_FORGE", "github");
-	vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+	stubEnv("GH_TOKEN", "token");
+	stubEnv("QUEST_FORGE", "github");
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
 		if (url.origin === KIXEL) {
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
@@ -1644,7 +1645,7 @@ fakes(
 		].join("\r\n");
 		const pull = { number: 7, body };
 		const writes = onGitHub(s.repo, [pull]);
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 		try {
 			const first = await quest("--root", s.repo, "review");
 			expect(first.stderr).toBe(OVERRIDDEN);
@@ -1717,8 +1718,8 @@ fakes(
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
-			vi.stubEnv("FAKE_DISPOSITION", "refuted");
-			vi.stubEnv(
+			stubEnv("FAKE_DISPOSITION", "refuted");
+			stubEnv(
 				"FAKE_REPLY",
 				JSON.stringify({
 					score: 9,
@@ -1775,7 +1776,7 @@ fakes(
 			const calls = s.calls().length;
 			// A token that cannot push records no acceptance, so nothing is posted and the run fails.
 			const github = globalThis.fetch;
-			vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const path = new URL(input).pathname;
 				if (path.includes("/statuses/")) return new Response('{"message":"Not Found"}', { status: 404 });
 				const response = await github(input, init);
@@ -1790,7 +1791,7 @@ fakes(
 			expect(writes.posts).toHaveLength(2);
 			// Nor does the branch remember its findings as accepted, which a later reviewer would then omit.
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
-			vi.stubGlobal("fetch", github);
+			stubGlobal("fetch", github);
 			const accepted = await quest("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(s.calls()).toHaveLength(calls);
@@ -1825,7 +1826,7 @@ fakes(
 			expect(writes).toHaveLength(0);
 			expect(pull.body).toBe(body);
 		} finally {
-			vi.unstubAllGlobals();
+			unstubAllGlobals();
 		}
 	},
 );
@@ -1917,8 +1918,8 @@ agyFakes(
 		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
 		try {
 			// Sol is at its limit, so Opus takes the first seat and Neon the second.
-			vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-			vi.stubEnv("FAKE_LIMITED", "reset");
+			stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+			stubEnv("FAKE_LIMITED", "reset");
 			const sol = await quest("--root", s.repo, "review");
 			expect(sol.code, sol.stderr).toBe(0);
 			expect(sol.stdout).toContain(`\nskipped codex gpt-6.2-sol xhigh usage limit, resets ${codexReset}\n`);
@@ -1927,8 +1928,8 @@ agyFakes(
 				"reviewer agy gemini-4-neon high second",
 			]);
 			// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, then runs again beside Neon.
-			vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
-			vi.stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
+			stubEnv("FAKE_FAILS", "claude-opus-5-5");
+			stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
 			const before = s.calls().length;
 			const opusOut = await quest("--root", s.repo, "review", "--new");
 			expect(opusOut.code, opusOut.stderr).toBe(0);
@@ -1943,23 +1944,23 @@ agyFakes(
 				.filter((c) => effortOf(c) !== null && c.argv[c.argv.indexOf("--model") + 1] === "claude-opus-5-5");
 			expect(opus).toHaveLength(2);
 			// With Sol and Neon both at their limits, Opus alone cannot fill level L's two seats.
-			vi.stubEnv("FAKE_HANG", undefined);
-			vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol,agy");
+			stubEnv("FAKE_HANG", undefined);
+			stubEnv("FAKE_FAILS", "gpt-6.2-sol,agy");
 			const out = await quest("--root", s.repo, "review", "--new");
 			expect(out.stderr).toBe(
 				`error: too few level L reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), gemini-4-neon high (agy hit its usage limit; resets 2030-03-17T17:46:40Z)\n`,
 			);
 			expect(out.code).toBe(3);
 		} finally {
-			vi.unstubAllGlobals();
+			unstubAllGlobals();
 		}
 	},
 );
 
 fakes("a branch's level holds for its work, and a later PR from a branch of the same name starts over", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const deps = (number: number) => ({
 		env: process.env,
 		queue: () => {},
@@ -1982,11 +1983,11 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	expect(await at("XS", 9)).toBe("S");
 	// A remainder PR drops the reviewers of the one before it, open findings included, rather than asking it to settle
 	// them.
-	vi.stubEnv("FAKE_REPLY", undefined);
+	stubEnv("FAKE_REPLY", undefined);
 	restart(4);
 	expect((await review({ root: s.repo, size: "L" }, deps(10))).rounds.map((r) => r.findings.length)).toEqual([1, 1]);
 	restart(5);
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const next = await review({ root: s.repo, size: "S" }, deps(11));
 	expect(next.level).toBe("S");
 	expect(next.rounds.map((r) => r.round)).toEqual([1]);
@@ -1998,8 +1999,8 @@ fakes(
 	"before its PR opens, a branch keeps its level, and a later PR once the base holds its head starts over",
 	async () => {
 		const s = setup();
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		// A checkout's own build names its PR through `identify`; with none, no PR is open yet.
 		const at = async (size: Size, number?: number) =>
 			(
@@ -2036,8 +2037,8 @@ fakes(
 
 fakes("a PR claims the branch's state from before it opened only when its head continues it", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const at = async (size: Size, number?: number) =>
 		(
 			await review(
@@ -2068,8 +2069,8 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 
 fakes("--new starts over from a branch's review the PR's head does not continue", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	expect((await review({ root: s.repo, size: "L" }, { env: process.env, queue: () => {} })).level).toBe("L");
 	git(s.repo, "reset", "-q", "--hard", "origin/main");
 	write(s.repo, "src/lib.ts", "export const x = 9;\n");
@@ -2084,7 +2085,7 @@ fakes("--new starts over from a branch's review the PR's head does not continue"
 
 fakes("a second seat's open findings send a --harness run back to a run of the level's reviewers", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	const first = await quest("--root", s.repo, "review", "--size", "M");
 	expect(first.code, first.stderr).toBe(0);
 	expect(reviewersOf(first.stdout)).toEqual([
@@ -2113,8 +2114,8 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 
 agyFakes("a Neon refused an action twice passes its XL seat to Sol", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	vi.stubEnv("FAKE_DENY", "always");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_DENY", "always");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium denied\n");
@@ -2133,7 +2134,7 @@ agyFakes(
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 		try {
 			const first = await quest("--root", s.repo, "review", "--size", "L");
 			expect(first.code, first.stderr).toBe(0);
@@ -2173,7 +2174,7 @@ agyFakes(
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
-			vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 			const before = s.calls().length;
 			const settled = await quest(
 				"--root",
@@ -2203,7 +2204,7 @@ agyFakes(
 			);
 			expect(later!.workspace!["diff-2.diff"]).toContain("+export const x = 4;");
 		} finally {
-			vi.unstubAllGlobals();
+			unstubAllGlobals();
 		}
 	},
 	20_000,
@@ -2213,9 +2214,9 @@ agyFakes(
 	"a Neon that cannot run passes its XL seat to Sol, and too few left to fill the seats is an outage",
 	async () => {
 		const s = setup();
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-		vi.stubEnv("FAKE_FAILS", "agy");
-		vi.stubEnv("FAKE_LOGGED_OUT", "1");
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+		stubEnv("FAKE_FAILS", "agy");
+		stubEnv("FAKE_LOGGED_OUT", "1");
 		const sol = await quest("--root", s.repo, "review", "--size", "L");
 		expect(sol.code, sol.stderr).toBe(0);
 		expect(sol.stdout).toContain("\nskipped agy gemini-4-neon medium logged out\n");
@@ -2228,7 +2229,7 @@ agyFakes(
 		for (const model of ["gpt-6.2-astra", "claude-opus-5-5"])
 			expect(s.calls().filter((c) => effortOf(c) !== null && c.argv.includes(model))).toHaveLength(2);
 		// Without Codex as well, Opus and Fable cannot fill three seats.
-		vi.stubEnv("FAKE_FAILS", "agy,codex");
+		stubEnv("FAKE_FAILS", "agy,codex");
 		const out = await quest("--root", s.repo, "review", "--size", "L", "--new");
 		expect(out.stderr).toContain(
 			"error: too few level XL reviewers could run: gpt-6.2-astra high and gpt-6.2-sol xhigh (codex is not logged in",
@@ -2236,8 +2237,8 @@ agyFakes(
 		expect(out.stderr).toContain("), gemini-4-neon medium (agy is not logged in; run `agy`)\n");
 		expect(out.code).toBe(3);
 		// An agy whose read rules miss a `file://` URI is never run, whatever its login.
-		vi.stubEnv("FAKE_FAILS", "codex");
-		vi.stubEnv("FAKE_AGY_VERSION", "1.5.17");
+		stubEnv("FAKE_FAILS", "codex");
+		stubEnv("FAKE_AGY_VERSION", "1.5.17");
 		const before = s.calls().length;
 		const old = await quest("--root", s.repo, "review", "--size", "L", "--new");
 		expect(old.stderr).toContain(
@@ -2245,8 +2246,8 @@ agyFakes(
 		);
 		expect(old.code).toBe(3);
 		expect(neonTurns(s.calls().slice(before))).toEqual([]);
-		vi.stubEnv("FAKE_AGY_VERSION", undefined);
-		vi.stubEnv("FAKE_LOGGED_OUT", undefined);
+		stubEnv("FAKE_AGY_VERSION", undefined);
+		stubEnv("FAKE_LOGGED_OUT", undefined);
 		// --harness runs one reviewer alone, which a person may pass while too few can run.
 		const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
 		expect(alone.code, alone.stderr).toBe(0);
@@ -2256,9 +2257,9 @@ agyFakes(
 
 agyFakes("with Opus at its usage limit, XL's next model in order, Sol, fills its seat", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
-	vi.stubEnv("FAKE_LIMITED", "reset");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_FAILS", "claude-opus-5-5");
+	stubEnv("FAKE_LIMITED", "reset");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
 	expect(out.code, out.stderr).toBe(0);
 	expect(reviewersOf(out.stdout)).toEqual([
@@ -2273,7 +2274,7 @@ agyFakes("with Opus at its usage limit, XL's next model in order, Sol, fills its
 
 agyFakes("a quarter of PRs move the level's first model last, the same one every round", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	// acme/widget#5 draws the exploring arm; a branch with no PR yet draws none.
 	onGitHub(s.repo, [{ number: 5, body: "" }]);
 	try {
@@ -2304,15 +2305,15 @@ agyFakes("a quarter of PRs move the level's first model last, the same one every
 		expect(named.stdout).not.toContain("\nexplored ");
 		expect(reviewersOf(named.stdout)[0]).toBe("reviewer codex gpt-6.2-astra xhigh");
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
-test.runIf(process.platform !== "win32" && caseInsensitive)(
+test.if(process.platform !== "win32" && caseInsensitive)(
 	"Neon passes its seat on where agy cannot be confined, as on a case-insensitive volume",
 	async () => {
 		const s = setup();
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 		const out = await quest("--root", s.repo, "review", "--size", "L");
 		expect(out.code, out.stderr).toBe(0);
 		expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium not supported\n");
@@ -2321,8 +2322,8 @@ test.runIf(process.platform !== "win32" && caseInsensitive)(
 
 agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather than failing the seat", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	vi.stubEnv("FAKE_DENY", "1");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_DENY", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
 	expect(out.code, out.stderr).toBe(0);
 	expect(reviewersOf(out.stdout)).toContain("reviewer agy gemini-4-neon medium third");
@@ -2343,7 +2344,7 @@ agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather 
 agyFakes("accepting a level XL head's findings needs its third seat's round", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
 		// M high is level L, which seats Sol and Opus alone.
 		const two = await quest("--root", s.repo, "review", "--size", "M");
@@ -2357,7 +2358,7 @@ agyFakes("accepting a level XL head's findings needs its third seat's round", as
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(reviewersOf(accepted.stdout)).toHaveLength(3);
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -2367,8 +2368,8 @@ agyFakes("an agy reviewer's session is queued with its tokens, which token-max c
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, [{ number: 8, body: null }]);
 	const state = tempDir();
-	vi.stubEnv("XDG_STATE_HOME", state);
-	vi.stubEnv("QUEST_FORGE", "github");
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("QUEST_FORGE", "github");
 	mkdirSync(join(state, "quest", "records"), { recursive: true });
 	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
 	const pending = join(state, "quest", "records", "pending");
@@ -2376,7 +2377,7 @@ agyFakes("an agy reviewer's session is queued with its tokens, which token-max c
 		readdirSync(pending)
 			.map((name) => JSON.parse(readFileSync(join(pending, name), "utf8")))
 			.filter((each) => each.harness === "agy");
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
 		expect((await quest("--root", s.repo, "review", "--size", "L")).code).toBe(0);
 		const [agy, ...more] = queued();
@@ -2390,7 +2391,7 @@ agyFakes("an agy reviewer's session is queued with its tokens, which token-max c
 		// A later round adds its turn to the session's total.
 		rmSync(pending, { recursive: true });
 		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n3. Refuted.\n");
-		vi.stubEnv("FAKE_DISPOSITION", "refuted");
+		stubEnv("FAKE_DISPOSITION", "refuted");
 		const later = await quest(
 			"--root",
 			s.repo,
@@ -2403,7 +2404,7 @@ agyFakes("an agy reviewer's session is queued with its tokens, which token-max c
 		expect(later.code, later.stderr).toBe(0);
 		expect(queued()[0].untracked).toMatchObject({ input: 2900, cached: 1000, output: 120 });
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -2416,7 +2417,7 @@ const denials = (call: Call) => call.argv.filter((_, i) => call.argv[i - 1] === 
 grokFakes("level XXS seats Grok first, read-only in its session's own directory, and resumes it there", async () => {
 	const s = setup();
 	// A shell's key never reaches grok, where it would bill the API account in place of the stored login.
-	vi.stubEnv("XAI_API_KEY", "xai-shell");
+	stubEnv("XAI_API_KEY", "xai-shell");
 	// XS low is level XXS.
 	const first = await quest("--root", s.repo, "review", "--size", "XS");
 	expect(first.code, first.stderr).toBe(0);
@@ -2490,7 +2491,7 @@ grokFakes("level XXS seats Grok first, read-only in its session's own directory,
 	const elsewhere = join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), `quest-place-${process.pid}`);
 	mkdirSync(elsewhere, { mode: 0o700 });
 	try {
-		vi.stubEnv("XDG_RUNTIME_DIR", elsewhere);
+		stubEnv("XDG_RUNTIME_DIR", elsewhere);
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "again");
 		const moved = s.calls().length;
@@ -2516,7 +2517,7 @@ grokFakes("level XXS seats Grok first, read-only in its session's own directory,
 
 grokFakes("a passing Grok round repeats where its agent directory cannot be made, creating nothing", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--size", "XS");
 	expect(first.code, first.stderr).toBe(0);
 	expect(reviewersOf(first.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
@@ -2524,7 +2525,7 @@ grokFakes("a passing Grok round repeats where its agent directory cannot be made
 	const locked = tempDir();
 	chmodSync(locked, 0o500);
 	try {
-		vi.stubEnv("XDG_RUNTIME_DIR", join(locked, "gone"));
+		stubEnv("XDG_RUNTIME_DIR", join(locked, "gone"));
 		const before = s.calls().length;
 		const again = await quest("--root", s.repo, "review", "--size", "XS");
 		expect(again.code, again.stderr).toBe(0);
@@ -2545,23 +2546,23 @@ grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recordi
 		expect(reviewersOf(out.stdout)).toEqual([reviewer]);
 		return out;
 	};
-	vi.stubEnv("FAKE_FAILS", "grok");
-	vi.stubEnv("FAKE_LIMITED", "1");
+	stubEnv("FAKE_FAILS", "grok");
+	stubEnv("FAKE_LIMITED", "1");
 	await run("usage limit, resets unknown");
-	vi.stubEnv("FAKE_LIMITED", undefined);
+	stubEnv("FAKE_LIMITED", undefined);
 	// A shell's key does not stand in for the login.
-	vi.stubEnv("XAI_API_KEY", "xai-shell");
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("XAI_API_KEY", "xai-shell");
+	stubEnv("FAKE_LOGGED_OUT", "1");
 	await run("logged out");
-	vi.stubEnv("FAKE_LOGGED_OUT", undefined);
-	vi.stubEnv("FAKE_REJECTED", "1");
+	stubEnv("FAKE_LOGGED_OUT", undefined);
+	stubEnv("FAKE_REJECTED", "1");
 	await run("login rejected");
-	vi.stubEnv("FAKE_REJECTED", undefined);
+	stubEnv("FAKE_REJECTED", undefined);
 	// Grok only warns when its sandbox cannot apply, and goes on unconfined, which quest refuses.
-	vi.stubEnv("FAKE_UNCONFINED", "1");
+	stubEnv("FAKE_UNCONFINED", "1");
 	await run("not supported");
-	vi.stubEnv("FAKE_UNCONFINED", undefined);
-	vi.stubEnv("FAKE_FAILS", undefined);
+	stubEnv("FAKE_UNCONFINED", undefined);
+	stubEnv("FAKE_FAILS", undefined);
 	// More paths beside the agent directory than a command line's deny rules hold, as beside a crowded /tmp: twice
 	// the system's limit in rules, each path named twice.
 	const runtime = process.env.XDG_RUNTIME_DIR;
@@ -2572,22 +2573,22 @@ grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recordi
 		const name = "x".repeat(200);
 		for (let i = 0; i < limit / (crowded.length + name.length); i++)
 			writeFileSync(join(crowded, `${name}-${i}`), "");
-		vi.stubEnv("XDG_RUNTIME_DIR", join(crowded, "agent"));
+		stubEnv("XDG_RUNTIME_DIR", join(crowded, "agent"));
 		await run("not supported");
 	} finally {
 		rmSync(crowded, { recursive: true, force: true });
-		vi.stubEnv("XDG_RUNTIME_DIR", runtime);
+		stubEnv("XDG_RUNTIME_DIR", runtime);
 	}
-	vi.stubEnv("FAKE_FAILS", "grok");
+	stubEnv("FAKE_FAILS", "grok");
 	// With no grok installed and Sol at its limit, Opus reviews. Only the fakes and git are on PATH, so no grok install
 	// outside the fakes is found either.
 	rmSync(join(s.bin, "grok"));
 	const only = join(s.bin, "..", "git-only");
 	mkdirSync(only);
 	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	vi.stubEnv("PATH", `${s.bin}:${only}`);
-	vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-	vi.stubEnv("FAKE_LIMITED", "reset");
+	stubEnv("PATH", `${s.bin}:${only}`);
+	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	stubEnv("FAKE_LIMITED", "reset");
 	const opus = await run("not installed", "reviewer claude claude-opus-5-5 medium");
 	expect(opus.stdout).toMatch(/\nskipped codex gpt-6.2-sol medium usage limit[^\n]*\n/);
 });
@@ -2604,7 +2605,7 @@ grokFakes("an exploring XXS PR starts on Sol, leaving Grok last", async () => {
 		expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual(["codex gpt-6.2-sol medium"]);
 		expect(grokTurns(s.calls())).toEqual([]);
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -2614,8 +2615,8 @@ grokFakes("a grok reviewer's session is queued with its tokens, which token-max 
 	git(s.repo, "commit", "-qam", "use Quest");
 	onGitHub(s.repo, [{ number: 8, body: null }]);
 	const state = tempDir();
-	vi.stubEnv("XDG_STATE_HOME", state);
-	vi.stubEnv("QUEST_FORGE", "github");
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("QUEST_FORGE", "github");
 	mkdirSync(join(state, "quest", "records"), { recursive: true });
 	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
 	const pending = join(state, "quest", "records", "pending");
@@ -2637,7 +2638,7 @@ grokFakes("a grok reviewer's session is queued with its tokens, which token-max 
 		// A later round adds its turn to the session's total.
 		rmSync(pending, { recursive: true });
 		write(s.repo, ".tmp/responses.md", "1. Refuted.\n");
-		vi.stubEnv("FAKE_DISPOSITION", "refuted");
+		stubEnv("FAKE_DISPOSITION", "refuted");
 		const later = await quest(
 			"--root",
 			s.repo,
@@ -2650,7 +2651,7 @@ grokFakes("a grok reviewer's session is queued with its tokens, which token-max 
 		expect(later.code, later.stderr).toBe(0);
 		expect(queued()[0].untracked).toMatchObject({ input: 1900, cached: 1100, output: 120 });
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -2659,8 +2660,8 @@ fakes(
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `billing/**/*.ts` - charges customers"])));
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "Only a constant\nchanges." }));
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "Only a constant\nchanges." }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const first = await quest("--root", s.repo, "review");
 		expect(first.code, first.stderr).toBe(0);
 		const [call, ...more] = classifying(s.calls());
@@ -2715,8 +2716,8 @@ fakes(
 			"- `any` - anything",
 		];
 		moveBase(s.repo, (dir) => write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n${classes.join("\n")}\n`));
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const offered = async () => {
 			const result = await quest("--root", s.repo, "review");
 			expect(result.code, result.stderr).toBe(0);
@@ -2750,8 +2751,8 @@ fakes(
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) => write(dir, "quest/m0/plan.md", "# [S] A plan\n\n## Goal\n\nDone.\n"));
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: "quest" }));
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: "quest" }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		git(s.repo, "checkout", "-qb", "plans", "origin/main");
 		git(s.repo, "rm", "-q", "quest/m0/plan.md");
 		git(s.repo, "commit", "-qm", "plan done");
@@ -2783,7 +2784,7 @@ fakes(
 		write(s.repo, "quest/m0/new.md", "# [S] New\n");
 		git(s.repo, "add", ".");
 		git(s.repo, "commit", "-qm", "new plan");
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It adds a plan.", class: null }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It adds a plan.", class: null }));
 		const added = await quest("--root", s.repo, "review");
 		expect(added.code, added.stderr).toBe(0);
 		expect(added.stdout).toContain("\nrisk medium It adds a plan.\n");
@@ -2813,8 +2814,8 @@ fakes("a risk file's class named like a built-in one replaces it", async () => {
 		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`quest\` (\`quest/m0/**\`) - OWN-RULE\n`);
 		for (const milestone of ["m0", "m1"]) write(dir, `quest/${milestone}/plan.md`, "# [S] A plan\n");
 	});
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: null }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: null }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const offered = async (path: string) => {
 		git(s.repo, "checkout", "-qB", "plans", "origin/main");
 		git(s.repo, "rm", "-q", path);
@@ -2839,8 +2840,8 @@ fakes("a change adding to plans is at least medium and offered no class, where o
 		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`any\` - anything\n`);
 		write(dir, "quest/m0/plan.md", plan);
 	});
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It plans more work.", class: null }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It plans more work.", class: null }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const classified = async (change: () => void) => {
 		git(s.repo, "checkout", "-qB", "plans", "origin/main");
 		change();
@@ -2884,8 +2885,8 @@ fakes(
 	"the classifier sees every hunk, whatever the head's attributes and bytes say",
 	async () => {
 		const s = setup();
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		// A head that marks its source binary.
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		write(s.repo, ".gitattributes", "src/lib.ts -diff\n");
@@ -2941,7 +2942,7 @@ fakes("a submodule update the local git config hides still counts as a changed p
 	git(s.repo, "update-index", "--add", "--cacheinfo", `160000,${commit},vendor/lib`);
 	git(s.repo, "commit", "-qm", "vendor a library");
 	expect(git(s.repo, "diff", "--name-only", "origin/main", "HEAD", "--", "vendor")).toBe("");
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain(
@@ -2953,7 +2954,7 @@ fakes(
 	"the diffs reviewers are told to run show every change, whatever the config and the head's attributes hide",
 	async () => {
 		const s = setup();
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		// The local config hides gitlinks and runs a helper that prints nothing, and the head marks its source binary.
 		git(s.repo, "config", "diff.ignoreSubmodules", "all");
 		git(s.repo, "config", "diff.external", "true");
@@ -3012,7 +3013,7 @@ fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	mkdirSync(only);
 	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
 	symlinkSync(join(s.bin, "codex"), join(only, "codex"));
-	vi.stubEnv("PATH", only);
+	stubEnv("PATH", only);
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
@@ -3046,9 +3047,9 @@ fakes(
 	"a classifier whose turn fails on its login or usage limit, or replies unusably, passes the turn to the next",
 	async () => {
 		const s = setup();
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const run = async (failing: string) => {
-			vi.stubEnv("FAKE_CLASSIFY", failing);
+			stubEnv("FAKE_CLASSIFY", failing);
 			return quest("--root", s.repo, "review", "--new");
 		};
 		// An unusable reply passes the turn on too.
@@ -3069,9 +3070,9 @@ fakes(
 		mkdirSync(without);
 		symlinkSync(join(s.bin, "codex"), join(without, "codex"));
 		symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(without, "git"));
-		vi.stubEnv("PATH", without);
+		stubEnv("PATH", without);
 		expect(await run("codex-limited")).toMatchObject({ code: 3, stdout: "" });
-		vi.stubEnv("PATH", path);
+		stubEnv("PATH", path);
 		// Every classifier unable to run, for any mix of reasons, is an outage naming why each failed.
 		const failed = await run("claude-rejected,codex-limited");
 		expect(failed.code).toBe(3);
@@ -3117,7 +3118,7 @@ fakes("a question no model answers usably throws with what each reply took", asy
 
 fakes("a classifier session that hit its usage limit is queued though no classifier answers", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_CLASSIFY", "claude-limited,codex-limited");
+	stubEnv("FAKE_CLASSIFY", "claude-limited,codex-limited");
 	const queued: { harness: string; session: string }[] = [];
 	const error = await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(
 		(each: unknown) => each,
@@ -3134,14 +3135,14 @@ fakes(
 		const responses = join(s.repo, ".tmp", "responses.md");
 		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 		const seconds = (out: string) => out.split("\n").filter((line) => /^reviewer .* second$/.test(line));
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 		const high = await quest("--root", s.repo, "review");
 		expect(high.code, high.stderr).toBe(0);
 		expect(seconds(high.stdout)).toEqual(["reviewer claude claude-opus-5-5 high second"]);
 
 		// The next head classifies low, whose level S seats one reviewer, yet the branch stays at level L, so Opus reviews
 		// it and settles its finding.
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "It changes a constant." }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "It changes a constant." }));
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "another constant");
 		const low = await quest("--root", s.repo, "review", "--responses", responses);
@@ -3168,10 +3169,10 @@ fakes("each session a round starts is queued with the PR its record went to, or 
 	onGitHub(s.repo, pulls);
 	const state = tempDir();
 	const config = tempDir();
-	vi.stubEnv("XDG_STATE_HOME", state);
-	vi.stubEnv("XDG_CONFIG_HOME", config);
-	vi.stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
-	vi.stubEnv("QUEST_FORGE", "github");
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("XDG_CONFIG_HOME", config);
+	stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
+	stubEnv("QUEST_FORGE", "github");
 	writeTokens({ XDG_CONFIG_HOME: config }, { "https://kixel.example": "secret" });
 	mkdirSync(join(state, "quest", "records"), { recursive: true });
 	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
@@ -3184,7 +3185,7 @@ fakes("each session a round starts is queued with the PR its record went to, or 
 						.reviewed.pull,
 			),
 		);
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	try {
 		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 		expect(queued()).toEqual(new Set([null]));
@@ -3195,7 +3196,7 @@ fakes("each session a round starts is queued with the PR its record went to, or 
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
 		expect(queued()).toEqual(new Set(["https://github.com/acme/widget/pull/8"]));
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -3208,11 +3209,11 @@ fakes(
 		onGitHub(s.repo, []);
 		const state = tempDir();
 		const config = tempDir();
-		vi.stubEnv("XDG_STATE_HOME", state);
-		vi.stubEnv("XDG_CONFIG_HOME", config);
-		vi.stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
+		stubEnv("XDG_STATE_HOME", state);
+		stubEnv("XDG_CONFIG_HOME", config);
+		stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
 		// The token is for the sender; the forge stays GitHub.
-		vi.stubEnv("QUEST_FORGE", "github");
+		stubEnv("QUEST_FORGE", "github");
 		writeTokens({ XDG_CONFIG_HOME: config }, { "https://kixel.example": "secret" });
 		// A sender that runs, so the person is told nothing.
 		mkdirSync(join(state, "quest", "records"), { recursive: true });
@@ -3227,10 +3228,10 @@ fakes(
 				.map(({ harness, session }) => `${harness} ${session}`)
 				.sort();
 		// No findings, so a same-head rerun settles nothing and runs no turn.
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Nothing holds this head.", findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Nothing holds this head.", findings: [] }));
 
 		// A high head: the classifier and both seats.
-		vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 		const first = await quest("--root", s.repo, "review");
 		expect(first.code, first.stderr).toBe(0);
 		const sessions = queued();
@@ -3259,7 +3260,7 @@ fakes(
 		// A classifier that spent tokens on an unusable reply is queued too, beside the one that answered.
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "a third constant");
-		vi.stubEnv("FAKE_CLASSIFY", "claude-unusable");
+		stubEnv("FAKE_CLASSIFY", "claude-unusable");
 		const passed = await quest("--root", s.repo, "review");
 		expect(passed.code, passed.stderr).toBe(0);
 		const last = queued();
@@ -3270,7 +3271,7 @@ fakes(
 		// So is one whose turn hit its usage limit after opening its session, beside the one that answered in its place.
 		write(s.repo, "src/lib.ts", "export const x = 5;\n");
 		git(s.repo, "commit", "-qam", "a fourth constant");
-		vi.stubEnv("FAKE_CLASSIFY", "claude-limited");
+		stubEnv("FAKE_CLASSIFY", "claude-limited");
 		const limited = await quest("--root", s.repo, "review");
 		expect(limited.code, limited.stderr).toBe(0);
 		expect(claudes(queued())).toBe(claudes(last) + 1);
@@ -3289,11 +3290,8 @@ fakes(
 			body: "Fixes averaging.\n\n## Models\n\n- Size: S\n- Implementer: Claude Code, claude-opus-5-5, high effort\n",
 		};
 		const writes = onGitHub(s.repo, [pull]);
-		vi.stubEnv(
-			"FAKE_RISK",
-			JSON.stringify({ tier: "low", reason: "Only a constant changes.", class: "constants" }),
-		);
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a constant changes.", class: "constants" }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
 			const low = await quest("--root", s.repo, "review");
 			expect(low.code, low.stderr).toBe(0);
@@ -3360,7 +3358,7 @@ fakes(
 			expect(effort.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
 			expect(effort.stdout).toContain("\nreviewer claude claude-opus-5-5 medium second\n");
 			// A riskier change than the one overridden ends it.
-			vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
+			stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "a riskier constant");
 			const grown = await quest("--root", s.repo, "review");
@@ -3388,15 +3386,15 @@ fakes(
 			rmSync(join(s.bin, "agy"));
 			write(s.repo, "src/lib.ts", "export const x = 5;\n");
 			git(s.repo, "commit", "-qam", "a constant for the outage");
-			vi.stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
-			vi.stubEnv("FAKE_LIMITED", "reset");
-			vi.stubEnv("FAKE_FAILS", "claude-opus-5-5");
+			stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
+			stubEnv("FAKE_LIMITED", "reset");
+			stubEnv("FAKE_FAILS", "claude-opus-5-5");
 			const out = await quest("--root", s.repo, "review", "--override", "high", "--reason", "It ships tonight.");
 			expect(out.code).toBe(3);
 			expect(out.stderr).toContain("too few level M reviewers could run: claude-opus-5-5 medium (");
 			expect(out.stderr).not.toContain("gpt-6.2-sol");
 		} finally {
-			vi.unstubAllGlobals();
+			unstubAllGlobals();
 		}
 	},
 );
@@ -3423,7 +3421,7 @@ fakes("a branch with no open PR posts nothing, and a later run settles none of w
 		expect(none.stdout).toContain("record skipped: no open PR from feature into main\n");
 
 		pulls.push({ number: 8, body: null });
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		write(s.repo, ".tmp/responses.md", "Fixed.\n");
 		const recorded = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(recorded.code, recorded.stderr).toBe(0);
@@ -3436,7 +3434,7 @@ fakes("a branch with no open PR posts nothing, and a later run settles none of w
 		expect(writes.posts[0]!.outcomes).toEqual([]);
 		expect(pulls[0]!.body).toBeNull();
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -3453,7 +3451,7 @@ fakes("a maintainer's checkout records on a contributor's fork PR and reads its 
 	};
 	const pulls: FakePull[] = [stranger];
 	const writes = onGitHub(s.repo, pulls);
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	try {
 		const alone = await quest("--root", s.repo, "review");
 		expect(alone.code, alone.stderr).toBe(0);
@@ -3490,7 +3488,7 @@ fakes("a maintainer's checkout records on a contributor's fork PR and reads its 
 		expect(own.stdout).toContain("record https://github.com/acme/widget/pull/14\n");
 		expect(pulls[2]!.body).toBe("Other.");
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -3504,14 +3502,14 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 		expect(result.stdout).toContain("record https://github.com/upstream/widget/pull/11\n");
 		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({ repository: "upstream/widget", number: 11 });
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
 agyFakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const first = await quest("--root", s.repo, "review", "--json", "--size", "L");
 	expect(first.code, first.stderr).toBe(0);
 	const calls = s.calls().length;
@@ -3540,8 +3538,8 @@ agyFakes("a round on the head the last round passed runs no reviewer and repeats
 	expect(repeated.split("unchanged round 1 reviewed this head and found nothing; no reviewer ran\n")).toHaveLength(4);
 
 	// A round with findings to settle runs on the same head, since a refutation needs no new commit.
-	vi.stubEnv("FAKE_REPLY", undefined);
-	vi.stubEnv("FAKE_RISK", undefined);
+	stubEnv("FAKE_REPLY", undefined);
+	stubEnv("FAKE_RISK", undefined);
 	const t = setup();
 	expect((await quest("--root", t.repo, "review")).code).toBe(0);
 	write(t.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:1 sets it.\n");
@@ -3577,7 +3575,7 @@ fakes("a low finding is a note: printed, never posted, numbered, answered, or he
 	};
 	const writes = onGitHub(s.repo, [pull]);
 	try {
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [FINDING, NOTE] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [FINDING, NOTE] }));
 		const first = await quest("--root", s.repo, "review");
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.stdout).toContain(
@@ -3589,7 +3587,7 @@ fakes("a low finding is a note: printed, never posted, numbered, answered, or he
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix");
 		write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [NOTE] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [NOTE] }));
 		const second = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(second.code, second.stderr).toBe(0);
 		expect(second.stdout).toContain("\nfindings 0\n\nnotes 1\n");
@@ -3610,7 +3608,7 @@ fakes("a low finding is a note: printed, never posted, numbered, answered, or he
 		expect(third.code, third.stderr).toBe(0);
 		expect(at(s.calls(), "xhigh").at(-1)!.stdin).not.toContain("<earlier-findings>");
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -3627,15 +3625,15 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 	try {
 		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 		// The author refutes the first finding, and the round reports another.
-		vi.stubEnv("FAKE_DISPOSITION", "refuted");
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [other] }));
+		stubEnv("FAKE_DISPOSITION", "refuted");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [other] }));
 		expect((await quest("--root", s.repo, "review", "--responses", responses)).code).toBe(0);
 		// The resumed session's next prompt lists the refuted finding.
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix");
-		vi.stubEnv("FAKE_DISPOSITION", "fixed");
+		stubEnv("FAKE_DISPOSITION", "fixed");
 		const accepted = { ...other, title: "Rounds down", body: "average([1, 2]) is 1." };
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [accepted] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [accepted] }));
 		expect((await quest("--root", s.repo, "review", "--responses", responses)).code).toBe(0);
 		const refuted = "- refuted src/lib.ts:2 Off by one: Checked against the head.";
 		const resumed = at(s.calls(), "xhigh").at(-1)!;
@@ -3644,7 +3642,7 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 
 		// The maintainer accepts the open finding, and --new keeps both for the new session's review turn.
 		expect((await quest("--root", s.repo, "review", "--accept", "It pings no one.")).code).toBe(0);
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
 		const fresh = at(s.calls(), "xhigh")
 			.filter((call) => call.argv[1] === "review")
@@ -3653,7 +3651,7 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 			`<settled-findings>\n${refuted}\n- accepted src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>`,
 		);
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -3731,7 +3729,7 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 		pull.body = body("- Size:");
 		expect((await quest("--root", s.repo, "review", "--new", "--size", "S")).stdout).toContain("size S --size\n");
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -3916,7 +3914,7 @@ fakes("a status GitHub refuses fails the run, unless the token cannot push, wher
 		const writes = onGitHub(s.repo, [pull]);
 		const head = git(s.repo, "rev-parse", "HEAD");
 		const fetch = globalThis.fetch;
-		vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			const path = new URL(input).pathname;
 			if (path.includes("/statuses/")) return new Response(JSON.stringify({ message }), { status });
 			const response = await fetch(input, init);
@@ -3933,7 +3931,7 @@ fakes("a status GitHub refuses fails the run, unless the token cannot push, wher
 			expect(writes.posts).toHaveLength(1);
 			expect(pull.body).toBe("");
 		} finally {
-			vi.unstubAllGlobals();
+			unstubAllGlobals();
 		}
 	}
 });
@@ -3949,7 +3947,7 @@ fakes("accepting a head no round reviewed is a usage error, and runs no reviewer
 		expect(s.calls().filter((call) => !call.argv.includes("claude-haiku-5-5"))).toEqual([]);
 		expect(pull.body).toBe("");
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -3980,8 +3978,8 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		expect(other.stderr).toContain("no round reviewed");
 		// A round that settles every finding leaves nothing to accept.
 		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
-		vi.stubEnv("FAKE_DISPOSITION", "fixed");
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+		stubEnv("FAKE_DISPOSITION", "fixed");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 		const clean = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(clean.code, clean.stderr).toBe(0);
 		const none = await quest("--root", s.repo, "review", "--accept", "Fine.");
@@ -3991,8 +3989,8 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 			"Risk medium, risk file none: findings accepted",
 		);
 	} finally {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	}
 
 	// The maintainer holds the head high, and a --harness run reviews it alone, so only the pick reviewed it.
@@ -4007,8 +4005,8 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		expect(lone.code, lone.stderr).toBe(2);
 		expect(lone.stderr).toContain("needs its second reviewer's round");
 	} finally {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	}
 
 	// A two-seat level (such as M medium's) reviewed by --harness alone also needs its second round before --accept.
@@ -4016,7 +4014,7 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 	onGitHub(mid.repo, [
 		{ number: 7, body: "## Models\n\n- Size: M\n- Implementer: Claude Code, claude-opus-5-5, high effort" },
 	]);
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes behavior." }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes behavior." }));
 	try {
 		const out = await quest("--root", mid.repo, "review", "--harness", "codex");
 		expect(out.code, out.stderr).toBe(0);
@@ -4025,8 +4023,8 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		expect(lone.code, lone.stderr).toBe(2);
 		expect(lone.stderr).toContain("a head at level M needs its second reviewer's round");
 	} finally {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	}
 
 	// A low head reviewed under `--size L --harness codex` cannot bypass its second-seat requirement via a plain `--accept` defaulting to M.
@@ -4040,8 +4038,8 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		expect(lone.code, lone.stderr).toBe(2);
 		expect(lone.stderr).toContain("a head at level M needs its second reviewer's round");
 	} finally {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	}
 });
 
@@ -4049,7 +4047,7 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 9, body: "" }]);
 	const fetch = globalThis.fetch;
-	vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 		new URL(input).pathname === "/reviews"
 			? new Response('{"error":"Posted by another person, so only they may replace it."}', { status: 409 })
 			: fetch(input, init),
@@ -4069,7 +4067,7 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 		expect(accepted.stdout).toContain("\nnext stop: the acceptance was not recorded;");
 		expect(writes.statuses).toMatchObject([{ state: "failure" }, { state: "failure" }]);
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -4085,19 +4083,19 @@ fakes(
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
-			vi.stubEnv(
+			stubEnv(
 				"FAKE_REPLY",
 				JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }),
 			);
 			const github = globalThis.fetch;
-			vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 				new URL(input).pathname === "/reviews"
 					? new Response('{"error":"Try later."}', { status: 503 })
 					: github(input, init),
 			);
 			const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 			expect(failed.code).toBe(1);
-			vi.stubGlobal("fetch", github);
+			stubGlobal("fetch", github);
 			const calls = s.calls().length;
 			// The PR was replaced since the first round was posted, so the outcome still goes to the one holding it.
 			pulls[0]!.number = 8;
@@ -4123,8 +4121,8 @@ fakes(
 			expect((await quest("--root", s.repo, "review")).code).toBe(0);
 			expect(writes.posts[2]!.outcomes).toEqual([]);
 		} finally {
-			vi.unstubAllEnvs();
-			vi.unstubAllGlobals();
+			unstubAllEnvs();
+			unstubAllGlobals();
 		}
 	},
 );
@@ -4137,23 +4135,23 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix");
 		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
 		const github = globalThis.fetch;
-		vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 			new URL(input).pathname === "/reviews"
 				? new Response('{"error":"Try later."}', { status: 503 })
 				: github(input, init),
 		);
 		const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(failed.code).toBe(1);
-		vi.stubGlobal("fetch", github);
+		stubGlobal("fetch", github);
 		const fresh = await quest("--root", s.repo, "review", "--new");
 		expect(fresh.code, fresh.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);
 		expect(writes.posts[1]!.outcomes).toMatchObject([{ number: 7, round: 1, finding: 1, outcome: "fixed" }]);
 	} finally {
-		vi.unstubAllEnvs();
-		vi.unstubAllGlobals();
+		unstubAllEnvs();
+		unstubAllGlobals();
 	}
 });
 
@@ -4176,14 +4174,14 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	const pulls = [{ number: 7, body: "" }];
 	const writes = onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
-	vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 		new URL(input).pathname === "/reviews"
 			? new Response('{"error":"Try later."}', { status: 503 })
 			: github(input, init),
 	);
 	try {
 		expect((await quest("--root", s.repo, "review")).code).toBe(1);
-		vi.stubGlobal("fetch", github);
+		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
 		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
@@ -4196,7 +4194,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 		]);
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
@@ -4205,7 +4203,7 @@ fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since 
 	const pulls: FakePull[] = [];
 	onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
-	vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 		new URL(input).pathname === "/forge"
 			? new Response(JSON.stringify({ login: "agent", repositories: [] }))
 			: github(input, init),
@@ -4222,13 +4220,13 @@ fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since 
 		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
 		expect(s.calls()).toHaveLength(calls);
 	} finally {
-		vi.unstubAllGlobals();
+		unstubAllGlobals();
 	}
 });
 
 fakes("a host not signed in to Kixel Quest runs no reviewer, since it could not post the round", async () => {
 	const s = setup();
-	vi.stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
+	stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain(`this host is not signed in to ${KIXEL}; run \`quest login\``);
@@ -4248,12 +4246,12 @@ function moveBase(repo: string, change: (dir: string) => void): string {
 
 fakes("a reply that does not match the schema fails rather than reads as clean", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_REPLY", "Looks good to me.");
+	stubEnv("FAKE_REPLY", "Looks good to me.");
 	const prose = await quest("--root", s.repo, "review");
 	expect(prose.code).toBe(1);
 	expect(prose.stderr).toContain("not JSON");
 
-	vi.stubEnv(
+	stubEnv(
 		"FAKE_REPLY",
 		JSON.stringify({ score: 8, rationale: "Fix it.", findings: [{ ...FINDING, severity: "critical" }] }),
 	);
@@ -4261,7 +4259,7 @@ fakes("a reply that does not match the schema fails rather than reads as clean",
 	expect(wrong.code).toBe(1);
 	expect(wrong.stderr).toContain("finding 1 does not match the schema");
 
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ findings: [] }));
 	const unscored = await quest("--root", s.repo, "review");
 	expect(unscored.code).toBe(1);
 	expect(unscored.stderr).toContain("no score from 0 to 10");
@@ -4382,9 +4380,9 @@ test("the next step hands the user the findings a reviewer's third round still r
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	vi.stubEnv("FAKE_REPLY", undefined);
+	stubEnv("FAKE_REPLY", undefined);
 	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];
 	expect((await quest("--root", s.repo, "review", ...claude)).code).toBe(0);
 	const held = await quest("--root", s.repo, "review");
@@ -4485,7 +4483,7 @@ fakes(
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix");
 		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Refuted.\n");
-		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const responses = join(s.repo, ".tmp", "responses.md");
 		// A shadow, the pick one effort away, from before it stopped running, is refused before any reviewer runs.
 		write_({
@@ -4534,7 +4532,7 @@ fakes("a session saved by an older quest is refused before the reviewer runs", a
 
 fakes("--harness reviews alone, keeping the size pick's session for its next run", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "more");

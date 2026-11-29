@@ -2,7 +2,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import {
 	type Entry,
@@ -15,6 +15,7 @@ import {
 	repositories,
 } from "../src/cli/messages";
 import { configure, initRepository, run, tempDir } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const SESSION = "0d8d9084-40a0-48e2-921b-8ba0d67baa2f";
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
@@ -888,10 +889,10 @@ describe("messages", () => {
 				turn("2026-11-06T09:01:00Z", "theirs", { cwd: "/other" }),
 			),
 		);
-		vi.stubEnv("HOME", home);
-		vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
-		vi.stubEnv("CODEX_HOME", join(home, ".codex"));
-		vi.stubEnv("T3CODE_HOME", join(home, ".t3"));
+		stubEnv("HOME", home);
+		stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
+		stubEnv("CODEX_HOME", join(home, ".codex"));
+		stubEnv("T3CODE_HOME", join(home, ".t3"));
 		const cwd = process.cwd();
 		try {
 			const texts = (root: string, ...args: string[]) =>
@@ -920,7 +921,7 @@ describe("messages", () => {
 			expect(file.stderr).toMatch(/is not a directory/);
 		} finally {
 			process.chdir(cwd);
-			vi.unstubAllEnvs();
+			unstubAllEnvs();
 		}
 	});
 

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 import { GitHub, type GitHubDependencies, held } from "../src/github";
 
 const upstream = { owner: "example", repo: "project" };

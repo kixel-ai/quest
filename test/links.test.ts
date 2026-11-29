@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { resolve, rooted } from "../src/core";
 import { ONE, Tree } from "./fixture";

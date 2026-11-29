@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { REVIEW_MARK } from "../src/core";
 import { GitHubReader } from "../src/github/client";

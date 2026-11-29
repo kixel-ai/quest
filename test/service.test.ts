@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 // A Windows path's drive colon breaks the colon-separated PATH of POSIX directories these definitions are built from.
 const posix = test.skipIf(process.platform === "win32");

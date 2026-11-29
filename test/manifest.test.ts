@@ -1,5 +1,5 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tasks a run picks from it.
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { type Manifest, type TaskPick, parseQuestManifest, pickTasks } from "../src/core";
 

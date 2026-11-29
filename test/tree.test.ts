@@ -9,7 +9,7 @@
 
 import { basename } from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { collect } from "../src/cli/tree";
 import { EPIC_README, M0_README, ONE, TWO, Tree } from "./fixture";

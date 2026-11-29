@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import { diskResponseCache } from "../src/cli/response-cache";
 import { type CachedResponse, GitHub, type ResponseCache } from "../src/github/client";

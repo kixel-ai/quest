@@ -17,7 +17,7 @@ const wrappers = new Set<string>();
 /** Tracks the fixer wrapper at `path`, so teardown stops the fixers that run it. */
 export function track(path: string): string {
 	const registry = process.env[REGISTRY];
-	if (!registry) throw new Error(`${REGISTRY} is unset: run the tests through vitest.config.ts`);
+	if (!registry) throw new Error(`${REGISTRY} is unset: run the tests through "bun run test" (scripts/test.ts)`);
 	appendFileSync(join(registry, String(process.pid)), `${path}\n`);
 	wrappers.add(path);
 	return path;
@@ -105,14 +105,20 @@ function registered(registry: string): string[] {
 }
 
 /**
- * Kill the run's workers, this process's children, so none launches a fixer it tracked after the
- * signal's sweep: a killed worker runs no more code.
+ * Kill every process this one started, the test runner and its workers, so none launches a fixer it
+ * tracked after the signal's sweep: a killed worker runs no more code.
  */
 function killWorkers(): void {
 	if (process.platform === "win32") return;
+	const children = new Map<number, number[]>();
 	for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).split("\n")) {
 		const [pid, parent] = line.trim().split(/\s+/).map(Number);
-		if (parent !== process.pid) continue;
+		if (Number.isNaN(pid)) continue;
+		children.set(parent, [...(children.get(parent) ?? []), pid]);
+	}
+	const queue = [...(children.get(process.pid) ?? [])];
+	for (let pid = queue.pop(); pid !== undefined; pid = queue.pop()) {
+		queue.push(...(children.get(pid) ?? []));
 		try {
 			process.kill(pid, "SIGKILL");
 		} catch (error) {
@@ -121,7 +127,7 @@ function killWorkers(): void {
 	}
 }
 
-/** Vitest's global setup: gives the workers a registry, and stops every fixer they tracked when the run ends or is signalled. */
+/** The runner's setup (scripts/test.ts): gives the workers a registry, and stops every fixer they tracked when the run ends or is signalled. */
 export default function setup(): () => void {
 	const registry = mkdtempSync(join(tmpdir(), "quest-fixers-"));
 	// Set before the workers start, so they inherit it.

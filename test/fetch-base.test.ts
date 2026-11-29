@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, createReadStream, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "bun:test";
 
 import { fetchBase } from "../src/cli/review";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => unstubAllEnvs());
 
 test.skipIf(process.platform === "win32").each([
 	["stops Git's stalled transport too", ""],
@@ -23,7 +24,7 @@ test.skipIf(process.platform === "win32").each([
 		const ssh = join(dir, "ssh");
 		writeFileSync(ssh, `#!/bin/sh\n${trap}exec 3>"${alive}"\nexec sleep 300\n`);
 		chmodSync(ssh, 0o755);
-		vi.stubEnv("GIT_SSH_COMMAND", ssh);
+		stubEnv("GIT_SSH_COMMAND", ssh);
 		const interrupted = new AbortController();
 		const reader = createReadStream(alive);
 		// Opening the FIFO waits for the transport to open it, and it ends once every holder has exited.
@@ -33,7 +34,7 @@ test.skipIf(process.platform === "win32").each([
 		const fetching = fetchBase(repo, "origin/main", interrupted.signal);
 		await started;
 		// The grace period runs on a mocked clock, so a transport that ignores SIGTERM is killed without waiting.
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.useFakeTimers();
 		interrupted.abort(new Error("interrupted"));
 		vi.advanceTimersByTime(10_000);
 		vi.useRealTimers();
