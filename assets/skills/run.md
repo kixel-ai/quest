@@ -1,6 +1,6 @@
 ---
 description: Use when orchestrating a repository's quest work in a loop, starting ready quests, advancing open PRs, settling waits, and planning follow-ups. Not for working on a single quest or PR directly.
-guide: Creation, Deletion, Coordination, Summaries, Questions
+guide: Creation, Deletion, Coordination, Contributors, Summaries, Questions
 skills: grill, merge
 ---
 
@@ -17,11 +17,11 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 ## Pull requests
 
 - Inspect every open PR (drafts included) with `quest status`. Skip PRs held by another session (offer takeover only if stale). Run `/quest-merge` inline; dispatch `/quest-iterate` and `/quest-review` to subagents.
-- **No-ask dispatch**: dispatch `/quest-iterate` for PRs needing work without decisions (conflicts, failed checks, unaddressed findings, missing counting review), but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it (fix as recommended, accept open local findings, drop, or `/quest-advise`), then act on the answer. Skip PRs with required checks still running (don't wait for automated reviewers).
-- **Decisions**: settle open PR decisions (`## Waiting` or approach disagreements) via grill, then dispatch `/quest-iterate` with the answers. Ask directly if recommending skip/delete (e.g. superseded).
+- **No-ask dispatch**: dispatch `/quest-iterate` for PRs needing work without decisions (conflicts, failed checks, unaddressed findings, missing counting review), or only `/quest-review` for a contributor PR not taken over whose head has no security pass result yet (cleared or failed) or whose author replied since its last review comment, but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it (fix as recommended, accept open local findings, drop, or `/quest-advise`), then act on the answer. Skip PRs with required checks still running (don't wait for automated reviewers).
+- **Decisions**: settle open PR decisions (`## Waiting` or approach disagreements) via grill, then dispatch `/quest-iterate` with the answers (a contributor PR not taken over: comment them to the author). Ask directly if recommending skip/delete (e.g. superseded).
 - **Standing `/quest-merge` pick** (unless `CONTRIBUTING.md` opts out; verify diff against class rule each time; ends on first non-qualifying head or manual dequeue):
   - A PR with `Agent:` decisions gets no standing pick below; it goes to the pick prompt.
-  - Otherwise auto-pick (only when adding/expanding no quests) and note in summary when: (a) write-access author, `low` risk with counting `local-review` in a built-in or base `RISK.md` `## Automatic` class; or (b) trivial PR in the base `RISK.md`'s `chore` class (e.g. dep/pin bump) from any author with counting `local-review` (never `no-local-review`), unless high for more than a dep/pin bump (`quest status` shows it high, it changes a path quest or base `RISK.md` holds high regardless of its record, or you judge it high against `RISK.md`). Ask when neither path applies or you are unsure.
+  - Otherwise auto-pick (only when adding/expanding no quests) and note in summary when: (a) write-access author, `low` risk with counting `local-review` in a built-in or base `RISK.md` `## Automatic` class; or (b) trivial PR in the base `RISK.md`'s `chore` class (e.g. dep/pin bump) from any author with counting `local-review` (never `no-local-review`) and, from a contributor, a clear security pass, unless high for more than a dep/pin bump (`quest status` shows it high, it changes a path quest or base `RISK.md` holds high regardless of its record, or you judge it high against `RISK.md`). Ask when neither path applies or you are unsure.
 - **User pick**: ask about every other PR one per prompt using the pick prompt (high PRs include all reviewers' results), plus separate questions for each follow-up/open decision. Blanket `"use your recommendations"` applies to all PRs and follow-ups in scope. PRs with auto-merge on the current head are already picked. Review comments are never merge approval.
 - **Active merge picks**: a `/quest-merge` pick stands until merge or user input (record it in briefs/reports to survive compaction; order conflicting merges). On `landing-stopped`:
   - `caused_by` (the queue dropped the pick over its `## Caused by` line): fix that line in the PR description yourself in the format `quest context pr` gives, adding the finder to the existing parenthetical and keeping its `incident` and `replaces` fields, then run `/quest-merge` again on the same head under the standing pick. Take the finder from recorded evidence (the failing check, review finding, incident, or canary alert), never a guess. It pushes nothing, so skip `/quest-iterate`, which stops where it cannot push, as on a fork. Ask when the evidence names no finder or the same head drops again for `caused_by`.
@@ -32,7 +32,7 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 
 - Read `quest waiting --json` (pass `--no-pc` when user says remote/phone; ask `Maintainer (PC):` first when at PC). Skip held drafts; rewrite prose waits into structured `## Waiting` items.
 - Check outside conditions in parallel subagents (ask user only if they can advance one). Ask maintainer items in ranked order, saying what each unblocks (give exact steps + verification check for actions; use host secret prompt for secrets).
-- Settle draft waits via `/quest-iterate`; when the user answers a decision with `/quest-advise`, run it inline and keep the decision open; apply quest wait resolutions (`Decided <date> (maintainer, /quest-run): ...` in Plan, or delete wait-only quests with reason in PR `## Decisions`) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
+- Settle draft waits via `/quest-iterate` (a contributor PR not taken over: comment to the author); when the user answers a decision with `/quest-advise`, run it inline and keep the decision open; apply quest wait resolutions (`Decided <date> (maintainer, /quest-run): ...` in Plan, or delete wait-only quests with reason in PR `## Decisions`) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
 
 ## Loop
 

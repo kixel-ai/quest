@@ -8,7 +8,7 @@ Hooks inject this context automatically and lazy-load topic packs (`pr`, `rust`,
 - Before editing a file, read every `AGENTS.md` on its path from the root. Read `CONTRIBUTING.md` before a PR, and `quest context review` plus `REVIEW.md` before a review.
 - Reproduce bugs before fixing and fix the root cause, flaky tests included; never work around them with retries, sleeps, timeouts, or looser assertions.
 - Fail loud and early: error on invalid or unsupported input, choose the supported path at setup instead of silently falling back at runtime, and fail the whole on partial failure.
-- Treat network input as hostile and bound peer-controlled resources by design, not constants. Never run code from a PR whose author lacks write access.
+- Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactor what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Handle real cases; error loudly on double-failure or unsupported setups instead of adding machinery. Keep non-core work minimal.
 - When in doubt, delete. Keep only code, tests, dependencies, CI, and rules that earn their cost; prefer the net simpler result (reuse, inline, narrow scope) and note what was dropped.
 - Measure before and after optimizing. Favor bold structural fixes over incremental patches, and automate recurring manual operations or plan a quest for them.
