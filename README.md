@@ -2719,7 +2719,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advise`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
-  `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
+  `/quest-finish`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
   branch is planning; and the rest are implementing when their first request

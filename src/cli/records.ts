@@ -21,6 +21,7 @@ const SKILL_ROLES: Record<string, Role> = {
 	"quest-merge": "merging",
 	"quest-complete": "merging",
 	"quest-run": "coordinating",
+	"quest-finish": "coordinating",
 	"quest-spawn": "coordinating",
 };
 
