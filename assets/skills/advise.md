@@ -6,7 +6,7 @@ guide: Questions
 The user runs this, or picks it at a stalled PR, a review dispute, or a merge pick, since they weigh a fresh approach that may redesign what the quest settled.
 No skill, agent, or afk session runs it on its own.
 
-Work in a checkout of the PR's head, detached when another worktree holds its branch, as `/quest-review` does, since the advisor reads the checkout's `HEAD` as the change.
+Work in a checkout of the branch's committed head, the PR's head when it has one, detached when another worktree holds the branch, as `/quest-review` does, since the advisor reads the checkout's `HEAD` as the change.
 Run `quest advise "<what was tried and where it is stuck>"` from it, passing `--base` and `--branch` as you would to `quest review`.
 Say concretely what was tried, what failed, and which findings or errors keep coming back; the advisor already reads the change, its quest, the PR body, and the saved review rounds.
 Use it for a stuck branch, not for routine work or for an environment failure, such as a missing tool or a network error, which advice cannot fix.
