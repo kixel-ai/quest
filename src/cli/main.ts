@@ -1990,7 +1990,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
-				"only itself; agy also cannot run when older than 1.5.18, whose read rules miss file:// URIs, or on a host where it cannot be confined, as on a case-insensitive volume. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
+				"only itself; agy also cannot run when older than 1.5.18, whose read rules miss file:// URIs, or on a host where it cannot be confined, as on a case-insensitive volume, nor can grok on such a volume, on a host whose kernel cannot apply its sandbox, or when a turn reports its sandbox unapplied. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
 				"or --effort names never passes its seat on. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
@@ -2070,7 +2070,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"every changed path, either side of a rename: each path must match one pattern whole, so a directory " +
 				"needs a trailing / or /**, and a change that touches no path falls in no class. " +
 				"The tier combines with size to pick the level, so every low head runs a local reviewer. Each seat past the first is its own session, which reviews every head. " +
-				"Neon runs through agy with no shell, reading an export of the head and the diffs quest writes. " +
+				"Neon runs through agy, and Grok through grok, with no shell, reading an export of the head and the diffs quest writes; grok runs in its strict sandbox in a directory named for its session, which it resumes only from there. " +
 				"--model and --effort pin the first reviewer and fill the level's other seats from the rest of its models in order, so the seat count holds, though the reviewer it displaces may move to another seat; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
 				"--override and --reason record the maintainer's tier for the branch, which holds until the reviewed " +
 				"tier grows riskier than the one overridden, other than to the override's own tier.\n\n" +

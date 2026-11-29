@@ -40,10 +40,10 @@ _test:
     bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
-# plants, with the real Codex and Claude Code CLIs, and Antigravity's for
-# `quest advise`. Uses each CLI's login and spends its
-# usage; run it after upgrading any of them. Arguments go to vitest, such as
-# `-t codex`.
+# plants, with the real Codex and Claude Code CLIs, Grok Build's for
+# `quest review`, and Antigravity's for `quest advise`. Uses each CLI's login
+# and spends its usage; run it after upgrading any of them. Arguments go to
+# vitest, such as `-t codex`.
 review-sandbox *args:
     QUEST_LIVE=1 bun run vitest run test/live/review-sandbox {{args}}
 
