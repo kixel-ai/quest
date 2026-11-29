@@ -1,0 +1,573 @@
+// `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
+
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, test } from "bun:test";
+
+import { authenticatedRead, gitAuthentication } from "../src/cli/land-git";
+import {
+	carriedBy,
+	REQUEUE_LIMIT,
+	historyPath,
+	saveRound,
+	type Round,
+	stopReason,
+	stopRule,
+} from "../src/cli/land-fixer";
+import { apply, parseResolution, pushCommand, resolutionSection } from "../src/cli/land-apply";
+import { QUEUE_CHECK, queueBranch } from "../src/cli/land-queue";
+import { readRemoval } from "../src/cli/land-watch";
+import type {} from "../src/cli/land-watch-fix";
+import { createHash } from "node:crypto";
+import { tempDir } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
+import { git, QUEST, LAUNCH, Forge, fixerFixture, fixedScript, queued, report, shown, queueSetup } from "./land-shared";
+
+/** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
+function privateGit(expected?: string): { seen: string; reject: string } {
+	const tools = tempDir();
+	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	const seen = join(tools, "seen");
+	const reject = join(tools, "reject");
+	const expectedHash = expected
+		? createHash("sha256").update(gitAuthentication(expected).GIT_CONFIG_VALUE_0).digest("hex")
+		: "";
+	writeFileSync(
+		join(tools, "git"),
+		`#!/bin/sh
+kind=; remote=
+for arg do
+ case "$arg" in fetch|ls-remote) kind=$arg;; https://github.com/*) remote=$arg;; esac
+done
+if [ -n "$kind" ]; then
+ if [ -n "$remote" ]; then
+  if [ "\${GIT_CONFIG_KEY_0-}" != http.https://github.com/.extraheader ] || [ -z "\${GIT_CONFIG_VALUE_0-}" ]; then
+   printf 'fatal: Authentication failed\\n' >&2; exit 128
+  fi
+  hash=$(printf '%s' "$GIT_CONFIG_VALUE_0" | sha256sum); hash=\${hash%% *}
+  printf '%s %s\\n' "$kind" "$hash" >> '${seen}'
+  if { [ -n '${expectedHash}' ] && [ "$hash" != '${expectedHash}' ]; } || [ -e '${reject}' ]; then
+   rm -f '${reject}'; printf 'fatal: requested URL returned error: 401\\n' >&2; exit 128
+  fi
+ else
+  [ -z "\${GIT_CONFIG_VALUE_0-}" ] || { printf 'credential leaked into a local fetch' >&2; exit 128; }
+ fi
+fi
+exec '${real}' "$@"
+`,
+		{ mode: 0o755 },
+	);
+	stubEnv("PATH", `${tools}:${process.env.PATH}`);
+	return { seen, reject };
+}
+
+describe.skipIf(process.platform === "win32")("private repository reads", () => {
+	afterEach(() => unstubAllEnvs());
+	test("refreshes after expiry and retries a revoked read token once", async () => {
+		const forge = new Forge();
+		const root = forge.clone();
+		const transport = privateGit();
+		let clock = 0;
+		let minted = 0;
+		const read = authenticatedRead(
+			async () => `read-${++minted}`,
+			() => clock,
+		);
+		const args = ["ls-remote", "https://github.com/upstream/project.git", "refs/heads/main"];
+		await read(root, args);
+		clock += 61 * 60_000;
+		await read(root, args);
+		writeFileSync(transport.reject, "reject once");
+		await read(root, args);
+		const digest = (token: string) =>
+			createHash("sha256").update(gitAuthentication(token).GIT_CONFIG_VALUE_0).digest("hex");
+		expect(readFileSync(transport.seen, "utf8").trim().split("\n")).toEqual(
+			["read-1", "read-2", "read-2", "read-3"].map((token) => `ls-remote ${digest(token)}`),
+		);
+		expect(minted).toBe(3);
+		await expect(read(root, ["fetch", "file:///local/repository", "main"])).rejects.toThrow("GitHub HTTPS");
+	});
+});
+
+/** GitHub's refusal of an App push that changes a workflow, as a pre-receive hook on every local remote. */
+function refuseWorkflows(forge: Forge): void {
+	const hook = join(forge.origin, "hooks", "pre-receive");
+	writeFileSync(
+		hook,
+		`#!/bin/sh
+while read -r old new ref; do
+	if [ -n "$(git diff --name-only "$old" "$new" -- .github/workflows)" ]; then
+		echo "refusing to allow a GitHub App to create or update workflow without workflows permission" >&2
+		exit 1
+	fi
+done
+`,
+		{ mode: 0o755 },
+	);
+}
+
+describe.skipIf(process.platform === "win32")("quest land apply", () => {
+	const PR = { owner: "upstream", repo: "project", number: 1 };
+	async function refused() {
+		const fixture = await fixerFixture(fixedScript(), { conflict: true, workflowBase: true });
+		await fixture.finished;
+		refuseWorkflows(fixture.forge);
+		expect(await fixture.collect()).toEqual(["handback 1"]);
+		const comment = fixture.forge.comment(1)!;
+		expect(comment).toContain("without workflows permission");
+		expect(fixture.pull.head).toBe(fixture.head);
+		return { ...fixture, comment };
+	}
+
+	test("rebuilds the fixer's commit from a refused workflow push, for the maintainer to push", async () => {
+		const fixture = await refused();
+		expect(fixture.comment).toContain("`quest land apply 1`");
+		const resolution = parseResolution(fixture.comment)!;
+		expect(resolution).toMatchObject({ head: fixture.head, base: fixture.base });
+
+		// A maintainer's checkout whose own merge settings differ from the daemon's.
+		const checkout = fixture.forge.clone();
+		git(checkout, "config", "merge.conflictStyle", "zdiff3");
+		const applied = await apply(checkout, PR, await fixture.forge.deps());
+		expect(git(checkout, "rev-parse", `${applied.commit}^{tree}`)).toBe(resolution.tree);
+		expect(git(checkout, "show", "-s", "--format=%P", applied.commit)).toBe(
+			`${resolution.head} ${resolution.base}`,
+		);
+		expect(git(checkout, "show", `${applied.commit}:code.txt`)).toBe("one\nII and 2\nthree");
+		expect(git(checkout, "show", `${applied.commit}:.github/workflows/alert.yml`)).toBe("on: push");
+		expect(applied).toEqual({
+			commit: applied.commit,
+			remote: "https://github.com/upstream/project.git",
+			branch: "topic-1",
+		});
+		expect(git(checkout, "status", "--porcelain")).toBe("");
+		// The maintainer's push is no App's, so GitHub takes it as a fast-forward of the PR branch.
+		rmSync(join(fixture.forge.origin, "hooks", "pre-receive"));
+		git(checkout, "push", "--quiet", applied.remote, `${applied.commit}:refs/heads/${applied.branch}`);
+		expect(fixture.forge.ref("upstream/project", "refs/heads/topic-1")).toBe(applied.commit);
+	});
+
+	test("refuses a PR whose head moved since the handback", async () => {
+		const fixture = await refused();
+		git(fixture.forge.origin, "update-ref", "refs/heads/topic-1", fixture.base);
+		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow("head moved");
+	});
+
+	test("trusts only an App's resolution", async () => {
+		const fixture = await refused();
+		fixture.pull.comments = fixture.pull.comments!.map((item) => ({ ...item, author: "outsider" }));
+		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow(
+			"carries no quest land fixer resolution",
+		);
+	});
+
+	test("refuses a resolution whose tree the rebuild does not reach", async () => {
+		const fixture = await refused();
+		const resolution = parseResolution(fixture.comment)!;
+		const forged = fixture.comment.replace(`tree=${resolution.tree}`, `tree=${"0".repeat(40)}`);
+		fixture.pull.comments!.at(-1)!.body = forged;
+		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow(
+			"differs from the fixer's",
+		);
+	});
+
+	test("quotes a contributor's branch in the push command", () => {
+		const branch = "topic;echo${IFS}injected'x";
+		const command = pushCommand({ commit: "a".repeat(40), remote: "https://github.com/o/r.git", branch });
+		const echoed = execFileSync("sh", ["-c", `eval "set -- $1"; printf '%s\\n' "$@"`, "sh", command], {
+			encoding: "utf8",
+		});
+		expect(echoed).toBe(`git\npush\nhttps://github.com/o/r.git\n${"a".repeat(40)}:refs/heads/${branch}\n`);
+	});
+
+	test("hands back plainly when the resolution does not fit in a comment", () => {
+		const resolution = { head: "a".repeat(40), base: "b".repeat(40), tree: "c".repeat(40), patch: "x".repeat(100) };
+		const fits = resolutionSection(1, resolution, 1_000);
+		expect(parseResolution(fits)).toEqual(resolution);
+		const plain = resolutionSection(1, resolution, 300);
+		expect(parseResolution(plain)).toBeUndefined();
+		expect(plain).toContain("too large for a comment");
+	});
+
+	test("says why a resolution was handed back, and when it merges no base", () => {
+		const head = "a".repeat(40);
+		const pushed = resolutionSection(1, { head, base: "b".repeat(40), tree: "c".repeat(40), patch: "" }, 1_000);
+		expect(pushed).toContain("GitHub refused the fixer's push");
+		expect(pushed).toContain(`base \`${"b".repeat(40)}\``);
+		const edited = resolutionSection(
+			1,
+			{ head, base: head, tree: "c".repeat(40), patch: "", cause: "protected" },
+			1_000,
+		);
+		expect(edited).toContain("edits protected paths");
+		expect(edited).toContain("no base merge");
+		expect(parseResolution(edited)).toEqual({ head, base: head, tree: "c".repeat(40), patch: "" });
+	});
+});
+
+describe("land fixer stop rules", () => {
+	const round = (outcome: Round["outcome"], failure = "test a"): Round => ({
+		job: `job-${outcome}-${failure}`,
+		outcome,
+		before: "h",
+		failure,
+	});
+	test("keeps going while each round changes something", () => {
+		expect(stopRule([], round("fixed"))).toBeUndefined();
+		// A conflict on a moved base is a new failure; so is another test failing after a fix.
+		expect(stopRule([round("merged", "conflict with b1")], round("fixed", "conflict with b2"))).toBeUndefined();
+		expect(stopRule([round("fixed", "test a")], round("fixed", "test b"))).toBeUndefined();
+		// Only right after a fix: a failure fixed two rounds back may recur.
+		expect(
+			stopRule([round("fixed", "test a"), round("fixed", "test b")], round("fixed", "test a")),
+		).toBeUndefined();
+		// A fixer's own handback needs no rule.
+		expect(stopRule([round("fixed")], round("handback"))).toBeUndefined();
+	});
+	test("hands back a round with no new commit for a failure that isn't flaky", () => {
+		expect(stopRule([], round("unchanged"))).toBe("unchanged");
+	});
+	test("hands back the failure a fix addressed recurring right after it, through flaky rounds", () => {
+		expect(stopRule([round("fixed")], round("fixed"))).toBe("repeated");
+		expect(stopRule([round("merged", "conflict with b1")], round("fixed", "conflict with b1"))).toBe("repeated");
+		expect(stopRule([round("fixed"), round("flaky", "test b")], round("fixed"))).toBe("repeated");
+		expect(stopRule([round("fixed")], round("flaky"))).toBe("repeated");
+		// A signature recorded with quoting, as before results were normalized, still matches.
+		expect(stopRule([round("fixed", "just  test: `a`")], round("fixed", "just test: a"))).toBe("repeated");
+	});
+	test("hands back the third flaky round in a row, which a fix in between resets", () => {
+		const flaky = (count: number) => Array.from({ length: count }, (_, index) => round("flaky", `test ${index}`));
+		expect(stopRule(flaky(REQUEUE_LIMIT - 2), round("flaky", "test x"))).toBeUndefined();
+		expect(stopRule(flaky(REQUEUE_LIMIT - 1), round("flaky", "test x"))).toBe("requeued");
+		expect(
+			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
+		).toBeUndefined();
+	});
+	test("counts every unchanged re-enqueue toward the limit, and names the last round's cause", () => {
+		const rounds = [round("base"), round("environment")];
+		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
+		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
+		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
+		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
+		expect(stopReason("requeued", round("environment"))).toContain("the runner's environment fails it");
+		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
+	});
+});
+
+test("a fixed head carries the heads its pick's rounds replaced", () => {
+	const state = tempDir();
+	const round = (job: string, before: string, after?: string, pin?: string): Round => ({
+		job,
+		outcome: after ? "fixed" : "handback",
+		before,
+		failure: "f",
+		...(after ? { after } : {}),
+		...(pin ? { pin } : {}),
+	});
+	const pick = "2026-11-10T17:00:00Z";
+	expect(carriedBy(state, 5, "b")).toBeUndefined();
+	let record = saveRound(state, 5, { pick, rounds: [] }, round("1", "m", "b", "a"));
+	record = saveRound(state, 5, record, round("2", "b", "c"));
+	expect(carriedBy(state, 5, "b")).toEqual({ heads: ["m", "a"], picked: pick });
+	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
+	// A head no round put back, such as a writer's push, carries nothing.
+	expect(carriedBy(state, 5, "d")).toBeUndefined();
+	// A handback that drops `after`, even re-saving the round that set it, and the history's end leave it.
+	record = saveRound(state, 5, record, round("2", "b"));
+	rmSync(historyPath(state, 5));
+	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
+	// A later pick of the carried head keeps the earlier pick's time and heads, and never rewrites the record.
+	const later = "2026-11-11T17:00:00Z";
+	record = saveRound(state, 5, { pick: later, rounds: [] }, round("3", "c", "e"));
+	expect(carriedBy(state, 5, "e")).toEqual({ heads: ["m", "a", "b", "c"], picked: pick });
+	saveRound(state, 5, { pick: later, rounds: [] }, round("4", "x", "c"));
+	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
+	// A gate merge on a carried head, whether fixed again or requeued unchanged, keeps its pin's carry.
+	saveRound(state, 5, { pick: later, rounds: [] }, round("7", "m2", "n", "e"));
+	saveRound(state, 5, { pick: later, rounds: [] }, round("8", "m3", "m3", "e"));
+	expect(carriedBy(state, 5, "n")).toEqual({ heads: ["m", "a", "b", "c", "m2", "e"], picked: pick });
+	expect(carriedBy(state, 5, "m3")).toEqual({ heads: ["m", "a", "b", "c", "e"], picked: pick });
+	// An unchanged requeue carries nothing new, and a pick that is not a time cannot bound decisions.
+	saveRound(state, 5, { pick, rounds: [] }, round("5", "f", "f"));
+	saveRound(state, 5, { pick: "f".repeat(40), rounds: [] }, round("6", "g", "h"));
+	expect(carriedBy(state, 5, "f")).toBeUndefined();
+	expect(carriedBy(state, 5, "h")).toBeUndefined();
+});
+
+describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
+	const setup = queueSetup;
+	test("tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
+		const { forge, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const two = forge.pull("Two", { "two.txt": "2\n" });
+		const base = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		const tested = queued(forge, 1)!;
+		// The base merged into the pick, with the base as its second parent, which the workflow builds on.
+		expect(git(forge.origin, "rev-parse", `${tested}^1`, `${tested}^2`).split("\n")).toEqual([one.head, base]);
+		expect(shown(forge)).toEqual({ 1: "in_progress Building on main", 2: "queued Position 2 of 2" });
+		// Pending checks wait, writing nothing new.
+		const writes = forge.repo.checkRuns!.length;
+		expect(await pass()).toEqual([]);
+		expect(forge.repo.checkRuns!.length).toBe(writes);
+		report(forge, 1, null);
+		await pass();
+		expect(forge.repo.checkRuns!.filter((run) => run.head_sha === one.head).at(-1)!.details_url).toBe(
+			"https://github.com/upstream/project/actions/runs/1",
+		);
+
+		report(forge, 1, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(one.merged).toBe(true);
+		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(git(forge.origin, "rev-parse", `${tested}^{tree}`));
+		expect(queued(forge, 1)).toBeNull();
+		expect(shown(forge)[1]).toBe("success Landed");
+		// The next pick builds on the base the landing moved.
+		expect(await pass()).toEqual(["building 2"]);
+		expect(git(forge.origin, "rev-parse", `${queued(forge, 2)!}^2`)).toBe(forge.main());
+		report(forge, 2, "SUCCESS");
+		expect(await pass()).toEqual(["landed 2"]);
+		expect(two.merged).toBe(true);
+		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
+	});
+
+	test("lands merge commits with --method merge", async () => {
+		const { forge, pass } = setup({ method: "merge" });
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const base = forge.main();
+		await pass();
+		report(forge, 1, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(git(forge.origin, "rev-parse", "main^1")).toBe(base);
+		expect(git(forge.origin, "merge-base", "--is-ancestor", one.head!, "main")).toBe("");
+	});
+
+	test("a fork that refuses maintainer pushes lands by fast-forwarding the base to the tested tree", async () => {
+		const { forge, pass } = setup();
+		const fork = forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: false });
+		forge.advance({ "other.txt": "moved\n" });
+		const base = forge.main();
+		await pass();
+		const tested = queued(forge, 1)!;
+		report(forge, 1, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(git(forge.origin, "rev-parse", "main^1")).toBe(base);
+		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(git(forge.origin, "rev-parse", `${tested}^{tree}`));
+		expect(fork.closed).toBe(true);
+		expect(forge.comment(1)).toContain("by quest land");
+		expect(shown(forge)[1]).toBe("success Landed");
+	});
+
+	test("--refuse-forks ejects a fork's pick before any build reaches the runner", async () => {
+		const { forge, pass } = setup({ refuseForks: true });
+		const fork = forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: true });
+		const gone = forge.pull("Gone", { "gone.txt": "g\n" }, { contributor: "departed", edits: true });
+		gone.headDeleted = true;
+		forge.pull("Own", { "own.txt": "o\n" });
+		expect(await pass()).toEqual(["ejected 1", "ejected 2", "building 3"]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(queued(forge, 2)).toBeNull();
+		expect(fork.landing).toBe(false);
+		expect(forge.comment(1)).toContain("fork pull requests cannot use the private runner");
+		expect(forge.comment(1)).toContain("<!-- quest land: fork_head -->");
+		expect(shown(forge)).toMatchObject({
+			1: "failure Removed from the queue",
+			2: "failure Removed from the queue",
+		});
+	});
+
+	test("--refuse-forks stops a fork's build already under way", async () => {
+		const { forge, queue, pass } = setup();
+		forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: true });
+		await pass();
+		expect(queued(forge, 1)).not.toBeNull();
+		queue.refuseForks = true;
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(shown(forge)[1]).toBe("failure Removed from the queue");
+	});
+
+	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for the land fixer", async () => {
+		const { forge, queue, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		forge.pull("Two", { "two.txt": "2\n" });
+		const base = forge.main();
+		await pass();
+		report(forge, 1, "FAILURE", "error: one.test failed\n");
+		expect(await pass()).toEqual(["removed 1", "building 2"]);
+		expect(one.landing).toBe(false);
+		expect(forge.comment(1)).toContain("the queue removed this pull request at");
+		expect(forge.comment(1)).toContain("because its queue build failed (`failed_checks`)");
+		expect(forge.comment(1)).toContain("error: one.test failed");
+		const removal = readRemoval(queue.state, 1)!;
+		expect(removal.verdict).toBe("fix");
+		expect(removal.jobs.map((job) => [job.name, job.step])).toEqual([["Build", "Test"]]);
+		expect(removal.failure!.plan.base).toEqual({ ref: "main", sha: base });
+		expect(removal.failure!.plan.queue[0].head).toBe(one.head);
+		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue", 2: "in_progress Building on main" });
+		expect(queued(forge, 1)).toBeNull();
+	});
+
+	test("a build past its timeout is dropped, and its runs cancelled", async () => {
+		const { forge, queue, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		report(forge, 1, null);
+		expect(await pass(29)).toEqual([]);
+		expect(await pass(30)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
+	});
+
+	test("a moved base rebuilds the pick with no drop, and a pick that ends stops its build", async () => {
+		const { forge, queue, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		forge.pull("Two", { "two.txt": "2\n" });
+		await pass();
+		const first = queued(forge, 1);
+		report(forge, 1, null);
+		forge.advance({ "other.txt": "admin bypass\n" });
+		expect(await pass()).toEqual(["rebuilding 1", "building 1"]);
+		expect(queued(forge, 1)).not.toBe(first);
+		expect(git(forge.origin, "rev-parse", `${queued(forge, 1)}^2`)).toBe(forge.main());
+		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		// A person disarms it: the build stops, and the next pick starts.
+		one.landing = false;
+		delete one.autoMerge;
+		expect(await pass()).toEqual(["left 1", "building 2"]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(shown(forge)[1]).toBe("neutral Left the queue");
+	});
+
+	test("a conflict the quest merge driver cannot merge is dropped before any build", async () => {
+		const { forge, queue, pass } = setup();
+		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" });
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("merge_conflict");
+		expect(forge.comment(1)).toContain(`because it conflicts with`);
+		expect(queued(forge, 1)).toBeNull();
+	});
+
+	test("a pick waiting on a required approval shows it, and builds once approved", async () => {
+		const { forge, pass } = setup();
+		const pick = forge.pull("Unapproved", { "one.txt": "1\n" }, { pull: { review: "REVIEW_REQUIRED" } });
+		expect(await pass()).toEqual([]);
+		expect(shown(forge)).toEqual({ 1: "queued Waiting" });
+		const run = forge.repo.checkRuns!.filter((item) => item.name === QUEUE_CHECK).at(-1)!;
+		expect(String(run.output.summary)).toContain("an approving review, which main requires");
+		pick.review = "APPROVED";
+		expect(await pass()).toEqual(["building 1"]);
+	});
+
+	test("a waiting pick's check follows what it still waits for", async () => {
+		const { forge, pass } = setup();
+		const pick = forge.pull("Both", { "one.txt": "1\n" }, { pull: { review: "REVIEW_REQUIRED", runs: [] } });
+		const summary = () =>
+			String(forge.repo.checkRuns!.filter((item) => item.name === QUEUE_CHECK).at(-1)!.output.summary);
+		await pass();
+		expect(summary()).toContain(
+			"the required check or workflow `test` to pass, an approving review, which main requires",
+		);
+		pick.review = "APPROVED";
+		await pass();
+		expect(summary()).toContain("the required check or workflow `test` to pass.");
+		expect(summary()).not.toContain("approving review");
+	});
+
+	test("a held pick keeps its place unbuilt, and stale queue branches and their runs are cleared on the first pass", async () => {
+		const { forge, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		forge.pull("Two", { "two.txt": "2\n" });
+		one.labels = ["quest:active"];
+		// A build a crashed daemon pushed but never recorded, still running.
+		git(forge.origin, "update-ref", `refs/heads/${queueBranch("main", 9)}`, forge.main());
+		(forge.repo.actionRuns ??= []).push({
+			id: 99,
+			name: "Queue",
+			head_branch: queueBranch("main", 9),
+			head_sha: forge.main(),
+			status: "in_progress",
+			conclusion: null,
+			html_url: "https://github.com/upstream/project/actions/runs/99",
+			jobs: [],
+		});
+		expect(await pass()).toEqual(["building 2"]);
+		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
+		expect(
+			spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${queueBranch("main", 9)}`]).status,
+		).not.toBe(0);
+		expect(shown(forge)).toEqual({ 1: "queued Held", 2: "in_progress Building on main" });
+	});
+
+	test("a drop interrupted before its comment is finished on the next pass, once", async () => {
+		const { forge, pass, refuse } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		report(forge, 1, "FAILURE", "boom\n");
+		// GitHub refuses the comment once, after the drop disarmed the PR.
+		refuse.push(
+			(url, init) => url.endsWith("/issues/1/comments") && init?.method !== "GET" && init?.body !== undefined,
+		);
+		await expect(pass()).rejects.toThrow();
+		expect(one.landing).toBe(false);
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(await pass()).toEqual([]);
+		expect(one.comments!.filter(({ body }) => body.includes("the queue removed this pull request"))).toHaveLength(
+			1,
+		);
+	});
+
+	test("drops a pick's list links to a quest the base finished, in the tested and the landed head", async () => {
+		const { forge, pass } = setup();
+		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
+		const pull = forge.pull("Plan c", {
+			"quest/m0/launch.md": LAUNCH(["a", "b", "c"]),
+			"quest/m0/c.md": `${QUEST("C")}\n## Required\n\n- [B](/quest/m0/b.md) - b first\n`,
+			"quest/m0/a.md": `${QUEST("A")}\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
+		});
+		const pin = pull.head!;
+		// The base finishes b after the PR was queued, leaving both of its links to b dangling.
+		forge.advance({ "quest/m0/launch.md": LAUNCH(["a"]), "quest/m0/b.md": null });
+		const base = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, 1, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		// c is no longer blocked, and a keeps its other link.
+		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(QUEST("C").trim());
+		expect(git(forge.origin, "show", "main:quest/m0/a.md")).toBe(
+			`${QUEST("A")}\n## Related\n\n- [C](/quest/m0/c.md) - c`,
+		);
+		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${base}`);
+		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(
+			"Drop links to quests the base finished from quest/m0/a.md, quest/m0/c.md.",
+		);
+	});
+
+	test("a merge GitHub refuses with a 403 ejects only that pick, instead of failing every retry", async () => {
+		const { forge, pass, intercept } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const two = forge.pull("Two", { "two.txt": "2\n" });
+		intercept.push((url) =>
+			url.endsWith("/pulls/1/merge")
+				? Promise.resolve(Response.json({ message: "Resource not accessible by integration" }, { status: 403 }))
+				: undefined,
+		);
+		await pass();
+		report(forge, 1, "SUCCESS");
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(forge.merges).toEqual([]);
+		expect(one.autoMerge).toBeFalsy();
+		expect(one.merged).toBeFalsy();
+		expect(forge.comment(1)).toContain("Resource not accessible by integration");
+		// The next pick still builds and lands.
+		expect(two.autoMerge).not.toBeNull();
+		intercept.length = 0;
+		expect(await pass()).toEqual(["building 2"]);
+		report(forge, 2, "SUCCESS");
+		expect(await pass()).toEqual(["landed 2"]);
+	});
+});

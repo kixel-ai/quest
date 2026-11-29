@@ -1,0 +1,315 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect } from "bun:test";
+
+import { review, sessionFile } from "../src/cli/review";
+import { CLAUDE_LOGGED_OUT, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
+import { stubEnv, unstubAllEnvs } from "./stubs";
+
+afterEach(() => {
+	unstubAllEnvs();
+});
+
+fakes.each([
+	["CODEX_API_KEY", "gateway-key"],
+	["CODEX_ACCESS_TOKEN", "gateway-token"],
+])("a gateway's %s wins over Codex's stored login, which its status check never needs", async (name, value) => {
+	const s = setup();
+	await classified(s);
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv(name, value);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	expect(calls.length).toBeGreaterThan(1);
+	for (const call of calls) {
+		expect(call.argv[0]).toBe("exec");
+		expect(call.env[name]).toBe(value);
+	}
+});
+
+fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	stubEnv("FAKE_REJECTED", "turn");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`",
+	);
+});
+
+fakes("a reviewer with no stored login reviews with the credential its CLI reads from the environment", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
+	const codex = await quest("--root", s.repo, "review");
+	expect(codex.stderr).toBe("");
+	expect(codex.code).toBe(0);
+	for (const call of s.calls().filter((c) => effortOf(c) !== null)) {
+		expect(call.env.CODEX_API_KEY).toBe("codex-key");
+		// The other harness's credentials and the session's own variables still never reach it.
+		expect(call.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+		expect(call.env.CLAUDECODE).toBeUndefined();
+	}
+
+	const t = setup();
+	await classified(t);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
+	const claude = await quest("--root", t.repo, "review", "--harness", "claude");
+	expect(claude.stderr).toBe("");
+	expect(claude.code).toBe(0);
+	for (const call of t.calls().filter((c) => effortOf(c) !== null)) {
+		expect(call.env.ANTHROPIC_API_KEY).toBe("anthropic-key");
+		expect(call.env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+		expect(call.env.CODEX_API_KEY).toBeUndefined();
+		expect(call.env.CODEX_THREAD_ID).toBeUndefined();
+	}
+});
+
+fakes("an abort stops the reviewer's turn and records no round", async () => {
+	const s = setup();
+	const pid = join(s.bin, "..", "codex.pid");
+	stubEnv("FAKE_HANG", pid);
+	const controller = new AbortController();
+	const round = review({ root: s.repo, signal: controller.signal }, { env: process.env, queue: () => {} });
+	while (!existsSync(pid)) await new Promise((resolve) => setTimeout(resolve, 20));
+	controller.abort();
+	await expect(round).rejects.toThrow(/abort/i);
+	// The round fails only once the CLI exited, so nothing outlives it in the checkout.
+	expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow();
+	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
+});
+
+fakes("a stored login wins over an environment credential, so a shell's key never changes the billing", async () => {
+	const s = setup();
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
+	for (const call of s.calls()) expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
+});
+
+fakes("an environment credential the API rejects is named in the error", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("FAKE_REJECTED", "turn");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("codex rejected CODEX_API_KEY; replace it, or run `codex login`");
+});
+
+fakes("a stored login the API rejects names the credential quest review strips beside it", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("FAKE_REJECTED", "status");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		`${CLAUDE_LOGGED_OUT}; quest review strips ANTHROPIC_API_KEY while a stored login exists`,
+	);
+});
+
+fakes.each([
+	["without a stored login", "1"],
+	["over a stored login", undefined],
+])("Claude keeps a gateway's URL, token, and headers %s, in every round", async (_, loggedOut) => {
+	const s = setup();
+	stubEnv("FAKE_LOGGED_OUT", loggedOut);
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review");
+	// Neither routes anything, nor changes the reviewer's plugins, model, or account.
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "");
+	stubEnv("CLAUDE_CODE_PLUGIN_DIRS", "/untrusted/plugins");
+	stubEnv("CLAUDE_CODE_EFFORT_LEVEL", "max");
+	stubEnv("ANTHROPIC_MODEL", "parent-model");
+	stubEnv("CODEX_API_KEY", "other-provider-key");
+	stubEnv("OPENAI_API_KEY", "other-provider-key");
+	stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "secret-manager-token");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
+	expect(first.code, first.stderr).toBe(0);
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "more");
+	const resumed = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
+	expect(resumed.code, resumed.stderr).toBe(0);
+	expect(JSON.parse(resumed.stdout).rounds[0]).toMatchObject({
+		round: 2,
+		session: JSON.parse(first.stdout).rounds[0].session,
+	});
+	const calls = s.calls();
+	// Opus high reviews and reports, then resumes once; each run checks its login for Haiku's classifying and the review.
+	expect(at(calls, "high").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
+	expect(at(calls, "low").map((c) => c.argv[0])).toEqual(["-p", "-p"]);
+	expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(4);
+	for (const call of calls) {
+		expect(call.env).toMatchObject({
+			ANTHROPIC_AUTH_TOKEN: "gateway-token",
+			ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+			ANTHROPIC_CUSTOM_HEADERS: "X-Gateway-Tenant: review",
+			CLAUDE_CODE_USE_BEDROCK: "",
+		});
+		for (const name of [
+			"CODEX_THREAD_ID",
+			"CODEX_API_KEY",
+			"CLAUDE_CODE_PLUGIN_DIRS",
+			"CLAUDE_CODE_EFFORT_LEVEL",
+			"ANTHROPIC_MODEL",
+		]) {
+			expect(call.env[name], name).toBeUndefined();
+		}
+	}
+});
+
+fakes.each([
+	["", undefined],
+	["1", undefined],
+	["", " \t"],
+])(
+	"a gateway with no credential never gets the stored login (logged out: %j, credentials: %j)",
+	async (loggedOut, blank) => {
+		const s = setup();
+		await classified(s);
+		stubEnv("FAKE_LOGGED_OUT", loggedOut);
+		stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+		stubEnv("ANTHROPIC_API_KEY", blank);
+		stubEnv("ANTHROPIC_AUTH_TOKEN", blank);
+		// A tenant header and a login token give the gateway no credential of its own.
+		stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\nX-Authorization: no");
+		stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-login");
+		const result = await quest("--root", s.repo, "review", "--harness", "claude");
+		expect(result.code).toBe(3);
+		expect(result.stderr).toContain(
+			"claude would send its stored login to the gateway ANTHROPIC_BASE_URL names, which has no credential; " +
+				"set ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or an Authorization header in ANTHROPIC_CUSTOM_HEADERS " +
+				"for the gateway (any value, for one that needs none), or unset ANTHROPIC_BASE_URL",
+		);
+		// Refused before Claude runs at all, not even its status check.
+		expect(s.calls()).toEqual([]);
+	},
+);
+
+fakes("an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's credential", async () => {
+	const s = setup();
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\r\n  authorization :  Bearer gateway");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		expect(call.env.ANTHROPIC_BASE_URL).toBe("https://gateway.example");
+		expect(call.env.ANTHROPIC_CUSTOM_HEADERS).toContain("Bearer gateway");
+	}
+});
+
+fakes("a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway credential", async () => {
+	const s = setup();
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	for (const call of s.calls()) expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("1");
+});
+
+fakes("a host-managed provider is dropped, and the review runs on the stored login", async () => {
+	const s = setup();
+	stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Host: t3");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		for (const name of [
+			"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+			"ANTHROPIC_BASE_URL",
+			"ANTHROPIC_CUSTOM_HEADERS",
+			"ANTHROPIC_AUTH_TOKEN",
+			"CLAUDE_CODE_USE_BEDROCK",
+		]) {
+			expect(call.env[name], name).toBeUndefined();
+		}
+	}
+});
+
+fakes("a host-managed provider with no stored login fails as logged out", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "true");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset), ignoring the host-managed " +
+			"provider's route; run `claude auth login`",
+	);
+	expect(s.calls().length).toBeGreaterThanOrEqual(1);
+	for (const call of s.calls()) expect(call.argv).toEqual(["auth", "status"]);
+});
+
+fakes("a gateway credential the API rejects is named with the gateway", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("FAKE_REJECTED", "status");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"claude rejected ANTHROPIC_AUTH_TOKEN through ANTHROPIC_BASE_URL; replace it, or run `claude auth login`",
+	);
+});
+
+fakes.each(["0", "false", ""])("a provider switch set to %j routes nothing", async (value) => {
+	const s = setup();
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", value);
+	stubEnv("CLAUDE_CODE_USE_VERTEX", value);
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		// The stored login still wins over the key, and the switch reaches the CLI as set.
+		expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
+		expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe(value);
+	}
+});
+
+fakes.each([
+	["BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL"],
+	["VERTEX", "ANTHROPIC_VERTEX_BASE_URL"],
+	["FOUNDRY", "ANTHROPIC_FOUNDRY_BASE_URL"],
+	["MANTLE", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL"],
+	["ANTHROPIC_AWS", "ANTHROPIC_AWS_BASE_URL"],
+	["ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_GOOGLE_CLOUD_BASE_URL"],
+	["ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_GOOGLE_CLOUD_LOCATION"],
+])("Claude keeps the %s provider switch with its %s and skip-auth setting", async (provider, endpoint) => {
+	const s = setup();
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv(`CLAUDE_CODE_USE_${provider}`, "1");
+	stubEnv(`CLAUDE_CODE_SKIP_${provider}_AUTH`, "1");
+	stubEnv(endpoint, "https://provider.example");
+	stubEnv("ANTHROPIC_MODEL", "parent-model");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		expect(call.env[`CLAUDE_CODE_USE_${provider}`]).toBe("1");
+		expect(call.env[`CLAUDE_CODE_SKIP_${provider}_AUTH`]).toBe("1");
+		expect(call.env[endpoint]).toBe("https://provider.example");
+		expect(call.env.ANTHROPIC_MODEL).toBeUndefined();
+	}
+});
