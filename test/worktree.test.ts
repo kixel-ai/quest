@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
 	appendFileSync,
@@ -447,7 +447,7 @@ describe("worktrees", () => {
 		await expect(worktrees.remove(record.id)).rejects.toThrow("checkout has modified or untracked files:  M file");
 		expect(readFileSync(join(path, "file"), "utf8")).toBe("local work");
 	});
-	it("charges cloned module stores and keeps one that serves another worktree", async () => {
+	it("keeps a cloned module store that serves another worktree", async () => {
 		const { root, repo, worktrees } = fixture();
 		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
@@ -498,7 +498,7 @@ describe("worktrees", () => {
 		await worktrees.remove(record.id);
 		expect(existsSync(record.path)).toBe(false);
 	});
-	it("keeps a partly initialized creation charged and gives recovery advice for its lock and submodules", async () => {
+	it("keeps a partly initialized creation recorded and gives recovery advice for its lock and submodules", async () => {
 		const { root, repo, worktrees } = fixture();
 		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
@@ -609,6 +609,35 @@ describe("worktrees", () => {
 		mkdirSync(lock);
 		expect(worktrees.status().records).toEqual([]);
 		expect(existsSync(lock)).toBe(false);
+	});
+	it("records simultaneous creators from separate processes", async () => {
+		const { root, repo, home } = fixture();
+		const second = repository(join(root, "second"));
+		const module = new URL("../src/cli/worktree.ts", import.meta.url).href;
+		const create = (repository: string, name: string) =>
+			new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+				const source = `import { Worktrees } from ${JSON.stringify(module)}; await new Worktrees(${JSON.stringify(home)}).create(${JSON.stringify(repository)}, ${JSON.stringify(name)}, 10_000_000);`;
+				const child = spawn(
+					process.execPath,
+					["--experimental-strip-types", "--input-type=module", "-e", source],
+					{ stdio: ["ignore", "ignore", "pipe"] },
+				);
+				let stderr = "";
+				child.stderr.on("data", (chunk) => (stderr += chunk));
+				child.on("error", reject);
+				child.on("close", (code) => resolve({ code, stderr }));
+			});
+		const results = await Promise.all([create(repo, "one"), create(second, "two")]);
+		expect(
+			results.map((result) => result.code),
+			results.map((result) => result.stderr).join("\n"),
+		).toEqual([0, 0]);
+		expect(
+			new Worktrees(home)
+				.status()
+				.records.map((record) => record.name)
+				.sort(),
+		).toEqual(["one", "two"]);
 	});
 	it("refuses foreign checkouts and changed ownership", async () => {
 		const { repo, worktrees } = fixture();

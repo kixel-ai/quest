@@ -171,7 +171,7 @@ async function place(
 	const worktrees = new Worktrees();
 	const held = checkedOut(root).get(`refs/heads/${branch}`);
 	if (held !== undefined) {
-		// A quest worktree an earlier release left stays charged for its growth again.
+		// A quest worktree an earlier release left is marked active again.
 		const owned = await waiting(() => worktrees.registered(canonical(held)));
 		if (owned) await waiting(() => worktrees.restore(owned.id));
 		checkout(held, branch, sha, warn);

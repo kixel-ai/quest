@@ -460,9 +460,11 @@ export class Worktrees {
 		const token = acquire(lock);
 		try {
 			const file = join(this.home, "registry.json");
-			// Rebuilt from the current fields, so a registry written before capacity was retired loses its key.
-			const parsed = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Registry) : undefined;
-			const registry: Registry = { version: parsed?.version ?? 1, records: parsed?.records ?? [] };
+			const registry: Registry = existsSync(file)
+				? JSON.parse(readFileSync(file, "utf8"))
+				: { version: 1, records: [] };
+			// Retired: a registry written before it keeps no key that nothing reads.
+			delete (registry as { capacity?: number }).capacity;
 			if (registry.version !== 1) throw new Error("unsupported worktree registry version");
 			for (const record of registry.records) {
 				record.scratch ??= [];
@@ -845,8 +847,8 @@ export class Worktrees {
 		return this.locked((registry) => registry.records.filter((record) => record.sessions?.[session] !== undefined));
 	}
 	/**
-	 * Marks a Claude Code session running in the checkout, which makes it a session's checkout, and reserves
-	 * it again. Returns the record as it was, whose phase and failure tell whether a release deleted scratch.
+	 * Marks a Claude Code session running in the checkout, which makes it a session's checkout, and marks
+	 * it active again. Returns the record as it was, whose phase and failure tell whether a release deleted scratch.
 	 */
 	attach(id: string, session: string): WorktreeRecord {
 		return this.locked((registry) => {
