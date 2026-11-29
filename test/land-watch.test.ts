@@ -8,14 +8,14 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import type { GitHubDependencies } from "../src/github/client";
+import { GitHub, type GitHubDependencies } from "../src/github/client";
 import { readRemote } from "../src/cli/land";
 import { parseResolution } from "../src/cli/land-apply";
 import { CHECK_LOG } from "../src/cli/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../src/cli/land-fixer";
 import { privateRepository } from "../src/cli/land-daemon";
 import { jobsSection, readRemoval, SETTLE, watchPass, watchPermissions } from "../src/cli/land-watch";
-import { clip, endPick, type FixContext, HELD } from "../src/cli/land-watch-fix";
+import { clip, endPick, type FixContext, HELD, refuseContributor } from "../src/cli/land-watch-fix";
 import {
 	type FlakyTest,
 	flakyName,
@@ -77,6 +77,8 @@ interface Pull {
 	/** Its head branch's pushes, oldest first, in place of those its removals imply. */
 	pushes?: { sha: string; at: string }[];
 	labels?: string[];
+	/** The repository its head is in, when it is a fork of the base. */
+	fork?: string;
 	/** Its author's login and association with the base, a maintainer who owns it by default. */
 	author?: { login: string; association: string; bot?: boolean };
 	/** Its reviews, threads, and comments as the signal reader reads them; none by default. */
@@ -378,7 +380,7 @@ function deps(world: World): GitHubDependencies {
 										headRefOid: headOf(world, pull),
 										headRefName: branchOf(pull),
 										maintainerCanModify: false,
-										headRepository: { nameWithOwner: "upstream/project" },
+										headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
 										mergeStateStatus: pull.mergeState ?? "CLEAN",
 										reviewDecision: pull.reviewDecision ?? null,
 										mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
@@ -1967,7 +1969,12 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		};
 		const stranger = { login: "stranger", association: "NONE" };
 		const pulls = [
-			removed(5, stranger),
+			// A writer's refusal opens with the same words, which no takeover is.
+			removed(
+				5,
+				stranger,
+				comments(post("maintainer", "OWNER", "Maintainer decision: no takeover", decision, at(2))),
+			),
 			// A writer's takeover pick, which a writer's later comment settled, and one a stranger wrote for themself.
 			removed(
 				6,
@@ -2015,6 +2022,18 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		github.now = Date.parse(at(11));
 		await watchPass(REPOSITORY, { state }, deps(github), context);
 		expect(tip(8)).not.toBe(bot.head);
+
+		// A bot's head in a fork is no installer's, so it is refused like a stranger's, which only its own repository's is not.
+		const forked = {
+			...removed(9, { login: "renovate[bot]", association: "NONE", bot: true }),
+			fork: "stranger/project",
+		};
+		github.pulls.push(forked);
+		const api = new GitHub(deps(github));
+		await expect(
+			refuseContributor(api, "upstream/project", { number: 9, repository: "stranger/project" }),
+		).rejects.toThrow("renovate[bot] cannot push to upstream/project");
+		await refuseContributor(api, "upstream/project", { number: 9, repository: "upstream/project" });
 	});
 
 	test("a failure on the base or from the runner is requeued with no flaky verdict, and one with no cause goes back", async () => {

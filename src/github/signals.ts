@@ -328,7 +328,7 @@ export function describe(found: Signal[]): string {
  * The first line of a writer's comment that picks a takeover of a contributor's PR, after the markup a decision's
  * opening allows: `Maintainer decision: takeover`.
  */
-export const TAKEOVER = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[^\n]*\btake ?over\b/i;
+export const TAKEOVER = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[^A-Za-z\n]*take ?over\b/i;
 
 /** Whether an account that can push to `repository` recorded a takeover of PR `number` in a comment. */
 export async function tookOver(client: GitHubReader, repository: Repository, number: number): Promise<boolean> {

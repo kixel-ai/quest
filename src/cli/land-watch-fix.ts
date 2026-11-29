@@ -153,12 +153,18 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 /**
  * Refuse to push a repair to a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
  * and the repair would requeue their head with no security pass having read it, so it goes back to its author. A bot's
- * head, such as Dependabot's or a flaky test's disable, is its installer's, so it is repaired like any other.
+ * head in the base repository, such as Dependabot's or a flaky test's disable, is its installer's, so it is repaired
+ * like any other. The watcher's own base merge adds no repair, so it goes through.
  */
-async function refuseContributor(github: GitHub, repository: string, entry: Pick<Entry, "number">): Promise<void> {
+export async function refuseContributor(
+	github: GitHub,
+	repository: string,
+	entry: Pick<Entry, "number" | "repository">,
+): Promise<void> {
 	const [owner, repo] = repository.split("/") as [string, string];
 	const author = await pullAuthor(github, { owner, repo }, entry.number);
-	if (author.writer || author.bot) return;
+	// Only an installed App can push to a branch of the base itself, so a bot's fork head has no such guarantee.
+	if (author.writer || (author.bot && entry.repository === repository)) return;
 	if (await tookOver(github, { owner, repo }, entry.number)) return;
 	throw new FixerRefusal(
 		`${author.login} cannot push to ${repository}, so the fixer pushes nothing to their head, which no security pass has read: ` +
@@ -714,11 +720,11 @@ async function collect(
 		try {
 			if (result.action === "fixed") {
 				if (job.published === undefined) {
-					await refuseContributor(github, job.repository, entry);
 					if (job.merged) {
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
-					} else
+					} else {
+						await refuseContributor(github, job.repository, entry);
 						await importFix(
 							context.root,
 							state,
@@ -731,6 +737,7 @@ async function collect(
 							entry.head,
 							deps.warn,
 						);
+					}
 					job.published = head;
 					save(path, job);
 				}
