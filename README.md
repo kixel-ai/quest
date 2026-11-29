@@ -1659,12 +1659,13 @@ is already inside it (with no Nix evaluation, unless it uses [the cache](#cached
 --command` otherwise. The dev shell says it is the repository's by setting
 `QUEST_DEV_SHELL` to the repository's root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does; a
 shell without it, such as another repository's, gets `nix develop` all the
-same, as does a task [the cache](#cached-passes) keys. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
+same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
+environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
-[Quest's setup-nix action](#shared-github-actions) sets it, `nix develop`
-runs the task with that directory back in front of the shell's tools, so
-mbx's Cargo shim, not the shell's Cargo, builds.
+[Quest's setup-nix action](#shared-github-actions) sets it, a task in the dev
+shell runs with that directory back in front of the shell's tools, so mbx's
+Cargo shim, not the shell's Cargo, builds.
 
 A failed task skips the tasks that run after it, while independent ones finish;
 `--fail-fast` stops them too. A task that passes must write each `junit` and
@@ -1730,17 +1731,28 @@ to the task's `junit` and `metrics` paths and under `--report`.
 
 A task without Nix is never cached, since nothing pins the host's toolchain.
 A cached task, and every task its digest covers through `after`, is keyed: it
-runs with only the variables its digest names, so nothing outside the digest
-reaches it, such as a `SECRET` the caller sets. A task without Nix has no
-digest, so a task after one is not cached. A keyed task gets:
+runs with only the variables its digest names or the dev shell sets, so nothing
+outside the digest reaches it, such as a `SECRET` the caller sets. A task
+without Nix has no digest, so a task after one is not cached.
+
+Once per run, `quest run` captures the dev shell's environment with `nix
+develop --command env -0`, after the shell's hook runs, starting from only the
+carried variables below, less the temporary directories `nix develop` removes
+when it exits. Each keyed task, and `cargo metadata` while the run uses the
+cache, runs directly in that environment, without entering the shell again, so
+it gets the toolchain its digest names even inside a stale entered shell. A
+keyed task gets:
 
 - its `environment`, `QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
-  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, which the
-  digest records by value, except one the dev shell exports, which the shell's
-  derivation pins and `nix develop` sets over the caller's
+  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
+  dev shell's, each recorded in the digest by value where it differs from the
+  shell's; one equal to the shell's, as an entered shell's own is, is the
+  shell's, which its derivation pins
+- the rest of the captured dev shell's environment, such as its `PATH` and
+  whatever its hook exports
 - unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
   `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
   `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
@@ -1753,12 +1765,8 @@ digest, so a task after one is not cached. A keyed task gets:
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
 
-`quest run` reads the dev shell's exports once with `nix print-dev-env`. A
-keyed task runs through `nix develop` even inside the repository's dev shell,
-whose variables a cleared environment would drop and which may predate an
-edit to the flake, so it runs with the toolchain its digest names; so does
-`cargo metadata` while the run uses the cache. Every other task keeps the
-caller's environment. `--no-cache` runs every task and records nothing.
+Every other task keeps the caller's environment. `--no-cache` runs every task
+and records nothing.
 
 The digest a pass is recorded under covers:
 
@@ -1766,6 +1774,8 @@ The digest a pass is recorded under covers:
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - each Cargo configuration file above the repository and in the Cargo home
+  the task's `environment` or captured environment names; one that exists but
+  cannot be read leaves the task uncached
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -1775,8 +1785,9 @@ clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
 agent's worktree, counts as nothing.
-A pass is recorded only if the task's inputs are unchanged once it finishes,
-so an edit saved while it ran is never filed under the old contents. A task
+A pass is recorded only if the task's inputs, and those of the tasks it runs
+after, are unchanged once it finishes, so an edit saved while it ran is never
+filed under the old contents. A task
 reading a submodule with uncommitted changes runs uncached, as do the tasks
 after it.
 

@@ -135,13 +135,11 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 export interface DevShell {
 	/** The store path of its derivation, which pins every tool a Nix task runs with. */
 	derivation: string;
-	/** The variables it exports, by name, which `nix develop` sets over the caller's. */
-	exported: Map<string, string>;
 }
 
 /**
- * The shell `nix develop` enters for the flake at `top`, trying the outputs it tries in its order. Evaluating and
- * building it costs a few seconds, which a run pays once.
+ * The shell `nix develop` enters for the flake at `top`, trying the outputs it tries in its order. Evaluating it costs
+ * a few seconds, which a run pays once.
  */
 export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevShell {
 	const system = nixSystem();
@@ -161,8 +159,7 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		if (result.error) throw result.error;
 		if (result.status === 0) {
 			const drv = JSON.parse(result.stdout) as unknown;
-			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv))
-				return { derivation: drv, exported: exported(nix, top, env) };
+			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv)) return { derivation: drv };
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
 		throw new Error(
@@ -172,29 +169,50 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
 }
 
-/** The variables the shell `nix develop` enters for the flake at `top` exports, from `nix print-dev-env`. */
-function exported(nix: string, top: string, env: NodeJS.ProcessEnv): Map<string, string> {
-	const result = spawnSync(nix, ["print-dev-env", "--json", top], {
-		cwd: top,
-		env,
-		encoding: "utf8",
-		maxBuffer: 1 << 28,
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+/** Variables `nix develop` points at a directory of its session's, which it removes as the session ends. */
+const SESSION = ["TMPDIR", "TEMP", "TEMPDIR", "TMP"];
+
+/** Variables Bash or `nix develop` set for the session alone, which describe no shell a task runs in. */
+const TRANSIENT = ["NIX_BUILD_TOP", "PWD", "OLDPWD", "SHLVL", "_"];
+
+/** What separates a dev shell's hook output from the environment `env -0` prints after it. */
+const MARK = "\0quest-env\0";
+
+/**
+ * The environment a command `nix develop` runs in the flake at `top` gets, starting from `base`, once the shell's
+ * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
+ * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
+ */
+export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessEnv): Record<string, string> {
+	const result = spawnSync(
+		nix,
+		["develop", top, "--command", "sh", "-c", `printf '\\0quest-env\\0' && exec env -0`],
+		{
+			cwd: top,
+			env: base,
+			encoding: "utf8",
+			maxBuffer: 1 << 28,
+			stdio: ["ignore", "pipe", "pipe"],
+		},
+	);
 	if (result.error) throw result.error;
-	if (result.status !== 0)
+	const mark = result.stdout.lastIndexOf(MARK);
+	if (result.status !== 0 || mark < 0)
 		throw new Error(
-			`cannot read the dev shell's variables for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
 		);
-	const { variables } = JSON.parse(result.stdout) as {
-		variables?: Record<string, { type?: unknown; value?: unknown }>;
-	};
-	if (variables === undefined || typeof variables !== "object" || variables === null)
-		throw new Error("nix print-dev-env --json printed no variables");
-	const found = new Map<string, string>();
-	for (const [name, { type, value }] of Object.entries(variables))
-		if (type === "exported" && typeof value === "string") found.set(name, value);
-	return found;
+	const environment: Record<string, string> = {};
+	for (const entry of result.stdout.slice(mark + MARK.length).split("\0")) {
+		const at = entry.indexOf("=");
+		if (at > 0) environment[entry.slice(0, at)] = entry.slice(at + 1);
+	}
+	for (const name of TRANSIENT) delete environment[name];
+	for (const name of SESSION) {
+		const value = base[name];
+		if (value === undefined) delete environment[name];
+		else environment[name] = value;
+	}
+	return environment;
 }
 
 /** One crate of a Cargo workspace and everything its tests build from. */

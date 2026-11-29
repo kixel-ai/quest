@@ -10,6 +10,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	watch,
 	writeFileSync,
@@ -71,9 +72,9 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A fresh temporary directory, removed after the test. */
+/** A fresh temporary directory, removed after the test, by its real path as Git and Cargo name it. */
 export function tempDir(): string {
-	const dir = mkdtempSync(join(tmpdir(), "quest-test-"));
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "quest-test-")));
 	dirs.push(dir);
 	return dir;
 }

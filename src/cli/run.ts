@@ -3,7 +3,7 @@
 // running at once, and a task whose inputs this host already saw pass taking that pass instead of running.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 import {
 	type Host,
@@ -28,6 +28,7 @@ import {
 	devShell,
 	digest,
 	inputFiles,
+	shellEnvironment,
 	taskCache,
 	treeFiles,
 	workspaceManifest,
@@ -312,10 +313,10 @@ export function manifestProblems(read: (path: string) => RootFile): string[] {
 export const DEV_SHELL = "QUEST_DEV_SHELL";
 
 /**
- * The caller's variables a keyed unit gets, each recorded in its digest by value and set again inside the dev shell,
- * so one the shell also sets cannot override what the digest names: the locale and time zone, `CI`, which test
- * frameworks such as insta read, and the flags Cargo, rustc, and nextest build and test with. Every variable neither
- * these nor the carried ones name is cleared, so nothing outside the digest reaches it.
+ * The caller's variables a keyed unit gets over the dev shell's, each recorded in its digest by value where it differs
+ * from the shell's: the locale and time zone, `CI`, which test frameworks such as insta read, and the flags Cargo,
+ * rustc, and nextest build and test with. Every variable neither these, the carried ones, nor the shell names is
+ * cleared, so nothing outside the digest reaches it.
  */
 const KEYED_VARIABLES = [
 	"LANG",
@@ -338,10 +339,10 @@ const KEYED_VARIABLES = [
 const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "NEXTEST_"];
 
 /**
- * The caller's variables a keyed unit gets unrecorded: where it runs, as whom, and how Nix, Quest's gate, and mbx
- * reach their state and credentials, none of which a passing result depends on. A location varies by session, such
- * as `nix develop`'s `TMPDIR`, so keying it would miss every time. `PATH` differs between a host's sessions while a
- * keyed Nix task takes its tools from the dev shell `nix develop` puts first. Windows needs its own to start any
+ * The caller's variables the dev shell's captured environment starts from, unrecorded: where it runs, as whom, and how
+ * Nix, Quest's gate, and mbx reach their state and credentials, none of which a passing result depends on. A location
+ * varies by session, such as `TMPDIR`, so keying it would miss every time. `PATH` differs between a host's sessions
+ * while a keyed task takes its tools from the dev shell, which puts its own first. Windows needs its own to start any
  * program.
  */
 const CARRIED_VARIABLES = [
@@ -391,9 +392,10 @@ const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
 
 /**
  * Each Cargo configuration file outside the repository that Cargo reads from its root, with its text: one in each
- * directory above it, then the Cargo home's, which the carried `HOME` and `CARGO_HOME` let a keyed task read.
+ * directory above it, then the Cargo home's, which `HOME` and `CARGO_HOME` name; or the path of one that exists but
+ * cannot be read, which no digest can name.
  */
-function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] {
+function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] | { unreadable: string } {
 	const dirs: string[] = [];
 	for (let dir = dirname(top); ; dir = dirname(dir)) {
 		dirs.push(join(dir, ".cargo"));
@@ -409,10 +411,8 @@ function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] {
 			try {
 				text = readFileSync(path, "utf8");
 			} catch (error) {
-				// Cargo cannot read one either, so the task fails there rather than reads it.
-				if (["ENOENT", "ENOTDIR", "EISDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? ""))
-					continue;
-				throw error;
+				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+				return { unreadable: path };
 			}
 			found.push([path, text]);
 		}
@@ -516,9 +516,25 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const fingerprint = caching && tasks.some((task) => task.nix);
 	const nix = fingerprint ? requireProgram("nix", io.env) : null;
 	const shell = nix === null ? null : devShell(nix, top, io.env);
-	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly; a keyed one runs
-	// through `nix develop` in its cleared environment, which would lose the entered shell's variables, so it gets the
-	// shell its digest names however stale the entered one is.
+	// The environment a keyed unit runs in directly: the dev shell's, its hook run, captured once from the carried
+	// variables alone, so the shell's own values, a Cargo home its hook sets included, are told apart from the caller's.
+	// The keyed variables the caller sets over it are those that differ from it, which the digest records; one equal to
+	// the shell's, such as an entered shell's own, is the shell's, which its derivation pins.
+	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES));
+	const captured = shell === null ? null : shellEnvironment(nix!, top, carried);
+	// mbx's Cargo shim, which Quest's setup-nix action names, goes back in front of the shell's Cargo.
+	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
+		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
+	const keyedCaller =
+		captured === null
+			? []
+			: variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES).filter(
+					([name, value]) => captured[name] !== value,
+				);
+	const keyedEnv: NodeJS.ProcessEnv | null =
+		captured === null ? null : { ...captured, ...Object.fromEntries(keyedCaller) };
+	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly, and a keyed one in
+	// the captured environment, the shell its digest names however stale the entered one is.
 	const direct = inDevShell(io.env, top);
 	const programs = {
 		quest: requireProgram("quest", io.env),
@@ -529,8 +545,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// since a multi-call coreutils, which its resolved path can be, picks the tool by the name it runs as.
 	if (tasks.some((task) => Object.keys(task.environment).length > 0 && (!task.nix || direct)))
 		requireProgram("env", io.env);
-	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim, which Quest's setup-nix action
-	// names, goes back in front of the shell's Cargo there.
+	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (argv: string[]): string[] =>
 		io.env.MBX_CARGO_SHIM_DIR
 			? [programs.nix!, "develop", top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
@@ -542,12 +557,15 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const cargo = tasks.find((task) => task.cargo);
 	if (cargo !== undefined) {
 		const metadata = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"];
-		// The cache's digests read it, so it comes from the shell they name.
-		const shelled = cargo.nix && (!direct || fingerprint);
-		const argv = shelled ? inShell(metadata) : [requireProgram("cargo", io.env), ...metadata.slice(1)];
+		// The cache's digests read it, so it comes from the shell they name, in the environment a keyed unit gets.
+		const env = cargo.nix && keyedEnv !== null ? keyedEnv : io.env;
+		const argv =
+			cargo.nix && keyedEnv === null && !direct
+				? inShell(metadata)
+				: [requireProgram("cargo", env), ...metadata.slice(1)];
 		const result = spawnSync(argv[0]!, argv.slice(1), {
 			cwd: top,
-			env: io.env,
+			env,
 			encoding: "utf8",
 			maxBuffer: 1 << 30,
 			stdio: ["ignore", "pipe", "pipe"],
@@ -564,21 +582,21 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	);
 
 	const cache = caching ? taskCache(io.env) : null;
-	// The keyed variables the caller sets, which a keyed unit, always a Nix one, gets and its digest records. One the
-	// dev shell exports is the shell's, which its derivation already pins and `nix develop` sets over the caller's, so
-	// an entered shell's own value, or a stale one's, is neither recorded nor set again.
-	const keyedCaller =
-		shell === null
-			? []
-			: variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES).filter(
-					([name]) => !shell.exported.has(name),
-				);
 	const hits = new Map<Unit, TaskResult>();
-	/** The digest of everything `unit` reads in `files`, or why no digest can name it, while the run uses the cache. */
-	let digestOf: ((unit: Unit, files: TreeFile[]) => { digest: string } | { uncached: string }) | null = null;
+	/**
+	 * The digest of everything `unit` reads in `files`, given the digests of the units it runs after, or why no digest
+	 * can name it, while the run uses the cache.
+	 */
+	let digestOf:
+		| ((
+				unit: Unit,
+				files: TreeFile[],
+				prior: Map<Unit, string | null>,
+		  ) => { digest: string } | { uncached: string })
+		| null = null;
 	if (cache !== null) {
 		const cargoManifest = workspace === null ? null : readFileSync(join(top, "Cargo.toml"), "utf8");
-		digestOf = (unit, files) => {
+		digestOf = (unit, files, prior) => {
 			const { task, crate } = unit;
 			const read = inputFiles(
 				task,
@@ -588,7 +606,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 			);
 			// Tasks come after those they run after, whose digests each covers, since it may read what they wrote.
 			const before = units.filter((each) => task.after.includes(each.task.name));
-			const after = before.map((each) => each.digest);
+			const after = before.map((each) => prior.get(each) ?? null);
 			if (read.some((file) => file.oid === DIRTY))
 				return { uncached: "it reads a submodule with uncommitted changes" };
 			if (crate !== null && crate.unlisted.length > 0)
@@ -597,7 +615,14 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (!task.nix) return { uncached: "it runs without Nix, which pins none of its tools" };
-			const uncachedBefore = before.find((each) => each.digest === null);
+			// Cargo reads its configuration from the Cargo home the task's environment, then the keyed one names.
+			const cargoConfig = cargoConfigs(top, {
+				HOME: task.environment.HOME ?? keyedEnv!.HOME,
+				CARGO_HOME: task.environment.CARGO_HOME ?? keyedEnv!.CARGO_HOME,
+			});
+			if ("unreadable" in cargoConfig)
+				return { uncached: `it cannot read the Cargo configuration ${cargoConfig.unreadable}` };
+			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
 			const key = digest({
@@ -608,12 +633,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
 				variables: keyedCaller,
-				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds, from
-				// the Cargo home the task's environment, then its dev shell, then the caller names.
-				cargoConfig: cargoConfigs(top, {
-					HOME: task.environment.HOME ?? io.env.HOME,
-					CARGO_HOME: task.environment.CARGO_HOME ?? shell?.exported.get("CARGO_HOME") ?? io.env.CARGO_HOME,
-				}),
+				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds.
+				cargoConfig,
 				junit: task.junit,
 				metrics: task.metrics,
 				crate:
@@ -630,9 +651,11 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 			return { digest: key };
 		};
 		const files = treeFiles(top);
+		const digests = new Map<Unit, string | null>();
 		for (const unit of units) {
-			const key = digestOf(unit, files);
+			const key = digestOf(unit, files, digests);
 			unit.digest = "digest" in key ? key.digest : null;
+			digests.set(unit, unit.digest);
 			if (!unit.task.cache) continue;
 			if ("uncached" in key) {
 				io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
@@ -651,6 +674,9 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 			(unit.task.cache || [...keyed].some((each) => each.task.after.includes(unit.task.name)))
 		)
 			keyed.add(unit);
+	// A keyed unit runs the dev shell's Bash, and `env` when it has an environment table, found before any task starts.
+	const keyedBash = keyedEnv === null ? null : requireProgram("bash", keyedEnv);
+	if ([...keyed].some((unit) => Object.keys(unit.task.environment).length > 0)) requireProgram("env", keyedEnv!);
 	// A directory this run creates, so no other run's or earlier run's report passes for this one's, and nothing
 	// else is touched; creating it is atomic, so two runs cannot share it.
 	const report = options.report === undefined ? null : resolve(options.report);
@@ -669,7 +695,6 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	if (base !== null) quest.QUEST_BASE = base;
 	const callers: NodeJS.ProcessEnv = { ...io.env };
 	delete callers.QUEST_BASE;
-	const cleared = Object.fromEntries([...keyedCaller, ...variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES)]);
 	// Each task's gate leads a process group of its own, out of reach of a terminal's or an enclosing owner's group
 	// signals, and this run stands in for them as Quest's group owner does (see `GROUP`): it signals the whole group,
 	// so a gate whose enclosing owner holds its command, which then passes on nothing, still stops. Windows has no
@@ -677,7 +702,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const detached = process.platform !== "win32";
 	if (detached) quest[GROUP] = "1";
 	const envOf = (unit: Unit): NodeJS.ProcessEnv => ({
-		...(keyed.has(unit) ? { ...cleared, ...Object.fromEntries(variables(io.env, unit.task.pass)) } : callers),
+		...(keyed.has(unit) ? { ...keyedEnv, ...Object.fromEntries(variables(io.env, unit.task.pass)) } : callers),
 		...quest,
 		...(unit.crate === null ? {} : { QUEST_CRATE: unit.crate.name }),
 	});
@@ -689,12 +714,10 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 		// task's Bash starts, so it reads a BASH_ENV the task sets. `env` sets it, since a launcher Bash would run an
 		// inherited BASH_ENV a second time.
 		const script = ["-eo", "pipefail", "-c", task.run];
-		// A keyed unit's keyed variables apply again inside the dev shell, before its `environment`, which wins.
-		const assigned = [...(keyed.has(unit) ? keyedCaller : []), ...Object.entries(task.environment)].map(
-			([name, value]) => `${name}=${value}`,
-		);
+		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
-		if (task.nix && (!direct || keyed.has(unit))) return inShell([...launch, "bash", ...script]);
+		if (keyed.has(unit)) return [...launch, keyedBash!, ...script];
+		if (task.nix && !direct) return inShell([...launch, "bash", ...script]);
 		return [...launch, programs.bash, ...script];
 	};
 
@@ -859,9 +882,20 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 						let changed: string | null = null;
 						if (record)
 							try {
-								const key = digestOf!(unit, treeFiles(top));
-								if (!("digest" in key) || key.digest !== unit.digest)
-									changed = "its inputs changed while it ran";
+								// Its prerequisites' digests are read again too, since their inputs, such as a Cargo
+								// configuration, may have changed while it ran.
+								const files = treeFiles(top);
+								const fresh = new Map<Unit, string | null>();
+								const prerequisites = new Set<Unit>([unit]);
+								for (const each of [...units].reverse())
+									if ([...prerequisites].some((later) => later.task.after.includes(each.task.name)))
+										prerequisites.add(each);
+								for (const each of units) {
+									if (!prerequisites.has(each)) continue;
+									const again = digestOf!(each, files, fresh);
+									fresh.set(each, "digest" in again ? again.digest : null);
+								}
+								if (fresh.get(unit) !== unit.digest) changed = "its inputs changed while it ran";
 							} catch (error) {
 								changed = `its inputs could not be read again: ${(error as Error).message}`;
 							}
