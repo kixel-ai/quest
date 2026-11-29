@@ -156,7 +156,12 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 	if ("start" in stopped) {
 		start = stopped.start;
 		untracked = stopped.untracked;
-		reviewed = { pull: stopped.pull, branch: stopped.branch, role: stopped.role };
+		reviewed = {
+			pull: stopped.pull,
+			branch: stopped.branch,
+			role: stopped.role,
+			...(stopped.base && { base: stopped.base }),
+		};
 	} else {
 		const first = transcriptStart(stopped.transcript);
 		if (first === null) throw new Error(`${stopped.transcript} records no instant, so its session cannot be read`);
@@ -311,7 +316,7 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 	}
 }
 
-const groupId = (p: Pending) => JSON.stringify([p.url, p.origin, p.prefix]);
+const groupId = (p: Pending) => JSON.stringify([p.url, p.origin, p.prefix, p.reviewed?.base ?? null]);
 
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const queued = readdirSync(join(dir, "pending"))
@@ -400,10 +405,14 @@ async function sendTo(
 	};
 	const bases = new Map<string, Repository>();
 	for (const [id, group] of [...groups]) {
-		const { origin, prefix } = group[0]!.pending;
+		const { origin, prefix, reviewed } = group[0]!.pending;
 		try {
 			const [owner, repo] = origin.split("/") as [string, string];
-			const repository = await baseRepository(client, { owner, repo }, prefix);
+			// A review recorded on a fork's own PR is sent on that fork, where its PR opened.
+			const fork = reviewed?.base?.split("/") as [string, string] | undefined;
+			const repository = fork
+				? { owner: fork[0], repo: fork[1] }
+				: await baseRepository(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
 				bases.set(id, repository);
 				continue;

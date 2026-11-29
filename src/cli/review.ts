@@ -600,6 +600,8 @@ export interface Reviewed {
 	head: string;
 	base: Round["base"];
 	sized: { size: Size; from: string };
+	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
+	pull?: PostedOn;
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
 	/**
@@ -3675,6 +3677,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			head,
 			base,
 			sized,
+			...(pull && { pull }),
 			accepted: options.accept,
 			outcomes,
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
@@ -3759,6 +3762,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		head,
 		base,
 		sized,
+		...(pull && { pull }),
 		outcomes: () => outcomes,
 		posted: (at) => store(at),
 	};

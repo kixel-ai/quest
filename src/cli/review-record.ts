@@ -219,6 +219,8 @@ export type Recorded =
 			status?: Unattested;
 			/** Why nothing was posted, so the status alone records the run. */
 			post?: { skipped: string };
+			/** The fork, as `owner/repo`, when the PR is its own rather than upstream's. */
+			fork?: string;
 	  }
 	| { skipped: string };
 
@@ -463,6 +465,15 @@ export async function recordRounds(
 	const token = requireToken(url, deps.env);
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
 	if ("skipped" in pull) return pull;
+	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
+	// review than it got.
+	if (
+		reviewed.pull !== undefined &&
+		(reviewed.pull.repository !== pull.repository || reviewed.pull.number !== pull.number)
+	)
+		throw new Error(
+			`the round was sized for ${reviewed.pull.repository}#${reviewed.pull.number}, but ${reviewed.branch}'s open PR is now ${pull.url}; review it again`,
+		);
 	// A fork's own PR posts only where Kixel Quest serves the fork; elsewhere its status alone records the run, which
 	// is all the fork's land gate reads.
 	const [owner, repo] = pull.repository.split("/") as [string, string];
@@ -493,12 +504,14 @@ export async function recordRounds(
 		if (theirs !== null && theirs !== mergeBase)
 			return {
 				url: pull.url,
+				fork: pull.repository,
 				status: {
 					refused: `GitHub's merge base of ${reviewed.head} with ${pull.repository}'s ${pull.base} is ${theirs}, but this checkout reviewed it from ${mergeBase}; fetch ${pull.base} from ${pull.repository} itself, then review it again`,
 				},
 			};
 	}
 	const at = { repository: pull.repository, number: pull.number };
+	const on = { url: pull.url, ...(pull.fork && { fork: pull.repository }) };
 	// With nothing to post, the run's status is set once, as it ends.
 	if (unposted !== null) {
 		const status = await attest(outcome === "findings open" ? "failure" : "success");
@@ -506,11 +519,11 @@ export async function recordRounds(
 		if (status !== null && "skipped" in status)
 			return { skipped: `nothing recorded on ${pull.url}: ${status.skipped}, and ${unposted}` };
 		const post = { post: { skipped: unposted } };
-		return status === null ? { url: pull.url, ...post } : { url: pull.url, status, ...post };
+		return status === null ? { ...on, ...post } : { ...on, status, ...post };
 	}
 	const status = await attest("failure");
 	// An acceptance no status records has not happened, so nothing posts it.
-	if (status !== null && reviewed.accepted !== undefined) return { url: pull.url, status };
+	if (status !== null && reviewed.accepted !== undefined) return { ...on, status };
 	await postReviews(url, token, deps.fetch, {
 		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
 		outcomes: reviewed.outcomes(at),
@@ -519,9 +532,9 @@ export async function recordRounds(
 	// A status the token could not set before would fail the same way again.
 	if (status === null && outcome !== "findings open") {
 		const passed = await attest("success");
-		if (passed !== null) return { url: pull.url, status: passed };
+		if (passed !== null) return { ...on, status: passed };
 	}
-	return status === null ? { url: pull.url } : { url: pull.url, status };
+	return status === null ? on : { ...on, status };
 }
 
 /** How a run left its head, as its status and post name it. */

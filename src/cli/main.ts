@@ -2100,7 +2100,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"After each run it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
 				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
 				"its description the head's risk tier, class, and risk file and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
-				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. " +
+				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR changed since the round was sized, as when one opens upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier, class, and who set it, " +
@@ -2209,11 +2209,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				// Queued once the round's record names its sessions, so the sender never reads one as ordinary work.
 				const started: Started[] = [];
 				// Each carries the PR the round recorded on, so the sender never credits a stranger fork's PR on the same branch name.
-				const queueStarted = (pull: string | null): void => {
+				const queueStarted = (pull: string | null, fork?: string): void => {
 					for (const session of started.splice(0)) {
 						// Only the dashboard loses a session that is not queued, so it never fails the round.
 						try {
-							for (const notice of queue({ ...session, pull }, process.env).notices)
+							for (const notice of queue({ ...session, pull, ...(fork && { base: fork }) }, process.env)
+								.notices)
 								warn(notice.replace(/^quest: /, ""));
 						} catch (error) {
 							warn(
@@ -2265,7 +2266,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						} catch (error) {
 							failure = error;
 						}
-						queueStarted(record !== undefined && "url" in record ? record.url : null);
+						queueStarted(
+							record !== undefined && "url" in record ? record.url : null,
+							record !== undefined && "url" in record ? record.fork : undefined,
+						);
 						const status = record !== undefined && "url" in record ? record.status : undefined;
 						// An acceptance is the status alone, so one no status records has not happened.
 						const accepting = reviewed.accepted !== undefined;

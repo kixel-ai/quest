@@ -1564,6 +1564,10 @@ function onGitHub(
 	forkBaseTip: string | undefined;
 	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
 	forbidden: boolean;
+	/** How many times upstream's PRs were listed. */
+	upstreamLists: number;
+	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
+	listing: ((count: number) => void) | undefined;
 	/** The repositories Kixel Quest serves. */
 	served: string[];
 	posts: ReviewUpload[];
@@ -1580,6 +1584,8 @@ function onGitHub(
 		forkMergeBase: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
+		upstreamLists: 0,
+		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
 	});
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
@@ -1616,6 +1622,7 @@ function onGitHub(
 		if (listed && (listed[1] === owner || fork)) {
 			expect(url.searchParams.get("state")).toBe("open");
 			const at = listed[1]!;
+			if (at === owner) writes.listing?.(++writes.upstreamLists);
 			const pulls = at === owner ? upstreamPulls : forkPulls;
 			const row = ({ head, sha, ...p }: FakePull, ref: string, base: string) => ({
 				...p,
@@ -3550,7 +3557,8 @@ fakes(
 	async () => {
 		const s = setup();
 		const own: FakePull[] = [];
-		const writes = onGitHub(s.repo, [], true, own);
+		const up: FakePull[] = [];
+		const writes = onGitHub(s.repo, up, true, own);
 		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
 			const none = await quest("--root", s.repo, "review");
@@ -3587,6 +3595,22 @@ fakes(
 			);
 			expect(writes.statuses).toHaveLength(1);
 			writes.forbidden = false;
+
+			// An upstream PR from the branch that opens during the round, after it was sized on the fork's, gets no status.
+			const lists: number[] = [];
+			writes.listing = (count) => {
+				lists.push(count);
+				if (lists.length === 3) up.push({ number: 12, body: "Up." });
+			};
+			const opened = await quest("--root", s.repo, "review");
+			expect(lists).toHaveLength(3);
+			expect(opened.code).toBe(1);
+			expect(opened.stderr).toContain(
+				"the round was sized for acme/widget#5, but feature's open PR is now https://github.com/upstream/widget/pull/12; review it again",
+			);
+			expect(writes.statuses).toHaveLength(1);
+			writes.listing = undefined;
+			up.length = 0;
 
 			// A fetch that reads another base than the fork's, as through a mirror behind it, sets no status GitHub's
 			// merge base would not bind.
