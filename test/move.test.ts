@@ -1,7 +1,7 @@
 // `quest mv` and `quest rm`: the core edits, and the CLI's git and claim handling.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "vitest";
@@ -370,11 +370,54 @@ describe("quest rm", () => {
 		const out = await quest(tree, "rm", "-r", "quest/m0/solo");
 		// The kept draft now sits in a directory without a README, a finding the user resolves.
 		expect(out.code).toBe(1);
-		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/done.md\n");
+		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/done.md\nM quest/m0/solo/draft.md\n");
 		expect(out.stderr).toContain("quest/m0/solo/draft.md: sits in quest/m0/solo, which has no README.md");
 		expect(out.stderr).toContain("quest/m0/solo/draft.md is an untracked draft, so rm kept it");
-		expect(tree.read("quest/m0/solo/draft.md")).toBe(draft);
+		// Its link to the removed quest goes, as a tracked quest's would, but it stays unstaged.
+		expect(tree.read("quest/m0/solo/draft.md")).toBe("# [S] Draft\n\n## Goal\n\nNot added yet.\n");
 		expect(staged(tree)).toEqual(["?? quest/m0/solo/", "D  quest/m0/solo/README.md", "D  quest/m0/solo/done.md"]);
+	});
+
+	test("drops a draft's link to the removed quest without staging the draft", async () => {
+		const tree = Tree.committed();
+		tree.write(
+			"quest/m0/draft.md",
+			"# [S] Draft\n\n## Goal\n\nNot added yet.\n\n## Related\n\n- [Two](/quest/m0/epic/two.md) - nearby.\n",
+		);
+		const out = await quest(tree, "rm", "quest/m0/epic/two.md");
+		expect(out.code).toBe(0);
+		expect(out.stdout).toContain("M quest/m0/draft.md\n");
+		expect(tree.read("quest/m0/draft.md")).toBe("# [S] Draft\n\n## Goal\n\nNot added yet.\n");
+		expect(staged(tree)).toContain("?? quest/m0/draft.md");
+	});
+
+	test("stages an epic's tracked quest already deleted from disk", async () => {
+		const tree = committed(
+			Tree.baseline()
+				.write("quest/m0/solo/README.md", "# [S] Solo\n\n## Goal\n\nAlone.\n")
+				.write("quest/m0/solo/gone.md", "# [S] Gone\n\n## Goal\n\nDeleted in the editor.\n")
+				.write("quest/m0/solo/kept.md", "# [S] Kept\n\n## Goal\n\nStill here.\n"),
+		);
+		rmSync(join(tree.path, "quest/m0/solo/gone.md"));
+		const out = await quest(tree, "rm", "-r", "quest/m0/solo");
+		expect(out.code).toBe(0);
+		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/gone.md\nD quest/m0/solo/kept.md\n");
+		expect(staged(tree)).toEqual([
+			"D  quest/m0/solo/README.md",
+			"D  quest/m0/solo/gone.md",
+			"D  quest/m0/solo/kept.md",
+		]);
+	});
+
+	test("names an epic's other files when removing it through its README", async () => {
+		const tree = committed(
+			Tree.baseline()
+				.write("quest/m0/solo/README.md", "# [S] Solo\n\n## Goal\n\nAlone.\n")
+				.write("quest/m0/solo/design.txt", "Sketches.\n"),
+		);
+		const out = await quest(tree, "rm", "quest/m0/solo/README.md");
+		expect(out.code).toBe(0);
+		expect(out.stderr).toContain("quest/m0/solo/design.txt is not a quest document, so rm kept it");
 	});
 
 	test("refuses to remove a single untracked quest, leaving it in place", async () => {

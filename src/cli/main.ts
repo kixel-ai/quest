@@ -2463,7 +2463,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Refuses outside a git work tree. An epic is its directory or README; removing one that holds other " +
 				"quests requires -r. The root epic and milestones are permanent. Only quest documents git tracks are " +
 				"deleted: an epic's other files and untracked drafts stay, each named on stderr, and an untracked draft " +
-				"alone is refused.\n\n" +
+				"alone is refused. A draft's links are dropped like any other's but left unstaged.\n\n" +
 				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +
 				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
 				"exits 1 if it fails.",

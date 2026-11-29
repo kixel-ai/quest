@@ -118,14 +118,16 @@ export function removeQuest(root: string, arg: string, recursive: boolean): Repo
 	const whole = epic !== null && (directory || inside.length > 1);
 	const doomed = whole ? inside : docs.filter((doc) => doc.path === target);
 	if (doomed.length === 0) throw new Error(`${arg} holds no quest documents`);
-	if (whole && doomed.length > 1 && !recursive) {
-		throw new Error(`${arg} is an epic holding ${doomed.length} quest documents; pass -r to remove them all`);
-	}
 
 	// A quest document git does not track is a draft: rm keeps it on disk and names it,
-	// since git cannot restore what it never held.
+	// since git cannot restore what it never held. The index, not the disk, says what goes,
+	// so a tracked quest already deleted in the editor is staged too.
 	const tracked = new Set(git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean));
-	const removed = doomed.filter((doc) => tracked.has(doc.path));
+	const removed = whole
+		? [...tracked].filter((path) => isQuest(path) && relocate(path, epic!, epic!) !== null).sort()
+		: tracked.has(target)
+			? [target]
+			: [];
 	const drafts = doomed.filter((doc) => !tracked.has(doc.path));
 	if (removed.length === 0) {
 		throw new Error(
@@ -134,28 +136,30 @@ export function removeQuest(root: string, arg: string, recursive: boolean): Repo
 				: `${arg} is an untracked draft; delete it by hand if it should go`,
 		);
 	}
+	if (whole && removed.length > 1 && !recursive) {
+		throw new Error(`${arg} is an epic holding ${removed.length} quest documents; pass -r to remove them all`);
+	}
 
-	const gone = new Set(removed.map((doc) => doc.path));
+	const gone = new Set(removed);
 	const edited = remove(docs, (path) => gone.has(path));
-	// Drafts may reference a removed quest. Leave their contents and index status alone.
-	for (const path of edited.keys()) if (!tracked.has(path)) edited.delete(path);
 	// Only the quest documents go: notes, designs, and other files beside them stay.
-	git(root, ["rm", "-q", "--", ...removed.map((doc) => literal(doc.path))]);
-	write(root, edited);
-	const kept = whole
-		? git(root, ["ls-files", "-z", "--", literal(epic!)])
-				.split("\0")
-				.filter(Boolean)
-				.map(
-					(path) =>
-						`${path} is not a quest document, so rm kept it; delete it with git rm if it should go too`,
-				)
-		: [];
+	git(root, ["rm", "-q", "--", ...removed.map(literal)]);
+	write(root, edited, tracked);
+	const kept =
+		epic !== null
+			? git(root, ["ls-files", "-z", "--", literal(epic)])
+					.split("\0")
+					.filter(Boolean)
+					.map(
+						(path) =>
+							`${path} is not a quest document, so rm kept it; delete it with git rm if it should go too`,
+					)
+			: [];
 	const keptDrafts = drafts.map(
 		(doc) => `${doc.path} is an untracked draft, so rm kept it; delete it by hand if it should go too`,
 	);
 	return {
-		changes: [...removed.map((doc) => `D ${doc.path}`), ...modified(edited)],
+		changes: [...removed.map((path) => `D ${path}`), ...modified(edited)],
 		warnings: [...keptDrafts, ...kept, ...mentions(root, whole ? epic! : target)],
 		findings: findings(root),
 	};
@@ -249,11 +253,12 @@ function workTree(root: string, why = "quest mv and rm stage their change with g
 	}
 }
 
-/** Write and stage each edited document. */
-function write(root: string, texts: Map<string, string>) {
+/** Write each edited document, staging it unless `tracked` leaves out the untracked draft it is. */
+function write(root: string, texts: Map<string, string>, tracked?: Set<string>) {
 	if (texts.size === 0) return;
 	for (const [path, text] of texts) writeFileSync(join(root, path), text);
-	git(root, ["add", "--", ...[...texts.keys()].map(literal)]);
+	const staged = [...texts.keys()].filter((path) => tracked?.has(path) ?? true);
+	if (staged.length > 0) git(root, ["add", "--", ...staged.map(literal)]);
 }
 
 function modified(texts: Map<string, string>): string[] {
