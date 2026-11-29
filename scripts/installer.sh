@@ -2,9 +2,10 @@
 # Install the Quest release binary for this machine.
 #
 # The Release workflow publishes this as quest-installer.sh with its repository
-# and tag filled in (scripts/installer-release.sh). The binary goes to QUEST_INSTALL_DIR (default ~/.local/bin); no shell
-# configuration is edited. QUEST_DOWNLOAD_URL replaces the release's download
-# URL, for a mirror or a local copy.
+# and tag filled in by scripts/installer-release.sh. The binary goes to
+# QUEST_INSTALL_DIR (default ~/.local/bin); no shell configuration is edited.
+# QUEST_DOWNLOAD_URL replaces the release's download URL, for a mirror or a
+# local copy.
 set -eu
 
 repository='@REPOSITORY@'

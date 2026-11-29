@@ -726,10 +726,12 @@ async function post(
 		body: JSON.stringify(upload),
 		redirect: "manual",
 	});
-	if (response.type === "opaqueredirect" || response.redirected || (response.status >= 300 && response.status < 400))
+	if (response.status >= 300 && response.status < 400) {
+		const location = response.headers.get("location");
 		throw new Error(
-			`${endpoint} answered a redirect (${response.status}${response.headers.get("location") ? ` to ${response.headers.get("location")}` : ""}), so nothing was sent; set the records endpoint to the URL that takes the upload`,
+			`${endpoint} answered a redirect (${response.status}${location ? ` to ${location}` : ""}), so nothing was sent; set the records endpoint to the URL that takes the upload`,
 		);
+	}
 	return response;
 }
 

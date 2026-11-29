@@ -5,6 +5,8 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/quest-install-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+# Physical, since the mise mock compares it with $PWD, and macOS's TMPDIR is a symlink.
+work=$(cd "$work" && pwd -P)
 mkdir -p "$work/bin" "$work/tmp"
 export RUNNER_TEMP="$work/tmp"
 export INSTALL_TEST_LOG="$work/log"
