@@ -722,6 +722,9 @@ async function post(
 		method: "POST",
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 		body: JSON.stringify(upload),
+		// The token is Kixel Quest's alone, and a redirect that turns the POST into a GET could answer a 200
+		// that settles records the endpoint never received.
+		redirect: "error",
 	});
 }
 

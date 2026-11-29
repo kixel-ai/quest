@@ -424,17 +424,20 @@ under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
 that links to what it deleted, and the heading if that was the last entry.
 It also drops every `Required` link to a finished milestone, including one it
 just finished, and every epic's `Required` link to a quest in its own folder.
-Both stage the change, print one line per file (`R from -> to`, `D path`, or
-`M path`), and report on stderr any other mention of the path, such as prose
-or files outside `quest/`, without editing it. They run `quest check` on the
-result and exit 1 if it fails, for example when a quest moved into a folder
-with no README.
+Both stage the change, except edits to untracked drafts, print one line per
+file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
+mention of the path, such as prose or files outside `quest/`, without editing
+it. They run `quest check` on the result and exit 1 if it fails, for example
+when a quest moved into a folder with no README.
 
-An epic is its directory or README; removing one that holds other quests needs
-`-r`. The root and milestones are never moved or removed. `mv` refuses a
-destination that exists, and refuses to move a quest while it has a claim
-branch or open PR on `origin`, or on the upstream that holds its claims,
-since the branch would no longer name it.
+An epic is its directory or README; removing one that holds other tracked
+quests needs `-r`. The root and milestones are never moved or removed. `rm`
+deletes only the quest documents git tracks: an epic's other tracked files,
+such as designs, and its untracked drafts stay and are named on stderr, and it
+refuses an untracked draft on its own. `mv` refuses a destination that exists,
+and refuses to move a quest while it has a claim branch or open PR on
+`origin`, or on the upstream that holds its claims, since the branch would no
+longer name it.
 Neither command touches branches or PRs.
 
 ## Merge quest lists
