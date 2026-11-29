@@ -4,7 +4,7 @@
 
 Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings, each level's results by the model and effort that reviewed, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
 
-Non-goals: the advice ladder, landed with manual `quest advise`; the audit and writer ladders, which a planning PR moves into [audit-pr](/quest/m0/audit-pr.md), and a new writer quest; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
+Non-goals: the advice ladder, landed with manual `quest advise`; the writer ladder; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
 
 ## Plan
 
@@ -12,7 +12,7 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 
 - Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up on a first stall, at most `XXL` ([stall detection](/quest/m0/advise-stop.md) hands a later stall, or any at `XXL`, back to the maintainer, as decided on [kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307)); `XXS` and `XXL` come only from those steps, and no quest or PR is sized either (rejected: the `0`–`6` `(size + risk)` rung numbering).
 - Effort equivalence? ✅ Neon and Fable run at the same effort and every Codex model one step higher (Fable medium ≈ Astra high); Neon and Fable never run at low.
-- Vendor preference? ✅ Codex first for reviews and audits, Neon then Fable for advice, Claude (Opus) for writing.
+- Vendor preference? ✅ Codex first for reviews, Neon then Fable for advice, Claude (Opus) for writing.
 - Fallbacks? ✅ A plain priority order, not conditions: a level fills its seats left to right from the models that can run, with a vendor's second model last on the list, so at `XL` with Claude at its usage limit Sol fills Opus's seat ([2026-11-28](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247240651); rejected: the literal "only without Neon" and "only without Codex" conditions, and seating one model per vendor before any second).
 - Availability? ✅ Each ladder fills its seats left to right from the models that can run, falling through on not installed, logged out, or usage limit, recording the skip in the report and telemetry, and failing as an outage only when fewer can run than the level has seats; a writer at its usage limit waits instead (rejected: waiting on usage limits for reviews, advice, and audits).
 - Exploration? ✅ On every ladder, 25% of PRs skip the first model, decided once per PR from a hash so its arm holds across rounds, while the level and which models can run still decide who reviews (rejected: reviews, advice, and audits only; reviews only). No arm or skip field goes on the wire: each posted round names the model and effort that ran, and readouts attribute its results to that reviewer, not to the one its arm would have seated, so the skip only generates samples for the other models ([2026-11-28](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040); [kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307), [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247640505); rejected: `explored` and `skipped` on `ReviewRun`).
@@ -49,5 +49,4 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 ## Related
 
 - [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps a stalled PR up a level and persists it across hosts
-- [Historical Astra audit and model/effort ranking](/quest/m0/audit-pr-backfill.md) - calibrates Astra, Fable, and Neon on the top levels
 - [Routing evidence](/quest/m0/routing-evidence/README.md) - tracks per-level findings, fix rate, spend, and escapes

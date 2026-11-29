@@ -8,7 +8,7 @@ Non-goals: levels `XXS`–`S` and `XL`–`XXL`, whose seat counts stay as they a
 
 ## Plan
 
-Parked 2026-11-28 (maintainer, `/quest-plan` raising the bar: "Never lower rungs"): ✅ park this ablation until [Post-hoc frontier PR audits](/quest/m0/audit-pr.md) and agreement calibration justify testing 1-seat levels `M`–`L` (rejected: keeping it active in m0 while raising the bar).
+Parked 2026-11-28 (maintainer, `/quest-plan` raising the bar: "Never lower rungs"): ✅ park this ablation until maintainer agreement data justify testing 1-seat levels `M`–`L` (rejected: keeping it active in m0 while raising the bar).
 
 Decided 2026-11-28 (maintainer, `/quest-plan` of the agent audit's follow-ups, recorded in [routing evidence](/quest/m0/routing-evidence/README.md)):
 
@@ -29,7 +29,7 @@ Tests: the draw is stable across heads and tier changes; an arm-B head on level 
 
 ## Parked
 
-- until post-hoc frontier PR audits ([audit-pr](/quest/m0/audit-pr.md)) justify testing 1-seat levels `M`–`L` - parked 2026-11-28 while raising the review bar ("never lower rungs")
+- until maintainer agreement data justify testing 1-seat levels `M`–`L` - parked 2026-11-28 while raising the review bar ("never lower rungs")
 
 ## Required
 

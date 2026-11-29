@@ -4,9 +4,7 @@ import { LEVELS, type Level, parser } from "./parse";
 import { ROLES } from "./record";
 import { SEVERITIES, type Severity } from "./reviews";
 
-// A frontier model's after-the-fact audit of one merged PR, as `quest audit-pr` sends it to Kixel Quest's raw log:
-// 0 to 10 ratings of the plan, every decision, and every review finding, so the bar's gates are judged against
-// something other than their own verdicts. Kixel Quest imports this shape and parser, so sender and store agree.
+// A post-hoc audit rates the plan, decisions, and review findings for one merged PR on a scale from 0 to 10.
 
 /** A finding's true severity as the auditor judges it, where `noise` is one that was not worth raising. */
 export const AUDIT_SEVERITIES = [...SEVERITIES, "noise"] as const;

@@ -298,7 +298,7 @@ replaced 6.1 11-24, and the review prompt changed 11-25.
     stays the rule for the other arms).
   - Severity? ✅ [`## Caused by` lines carry one](/quest/m0/caused-by-severity.md)
     (rejected: dropping it; a mistake-audit tally only).
-- Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Park [second-seat ablation](/quest/m0/second-seat-ablation.md) ("never lower rungs" while raising the bar), replace `#882`'s fixed round-3 stop with [score-progress and dispute stall detection](/quest/m0/advise-stop.md), delete `advise-replay.md` and `advise-trigger.md`, add [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) (stepping up `+1` level vs. handing back on stall), and calibrate gates with [Decision and maintainer-agreement telemetry](/quest/m0/telemetry/decisions.md) and manual [Post-hoc frontier PR audits](/quest/m0/audit-pr.md).
+- Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Park [second-seat ablation](/quest/m0/second-seat-ablation.md) ("never lower rungs" while raising the bar), replace `#882`'s fixed round-3 stop with [score-progress and dispute stall detection](/quest/m0/advise-stop.md), delete `advise-replay.md` and `advise-trigger.md`, add [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) (stepping up `+1` level vs. handing back on stall), and calibrate gates with [Decision and maintainer-agreement telemetry](/quest/m0/telemetry/decisions.md).
 
 Baseline from the 2026-11-11 audit, at API list price:
 
@@ -348,5 +348,4 @@ Baseline from the 2026-11-11 audit, at API list price:
 - [Model check](/quest/m1/model-check.md) - retunes the tables each
   milestone from these tallies
 - [Second-seat ablation](/quest/m0/second-seat-ablation.md) (parked 2026-11-28 while raising the review bar),
-  [M writer effort](/quest/m0/m-writer-effort.md), [Level-escalation A/B](/quest/m0/rung-escalation-ab.md), and
-  [Historical Astra audit and model/effort ranking](/quest/m0/audit-pr-backfill.md) - the active and parked experiments from the 2026-11-28 audits
+  [M writer effort](/quest/m0/m-writer-effort.md), and [Level-escalation A/B](/quest/m0/rung-escalation-ab.md) - the active and parked experiments from the 2026-11-28 audits
