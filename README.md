@@ -1625,6 +1625,7 @@ caches = ["mbx"]                  # shared build caches a runner provisions
 os = ["linux", "macos"]           # default: linux and macos, or all three with nix = false
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
+pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
 cargo = true                      # run once per workspace crate, with QUEST_CRATE set
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
@@ -1664,16 +1665,13 @@ is already inside it (with no Nix evaluation, unless it uses [the cache](#cached
 --command` otherwise. The dev shell says it is the repository's by setting
 `QUEST_DEV_SHELL` to the repository's root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does; a
 shell without it, such as another repository's, gets `nix develop` all the
-same. That shell may predate an edit to the flake, which the marker, checked as
-the shell is entered, cannot tell, so while [the cache](#cached-passes) is in
-use `quest run` also needs `QUEST_DEV_SHELL_ID`, which `mkFlake`'s shell sets. A
-nested `nix shell` keeps both variables, so a task runs with its tools while
-the outer shell's identity still matches. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
+same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
+environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
-[Quest's setup-nix action](#shared-github-actions) sets it, `nix develop`
-runs the task with that directory back in front of the shell's tools, so
-mbx's Cargo shim, not the shell's Cargo, builds.
+[Quest's setup-nix action](#shared-github-actions) sets it, a task in the dev
+shell runs with that directory back in front of the shell's tools, so mbx's
+Cargo shim, not the shell's Cargo, builds.
 
 A failed task skips the tasks that run after it, while independent ones finish;
 `--fail-fast` stops them too. A task that passes must write each `junit` and
@@ -1740,20 +1738,52 @@ to the task's `junit` and `metrics` paths and under `--report`.
 - a task declaring `metrics`, which describe the run that wrote them
 
 A task without Nix is never cached, since nothing pins the host's toolchain.
-A Nix task runs with the toolchain its digest names, so inside the
-repository's dev shell, which may predate an edit to the flake, `quest run`
-still runs it directly only if the shell is `quest.lib.mkFlake`'s and built
-from the toolchain `nix develop` enters now: the shell's `QUEST_DEV_SHELL_ID`
-must equal the identity the same `nix eval` that fingerprints it prints. It
-covers everything the repository gave the shell, so an edit to an imported Nix
-file moves it. Any other shell, or a stale one, runs each Nix task, and
-`cargo metadata`, through `nix develop`. `--no-cache` runs every task and
-records nothing.
+A cached task, and every task its digest covers through `after`, is keyed: it
+runs with only the variables its digest names or the dev shell sets, so nothing
+outside the digest reaches it, such as a `SECRET` the caller sets. A task
+without Nix has no digest, so a task after one is not cached.
+
+Once per run, `quest run` captures the dev shell's environment with `nix
+develop --command env -0`, after the shell's hook runs, starting from only the
+carried variables below, less the temporary directories `nix develop` removes
+when it exits. Each keyed task, and `cargo metadata` while the run uses the
+cache, runs directly in that environment, without entering the shell again, so
+it gets the toolchain its digest names even inside a stale entered shell. A
+keyed task gets:
+
+- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`
+- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
+  `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
+  `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
+  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
+  dev shell's; the digest records each of these variables the task ends up
+  with by value, whether the shell or the caller set it, so a flag a shell
+  hook reads from an untracked file still misses
+- the rest of the captured dev shell's environment, such as its `PATH` and
+  whatever its hook exports
+- unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
+  `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
+  `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
+  `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`,
+  `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
+  and certificate settings, an agent session's ID, the `QUEST_GATE_*`,
+  `MBX_*`, and `AWS_*` variables, and what Windows needs to start a program
+- unrecorded, each variable its `pass` list names, such as
+  `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
+  changes a result
+
+Every other task keeps the caller's environment. `--no-cache` runs every task
+and records nothing.
 
 The digest a pass is recorded under covers:
 
 - the derivation of the shell `nix develop` enters, from `nix eval`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
+- the caller's keyed variables above
+- each Cargo configuration file above the repository and in the Cargo home
+  the task's `environment` or captured environment names; one that exists but
+  cannot be read leaves the task uncached
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -1763,8 +1793,9 @@ clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
 agent's worktree, counts as nothing.
-A pass is recorded only if the task's inputs are unchanged once it finishes,
-so an edit saved while it ran is never filed under the old contents. A task
+A pass is recorded only if the task's inputs, and those of the tasks it runs
+after, are unchanged once it finishes, so an edit saved while it ran is never
+filed under the old contents. A task
 reading a submodule with uncommitted changes runs uncached, as do the tasks
 after it.
 
@@ -1877,11 +1908,8 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   directory up holding `flake.nix` when that `flake.nix` and its `flake.lock`
   are the ones the shell was built from, so `quest run` and `quest fmt` run
   there without entering the shell again, and a shell entered from another
-  checkout names none. It checks them only as the shell is entered. It also
-  sets `QUEST_DEV_SHELL_ID` to an identity of everything `shell` holds, which
-  `quest run` compares with the identity `nix develop` would enter now before
-  it runs cached Nix tasks directly. `perSystem`'s `quest` replaces the `quest`
-  package.
+  checkout names none. It checks them only as the shell is entered.
+  `perSystem`'s `quest` replaces the `quest` package.
 - `formatter`, the same `treefmt`, which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
   included, on the flake's source; a `checks` entry of the same name replaces

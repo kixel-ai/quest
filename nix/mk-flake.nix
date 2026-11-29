@@ -45,9 +45,8 @@ let
           programs.nixfmt.enable = lib.mkDefault true;
         }).config.build.wrapper;
       shell = own.shell or { };
-      # Everything the repository gave the shell, which nothing else names: its packages, environment
-      # attributes, hook, and whatever Nix files they import.
-      inner = pkgs.mkShell (
+      # The repository's shell, with quest and treefmt added.
+      default = pkgs.mkShell (
         shell
         // {
           packages = [
@@ -58,7 +57,7 @@ let
           # Names the repository's root, the nearest directory up that holds flake.nix, so `quest run` and
           # `quest fmt` run here without entering the shell again: only when its flake.nix and flake.lock
           # are the ones this shell was built from, so `nix develop ../other` names no checkout. It checks
-          # them once, as the shell is entered; `questShell` below is what `quest run` compares afterwards.
+          # them once, as the shell is entered.
           shellHook = ''
             QUEST_DEV_SHELL=$PWD
             while [ ! -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$QUEST_DEV_SHELL" != / ]; do
@@ -78,18 +77,6 @@ let
           + shell.shellHook or "";
         }
       );
-      # The shell's identity is `inner`'s derivation path, which changes with any of its inputs, as a plain string
-      # so the shell depends on nothing more than `inner` itself. The shell exports it as `QUEST_DEV_SHELL_ID` and
-      # carries it as `passthru.questShell`, which leaves its derivation alone, so `quest run` finds out whether an
-      # entered shell is the one `nix develop` enters now.
-      identity = builtins.unsafeDiscardStringContext inner.drvPath;
-      default = inner.overrideAttrs (old: {
-        passthru = old.passthru or { } // {
-          questShell = identity;
-        };
-        # Its own line, since the repository's hook may end without a newline.
-        shellHook = old.shellHook + "\nexport QUEST_DEV_SHELL_ID=${identity}\n";
-      });
     in
     removeAttrs own [
       "quest"

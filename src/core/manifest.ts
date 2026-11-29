@@ -73,6 +73,11 @@ export interface ManifestTask {
 	cache: boolean;
 	/** Variables set for the task. */
 	environment: Record<string, string>;
+	/**
+	 * The caller's variables a task the cache keys also gets, unrecorded, such as `GITHUB_STEP_SUMMARY` or a proxy, which
+	 * locate or authorize rather than change a result; every other task gets the caller's whole environment.
+	 */
+	pass: string[];
 	/** The JUnit XML report the task writes, from the repository root, or null. */
 	junit: string | null;
 	/** The `metrics.json` the task writes, from the repository root, or null. */
@@ -103,6 +108,7 @@ const TASK_KEYS = [
 	"cargo",
 	"cache",
 	"environment",
+	"pass",
 	"junit",
 	"metrics",
 ];
@@ -295,6 +301,15 @@ function readTask(read: Reader, name: string, table: unknown): ManifestTask | nu
 				? nix && tier !== "nightly" && tier !== "release" && table.metrics === undefined
 				: (read.boolean(field("cache"), table.cache) ?? false),
 		environment,
+		pass: list("pass", (where, value) =>
+			read.list(where, value, (item) =>
+				!VARIABLE.test(item)
+					? "is not a variable name"
+					: RESERVED.includes(item)
+						? `quest run sets \`${item}\` itself`
+						: null,
+			),
+		),
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};

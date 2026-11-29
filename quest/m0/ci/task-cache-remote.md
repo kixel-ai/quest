@@ -21,7 +21,7 @@ Amended 2026-11-28 (maintainer, `/quest-plan`, aligned with [kixel-ai/kixel.ques
 Implementation notes:
 
 - Per the [telemetry epic](/quest/m0/telemetry/README.md)'s wire-contract order, land the lookup/upload request and response shapes in `quest/core` alongside `kixel.quest`'s `quest/m0/task-cache.md` before sending them here.
-- Send the m0 digest unchanged: it covers the dev shell's derivation, run script, environment, report paths, OS and CPU, the tasks run first, and Git blob ids under paths from the repository root, so two checkouts of the same content on the same toolchain agree.
+- Send the m0 digest unchanged: it covers the dev shell's derivation, run script, environment, the caller's keyed variables (the only ones a cached task sees), report paths, OS and CPU, the tasks run first, and Git blob ids under paths from the repository root, so two checkouts of the same content on the same toolchain agree.
 - **Cache opt-outs, writer isolation, and failure policy:**
   - Keep `--no-cache` and `cache = false` bypassing both the local and remote caches.
   - Add a `--no-remote-cache` opt-out so offline laptops, private-repo contributors without `quest login`, or runs during a Kixel Quest outage keep using the local disk cache without re-running everything uncached.
@@ -34,10 +34,6 @@ Tests: against a mocked Kixel Quest, a protected OIDC run uploads a miss's pass 
 ## Waiting
 
 - kixel-ai/kixel.quest: the task-result lookup and upload endpoints its `quest/m0/task-cache.md` plans (authenticating protected GitHub Actions OIDC writes, outer scoped queue-runner tokens, and `quest login` / anonymous read-only hits); check that quest file is gone and the endpoints are documented.
-
-## Required
-
-- [A cached task pass covers the environment the task ran with](/quest/m0/ci/task-cache-environment.md) - a digest that covers what reaches the task, before other hosts trust it
 
 ## Related
 
