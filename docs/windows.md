@@ -87,7 +87,7 @@ Quest does not bundle or start an agent. Install the native tools separately:
 
 `quest agent` launches Claude Code natively, including
 npm's `claude.cmd` shim, and `quest agent stop` ends the agent's whole process
-tree at once. Its Codex agents need Linux worktree supervision.
+tree at once. Its Codex agents need worktree supervision, which only macOS and Linux offer.
 
 The skills remain the same workflows. Claims and PR work need Git for Windows
 and the appropriate GitHub credentials, and repository builds need that project's

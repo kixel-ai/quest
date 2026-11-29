@@ -69,6 +69,10 @@ function supervise(home: string, script: string, args: string[] = [], env: NodeJ
 
 /** Gone, or a zombie its new parent has not reaped yet: either way it runs no code. */
 function stopped(pid: number): boolean {
+	if (process.platform === "darwin") {
+		const ps = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+		return ps.status !== 0 || ps.stdout.trim().startsWith("Z");
+	}
 	try {
 		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
 		return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
@@ -77,7 +81,7 @@ function stopped(pid: number): boolean {
 	}
 }
 
-describe.runIf(process.platform === "linux")("supervised runs under systemd", () => {
+describe.runIf(process.platform === "linux" || process.platform === "darwin")("supervised runs", () => {
 	it("forwards arguments and status, stops orphaned descendants, then releases", async () => {
 		const { dir, home, worktrees, record } = await fixture();
 		const pidFile = join(dir, "orphan");
@@ -125,8 +129,9 @@ describe.runIf(process.platform === "linux")("supervised runs under systemd", ()
 	});
 
 	it("keeps a crashed supervisor's scratch until its scope is empty", async () => {
-		const { home, worktrees, record } = await fixture();
-		const run = supervise(home, "echo ready; exec sleep 1000");
+		const { dir, home, worktrees, record } = await fixture();
+		const pidFile = join(dir, "command");
+		const run = supervise(home, `echo $$ > ${JSON.stringify(pidFile)}; echo ready; exec sleep 1000`);
 		await run.ready;
 		run.child.kill("SIGKILL");
 		await run.exited;
@@ -137,12 +142,37 @@ describe.runIf(process.platform === "linux")("supervised runs under systemd", ()
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 		// Stopping kills what the scope holds and waits until it is empty, which releases the checkout.
 		expect(await worktrees.stop(record.id)).toMatchObject({ phase: "released", runs: [] });
-		expect(
-			spawnSync("systemctl", ["--user", "is-active", orphan.unit], { encoding: "utf8" }).stdout.trim(),
-		).not.toBe("active");
+		expect(stopped(Number(readFileSync(pidFile, "utf8")))).toBe(true);
+		if (process.platform === "linux")
+			expect(
+				spawnSync("systemctl", ["--user", "is-active", orphan.unit], { encoding: "utf8" }).stdout.trim(),
+			).not.toBe("active");
 		expect(existsSync(join(record.path, "cache"))).toBe(false);
 	});
 
+	it.runIf(process.platform === "darwin")(
+		"stops an orphan in a session of its own, as Codex starts tool commands",
+		async () => {
+			const { dir, home, worktrees, record } = await fixture();
+			const pidFile = join(dir, "orphan");
+			// A new session's leader forks and exits once a poll has seen it, orphaning its child in that session.
+			const escape = `POSIX::setsid() or die; if (fork) { sleep 1; exit } exec "sleep", "1000"`;
+			const run = supervise(
+				home,
+				`perl -MPOSIX -e '${escape}' & sleep 2; pgrep -g "$!" sleep > ${JSON.stringify(pidFile)}; echo ready`,
+			);
+			const result = await run.exited;
+			expect(result.code, result.stderr).toBe(0);
+			const orphan = Number(readFileSync(pidFile, "utf8"));
+			expect(orphan).toBeGreaterThan(0);
+			expect(stopped(orphan)).toBe(true);
+			expect(worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
+			expect(existsSync(join(record.path, "cache"))).toBe(false);
+		},
+	);
+});
+
+describe.runIf(process.platform === "linux")("supervised runs under systemd", () => {
 	it("lets a terminal Ctrl-C reach the command once", async () => {
 		const { dir, home } = await fixture();
 		const child = join(dir, "child.js");

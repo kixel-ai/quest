@@ -863,26 +863,29 @@ describe("supervised runs", () => {
 		expect(() => worktrees.release(record.id)).toThrow("supervised runs are live");
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 	});
-	it.skipIf(process.platform === "linux")("fails explicitly without a supported backend", async () => {
-		const { repo, home } = fixture();
-		vi.stubEnv("QUEST_WORKTREE_HOME", home);
-		expect(
-			await main(["--root", repo, "worktree", "create", "cli", "--reserve", "10000000"], {
+	it.skipIf(process.platform === "linux" || process.platform === "darwin")(
+		"fails explicitly without a supported backend",
+		async () => {
+			const { repo, home } = fixture();
+			vi.stubEnv("QUEST_WORKTREE_HOME", home);
+			expect(
+				await main(["--root", repo, "worktree", "create", "cli", "--reserve", "10000000"], {
+					stdout: () => {},
+					stderr: () => {},
+				}),
+			).toBe(0);
+			let stderr = "";
+			const code = await main(["worktree", "run", "cli", "--", "git", "status"], {
 				stdout: () => {},
-				stderr: () => {},
-			}),
-		).toBe(0);
-		let stderr = "";
-		const code = await main(["worktree", "run", "cli", "--", "git", "status"], {
-			stdout: () => {},
-			stderr: (text) => {
-				stderr += text;
-			},
-		});
-		expect(code).toBe(1);
-		expect(stderr).toContain("needs Linux 5.14 or later with a systemd user manager");
-		expect(new Worktrees(home).status().records[0].runs).toEqual([]);
-	});
+				stderr: (text) => {
+					stderr += text;
+				},
+			});
+			expect(code).toBe(1);
+			expect(stderr).toContain("needs macOS, or Linux 5.14 or later with a systemd user manager");
+			expect(new Worktrees(home).status().records[0].runs).toEqual([]);
+		},
+	);
 });
 
 describe("merged PR heads on GitHub", () => {

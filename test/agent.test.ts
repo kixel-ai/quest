@@ -20,8 +20,7 @@ import { boundedLines, spawnDirectory, strippedEnvironment } from "../src/cli/ag
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../src/cli/program";
 import { type Output, main } from "../src/cli/main";
 import { tempDir } from "./fixture";
-import { systemdScopes } from "../src/cli/supervise";
-import { Worktrees } from "../src/cli/worktree";
+import { Worktrees, hostScopes } from "../src/cli/worktree";
 
 // Launches here are admitted at once, whatever the host running the tests carries.
 beforeEach(() => {
@@ -189,8 +188,8 @@ async function managed() {
 	const s = setup();
 	const home = join(s.runtime, "worktrees");
 	vi.stubEnv("QUEST_WORKTREE_HOME", home);
-	vi.spyOn(systemdScopes, "check").mockImplementation(() => {});
-	vi.spyOn(systemdScopes, "run").mockImplementation(
+	vi.spyOn(hostScopes, "check").mockImplementation(() => {});
+	vi.spyOn(hostScopes, "run").mockImplementation(
 		(_unit, cwd, command, options) =>
 			new Promise((resolve, reject) => {
 				const child = spawn(command[0], command.slice(1), {
@@ -785,8 +784,8 @@ for (const mode of ["finished", "decision", "crash"]) {
 		expect(existsSync(join(s.worktree, "cache"))).toBe(false);
 		expect(readFileSync(join(s.worktree, "source"), "utf8")).toBe("local source survives");
 		expect(readFileSync(join(s.worktree, "untracked"), "utf8")).toBe("new source survives");
-		const runScope = vi.mocked(systemdScopes.run).getMockImplementation()!;
-		vi.mocked(systemdScopes.run).mockImplementation((...args) => {
+		const runScope = vi.mocked(hostScopes.run).getMockImplementation()!;
+		vi.mocked(hostScopes.run).mockImplementation((...args) => {
 			expect(s.worktrees.status().records[0]).toMatchObject({ phase: "active" });
 			expect(s.worktrees.status().records[0].runs).toHaveLength(1);
 			return runScope(...args);
@@ -802,7 +801,7 @@ for (const mode of ["finished", "decision", "crash"]) {
 posix("Codex refuses an unmanaged checkout before writing agent state", async () => {
 	const s = setup();
 	vi.stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
-	vi.spyOn(systemdScopes, "check").mockImplementation(() => {});
+	vi.spyOn(hostScopes, "check").mockImplementation(() => {});
 	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("registered Quest checkout");
@@ -812,7 +811,7 @@ posix("Codex refuses an unmanaged checkout before writing agent state", async ()
 
 posix("Codex refuses unsupported supervision before writing agent state", async () => {
 	const s = await managed();
-	vi.mocked(systemdScopes.check).mockImplementation(() => {
+	vi.mocked(hostScopes.check).mockImplementation(() => {
 		throw new Error("unsupported host");
 	});
 	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");

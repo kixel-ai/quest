@@ -29,8 +29,7 @@ import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
-import { systemdScopes } from "./supervise";
-import { Worktrees, save } from "./worktree";
+import { Worktrees, hostScopes, save } from "./worktree";
 
 export const HARNESSES = ["claude", "codex"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
@@ -518,7 +517,7 @@ export async function runAgent(
 	const checkouts = launch.harness === "codex" ? new Worktrees() : undefined;
 	let checkout: string | undefined;
 	if (checkouts) {
-		systemdScopes.check();
+		hostScopes.check();
 		checkout = checkouts.registered(worktree)?.id;
 		if (checkout === undefined)
 			throw new AgentInputError(

@@ -2912,7 +2912,8 @@ as a stronger model at a lower effort without matching it; `quest review`
 refuses it too.
 
 Codex starts and resumes only in a checkout registered by `quest worktree create`,
-on Linux with the `quest worktree run` supervisor available.
+on a host where `quest worktree run` can supervise it (macOS, or Linux with a
+systemd user manager).
 Ownership and host support are checked before any agent state is written. Each turn uses
 the same lifecycle as `quest worktree run`: restore the reservation before the
 turn, then release it and prune declared scratch after the agent and its
@@ -3011,10 +3012,24 @@ declared scratch is deleted and the checkout keeps only its source. Put a whole
 job, such as an agent session or a script that installs, builds, and tests, in
 one run, since the next run starts without scratch.
 
-`run` owns processes through a systemd user scope per run, so it needs Linux
-5.14+ with a systemd 254+ user manager and unified cgroup v2; it fails on other
-hosts, and fails a run whose scope its user manager has not started within 60
-seconds. It handles signals as the gate does on such a host: SIGINT, SIGTERM, or
+On Linux, `run` owns processes through a systemd user scope per run, so it needs
+Linux 5.14+ with a systemd 254+ user manager and unified cgroup v2, and fails a
+run whose scope its user manager has not started within 60 seconds. On macOS,
+which has no cgroups, `run` starts the command as the leader of a new session
+and polls `ps` every 250 ms. It holds every child of a process it holds and
+every member of a process group one of those leads, even after the member is
+orphaned, so it also holds tool commands that Codex starts in sessions of their
+own. A process escapes only by leaving its group and losing its held parent
+between two polls, as a daemon that double-forks does. To stop the run, `run`
+SIGSTOPs everything it holds until a pass finds nothing new, then SIGKILLs it,
+so nothing can fork its way out. The session has no controlling terminal, so as
+with the gate's process group, a terminal's signals reach the command only
+through Quest, which forwards them to the command's group; other groups are
+killed once that group has stopped. The tree is saved under
+`$XDG_STATE_HOME/quest/scopes/` so that a crashed supervisor's run can still be
+found and stopped. Other hosts fail.
+
+On Linux, `run` handles signals as the gate does there: SIGINT, SIGTERM, or
 SIGHUP reaches every process in the run's scope, the run waits until the scope
 is empty, and a second signal kills everything at once. A run inside another
 Quest scope, such as a gate's, binds its own scope to that one, so the

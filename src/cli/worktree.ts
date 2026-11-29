@@ -25,6 +25,10 @@ import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitError, discoveryEnv, git } from "./git";
 import { type Owner, Retained, type RunOptions, type Scopes, alive, currentOwner, systemdScopes } from "./supervise";
+import { trackedScopes } from "./tracked";
+
+/** How this host owns a supervised run's processes: a systemd scope on Linux, a tracked process tree on macOS. */
+export const hostScopes: Scopes = process.platform === "darwin" ? trackedScopes : systemdScopes;
 
 /** A supervised command, live while its owner runs or its scope holds a process. */
 export interface Run {
@@ -457,7 +461,7 @@ export class Worktrees {
 	constructor(
 		home = process.env.QUEST_WORKTREE_HOME ??
 			join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees"),
-		private readonly scopes: Scopes = systemdScopes,
+		private readonly scopes: Scopes = hostScopes,
 	) {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
 		this.home = realpathSync(home);
