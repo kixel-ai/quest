@@ -1,6 +1,6 @@
 ---
 name: quest-afk
-description: Keep this session's non-decision work going while the user is away, queueing every decision and merge pick for their return. Use when the user says afk or afk soon.
+description: Use when the user says afk or afk soon to keep non-decision work running while away, queueing decisions and merge picks for their return. Not for unattended merging.
 ---
 
 Run `quest skill afk` and follow its output.

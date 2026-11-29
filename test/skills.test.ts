@@ -51,7 +51,7 @@ test.each(SKILL_DIRS)("the repository's %s stubs are current", (path) => {
 test("Claude Code's stub inlines the skill and pre-approves only its own call, in either shell", () => {
 	const start = skill("start")!;
 	expect(start.stubs[".claude/skills"]).toMatch(
-		/^---\nname: quest-start\ndescription: Start work on a quest\.\nallowed-tools: Bash\(quest skill start\) PowerShell\(quest skill start\)\n---\n\n!`quest skill start; echo "[^"`$]*SETUP\.md[^"`$]*"`\n$/,
+		/^---\nname: quest-start\ndescription: [^\n]+\nallowed-tools: Bash\(quest skill start\) PowerShell\(quest skill start\)\n---\n\n!`quest skill start; echo "[^"`$]*SETUP\.md[^"`$]*"`\n$/,
 	);
 	expect(start.stubs[".agents/skills"]).toContain("Run `quest skill start` and follow its output.");
 });
@@ -138,8 +138,9 @@ test("consequential decisions block and every unasked choice shows at the pick",
 	expect(GUIDE).toMatch(
 		/Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`/,
 	);
-	// The run skill composes merge's pick prompt, so the inline display is stated once there.
-	expect(skill("merge")!.body).toMatch(/Quote every `Agent:` entry of the PR's `## Decisions` in the pick prompt/);
+	// The shared pick prompt in the guide's Questions section requires quoting every Agent: decision.
+	expect(GUIDE).toMatch(/quote every `Agent:` entry from PR `## Decisions`/);
+	expect(skill("merge")!.body).toMatch(/quoting every `Agent:` entry of the PR's `## Decisions`/);
 	expect(skill("run")!.instructions).toContain(
 		"`Agent:` decisions gets no standing pick below; it goes to the pick prompt",
 	);

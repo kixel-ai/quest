@@ -1,36 +1,18 @@
-Quest is the public binary contributors and maintainers run: the quest-tree contract, the GitHub PR workflow, and the skills, and it posts every `quest-*` session's telemetry to kixel.quest, a public site and dashboard. GitHub holds what starting and landing a quest needs; data for metrics and analysis goes to kixel.quest. Quest ships one order of models and efforts per quest size, with no repository or user config.
+Quest is the public CLI for the quest-tree contract, PR workflow, and skills; telemetry goes to kixel.quest, and quest/PR state stays on the forge. Quest ships one fixed model ladder per quest size with no repo or user config.
 
-- Keep the rules every task loads in `assets/CONTEXT.md`, within the 10,000 characters Claude Code shows of a hook's context; the workflow sections skills share in the guide, `assets/AGENTS.md`; and skills in `assets/skills/`, each explaining only its own workflow and naming the guide sections and skills it builds on.
+- Keep always-loaded rules in `assets/CONTEXT.md` (within Claude Code's 10,000-char hook limit), shared workflow sections in `assets/AGENTS.md`, and per-workflow skills in `assets/skills/`.
 - Installing or running a skill never authorizes remote writes or merges beyond the user's request.
-- Plan work on the maintainer's own machines and hosts, such as host services, runners, and deploys, in kixel-ai/dotfiles' quest tree, not here. Quests here name a host only by its role, such as "the maintainer's host", and point to that repository for its work.
-
-Do not edit `CONTRIBUTING.md`, `assets/CONTEXT.md`, `assets/AGENTS.md`, or
-`assets/skills/` unless the user asks for that work.
+- Plan work on the maintainer's own hosts (services, runners, deploys) in `kixel-ai/dotfiles`, not here; refer to hosts here only by role.
+- Ask before editing `CONTRIBUTING.md`, `assets/CONTEXT.md`, `assets/AGENTS.md`, or `assets/skills/` unless the user or quest explicitly asks for it.
 
 ## Development
 
-- Read `quest guide` completely before starting work, since this repository develops it.
-- Keep README examples consistent with the CLI's actual `--help` output.
-  In this checkout, `quest` means `bun run --silent quest`; the dev shell's
-  `quest` is a pinned build for the merge driver, not this checkout. Run
-  `quest review` and `quest merge` with an installed `quest` from outside the
-  PR's checkout, such as `~/.nix-profile/bin/quest`, passing `--root` where
-  needed. The checkout's build and the dev shell's, which its `flake.lock`
-  pins, are both the PR's to choose.
+- In this checkout, `quest` means `bun run --silent quest` (the dev shell's `quest` is pinned for the merge driver). Run `quest review` and `quest merge` with an installed `quest` outside the checkout (such as `~/.nix-profile/bin/quest`, passing `--root` as needed).
+- Keep `README.md` examples consistent with `--help` output.
 - Worktrees live under `.worktrees/`.
-- Run `just check` and `just test` before handing off changes. A missing tool is
-  a failure, not a check to skip.
-- Nothing is in production yet, so skip backwards compatibility: change
-  formats, schemas, flags, and on-disk state directly, with no migrations,
-  shims, or cleanup of what earlier versions wrote.
-- Starting or spawning quests stops at PR creation. It merges only on a
-  /quest-merge pick: the user's, the one /quest-plan's interview gives its own
-  PR, or the standing one /quest-run gives a low-risk PR in a class
-  `quest status` names, built in or under `RISK.md`'s `## Automatic`, that
-  adds or expands no quests, or a
-  trivial PR in `RISK.md`'s `chore` class as /quest-run admits it; and
-  only after repository checks and reviews pass.
+- Run `just check` and `just test` before handing off; a missing tool is a failure, not a check to skip.
+- Pre-production: skip backwards compatibility and change formats, schemas, flags, and on-disk state directly (no migrations or shims).
 - Pull requests land as squash merges.
-- Do not comment on repositories outside kixelated, moq-dev, and kixel-ai without approval.
+- Ask before commenting on repositories outside `kixelated`, `moq-dev`, and `kixel-ai`.
 
 Quests: before any work, run `quest context` and follow it, or read https://github.com/kixel-ai/quest/blob/main/docs/context.md where `quest` is not installed, unless this session already holds its rules.
