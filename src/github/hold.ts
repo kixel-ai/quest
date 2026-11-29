@@ -17,6 +17,7 @@ const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!
 	repository(owner: $owner, name: $repo) {
 		pullRequest(number: $number) {
 			id url state isDraft body updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
+			isCrossRepository viewerDidAuthor viewerCanLabel
 			labels(first: 100) { nodes { name } }
 			timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
 				nodes { __typename ... on LabeledEvent { id createdAt label { name } } }
@@ -56,6 +57,8 @@ export interface Snapshot {
 	queue: boolean;
 	/** Whether the PR is in its base's merge queue. */
 	queued: boolean;
+	/** The viewer authored this fork PR and cannot edit its labels. */
+	forkAuthorWithoutLabels: boolean;
 	/** The hold labels on the PR. */
 	labels: string[];
 	/** Oldest first. */
@@ -98,6 +101,8 @@ export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promi
 		unapproved: lacksApproval(row.reviewDecision),
 		queue: row.isMergeQueueEnabled === true,
 		queued: row.isInMergeQueue === true,
+		forkAuthorWithoutLabels:
+			row.isCrossRepository === true && row.viewerDidAuthor === true && row.viewerCanLabel === false,
 		labels: array(object(row.labels).nodes)
 			.map((label) => string(label.name))
 			.filter(isHoldLabel),

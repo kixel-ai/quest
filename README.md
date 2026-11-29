@@ -812,8 +812,8 @@ parsers, and the CLI's `GitHubWrites` makes the same writes to GitHub.
 
 ## Own a pull request
 
-Before a session pushes to an existing PR, it takes the PR, so two agents
-never work on one PR at once:
+Before pushing to an existing PR, a session runs `quest iterate` to check
+the PR and usually take a hold:
 
 ```sh
 quest iterate 128            # add quest:active, printing a hold token
@@ -837,6 +837,14 @@ for whoever the user asks to release a stale hold. When two
 sessions add the label at once, the first added keeps the PR; GitHub records no
 event for adding a label already on the PR, so two takes in the same moment
 are not told apart.
+
+On GitHub, an author who cannot label their own fork PR can run `quest iterate`
+without a token. It still checks whether the PR is open and unheld, then
+reports the skip on stderr and prints no token. The author can edit the body
+once decisions are settled and run `quest ready` without a token. There is
+no hold to release, so fork sessions must coordinate before editing a shared
+PR. A contributor's review can still be recorded, with the upstream
+review status left to a maintainer.
 
 `quest merge` takes no label: the head-pinned auto-merge or merge-queue entry
 it creates is the queue signal, so a queued PR shows no hold. It refuses while

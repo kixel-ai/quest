@@ -946,8 +946,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const OWNERSHIP =
-		"Before a session pushes to an existing PR, it takes the PR with iterate, and hands it back with " +
-		"release. A taken PR carries the quest:active label; iterate prints a hold token, the ID of the timeline " +
+		"Before a session pushes to an existing PR, it runs iterate and hands back any hold with " +
+		"release. On GitHub, a taken PR carries the quest:active label; iterate prints a hold token, the ID of the timeline " +
 		"event that added it, since sessions often share an account. A command refuses while a quest:active " +
 		"label it holds no token for is on the PR, and while the PR is merged, closed, or a draft its starter still " +
 		"holds (one whose body has no Waiting heading). A refusal names the holder's label and age, never its " +
@@ -964,7 +964,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push")
 		.description(
 			"Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push. " +
-				`Given the token of a hold this session already has, it keeps that hold.\n\n${OWNERSHIP}`,
+				"Given the token of a hold this session already has, it keeps that hold. A GitHub fork author " +
+				"who cannot set labels can proceed on their own unheld PR without a token: iterate prints a " +
+				`notice to stderr and nothing to stdout.\n\n${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("[token]", "Hold token this session already has")

@@ -35,10 +35,23 @@ import { classifyCheck } from "../github/status";
 import { type Snapshot, ago, readSnapshot, starterHeld } from "../github/hold";
 import { describe, readSignals } from "../github/signals";
 
-/** Take `pr`, or keep the hold `token` names. Prints nothing; returns the hold. */
-export async function take(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold> {
-	const { hold } = await acquire(new Labels(pr, deps), token ?? undefined);
-	return hold;
+/** Take `pr`, keep the hold `token` names, or skip the label for a fork author who cannot set it. */
+export async function take(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold | null> {
+	const labels = new Labels(pr, deps);
+	const snapshot = await labels.read();
+	open(snapshot);
+	if (token !== null) return keep(snapshot, token, deps.now());
+	unheld(snapshot, undefined, deps.now());
+	if (snapshot.forkAuthorWithoutLabels) {
+		deps.warn(`${snapshot.url}: you cannot label your fork PR upstream, so you are continuing without a hold`);
+		return null;
+	}
+
+	await labels.add(ACTIVE_LABEL);
+	const after = await labels.read();
+	const ours = latestHold(after.events, ACTIVE_LABEL);
+	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
+	return { label: ACTIVE_LABEL, token: ours.id };
 }
 
 /**
@@ -48,7 +61,9 @@ export async function take(pr: PullRequest, token: string | null, deps: GitHubDe
  */
 export async function finish(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold | null> {
 	const labels = new Labels(pr, deps);
-	const markReady = (snapshot: Snapshot) =>
+	const snapshot = await labels.read();
+	open(snapshot);
+	const markReady = () =>
 		snapshot.draft
 			? labels.github.graphql(
 					`mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }`,
@@ -56,14 +71,12 @@ export async function finish(pr: PullRequest, token: string | null, deps: GitHub
 				)
 			: undefined;
 	if (token === null) {
-		const snapshot = await labels.read();
-		open(snapshot);
 		const label = snapshot.labels[0];
 		if (label !== undefined) throw new Refusal(holder(snapshot, label, deps.now()));
-		await markReady(snapshot);
+		await markReady();
 		return null;
 	}
-	const { hold, snapshot } = await acquire(labels, token);
+	const hold = keep(snapshot, token, deps.now());
 	return holding(hold, async () => {
 		if (handedBack(snapshot.body)) {
 			await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`, {
@@ -71,7 +84,7 @@ export async function finish(pr: PullRequest, token: string | null, deps: GitHub
 				body: { body: withoutHandBack(snapshot.body) },
 			});
 		}
-		await markReady(snapshot);
+		await markReady();
 	});
 }
 
@@ -374,28 +387,14 @@ export async function release(pr: PullRequest, token: string, deps: GitHubDepend
 	return { label: event.label, token };
 }
 
-/**
- * Take `pr` with `quest:active`, refusing while it is merged or closed, while
- * another session holds a hold label, or while it is a draft its starter still
- * holds. With `token`, the hold it names must be this session's own `quest:active`,
- * which is kept.
- */
-async function acquire(labels: Labels, token: string | undefined): Promise<{ hold: Hold; snapshot: Snapshot }> {
-	const label = ACTIVE_LABEL;
-	const snapshot = await labels.read();
-	open(snapshot);
-	const mine = token === undefined ? undefined : held(snapshot, token);
-	unheld(snapshot, mine, labels.deps.now());
-	if (mine === label) return { hold: { label, token: token! }, snapshot };
-	if (mine !== undefined) {
+/** Keep the active hold only while the token still names it and no other session holds the PR. */
+function keep(snapshot: Snapshot, token: string, now: number): Hold {
+	const mine = held(snapshot, token);
+	unheld(snapshot, mine, now);
+	if (mine !== ACTIVE_LABEL) {
 		throw new Refusal(`${token} names the ${mine} hold on ${snapshot.url}, which this session does not own`);
 	}
-
-	await labels.add(label);
-	const after = await labels.read();
-	const ours = latestHold(after.events, label);
-	if (!ours) throw new Error(`added ${label} to ${after.url}, but its timeline does not show it`);
-	return { hold: { label, token: ours.id }, snapshot: { ...after, labels: [label] } };
+	return { label: mine, token };
 }
 
 /** Refuse once the head is no longer `sha`, the head being landed. */
@@ -465,7 +464,7 @@ class Labels {
 
 	constructor(
 		private readonly pr: PullRequest,
-		readonly deps: GitHubDependencies,
+		deps: GitHubDependencies,
 	) {
 		this.github = new GitHub(deps);
 		this.issue = `${repositoryPath(pr)}/issues/${pr.number}`;
