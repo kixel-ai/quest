@@ -25,6 +25,12 @@ import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitError, discoveryEnv, git } from "./git";
 import { type Owner, Retained, type RunOptions, type Scopes, alive, currentOwner, systemdScopes } from "./supervise";
+import { TrackedScopes } from "./tracked";
+
+/** How this host owns a supervised run's processes: a systemd scope on Linux, a process tree saved under `home` on macOS. */
+function hostScopes(home: string): Scopes {
+	return process.platform === "darwin" ? new TrackedScopes(join(home, "scopes")) : systemdScopes;
+}
 
 /** A supervised command, live while its owner runs or its scope holds a process. */
 export interface Run {
@@ -457,10 +463,14 @@ export class Worktrees {
 	constructor(
 		home = process.env.QUEST_WORKTREE_HOME ??
 			join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees"),
-		private readonly scopes: Scopes = systemdScopes,
+		private readonly scopes: Scopes = hostScopes(home),
 	) {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
 		this.home = realpathSync(home);
+	}
+	/** Throws on a host where this registry cannot supervise a run. */
+	check(): void {
+		this.scopes.check();
 	}
 	/** Every operation first reconciles runs whose supervisor and processes are gone. */
 	private locked<T>(action: (registry: Registry) => T): T {
