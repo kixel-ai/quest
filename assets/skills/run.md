@@ -28,7 +28,7 @@ When it has an `arm` and runs that first entry, its brief says to end its `Imple
 Fall to the next, in that checkout and claim PR, only when `quest agent` reports its CLI missing, logged out, or unable to run here before anything beyond the claim is written.
 Otherwise keep its worktree and session id to resume after its usage limit resets or the user logs it in.
 Skip a quest whose list runs out, and report each harness's outage once, naming the writer skip when `explore` is true.
-When the list runs out after an agent pushed the claim but nothing beyond it, first release the claim with `quest start --release <quest>` from that checkout, so a later round or another coordinator starts it once a writer can run; it refuses with exit 3 once work was pushed, leaving the PR its writer's.
+When the list runs out after an agent pushed the claim but nothing beyond it, its checkout included, first release the claim with `quest start --release <quest>` from that checkout, so a later round or another coordinator starts it once a writer can run; it refuses with exit 3 once work was pushed, leaving the PR its writer's.
 
 ## Pull requests
 
@@ -37,7 +37,7 @@ Run each `/quest-merge` inline; dispatch each `/quest-iterate` and `/quest-revie
 
 Dispatch `/quest-iterate` without asking for a PR that needs work but no decision, such as a conflict, failing checks, unaddressed findings, or no review that counts for its head as `/quest-merge` defines.
 A PR with open decisions, its `## Waiting` section's or an issue you would solve differently, goes to the user: settle them with the grill skill's rounds, then dispatch `/quest-iterate` with the answers in its brief, since a sub-agent cannot prompt.
-A PR you would skip or delete rather than fix, such as a superseded one, gets that question instead.
+A PR you would skip or delete rather than fix gets that question instead.
 Leave a PR whose required checks are still running for a later round; an automated reviewer is not waited on, since the queue waits for an approval the base requires.
 
 A PR with `Agent:` decisions gets no standing pick below; it goes to the pick prompt.
