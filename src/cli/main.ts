@@ -1376,14 +1376,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Run a command in a checkout, then release it once every process stops")
 		.description(
 			"Run a command in the checkout, restoring it first when released, without the repository-location " +
-				"variables, such as GIT_DIR, that a Git hook exports. The command and its descendants " +
-				"run in a new systemd user scope; once the command exits, descendants still in the scope " +
-				"are killed. A `quest gate` inside it runs its command in a scope of its own, bound to this one. " +
+				"variables, such as GIT_DIR, that a Git hook exports. On Linux the command and its descendants " +
+				"run in a new systemd user scope; on macOS Quest tracks its process tree instead. Once the command " +
+				"exits, descendants still in the scope are killed. On Linux, a `quest gate` inside it runs its command in a scope of its own, bound to this one. " +
 				"When no other supervised run remains, the scratch declared at creation is pruned. Put the whole job, " +
 				"such as an agent session or a script that installs, builds, and tests, in one run.\n\n" +
 				"A supervisor that crashes leaves its run recorded; the next worktree command drops it once its scope " +
-				"is empty, and releases the checkout; `quest worktree stop` ends what it left. Needs Linux 5.14+ with a systemd 254+ user manager and unified cgroup " +
-				"v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
+				"is empty, and releases the checkout; `quest worktree stop` ends what it left. Needs macOS, or Linux 5.14+ with a systemd 254+ user manager and " +
+				"unified cgroup v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
 				"the checkout reserved, and turns success into exit 1.",
 		)
 		.argument("<id>", "Checkout ID or name")
@@ -1489,7 +1489,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Run one headless agent turn per call in the foreground, on the agent CLI's own login, so a spawn " +
 				"starts any harness's agent with one legible command.\n\n" +
-				"Codex requires a registered Quest checkout and Linux worktree supervision; these are checked before any agent state is written. " +
+				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
 				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude runs directly in the given checkout.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +

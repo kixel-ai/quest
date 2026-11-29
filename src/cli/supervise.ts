@@ -1,7 +1,7 @@
 // Linux process ownership for supervised checkout commands and gated ones. Each run gets its own
 // systemd user scope, named once and never reused, so its cgroup holds every descendant that does
-// not ask another service manager to start it. Other hosts fail explicitly; only the gate settles
-// for a process group there (see `group` in gate.ts).
+// not ask another service manager to start it. macOS tracks a checkout run's process tree instead
+// (see tracked.ts), and the gate settles for a process group there (see `group` in gate.ts).
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, constants as fs, openSync, readdirSync, readFileSync, watch, writeSync } from "node:fs";
 import { constants, hostname } from "node:os";
@@ -104,7 +104,7 @@ export class Retained extends Error {}
 export const START_LIMIT = 60_000;
 
 export const UNSUPPORTED =
-	"quest worktree run needs Linux 5.14 or later with a systemd user manager (systemd 254 or later) and unified cgroup v2";
+	"quest worktree run needs macOS, or Linux 5.14 or later with a systemd user manager (systemd 254 or later) and unified cgroup v2";
 
 /**
  * The shell proves it runs in the scope's own v2 cgroup, then waits for the supervisor before it

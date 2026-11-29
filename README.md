@@ -2920,7 +2920,8 @@ as a stronger model at a lower effort without matching it; `quest review`
 refuses it too.
 
 Codex starts and resumes only in a checkout registered by `quest worktree create`,
-on Linux with the `quest worktree run` supervisor available.
+on a host where `quest worktree run` can supervise it (macOS, or Linux with a
+systemd user manager).
 Ownership and host support are checked before any agent state is written. Each turn uses
 the same lifecycle as `quest worktree run`: restore the reservation before the
 turn, then release it and prune declared scratch after the agent and its
@@ -3019,10 +3020,27 @@ declared scratch is deleted and the checkout keeps only its source. Put a whole
 job, such as an agent session or a script that installs, builds, and tests, in
 one run, since the next run starts without scratch.
 
-`run` owns processes through a systemd user scope per run, so it needs Linux
-5.14+ with a systemd 254+ user manager and unified cgroup v2; it fails on other
-hosts, and fails a run whose scope its user manager has not started within 60
-seconds. It handles signals as the gate does on such a host: SIGINT, SIGTERM, or
+On Linux, `run` owns processes through a systemd user scope per run, so it needs
+Linux 5.14+ with a systemd 254+ user manager and unified cgroup v2, and fails a
+run whose scope its user manager has not started within 60 seconds. On macOS,
+which has no cgroups, `run` tracks the command's processes two ways. It polls
+`ps` every 250 ms and holds every child of a process it holds and every member
+of a process group one of those leads, even once orphaned, which covers tool
+commands that Codex starts in sessions of their own. It also sets
+`QUEST_WORKTREE_RUN` in the command's environment, which descendants inherit,
+and when it stops the run it reads every process's environment and holds each
+one that carries the variable. A process escapes only by clearing its
+environment and then leaving its group and losing its held parent between two
+polls. To stop the run, `run` SIGSTOPs everything it holds until a pass finds
+nothing new, then SIGKILLs it, so no process it holds forks its way out. The
+command keeps Quest's terminal and process group, so a terminal's Ctrl-C
+reaches it directly. Quest forwards any other signal to the processes it holds
+in that group, and kills the rest once that group has stopped. The tree is saved
+under the worktree registry's `scopes/` directory so that a crashed
+supervisor's run can still be found and stopped. Other hosts fail.
+
+
+On Linux, `run` handles signals as the gate does there: SIGINT, SIGTERM, or
 SIGHUP reaches every process in the run's scope, the run waits until the scope
 is empty, and a second signal kills everything at once. A run inside another
 Quest scope, such as a gate's, binds its own scope to that one, so the
