@@ -15,8 +15,19 @@ import scopes from "../test/scopes";
 
 const live = process.env.QUEST_LIVE === "1";
 
+const given = process.argv.slice(2);
+
+// A live run selects only the live file: Bun treats each positional argument as one more path to run, which would
+// add unit tests to a run on the user's logins. Only a name filter can narrow it.
+const filter =
+	given.length === 2
+		? ["-t", "--test-name-pattern"].includes(given[0])
+		: /^--test-name-pattern=/.test(given[0] ?? "");
+if (live && given.length > 0 && !filter)
+	throw new Error("a live run takes only `-t <name>`, such as `just review-sandbox -t codex`");
+
 const args = live
-	? ["--timeout", String(30 * 60_000), "test/live/", ...process.argv.slice(2)]
+	? ["--timeout", String(30 * 60_000), "test/live/", ...given]
 	: [
 			"--parallel",
 			// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
@@ -25,7 +36,7 @@ const args = live
 			String(5 * 60_000),
 			"--path-ignore-patterns",
 			"test/live/**",
-			...process.argv.slice(2),
+			...given,
 		];
 
 const teardowns = live ? [] : [await scopes(), fixers()];
