@@ -53,6 +53,8 @@ export interface WorktreeRecord {
 	 * one to end releases it. An ended one stays, since resuming it starts outside the checkout.
 	 */
 	sessions?: Record<string, boolean>;
+	/** The last disk walk of the checkout, in bytes and when it ran (epoch milliseconds), reused until it ages out. */
+	footprint?: { bytes: number; at: number };
 }
 interface Registry {
 	version: 1;
@@ -189,6 +191,13 @@ function lockReason(path: string): string | undefined {
 		throw error;
 	}
 }
+/**
+ * How long admission trusts a recorded footprint. An active checkout charges the larger of its footprint and its
+ * reserve, so a stale value matters only once a checkout outgrows its reserve; the free-space check reads the disk
+ * live. Ten minutes covers a burst of agent launches, such as a run starting a round of workers, in one walk.
+ */
+export const FOOTPRINT_TTL_MS = 10 * 60_000;
+
 /** A checkout's disk usage, including the module stores its submodules cloned into its own Git directory. */
 function footprint(path: string): number {
 	const admin = adminDir(path);
@@ -458,6 +467,7 @@ export class Worktrees {
 		home = process.env.QUEST_WORKTREE_HOME ??
 			join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees"),
 		private readonly scopes: Scopes = systemdScopes,
+		private readonly now: () => number = Date.now,
 	) {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
 		this.home = realpathSync(home);
@@ -544,17 +554,30 @@ export class Worktrees {
 			record.failure = `release failed; the checkout stays reserved: ${message(error)}`;
 		}
 	}
+	/** Walks the checkout's disk usage now and records it. */
+	private measure(record: WorktreeRecord): number {
+		const bytes = footprint(record.path);
+		record.footprint = { bytes, at: this.now() };
+		return bytes;
+	}
 	/**
 	 * Bytes on disk, plus the growth active reservations still expect. Released checkouts keep only
-	 * what remains. `local` is the expected growth on the filesystem holding `parent`.
+	 * what remains. `local` is the expected growth on the filesystem holding `parent`. A footprint
+	 * walked within `FOOTPRINT_TTL_MS` is reused unless `fresh`; a checkout that shrank since then
+	 * is over-charged as used and under-charged as growth for at most that long.
 	 */
-	private usage(registry: Registry, parent?: string): { used: number; growth: number; local: number } {
+	private usage(registry: Registry, parent?: string, fresh = false): { used: number; growth: number; local: number } {
+		const now = this.now();
 		const target = parent === undefined ? undefined : device(parent);
 		let used = 0;
 		let growth = 0;
 		let local = 0;
 		for (const record of registry.records) {
-			const bytes = footprint(record.path);
+			const known = record.footprint;
+			const bytes =
+				!fresh && known && known.at <= now && now - known.at < FOOTPRINT_TTL_MS
+					? known.bytes
+					: this.measure(record);
 			used += bytes;
 			if (record.phase === "released") continue;
 			const expected = Math.max(0, record.reserve - bytes);
@@ -579,14 +602,14 @@ export class Worktrees {
 		this.locked((registry) => {
 			if (!Number.isSafeInteger(capacity) || capacity <= 0)
 				throw new Error("capacity must be a positive safe integer in bytes");
-			const { used, growth } = this.usage(registry);
+			const { used, growth } = this.usage(registry, undefined, true);
 			if (used + growth > capacity) throw new Error("capacity is below existing allocations");
 			registry.capacity = capacity;
 		});
 	}
 	status(): { capacity: number; allocated: number; records: WorktreeRecord[] } {
 		return this.locked((registry) => {
-			const { used, growth } = this.usage(registry);
+			const { used, growth } = this.usage(registry, undefined, true);
 			return { capacity: registry.capacity, allocated: used + growth, records: registry.records };
 		});
 	}
@@ -654,30 +677,32 @@ export class Worktrees {
 		});
 		try {
 			// Cloning can need the network; the reservation stays charged without holding the shared lock.
-			if (gitlinks(record.path).length)
+			// A checkout without submodules skips their list, which would read the index again.
+			if (gitlinks(record.path).length) {
 				await gitAsync(record.path, ["submodule", "update", "--init", "--recursive"]);
-			for (const module of submodules(record.path)) {
-				const untracked = (ref: string) => git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
-				const fetch = (refs: string[]) =>
-					gitAsync(module, ["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...refs]);
-				// Named tag refs work even when the server refuses unadvertised SHA wants.
-				// Keep preservation refs outside origin's branch-prune namespace.
-				const tags = git(module, ["for-each-ref", "--format=%(refname)", "refs/tags"])
-					.split("\n")
-					.filter(Boolean)
-					.filter(untracked);
-				if (tags.length)
-					await fetch(
-						tags.map((tag) => `${tag}:refs/remotes/quest-pins/tags/${tag.slice("refs/tags/".length)}`),
-					);
-				const tips = [
-					...new Set([
-						git(module, ["rev-parse", "HEAD"]),
-						...git(module, ["for-each-ref", "--format=%(objectname)"]).split("\n").filter(Boolean),
-					]),
-				].filter(untracked);
-				// A pin update may have fetched only a SHA, without an advertised branch or tag.
-				if (tips.length) await fetch(tips.map((tip) => `${tip}:refs/remotes/quest-pins/commits/${tip}`));
+				for (const module of submodules(record.path)) {
+					const untracked = (ref: string) => git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
+					const fetch = (refs: string[]) =>
+						gitAsync(module, ["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...refs]);
+					// Named tag refs work even when the server refuses unadvertised SHA wants.
+					// Keep preservation refs outside origin's branch-prune namespace.
+					const tags = git(module, ["for-each-ref", "--format=%(refname)", "refs/tags"])
+						.split("\n")
+						.filter(Boolean)
+						.filter(untracked);
+					if (tags.length)
+						await fetch(
+							tags.map((tag) => `${tag}:refs/remotes/quest-pins/tags/${tag.slice("refs/tags/".length)}`),
+						);
+					const tips = [
+						...new Set([
+							git(module, ["rev-parse", "HEAD"]),
+							...git(module, ["for-each-ref", "--format=%(objectname)"]).split("\n").filter(Boolean),
+						]),
+					].filter(untracked);
+					// A pin update may have fetched only a SHA, without an advertised branch or tag.
+					if (tips.length) await fetch(tips.map((tip) => `${tip}:refs/remotes/quest-pins/commits/${tip}`));
+				}
 			}
 			return await this.lockedWait((registry) => {
 				const current = this.find(registry, record.id);
@@ -762,6 +787,7 @@ export class Worktrees {
 			for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
 		}
 		record.phase = "released";
+		this.measure(record); // What a released checkout keeps charging.
 	}
 	/**
 	 * Prunes the scratch declared at creation, except the paths in `keep`, which removal still deletes;
@@ -932,7 +958,7 @@ export class Worktrees {
 	private activate(registry: Registry, record: WorktreeRecord): void {
 		if (record.phase === "active") return;
 		if (record.phase !== "released") throw new Error(`cannot use a ${record.phase} checkout`);
-		this.admit(registry, Math.max(0, record.reserve - footprint(record.path)), dirname(record.path));
+		this.admit(registry, Math.max(0, record.reserve - this.measure(record)), dirname(record.path));
 		record.phase = "active";
 	}
 	/**

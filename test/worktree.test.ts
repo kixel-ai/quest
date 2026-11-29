@@ -21,7 +21,7 @@ import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from 
 import { GitHub, mergedHolds } from "../src/github/client";
 import { REFERENCE_LINE } from "../src/core";
 import { main } from "../src/cli/main";
-import { Worktrees, canonical, derivedDefaults, diskUsage } from "../src/cli/worktree";
+import { FOOTPRINT_TTL_MS, Worktrees, canonical, derivedDefaults, diskUsage } from "../src/cli/worktree";
 import { claudeHook } from "../src/cli/worktree-hook";
 import { initRepository, run, template } from "./fixture";
 
@@ -209,6 +209,62 @@ describe("worktrees", () => {
 		await worktrees.create(repo, "other", reserve - retained);
 		expect(() => worktrees.restore(record.id)).toThrow("disk capacity exceeded");
 		expect(worktrees.status().records[0].phase).toBe("released");
+	});
+	describe("footprint cache", () => {
+		const reserve = 1_000_000;
+		/** A fixture whose clock the test moves, capped so only a checkout outgrowing its reserve can exceed it. */
+		function clocked() {
+			const { root, repo, home } = fixture();
+			let now = 1_000_000;
+			const worktrees = new Worktrees(home, undefined, () => now);
+			worktrees.configure(5 * reserve);
+			return { root, repo, worktrees, advance: (ms: number) => (now += ms) };
+		}
+		/** A checkout that has grown to 4 MB, past its reserve, with another already measured beside it. */
+		async function grown() {
+			const { repo, worktrees, advance } = clocked();
+			const big = await worktrees.create(repo, "big", reserve);
+			await worktrees.create(repo, "small", reserve); // Measures `big` while it is small.
+			writeFileSync(join(big.path, "build"), Buffer.alloc(4_000_000, 1));
+			return { repo, worktrees, advance };
+		}
+		it("reuses a footprint within its lifetime and walks again once it ages out", async () => {
+			const { repo, worktrees, advance } = await grown();
+			// Admission trusts the walk from before the growth: 3 checkouts of 1 MB fit in 5 MB.
+			expect((await worktrees.create(repo, "third", reserve)).phase).toBe("active");
+			advance(FOOTPRINT_TTL_MS - 1);
+			expect((await worktrees.create(repo, "fourth", reserve)).phase).toBe("active");
+			advance(1);
+			await expect(worktrees.create(repo, "fifth", reserve)).rejects.toThrow("disk capacity exceeded");
+		});
+		it("walks again when the clock goes backwards", async () => {
+			const { repo, worktrees, advance } = await grown();
+			advance(-1);
+			await expect(worktrees.create(repo, "third", 2 * reserve)).rejects.toThrow("disk capacity exceeded");
+		});
+		it("reports the current allocation from status and configure, however recent the walk", async () => {
+			const { worktrees } = await grown();
+			expect(worktrees.status().allocated).toBeGreaterThan(5 * reserve);
+			expect(() => worktrees.configure(5 * reserve)).toThrow("capacity is below existing allocations");
+		});
+		it("charges a released checkout what its release left, not its footprint before", async () => {
+			const { repo, worktrees } = clocked();
+			const record = await worktrees.create(repo, "work", reserve, "HEAD", ["cache"]);
+			mkdirSync(join(record.path, "cache"));
+			writeFileSync(join(record.path, "cache", "output"), Buffer.alloc(4_000_000, 1));
+			expect(worktrees.status().allocated).toBeGreaterThan(4_000_000);
+			worktrees.release(record.id);
+			expect(worktrees.status().records[0].footprint!.bytes).toBeLessThan(1_000_000);
+			expect(worktrees.status().allocated).toBeLessThan(reserve);
+		});
+	});
+	it("rejects a checkout the free space cannot hold when no capacity is set", async () => {
+		const { repo, home } = fixture();
+		const registry = join(home, "registry.json");
+		writeFileSync(registry, JSON.stringify({ ...JSON.parse(readFileSync(registry, "utf8")), capacity: 0 }));
+		await expect(new Worktrees(home).create(repo, "huge", Number.MAX_SAFE_INTEGER)).rejects.toThrow(
+			"insufficient free space",
+		);
 	});
 	it("drops the record once its checkout is removed", async () => {
 		const { repo, worktrees } = fixture();
