@@ -1352,14 +1352,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		);
 	};
 	worktree
-		.command("capacity <bytes>")
-		.description("Set this user's shared disk budget in bytes; until set, only free disk space limits checkouts")
-		.action((bytes: string) => {
-			state().configure(positiveInteger("bytes")(bytes));
-		});
-	worktree
 		.command("status")
-		.description("Print the capacity, allocated bytes, and checkouts as JSON")
+		.description("Print the checkouts as JSON")
 		.action(() => record(state().status()));
 	worktree
 		.command("create <name>")
@@ -1441,7 +1435,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((id: string) => settled(state().stop(id)));
 	worktree
 		.command("restore <id>")
-		.description("Reserve a released checkout's disk again before rebuilding its scratch")
+		.description("Mark a released checkout active again before rebuilding its scratch")
 		.action((id: string) => record(state().restore(id)));
 	worktree
 		.command("hook")

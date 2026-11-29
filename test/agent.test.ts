@@ -223,7 +223,6 @@ async function managed() {
 		"initial",
 	]);
 	const worktrees = new Worktrees(home);
-	worktrees.configure(100_000_000);
 	const record = await worktrees.create(s.worktree, "agent", 10_000_000, "HEAD", ["cache"]);
 	s.worktree = record.path;
 	return { ...s, worktrees, record };

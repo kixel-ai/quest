@@ -68,7 +68,6 @@ function fixture(scopes?: Scopes) {
 	const repo = repository(join(root, "repo"));
 	const home = join(root, "state");
 	const worktrees = new Worktrees(home, scopes);
-	worktrees.configure(100_000_000);
 	return { root, repo, home, worktrees };
 }
 /** A process that has exited, identified so it can never match a live one. */
@@ -197,19 +196,28 @@ describe("worktrees", () => {
 			expect(diskUsage(linked)).toBe((lstatSync(linked).blocks + lstatSync(join(linked, "a")).blocks) * 512);
 		},
 	);
-	it("charges active reservations and the footprint released checkouts keep", async () => {
-		const { repo, worktrees } = fixture();
-		const reserve = 1_000_000;
-		worktrees.configure(reserve);
-		const record = await worktrees.create(repo, "work", reserve);
-		expect(worktrees.status().allocated).toBe(reserve);
+	it("refuses a reserve the free space cannot hold at creation, and restores without checking", async () => {
+		const { repo, home, worktrees } = fixture();
+		await expect(worktrees.create(repo, "huge", Number.MAX_SAFE_INTEGER)).rejects.toThrow(
+			"insufficient free space",
+		);
+		expect(worktrees.status().records).toEqual([]);
+		const record = await worktrees.create(repo, "work", 1_000_000);
 		worktrees.release(record.id);
-		const retained = worktrees.status().allocated;
-		expect(retained).toBeGreaterThan(0);
-		expect(retained).toBeLessThan(reserve);
-		await worktrees.create(repo, "other", reserve - retained);
-		expect(() => worktrees.restore(record.id)).toThrow("disk capacity exceeded");
-		expect(worktrees.status().records[0].phase).toBe("released");
+		const file = join(home, "registry.json");
+		const registry = JSON.parse(readFileSync(file, "utf8"));
+		registry.records[0].reserve = Number.MAX_SAFE_INTEGER;
+		writeFileSync(file, JSON.stringify(registry));
+		// A released checkout keeps its source, so only its rebuild needs space, and that fails loudly with ENOSPC.
+		expect(worktrees.restore(record.id).phase).toBe("active");
+	});
+	it("writes the registry without a capacity retired by an earlier version", async () => {
+		const { repo, home, worktrees } = fixture();
+		await worktrees.create(repo, "work", 1_000_000);
+		const file = join(home, "registry.json");
+		writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), capacity: 100 }));
+		worktrees.status();
+		expect(JSON.parse(readFileSync(file, "utf8"))).not.toHaveProperty("capacity");
 	});
 	it("drops the record once its checkout is removed", async () => {
 		const { repo, worktrees } = fixture();
@@ -440,7 +448,7 @@ describe("worktrees", () => {
 		await expect(worktrees.remove(record.id)).rejects.toThrow("checkout has modified or untracked files:  M file");
 		expect(readFileSync(join(path, "file"), "utf8")).toBe("local work");
 	});
-	it("charges cloned module stores and keeps one that serves another worktree", async () => {
+	it("keeps a cloned module store that serves another worktree", async () => {
 		const { root, repo, worktrees } = fixture();
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
@@ -453,7 +461,6 @@ describe("worktrees", () => {
 		expect(derivedDefaults(repo).reserve).toBeGreaterThan(2 << 20);
 		const record = await worktrees.create(repo, "stores", 1);
 		worktrees.release(record.id);
-		expect(worktrees.status().allocated).toBeGreaterThan(2 << 20);
 		const elsewhere = join(root, "elsewhere");
 		git(join(record.path, "sub"), "worktree", "add", "--quiet", "--detach", elsewhere);
 		await expect(worktrees.remove(record.id)).rejects.toThrow("has linked worktrees that removal would break");
@@ -492,7 +499,7 @@ describe("worktrees", () => {
 		await worktrees.remove(record.id);
 		expect(existsSync(record.path)).toBe(false);
 	});
-	it("keeps a partly initialized creation charged and gives recovery advice for its lock and submodules", async () => {
+	it("keeps a partly initialized creation recorded and gives recovery advice for its lock and submodules", async () => {
 		const { root, repo, worktrees } = fixture();
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
@@ -508,7 +515,6 @@ describe("worktrees", () => {
 		expect(() => worktrees.release(record.id)).toThrow("inspect and preserve");
 		expect(() => worktrees.release(record.id)).toThrow("git worktree unlock");
 		expect(() => worktrees.release(record.id)).toThrow("--force for submodules");
-		expect(worktrees.status().allocated).toBe(10_000_000);
 	});
 	it("keeps nested submodule files and commits, including branches whose HEAD is back at the pin", async () => {
 		const { root, repo, worktrees } = fixture();
@@ -579,15 +585,10 @@ describe("worktrees", () => {
 		await worktrees.remove(record.id);
 		expect(existsSync(record.path)).toBe(false);
 	});
-	it("serializes reservations across independent repositories and preserves failed allocations", async () => {
-		const { root, repo, home, worktrees } = fixture();
+	it("preserves a failed allocation", async () => {
+		const { root, repo, worktrees } = fixture();
 		const second = repository(join(root, "second"));
-		worktrees.configure(20_000_000);
 		await worktrees.create(repo, "first", 12_000_000);
-		await expect(new Worktrees(home).create(second, "second", 12_000_000)).rejects.toThrow(
-			"disk capacity exceeded",
-		);
-		expect(() => worktrees.configure(1_000_000)).toThrow("below existing");
 		await expect(worktrees.create(second, "failed", 1_000_000, "nonexistent-ref")).rejects.toThrow();
 		expect(worktrees.status().records.find((record) => record.name === "failed")?.phase).toBe("creating");
 		worktrees.release("failed");
@@ -603,17 +604,16 @@ describe("worktrees", () => {
 		writeFileSync(join(lock, "live.json"), JSON.stringify({ ...deadOwner(), host: "elsewhere" }));
 		expect(() => worktrees.status()).toThrow("on elsewhere");
 		writeFileSync(join(lock, "live.json"), JSON.stringify(deadOwner()));
-		expect(worktrees.status().capacity).toBe(100_000_000);
+		expect(worktrees.status().records).toEqual([]);
 		expect(existsSync(lock)).toBe(false);
 		// An empty lock is one whose owner was releasing or reclaiming it.
 		mkdirSync(lock);
-		expect(worktrees.status().capacity).toBe(100_000_000);
+		expect(worktrees.status().records).toEqual([]);
 		expect(existsSync(lock)).toBe(false);
 	});
-	it("admits simultaneous creators atomically without oversubscribing disk", async () => {
-		const { root, repo, home, worktrees } = fixture();
+	it("records simultaneous creators from separate processes", async () => {
+		const { root, repo, home } = fixture();
 		const second = repository(join(root, "second"));
-		worktrees.configure(15_000_000);
 		const module = new URL("../src/cli/worktree.ts", import.meta.url).href;
 		const create = (repository: string, name: string) =>
 			new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
@@ -629,15 +629,16 @@ describe("worktrees", () => {
 				child.on("close", (code) => resolve({ code, stderr }));
 			});
 		const results = await Promise.all([create(repo, "one"), create(second, "two")]);
-		const failures = results.filter((result) => result.code !== 0);
 		expect(
-			results.filter((result) => result.code === 0),
+			results.map((result) => result.code),
 			results.map((result) => result.stderr).join("\n"),
-		).toHaveLength(1);
-		// The loser fails on the disk refusal, not on the registry lock or the filesystem.
-		expect(failures[0]!.stderr).toContain("disk capacity exceeded");
-		expect(worktrees.status().records).toHaveLength(1);
-		expect(worktrees.status().allocated).toBeLessThanOrEqual(15_000_000);
+		).toEqual([0, 0]);
+		expect(
+			new Worktrees(home)
+				.status()
+				.records.map((record) => record.name)
+				.sort(),
+		).toEqual(["one", "two"]);
 	});
 	it("refuses foreign checkouts and changed ownership", async () => {
 		const { repo, worktrees } = fixture();
@@ -685,11 +686,10 @@ describe("worktrees", () => {
 		expect(() => worktrees.release(replaced.id)).toThrow("ownership/lock changed");
 		expect(existsSync(join(other.path, "cache"))).toBe(true);
 	});
-	it("wires capacity, reservation, scratch, stop, and removal through the command line", async () => {
+	it("wires reservation, scratch, stop, and removal through the command line", async () => {
 		const { repo, home } = fixture();
 		stubEnv("QUEST_WORKTREE_HOME", home);
 		expect(run("worktree", "create", "cli", "--root", repo).code).toBe(2);
-		expect(run("worktree", "capacity", "0").code).toBe(2);
 		let created = "";
 		expect(
 			await main(["--root", repo, "worktree", "create", "cli", "--reserve", "10000000", "--scratch", "cache"], {
@@ -1000,10 +1000,6 @@ describe("Claude Code hooks", () => {
 		expect(scratch).toEqual([".env", "cache"]);
 		expect(reserve).toBeGreaterThan(100_000);
 		expect(reserve).toBeLessThan(5_000_000);
-	});
-	it("admits by free space alone while no capacity is set", async () => {
-		const { root, repo } = fixture();
-		expect((await new Worktrees(join(root, "fresh")).create(repo, "work", 1_000_000)).phase).toBe("active");
 	});
 	it("creates under the main checkout at the remote's default branch, or the session's commit without one, and restores a name it already holds", async () => {
 		const { root, repo, worktrees } = fixture();
