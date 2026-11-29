@@ -2039,8 +2039,9 @@ passes over only itself. `agy` also cannot run when it is older than 1.5.18,
 whose read rules miss a path given as a `file://` URI, or on a host where it
 cannot be confined, as on macOS's default case-insensitive volume, and `grok`
 cannot run on such a volume either, nor on a host whose kernel cannot apply its
-sandbox, such as Linux without Landlock, nor when a turn reports its sandbox
-unapplied. The run
+sandbox, such as Linux without Landlock, nor where its deny rules cannot name
+every path beside its directory, such as a `/tmp` too crowded for one command
+line, nor when a turn reports its sandbox unapplied. The run
 prints a `skipped` line for each reviewer it passed over, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
@@ -2368,12 +2369,15 @@ API list rates `quest advise` uses.
 Grok reviews through the Grok Build CLI, `grok`, the same way, with no shell:
 each session's turns run headless in a private directory named for the session,
 since `grok` resumes a session only from the directory it started in, holding
-the head's export and the diffs. Its `strict` sandbox keeps its reads to that
-directory, system paths, and `grok`'s own directory, `--tools` keeps only its
-read, search, and listing tools, `dontAsk` refuses any other tool it finds, and
-deny rules refuse commands, edits, web requests, MCP calls, and every read
-outside the directory, `grok`'s own login and sessions included. It runs on
-your own `grok` login with no `GROK_*` or `XAI_*` variables, none of the
+the head's export and the diffs; a later round under another agent directory,
+as with a different `XDG_RUNTIME_DIR`, starts a new session that still settles
+the open findings. Its `strict` sandbox keeps its reads to that directory,
+system paths, and `grok`'s own directory, `--tools` keeps only its file-reading
+tool, `dontAsk` refuses any other tool it finds, and deny rules refuse
+commands, edits, web requests, MCP calls, and every read outside the
+directory, `grok`'s own login and sessions included, written as an absolute
+path, from `~`, or through `..`. It runs on your own stored `grok` login, never
+an `XAI_API_KEY`, with no `GROK_*` variable but `GROK_HOME`, none of the
 head's configuration, and none of your Claude Code or Cursor configuration,
 which `grok` otherwise reads; your own `~/.grok` hooks and rules still load.
 Its sessions' tokens, from `--output-format json`, are priced at xAI's list

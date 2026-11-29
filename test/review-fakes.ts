@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { test, vi } from "vitest";
 
 import { type Output, main } from "../src/cli/main";
-import { sessionFile } from "../src/cli/review";
+import { grokUnconfinable, sessionFile } from "../src/cli/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 
@@ -31,17 +31,8 @@ export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
 /** A fake-CLI test that runs agy, which quest refuses where names match case-insensitively. */
 export const agyFakes = test.skipIf(process.platform === "win32" || caseInsensitive);
 
-/** Whether this host can confine grok, as quest requires: Seatbelt on macOS, Landlock on Linux. */
-const grokConfinable =
-	process.platform === "darwin" ||
-	(process.platform === "linux" &&
-		existsSync("/sys/kernel/security/lsm") &&
-		readFileSync("/sys/kernel/security/lsm", "utf8")
-			.split(",")
-			.some((name) => name.trim() === "landlock"));
-
 /** A fake-CLI test that runs grok, which quest refuses where it cannot be confined. */
-export const grokFakes = test.skipIf(!grokConfinable || caseInsensitive);
+export const grokFakes = test.skipIf(grokUnconfinable() !== undefined || caseInsensitive);
 
 export const FINDING = {
 	file: "src/lib.ts",

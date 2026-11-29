@@ -11,6 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { type Asked, REVIEWS, explores, fill, higher, reviewLevel, weaker } from "../src/cli/models";
@@ -2414,7 +2415,7 @@ const denials = (call: Call) => call.argv.filter((_, i) => call.argv[i - 1] === 
 
 grokFakes("level XXS seats Grok first, read-only in its session's own directory, and resumes it there", async () => {
 	const s = setup();
-	// A stored login wins over a shell's key.
+	// A shell's key never reaches grok, where it would bill the API account in place of the stored login.
 	vi.stubEnv("XAI_API_KEY", "xai-shell");
 	// XS low is level XXS.
 	const first = await quest("--root", s.repo, "review", "--size", "XS");
@@ -2433,10 +2434,12 @@ grokFakes("level XXS seats Grok first, read-only in its session's own directory,
 		expect(call.argv).toEqual(
 			expect.arrayContaining(["--sandbox", "strict", "--permission-mode", "dontAsk", "--no-memory"]),
 		);
-		expect(call.argv[call.argv.indexOf("--tools") + 1]).toBe("read_file,grep,list_dir");
+		expect(call.argv[call.argv.indexOf("--tools") + 1]).toBe("read_file");
 		expect(call.argv[call.argv.indexOf("--reasoning-effort") + 1]).toBe("medium");
 		const denied = denials(call);
 		expect(denied).toEqual(expect.arrayContaining(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "MCPTool"]));
+		// Grok matches a rule against the path as written, so the home directory's paths and `..` are denied as such.
+		expect(denied).toEqual(expect.arrayContaining(["Read(~/.grok/**)", "Read(**/../**)", "Read(../**)"]));
 		// Every read outside the turn's directory is denied, the checkout's included, and none inside it.
 		const outside = denied.flatMap((rule) => /^Read\((.*)\/\*\*\)$/.exec(rule)?.slice(1) ?? []);
 		expect(outside.some((path) => checkout.startsWith(`${path}/`))).toBe(true);
@@ -2481,6 +2484,34 @@ grokFakes("level XXS seats Grok first, read-only in its session's own directory,
 	expect(resumed!.argv[resumed!.argv.indexOf("--resume") + 1]).toBe(session);
 	expect(resumed!.cwd).toBe(review!.cwd);
 	expect(resumed!.workspace!["diff-2.diff"]).toContain("+export const x = 3;");
+
+	// A round under another agent directory, where grok cannot find the session, starts a new one that still settles
+	// the open finding.
+	const elsewhere = join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), `quest-place-${process.pid}`);
+	mkdirSync(elsewhere, { mode: 0o700 });
+	try {
+		vi.stubEnv("XDG_RUNTIME_DIR", elsewhere);
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "again");
+		const moved = s.calls().length;
+		const away = await quest(
+			"--root",
+			s.repo,
+			"review",
+			"--size",
+			"XS",
+			"--responses",
+			join(s.repo, ".tmp", "responses.md"),
+		);
+		expect(away.code, away.stderr).toBe(0);
+		const [opened] = grokTurns(s.calls().slice(moved));
+		expect(opened!.argv).not.toContain("--resume");
+		expect(opened!.argv[opened!.argv.indexOf("--session-id") + 1]).not.toBe(session);
+		expect(opened!.cwd.startsWith(`${realpathSync(elsewhere)}/`)).toBe(true);
+		expect(opened!.stdin).toContain("Off by one");
+	} finally {
+		rmSync(elsewhere, { recursive: true, force: true });
+	}
 });
 
 grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recording why", async () => {
@@ -2496,6 +2527,8 @@ grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recordi
 	vi.stubEnv("FAKE_LIMITED", "1");
 	await run("usage limit, resets unknown");
 	vi.stubEnv("FAKE_LIMITED", undefined);
+	// A shell's key does not stand in for the login.
+	vi.stubEnv("XAI_API_KEY", "xai-shell");
 	vi.stubEnv("FAKE_LOGGED_OUT", "1");
 	await run("logged out");
 	vi.stubEnv("FAKE_LOGGED_OUT", undefined);
@@ -2506,6 +2539,20 @@ grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recordi
 	vi.stubEnv("FAKE_UNCONFINED", "1");
 	await run("not supported");
 	vi.stubEnv("FAKE_UNCONFINED", undefined);
+	vi.stubEnv("FAKE_FAILS", undefined);
+	// More paths beside the agent directory than a command line's deny rules hold, as beside a crowded /tmp.
+	const runtime = process.env.XDG_RUNTIME_DIR;
+	const crowded = join(runtime ?? tmpdir(), `quest-crowded-${process.pid}`);
+	mkdirSync(join(crowded, "agent"), { recursive: true, mode: 0o700 });
+	try {
+		for (let i = 0; i < 3000; i++) writeFileSync(join(crowded, `${"x".repeat(120)}-${i}`), "");
+		vi.stubEnv("XDG_RUNTIME_DIR", join(crowded, "agent"));
+		await run("not supported");
+	} finally {
+		rmSync(crowded, { recursive: true, force: true });
+		vi.stubEnv("XDG_RUNTIME_DIR", runtime);
+	}
+	vi.stubEnv("FAKE_FAILS", "grok");
 	// With no grok installed and Sol at its limit, Opus reviews. Only the fakes and git are on PATH, so no grok install
 	// outside the fakes is found either.
 	rmSync(join(s.bin, "grok"));
@@ -3591,11 +3638,11 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: XS low (level XXS) runs Grok medium. Each run below reviews at a higher level,
-		// since a branch's level never lowers.
+		// Flags override the record: XS low is level XXS, whose every model reviews at medium, Grok first where this
+		// host can confine it. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
 		expect(flagged.stderr).toBe(OVERRIDDEN);
-		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer grok grok-4.7 medium\n/);
+		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ medium\n/);
 
 		// The writer's own model may review it: Sol reviews Sol's work (S low = level XS: Sol high).
 		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.2-sol, high effort");

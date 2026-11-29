@@ -673,6 +673,8 @@ interface Session {
 	 * to either starts a new session.
 	 */
 	given: { instructions: string; rules: string | null };
+	/** Where its CLI ran it, for a CLI that resumes it only there; see `Reviewer.place`. */
+	place?: string;
 }
 
 /** What a turn needs to build its command line. */
@@ -755,6 +757,11 @@ interface Reviewer {
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
 	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
+	/**
+	 * Where, given the environment, the CLI's turns run, for a CLI that resumes a session only from where it started,
+	 * as Grok from its working directory: a later round elsewhere starts a new session.
+	 */
+	place?(env: NodeJS.ProcessEnv): string;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1599,39 +1606,35 @@ const GROK_ENV: NodeJS.ProcessEnv = Object.fromEntries(
 const GROK_UNCONFINED = /sandbox could not be applied[^\n]*/;
 
 /**
- * Refuse a host where Grok's sandbox cannot apply, which Grok itself only warns of: it needs Landlock on Linux and
- * Seatbelt on macOS, and runs on no other system.
+ * Why Grok's sandbox cannot apply on this host, which Grok itself only warns of, or nothing where it can: it needs
+ * Landlock on Linux and Seatbelt on macOS, and runs on no other system.
  */
-function grokSandbox(): void {
-	if (process.platform === "darwin") return;
-	if (process.platform === "linux") {
-		let modules = "";
-		try {
-			modules = readFileSync("/sys/kernel/security/lsm", "utf8");
-		} catch {
-			// Unreadable, as where securityfs is not mounted, which leaves Landlock unknown, so the host is refused.
-		}
-		if (modules.split(",").some((name) => name.trim() === "landlock")) return;
-		throw new ReviewerUnavailableError(
-			"grok",
-			"not supported",
-			"grok's sandbox needs Landlock, which /sys/kernel/security/lsm does not list; run grok on a Linux 5.13 or later kernel with Landlock enabled",
-		);
+export function grokUnconfinable(): string | undefined {
+	if (process.platform === "darwin") return undefined;
+	if (process.platform !== "linux") return `grok's sandbox runs only on Linux and macOS, not ${process.platform}`;
+	let modules = "";
+	try {
+		modules = readFileSync("/sys/kernel/security/lsm", "utf8");
+	} catch {
+		// Unreadable, as where securityfs is not mounted, which leaves Landlock unknown, so the host is refused.
 	}
-	throw new ReviewerUnavailableError(
-		"grok",
-		"not supported",
-		`grok's sandbox runs only on Linux and macOS, not ${process.platform}`,
-	);
+	if (modules.split(",").some((name) => name.trim() === "landlock")) return undefined;
+	return "grok's sandbox needs Landlock, which /sys/kernel/security/lsm does not list; run grok on a Linux 5.13 or later kernel with Landlock enabled";
 }
+
+/** The most bytes of deny rules a Grok turn's command line carries, well below Linux's 2 MiB default for all of it. */
+const GROK_RULES_MAX = 512 * 1024;
 
 /**
  * The permission rules every Grok turn denies, which hold in every mode and over any allow rule, such as the user's
  * own: every tool that runs a command, writes, reaches the web, or calls an MCP server, should a release hand the
  * reviewer one past its tool list, and every read outside the turn's directory `dir`, such as of Grok's own login and
  * sessions or another CLI's, which the strict sandbox still lets it read. As for agy, each read rule denies a path
- * beside `dir`'s parents, since no rule allows only some paths. A rule list splits on commas and ends a rule at `)`,
- * so a path holding either, which another user could plant beside a shared /tmp, refuses the host.
+ * beside `dir`'s parents, since no rule allows only some paths. Grok matches a rule against the path as the model
+ * wrote it, so each path under the home directory is denied as `~/...` too, as is any path through `..`. A rule list
+ * splits on commas and ends a rule at `)`, so a path holding either, which another user could plant beside a shared
+ * /tmp, refuses the host, as do more rules than a command line holds: Grok reads permission rules from no file a turn
+ * can hand it but a trusted folder's, and its `GROK_CONFIG` overlay drops them.
  */
 function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
 	const home = env.HOME && existsSync(env.HOME) ? realpathSync(env.HOME) : undefined;
@@ -1643,15 +1646,35 @@ function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
 			"not supported",
 			`grok cannot be kept to its workspace, since no read rule can name ${JSON.stringify(unsafe)}; remove it, or set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory beside no such name`,
 		);
-	return [
+	// The home directory itself, when the turn's directory lies outside it, and each path under it.
+	const tilde =
+		home === undefined
+			? []
+			: [
+					...(dir.startsWith(`${home}/`) ? [] : ["~"]),
+					...paths.filter((path) => path.startsWith(`${home}/`)).map((path) => `~${path.slice(home.length)}`),
+				];
+	const rules = [
 		"Bash",
 		"Edit",
 		"Write",
 		"WebFetch",
 		"WebSearch",
 		"MCPTool",
-		...paths.flatMap((path) => [`Read(${path})`, `Read(${path}/**)`]),
+		"Read(..)",
+		"Read(../**)",
+		"Read(**/..)",
+		"Read(**/../**)",
+		...[...paths, ...tilde].flatMap((path) => [`Read(${path})`, `Read(${path}/**)`]),
 	];
+	const bytes = rules.reduce((sum, rule) => sum + Buffer.byteLength(rule) + "--deny".length + 2, 0);
+	if (bytes > GROK_RULES_MAX)
+		throw new ReviewerUnavailableError(
+			"grok",
+			"not supported",
+			`grok cannot be kept to its workspace, since denying the ${paths.length} paths beside ${dir} takes ${bytes} bytes of its command line, past the ${GROK_RULES_MAX} quest allows; set XDG_RUNTIME_DIR, or TMPDIR, to a directory with fewer entries beside it`,
+		);
+	return rules;
 }
 
 /**
@@ -1659,7 +1682,7 @@ function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
  * configuration, holding an {@link exported} head. Grok files sessions by working directory and resumes one only from
  * the same one, so each session's turns run in a directory named for it, made again for each turn. Its strict sandbox
  * keeps every read but of system paths and Grok's own directory to that one, and its writes to it, Grok's sessions, and
- * the temporary directories; the tool list keeps only Grok's read tools, `dontAsk` refuses any other tool a turn finds,
+ * the temporary directories; the tool list keeps only Grok's file-reading tool, the export listing every file, `dontAsk` refuses any other tool a turn finds,
  * and `grokDeny`'s rules bind the rest. The prompt arrives in a file there, since an argument holds no more than
  * 128 KiB on Linux, and grok 1.0.92 reads no prompt from stdin when `-p` ends its arguments.
  */
@@ -1690,7 +1713,7 @@ export function grokTurn(context: Context, session: string, prompt: string, flag
 			"--permission-mode",
 			"dontAsk",
 			"--tools",
-			"read_file,grep,list_dir",
+			"read_file",
 			"--disable-web-search",
 			"--no-subagents",
 			"--no-memory",
@@ -1719,13 +1742,17 @@ const grok: Reviewer = {
 	status: ["grok", "models"],
 	signedIn: /^You are logged in\b/m,
 	isolated: true,
-	supported: (dir) => {
-		grokSandbox();
-		beside(dir, [], "grok");
+	// The rules too, so a host whose paths they cannot name passes the seat on before any turn.
+	supported: (dir, env) => {
+		const why = grokUnconfinable();
+		if (why !== undefined) throw new ReviewerUnavailableError("grok", "not supported", why);
+		grokDeny(dir, env);
 	},
+	place: agentDirectory,
 	login: "grok login",
 	profile: "GROK_HOME",
-	credentials: ["XAI_API_KEY"],
+	// None: a shell's XAI_API_KEY would bill the API account in place of the stored login.
+	credentials: [],
 	routeCredentials: [],
 	connection: [],
 	routes: () => [],
@@ -3936,8 +3963,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// Responses answer findings by number; a reviewer with none of its own would read others' as its own.
 	const answered = earlier.length > 0 ? responses : undefined;
 	// A round checks only what changed since the last one when nothing but the head changed: the same
-	// reviewer, base, instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff
-	// against. Anything else starts a new session that reviews the whole change, since a resumed one keeps its first
+	// reviewer, base, instructions, and REVIEW.md, the same place for a CLI that resumes only where it started, a range
+	// the last round's covers, and its head still here to diff against. Anything else starts a new session that reviews the whole change, since a resumed one keeps its first
 	// instructions.
 	const last = stored?.last;
 	const resume =
@@ -3946,6 +3973,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		sameSeat(stored!, { reviewer: harness, seat: role }) &&
 		stored!.given.instructions === given.instructions &&
 		stored!.given.rules === given.rules &&
+		stored!.place === reviewer.place?.(shared.env) &&
 		sameModel(last.model, picked.model) &&
 		last.effort === picked.effort &&
 		last.base.ref === shared.base.ref &&
@@ -4154,6 +4182,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			rounds,
 			last: round,
 			given,
+			...(reviewer.place && { place: reviewer.place(shared.env) }),
 		},
 	};
 }
