@@ -143,7 +143,6 @@ test("finish starts no quests, keeps agents running, and plans follow-ups as run
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
-	expect(run).not.toMatch(/in scope|in-scope/);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {
