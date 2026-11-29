@@ -2,6 +2,7 @@
 // Taking and releasing holds stays in the CLI.
 import { type HoldFact, type PullRequest, type StarterHold, handedBack, isHoldLabel, latestHold } from "../core";
 import {
+	githubPullNumber,
 	GitHubReader,
 	type GitHubReadDependencies,
 	type ObjectValue,
@@ -74,7 +75,7 @@ export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promi
 	const data = await github.graphql(READ, {
 		owner: pr.owner,
 		repo: pr.repo,
-		number: pr.number,
+		number: githubPullNumber(pr.number),
 	});
 	const repository = data.repository;
 	if (repository === null) {

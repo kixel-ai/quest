@@ -1,5 +1,13 @@
 // Each session's record, as `quest usage` prints it and the stop hook sends it: its PRs, role, spend, and waits.
-import { type GatedRun, type Role, type SessionRecord, type SessionWait, type TimeSplit, branchQuest } from "../core";
+import {
+	type GatedRun,
+	type Role,
+	type SessionRecord,
+	type SessionWait,
+	type TimeSplit,
+	branchQuest,
+	comparePullIdentities,
+} from "../core";
 import { type CallLine, sessionGroup, shellGroups } from "./calls";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
@@ -115,7 +123,9 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			if (inherited.length) return { pulls: inherited, via: "parent" };
 		}
 		const found = descendants(s);
-		const unique = [...new Map(found.map((p) => [p.number, p])).values()].sort((a, b) => a.number - b.number);
+		const unique = [...new Map(found.map((p) => [p.number, p])).values()].sort((a, b) =>
+			comparePullIdentities(a.number, b.number),
+		);
 		return unique.length ? { pulls: unique, via: "children" } : { pulls: [], via: "none" };
 	};
 

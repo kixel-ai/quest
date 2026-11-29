@@ -760,12 +760,13 @@ status that counts for a head, each as `quest status` does.
 
 ### Work on a repository Kixel Quest hosts
 
-A repository can move off GitHub with Kixel Quest as its whole forge. Its
-remote is then a Kixel Quest URL, `https://kixel.quest/<owner>/<repo>.git`,
-and its PRs are `https://kixel.quest/<owner>/<repo>/pull/<number>`; that alone
-tells `quest` the repository lives there, so every read and write goes to
-Kixel Quest, with the token `quest login` stored for it, and never to GitHub;
-without one, they fail naming `quest login`. Git's own `clone`, `fetch`, and
+A repository Kixel Quest hosts has a remote such as
+`https://kixel.quest/<owner>/<repo>.git` and hosted PRs such as
+`https://kixel.quest/<owner>/<repo>/pull/k42`. In a checkout with a Kixel Quest
+origin, a bare `k42` selects the hosted PR and `42` selects the paired GitHub
+PR. Both are read through Kixel Quest. A Kixel Quest PR URL selects that forge
+from any checkout. These commands use the token `quest login` stored for Kixel
+Quest. Git's own `clone`, `fetch`, and
 `push` there use the same token through the credential helper `quest login`
 configures.
 `QUEST_FORGE=github` cannot reach such a repository, and a failure there names
@@ -2593,11 +2594,13 @@ the classifiers named gets the same numbers, and how many of its PRs were low,
 to argue for or against merging the class without a pick. A local reviewer
 row marked `second` shows what the high tier's second review catches. Each breakage a merged PR in the
 window names under `## Caused by` follows on its own line, by culprit, even one
-older than the window, which is read from GitHub: the culprit's tier, size,
+older than the window, which is read from its own forge: the culprit's tier, size,
 writers, and local reviewers, who found it and the incident it closes when
 the bullet ends with
 `(found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>)` as the
-rules ask, any part alone allowed, and how long after the culprit merged the fix opened. Each
+rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
+A hosted culprit or replacement can be linked as
+`[owner/repo#k42](https://kixel.quest/owner/repo/pull/k42)`. Each
 PR merged since `--since` and at least 7 or 28 days ago, so widen `--since` past
 the default week to judge any, gets an `escaped:` line saying whether a fix
 naming it opened within that many days of its merge, so an experiment's escape

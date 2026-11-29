@@ -66,6 +66,14 @@ const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
 });
 
 describe("parseRecord", () => {
+	test("keeps GitHub and hosted identities of the same counter as separate PRs", () => {
+		const before = record();
+		expect(JSON.stringify(parseRecord(before))).toBe(JSON.stringify(before));
+		expect(parseRecord(record({ pulls: [10, "k10"] })).pulls).toEqual([10, "k10"]);
+		for (const number of ["10", "k0", "k", "042", "K42", "k4.2"])
+			expect(() => parseRecord({ ...before, pulls: [number] })).toThrow("a PR identity");
+	});
+
 	test("orders instants by time, not by their text", () => {
 		expect(parseRecord(record({ start: "2026-11-06T10:00:00Z", end: "2026-11-06T10:00:00.001Z" })).end).toBe(
 			"2026-11-06T10:00:00.001Z",
@@ -225,6 +233,13 @@ const breakage = (extra: Partial<BreakageRecord> = {}): BreakageRecord => ({
 });
 
 describe("parseBreakage", () => {
+	test("a GitHub fix and hosted culprit of the same counter are different PRs", () => {
+		const sent = breakage({ culprit: { ...breakage().culprit!, number: "k5" }, fix: 5 });
+		expect(parseBreakage(sent)).toEqual(sent);
+		expect(parseBreakage({ ...sent, fix: "k6" }).fix).toBe("k6");
+		expect(() => parseBreakage({ ...sent, fix: "k5" })).toThrow("fixes itself");
+	});
+
 	test("keeps a fix's breakage and an open or closed incident exactly", () => {
 		for (const sent of [
 			breakage(),

@@ -962,6 +962,52 @@ test("the sender sends the breakages a merged fix in its window names, reading a
 	]);
 });
 
+test("the sender finds a hosted culprit on a later forge page and uploads its distinct identity", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const fix = {
+		...CULPRIT,
+		number: 42,
+		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
+		merged_at: "2026-11-06T10:50:00Z",
+		created_at: "2026-11-06T10:20:00Z",
+		updated_at: "2026-11-06T10:50:00Z",
+		closed_at: "2026-11-06T10:50:00Z",
+		body: "## Caused by\n\n- [acme/proj#k42](https://kixel.quest/acme/proj/pull/k42) - lost a frame\n",
+	};
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
+	const fetch = deps.fetch;
+	const cursors: (string | null)[] = [];
+	const culprit = {
+		url: "https://kixel.quest/acme/proj/pull/k42",
+		branch: "feature",
+		state: "merged",
+		created: Date.parse("2026-09-30"),
+		closed: Date.parse("2026-10-01"),
+		updated: Date.parse("2026-10-01"),
+		body: CULPRIT.body,
+	};
+	deps.fetch = async (input, init) => {
+		if (String(input) !== `${URL_}/forge/updated`) return fetch(input, init);
+		const { cursor, repository, since } = JSON.parse(String(init?.body));
+		expect({ repository, since }).toEqual({ repository: { owner: "acme", repo: "proj" }, since: 0 });
+		cursors.push(cursor);
+		const value =
+			cursor === null
+				? { pulls: [{ ...culprit, number: 42, url: "https://github.com/acme/proj/pull/42" }], next: "older" }
+				: { pulls: [{ ...culprit, number: "k42" }], next: null };
+		return Response.json({ value, asOf: null });
+	};
+	expect(await sendPass(deps)).toMatchObject([{ records: 1, breakages: 1 }]);
+	expect(cursors).toEqual([null, "older"]);
+	expect(parseUpload(uploads[0]!.body).breakages).toMatchObject([
+		{
+			fix: 42,
+			culprit: { number: "k42", merged: "2026-10-01T00:00:00.000Z", size: "M" },
+		},
+	]);
+});
+
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {
 	const env = home();
 	const root = checkout();

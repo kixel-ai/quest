@@ -38,6 +38,21 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 }
 
 describe("a PR on a repository Kixel Quest hosts", () => {
+	test("merge and view keep k42 distinct from its paired GitHub PR 42", async () => {
+		const hosted = kixel.add({ number: "k42", branch: "feature", title: "Hosted" });
+		const paired = kixel.add({ number: 42, branch: "paired", title: "GitHub" });
+		const work = tempDir();
+		execFileSync("git", ["init", "-q", work]);
+		execFileSync("git", ["-C", work, "remote", "add", "origin", `${KIXEL}/example/project.git`]);
+
+		const view = await cli("--root", work, "pr", "view", "42", "--json");
+		expect(view.code, view.stderr).toBe(0);
+		expect(JSON.parse(view.stdout).title).toBe("GitHub");
+		expect(await cli("--root", work, "merge", "k42", "--land", HEAD)).toMatchObject({ code: 0 });
+		expect(hosted.picked).toBe(HEAD);
+		expect(paired.picked).toBeNull();
+	});
+
 	test("is edited, commented on, held, readied, has a thread resolved, released, and picked", async () => {
 		const pull = kixel.add({
 			branch: "quest/m0/one",
@@ -188,8 +203,22 @@ describe("where a PR lives", () => {
 		run("init", "-q");
 		run("remote", "add", "origin", `${KIXEL}/example/project.git`);
 		expect(locate("7", work, env)).toEqual({ pull: { ...REPOSITORY, number: 7 }, hosted: true });
+		expect(locate("k7", work, env)).toEqual({ pull: { ...REPOSITORY, number: "k7" }, hosted: true });
 		run("remote", "set-url", "origin", "https://github.com/example/project.git");
 		expect(locate("7", work, env)).toEqual({ pull: { ...REPOSITORY, number: 7 }, hosted: false });
+		expect(() => locate("k7", work, env)).toThrow("a bare hosted PR identity needs an origin on Kixel Quest");
+	});
+
+	test("a hosted identity in a PR URL must be canonical", () => {
+		expect(locate(`${KIXEL}/example/project/pull/k42/#review`, ".", env)).toEqual({
+			pull: { ...REPOSITORY, number: "k42" },
+			hosted: true,
+		});
+		for (const number of ["k0", "k", "042", "K42", "k4.2"]) {
+			expect(() => locate(number, ".", env)).toThrow();
+			expect(() => locate(`${KIXEL}/example/project/pull/${number}`, ".", env)).toThrow();
+		}
+		expect(() => locate("https://github.com/example/project/pull/k42", ".", env)).toThrow();
 	});
 
 	// A rewrite to the other forge's mirror never moves a number's writes there: the configured URL wins.

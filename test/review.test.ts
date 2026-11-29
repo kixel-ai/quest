@@ -315,6 +315,28 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		outcomes: [],
 	};
 	expect(parseReviews(thirdPayload)).toEqual(thirdPayload);
+	const hosted = {
+		runs: [{ ...thirdPayload.runs[0]!, number: "k1" }],
+		outcomes: [
+			{
+				repository: "acme/widget",
+				number: "k1",
+				harness: "codex",
+				session: "s1",
+				round: 2,
+				finding: 1,
+				outcome: "fixed",
+				reason: "Verified.",
+			},
+		],
+	};
+	expect(parseReviews(hosted)).toEqual(hosted);
+	for (const number of ["1", "k0", "k", "042", "K42", "k4.2"]) {
+		expect(() => parseReviews({ runs: [{ ...hosted.runs[0]!, number }], outcomes: [] })).toThrow("a run's number");
+		expect(() => parseReviews({ runs: [], outcomes: [{ ...hosted.outcomes[0]!, number }] })).toThrow(
+			"an outcome's number",
+		);
+	}
 	// An advisor's acceptance is no outcome: advice is the maintainer's to pick from.
 	const advised = { ...thirdPayload, runs: [{ ...thirdPayload.runs[0]!, outcome: "findings accepted by advisor" }] };
 	expect(() => parseReviews(advised)).toThrow();
@@ -1629,6 +1651,61 @@ function onGitHub(
 	});
 	return writes;
 }
+
+fakes(
+	"a passing review posts the hosted identity and head even when a paired GitHub PR shares its branch",
+	async () => {
+		const s = setup();
+		const local = git(s.repo, "remote", "get-url", "origin");
+		const remote = `${KIXEL}/acme/widget.git`;
+		git(s.repo, "remote", "set-url", "origin", remote);
+		git(s.repo, "config", `url.${local}.insteadOf`, remote);
+		const head = git(s.repo, "rev-parse", "HEAD");
+		const posts: ReviewUpload[] = [];
+		vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+		vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			const url = new URL(input);
+			expect(url.origin).toBe(KIXEL);
+			if (url.pathname === "/forge/pulls") {
+				const pull = {
+					branch: "feature",
+					base: "main",
+					head: "acme/widget",
+					sha: head,
+					draft: false,
+					created: 1,
+					updated: 2,
+					handedBack: false,
+					body: "",
+				};
+				return Response.json({
+					value: [
+						{ ...pull, number: 42, url: "https://github.com/acme/widget/pull/42" },
+						{ ...pull, number: "k42", url: `${KIXEL}/acme/widget/pull/k42` },
+					],
+					asOf: null,
+				});
+			}
+			if (url.pathname === "/reviews") {
+				expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
+				posts.push(parseReviews(JSON.parse(String(init?.body))));
+				return Response.json({ runs: 1, outcomes: 0 });
+			}
+			throw new Error(`unexpected ${url.pathname}`);
+		});
+		try {
+			const result = await quest("--root", s.repo, "review");
+			expect(result.code, result.stderr).toBe(0);
+			expect(posts).toMatchObject([
+				{ runs: [{ repository: "acme/widget", number: "k42", head, outcome: "passed" }], outcomes: [] },
+			]);
+			const saved = parseState(JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")));
+			expect(saved.floor?.pull).toEqual({ repository: "acme/widget", number: "k42" });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	},
+);
 
 fakes(
 	"each run posts its rounds and the outcomes it settled to Kixel Quest, leaving the PR body as written",

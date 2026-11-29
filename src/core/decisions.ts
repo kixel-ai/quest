@@ -99,7 +99,7 @@ export interface DecisionUpload {
 	decisions: DecisionRecord[];
 }
 
-const { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull, repository, ordinal, roundId } =
+const { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, repository, ordinal, roundId } =
 	parser("decision post");
 
 const seat = (value: unknown, what: string): Seat => {
@@ -178,7 +178,7 @@ function decisionRecord(value: unknown): DecisionRecord {
 	if (!Array.isArray(value.disputes)) return fail("a decision's disputes");
 	const record: DecisionRecord = {
 		repository: repository(value.repository, "a decision's repository"),
-		number: value.number === null ? null : pull(value.number, "a decision's number"),
+		number: value.number === null ? null : ordinal(value.number, "a decision's number"),
 		session: text(value.session, "a decision's session"),
 		index: ordinal(value.index, "a decision's index"),
 		at: instant(value.at, "when a decision was made"),

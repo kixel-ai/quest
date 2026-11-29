@@ -3,6 +3,7 @@
 // still reads from merged PRs.
 import {
 	REVIEW_MARK,
+	type PullIdentity,
 	type ReviewRun,
 	type ReviewUpload,
 	type RunOutcome,
@@ -233,7 +234,7 @@ async function openPull(
 			url: string;
 			/** The base repository as lowercase `owner/repo`, and the PR's number, as Kixel Quest names it. */
 			repository: string;
-			number: number;
+			number: PullIdentity;
 			/** The PR's base branch. */
 			base: string;
 			/** Whether Kixel Quest hosts the repository, rather than GitHub. */
@@ -258,13 +259,16 @@ async function openPull(
 	if (hosting === null) return { skipped: `${remote} is not on GitHub or Kixel Quest` };
 	const { repository, head } = hosting;
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
+	const hosted = up.github === null;
 	const candidates = pullsFrom((await (await hosting.forge()).pulls(repository)).value, branch).filter(
-		(each) => each.base === base,
+		(each) => each.base === base && (hosted || typeof each.number === "number"),
 	);
-	const own = candidates.find((each) => each.head?.toLowerCase() === name);
+	const local = hosted ? candidates.filter((each) => typeof each.number === "string") : candidates;
+	const matching = local.length ? local : candidates;
+	const own = matching.find((each) => each.head?.toLowerCase() === name);
 	// Another repository's PR counts only when this checkout holds its pushed head, so a stranger's PR from a
 	// branch of the same name neither sets the round's size nor receives its record.
-	const held = candidates.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
+	const held = matching.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
 	const pull = own ?? (held.length === 1 ? held[0] : undefined);
 	if (pull === undefined)
 		return {
@@ -281,7 +285,7 @@ async function openPull(
 		repository: `${repository.owner}/${repository.repo}`.toLowerCase(),
 		number: pull.number,
 		base,
-		hosted: github === null,
+		hosted,
 		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
 		// GitHub the body comes fresh from the PR itself, on the person's token.
 		body: async () =>
@@ -347,7 +351,7 @@ export async function pullBody(
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies,
-): Promise<{ url: string; body: string; repository: string; number: number } | null> {
+): Promise<{ url: string; body: string; repository: string; number: PullIdentity } | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	return "skipped" in pull
 		? null
@@ -439,7 +443,7 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 /** A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`. */
 export function reviewRun(
 	reviewed: Reviewed,
-	pull: { repository: string; number: number; base: string; mergeBase: string },
+	pull: { repository: string; number: PullIdentity; base: string; mergeBase: string },
 ): ReviewRun {
 	const { risk } = reviewed;
 	const by = risk.classified.by;

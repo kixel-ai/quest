@@ -1,6 +1,7 @@
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
 import { parser } from "./parse";
+import type { PullIdentity } from "./pull-identity";
 
 // The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape, and that
 // `quest usage` prints. One session is one record: a resend under the same harness and session ID replaces it. A
@@ -162,7 +163,7 @@ export interface SessionRecord {
 	 * The PRs it worked on: its own, else its parent's, else, for a coordinator, every PR its sub-agents worked on.
 	 * Its cost counts equally toward each, so a PR's cost is the sum of each record's cost over its PR count.
 	 */
-	pulls: number[];
+	pulls: PullIdentity[];
 	role: Role;
 	models: ModelSpend[];
 	cost: number;
@@ -241,7 +242,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		repository,
 		branch: maybe(value.branch, "branch"),
 		quest,
-		pulls: pulls.map((n) => pull(n, "a PR number")),
+		pulls: pulls.map((n) => pull(n, "a PR identity")),
 		role: oneOf(value.role, ROLES, "role"),
 		models: models.map((m: unknown) => {
 			if (!isObject(m)) return fail("a model");

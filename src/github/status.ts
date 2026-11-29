@@ -1,5 +1,6 @@
 // A pull request's current state on GitHub, as facts for an agent to judge: what `quest status` prints.
 import {
+	githubPullNumber,
 	actor,
 	array,
 	currentChecks,
@@ -103,6 +104,7 @@ export async function pullRequestStatus(
 		throw new Error(
 			`the requirements passed for ${pr.owner}/${pr.repo}#${pr.number} were read for ${base.owner}/${base.repo}`,
 		);
+	const number = githubPullNumber(pr.number);
 	const github = new GitHubReader(deps);
 	const cursors: Record<"checks" | "reviews" | "threads", string | null | undefined> = {
 		checks: null,
@@ -125,7 +127,7 @@ export async function pullRequestStatus(
 		const data = await github.graphql(STATUS, {
 			owner: pr.owner,
 			repo: pr.repo,
-			number: pr.number,
+			number,
 			checks: cursors.checks ?? null,
 			reviews: cursors.reviews ?? null,
 			threads: cursors.threads ?? null,
@@ -198,13 +200,13 @@ export async function pullRequestStatus(
 		};
 	}
 	if (status.autoMerge !== null) status.autoMerge.head = await enabledHead(github, first!, deps.warn);
-	const signaled = (await readSignals(github, pr, [pr.number])).get(pr.number)!;
+	const signaled = (await readSignals(github, pr, [number])).get(number)!;
 	if (signaled.head !== first!.headRefOid)
 		throw new Error("the PR head changed while reading its signals; rerun quest status");
 	status.signals = signaled.signals;
 	// An optional reviewer's findings are suggestions, so only a reviewer the base requires stops iteration.
 	if (status.checkpoints.length > 0) {
-		const required = await requiredPosters(github, pr, pr.number, first!.headRefOid);
+		const required = await requiredPosters(github, pr, number, first!.headRefOid);
 		status.checkpoints = status.checkpoints.filter((due) =>
 			required.has(login({ __typename: "Bot", login: due.reviewer })!),
 		);

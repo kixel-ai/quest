@@ -11,6 +11,7 @@ import {
 	FORGE_CALLS,
 	type Hold,
 	type OpenPull,
+	type PullIdentity,
 	type PostedReview,
 	forgeJson,
 	handedBack,
@@ -25,7 +26,7 @@ export const REPOSITORY = { owner: "example", repo: "project" };
 export const HEAD = "a".repeat(40);
 
 export interface KixelPull {
-	number: number;
+	number: PullIdentity;
 	branch: string;
 	base: string;
 	draft: boolean;
@@ -100,7 +101,7 @@ export class FakeKixelQuest {
 		return added;
 	}
 
-	url(number: number): string {
+	url(number: PullIdentity): string {
 		return `${KIXEL}/${REPOSITORY.owner}/${REPOSITORY.repo}/pull/${number}`;
 	}
 
@@ -242,7 +243,7 @@ export class FakeKixelQuest {
 		}
 	}
 
-	#pull(number: number): KixelPull {
+	#pull(number: PullIdentity): KixelPull {
 		const pull = this.pulls.find((each) => each.number === number);
 		if (!pull) throw new Refused(`no PR ${number}`);
 		return pull;

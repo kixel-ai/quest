@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { type Level, branchQuest } from "../core";
+import { type Level, type PullIdentity, branchQuest } from "../core";
 import { git } from "./git";
 import { lockFile } from "./lock";
 import { ADVICE, type AskHarness, type Asked, explores, ranked, reviewLevel } from "./models";
@@ -140,7 +140,7 @@ export interface AdviseDependencies {
 		root: string,
 		base: string,
 		branch: string,
-	): Promise<{ url: string; body: string; repository: string; number: number } | null>;
+	): Promise<{ url: string; body: string; repository: string; number: PullIdentity } | null>;
 	/** Queues a session for the record sender; must not throw. */
 	queue(session: Advising): void;
 	now?(): number;

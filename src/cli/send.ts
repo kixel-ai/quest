@@ -8,12 +8,19 @@ import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-import { type BreakageRecord, type Finder, type RecordUpload, type Repository, parseUpload } from "../core";
+import {
+	type BreakageRecord,
+	type Finder,
+	type PullIdentity,
+	type RecordUpload,
+	type Repository,
+	parseUpload,
+} from "../core";
 import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
-import { KixelQuest, Refused } from "./forge";
+import { KixelQuest, KixelQuestForge, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
@@ -580,7 +587,7 @@ async function sendTo(
 			});
 			const upload: RecordUpload = {
 				records: [...records.values()],
-				breakages: await fixBreakages({ client, repository, pulls }),
+				breakages: await fixBreakages({ client, repository, pulls, hosted: () => new KixelQuestForge(kixel) }),
 			};
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
@@ -658,7 +665,7 @@ export interface Incident {
 	id: string;
 	found: Finder;
 	/** The PR that caused it, or null while unknown, which leaves it open. */
-	pull: number | null;
+	pull: PullIdentity | null;
 	/** When it was found, epoch ms. */
 	at: number;
 }
@@ -670,7 +677,7 @@ export interface Incident {
  */
 export async function reportIncident(
 	incident: Incident,
-	deps: Pick<SendDependencies, "env" | "github" | "fetch">,
+	deps: Pick<SendDependencies, "env" | "github" | "fetch" | "now">,
 ): Promise<BreakageRecord> {
 	const root = questRoot(resolve(incident.cwd));
 	if (root === null) throw new Error(`${incident.cwd} is not in a checkout that uses Quest`);
@@ -687,8 +694,16 @@ export async function reportIncident(
 	const repository = await baseRepository(client, origin, prefix);
 	let culprit: BreakageRecord["culprit"] = null;
 	if (incident.pull !== null) {
-		const found = await readPull(client, repository, incident.pull);
-		if (found === null) throw new Error(`${key(repository)} has no PR #${incident.pull}`);
+		const number = incident.pull;
+		let found;
+		if (typeof number === "number") {
+			found = await readPull(client, repository, number);
+		} else {
+			const kixel = new KixelQuest(url, token, { ...deps, sleep: async () => {} }, true);
+			const pulls = await new KixelQuestForge(kixel).findUpdatedPulls(repository, new Set([number]));
+			found = pulls.get(number);
+		}
+		if (!found) throw new Error(`${key(repository)} has no PR #${number}`);
 		culprit = culpritOf(found);
 	}
 	const breakage: BreakageRecord = {

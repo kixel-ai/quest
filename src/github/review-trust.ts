@@ -14,7 +14,16 @@ import {
 	parseRiskFile,
 	riskFileId,
 } from "../core";
-import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import {
+	githubPullNumber,
+	GitHubDeadline,
+	type GitHubReader,
+	type ObjectValue,
+	array,
+	object,
+	repositoryPath,
+	string,
+} from "./client";
 import { history } from "./history";
 
 /** The commit status context `quest review` sets on each head it records. */
@@ -232,7 +241,12 @@ export async function countedReview(
 export async function reviewStatuses(github: GitHubReader, pr: PullRequest): Promise<ReviewStatus[]> {
 	const found: ReviewStatus[] = [];
 	for (let before: string | null = null, more = true; more;) {
-		const data = await github.graphql(TIERS_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, before });
+		const data = await github.graphql(TIERS_QUERY, {
+			owner: pr.owner,
+			repo: pr.repo,
+			number: githubPullNumber(pr.number),
+			before,
+		});
 		const commits = object(object(object(data.repository).pullRequest).commits);
 		for (const node of array(commits.nodes).reverse()) {
 			const commit = object(node.commit);

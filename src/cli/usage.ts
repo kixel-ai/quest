@@ -5,6 +5,8 @@ import { spawnSync } from "node:child_process";
 import {
 	breakageKey,
 	type BreakageRecord,
+	type PullIdentity,
+	comparePullIdentities,
 	handedBack,
 	questBranch,
 	type RecordedRisk,
@@ -30,6 +32,7 @@ import { type Implementer, canonicalModel, recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
 import { repositoryPath } from "../github/client";
 import { git } from "./git";
+import type { KixelQuestForge } from "./forge";
 import { type Line, causeLines, culpritOf, culprits } from "./breakage";
 import { fixes } from "./land-fixer";
 import { MERGER } from "./land-watch-fix";
@@ -98,7 +101,7 @@ export interface Session {
 export type SessionRow = SessionRecord & { host: string | null };
 /** One PR's record and the sessions that worked on it. */
 export interface PullRow {
-	number: number;
+	number: PullIdentity;
 	url: string;
 	title: string;
 	branch: string;
@@ -123,7 +126,7 @@ export interface PullRow {
 	/** Who made each mechanical fix the land fixer recorded, or `quest land watch` for a base merge it made alone. */
 	landFixes: string[];
 	/** Later PRs that list it under `## Caused by`. */
-	fixedBy: number[];
+	fixedBy: PullIdentity[];
 	/**
 	 * For each window, whether a fix naming it under `## Caused by` opened within that many days of its merge, open
 	 * fixes included; null until it has been merged that long.
@@ -307,12 +310,14 @@ export interface UsageOptions {
 	/** `YYYY-MM-DD`, local time. */
 	since: string;
 	quest?: string;
-	pr?: number;
+	pr?: PullIdentity;
 	/** SSH destinations whose sessions are attributed too, beside this host's. */
 	ssh?: string[];
 }
 
 export interface UsageDependencies extends ClaimDependencies {
+	/** Reads hosted PRs in the GitHub repository's pair. Called only for a hosted identity. */
+	hosted(repository: Repository): Pick<KixelQuestForge, "findUpdatedPulls" | "view">;
 	/** token-max's sessions since an instant on this host and each SSH destination, or null when it is not installed. */
 	sessions(since: Date, ssh: string[]): Session[] | null;
 	/** The waits logged on this host that ended since an instant, epoch ms. */
@@ -475,9 +480,9 @@ export function fold(sessions: Session[]): { kept: Session[]; dropped: Session[]
 	return { kept, dropped };
 }
 
-/** A PR as `quest usage` reads it from GitHub. */
+/** A PR as `quest usage` reads it. */
 export interface Pull {
-	number: number;
+	number: PullIdentity;
 	url: string;
 	title: string;
 	branch: string;
@@ -528,7 +533,7 @@ export async function updatedPulls(client: GitHub, repository: Repository, since
 }
 
 /** The PR numbers of `repository` that `body`'s `## Caused by` section names as culprits, as {@link culprits} reads them. */
-export const causes = (body: string, repository: Repository): number[] => [
+export const causes = (body: string, repository: Repository): PullIdentity[] => [
 	...new Set(culprits(body, repository).map((cause) => cause.number)),
 ];
 
@@ -543,41 +548,54 @@ export interface FixSources {
 	client: GitHub;
 	repository: Repository;
 	pulls: Pull[];
+	hosted(): Pick<KixelQuestForge, "findUpdatedPulls">;
 	/** The PRs a narrowed report shows; unset, every breakage. */
-	only?: Set<number>;
+	only?: ReadonlySet<PullIdentity>;
 }
 
 /**
- * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
- * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
- * culprit. An incident several lines close keeps the line of the fix updated last, so no body can send one twice.
- * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
+ * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened.
+ * A culprit outside `pulls` is read from its own forge. An incident several fixes close is attributed to the fix
+ * updated last, so no body can send one twice. Given `only`, keep breakages whose fix or culprit it names.
  */
-export async function fixBreakages({ client, repository, pulls, only }: FixSources): Promise<BreakageRecord[]> {
-	const known = new Map<number, Pull | null>(pulls.map((each) => [each.number, each]));
-	const breakages: BreakageRecord[] = [];
-	const seen = new Set<string>();
-	// GitHub lists the newest update first.
-	for (const fix of pulls.filter((each) => each.state === "merged"))
-		for (const cause of culprits(fix.body, repository)) {
-			if (cause.number === fix.number) continue;
-			// A narrowed report reads no culprit of a breakage it leaves out.
-			if (only && !only.has(fix.number) && !only.has(cause.number)) continue;
-			if (!known.has(cause.number)) known.set(cause.number, await readPull(client, repository, cause.number));
-			const culprit = known.get(cause.number);
-			if (!culprit) continue;
-			const breakage: BreakageRecord = {
-				repository: key(repository),
-				culprit: culpritOf(culprit),
-				fix: fix.number,
-				incident: cause.incident,
-				found: cause.found,
-				at: new Date(fix.created).toISOString(),
-			};
-			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
-			seen.add(breakageKey(breakage));
-		}
-	return breakages;
+export async function fixBreakages({ client, repository, pulls, hosted, only }: FixSources): Promise<BreakageRecord[]> {
+	const known = new Map<PullIdentity, Parameters<typeof culpritOf>[0] | null>(
+		pulls.map((each) => [each.number, each]),
+	);
+	const fixes = pulls
+		.filter((each) => each.state === "merged")
+		.flatMap((fix) =>
+			culprits(fix.body, repository)
+				.filter(({ number }) => number !== fix.number && (!only || only.has(fix.number) || only.has(number)))
+				.map((cause) => ({ fix, cause })),
+		);
+	const hostedNumbers = new Set(
+		fixes.map(({ cause }) => cause.number).filter((number) => typeof number === "string" && !known.has(number)),
+	);
+	if (hostedNumbers.size) {
+		const found = await hosted().findUpdatedPulls(repository, hostedNumbers);
+		for (const number of hostedNumbers) known.set(number, found.get(number) ?? null);
+	}
+	const breakages = new Map<string, BreakageRecord>();
+	// The listing is newest update first.
+	for (const { fix, cause } of fixes) {
+		const { number } = cause;
+		if (typeof number === "number" && !known.has(number))
+			known.set(number, await readPull(client, repository, number));
+		const culprit = known.get(number);
+		if (!culprit) continue;
+		const breakage: BreakageRecord = {
+			repository: key(repository),
+			culprit: culpritOf(culprit),
+			fix: fix.number,
+			incident: cause.incident,
+			found: cause.found,
+			at: new Date(fix.created).toISOString(),
+		};
+		const id = breakageKey(breakage);
+		if (!breakages.has(id)) breakages.set(id, breakage);
+	}
+	return [...breakages.values()];
 }
 
 const sized = (value: string | null | undefined): Size | null =>
@@ -612,7 +630,7 @@ const DAY = 86_400_000;
  * `## Caused by`, and of each fix closed unmerged that one replaces, by sharing an incident or being named as
  * `replaces`. A closed fix nothing replaced, often a regression that wasn't, counts for nothing.
  */
-function escapeOpenings(pulls: Pull[], repository: Repository): Map<number, number[]> {
+function escapeOpenings(pulls: Pull[], repository: Repository): Map<PullIdentity, number[]> {
 	const closed = pulls.filter((each) => each.state === "closed");
 	// Each line as written, so a line takes over only the fixes it names or shares an incident with.
 	const written = new Map(pulls.map((each) => [each.number, causeLines(each.body, repository)]));
@@ -645,7 +663,7 @@ function escapeOpenings(pulls: Pull[], repository: Repository): Map<number, numb
 		}
 		return at;
 	};
-	const openings = new Map<number, number[]>();
+	const openings = new Map<PullIdentity, number[]>();
 	for (const fix of pulls.filter((each) => each.state !== "closed"))
 		for (const [index, line] of written.get(fix.number)!.entries()) {
 			if (line.number === fix.number) continue;
@@ -657,7 +675,7 @@ function escapeOpenings(pulls: Pull[], repository: Repository): Map<number, numb
 
 /** Each PR's record, without its sessions yet, its escapes judged at `now` over PRs updated since `since`, epoch ms. */
 function pullRows(pulls: Pull[], repository: Repository, since: number, now: number): PullRow[] {
-	const fixedBy = new Map<number, number[]>();
+	const fixedBy = new Map<PullIdentity, PullIdentity[]>();
 	// A fix counts once it lands: an open or abandoned one, such as a closed duplicate, fixed nothing.
 	for (const each of pulls.filter((pull) => pull.state === "merged"))
 		for (const cause of causes(each.body, repository))
@@ -675,7 +693,7 @@ export function escapes(
 	repository: Repository,
 	since: number,
 	now: number,
-): Map<number, PullRow["escaped"]> {
+): Map<PullIdentity, PullRow["escaped"]> {
 	const openings = escapeOpenings(pulls, repository);
 	return new Map(
 		pulls.map((each) => {
@@ -692,7 +710,7 @@ export function escapes(
 }
 
 /** `each`'s record, given the merged PRs that name each culprit as `fixedBy`, and its escapes. */
-function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["escaped"]): PullRow {
+function pullRow(each: Pull, fixedBy: Map<PullIdentity, PullIdentity[]>, escaped: PullRow["escaped"]): PullRow {
 	const own = recorded(each.body);
 	// The `## Review` record is its writer's text, at times edited by hand, so one this version cannot read is
 	// reported on its PR instead of stopping every other PR's. Its reviewers and its tier are read apart, so a
@@ -727,7 +745,7 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		risk,
 		unreadReview,
 		landFixes: fixes(each.body),
-		fixedBy: (fixedBy.get(each.number) ?? []).sort((a, b) => a - b),
+		fixedBy: (fixedBy.get(each.number) ?? []).sort(comparePullIdentities),
 		escaped,
 		online: [],
 		sessions: [],
@@ -1120,7 +1138,7 @@ function tallied(pulls: PullRow[], counts: (pull: PullRow) => boolean): Set<Pull
 		if (
 			other === undefined ||
 			rounds(each) > rounds(other) ||
-			(rounds(each) === rounds(other) && each.number > other.number)
+			(rounds(each) === rounds(other) && comparePullIdentities(each.number, other.number) > 0)
 		)
 			latest.set(branch(each), each);
 	}
@@ -1421,10 +1439,19 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const up = await upstream(top, requireRemote(top, "origin"), deps);
 	if (up.github === null) throw new Error("origin is not on GitHub");
 	const { client, repository } = up.github;
+	const hosted = () => deps.hosted(repository);
 	const since = new Date(`${options.since}T00:00:00`).getTime();
 	const branch = options.quest === undefined ? undefined : questBranch(options.quest);
 	// Caused-by links come from every PR in the window, even when the report narrows to one.
 	const all = await updatedPulls(client, repository, since);
+	if (typeof options.pr === "string") {
+		const forge = hosted();
+		const found = (await forge.findUpdatedPulls(repository, new Set([options.pr]), since)).get(options.pr);
+		if (found && (branch === undefined || found.branch === branch)) {
+			const { value: view } = await forge.view({ ...repository, number: found.number });
+			all.push({ ...found, title: view.title, draft: view.draft, repository: key(repository) });
+		}
+	}
 	const pulls = all.filter(
 		(each) =>
 			(options.pr === undefined || each.number === options.pr) &&
@@ -1482,10 +1509,10 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const online = await readOnlineReviews(
 		client,
 		repository,
-		rows.map((row) => row.number),
+		rows.flatMap((row) => (typeof row.number === "number" ? [row.number] : [])),
 	);
 	for (const row of rows) {
-		const read = online.get(row.number);
+		const read = typeof row.number === "number" ? online.get(row.number) : undefined;
 		row.online = read?.online ?? [];
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
@@ -1494,6 +1521,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		client,
 		repository,
 		pulls: all,
+		hosted,
 		only: narrowed ? new Set(rows.map((row) => row.number)) : undefined,
 	});
 	return {
@@ -1888,10 +1916,11 @@ export function usageLines(report: Usage): string[] {
 }
 
 /** The dependencies `quest usage` runs with. */
-export function usageDependencies(github: ClaimDependencies): UsageDependencies {
+export function usageDependencies(github: ClaimDependencies, hosted: UsageDependencies["hosted"]): UsageDependencies {
 	const state = stateDirectory(process.env);
 	return {
 		...github,
+		hosted,
 		sessions: runTokenMax,
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),

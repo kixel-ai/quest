@@ -7,6 +7,7 @@ import {
 	type Holdings,
 	type OpenPull,
 	type Repository,
+	comparePullIdentities,
 	handedBack,
 	landed,
 } from "../core";
@@ -36,7 +37,9 @@ export async function openPullRequests(github: GitHubReader, repository: Reposit
 
 /** The open PRs from `branch`, earliest first: the first one holds the claim. */
 export function pullsFrom(pulls: OpenPull[], branch: string): OpenPull[] {
-	return pulls.filter((pull) => pull.branch === branch).sort((a, b) => a.created - b.created || a.number - b.number);
+	return pulls
+		.filter((pull) => pull.branch === branch)
+		.sort((a, b) => a.created - b.created || comparePullIdentities(a.number, b.number));
 }
 
 /** The `quest/*` branches among `refs`, full ref names with their tips, by branch name. */

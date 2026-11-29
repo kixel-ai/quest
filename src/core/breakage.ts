@@ -3,6 +3,7 @@
 // default-branch runs are left to the store, which reads them from the forge itself.
 import { SIZES, type Size } from "./doc";
 import { parser } from "./parse";
+import type { PullIdentity } from "./pull-identity";
 import { TIERS, type Tier } from "./risk";
 
 /** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
@@ -18,7 +19,7 @@ export interface Seat {
 
 /** The PR that caused a breakage, with what its body records of how it was made and checked. */
 export interface Culprit {
-	number: number;
+	number: PullIdentity;
 	/** When it merged, ISO 8601 UTC; null when it never did, as a closed PR whose commits landed elsewhere. */
 	merged: string | null;
 	/** Its risk tier, from its `## Review` record; null when it records none or one this version cannot read. */
@@ -43,7 +44,7 @@ export interface BreakageRecord {
 	/** Null only for an incident whose culprit is not known yet. */
 	culprit: Culprit | null;
 	/** The PR naming the culprit under `## Caused by`, or null for an incident a fix has not closed. */
-	fix: number | null;
+	fix: PullIdentity | null;
 	/** The ID its reporter gave an incident, such as the alert's URL, or null for a fix naming no incident. */
 	incident: string | null;
 	/** Null when the fix's `## Caused by` line does not say. */

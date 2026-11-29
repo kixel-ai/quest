@@ -19,16 +19,20 @@ import {
 	type Opening,
 	type Pick,
 	type PullFiles,
+	type PullIdentity,
 	type PullRequest,
 	type PullView,
 	type Repository,
 	type Status,
+	type UpdatedPage,
+	type UpdatedPull,
 	type Watch,
 	type WatchOptions,
 	forgeJson,
 	InputError,
 	parseForgeAnswer,
 	parseForgeInfo,
+	pullIdentityFromText,
 	Refusal,
 } from "../core";
 import { type GitHubDependencies, reading } from "../github/client";
@@ -134,20 +138,26 @@ export interface Located {
 }
 
 /**
- * The PR `value` names: a GitHub PR URL, a Kixel Quest one (`<url>/<owner>/<repo>/pull/<number>`), or a number in
- * the repository the origin remote at `root` names on either.
+ * The PR `value` names by URL or by identity in the repository named by the origin remote at `root`.
  */
 export function locate(value: string, root: string, env: NodeJS.ProcessEnv): Located {
 	const base = kixelUrl(env);
 	const path = kixelPath(value, base);
-	if (/^[1-9]\d*$/.test(value)) {
-		// Outside a checkout, pullRequest says so.
+	const number = pullIdentityFromText(value);
+	if (number !== null) {
 		const host = originHost(root, env);
-		if (host?.forge === "kixel") return { pull: { ...host.repository, number: Number(value) }, hosted: true };
+		if (host !== null && (host.forge === "kixel" || typeof number === "number"))
+			return { pull: { ...host.repository, number }, hosted: host.forge === "kixel" };
+		if (typeof number === "string")
+			throw new InputError(
+				`a bare hosted PR identity needs an origin on Kixel Quest; pass its full PR URL at ${base}`,
+			);
 	} else if (path !== null) {
-		const match = /^([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?(?:[?#].*)?$/.exec(path);
-		if (!match) throw new InputError(`expected a Kixel Quest PR URL, ${base}/<owner>/<repo>/pull/<number>`);
-		return { pull: { owner: match[1]!, repo: match[2]!, number: Number(match[3]) }, hosted: true };
+		const match = /^([\w.-]+)\/([\w.-]+)\/pull\/([^/?#]+)\/?(?:[?#].*)?$/.exec(path);
+		const identity = match === null ? null : pullIdentityFromText(match[3]!);
+		if (match === null || identity === null)
+			throw new InputError(`expected a Kixel Quest PR URL, ${base}/<owner>/<repo>/pull/<identity>`);
+		return { pull: { owner: match[1]!, repo: match[2]!, number: identity }, hosted: true };
 	}
 	return { pull: pullRequest(value, root), hosted: false };
 }
@@ -349,6 +359,25 @@ export class KixelQuestForge implements Forge, ForgeWrites {
 
 	files(repository: Repository): Promise<Answer<PullFiles[]>> {
 		return this.kixel.call("files", { repository });
+	}
+
+	/** Find the requested PRs updated since `since` (epoch milliseconds), retaining only matching rows. */
+	async findUpdatedPulls(
+		repository: Repository,
+		numbers: ReadonlySet<PullIdentity>,
+		since = 0,
+	): Promise<Map<PullIdentity, UpdatedPull>> {
+		const found = new Map<PullIdentity, UpdatedPull>();
+		let cursor: string | null = null;
+		while (found.size < numbers.size) {
+			const page: UpdatedPage = (await this.kixel.call("updated", { repository, since, cursor })).value;
+			for (const pull of page.pulls)
+				if (numbers.has(pull.number) && !found.has(pull.number)) found.set(pull.number, pull);
+			if (page.next === null) break;
+			if (page.next === cursor) throw new Error("Kixel Quest returned the same cursor for two PR history pages");
+			cursor = page.next;
+		}
+		return found;
 	}
 
 	held(sources: ClaimSources, branches: string[]): Promise<Answer<Holdings>> {

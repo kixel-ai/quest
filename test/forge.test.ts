@@ -655,6 +655,60 @@ describe("wire", () => {
 	const statusBefore868 = () =>
 		JSON.parse(readFileSync(new URL("./fixtures/status-before-868.json", import.meta.url), "utf8"));
 
+	test("each PR shape carries a distinct hosted identity and keeps GitHub's numeric wire value", () => {
+		const open = {
+			number: pull.number,
+			url: "url",
+			branch: "quest/m0/one",
+			base: "main",
+			head: "example/project",
+			draft: false,
+			created: 1,
+			updated: 2,
+			handedBack: false,
+			body: "",
+		};
+		for (const number of [7, "k7", 0, "7", "k0", "k", "042", "K42", "k4.2"]) {
+			const row = { ...open, number };
+			const answer = (value: unknown) => ({ value, asOf: null });
+			const observed = [
+				() => parseForgeRequest("status", { pull: { ...pull, number } }).pull.number,
+				() => parseForgeAnswer("pulls", answer([row])).value[0]!.number,
+				() => parseForgeAnswer("open", answer(row)).value.number,
+				() => parseForgeAnswer("files", answer([{ number, url: "url", files: [] }])).value[0]!.number,
+				() =>
+					parseForgeAnswer(
+						"updated",
+						answer({ pulls: [{ ...row, state: "open", closed: null }], next: null }),
+					).value.pulls[0]!.number,
+				() =>
+					parseForgeAnswer(
+						"held",
+						answer({ claims: [{ branch: row.branch, url: null, pull: row }], landed: {} }),
+					).value.claims[0]!.pull!.number,
+			];
+			for (const value of observed) {
+				if (number === 7 || number === "k7") expect(value()).toBe(number);
+				else expect(value).toThrow("a PR identity");
+			}
+		}
+		const before = '{"pull":{"owner":"example","repo":"project","number":7}}';
+		expect(forgeJson(parseForgeRequest("status", JSON.parse(before)))).toBe(before);
+	});
+
+	test("GitHub refuses a hosted identity before making a request", async () => {
+		const forge = new GitHubForge({
+			...status.setup([]).deps,
+			fetch: async () => {
+				throw new Error("GitHub must receive no request");
+			},
+		});
+		const hosted = { ...pull, number: "k7" } as const;
+		await expect(forge.status(hosted)).rejects.toThrow("GitHub cannot address hosted PR k7");
+		await expect(forge.view(hosted)).rejects.toThrow("GitHub cannot address hosted PR k7");
+		expect(() => forge.watch(hosted, { deadline: Infinity })).toThrow("GitHub cannot address hosted PR k7");
+	});
+
 	test("requests and answers round-trip, maps included", () => {
 		const holdings: Holdings = {
 			claims: [{ branch: "quest/m0/one", url: null, pull: null }],

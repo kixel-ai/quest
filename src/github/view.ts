@@ -1,21 +1,22 @@
 // A PR's title, body, and discussion as GitHub gives them: what `gh pr view --comments` shows, with its review
 // threads' comments too.
 import type { Comment, PullRequest, PullView } from "../core";
-import { type GitHubReader, type ObjectValue, actor, array, object, string } from "./client";
+import { githubPullNumber, type GitHubReader, type ObjectValue, actor, array, object, string } from "./client";
 import { readActivity } from "./online-review";
 
 /** `pull`'s title, body, comments, submitted reviews, and review threads. */
 export async function pullView(github: GitHubReader, pull: PullRequest): Promise<PullView> {
+	const number = githubPullNumber(pull.number);
 	const data = await github.graphql(
 		"query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { " +
 			"pullRequest(number: $number) { url title body state isDraft author { login } } } }",
-		{ owner: pull.owner, name: pull.repo, number: pull.number },
+		{ owner: pull.owner, name: pull.repo, number },
 	);
 	const found = object(data.repository).pullRequest;
 	if (found === null || found === undefined)
 		throw new Error(`GitHub has no PR #${pull.number} in ${pull.owner}/${pull.repo} for this token`);
 	const pr = object(found);
-	const activity = (await readActivity(github, pull, [pull.number])).get(pull.number)!;
+	const activity = (await readActivity(github, pull, [number])).get(number)!;
 	return {
 		url: string(pr.url),
 		title: String(pr.title),

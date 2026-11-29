@@ -4,6 +4,8 @@ import {
 	type Culprit,
 	type Finder,
 	FINDERS,
+	type PullIdentity,
+	pullIdentityFromText,
 	recordedRisk,
 	type Repository,
 	type Seat,
@@ -16,7 +18,7 @@ import type { Pull } from "./usage";
 
 /** One culprit a `## Caused by` section names, and who or what found the breakage and its incident, when its line says. */
 export interface Cause {
-	number: number;
+	number: PullIdentity;
 	found: Finder | null;
 	/** The ID of the incident the fix closes, as `quest records incident` reported it. */
 	incident: string | null;
@@ -25,7 +27,21 @@ export interface Cause {
 /** One `## Caused by` line as written, before {@link culprits} folds a culprit's lines together. */
 export interface Line extends Cause {
 	/** An earlier fix, closed unmerged, that this line's fix redoes, so an escape keeps the earlier opening. */
-	replaces: number | null;
+	replaces: PullIdentity | null;
+}
+
+/** A PR of this repository, by its URL or a Markdown link with a matching label. */
+function reference(value: string, repository: Repository): PullIdentity | null {
+	const link = /^\[([\w.-]+\/[\w.-]+)#([^\]]+)\]\(([^)]+)\)$/.exec(value);
+	const url = /^https:\/\/(github\.com|kixel\.quest)\/([\w.-]+\/[\w.-]+)\/pull\/([^/?#\s]+)$/i.exec(
+		link?.[3] ?? value,
+	);
+	const name = (repository.owner + "/" + repository.repo).toLowerCase();
+	if (url === null || url[2]!.toLowerCase() !== name) return null;
+	const number = pullIdentityFromText(url[3]!);
+	if (number === null || (url[1]!.toLowerCase() === "github.com") !== (typeof number === "number")) return null;
+	if (link !== null && (link[1]!.toLowerCase() !== name || link[2] !== url[3])) return null;
+	return number;
 }
 
 /**
@@ -40,30 +56,24 @@ export function causeLines(body: string, repository: Repository): Line[] {
 	if (!heading) return [];
 	const rest = body.slice(heading.index + heading[0].length);
 	const section = rest.slice(0, /^## /m.exec(rest)?.index ?? rest.length);
-	const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const name = `${escape(repository.owner)}/${escape(repository.repo)}`;
-	const culprit = new RegExp(
-		`^- \\[${name}#(\\d+)\\]\\(https://github\\.com/${name}/pull/(\\d+)\\) - \\S[^\\r\\n]*`,
-		"gim",
-	);
+	const culprit = /^- (\[[^\]\r\n]+\]\([^\s)]+\)) - \S[^\r\n]*/gm;
 	const tail = new RegExp(
 		`\\((?:found by (?:an? |the )?(${FINDERS.join("|")})(?:; |(?=\\))))?(?:replaces ([^;\\r\\n]+?)(?:; |(?=\\))))?(?:incident ([^\\r\\n]+?))?\\)\\s*$`,
 		"i",
 	);
-	// An unreadable replacement names none, keeping the line's other parts.
-	const replacement = new RegExp(`^(?:\\[${name}#\\d+\\]\\()?https://github\\.com/${name}/pull/(\\d+)\\)?$`, "i");
-	return [...section.matchAll(culprit)]
-		.filter((match) => match[1] === match[2])
-		.map((match) => {
-			const [, by, replaced, named] = tail.exec(match[0]) ?? [];
-			const replaces = replacement.exec(replaced?.trim() ?? "")?.[1];
-			return {
-				number: Number(match[1]),
+	return [...section.matchAll(culprit)].flatMap((match) => {
+		const number = reference(match[1]!, repository);
+		if (number === null) return [];
+		const [, by, replaced, named] = tail.exec(match[0]) ?? [];
+		return [
+			{
+				number,
 				found: (by?.toLowerCase() as Finder | undefined) ?? null,
 				incident: named?.trim() || null,
-				replaces: replaces === undefined ? null : Number(replaces),
-			};
-		});
+				replaces: replaced === undefined ? null : reference(replaced.trim(), repository),
+			},
+		];
+	});
 }
 
 /**
@@ -85,7 +95,7 @@ export function culprits(body: string, repository: Repository): Cause[] {
  * `pull` as a culprit. Its body is its author's text, so a record this version cannot read leaves the field empty
  * rather than stopping the records of every other PR.
  */
-export function culpritOf(pull: Pull): Culprit {
+export function culpritOf(pull: Pick<Pull, "number" | "state" | "closed" | "body">): Culprit {
 	const own = recorded(pull.body);
 	const risk = recordedRisk(pull.body);
 	const tier = risk === null || "malformed" in risk ? null : risk.tier;

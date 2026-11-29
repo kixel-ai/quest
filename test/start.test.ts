@@ -844,10 +844,12 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 
 		// Once the webhook lands, the forge lists it, and the release closes it on GitHub.
 		kixel.add({ branch: BRANCH, draft: true, title: "One" });
+		const hosted = kixel.add({ number: "k1", branch: BRANCH, draft: true, title: "Hosted" });
 		const released = await cli("--root", work, "start", "--release", ONE);
 		expect(released.code, released.stderr).toBe(0);
 		expect(tip(bare)).toBe("");
 		expect(github.pulls[0]!.state).toBe("closed");
+		expect(hosted.state).toBe("open");
 		expect(kixel.calls.map(({ call }) => call)).toEqual(["held", "pulls", "pulls"]);
 		expect(kixel.requests.filter((request) => !/ \/forge(\/\w+)?$/.test(request))).toEqual([]);
 		// The person's own token makes only the upstream lookups and the writes.

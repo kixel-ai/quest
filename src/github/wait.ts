@@ -1,6 +1,7 @@
 // Polls of a pull request's activity on GitHub, as `quest wait` reports it: the GitHub backend's watch.
 import { type Answer, InputError, type PullRequest, type Watch, type WaitEvent, type WatchPoll } from "../core";
 import {
+	githubPullNumber,
 	actor,
 	array,
 	currentChecks,
@@ -126,6 +127,7 @@ export function watchPull(
 	since: string | undefined,
 	identity: Viewer,
 ): Watch {
+	githubPullNumber(pr.number);
 	const progress = { resume: since };
 	let polling: (() => Promise<WatchPoll>) | undefined;
 	return {

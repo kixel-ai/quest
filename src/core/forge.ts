@@ -3,6 +3,7 @@
 // and picking PRs. Its types are the wire format Kixel Quest serves them in, so both sides parse the same shapes and
 // neither guesses.
 import { TIERS, type Tier } from "./risk";
+import { type PullIdentity, isPullIdentity } from "./pull-identity";
 
 /** A repository on its forge, by owner and name. */
 export interface Repository {
@@ -10,9 +11,9 @@ export interface Repository {
 	repo: string;
 }
 
-/** A pull request by its repository and number. */
+/** A pull request by its repository and identity. */
 export interface PullRequest extends Repository {
-	number: number;
+	number: PullIdentity;
 }
 
 /** A bad argument, such as a malformed PR or wait point, reported as a usage error. */
@@ -220,7 +221,7 @@ export interface PullView {
 
 /** An open PR, from any head repository, as the claim checks read it. */
 export interface OpenPull {
-	number: number;
+	number: PullIdentity;
 	url: string;
 	branch: string;
 	/** The branch it merges into. */
@@ -241,7 +242,7 @@ export interface OpenPull {
 
 /** An open PR and the paths it changes, as `quest pr list` prints them. */
 export interface PullFiles {
-	number: number;
+	number: PullIdentity;
 	url: string;
 	/** Every path the PR adds, changes, or removes; a rename lists its new path. */
 	files: string[];
@@ -265,7 +266,7 @@ export interface Writer {
  * repository has no forks, so its head repository is always the repository read.
  */
 export interface UpdatedPull {
-	number: number;
+	number: PullIdentity;
 	/** The PR's page, which a session's recorded PR is matched by. */
 	url: string;
 	/** The head branch, as {@link OpenPull} names it. */
@@ -619,10 +620,9 @@ const sha: Parse<string> = (value, at) =>
 const branch: Parse<string> = (value, at) =>
 	typeof value === "string" && value.startsWith("quest/") ? value : fail(at, "a quest branch");
 const repository = shape<Repository>({ owner: name, repo: name });
-const pullRequest: Parse<PullRequest> = (value, at, strict) => {
-	const pull = shape<PullRequest>({ owner: name, repo: name, number: count })(value, at, strict);
-	return pull.number > 0 ? pull : fail(`${at}.number`, "a PR number");
-};
+const identity: Parse<PullIdentity> = (value, at) =>
+	isPullIdentity(value) ? value : fail(at, "a PR identity (a positive integer or k<n>)");
+const pullRequest = shape<PullRequest>({ owner: name, repo: name, number: identity });
 const check = shape<Check>({ name: string, required: boolean, result: string, url: nullable(string) });
 const reviewStates = ["current", "diff-identical", "stale", "unknown"] as const;
 const tier = oneOf<Tier>(TIERS);
@@ -723,7 +723,7 @@ const status: Parse<Status> = (value, at, strict) =>
 	);
 
 const openPull = shape<OpenPull>({
-	number: count,
+	number: identity,
 	url: string,
 	branch: name,
 	base: name,
@@ -748,7 +748,7 @@ const writer = shape<Writer>({
 const updatedPage = shape<UpdatedPage>({
 	pulls: list(
 		shape<UpdatedPull>({
-			number: count,
+			number: identity,
 			url: string,
 			branch: name,
 			state: oneOf(["open", "closed", "merged"]),
@@ -761,7 +761,7 @@ const updatedPage = shape<UpdatedPage>({
 	next: nullable(name),
 });
 
-const pullFiles = shape<PullFiles>({ number: count, url: string, files: list(name) });
+const pullFiles = shape<PullFiles>({ number: identity, url: string, files: list(name) });
 
 const comment = shape<Comment>({ author: string, body: string, createdAt: time, url: string });
 

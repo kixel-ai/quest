@@ -1,7 +1,7 @@
 // Quests a PR adds that another open PR also adds, so a follow-up some other PR already owns is
 // caught before a pick round asks about it.
 import { type Duplicate, type PullRequest, isQuest, parse } from "../core";
-import { type GitHubReader, object } from "./client";
+import { githubPullNumber, type GitHubReader, object } from "./client";
 import { openFiles } from "./files";
 
 /** An open PR's added quest files, each with its title, or null when it has none. */
@@ -50,13 +50,14 @@ export function duplicates(self: number, pulls: Added[]): Duplicate[] {
  * The quests `pr` adds that another open PR in its repository also adds. Reads every open PR's files, then the titles of their quests at each PR's head, only when `pr` adds a quest.
  */
 export async function duplicateQuests(github: GitHubReader, pr: PullRequest): Promise<Duplicate[]> {
+	const number = githubPullNumber(pr.number);
 	const pulls = (await openFiles(github, pr)).map(({ number, url, head, files }) => ({
 		number,
 		url,
 		head,
 		paths: files.filter((file) => file.added && questFile(file.path)).map((file) => file.path),
 	}));
-	const own = pulls.find((pull) => pull.number === pr.number);
+	const own = pulls.find((pull) => pull.number === number);
 	if (own === undefined || own.paths.length === 0) return [];
 	const blobs = pulls.flatMap((pull) => pull.paths.map((path) => `${pull.head}:${path}`));
 	const titles = new Map<string, string | null>();
@@ -80,7 +81,7 @@ export async function duplicateQuests(github: GitHubReader, pr: PullRequest): Pr
 		});
 	}
 	return duplicates(
-		pr.number,
+		number,
 		pulls.map((pull) => ({
 			number: pull.number,
 			url: pull.url,

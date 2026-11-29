@@ -351,7 +351,15 @@ export async function releaseQuest(
 	if (hosting) {
 		const head = `${hosting.head.owner}/${hosting.head.repo}`.toLowerCase();
 		const open = (await (await hosting.forge()).pulls(hosting.repository)).value;
-		pulls.push(...pullsFrom(open, branch).filter((pull) => pull.head?.toLowerCase() === head));
+		for (const pull of pullsFrom(open, branch)) {
+			if (pull.head?.toLowerCase() !== head) continue;
+			// A paired GitHub PR can share the branch name but its head lives on the GitHub remote.
+			const local =
+				up.github !== null
+					? typeof pull.number === "number"
+					: typeof pull.number === "string" || URL.parse(pull.url)?.hostname !== "github.com";
+			if (local) pulls.push(pull);
+		}
 	}
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);

@@ -17,6 +17,7 @@ import {
 } from "../core";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "../github/merge";
 import {
+	githubPullNumber,
 	currentChecks,
 	GitHub,
 	type GitHubDependencies,
@@ -302,7 +303,8 @@ async function passing(github: GitHub, pr: PullRequest, url: string, sha: string
  * holds, naming each: the review a pick relied on predates them, so landing would skip them.
  */
 async function unsignaled(github: GitHub, pr: PullRequest, url: string, sha: string): Promise<void> {
-	const read = (await readSignals(github, pr, [pr.number])).get(pr.number)!;
+	const number = githubPullNumber(pr.number);
+	const read = (await readSignals(github, pr, [number])).get(number)!;
 	if (read.head.toLowerCase() !== sha.toLowerCase())
 		throw new Refusal(`${url} head moved to ${read.head}; check the new head before landing it`);
 	if (read.signals.length > 0)

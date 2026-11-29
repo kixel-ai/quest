@@ -126,6 +126,7 @@ export {
 } from "./init";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
 export { LEVELS, type Level } from "./parse";
+export { type PullIdentity, comparePullIdentities, isPullIdentity, pullIdentityFromText } from "./pull-identity";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveLists } from "./merge";
 
 export {

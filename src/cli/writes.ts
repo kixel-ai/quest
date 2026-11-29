@@ -10,7 +10,7 @@ import {
 	Refusal,
 	handedBack,
 } from "../core";
-import { GitHub, type GitHubDependencies, object, repositoryPath, string } from "../github/client";
+import { githubPullNumber, GitHub, type GitHubDependencies, object, repositoryPath, string } from "../github/client";
 import { finish, land, release, take } from "./hold";
 import type { LandingCheck } from "./landed";
 
@@ -68,7 +68,8 @@ export class GitHubWrites implements ForgeWrites {
 
 	async comment(pull: PullRequest, { body, thread }: { body: string; thread: string | null }): Promise<string> {
 		if (thread === null) {
-			const response = await this.#github.request(`${repositoryPath(pull)}/issues/${pull.number}/comments`, {
+			const number = githubPullNumber(pull.number);
+			const response = await this.#github.request(`${repositoryPath(pull)}/issues/${number}/comments`, {
 				body: { body },
 			});
 			return string(object(await response.json()).html_url);
@@ -108,18 +109,19 @@ export class GitHubWrites implements ForgeWrites {
 	}
 
 	#path(pull: PullRequest): string {
-		return `${repositoryPath(pull)}/pulls/${pull.number}`;
+		return `${repositoryPath(pull)}/pulls/${githubPullNumber(pull.number)}`;
 	}
 
 	/** Refuse a thread ID that names no review thread on `pull`, as one copied from another PR would. */
 	async #thread(pull: PullRequest, id: string): Promise<void> {
+		const number = githubPullNumber(pull.number);
 		const node = (await this.#github.graphql(THREAD, { id })).node;
 		const on = node === null || node === undefined ? null : object(node);
 		const owner = on?.__typename === "PullRequestReviewThread" ? object(on.pullRequest) : null;
 		const name = `${pull.owner}/${pull.repo}`.toLowerCase();
 		if (
 			owner === null ||
-			Number(owner.number) !== pull.number ||
+			Number(owner.number) !== number ||
 			string(object(owner.repository).nameWithOwner).toLowerCase() !== name
 		)
 			throw new Refusal(`${id} is not a review thread on ${name}#${pull.number}`);

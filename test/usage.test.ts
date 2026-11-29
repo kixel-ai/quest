@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 
 import { implementer } from "../src/cli/models-record";
 import { fixes } from "../src/cli/land-fixer";
+import { KixelQuest, KixelQuestForge } from "../src/cli/forge";
 import type { Risk, Round, Tally } from "../src/cli/review";
 import { classifierSessions, parseReview, reviewSessions } from "../src/cli/review-record";
 import { reviewRecord } from "./review-body";
@@ -24,6 +25,21 @@ import {
 import type { LoggedWait } from "../src/cli/waits";
 import { SPLIT_CATEGORIES, type TimeSplit } from "../src/core";
 import { tempDir } from "./fixture";
+
+test("Caused by distinguishes hosted PRs, GitHub numbers, and hosted replacements", () => {
+	const repository = { owner: "acme", repo: "proj" };
+	const body = [
+		"## Caused by",
+		"",
+		"- [acme/proj#k42](https://kixel.quest/acme/proj/pull/k42) - a (replaces [acme/proj#k17](https://kixel.quest/acme/proj/pull/k17))",
+		"- [acme/proj#42](https://github.com/acme/proj/pull/42) - b (replaces https://kixel.quest/acme/proj/pull/k19)",
+		"- [acme/proj#K42](https://kixel.quest/acme/proj/pull/k42) - wrong label",
+		"- [acme/proj#k43](https://github.com/acme/proj/pull/k43) - wrong forge",
+		"- [acme/proj#k44](https://kixel.quest/acme/proj/pull/k45) - different PR",
+	].join("\n");
+	expect(culprits(body, repository).map((line) => line.number)).toEqual(["k42", 42]);
+	expect(causeLines(body, repository).map((line) => line.replaces)).toEqual(["k17", "k19"]);
+});
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
 const CLAUDE = "0d8d9084-40a0-48e2-921b-8ba0d67baa2f";
@@ -1036,6 +1052,9 @@ describe("usage", () => {
 				warn: () => {},
 			}),
 			forge: () => Promise.reject(new Error("usage reads no forge")),
+			hosted: () => {
+				throw new Error("usage reads no hosted PR");
+			},
 			warn: () => {},
 			sessions: (since: Date, ssh: string[]) => {
 				calls.push([since, ssh]);
@@ -1636,6 +1655,74 @@ describe("usage", () => {
 			["box", OWNED, "classifying"],
 		]);
 		expect(usageLines(report).join("\n")).toContain("~$7.00 or more");
+	});
+
+	test("reports a GitHub fix against a hosted culprit from the paired repository", async () => {
+		const { root, deps, requests } = setup({
+			pulls: [
+				pr(
+					42,
+					"fix/frame",
+					"## Caused by\n\n- [acme/proj#k42](https://kixel.quest/acme/proj/pull/k42) - missed a frame",
+					"2026-11-07T00:00:00Z",
+				),
+			],
+		});
+		const dependencies = deps(null);
+		const hosted = new KixelQuestForge(
+			new KixelQuest(
+				"https://kixel.quest",
+				"token",
+				{
+					env: {},
+					github: dependencies.github,
+					now: () => 0,
+					sleep: async () => {},
+					fetch: async (input, init) => {
+						expect(String(input)).toBe("https://kixel.quest/forge/updated");
+						expect(JSON.parse(String(init?.body))).toEqual({
+							repository: { owner: "acme", repo: "proj" },
+							since: 0,
+							cursor: null,
+						});
+						return Response.json({
+							value: {
+								pulls: [
+									{
+										number: "k42",
+										branch: "initial",
+										url: "https://kixel.quest/acme/proj/pull/k42",
+										state: "merged",
+										created: Date.parse("2026-10-01"),
+										updated: Date.parse("2026-10-02"),
+										closed: Date.parse("2026-10-02"),
+										body: "## Models\n\n- Size: S\n",
+									},
+								],
+								next: null,
+							},
+							asOf: null,
+						});
+					},
+				},
+				true,
+			),
+		);
+		const report = await usage(
+			root,
+			{ since: "2026-11-05", pr: 42 },
+			{
+				...dependencies,
+				hosted: () => hosted,
+			},
+		);
+		expect(report.breakages).toMatchObject([
+			{
+				fix: 42,
+				culprit: { number: "k42", merged: "2026-10-02T00:00:00.000Z", size: "S" },
+			},
+		]);
+		expect(requests).not.toContain("/repos/acme/proj/pulls/k42");
 	});
 
 	test("narrows to one PR, and reports the records alone without token-max", async () => {

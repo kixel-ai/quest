@@ -1,6 +1,7 @@
 // Strict field checks for the records `quest` sends, so a store never keeps one in part.
 
 import { SIZES } from "./doc";
+import { type PullIdentity, isPullIdentity } from "./pull-identity";
 
 /**
  * A review level: a PR's size, one step down for low risk, one up for high risk, and one up per stall. No quest is
@@ -37,8 +38,7 @@ export function parser(what: string) {
 		const extra = Object.keys(value).find((key) => !keys.includes(key));
 		if (extra !== undefined) fail(`${field} has an unknown field ${extra}`);
 	};
-	const pull = (value: unknown, field: string): number =>
-		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fail(field);
+	const pull = (value: unknown, field: string): PullIdentity => (isPullIdentity(value) ? value : fail(field));
 	const repository = (value: unknown, field: string): string => {
 		const name = text(value, field);
 		return /^[a-z\d._-]+\/[a-z\d._-]+$/.test(name) ? name : fail(`${field} is not a lowercase owner/repo`);

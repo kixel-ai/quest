@@ -24,6 +24,8 @@ import {
 	parked,
 	parseRiskFile,
 	questBranch,
+	type PullIdentity,
+	pullIdentityFromText,
 	RISK_FILE,
 	TIERS,
 	type Tier,
@@ -218,10 +220,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		};
 	};
 	const theme = out.terminal ? new Theme(out.terminal) : null;
-	const PR_ARGUMENT = "GitHub or Kixel Quest PR URL, or a PR number in origin";
+	const PR_ARGUMENT = "GitHub or Kixel Quest PR URL, or a PR identity in origin (a GitHub number or hosted k<n>)";
 	const FORGE_WRITES =
 		"On GitHub, uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. On a repository Kixel Quest hosts, named by a " +
-		"Kixel Quest PR URL (<url>/<owner>/<repo>/pull/<number>) or an origin remote there (<url>/<owner>/<repo>.git), " +
+		"Kixel Quest PR URL (<url>/<owner>/<repo>/pull/<identity>) or an origin remote there (<url>/<owner>/<repo>.git), " +
 		"it writes to Kixel Quest with the token quest login stored for it, and holds are " +
 		"Kixel Quest's records rather than labels; QUEST_KIXEL_URL names another Kixel Quest. ";
 	const FORGE_READS =
@@ -1680,28 +1682,28 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
 				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR whose every Implementer line names the same arm, cohort, harness, model, effort (unknown matching any), and advisor, as (arm B, cohort advisor-2026-11, advisor claude-opus-5-5), under its first line's writer with the spend of every session on it, its advisor's included, local reviewers by size, harness, model, effort, and shadow or second, with their " +
-				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same for each RISK.md ## Automatic class the classifiers named, with how many were low, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting open fixes and a closed fix a later one replaces, by its incident or replaces link, at the closed fix's opening. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same for each RISK.md ## Automatic class the classifiers named, with how many were low, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from the forge that owns the culprit when it falls outside the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting open fixes and a closed fix a later one replaces, by its incident or replaces link, at the closed fix's opening. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
 		)
 		.option("--since <date>", "First local date to report, as YYYY-MM-DD (default: 7 days ago)", date)
 		.option("--quest <path>", "Report only the PRs of this quest's branch")
-		.option("--pr <number>", "Report only this PR", positiveInteger("--pr"))
+		.option("--pr <identity>", "Report only this PR (a GitHub number or hosted k<n>)", prIdentity)
 		.option(
 			"--ssh <host>",
 			"Also attribute this SSH destination's sessions, read by the token-max installed there (repeatable)",
 			(host: string, hosts: string[] = []) => [...hosts, host],
 		)
 		.option("--json", "Print one JSON object")
-		.action((options: { since?: string; quest?: string; pr?: number; ssh?: string[]; json?: boolean }) => {
+		.action((options: { since?: string; quest?: string; pr?: PullIdentity; ssh?: string[]; json?: boolean }) => {
 			const github = claimDependencies();
 			const since = options.since ?? daysBefore(new Date(), 7);
 			settle(
 				usage(
 					root(),
 					{ since, quest: options.quest, pr: options.pr, ssh: options.ssh },
-					usageDependencies(github),
+					usageDependencies(github, (repository) => hostedForge(repository, forgeDependencies())),
 				),
 				(report) => {
 					if (!report.priced) warn(TOKEN_MAX_MISSING);
@@ -1852,9 +1854,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 when Kixel Quest took it, 2 for invalid arguments, and 1 for other failures, refusal included.",
 		)
 		.addOption(new Option("--found <by>", "Who or what found it").choices(FINDERS).makeOptionMandatory())
-		.option("--pr <number>", "The PR that caused it", positiveInteger("--pr"))
+		.option("--pr <identity>", "The PR that caused it (a GitHub number or hosted k<n>)", prIdentity)
 		.option("--at <instant>", "When it was found, as an ISO 8601 date and time with a Z or offset (default: now)")
-		.action((id: string, options: { found: Finder; pr?: number; at?: string }) => {
+		.action((id: string, options: { found: Finder; pr?: PullIdentity; at?: string }) => {
 			if (/[\r\n]/.test(id) || id.trim() === "")
 				throw new UsageError("the incident ID must be one non-empty line");
 			const at = options.at === undefined ? Date.now() : parseInstant(options.at);
@@ -1865,7 +1867,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(
 				reportIncident(
 					{ cwd: root(), id, found: options.found, pull: options.pr ?? null, at },
-					{ env: process.env, github: () => gitHubDependencies(warn), fetch: globalThis.fetch },
+					{
+						env: process.env,
+						github: () => gitHubDependencies(warn),
+						fetch: globalThis.fetch,
+						now: Date.now,
+					},
 				),
 				(breakage) =>
 					print(
@@ -2829,4 +2836,11 @@ function positiveInteger(name: string): (value: string) => number {
 		}
 		return count;
 	};
+}
+
+/** Parses a PR identity from the --pr option. */
+function prIdentity(value: string): PullIdentity {
+	const number = pullIdentityFromText(value);
+	if (number === null) throw new InvalidArgumentError("expected a GitHub PR number or a hosted PR identity k<n>");
+	return number;
 }

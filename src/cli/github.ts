@@ -2,13 +2,14 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { GitHubDependencies } from "../github/client";
-import { InputError, type PullRequest, type Repository } from "../core";
+import { InputError, type Repository, pullIdentityFromText } from "../core";
 import { git } from "./git";
 import { diskResponseCache, responseCacheDirectory } from "./response-cache";
 
 /** Accept a GitHub PR URL, or a number in the origin repository. */
-export function pullRequest(value: string, root: string): PullRequest {
-	if (/^[1-9]\d*$/.test(value)) {
+export function pullRequest(value: string, root: string): Repository & { number: number } {
+	const bare = pullIdentityFromText(value);
+	if (typeof bare === "number") {
 		const outside = `a bare PR number is read from origin in ${root}; pass the full GitHub PR URL, or run inside a checkout or name one with --root`;
 		let origin: Remote | null;
 		try {
@@ -19,11 +20,13 @@ export function pullRequest(value: string, root: string): PullRequest {
 		if (!origin) throw new InputError(`${root} is not a checkout with an origin remote: ${outside}`);
 		const { repository } = remoteRepository(origin);
 		if (!repository) throw new InputError(`origin does not name a github.com repository: ${outside}`);
-		return { ...repository, number: Number(value) };
+		return { ...repository, number: bare };
 	}
 	const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?(?:[?#].*)?$/.exec(value);
-	if (!match) throw new InputError("expected a GitHub pull request URL or a PR number in origin");
-	return { owner: match[1], repo: match[2], number: Number(match[3]) };
+	const number = match === null ? null : pullIdentityFromText(match[3]!);
+	if (match === null || typeof number !== "number")
+		throw new InputError("expected a GitHub pull request URL or a PR number in origin");
+	return { owner: match[1]!, repo: match[2]!, number };
 }
 
 /**

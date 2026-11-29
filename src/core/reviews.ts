@@ -1,4 +1,5 @@
 import { LEVELS, type Level, parser } from "./parse";
+import type { PullIdentity } from "./pull-identity";
 import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -99,7 +100,7 @@ export interface PostedRisk {
 /** One `quest review` run on a PR's head: its classification, and each seat's round (empty only on older low-tier runs). */
 export interface ReviewRun {
 	repository: string;
-	number: number;
+	number: PullIdentity;
 	head: string;
 	/** The base branch, and the merge base the run diffed the head from. */
 	base: { ref: string; sha: string };
@@ -119,7 +120,7 @@ export interface ReviewRun {
 /** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
 export interface FindingOutcome {
 	repository: string;
-	number: number;
+	number: PullIdentity;
 	harness: string;
 	session: string;
 	round: number;

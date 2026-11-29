@@ -114,23 +114,8 @@ export interface AuditUpload {
 	audits: AuditRecord[];
 }
 
-const {
-	fail,
-	isObject,
-	text,
-	maybe,
-	flag,
-	instant,
-	oneOf,
-	exact,
-	pull,
-	repository,
-	sha,
-	ordinal,
-	score,
-	roundId,
-	lines,
-} = parser("audit post");
+const { fail, isObject, text, maybe, flag, instant, oneOf, exact, repository, sha, ordinal, score, roundId, lines } =
+	parser("audit post");
 
 const seat = (value: unknown, what: string): Seat => {
 	if (!isObject(value)) return fail(what);
@@ -249,7 +234,7 @@ function auditRecord(value: unknown): AuditRecord {
 	);
 	const record: AuditRecord = {
 		repository: repository(value.repository, "an audit's repository"),
-		number: pull(value.number, "an audit's number"),
+		number: ordinal(value.number, "an audit's number"),
 		mergeSha: sha(value.mergeSha, "an audit's merge SHA"),
 		at: instant(value.at, "when an audit finished"),
 		auditor: seat(value.auditor, "the auditor"),

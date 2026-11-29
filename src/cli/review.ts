@@ -31,6 +31,8 @@ import {
 	type Class,
 	DEFAULT_CLASSES,
 	type FindingOutcome,
+	type PullIdentity,
+	isPullIdentity,
 	heldHigh,
 	highHits,
 	matches,
@@ -617,7 +619,7 @@ export interface Reviewed {
 /** The PR a session's round was posted on, as Kixel Quest names it: lowercase `owner/repo` and number. */
 export interface PostedOn {
 	repository: string;
-	number: number;
+	number: PullIdentity;
 }
 
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
@@ -2893,7 +2895,7 @@ function postedOn(value: unknown): boolean {
 		at !== null &&
 		Object.keys(at).length === 2 &&
 		typeof at.repository === "string" &&
-		Number.isSafeInteger(at.number)
+		isPullIdentity(at.number)
 	);
 }
 

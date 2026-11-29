@@ -4,7 +4,15 @@
 import { git } from "./git";
 import { type Remote, readRemote, remoteHost, remoteRepository, requireRemote } from "./github";
 import { type GitHubDependencies, GitHub, object, repositoryPath, string } from "../github/client";
-import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "../core";
+import {
+	type Claim,
+	type Forge,
+	type ForgeWrites,
+	type Holdings,
+	type OpenPull,
+	type Repository,
+	comparePullIdentities,
+} from "../core";
 import { questBranches } from "../github/claims";
 import { landingCheck } from "./landed";
 import { GitHubWrites } from "./writes";
@@ -276,7 +284,7 @@ export async function openDrafts(root: string, name: string, deps: ClaimDependen
 			return [];
 		}
 		const pulls = (await (await up.hosting.forge()).pulls(up.hosting.repository)).value;
-		return pulls.filter((pull) => pull.draft).sort((a, b) => a.number - b.number);
+		return pulls.filter((pull) => pull.draft).sort((a, b) => comparePullIdentities(a.number, b.number));
 	} catch (error) {
 		deps.warn(`draft PRs were skipped: ${error instanceof Error ? error.message : String(error)}`);
 		return [];

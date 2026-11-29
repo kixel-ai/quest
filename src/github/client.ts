@@ -1,10 +1,16 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
-import type { Repository } from "../core";
+import { InputError, type PullIdentity, type Repository } from "../core";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
+
+/** A PR identity GitHub can address, refusing identities belonging to Kixel Quest. */
+export function githubPullNumber(identity: PullIdentity): number {
+	if (typeof identity === "string") throw new InputError(`GitHub cannot address hosted PR ${identity}`);
+	return identity;
+}
 
 /**
  * What a read-only client needs from its host: `fetch`, a clock, a way to pause, the token it reads
