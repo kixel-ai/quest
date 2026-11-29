@@ -5,11 +5,13 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { type Asked, REVIEWS, explores, fill, higher, reviewLevel, weaker } from "../src/cli/models";
@@ -64,6 +66,7 @@ import {
 	classified,
 	effortOf,
 	agyFakes,
+	grokFakes,
 	caseInsensitive,
 	fakes,
 	git,
@@ -103,7 +106,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// Each level's seats, then the models that fill them in order.
 	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
-		["XXS", 1, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
+		["XXS", 1, ["grok grok-4.7 medium", "codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
 		["XS", 1, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
 		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
 		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
@@ -151,6 +154,11 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
 	expect(seated("M", false, without("codex", "agy"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
+	// Grok leads XXS alone, falling through to Sol, then Opus.
+	expect(LEVELS.filter((level) => REVIEWS[level].models.some((e) => e.harness === "grok"))).toEqual(["XXS"]);
+	expect(seated("XXS", false, () => true)).toEqual(["grok-4.7"]);
+	expect(seated("XXS", false, without("grok"))).toEqual(["gpt-6.2-sol"]);
+	expect(seated("XXS", false, without("grok", "codex"))).toEqual(["claude-opus-5-5"]);
 	// The fallbacks are a plain priority order: with Opus at its limit, XL's next model, Sol, takes its seat.
 	const but = (model: string) => (e: Asked) => e.model !== model;
 	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
@@ -158,6 +166,9 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
+	// An explored XXS PR starts on Sol, and seats Grok only once Sol and Opus both cannot run.
+	expect(seated("XXS", true, () => true)).toEqual(["gpt-6.2-sol"]);
+	expect(seated("XXS", true, without("codex", "claude"))).toEqual(["grok-4.7"]);
 	expect(seated("M", true, without("agy"))).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
 	expect(seated("XL", true, () => true)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"]);
 	expect(seated("XXL", true, without("agy"))).toEqual(["claude-fable-5-2", "gpt-6.2-sol", "claude-opus-5-5"]);
@@ -178,7 +189,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		const { harness, model, effort } = pickReviewer(level, {}, wrote).picked;
 		return `${harness} ${model} ${effort}`;
 	};
-	expect(at("XXS", none)).toBe("codex gpt-6.2-sol medium");
+	expect(at("XXS", none)).toBe("grok grok-4.7 medium");
 	expect(at("XS", none)).toBe("codex gpt-6.2-sol high");
 	expect(at("S", none)).toBe("codex gpt-6.2-sol xhigh");
 	expect(at("L", none)).toBe("codex gpt-6.2-sol xhigh");
@@ -242,8 +253,8 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(() => pickReviewer("S", { model: "claude-opus-5-5" }, opusExcluded)).toThrow("claude-opus-5-5 is avoided");
 	// --model and --effort override the picked entry.
 	expect(pickReviewer("XXS", { effort: "high" }, none).picked).toEqual({
-		harness: "codex",
-		model: "gpt-6.2-sol",
+		harness: "grok",
+		model: "grok-4.7",
 		effort: "high",
 	});
 
@@ -2396,6 +2407,253 @@ agyFakes("an agy reviewer's session is queued with its tokens, which token-max c
 	}
 });
 
+/** The grok turns a run made, leaving out its status checks. */
+const grokTurns = (calls: Call[]) => calls.filter((call) => call.argv.includes("grok-4.7"));
+
+/** A grok turn's deny rules. */
+const denials = (call: Call) => call.argv.filter((_, i) => call.argv[i - 1] === "--deny");
+
+grokFakes("level XXS seats Grok first, read-only in its session's own directory, and resumes it there", async () => {
+	const s = setup();
+	// A shell's key never reaches grok, where it would bill the API account in place of the stored login.
+	vi.stubEnv("XAI_API_KEY", "xai-shell");
+	// XS low is level XXS.
+	const first = await quest("--root", s.repo, "review", "--size", "XS");
+	expect(first.code, first.stderr).toBe(0);
+	expect(reviewersOf(first.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
+	const [review, report, ...more] = grokTurns(s.calls());
+	expect(more).toEqual([]);
+	const session = review!.argv[review!.argv.indexOf("--session-id") + 1]!;
+	expect(first.stdout).toContain(`\nsession ${session}\n`);
+	expect(basename(review!.cwd)).toBe(`grok-${session}`);
+	expect(report!.cwd).toBe(review!.cwd);
+	// Made again for each turn, and removed once it ends.
+	expect(existsSync(review!.cwd)).toBe(false);
+	const checkout = realpathSync(s.repo);
+	for (const call of [review!, report!]) {
+		expect(call.argv).toEqual(
+			expect.arrayContaining(["--sandbox", "strict", "--permission-mode", "dontAsk", "--no-memory"]),
+		);
+		expect(call.argv[call.argv.indexOf("--tools") + 1]).toBe("read_file");
+		expect(call.argv[call.argv.indexOf("--reasoning-effort") + 1]).toBe("medium");
+		const denied = denials(call);
+		expect(denied).toEqual(expect.arrayContaining(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "MCPTool"]));
+		// Grok matches a rule against the path as written, so the home directory's paths and `..` are denied as such.
+		expect(denied).toEqual(expect.arrayContaining(["Read(~/.grok/**)", "Read(**/../**)", "Read(../**)"]));
+		// Every read outside the turn's directory is denied, the checkout's included, and none inside it.
+		const outside = denied.flatMap((rule) => /^Read\((.*)\/\*\*\)$/.exec(rule)?.slice(1) ?? []);
+		expect(outside.some((path) => checkout.startsWith(`${path}/`))).toBe(true);
+		expect(outside.some((path) => `${call.cwd}/`.startsWith(`${path}/`))).toBe(false);
+		// The base's instructions, never the head's, and none of the user's Claude Code or Cursor configuration.
+		const rules = call.argv[call.argv.indexOf("--rules") + 1]!;
+		expect(rules).toContain("BASE-ROOT rule");
+		expect(rules).not.toContain("HEAD-ROOT rule");
+		expect(call.env).toMatchObject({ GROK_CLAUDE_HOOKS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0" });
+		expect(call.env.XAI_API_KEY).toBeUndefined();
+		// It reads an export of the head and the change's diff, which the prompt names by absolute path.
+		expect(call.workspace).toMatchObject({ "head/src/lib.ts": "export const x = 2;\n" });
+		expect(call.workspace!["diff-1.diff"]).toContain("+export const x = 2;");
+		expect(call.stdin).toContain(`\`${call.cwd}/head\``);
+		expect(call.argv.at(-2)).toBe("--prompt-file");
+	}
+	expect(review!.argv).not.toContain("--json-schema");
+	expect(report!.argv[report!.argv.indexOf("--resume") + 1]).toBe(session);
+	expect(report!.argv).toContain("--json-schema");
+	// Input counts both cache buckets.
+	expect(first.stdout).toContain(
+		"usage review input 500 cached 100 output 60\nusage findings input 700 cached 500 output 30\n",
+	);
+
+	// A later round resumes the session from the same directory, with the diff since the last head.
+	write(s.repo, "src/lib.ts", "export const x = 3;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+	const before = s.calls().length;
+	const later = await quest(
+		"--root",
+		s.repo,
+		"review",
+		"--size",
+		"XS",
+		"--responses",
+		join(s.repo, ".tmp", "responses.md"),
+	);
+	expect(later.code, later.stderr).toBe(0);
+	const [resumed, ...rest] = grokTurns(s.calls().slice(before));
+	expect(rest).toEqual([]);
+	expect(resumed!.argv[resumed!.argv.indexOf("--resume") + 1]).toBe(session);
+	expect(resumed!.cwd).toBe(review!.cwd);
+	expect(resumed!.workspace!["diff-2.diff"]).toContain("+export const x = 3;");
+
+	// A round under another agent directory, where grok cannot find the session, starts a new one that still settles
+	// the open finding.
+	const elsewhere = join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), `quest-place-${process.pid}`);
+	mkdirSync(elsewhere, { mode: 0o700 });
+	try {
+		vi.stubEnv("XDG_RUNTIME_DIR", elsewhere);
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "again");
+		const moved = s.calls().length;
+		const away = await quest(
+			"--root",
+			s.repo,
+			"review",
+			"--size",
+			"XS",
+			"--responses",
+			join(s.repo, ".tmp", "responses.md"),
+		);
+		expect(away.code, away.stderr).toBe(0);
+		const [opened] = grokTurns(s.calls().slice(moved));
+		expect(opened!.argv).not.toContain("--resume");
+		expect(opened!.argv[opened!.argv.indexOf("--session-id") + 1]).not.toBe(session);
+		expect(opened!.cwd.startsWith(`${realpathSync(elsewhere)}/`)).toBe(true);
+		expect(opened!.stdin).toContain("Off by one");
+	} finally {
+		rmSync(elsewhere, { recursive: true, force: true });
+	}
+});
+
+grokFakes("a passing Grok round repeats where its agent directory cannot be made, creating nothing", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
+	const first = await quest("--root", s.repo, "review", "--size", "XS");
+	expect(first.code, first.stderr).toBe(0);
+	expect(reviewersOf(first.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
+	// As a runtime directory logout removed, under a parent this user cannot write.
+	const locked = tempDir();
+	chmodSync(locked, 0o500);
+	try {
+		vi.stubEnv("XDG_RUNTIME_DIR", join(locked, "gone"));
+		const before = s.calls().length;
+		const again = await quest("--root", s.repo, "review", "--size", "XS");
+		expect(again.code, again.stderr).toBe(0);
+		expect(reviewersOf(again.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
+		expect(grokTurns(s.calls().slice(before))).toEqual([]);
+		expect(existsSync(join(locked, "gone"))).toBe(false);
+	} finally {
+		chmodSync(locked, 0o700);
+	}
+});
+
+grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recording why", async () => {
+	const s = setup();
+	const run = async (reason: string, reviewer = "reviewer codex gpt-6.2-sol medium") => {
+		const out = await quest("--root", s.repo, "review", "--size", "XS", "--new");
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.stdout).toContain(`\nskipped grok grok-4.7 medium ${reason}\n`);
+		expect(reviewersOf(out.stdout)).toEqual([reviewer]);
+		return out;
+	};
+	vi.stubEnv("FAKE_FAILS", "grok");
+	vi.stubEnv("FAKE_LIMITED", "1");
+	await run("usage limit, resets unknown");
+	vi.stubEnv("FAKE_LIMITED", undefined);
+	// A shell's key does not stand in for the login.
+	vi.stubEnv("XAI_API_KEY", "xai-shell");
+	vi.stubEnv("FAKE_LOGGED_OUT", "1");
+	await run("logged out");
+	vi.stubEnv("FAKE_LOGGED_OUT", undefined);
+	vi.stubEnv("FAKE_REJECTED", "1");
+	await run("login rejected");
+	vi.stubEnv("FAKE_REJECTED", undefined);
+	// Grok only warns when its sandbox cannot apply, and goes on unconfined, which quest refuses.
+	vi.stubEnv("FAKE_UNCONFINED", "1");
+	await run("not supported");
+	vi.stubEnv("FAKE_UNCONFINED", undefined);
+	vi.stubEnv("FAKE_FAILS", undefined);
+	// More paths beside the agent directory than a command line's deny rules hold, as beside a crowded /tmp: twice
+	// the system's limit in rules, each path named twice.
+	const runtime = process.env.XDG_RUNTIME_DIR;
+	const crowded = join(runtime ?? tmpdir(), `quest-crowded-${process.pid}`);
+	mkdirSync(join(crowded, "agent"), { recursive: true, mode: 0o700 });
+	try {
+		const limit = Number(execFileSync("getconf", ["ARG_MAX"], { encoding: "utf8" }));
+		const name = "x".repeat(200);
+		for (let i = 0; i < limit / (crowded.length + name.length); i++)
+			writeFileSync(join(crowded, `${name}-${i}`), "");
+		vi.stubEnv("XDG_RUNTIME_DIR", join(crowded, "agent"));
+		await run("not supported");
+	} finally {
+		rmSync(crowded, { recursive: true, force: true });
+		vi.stubEnv("XDG_RUNTIME_DIR", runtime);
+	}
+	vi.stubEnv("FAKE_FAILS", "grok");
+	// With no grok installed and Sol at its limit, Opus reviews. Only the fakes and git are on PATH, so no grok install
+	// outside the fakes is found either.
+	rmSync(join(s.bin, "grok"));
+	const only = join(s.bin, "..", "git-only");
+	mkdirSync(only);
+	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
+	vi.stubEnv("PATH", `${s.bin}:${only}`);
+	vi.stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	vi.stubEnv("FAKE_LIMITED", "reset");
+	const opus = await run("not installed", "reviewer claude claude-opus-5-5 medium");
+	expect(opus.stdout).toMatch(/\nskipped codex gpt-6.2-sol medium usage limit[^\n]*\n/);
+});
+
+grokFakes("an exploring XXS PR starts on Sol, leaving Grok last", async () => {
+	const s = setup();
+	// acme/widget#5 draws the exploring arm.
+	onGitHub(s.repo, [{ number: 5, body: "" }]);
+	try {
+		const out = await quest("--root", s.repo, "review", "--size", "XS", "--json");
+		expect(out.code, out.stderr).toBe(0);
+		const { rounds, explored } = JSON.parse(out.stdout);
+		expect(explored).toEqual({ harness: "grok", model: "grok-4.7", effort: "medium" });
+		expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual(["codex gpt-6.2-sol medium"]);
+		expect(grokTurns(s.calls())).toEqual([]);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+grokFakes("a grok reviewer's session is queued with its tokens, which token-max cannot read", async () => {
+	const s = setup();
+	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
+	git(s.repo, "commit", "-qam", "use Quest");
+	onGitHub(s.repo, [{ number: 8, body: null }]);
+	const state = tempDir();
+	vi.stubEnv("XDG_STATE_HOME", state);
+	vi.stubEnv("QUEST_FORGE", "github");
+	mkdirSync(join(state, "quest", "records"), { recursive: true });
+	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
+	const pending = join(state, "quest", "records", "pending");
+	const queued = () =>
+		readdirSync(pending)
+			.map((name) => JSON.parse(readFileSync(join(pending, name), "utf8")))
+			.filter((each) => each.harness === "grok");
+	try {
+		const first = await quest("--root", s.repo, "review", "--size", "XS");
+		expect(first.code, first.stderr).toBe(0);
+		const [grok, ...more] = queued();
+		expect(more).toEqual([]);
+		expect(grok).toMatchObject({
+			session: grokTurns(s.calls())[0]!.argv[grokTurns(s.calls())[0]!.argv.indexOf("--session-id") + 1],
+			reviewed: { pull: "https://github.com/acme/widget/pull/8", role: "reviewing" },
+			// The review turn's and the report turn's.
+			untracked: { model: "grok-4.7", effort: "medium", input: 1200, cached: 600, output: 90 },
+		});
+		// A later round adds its turn to the session's total.
+		rmSync(pending, { recursive: true });
+		write(s.repo, ".tmp/responses.md", "1. Refuted.\n");
+		vi.stubEnv("FAKE_DISPOSITION", "refuted");
+		const later = await quest(
+			"--root",
+			s.repo,
+			"review",
+			"--size",
+			"XS",
+			"--responses",
+			join(s.repo, ".tmp", "responses.md"),
+		);
+		expect(later.code, later.stderr).toBe(0);
+		expect(queued()[0].untracked).toMatchObject({ input: 1900, cached: 1100, output: 120 });
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
 fakes(
 	"the classifier sets the tier from the diff and the base's risk file, once per head",
 	async () => {
@@ -3406,11 +3664,11 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: XS low (level XXS) runs Sol medium. Each run below reviews at a higher level,
-		// since a branch's level never lowers.
+		// Flags override the record: XS low is level XXS, whose every model reviews at medium, Grok first where this
+		// host can confine it. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
 		expect(flagged.stderr).toBe(OVERRIDDEN);
-		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer codex gpt-6.2-sol medium\n/);
+		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ medium\n/);
 
 		// The writer's own model may review it: Sol reviews Sol's work (S low = level XS: Sol high).
 		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.2-sol, high effort");

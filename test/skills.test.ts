@@ -51,7 +51,7 @@ test.each(SKILL_DIRS)("the repository's %s stubs are current", (path) => {
 test("Claude Code's stub inlines the skill and pre-approves only its own call, in either shell", () => {
 	const start = skill("start")!;
 	expect(start.stubs[".claude/skills"]).toMatch(
-		/^---\nname: quest-start\ndescription: Start work on a quest\.\nallowed-tools: Bash\(quest skill start\) PowerShell\(quest skill start\)\n---\n\n!`quest skill start; echo "[^"`$]*SETUP\.md[^"`$]*"`\n$/,
+		/^---\nname: quest-start\ndescription: [^\n]+\nallowed-tools: Bash\(quest skill start\) PowerShell\(quest skill start\)\n---\n\n!`quest skill start; echo "[^"`$]*SETUP\.md[^"`$]*"`\n$/,
 	);
 	expect(start.stubs[".agents/skills"]).toContain("Run `quest skill start` and follow its output.");
 });
@@ -127,7 +127,7 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).not.toMatch(/afk merge|`merge`|take your recommendation|recommended answers/);
 	expect(afk.description).not.toContain("afk merge");
 	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge pick of your own/);
-	expect(afk.body).toMatch(/it stops at `next decide`/);
+	expect(afk.body).toMatch(/stop at `next decide`/);
 	expect(afk.body).not.toMatch(/apply no advice/);
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
@@ -139,8 +139,9 @@ test("consequential decisions block and every unasked choice shows at the pick",
 	expect(GUIDE).toMatch(
 		/Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`/,
 	);
-	// The run skill composes merge's pick prompt, so the inline display is stated once there.
-	expect(skill("merge")!.body).toMatch(/Quote every `Agent:` entry of the PR's `## Decisions` in the pick prompt/);
+	// The shared pick prompt in the guide's Questions section requires quoting every Agent: decision.
+	expect(GUIDE).toMatch(/quote every `Agent:` entry from PR `## Decisions`/);
+	expect(skill("merge")!.body).toMatch(/quoting every `Agent:` entry of the PR's `## Decisions`/);
 	expect(skill("run")!.instructions).toContain(
 		"`Agent:` decisions gets no standing pick below; it goes to the pick prompt",
 	);
@@ -156,21 +157,31 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 
 /** A fresh approach may redesign what the quest settled, so only the user asks for it, at the prompts that stall on them. */
 test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advise", () => {
-	expect(skill("advise")!.body).toMatch(/No skill, agent, or afk session runs it on its own/);
-	expect(skill("advise")!.body).not.toMatch(/next apply|next decide|--accept/);
+	const advise = skill("advise")!;
+	expect(advise.description).toMatch(/Use only when the user asks/);
+	expect(advise.description).toMatch(/no skill or agent runs it on its own/);
+	expect(advise.body).not.toMatch(/next apply|next decide|--accept|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(
 			/run `\/quest-advise` once|run `quest advise` once|apply(?:ing)? (?:its )?advice/,
 		);
-	expect(skill("review")!.body).toMatch(/Run no `quest advise`/);
-	expect(skill("review")!.body).toMatch(/dropping the PR, or `\/quest-advise`/);
-	expect(skill("iterate")!.body).toMatch(/hand the PR back for the user's pick.*run none yourself/);
-	const merge = skill("merge")!.body;
-	expect(merge).toMatch(/one of `\/quest-merge`, `\/quest-advise`, skip, or delete/);
-	expect(merge).not.toMatch(/Rethink it/);
-	expect(merge).toMatch(/always offering `\/quest-merge` and `\/quest-advise` beside another recommendation/);
-	expect(merge).toMatch(/offer no bare `\/quest-iterate`/);
-	expect(skill("run")!.body).toMatch(
+	const review = skill("review")!.body;
+	expect(review).toMatch(/run no `quest advise`: hand back what remains/);
+	expect(review).toMatch(/accept, drop, or `\/quest-advise`/);
+	expect(review).toMatch(/with `\/quest-advise` among its choices/);
+	expect(review).toMatch(/else `\/quest-advise` for a stalled or disputed PR/);
+	const iterate = skill("iterate")!.body;
+	expect(iterate).toMatch(
+		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advise`/,
+	);
+	expect(iterate).toMatch(/a merge pick alone is no answer/);
+	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advise`, skip, or delete\)/);
+	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advise` always beside another recommendation/);
+	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
+	expect(GUIDE).not.toMatch(/Rethink it/);
+	const run = skill("run")!.body;
+	expect(run).toMatch(
 		/when the user answers a decision with `\/quest-advise`, run it inline and keep the decision open/,
 	);
+	expect(run).toMatch(/no work beyond the claim pushed or in its checkout/);
 });

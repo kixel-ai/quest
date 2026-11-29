@@ -81,8 +81,6 @@ export interface Call {
 	head: string;
 	/** The PR's review level, which picked the advice ladder. */
 	level: Level;
-	/** Whether the PR moved the ladder's first model last, which `explores` recomputes from the PR. */
-	explored: boolean;
 	/** The models passed over before the answering one, each with why. */
 	skipped: Skip[];
 	/** The limit the caller's request set, or null. */
@@ -102,6 +100,8 @@ interface State {
 export const RATES: Record<string, { input: number; cached: number; output: number }> = {
 	// Google's paid-tier standard rates, as published pricing summaries listed them on 2026-11-28.
 	"gemini-4-neon": { input: 3, cached: 0.15, output: 15 },
+	// xAI's rates below 200k input tokens, as https://x.ai/api and pricing summaries listed them on 2026-11-28.
+	"grok-4.7": { input: 2, cached: 0.5, output: 6 },
 };
 
 /** Another `quest advise` is running on the branch. */
@@ -312,6 +312,8 @@ function questText(root: string, branch: string, refs: string[]): { path: string
 export interface Advised {
 	call: Call & { advice: Advice };
 	entry: Asked;
+	/** Whether the PR moved the ladder's first model last: reported, never saved, since each answer is credited to the model that gave it. */
+	explored: boolean;
 }
 
 /**
@@ -484,7 +486,6 @@ async function adviseLocked(
 				pull: pull?.url ?? null,
 				head,
 				level,
-				explored: explore && options.harness === undefined,
 				skipped,
 				limit: limit ?? null,
 				sessions,
@@ -507,7 +508,11 @@ async function adviseLocked(
 		}
 	}
 	// `ask` returned, so the call it saved holds its answer.
-	return { call: kept as Call & { advice: Advice }, entry: answer!.entry };
+	return {
+		call: kept as Call & { advice: Advice },
+		entry: answer!.entry,
+		explored: explore && options.harness === undefined,
+	};
 }
 
 /** An agy session's tokens as the sender keeps them, zero when it reported none, which pricing marks incomplete. */
@@ -617,12 +622,12 @@ export function savedAdvice(root: string, origin: string, since: number): { pins
 export const unavailable = (error: unknown): boolean => error instanceof ReviewerUnavailableError;
 
 /** The advice as `quest advise` prints it: the level it asked at, the models passed over, then the advice itself. */
-export function adviceLines({ call, entry }: Advised): string[] {
+export function adviceLines({ call, entry, explored }: Advised): string[] {
 	const { advice } = call;
 	const first = ADVICE[call.level].models[0]!;
 	return [
 		`level ${call.level}`,
-		...(call.explored ? [`explored ${first.harness} ${first.model} ${first.effort}`] : []),
+		...(explored ? [`explored ${first.harness} ${first.model} ${first.effort}`] : []),
 		...call.skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 		`advisor ${entry.harness} ${entry.model} ${entry.effort}`,
 		`verdict ${advice.verdict}${advice.beyond && call.limit !== null ? ", beyond the request's limit" : ""}`,

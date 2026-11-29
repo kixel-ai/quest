@@ -8,7 +8,7 @@
 // head and the author's responses, checking only what changed and the open findings,
 // so the reviewer keeps its context and its prompt cache, and a finding the author
 // refuted with evidence does not recur.
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	existsSync,
@@ -22,7 +22,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 
 import {
 	LEVELS,
@@ -63,7 +63,7 @@ import {
 import type { Untracked } from "./advise";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
-import { AGY_LIMIT, LIMIT, agyReset, codexReset } from "./limit";
+import { AGY_LIMIT, GROK_LIMIT, LIMIT, agyReset, codexReset } from "./limit";
 import {
 	type AskHarness,
 	type Asked,
@@ -709,6 +709,8 @@ interface Session {
 	 * to either starts a new session.
 	 */
 	given: { instructions: string; rules: string | null };
+	/** Where its CLI ran it, for a CLI that resumes it only there; see `Reviewer.place`. */
+	place?: string;
 }
 
 /** What a turn needs to build its command line. */
@@ -767,6 +769,8 @@ interface Reply {
 	limited?: { until: number | null };
 	/** The turn ended on an action the CLI's rules deny, as agy's does. */
 	denied?: true;
+	/** The CLI ran the turn with its sandbox unapplied, as grok goes on to, saying why. */
+	unconfined?: string;
 }
 
 interface Reader {
@@ -776,8 +780,10 @@ interface Reader {
 }
 
 interface Reviewer {
-	/** Exits non-zero when the CLI is logged out. */
+	/** Exits non-zero when the CLI is logged out, unless `signedIn` reads its output instead. */
 	status: string[];
+	/** Matches the status check's output for a login, for a CLI whose check exits 0 logged out too. */
+	signedIn?: RegExp;
 	/** Whether the status check runs in an empty workspace, as a CLI that loads the checkout's configuration needs. */
 	isolated?: true;
 	/**
@@ -787,6 +793,11 @@ interface Reviewer {
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
 	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
+	/**
+	 * Where, given the environment, the CLI's turns run, for a CLI that resumes a session only from where it started,
+	 * as Grok from its working directory: a later round elsewhere starts a new session.
+	 */
+	place?(env: NodeJS.ProcessEnv): string;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1204,6 +1215,7 @@ const HOME_CREDENTIALS = [
 	".gemini",
 	".git-credentials",
 	".gnupg",
+	".grok",
 	".kube",
 	".local",
 	".netrc",
@@ -1217,13 +1229,13 @@ const HOME_CREDENTIALS = [
  * them in some directory those lead through, and each of `later`, paths that may appear while a turn runs, that leads
  * to `root` and lies outside it. `root` is resolved.
  */
-export function beside(root: string, later: string[] = []): string[] {
+export function beside(root: string, later: string[] = [], harness: AskHarness = "agy"): string[] {
 	const through: string[] = [];
 	for (let up = dirname(root); !through.includes(up); up = dirname(up)) through.push(up);
 	const outside = (path: string) => !through.includes(path) && path !== root && !path.startsWith(`${root}/`);
 	const listed = through.flatMap((dir) => {
-		const names = entries(dir);
-		caseSensitive(dir, names);
+		const names = entries(dir, harness);
+		caseSensitive(dir, names, harness);
 		return names.map((name) => join(dir, name));
 	});
 	return [...new Set([...listed, ...later].filter(outside))].sort();
@@ -1258,11 +1270,11 @@ const swapped = (name: string) =>
 	[...name].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join("");
 
 /**
- * Refuse a directory whose names match case-insensitively, as on macOS's default volume: agy compares its read rules
- * with a path's case as written, so a read of `/USERS/...` passes a rule naming `/Users`. One of `names` shows it, by
- * reaching the same entry with its case swapped.
+ * Refuse a directory whose names match case-insensitively, as on macOS's default volume: agy and grok compare their
+ * read rules with a path's case as written, so a read of `/USERS/...` passes a rule naming `/Users`. One of `names`
+ * shows it, by reaching the same entry with its case swapped.
  */
-function caseSensitive(dir: string, names: string[]): void {
+function caseSensitive(dir: string, names: string[], harness: AskHarness): void {
 	// The first name still there, since another run's directory can go between the listing and the check.
 	for (const name of [...names].sort().filter((each) => swapped(each) !== each)) {
 		const entry = lstatSync(join(dir, name), { throwIfNoEntry: false });
@@ -1270,10 +1282,10 @@ function caseSensitive(dir: string, names: string[]): void {
 		const variant = lstatSync(join(dir, swapped(name)), { throwIfNoEntry: false });
 		if (variant === undefined || variant.ino !== entry.ino || variant.dev !== entry.dev) return;
 		throw new ReviewerUnavailableError(
-			"agy",
+			harness,
 			"not supported",
-			`agy cannot be kept to its workspace, since ${dir} matches names case-insensitively and agy matches its ` +
-				"read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux",
+			`${harness} cannot be kept to its workspace, since ${dir} matches names case-insensitively and ${harness} matches its ` +
+				`read rules case-sensitively; run ${harness} only where every directory leading to quest's agent directory is case-sensitive, as on Linux`,
 		);
 	}
 }
@@ -1293,13 +1305,13 @@ export function requireAttrSource(): void {
 }
 
 /** The names in `dir`, which must be listed, since a path in it that no rule names could be read. */
-function entries(dir: string): string[] {
+function entries(dir: string, harness: AskHarness): string[] {
 	try {
 		return readdirSync(dir);
 	} catch (error) {
-		// This host cannot confine agy, so the question passes to the next advisor, as on a case-insensitive volume.
+		// This host cannot confine the CLI, so the question passes to the next model, as on a case-insensitive volume.
 		throw new ReviewerUnavailableError(
-			"agy",
+			harness,
 			"not supported",
 			`the reviewer's reads cannot be kept to its workspace, since ${dir} cannot be listed ` +
 				`(${(error as Error).message}); set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory whose every parent you can list`,
@@ -1430,60 +1442,27 @@ function agyAgent(context: Context): string {
 /**
  * One Antigravity turn, run from a workspace of its own outside the checkout, whose agent configuration Antigravity
  * would otherwise load, and whose files its permission checks would refuse to read without approval, which print mode
- * cannot give, so permissions are skipped and the agent's tool list and `agySettings` bound it. With no shell, the
- * turn's directory holds what `git` would show: an export of the reviewed head beside the workspace, so no
- * configuration it plants lies under the workspace, its file list, and the diff of each range the prompt names,
- * each named by absolute path, since a resumed conversation still sees the earlier turn's directory, now removed. The
+ * cannot give, so permissions are skipped and the agent's tool list and `agySettings` bound it. The turn's directory
+ * holds an {@link exported} head beside the workspace, so no configuration it plants lies under the workspace. The
  * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux.
  */
 export function agyTurn(context: Context, prompt: string, flags: string[]): Turn {
-	const files: Record<string, string> = { [`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context) };
-	// Unquoted, since the reviewer reads each path as written, and the diffs with no attributes, so the head can mark
-	// none of its own hunks binary.
-	if (context.head !== undefined)
-		files["files.txt"] = git(context.root, [
-			"-c",
-			"core.quotePath=false",
-			"ls-tree",
-			"-r",
-			"--name-only",
-			"--full-tree",
-			context.head,
-		]);
-	const ranges = context.ranges ?? [];
+	const files: Record<string, string> = {
+		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
+		...headList(context),
+	};
 	// Created last, since a turn that is never run leaves its directory behind.
-	const dir = workspace(files, context.env);
+	const dir = workspace(files, context.env, "agy");
 	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
 	const settings = join(dir, AGY_SETTINGS);
 	try {
 		// The rules first, since they refuse a host agy cannot be confined on before any export.
 		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
-		if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"));
-		const empty = ranges.length > 0 ? emptyTree(context.root) : "";
-		// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
-		for (const [index, range] of ranges.entries())
-			git(context.root, [
-				"-c",
-				"core.quotePath=false",
-				`--attr-source=${empty}`,
-				"diff",
-				...DIFF_FLAGS,
-				`--output=${join(dir, `diff-${index + 1}.diff`)}`,
-				...range.split(" "),
-			]);
+		exported(context, dir);
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
 		throw error;
 	}
-	const head =
-		context.head === undefined
-			? ""
-			: ` The reviewed head's tracked files are in \`${dir}/head\`, which \`${dir}/files.txt\` lists: read them ` +
-				"by absolute path, and name each file by its path inside that directory.";
-	const content =
-		`You have no shell, so run no command.${head}` +
-		ranges.map((range, index) => ` \`${dir}/diff-${index + 1}.diff\` holds \`git diff ${range}\`.`).join("") +
-		`\n\n${prompt}`;
 	return {
 		argv: [
 			"agy",
@@ -1505,10 +1484,69 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 			settings,
 			...flags,
 		],
-		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content } })}\n`,
+		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
 		env: {},
 		workspace: { dir, cwd: join(dir, "workspace") },
 	};
+}
+
+/**
+ * The reviewed head's file list, for a turn with no shell, unquoted, since the reviewer reads each path as written;
+ * none for a question about data.
+ */
+function headList(context: Context): Record<string, string> {
+	if (context.head === undefined) return {};
+	return {
+		"files.txt": git(context.root, [
+			"-c",
+			"core.quotePath=false",
+			"ls-tree",
+			"-r",
+			"--name-only",
+			"--full-tree",
+			context.head,
+		]),
+	};
+}
+
+/**
+ * Write into a turn's directory `dir` what `git` would show a CLI with no shell: an export of the reviewed head and
+ * the diff of each range the prompt names, written by Git itself with no attributes, since a head that adds large
+ * binaries makes a patch no string holds, and the head could mark its own hunks binary.
+ */
+function exported(context: Context, dir: string): void {
+	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"));
+	const ranges = context.ranges ?? [];
+	const empty = ranges.length > 0 ? emptyTree(context.root) : "";
+	for (const [index, range] of ranges.entries())
+		git(context.root, [
+			"-c",
+			"core.quotePath=false",
+			`--attr-source=${empty}`,
+			"diff",
+			...DIFF_FLAGS,
+			`--output=${join(dir, `diff-${index + 1}.diff`)}`,
+			...range.split(" "),
+		]);
+}
+
+/**
+ * `prompt` for a CLI with no shell, opened with where {@link exported} put the head's files and each diff, each named
+ * by absolute path, since a resumed conversation still sees the earlier turn's paths.
+ */
+function exportPrompt(context: Context, dir: string, prompt: string): string {
+	const head =
+		context.head === undefined
+			? ""
+			: ` The reviewed head's tracked files are in \`${dir}/head\`, which \`${dir}/files.txt\` lists: read them ` +
+				"by absolute path, and name each file by its path inside that directory.";
+	return (
+		`You have no shell, so run no command.${head}` +
+		(context.ranges ?? [])
+			.map((range, index) => ` \`${dir}/diff-${index + 1}.diff\` holds \`git diff ${range}\`.`)
+			.join("") +
+		`\n\n${prompt}`
+	);
 }
 
 /**
@@ -1593,18 +1631,244 @@ const agy: Reviewer = {
 	},
 };
 
+/** The variables that keep a Grok turn off the user's Claude Code and Cursor configuration, which Grok reads by default. */
+const GROK_ENV: NodeJS.ProcessEnv = Object.fromEntries(
+	["CLAUDE", "CURSOR"].flatMap((vendor) =>
+		["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS"].map((cell) => [`GROK_${vendor}_${cell}_ENABLED`, "0"]),
+	),
+);
+
+/** What Grok prints, and goes on unconfined, when its sandbox cannot apply on this host. */
+const GROK_UNCONFINED = /sandbox could not be applied[^\n]*/;
+
 /**
- * A new private directory holding `files`, for a CLI to run in: under the user's agent directory, which no other user
- * can write, and outside any repository, since Antigravity loads the agent configuration of every directory from its
- * working directory, symlinks resolved, up to the one holding `.git`.
+ * Why Grok's sandbox cannot apply on this host, which Grok itself only warns of, or nothing where it can: it needs
+ * Landlock on Linux and Seatbelt on macOS, and runs on no other system.
  */
-function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv): string {
-	const dir = realpathSync(mkdtempSync(join(privateDirectory(agentDirectory(env)), "review-")));
+export function grokUnconfinable(): string | undefined {
+	if (process.platform === "darwin") return undefined;
+	if (process.platform !== "linux") return `grok's sandbox runs only on Linux and macOS, not ${process.platform}`;
+	let modules = "";
+	try {
+		modules = readFileSync("/sys/kernel/security/lsm", "utf8");
+	} catch {
+		// Unreadable, as where securityfs is not mounted, which leaves Landlock unknown, so the host is refused.
+	}
+	if (modules.split(",").some((name) => name.trim() === "landlock")) return undefined;
+	return "grok's sandbox needs Landlock, which /sys/kernel/security/lsm does not list; run grok on a Linux 5.13 or later kernel with Landlock enabled";
+}
+
+/**
+ * The permission rules every Grok turn denies, which hold in every mode and over any allow rule, such as the user's
+ * own: every tool that runs a command, writes, reaches the web, or calls an MCP server, should a release hand the
+ * reviewer one past its tool list, and every read outside the turn's directory `dir`, such as of Grok's own login and
+ * sessions or another CLI's, which the strict sandbox still lets it read. As for agy, each read rule denies a path
+ * beside `dir`'s parents, since no rule allows only some paths. Grok matches a rule against the path as the model
+ * wrote it, so each path under the home directory is denied as `~/...` too, as is any path through `..`. A rule list
+ * splits on commas and ends a rule at `)`, so a path holding either, which another user could plant beside a shared
+ * /tmp, refuses the host. They go on the command line, which {@link run} refuses a seat once it is too long for:
+ * Grok reads permission rules from no file a turn can hand it but a trusted folder's, and its `GROK_CONFIG` overlay
+ * drops them.
+ */
+function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
+	const home = env.HOME && existsSync(env.HOME) ? realpathSync(env.HOME) : undefined;
+	const paths = beside(dir, home ? HOME_CREDENTIALS.map((name) => join(home, name)) : [], "grok");
+	const unsafe = paths.find((path) => /[,()\\\n]/.test(path));
+	if (unsafe !== undefined)
+		throw new ReviewerUnavailableError(
+			"grok",
+			"not supported",
+			`grok cannot be kept to its workspace, since no read rule can name ${JSON.stringify(unsafe)}; remove it, or set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory beside no such name`,
+		);
+	// The home directory itself, when the turn's directory lies outside it, and each path under it.
+	const tilde =
+		home === undefined
+			? []
+			: [
+					...(dir.startsWith(`${home}/`) ? [] : ["~"]),
+					...paths.filter((path) => path.startsWith(`${home}/`)).map((path) => `~${path.slice(home.length)}`),
+				];
+	return [
+		"Bash",
+		"Edit",
+		"Write",
+		"WebFetch",
+		"WebSearch",
+		"MCPTool",
+		"Read(..)",
+		"Read(../**)",
+		"Read(**/..)",
+		"Read(**/../**)",
+		...[...paths, ...tilde].flatMap((path) => [`Read(${path})`, `Read(${path}/**)`]),
+	];
+}
+
+/**
+ * One Grok Build turn, run headless from a directory of its own outside the checkout, so it loads no project
+ * configuration, holding an {@link exported} head. Grok files sessions by working directory and resumes one only from
+ * the same one, so each session's turns run in a directory named for it, made again for each turn. Its strict sandbox
+ * keeps every read but of system paths and Grok's own directory to that one, and its writes to it, Grok's sessions, and
+ * the temporary directories; the tool list keeps only Grok's file-reading tool, the export listing every file, `dontAsk` refuses any other tool a turn finds,
+ * and `grokDeny`'s rules bind the rest. The prompt arrives in a file there, since an argument holds no more than
+ * 128 KiB on Linux, and grok 1.0.92 reads no prompt from stdin when `-p` ends its arguments.
+ */
+export function grokTurn(context: Context, session: string, prompt: string, flags: string[]): Turn {
+	const dir = workspace(headList(context), context.env, "grok", `grok-${session}`);
+	let deny: string[];
+	const file = join(dir, "prompt.md");
+	try {
+		// The rules first, since they refuse a host grok cannot be confined on before any export.
+		deny = grokDeny(dir, context.env);
+		exported(context, dir);
+		writeFileSync(file, exportPrompt(context, dir, prompt), { mode: 0o600 });
+	} catch (error) {
+		rmSync(dir, { recursive: true, force: true });
+		throw error;
+	}
+	return {
+		argv: [
+			"grok",
+			"--output-format",
+			"json",
+			"--model",
+			context.model,
+			"--reasoning-effort",
+			context.effort,
+			"--sandbox",
+			"strict",
+			"--permission-mode",
+			"dontAsk",
+			"--tools",
+			"read_file",
+			"--disable-web-search",
+			"--no-subagents",
+			"--no-memory",
+			"--no-plan",
+			"--rules",
+			context.instructions,
+			...deny.flatMap((rule) => ["--deny", rule]),
+			...flags,
+			"--prompt-file",
+			file,
+		],
+		stdin: "",
+		env: GROK_ENV,
+		workspace: { dir, cwd: dir },
+	};
+}
+
+/**
+ * xAI's Grok Build CLI, which reviews on level XXS only. Having no review command of its own, its review turn reads
+ * the review prompt alone, and the report turn resumes the session with the schema, as later rounds do. It runs on the
+ * user's own login and Grok directory, whose hooks, rules, and MCP servers stay the user's own; none of a head's
+ * configuration loads, nor the user's Claude Code or Cursor configuration. Its status check lists the models, which
+ * exits 0 logged out too, saying so.
+ */
+const grok: Reviewer = {
+	status: ["grok", "models"],
+	signedIn: /^You are logged in\b/m,
+	isolated: true,
+	// The rules too, so a host whose paths they cannot name passes the seat on before any turn.
+	supported: (dir, env) => {
+		const why = grokUnconfinable();
+		if (why !== undefined) throw new ReviewerUnavailableError("grok", "not supported", why);
+		grokDeny(dir, env);
+	},
+	// Resolved, as the turn's directory is, so two spellings of one directory are one place.
+	place: (env) => resolved(agentDirectory(env)),
+	login: "grok login",
+	profile: "GROK_HOME",
+	// None: a shell's XAI_API_KEY would bill the API account in place of the stored login.
+	credentials: [],
+	routeCredentials: [],
+	connection: [],
+	routes: () => [],
+	// Such as "Not signed in. To authenticate without a browser, ..." or "Your session has expired. Run `grok login` to
+	// sign in again."
+	unauthorized:
+		/Not signed in|Not logged in\. Run `grok login`|Run `grok login` to sign in again|sign-in was rejected/,
+	review: (context, session, prompt) => grokTurn(context, session, prompt, ["--session-id", session]),
+	resume: (context, session, prompt) =>
+		grokTurn(context, session, prompt, ["--resume", session, "--json-schema", JSON.stringify(context.schema)]),
+	ask: (context, session, prompt) =>
+		grokTurn(context, session, prompt, ["--session-id", session, "--json-schema", JSON.stringify(context.schema)]),
+	// One JSON object once the turn ends: the reply, its stop reason, the session, and the turn's own usage, or an error
+	// object in its place on a failed turn, which keeps any usage it recorded.
+	reader() {
+		let printed = "";
+		return {
+			line(line) {
+				printed += `${line}\n`;
+			},
+			reply(code, stderr) {
+				const unconfined = GROK_UNCONFINED.exec(stderr)?.[0];
+				const result = json(printed);
+				const reported = record(result?.usage);
+				const cached = count(reported?.cache_read_input_tokens);
+				// Its input tokens leave out both cache buckets.
+				const usage = reported && {
+					input: count(reported.input_tokens) + cached + count(reported.cache_creation_input_tokens),
+					cached,
+					output: count(reported.output_tokens),
+				};
+				const stop = text(result?.stopReason);
+				const error =
+					result === undefined
+						? `grok printed no result${stderr.trim() ? `: ${stderr.trim().split("\n").slice(-3).join("\n")}` : ""}`
+						: result.type === "error"
+							? text(result.message) || "grok reported an error"
+							: stop !== "end_turn"
+								? `grok stopped with ${stop ?? "no stop reason"}`
+								: undefined;
+				const failure = `${error ?? ""}\n${stderr}`;
+				return {
+					session: text(result?.sessionId),
+					text: text(result?.text),
+					structured: result?.structuredOutput,
+					...(usage && { usage }),
+					error,
+					...(unconfined && { unconfined: `grok ran unconfined: ${unconfined}` }),
+					limited:
+						(error !== undefined || code !== 0) && (LIMIT.test(failure) || GROK_LIMIT.test(failure))
+							? { until: null }
+							: undefined,
+				};
+			},
+		};
+	},
+};
+
+/** `path` with the symlinks of as much of it as exists resolved, creating nothing. */
+function resolved(path: string): string {
+	const rest: string[] = [];
+	for (let at = path; ; at = dirname(at)) {
+		if (existsSync(at)) return join(realpathSync(at), ...rest);
+		if (dirname(at) === at) return path;
+		rest.unshift(basename(at));
+	}
+}
+
+/**
+ * A new private directory holding `files`, for `harness`'s CLI to run in: under the user's agent directory, which no
+ * other user can write, and outside any repository, since Antigravity and Grok load the agent configuration of every
+ * directory from their working directory, symlinks resolved, up to the one holding `.git`. It is named `name`, replacing
+ * whatever an earlier run left there, when the CLI needs the same directory every turn; a unique one otherwise.
+ */
+function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness: AskHarness, name?: string): string {
+	const parent = privateDirectory(agentDirectory(env));
+	let made: string;
+	if (name === undefined) made = mkdtempSync(join(parent, "review-"));
+	else {
+		made = join(parent, name);
+		rmSync(made, { recursive: true, force: true });
+		mkdirSync(made, { mode: 0o700 });
+	}
+	const dir = realpathSync(made);
 	try {
 		for (let up = dir; up !== dirname(up); up = dirname(up))
 			if (existsSync(join(up, ".git")))
 				throw new ReviewerUnavailableError(
-					"agy",
+					harness,
 					"not supported",
 					`the reviewer's workspace ${dir} lies in the repository at ${up}, whose agent configuration the ` +
 						"reviewer would load; set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory outside any repository",
@@ -1620,7 +1884,7 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv): strin
 	return dir;
 }
 
-const CLIS: Record<AskHarness, Reviewer> = { claude, codex, agy };
+const CLIS: Record<AskHarness, Reviewer> = { claude, codex, agy, grok };
 
 /** Codex's review turn reports all zeros, which is no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -1664,11 +1928,29 @@ function run(
 			reject(error);
 			return;
 		}
-		const child = spawn(program, argv.slice(1), {
-			cwd,
-			env: programEnvironment(env),
-			stdio: ["pipe", "pipe", "pipe"],
-		});
+		// A CLI that cannot start passes its seat on: not installed, or, as for Grok's deny rules beside a crowded
+		// directory, handed more arguments than the system takes, which Node throws and Bun reports.
+		const failed = (error: NodeJS.ErrnoException) =>
+			error.code === "ENOENT"
+				? new ReviewerUnavailableError(argv[0] as AskHarness, "not installed", `${argv[0]} is not installed`)
+				: error.code === "E2BIG"
+					? new ReviewerUnavailableError(
+							argv[0] as AskHarness,
+							"not supported",
+							`${argv[0]}'s command line is longer than this system takes; set XDG_RUNTIME_DIR, or TMPDIR, to a directory with fewer entries beside it`,
+						)
+					: error;
+		let child: ChildProcessWithoutNullStreams;
+		try {
+			child = spawn(program, argv.slice(1), {
+				cwd,
+				env: programEnvironment(env),
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		} catch (error) {
+			reject(failed(error as NodeJS.ErrnoException));
+			return;
+		}
 		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 		const handlers = signals.map((name) => [name, () => child.kill(name)] as const);
 		for (const [name, handler] of handlers) process.on(name, handler);
@@ -1695,15 +1977,7 @@ function run(
 		child.stdin.end(stdin);
 		child.once("error", (error: NodeJS.ErrnoException) => {
 			done();
-			reject(
-				error.code === "ENOENT"
-					? new ReviewerUnavailableError(
-							argv[0] as AskHarness,
-							"not installed",
-							`${argv[0]} is not installed`,
-						)
-					: error,
-			);
+			reject(failed(error));
 		});
 		child.once("close", (code) => {
 			done();
@@ -1778,7 +2052,7 @@ async function prepare(
 	const loggedIn = async (env: NodeJS.ProcessEnv) => {
 		// A CLI that is not installed passes the question on before its workspace can fail the run.
 		if (reviewer.isolated) installed(reviewer.status[0]!, env);
-		const dir = reviewer.isolated ? workspace({}, env) : cwd;
+		const dir = reviewer.isolated ? workspace({}, env, harness) : cwd;
 		let printed = "";
 		const reader: Reader = {
 			line: (line) => {
@@ -1799,7 +2073,7 @@ async function prepare(
 					"unavailable",
 					`\`${reviewer.status.join(" ")}\` failed: ${output || `exit ${code}`}`,
 				);
-			return code === 0;
+			return code === 0 && (reviewer.signedIn?.test(output) ?? true);
 		} finally {
 			if (dir !== cwd) rmSync(dir, { recursive: true, force: true });
 		}
@@ -1865,10 +2139,14 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	}
 	const { code, stderr } = ran;
 	const reply = reader.reply(code, stderr);
-	if (code !== 0 || reply.error !== undefined) {
+	// A turn run unconfined fails even when it finished, since nothing bound what it read.
+	if (code !== 0 || reply.error !== undefined || reply.unconfined !== undefined) {
 		const error = failure(cli, call, model, reply, stderr, code);
-		// A rejected login spent nothing; a limit or any other failure may have, partway through the turn.
-		const rejected = error instanceof ReviewerUnavailableError && !(error instanceof ReviewLimitError);
+		// A rejected login spent nothing; a limit, an unconfined turn, or any other failure may have.
+		const rejected =
+			error instanceof ReviewerUnavailableError &&
+			!(error instanceof ReviewLimitError) &&
+			reply.unconfined === undefined;
 		if (reply.session !== undefined && !rejected) {
 			cli.failed = reply.session;
 			cli.failedUsage = reply.usage;
@@ -1885,6 +2163,8 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (reply.status === 401 || cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`)) {
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	}
+	// A host that cannot confine the CLI is that, whatever else the turn reported.
+	if (reply.unconfined) return new ReviewerUnavailableError(cli.harness, "not supported", reply.unconfined);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	if (cli.harness === "codex" && cli.env.OPENAI_BASE_URL && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewLimitError(cli.harness, null, model);
@@ -3540,11 +3820,11 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
 		// only --harness runs. --harness reaches only a pick of its own harness, never a second or third seat, and agy
-		// runs only in the level's seats.
+		// and grok run only in the level's seats.
 		const alone = held.every(
 			(each) => each.seat === undefined && (HARNESSES as readonly string[]).includes(each.reviewer),
 		);
-		// agy takes no --harness, so its session is named by its model.
+		// agy and grok take no --harness, so their sessions are named by their models.
 		const flag = (each: Session) =>
 			(HARNESSES as readonly string[]).includes(each.reviewer)
 				? `--harness ${each.reviewer}`
@@ -3740,12 +4020,11 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const earlier = previous?.findings ?? [];
 	// Responses answer findings by number; a reviewer with none of its own would read others' as its own.
 	const answered = earlier.length > 0 ? responses : undefined;
-	// A round checks only what changed since the last one when nothing but the head changed: the same
-	// reviewer, base, instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff
-	// against. Anything else starts a new session that reviews the whole change, since a resumed one keeps its first
-	// instructions.
+	// A round checks only what changed since the last one when nothing but the head changed: the same reviewer, base,
+	// instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything
+	// else starts a new session that reviews the whole change, since a resumed one keeps its first instructions.
 	const last = stored?.last;
-	const resume =
+	const same =
 		previous !== undefined &&
 		last !== undefined &&
 		sameSeat(stored!, { reviewer: harness, seat: role }) &&
@@ -3758,12 +4037,14 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		present(root, previous.head);
 
 	// The last round already passed this head, and has nothing left to settle; it repeats against the run's base
-	// and size.
-	if (resume && previous!.head === change.head && previous!.mergeBase === change.mergeBase && earlier.length === 0) {
+	// and size, running no CLI, so wherever its CLI would run.
+	if (same && previous!.head === change.head && previous!.mergeBase === change.mergeBase && earlier.length === 0) {
 		const { size, from: sizeFrom } = shared.sized;
 		shared.ready().catch(() => {});
 		return { round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true }, session: stored! };
 	}
+	// A CLI that resumes only where it started resumes only from the same place.
+	const resume = same && stored!.place === reviewer.place?.(shared.env);
 
 	const cli = await prepare(harness, root, shared.env, shared.signal);
 	await shared.ready();
@@ -3959,6 +4240,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			rounds,
 			last: round,
 			given,
+			...(reviewer.place && { place: reviewer.place(shared.env) }),
 		},
 	};
 }

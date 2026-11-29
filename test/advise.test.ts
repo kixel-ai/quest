@@ -256,7 +256,7 @@ agyFakes("a branch is advised as often as asked, one call at a time, and the adv
 	const { advised } = await asked(s);
 	const state = JSON.parse(readFileSync(adviseFile(join(s.repo, ".git"), "feature"), "utf8"));
 	expect(state.calls).toHaveLength(2);
-	expect(state.calls[1]).toMatchObject({ level: "M", explored: false, skipped: [] });
+	expect(state.calls[1]).toMatchObject({ level: "M", skipped: [] });
 	// Whatever the verdict, the output hands the PR to the asker with no `next` step and no authority to accept.
 	const lines = adviceLines(advised);
 	expect(lines.some((line) => /^next /.test(line) || line.includes("--accept"))).toBe(false);
@@ -299,7 +299,8 @@ agyFakes("the PR's size, or its held review level, picks the advisor's effort", 
 	expect(await effort("## Models\n\n- Size: S\n", 8)).toBe("medium");
 	// A branch with no PR takes its size at medium risk, defaulting to M, even after a review of the branch at L.
 	const none = await asked(s, {}, { pull: async () => null });
-	expect(none.advised.call).toMatchObject({ level: "M", explored: false });
+	expect(none.advised.call).toMatchObject({ level: "M" });
+	expect(none.advised.explored).toBe(false);
 });
 
 agyFakes(
@@ -315,17 +316,17 @@ agyFakes(
 		expect(sampled(256).some((x, i) => x !== explores("review", `acme/proj#${i + 1}`))).toBe(true);
 		const first = await asked(s, {}, { number: pick(false) });
 		expect(first.advised.entry.harness).toBe("agy");
-		expect(first.advised.call.explored).toBe(false);
+		expect(first.advised.explored).toBe(false);
 		// The exploring PR asks Fable first, the same on every call, and says so.
 		const drawn = pick(true);
 		for (const _ of [1, 2]) {
 			const { advised } = await asked(s, {}, { number: drawn });
 			expect(advised.entry).toEqual(LADDER.M.models[1]);
-			expect(advised.call.explored).toBe(true);
+			expect(advised.explored).toBe(true);
 			expect(adviceLines(advised)).toContain("explored agy gemini-4-neon high");
 		}
 		// An explicit harness never explores.
-		expect((await asked(s, { harness: "agy" }, { number: drawn })).advised.call.explored).toBe(false);
+		expect((await asked(s, { harness: "agy" }, { number: drawn })).advised.explored).toBe(false);
 	},
 );
 
