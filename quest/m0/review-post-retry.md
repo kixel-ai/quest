@@ -8,8 +8,8 @@ refusal (a 429, a 503, or a network failure), the run waits for the
 `Retry-After` it was given and sends again once, in the same run. If that
 send also fails, quest saves the whole run on the branch: its rounds with
 their findings, the risk, and the outcomes it carried. The next `quest
-review` on that head sends the saved run before any classifier or reviewer
-runs, and sends nothing new when the saved run is all it has.
+review` on the branch sends the saved run before any classifier or reviewer
+runs. On the same head, that send is the whole run: no reviewer runs again.
 
 A resent run is the review the original run would have posted, judged by the
 usual `quest review` logic. It counts toward merging the same way, and it
@@ -45,9 +45,18 @@ parallel agents' reviews hit Kixel Quest's 429):
 Guidance, the implementer's to settle:
 
 - Store the unsent upload next to `pending` in the branch's review state,
-  keyed by head, base and merge base. Drop it when the head changes, because a
-  run on a new head replaces it (its outcomes still carry over, as `pending`
-  does today).
+  keyed by the PR it was meant for (repository and number), head, base and
+  merge base. The next `quest review` on the branch sends it first, before it
+  sends its own round, even on a newer head. This matters because the `next
+  respond` an agent follows has it fix and push before reviewing again, and
+  that must not lose the findings it is fixing.
+- A saved run is sent only to the PR it was meant for. If the branch's open
+  PR is now a different one, quest drops the run and keeps only its carried
+  outcomes, under the PR each one was raised on, as `pending` does today.
+- A retry can repeat a send the Worker already stored but never
+  acknowledged, for example when the connection dropped after storage. Each
+  upload carries a client-generated run ID, so the Worker can treat an exact
+  replay as success without storing a second record (see Waiting).
 - Bound the in-run wait, for example at the 60 seconds a `Retry-After`
   usually names. When the server asks for a longer wait, skip the in-run
   retry and save the run, printing when the next run can send it.
@@ -63,8 +72,17 @@ Tests, with a mocked clock and fetch:
 - A saved run with open findings sends those findings and leaves the status
   failing.
 - A saved passing run sets the status to success once stored.
-- A new head drops the saved run but keeps its outcomes.
+- A run on a newer head sends the saved run first, then its own round.
+- A saved run whose PR was replaced is dropped, but its outcomes are kept.
+- A response lost after storage, followed by a retry, leaves one record.
 - A 403 saves nothing.
+
+## Waiting
+
+- kixel-ai/kixel.quest: `POST /reviews` accepts a client run ID and answers
+  an exact replay of a stored run with success. It stores no second record
+  and doesn't reorder the first. Check that a repeated upload with the same
+  run ID leaves one run in `GET` for that PR.
 
 ## Related
 
