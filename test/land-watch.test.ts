@@ -1976,6 +1976,7 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 				comments(
 					post("maintainer", "OWNER", "Maintainer decision: no takeover", decision, at(2)),
 					post("maintainer", "OWNER", "Maintainer decision: takeover declined", `${decision}-3`, at(2)),
+					post("maintainer", "OWNER", "Maintainer decision: takeover?", `${decision}-4`, at(2)),
 				),
 			),
 			// A writer's takeover pick, which a writer's later comment settled, and one a stranger wrote for themself.
@@ -2008,7 +2009,7 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		await exited(state);
 		github.now = Date.parse(at(7));
 		output.push(...(await watchPass(REPOSITORY, { state }, deps(github), context)));
-		expect(output.filter((line) => line.startsWith("handback"))).toEqual(["handback 5", "handback 7"]);
+		expect(output.filter((line) => line.startsWith("handback")).sort()).toEqual(["handback 5", "handback 7"]);
 		const tip = (number: number) => git(repo.origin, "rev-parse", `refs/heads/branch-${number}`);
 		for (const number of [5, 7]) {
 			expect(tip(number)).toBe(pulls.find((pull) => pull.number === number)!.head);

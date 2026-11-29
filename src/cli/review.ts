@@ -717,9 +717,10 @@ interface Session {
 	/**
 	 * Digests of the instruction files and the REVIEW.md the session started
 	 * with. A resumed session keeps its first instructions and rules, so a change
-	 * to either starts a new session.
+	 * to either starts a new session. `body` digests the contributor's PR body the last round read, which a session
+	 * takes anew each round, so only a round repeated unreviewed needs it unchanged.
 	 */
-	given: { instructions: string; rules: string | null };
+	given: { instructions: string; rules: string | null; body: string | null };
 	/** Where its CLI ran it, for a CLI that resumes it only there; see `Reviewer.place`. */
 	place?: string;
 }
@@ -3560,6 +3561,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
 		instructions: digest(JSON.stringify(files)),
+		body: contributor === null ? null : digest(contributor.body),
 		// With the diffs' form, so a session that read the change some other way, which config or attributes could
 		// shape, reviews it whole again instead of resuming.
 		rules: digest(
@@ -4098,7 +4100,13 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 
 	// The last round already passed this head, and has nothing left to settle; it repeats against the run's base
 	// and size, running no CLI, so wherever its CLI would run.
-	if (same && previous!.head === change.head && previous!.mergeBase === change.mergeBase && earlier.length === 0) {
+	if (
+		same &&
+		previous!.head === change.head &&
+		previous!.mergeBase === change.mergeBase &&
+		earlier.length === 0 &&
+		stored!.given.body === given.body
+	) {
 		const { size, from: sizeFrom } = shared.sized;
 		shared.ready().catch(() => {});
 		return { round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true }, session: stored! };

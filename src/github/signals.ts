@@ -329,7 +329,7 @@ export function describe(found: Signal[]): string {
  * opening allows, with nothing else on it: `Maintainer decision: takeover`. Any explanation goes on the lines after.
  */
 export const TAKEOVER =
-	/^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[^A-Za-z\n]*take ?over[^A-Za-z0-9\n]*(?:\n|$)/i;
+	/^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[^A-Za-z\n]*take ?over[*_ \t]*(?:\r?\n|$)/i;
 
 /** Whether an account that can push to `repository` recorded a takeover of PR `number` in a comment. */
 export async function tookOver(client: GitHubReader, repository: Repository, number: number): Promise<boolean> {

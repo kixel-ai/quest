@@ -745,7 +745,9 @@ async function collect(
 					if (job.merged) {
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
-					} else
+					} else {
+						// The launch-time check may be stale by now, such as a takeover comment since deleted.
+						await refuseContributor(github, job.repository, entry);
 						await importFix(
 							context.root,
 							state,
@@ -758,6 +760,7 @@ async function collect(
 							entry.head,
 							deps.warn,
 						);
+					}
 					job.published = head;
 					save(path, job);
 				}

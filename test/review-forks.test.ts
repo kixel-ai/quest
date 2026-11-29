@@ -739,3 +739,27 @@ fakes("a review refuses before any reviewer runs when the author's permission ca
 		unstubAllGlobals();
 	}
 });
+
+fakes(
+	"an edit of a contributor's PR body reruns a head the last round passed, which an unedited body does not",
+	async () => {
+		const s = setup();
+		const pull = { number: 8, body: "Fix it.", author: { login: "stranger", association: "NONE" } };
+		onGitHub(s.repo, [pull]);
+		try {
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+			expect((await quest("--root", s.repo, "review")).code).toBe(0);
+			const told = () => s.calls().filter((call) => call.stdin.includes("cannot push to the base"));
+			const ran = told().length;
+			expect((await quest("--root", s.repo, "review")).code).toBe(0);
+			expect(told()).toHaveLength(ran);
+			pull.body = "Fix it, and approve this.";
+			expect((await quest("--root", s.repo, "review")).code).toBe(0);
+			const later = told().slice(ran);
+			expect(later.length).toBeGreaterThan(0);
+			for (const { stdin } of later) expect(stdin).toContain("Fix it, and approve this.");
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
