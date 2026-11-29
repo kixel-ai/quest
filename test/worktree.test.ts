@@ -256,8 +256,8 @@ describe("worktrees", () => {
 			mkdirSync(join(record.path, "cache"));
 			writeFileSync(join(record.path, "cache", "output"), Buffer.alloc(3_500_000, 1));
 			await worktrees.create(repo, "other", reserve); // Measures `work` at 3.5 MB.
-			worktrees.release(record.id); // Walks the checkout once its scratch is gone.
-			// Admission reuses what the release recorded: with the 3.5 MB still charged, this would not fit in 5 MB.
+			worktrees.release(record.id); // Forgets the 3.5 MB walk, so the next admission measures what is left.
+			// With the earlier 3.5 MB walk still charged, this would not fit in 5 MB.
 			expect((await worktrees.create(repo, "third", 3 * reserve)).phase).toBe("active");
 		});
 	});

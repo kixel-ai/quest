@@ -194,7 +194,8 @@ function lockReason(path: string): string | undefined {
 /**
  * How long admission trusts a recorded footprint. An active checkout charges the larger of its footprint and its
  * reserve, so a stale value matters only once a checkout outgrows its reserve; the free-space check reads the disk
- * live. Ten minutes covers a burst of agent launches, such as a run starting a round of workers, in one walk.
+ * live. Ten minutes covers a burst of agent launches, such as a run starting a round of workers, in one walk. Writes
+ * into a released checkout, such as a manual build, likewise go uncharged until the walk ages out.
  */
 export const FOOTPRINT_TTL_MS = 10 * 60_000;
 
@@ -557,7 +558,9 @@ export class Worktrees {
 	/** Walks the checkout's disk usage now and records it. */
 	private measure(record: WorktreeRecord): number {
 		const bytes = footprint(record.path);
-		record.footprint = { bytes, at: this.now() };
+		// A checkout still cloning its submodules is far from its size, so only a finished one is remembered.
+		if (record.phase === "creating") delete record.footprint;
+		else record.footprint = { bytes, at: this.now() };
 		return bytes;
 	}
 	/**
@@ -787,7 +790,8 @@ export class Worktrees {
 			for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
 		}
 		record.phase = "released";
-		this.measure(record); // What a released checkout keeps charging.
+		// The next admission walks what the release left; a walk here could fail the release after it deleted the scratch.
+		delete record.footprint;
 	}
 	/**
 	 * Prunes the scratch declared at creation, except the paths in `keep`, which removal still deletes;

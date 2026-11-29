@@ -24,3 +24,4 @@ This epic completes once both children land and a clean measurement confirms the
 ## Related
 
 - [Unified Nix-backed CI runner, flake helper, and shared workflows](/quest/m0/ci/README.md) - `quest run` and `quest.toml` dogfooding
+- [Profile and cut quest dev-loop startup latency](/quest/m0/dev-loop-startup.md) - complementary startup latency cuts for Nix dev shell entry and `quest worktree`
