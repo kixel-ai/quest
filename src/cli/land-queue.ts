@@ -56,7 +56,7 @@ import {
 	removalLog,
 } from "./land-watch";
 import { excerpt, save } from "./land-daemon";
-import { advanceFixes, type FixContext, isHeld, readPull, readRemoval, requeuedHeads } from "./land-watch-fix";
+import { advanceFixes, endPick, type FixContext, isHeld, readPull, readRemoval, requeuedHeads } from "./land-watch-fix";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -277,7 +277,8 @@ class Queue {
 
 	/**
 	 * The pick an armed PR belongs to: its arm, unless the App armed a head the watcher put back in the
-	 * queue for a pick still going, which that arm continues.
+	 * queue for a pick still going, which that arm continues; once an `unreviewed` handback paused the
+	 * pick, anyone's arm of such a head continues it.
 	 */
 	async pickOf(entry: Entry): Promise<QueuePick> {
 		const data = await this.github.graphql(
@@ -287,7 +288,12 @@ class Queue {
 		const request = object(data.node).autoMergeRequest;
 		const by = request == null ? "" : login(object(request).enabledBy);
 		const own = requeuedHeads(this.queue.state, entry.number);
-		if (own && account(by) === this.app && own.heads.includes(entry.approved) && entry.enabledAt > own.pick)
+		if (
+			own &&
+			(account(by) === this.app || own.paused !== undefined) &&
+			own.heads.includes(entry.approved) &&
+			entry.enabledAt > own.pick
+		)
 			return { by, at: own.pick };
 		return { by, at: entry.enabledAt };
 	}
@@ -591,6 +597,9 @@ export async function ownPass(
 		);
 	const plan = await resolvePreparedQueue(queue.root, state, repository, { base, method: queue.method }, deps);
 	for (const item of plan.eject) {
+		// An ejection ends a paused pick, which any arm would otherwise continue.
+		const paused = requeuedHeads(state, item.number);
+		if (paused?.paused) endPick(state, item.number, paused.pick);
 		if (await eject(github, plan, item)) own.lines.push(`ejected ${item.number} ${item.reason}`);
 		forgetHeads(state, item.number);
 	}

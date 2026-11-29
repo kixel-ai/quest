@@ -89,6 +89,14 @@ export async function moveQuest(
 }
 
 /**
+ * `path` as a pathspec that matches only itself: git reads `*`, `?`, and `[...]` in a
+ * pathspec as a pattern even after `--`, so `[S] x.md` would also match `S x.md`.
+ */
+function literal(path: string): string {
+	return `:(literal)${path}`;
+}
+
+/**
  * Delete a quest, or an epic with the quests under it, and drop every list
  * entry that links to what was deleted, as `remove` does. The root and
  * milestones are permanent.
@@ -106,21 +114,51 @@ export function removeQuest(root: string, arg: string, recursive: boolean): Repo
 	// An epic is its directory, or its README while it still holds other quests.
 	const epic = directory ? target : posix.basename(target) === "README.md" ? posix.dirname(target) : null;
 	const docs = sources(root);
-	const inside = epic === null ? [] : docs.filter((doc) => relocate(doc.path, epic, epic) !== null);
-	const whole = epic !== null && (directory || inside.length > 1);
+	// A quest document git does not track is a draft: rm keeps it on disk and names it,
+	// since git cannot restore what it never held. The index, not the disk, says what goes,
+	// so a tracked quest already deleted in the editor is staged too.
+	const tracked = new Set(git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean));
+	const under = (path: string) => epic !== null && relocate(path, epic, epic) !== null;
+	const inside = docs.filter((doc) => under(doc.path));
+	const trackedInside = [...tracked].filter((path) => isQuest(path) && under(path)).sort();
+	const whole =
+		epic !== null && (directory || new Set([...inside.map((doc) => doc.path), ...trackedInside]).size > 1);
 	const doomed = whole ? inside : docs.filter((doc) => doc.path === target);
-	if (doomed.length === 0) throw new Error(`${arg} holds no quest documents`);
-	if (whole && doomed.length > 1 && !recursive) {
-		throw new Error(`${arg} is an epic holding ${doomed.length} quest documents; pass -r to remove them all`);
+	const removed = whole ? trackedInside : tracked.has(target) ? [target] : [];
+	if (doomed.length === 0 && removed.length === 0) throw new Error(`${arg} holds no quest documents`);
+	const drafts = doomed.filter((doc) => !tracked.has(doc.path));
+	if (removed.length === 0) {
+		throw new Error(
+			whole
+				? `${arg} holds only untracked drafts; delete them by hand if they should go`
+				: `${arg} is an untracked draft; delete it by hand if it should go`,
+		);
+	}
+	if (whole && removed.length > 1 && !recursive) {
+		throw new Error(`${arg} is an epic holding ${removed.length} quest documents; pass -r to remove them all`);
 	}
 
-	const gone = new Set(doomed.map((doc) => doc.path));
+	const gone = new Set(removed);
 	const edited = remove(docs, (path) => gone.has(path));
-	git(root, ["rm", "-q", ...(whole ? ["-r"] : []), "--", whole ? epic! : target]);
+	// Only the quest documents go: notes, designs, and other files beside them stay.
+	git(root, ["rm", "-q", "--", ...removed.map(literal)]);
 	write(root, edited);
+	const kept =
+		epic !== null
+			? git(root, ["ls-files", "-z", "--", literal(epic)])
+					.split("\0")
+					.filter(Boolean)
+					.map(
+						(path) =>
+							`${path} is not a quest document, so rm kept it; delete it with git rm if it should go too`,
+					)
+			: [];
+	const keptDrafts = drafts.map(
+		(doc) => `${doc.path} is an untracked draft, so rm kept it; delete it by hand if it should go too`,
+	);
 	return {
-		changes: [...doomed.map((doc) => `D ${doc.path}`), ...modified(edited)],
-		warnings: mentions(root, whole ? epic! : target),
+		changes: [...removed.map((path) => `D ${path}`), ...modified(edited)],
+		warnings: [...keptDrafts, ...kept, ...mentions(root, whole ? epic! : target)],
 		findings: findings(root),
 	};
 }
@@ -213,11 +251,15 @@ function workTree(root: string, why = "quest mv and rm stage their change with g
 	}
 }
 
-/** Write and stage each edited document. */
+/** Write each edited document, staging all but untracked drafts, which mv and rm never add for the user. */
 function write(root: string, texts: Map<string, string>) {
 	if (texts.size === 0) return;
 	for (const [path, text] of texts) writeFileSync(join(root, path), text);
-	git(root, ["add", "--", ...texts.keys()]);
+	// Exact paths only: a pathspec also matches what an index directory of the same name holds.
+	const tracked = git(root, ["ls-files", "-z", "--", ...[...texts.keys()].map(literal)])
+		.split("\0")
+		.filter((path) => texts.has(path));
+	if (tracked.length > 0) git(root, ["add", "--", ...tracked.map(literal)]);
 }
 
 function modified(texts: Map<string, string>): string[] {
