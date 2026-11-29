@@ -23,7 +23,7 @@ Tests, with a mocked clock: the sender samples once an hour; a sample queued thr
 
 ## Waiting
 
-- kixel-ai/kixel.quest: moves the Worker's `/quota` upload parser from `src/quota.tsx` into `quest/core` in kixel-ai/quest, in a PR that sends nothing, and deploys the Worker importing it at a pinned commit. No quest there owns this yet: its `quest/m0/github-quota.md` waits on this sender instead, and the follow-up to plan it there is in [kixel-ai/quest#1008](https://github.com/kixel-ai/quest/pull/1008). Check that `quest/core` exports the upload's shape and parser, and that the Worker deployed at `https://kixel.quest` runs a kixel.quest commit whose `src/quota.tsx` imports them from `quest/core`.
+- kixel-ai/kixel.quest: moves the Worker's `/quota` upload parser from `src/quota.tsx` into `quest/core` in kixel-ai/quest, in a PR that sends nothing, and deploys the Worker importing it at a pinned commit. Its [`quest/m0/quota-parser.md`](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m0/quota-parser.md) owns this, and `quest/core` now exports `parseQuota` and `QuotaUpload`. Check that `quest/core` exports the upload's shape and parser, and that the Worker deployed at `https://kixel.quest` runs a kixel.quest commit whose `src/quota.tsx` imports them from `quest/core`.
 
 ## Related
 
