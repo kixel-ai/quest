@@ -28,7 +28,7 @@ replaying [kixel-ai/quest#948](https://github.com/kixel-ai/quest/pull/948)
   environment writes different output under the same digest; a cached task
   after one that keeps the caller's environment runs uncached.
 - Raise the digest's `version` so passes recorded before this miss.
-- [Share task results across hosts](/quest/m1/task-cache-remote.md) sends this
+- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) sends this
   digest to other hosts, so it should land first.
 
 Tests: a pass recorded without `RUSTFLAGS` misses when it is set; a variable
@@ -37,5 +37,5 @@ runs after.
 
 ## Related
 
-- [Share task results across hosts](/quest/m1/task-cache-remote.md) - sends
+- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - sends
   this digest unchanged across hosts
