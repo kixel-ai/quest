@@ -396,6 +396,23 @@ agyFakes("an agy turn cut off mid-stream passes the question on and keeps what i
 	});
 });
 
+fakes("a call on a fork's own PR queues its sessions for that fork", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	const pull = async () => ({
+		url: "https://github.com/ann/proj/pull/3",
+		body: "",
+		repository: "ann/proj",
+		number: 3,
+		fork: "ann/proj",
+	});
+	const { queued } = await asked(s, {}, { pull });
+	expect(queued.length).toBeGreaterThan(0);
+	expect(queued.every((each) => each.base === "ann/proj")).toBe(true);
+	// Upstream's PR names no fork, so its sessions keep the base the sender resolves.
+	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
+});
+
 agyFakes("an interrupted call asks no other advisor", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));

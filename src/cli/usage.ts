@@ -809,6 +809,8 @@ export function heading(pulls: Pull[]): (reached: Reached) => boolean {
  */
 export interface Reviewed {
 	pull: string | null;
+	/** The fork, as `owner/repo`, when `pull` is its own PR, whose sessions are sent there rather than upstream. */
+	base?: string;
 	branch: string;
 	role: "classifying" | "reviewing" | "advising";
 }

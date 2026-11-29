@@ -559,6 +559,53 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
 });
 
+test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
+	const env = home();
+	const root = checkout();
+	queue(
+		{
+			harness: "claude",
+			session: "rev",
+			cwd: root,
+			start: Date.parse("2026-11-06T10:00:00Z"),
+			pull: "https://github.com/ann/proj/pull/3",
+			branch: "fix/y",
+			role: "reviewing",
+			base: "ann/proj",
+		},
+		env,
+	);
+	const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [], ["ann/proj"]);
+	const github = pass.deps.github;
+	pass.deps.github = () => ({
+		...github(),
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			if (new URL(String(input)).pathname === "/repos/ann/proj/pulls")
+				return new Response(
+					JSON.stringify([
+						{
+							number: 3,
+							html_url: "https://github.com/ann/proj/pull/3",
+							title: "Y",
+							head: { ref: "fix/y", repo: { full_name: "ann/proj" } },
+							state: "open",
+							draft: false,
+							merged_at: null,
+							created_at: "2026-11-06T10:10:00Z",
+							updated_at: "2026-11-06T11:00:00Z",
+							closed_at: null,
+							body: "",
+						},
+					]),
+				);
+			return (github().fetch as typeof fetch)(input, init);
+		}) as typeof fetch,
+	});
+	const [sent] = await sendPass(pass.deps);
+	expect(sent).toMatchObject({ repository: "ann/proj", records: 1 });
+	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["rev", [3]]]);
+});
+
 test("a token Kixel Quest refuses at GET /forge drops the queue and stops sending until it changes", async () => {
 	const env = home();
 	const root = checkout();
