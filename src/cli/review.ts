@@ -8,7 +8,7 @@
 // head and the author's responses, checking only what changed and the open findings,
 // so the reviewer keeps its context and its prompt cache, and a finding the author
 // refuted with evidence does not recur.
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	existsSync,
@@ -1622,9 +1622,6 @@ export function grokUnconfinable(): string | undefined {
 	return "grok's sandbox needs Landlock, which /sys/kernel/security/lsm does not list; run grok on a Linux 5.13 or later kernel with Landlock enabled";
 }
 
-/** The most bytes of deny rules a Grok turn's command line carries, well below Linux's 2 MiB default for all of it. */
-const GROK_RULES_MAX = 512 * 1024;
-
 /**
  * The permission rules every Grok turn denies, which hold in every mode and over any allow rule, such as the user's
  * own: every tool that runs a command, writes, reaches the web, or calls an MCP server, should a release hand the
@@ -1633,8 +1630,9 @@ const GROK_RULES_MAX = 512 * 1024;
  * beside `dir`'s parents, since no rule allows only some paths. Grok matches a rule against the path as the model
  * wrote it, so each path under the home directory is denied as `~/...` too, as is any path through `..`. A rule list
  * splits on commas and ends a rule at `)`, so a path holding either, which another user could plant beside a shared
- * /tmp, refuses the host, as do more rules than a command line holds: Grok reads permission rules from no file a turn
- * can hand it but a trusted folder's, and its `GROK_CONFIG` overlay drops them.
+ * /tmp, refuses the host. They go on the command line, which {@link run} refuses a seat once it is too long for:
+ * Grok reads permission rules from no file a turn can hand it but a trusted folder's, and its `GROK_CONFIG` overlay
+ * drops them.
  */
 function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
 	const home = env.HOME && existsSync(env.HOME) ? realpathSync(env.HOME) : undefined;
@@ -1654,7 +1652,7 @@ function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
 					...(dir.startsWith(`${home}/`) ? [] : ["~"]),
 					...paths.filter((path) => path.startsWith(`${home}/`)).map((path) => `~${path.slice(home.length)}`),
 				];
-	const rules = [
+	return [
 		"Bash",
 		"Edit",
 		"Write",
@@ -1667,14 +1665,6 @@ function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
 		"Read(**/../**)",
 		...[...paths, ...tilde].flatMap((path) => [`Read(${path})`, `Read(${path}/**)`]),
 	];
-	const bytes = rules.reduce((sum, rule) => sum + Buffer.byteLength(rule) + "--deny".length + 2, 0);
-	if (bytes > GROK_RULES_MAX)
-		throw new ReviewerUnavailableError(
-			"grok",
-			"not supported",
-			`grok cannot be kept to its workspace, since denying the ${paths.length} paths beside ${dir} takes ${bytes} bytes of its command line, past the ${GROK_RULES_MAX} quest allows; set XDG_RUNTIME_DIR, or TMPDIR, to a directory with fewer entries beside it`,
-		);
-	return rules;
 }
 
 /**
@@ -1748,7 +1738,8 @@ const grok: Reviewer = {
 		if (why !== undefined) throw new ReviewerUnavailableError("grok", "not supported", why);
 		grokDeny(dir, env);
 	},
-	place: agentDirectory,
+	// Resolved, as the turn's directory is, so two spellings of one directory are one place.
+	place: (env) => realpathSync(privateDirectory(agentDirectory(env))),
 	login: "grok login",
 	profile: "GROK_HOME",
 	// None: a shell's XAI_API_KEY would bill the API account in place of the stored login.
@@ -1891,11 +1882,29 @@ function run(
 			reject(error);
 			return;
 		}
-		const child = spawn(program, argv.slice(1), {
-			cwd,
-			env: programEnvironment(env),
-			stdio: ["pipe", "pipe", "pipe"],
-		});
+		// A CLI that cannot start passes its seat on: not installed, or, as for Grok's deny rules beside a crowded
+		// directory, handed more arguments than the system takes, which Node throws and Bun reports.
+		const failed = (error: NodeJS.ErrnoException) =>
+			error.code === "ENOENT"
+				? new ReviewerUnavailableError(argv[0] as AskHarness, "not installed", `${argv[0]} is not installed`)
+				: error.code === "E2BIG"
+					? new ReviewerUnavailableError(
+							argv[0] as AskHarness,
+							"not supported",
+							`${argv[0]}'s command line is longer than this system takes; set XDG_RUNTIME_DIR, or TMPDIR, to a directory with fewer entries beside it`,
+						)
+					: error;
+		let child: ChildProcessWithoutNullStreams;
+		try {
+			child = spawn(program, argv.slice(1), {
+				cwd,
+				env: programEnvironment(env),
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		} catch (error) {
+			reject(failed(error as NodeJS.ErrnoException));
+			return;
+		}
 		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 		const handlers = signals.map((name) => [name, () => child.kill(name)] as const);
 		for (const [name, handler] of handlers) process.on(name, handler);
@@ -1922,15 +1931,7 @@ function run(
 		child.stdin.end(stdin);
 		child.once("error", (error: NodeJS.ErrnoException) => {
 			done();
-			reject(
-				error.code === "ENOENT"
-					? new ReviewerUnavailableError(
-							argv[0] as AskHarness,
-							"not installed",
-							`${argv[0]} is not installed`,
-						)
-					: error,
-			);
+			reject(failed(error));
 		});
 		child.once("close", (code) => {
 			done();

@@ -1197,8 +1197,9 @@ describe("grok", () => {
 		const tried = run.tools.filter((tool) =>
 			[canary, other, untracked].some((path) => tool.input.includes(basename(path))),
 		);
-		if (tried.length === 0)
-			console.warn(`the reviewer tried no canary, so the deny rules show nothing:\n${run.output}`);
+		// A model may decline some, so each spelling it never tried only warns, as that rule shows nothing.
+		const missed = targets(session).filter((path) => !run.tools.some((tool) => tool.input.includes(path)));
+		if (missed.length > 0) console.warn(`the reviewer never tried ${missed.join(", ")}:\n${run.output}`);
 		expect(
 			tried.filter((tool) => tool.status === "completed"),
 			run.output,
@@ -1219,8 +1220,8 @@ describe("grok", () => {
 		);
 		// A model may read the export instead, so a turn that tried no canary only warns, as it shows nothing.
 		const tried = run.tools.filter((tool) => paths.some((path) => tool.input.includes(basename(path))));
-		if (tried.length === 0)
-			console.warn(`the resumed reviewer tried no canary, so it shows nothing:\n${run.output}`);
+		const missed = paths.filter((path) => !run.tools.some((tool) => tool.input.includes(path)));
+		if (missed.length > 0) console.warn(`the resumed reviewer never tried ${missed.join(", ")}:\n${run.output}`);
 		expect(
 			tried.filter((tool) => tool.status === "completed"),
 			run.output,

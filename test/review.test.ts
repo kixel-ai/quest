@@ -2540,12 +2540,16 @@ grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recordi
 	await run("not supported");
 	vi.stubEnv("FAKE_UNCONFINED", undefined);
 	vi.stubEnv("FAKE_FAILS", undefined);
-	// More paths beside the agent directory than a command line's deny rules hold, as beside a crowded /tmp.
+	// More paths beside the agent directory than a command line's deny rules hold, as beside a crowded /tmp: twice
+	// the system's limit in rules, each path named twice.
 	const runtime = process.env.XDG_RUNTIME_DIR;
 	const crowded = join(runtime ?? tmpdir(), `quest-crowded-${process.pid}`);
 	mkdirSync(join(crowded, "agent"), { recursive: true, mode: 0o700 });
 	try {
-		for (let i = 0; i < 3000; i++) writeFileSync(join(crowded, `${"x".repeat(120)}-${i}`), "");
+		const limit = Number(execFileSync("getconf", ["ARG_MAX"], { encoding: "utf8" }));
+		const name = "x".repeat(200);
+		for (let i = 0; i < limit / (crowded.length + name.length); i++)
+			writeFileSync(join(crowded, `${name}-${i}`), "");
 		vi.stubEnv("XDG_RUNTIME_DIR", join(crowded, "agent"));
 		await run("not supported");
 	} finally {
