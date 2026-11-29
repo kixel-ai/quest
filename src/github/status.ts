@@ -27,7 +27,7 @@ import {
 	riskFileId,
 } from "../core";
 import { readHoldStatus } from "./hold";
-import { readSignals, requiredPosters } from "./signals";
+import { authorAccess, readSignals, requiredPosters } from "./signals";
 import { login } from "./online-review";
 import { duplicateQuests } from "./duplicates";
 import { countedReview, reviewStatuses } from "./review-trust";
@@ -41,7 +41,7 @@ const STATUS = `query($owner: String!, $repo: String!, $number: Int!,
 	$moreChecks: Boolean!, $moreReviews: Boolean!, $moreThreads: Boolean!) {
 	repository(owner: $owner, name: $repo) {
 		pullRequest(number: $number) {
-			url body baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
+			url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
 			baseRef { target { ... on Commit { tree { entries { name oid } } } } }
 			headRepository { nameWithOwner }
 			autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
@@ -168,6 +168,7 @@ export async function pullRequestStatus(
 			? { checks: [], workflows: [] }
 			: (base?.needs ?? (await requiredOf(github, pr, baseRef)));
 	const status = summarize(first!, rollup, current, needs, reviewNodes, threadNodes);
+	status.author = await authorAccess(github, pr, first!.author, first!.authorAssociation);
 	// The review that counts is a writer's `quest review` status, as the land gate reads it, so no edit of the body drops it.
 	const pull = { ...pr, base: baseRef };
 	const open = first!.state === "OPEN";
@@ -447,6 +448,7 @@ function summarize(
 		last !== undefined && !entered.some((at) => at >= Date.parse(string(last.createdAt))) ? last : undefined;
 	return {
 		url,
+		author: null,
 		state: lower(pull.state) as Status["state"],
 		draft: pull.isDraft === true,
 		head,

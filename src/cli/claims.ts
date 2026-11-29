@@ -249,7 +249,7 @@ export async function held(
 			claims: [...new Set(branches)]
 				.sort()
 				.filter((branch) => tips.has(branch))
-				.map((branch) => ({ branch, url: null, pull: null })),
+				.map((branch) => ({ branch, url: null, pull: null, contributor: null })),
 			landed: new Map(),
 		};
 	const { repository, head } = up.hosting;

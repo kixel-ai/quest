@@ -49,6 +49,8 @@ export type Pull = Issue & {
 	draft?: boolean;
 	/** Opened from this contributor's own fork, which the bot cannot update. */
 	contributor?: string;
+	/** The author's association with the repository: an owner unless the PR is a contributor's. */
+	association?: string;
 	/** The head's repository was deleted, so GitHub shows none. */
 	headDeleted?: boolean;
 	/** A `## Waiting` section in it hands a draft back to the maintainer. */
@@ -501,7 +503,8 @@ export function fakeGitHub(world: World) {
 		body: pull.body ?? "",
 		labels: (pull.labels ?? []).map((name) => ({ name })),
 		draft: !!pull.draft,
-		user: { login: pull.author },
+		user: { login: pull.author, type: "User" },
+		author_association: pull.association ?? (pull.contributor ? "NONE" : "OWNER"),
 		created_at: new Date(pull.createdAt ?? Date.parse(updatedAt)).toISOString(),
 		base: { ref: pull.base ?? defaultOf(repo) },
 		head: { ref: pull.branch, sha: headOf(repo, pull), repo: headRepo(repo, pull) },

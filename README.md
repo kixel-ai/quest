@@ -153,6 +153,10 @@ included. A branch whose tip is the head of a merged PR holds nothing, since
 its work landed; a closed, unmerged PR's branch still holds its quest. It
 lists each one it skips on stderr with its PR and how long ago that PR was
 last active, so you can decide whether a stale claim should be taken over.
+Claims by PR authors who cannot push to the upstream come last, grouped under
+one line per contributor with their newest activity, so you can decide once
+per author; where the reading token cannot see collaborator permissions, they
+are listed with the rest.
 On GitHub, the upstream is found by walking up the remote's fork chain while
 each parent's default branch has `quest/README.md`. In a contributor's fork,
 the upstream is the project it forked, and the fork's own branches and PRs
@@ -597,6 +601,7 @@ that it counts only a review a maintainer's `quest review` run posted to Kixel Q
 ```console
 $ quest status 128
 url https://github.com/kixel-ai/quest/pull/128
+author kixelated write
 state open
 draft false
 head 0ade9d977d54c6f48152410532c58e9ea78db3d0
@@ -622,6 +627,7 @@ comes last, and a missing value prints as `-`:
 | Line | Fields |
 | --- | --- |
 | `url`, `state`, `draft`, `head` | The PR URL; `open`, `closed`, or `merged`; `true` or `false`; the head SHA. |
+| `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when the forge does not say, as a Kixel Quest older than this line, which `QUEST_FORGE=github` reads from GitHub. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest link-list conflicts resolved as `quest resolve` does (as `quest` reads GitHub; Kixel Quest's read counts only a matching diff until it adopts this check), `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. The review that counts is the newest passing run [`quest review` posted](#review-locally) to Kixel Quest from someone who can push to the repository, read through Kixel Quest; a run with findings open counts for none. `-` when none counts. Read from GitHub, as with `QUEST_FORGE=github`, it is the newest passing `quest review` commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it, and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. Read from GitHub, the status carries the final tier after any reviewer raised it and its class, and not the classifier's own tier or its reason, which print `-`. |
@@ -1154,7 +1160,7 @@ repository borrows from the daemon's own. It ignores fixer configuration and nev
 follows the fixer's Git alternates. Pack indexes are rebuilt with
 `git index-pack` rather than trusted; the fetch into the daemon's repository
 checks every object and link, since the import enables `fetch.fsckObjects=true`. It records `mechanical fix by <recorded agent/model>: <reason>` and the new head in
-`## Review`. Forks refusing maintainer edits, refused pushes, invalid results,
+`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository or a writer's PR comment opens `Maintainer decision: takeover` on a line of its own, gets no fixer, whose checks would run it, and is handed back: no security pass has read it. The watcher's own merge of the base runs nothing and goes through. Forks refusing maintainer edits, refused pushes, invalid results,
 crashes, or the fixer deadline hand back with a marked comment naming the exit
 status or signal, with the tail of the job's retained log. A validated fix whose push
 GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
@@ -2059,6 +2065,12 @@ PRs, drawn from a hash of the PR so the draw holds across rounds, while the
 level and which models can run still decide who reviews, move the level's first
 model last, so it runs only in place of one that cannot, to measure the ones after it; the report
 names it on an `explored` line. A branch with no PR yet draws none.
+
+On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
+reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
+a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
+reviewer runs when the forge cannot say whether the author can push, as for a repository Kixel Quest hosts until its server sends the `author` line; a PR's own build,
+which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone. Every `low` PR runs a local review.

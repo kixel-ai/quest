@@ -8,6 +8,7 @@ export function statusLines(status: Status): string[] {
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
 	return [
 		`url ${status.url}`,
+		status.author === null ? "author -" : `author ${status.author.login} ${status.author.access}`,
 		`state ${status.state}`,
 		`draft ${status.draft}`,
 		`head ${status.head}`,

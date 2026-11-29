@@ -15,13 +15,23 @@ import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
 import { pullsFrom } from "../github/claims";
 import { object, repositoryPath } from "../github/client";
+import { pullAuthor } from "../github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "../github/review-trust";
 import { git } from "./git";
 import { contains } from "./land";
 import { requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
 import { kixelUrl, requireToken } from "./tokens";
-import { type PostedOn, type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
+import {
+	type Contributor,
+	type PostedOn,
+	type PullModels,
+	type Reviewed,
+	type Round,
+	SEVERITIES,
+	type Tally,
+	parseBase,
+} from "./review";
 
 /** The name a PR body's review record gives each reviewer's CLI. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
@@ -258,6 +268,8 @@ async function openPull(
 			baseTip(): Promise<string | null>;
 			/** The merge base GitHub finds for `head` with the PR's base, as the land gate binds the status to; null when it cannot compare them. */
 			mergeBase(head: string): Promise<string | null>;
+			/** The PR author as the forge shows them now, with their push access; throws where the forge does not say. */
+			author(): Promise<{ login: string; writer: boolean; body: string }>;
 			/** Set the `quest review` status on `head`, for its diff from the merge base `from`, or say why not. */
 			attest(status: {
 				head: string;
@@ -350,6 +362,16 @@ async function openPull(
 			if (!response.ok) return null;
 			return String(object(object(await response.json()).merge_base_commit).sha);
 		},
+		author: async () => {
+			if (github !== null) return pullAuthor(github.client, repository, pull.number);
+			// A repository Kixel Quest hosts is read through its status, which names the author once its server sends one.
+			const { author } = (await (await hosting.forge()).status({ ...repository, number: pull.number })).value;
+			if (author === null)
+				throw new Error(
+					`cannot tell whether the author of ${pull.url} can push: Kixel Quest's status names no author, so its server needs to send one`,
+				);
+			return { login: author.login, writer: author.access === "write", body: pull.body };
+		},
 		// The status goes on the person's own token, which the land gate counts only when it can push. Another forge
 		// has no commit statuses here, and counts only a writer's post.
 		attest: async ({ head: sha, from, state, description }) => {
@@ -397,6 +419,22 @@ export async function pullOn(
 ): Promise<PostedOn | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+}
+
+/**
+ * The author and body of `branch`'s open PR into `baseRef` when the author cannot push to its base, or null when they
+ * can or the branch has no PR. Throws where the forge cannot say, so no failure makes an author a writer.
+ */
+export async function pullContributor(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<Contributor | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull) return null;
+	const { login, writer, body } = await pull.author();
+	return writer ? null : { login, body };
 }
 
 /**

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../src/core";
-import { type Started, type Tally, review, reviewPrompt } from "../src/cli/review";
+import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../src/cli/review";
 import { FINDING, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";
@@ -367,6 +367,33 @@ test("reviewPrompt always includes shared review rules and layers repo REVIEW.md
 	expect(withRepo).toContain("<shared-review-rules>");
 	expect(withRepo).toContain("<review-rules>\nRepo-only invariant.\n</review-rules>");
 	expect(withRepo.indexOf("<shared-review-rules>")).toBeLessThan(withRepo.indexOf("<review-rules>"));
+});
+
+test("contributorPrompt fails a pass over a PR body it could not show in full", () => {
+	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
+	const short = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
+		login: "stranger",
+		body: "Fix.",
+	});
+	expect(short).toContain("cannot push to the base");
+	expect(short).not.toContain("which fails the pass");
+	const long = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
+		login: "stranger",
+		body: "x".repeat(20_001),
+	});
+	expect(long).toContain("The body is 20001 characters and was cut at 20000, which fails the pass.");
+	expect(long).not.toContain("x".repeat(20_001));
+	// A later round shows the body as it is now, so editing it needs no new session.
+	const later = laterPrompt({
+		...change,
+		previous: "ccc",
+		diff: "/d/change.patch",
+		since: "/d/since.patch",
+		earlier: [],
+		contributor: { login: "stranger", body: "Edited." },
+	});
+	expect(later).toContain("Edited.");
+	expect(later).toContain("Security pass: <what>");
 });
 
 fakes("claude reviews read-only with the base's instructions, then reports in the schema", async () => {

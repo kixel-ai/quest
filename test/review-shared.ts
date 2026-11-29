@@ -21,7 +21,14 @@ export const codexReset = new Date(2026, 10, 5, 15, 15).toISOString().replace(".
 export const OVERRIDDEN = `quest: QUEST_FORGE=github spends your GitHub quota on reads Kixel Quest (${KIXEL}) may serve; set it only to rerun a command Kixel Quest failed\n`;
 
 /** An open PR from `feature` into `main`, from `acme/widget` unless `head` names another repository. */
-export type FakePull = { number: number; body: string | null; head?: string; sha?: string };
+export type FakePull = {
+	number: number;
+	body: string | null;
+	head?: string;
+	sha?: string;
+	/** Its author, an owner of `acme/widget` named acme by default. */
+	author?: { login: string; association: string };
+};
 
 export function onGitHub(
 	repo: string,
@@ -98,7 +105,7 @@ export function onGitHub(
 			const at = listed[1]!;
 			if (at === owner) writes.listing?.(++writes.upstreamLists);
 			const pulls = at === owner ? upstreamPulls : forkPulls;
-			const row = ({ head, sha, ...p }: FakePull, ref: string, base: string) => ({
+			const row = ({ head, sha, author: _, ...p }: FakePull, ref: string, base: string) => ({
 				...p,
 				html_url: `https://github.com/${at}/widget/pull/${p.number}`,
 				head: { ref, repo: { full_name: head ?? "acme/widget" }, ...(sha === undefined ? {} : { sha }) },
@@ -141,8 +148,14 @@ export function onGitHub(
 			writes.attestedIn.push(`${attested[1]}/widget`);
 			return json({}, 201);
 		}
-		if (patched && (init?.method ?? "GET") === "GET")
-			return json({ body: holding.find((p) => p.number === Number(patched[1]))!.body });
+		if (patched && (init?.method ?? "GET") === "GET") {
+			const pull = holding.find((p) => p.number === Number(patched[1]))!;
+			return json({
+				body: pull.body,
+				user: { login: pull.author?.login ?? "acme", type: "User" },
+				author_association: pull.author?.association ?? "OWNER",
+			});
+		}
 		throw new Error(`unexpected ${init?.method ?? "GET"} ${url.pathname}`);
 	});
 	return writes;
