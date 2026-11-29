@@ -2001,7 +2001,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when the latest writer or a model that cannot run passes the first seat to another CLI, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
-				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}. ` +
+				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size or --accept, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. ` +
 				"The reviewer reaches its model as the user's own CLI " +
 				"does: Claude Code keeps ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, and its cloud providers' " +
 				"CLAUDE_CODE_USE_* switches and settings, and Codex keeps CODEX_CA_CERTIFICATE and sends its requests to " +
@@ -2347,7 +2347,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"such as fix the packaging only, and the advisor says whether its recommendation goes past it. The " +
 				"verdict is advice for the maintainer's pick: it closes no PR and accepts no finding.\n\n" +
 				"The advisor is the first model that can run on the PR's review level, as quest review holds it, or the " +
-				"level its size gives at medium risk until a review ran or when the branch has no PR: " +
+				"level its size gives at medium risk until a review ran or when the branch has no PR, sized as quest review sizes it, planned quests included: " +
 				`${advisorLevels}. One that is not installed, logged out, at its ` +
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
 				"not fit the schema, and the output names each in a skipped line. A quarter of PRs, hashed from " +

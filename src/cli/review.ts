@@ -36,6 +36,10 @@ import {
 	matches,
 	PLANS,
 	RISK_FILE,
+	type Doc,
+	holds as epicHolds,
+	isQuest,
+	permanent,
 	SIZES,
 	type Size,
 	TIERS,
@@ -476,6 +480,97 @@ export function reviewSize(
 	}
 	if (recorded !== null) return { size: recorded, from: "## Models" };
 	return { size: DEFAULT_SIZE, from: "default" };
+}
+
+/** The sections that hold a quest's plan; a change to any other, such as `quest check --fix`'s, plans nothing new. */
+const PLAN_SECTIONS = ["Goal", "Plan"];
+
+/**
+ * A quest's planned text: its title and the lines of its `## Goal` and `## Plan` sections, with every link's target
+ * dropped, since `quest mv` rewrites links without changing any plan.
+ */
+function plannedText(doc: Doc, text: string): string {
+	const lines = text.replace(/\]\([^)\s]*\)/g, "]()").split("\n");
+	const sections = doc.headings.flatMap((heading, i) =>
+		PLAN_SECTIONS.includes(heading.text)
+			? [
+					lines
+						.slice(heading.line, (doc.headings[i + 1]?.line ?? lines.length + 1) - 1)
+						.join("\n")
+						.trim(),
+				]
+			: [],
+	);
+	return JSON.stringify([doc.title?.text ?? null, ...sections]);
+}
+
+/** The largest of `sizes`, or null when none is set. */
+function largest(sizes: readonly (Size | null)[]): Size | null {
+	return sizes.reduce<Size | null>(
+		(max, each) => (each !== null && (max === null || SIZES.indexOf(each) > SIZES.indexOf(max)) ? each : max),
+		null,
+	);
+}
+
+/**
+ * The largest size among the leaf quests `mergeBase..head` adds or whose title, goal, or plan it edits, each at the
+ * larger of its two sides so the change cannot lower its own review, or null when it plans none. Epics, which carry no
+ * size, and deleted quests count for nothing. The paths are read as a model reads the diff, from the merge base, so a
+ * base that moved past it shows nothing the change did not do.
+ */
+export function plannedSize(root: string, change: Pick<Change, "mergeBase" | "head" | "empty">): Sized | null {
+	const { mergeBase, head, empty } = change;
+	// Renames found, so a moved quest compares with its old path, as `quest mv` moves it, rather than reading as new.
+	const fields = modelDiff(root, empty, [
+		"--name-status",
+		"--find-renames",
+		"-z",
+		`${mergeBase}..${head}`,
+		"--",
+		PLANS,
+	])
+		.split("\0")
+		.filter(Boolean);
+	const quests = git(root, ["ls-tree", "-r", "--name-only", "-z", head, "--", PLANS])
+		.split("\0")
+		.filter((path) => path !== "" && isQuest(path));
+	const counted: { path: string; size: Size }[] = [];
+	for (let i = 0; i + 1 < fields.length;) {
+		const status = fields[i]!;
+		const renamed = status.startsWith("R");
+		const from = fields[i + 1]!;
+		const path = renamed ? fields[i + 2]! : from;
+		i += renamed ? 3 : 2;
+		if (status === "D" || !matches(PLANS, path) || !isQuest(path)) continue;
+		// An epic holds another quest; a README whose children all merged is a leaf like any other.
+		if (permanent(path) || quests.some((each) => epicHolds(path, each))) continue;
+		const text = show(root, head, path);
+		const doc = parse(path, text);
+		const before = status === "A" || !isQuest(from) ? null : show(root, mergeBase, from);
+		const was = before === null ? null : parse(from, before);
+		if (was !== null && plannedText(was, before!) === plannedText(doc, text)) continue;
+		const size = largest([questSize(doc), was === null ? null : questSize(was)]);
+		if (size !== null) counted.push({ path, size });
+	}
+	const size = largest(counted.map((each) => each.size));
+	if (size === null) return null;
+	return {
+		size,
+		from: counted.length === 1 ? `planned (${counted[0]!.path})` : `planned (${counted.length} quests)`,
+	};
+}
+
+/** A resolved size and where it came from. */
+export type Sized = { size: Size; from: string };
+
+/**
+ * `sized` lifted to the largest quest the change plans, unless `--size` named it, since agents start a plan without a
+ * person reading it, so it needs the review its own work would get.
+ */
+export function floorPlanned(root: string, sized: Sized, change: Pick<Change, "mergeBase" | "head" | "empty">): Sized {
+	if (sized.from === "--size") return sized;
+	const planned = plannedSize(root, change);
+	return planned !== null && SIZES.indexOf(planned.size) > SIZES.indexOf(sized.size) ? planned : sized;
 }
 
 /**
@@ -1205,7 +1300,7 @@ export function codexFlags(context: Context): string[] {
 }
 
 /** The empty tree in `root`'s object format, whose attributes are none. */
-const emptyTree = (root: string) => git(root, ["hash-object", "-t", "tree", "--stdin"], "");
+export const emptyTree = (root: string) => git(root, ["hash-object", "-t", "tree", "--stdin"], "");
 
 /** The agent every Antigravity turn runs as, which its workspace defines. */
 const AGY_AGENT = "quest-advisor";
@@ -3418,7 +3513,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// The PR's own record names its size and implementers, so the author passes neither as a flag.
 	const needed = options.size === undefined || (options.exclude ?? []).length === 0;
 	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
-	const sized = reviewSize(
+	const resolved = reviewSize(
 		root,
 		baseSha,
 		options.sizeBranch ?? branch,
@@ -3484,6 +3579,16 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
 	const levelAt = (size: Size, tier: Tier) => higher(reviewLevel(size, tier), floor);
 
+	let mergeBase: string;
+	try {
+		mergeBase = git(root, ["merge-base", baseSha, head]);
+	} catch {
+		throw new ReviewInputError(`HEAD shares no history with ${baseRef}`);
+	}
+	const change: Change = { base: baseRef, mergeBase, head, empty: emptyTree(root) };
+	// Accepting keeps the sizes its rounds saved, which already hold the planned floor, and reads no diff.
+	const sized = options.accept === undefined ? floorPlanned(root, resolved, change) : resolved;
+
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
 	// are checked before the classifier spends a turn, at the medium tier's level, or another tier's when only it can
 	// seat enough reviewers.
@@ -3501,13 +3606,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		plan(fill(usable.ladder, usable.explore, (entry) => !avoided(entry)));
 	}
 
-	let mergeBase: string;
-	try {
-		mergeBase = git(root, ["merge-base", baseSha, head]);
-	} catch {
-		throw new ReviewInputError(`HEAD shares no history with ${baseRef}`);
-	}
-	const change: Change = { base: baseRef, mergeBase, head, empty: emptyTree(root) };
 	// Both sides of a rename, so moving a file out of a high path, a class's scope, or an instructed directory counts,
 	// and every submodule update, whatever the local config hides.
 	const changed = git(root, [
@@ -3605,11 +3703,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			);
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
 		// accepted with a smaller default size that skips a seat it requires.
-		const acceptSize = last.reduce<Size>(
-			(max, round) => (SIZES.indexOf(round.size) > SIZES.indexOf(max) ? round.size : max),
-			sized.size,
+		// Reported too, since the rounds were reviewed at it, as at a planned size this run does not read.
+		const acceptSized = last.reduce<Sized>(
+			(max, round) =>
+				SIZES.indexOf(round.size) > SIZES.indexOf(max.size) ? { size: round.size, from: round.sizeFrom } : max,
+			sized,
 		);
-		const needed = levelAt(acceptSize, risk.tier);
+		const needed = levelAt(acceptSized.size, risk.tier);
 		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
 			(seat) => !last.some((round) => round.seat === seat),
 		);
@@ -3676,7 +3776,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			branch,
 			head,
 			base,
-			sized,
+			sized: acceptSized,
 			...(pull && { pull }),
 			accepted: options.accept,
 			outcomes,

@@ -2097,7 +2097,13 @@ exiting 3 with each one's error. A reviewer `--harness`, `--model`, or
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
 the `Size:` line of the `## Models` record in its open PR's body, and a PR with
-neither gets M's reviewers. `--size` overrides both. The first reviewer whose
+neither gets M's reviewers. A change that plans work is raised to the largest
+size among the leaf quests it adds or whose title, `## Goal`, or `## Plan` it
+edits, each at the larger of its sizes on the merge base and the head, so an S
+PR that adds an XL follow-up is reviewed at XL, and the report's `size` line
+says `planned`; edits to other sections, deleted quests, and epics count for
+nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
+them. The first reviewer whose
 model is not weaker than the latest writer's reviews, which may be the writer's
 own model: only Sonnet is weaker, than every other model, so no list names
 it. The record's last `Implementer:` line
@@ -2488,7 +2494,7 @@ packaging only", and the advisor says whether its recommendation goes past it.
 One model advises, chosen by the PR's review level: its size, one step down
 for low risk, one up for high risk, and held at the level its reviews reached
 (a stall's step-up, once it lands, included). Before any review, or with no PR, the level is
-its size's at medium risk, the size `quest review` reads. The first model that
+its size's at medium risk, the size `quest review` reads, planned quests included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
 limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
