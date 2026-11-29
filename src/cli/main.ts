@@ -2374,7 +2374,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--limit <text>", "An explicit limit the request you work on states, such as fix the packaging only")
 		.addOption(
 			new Option("--harness <name>", "The only advisor to ask, at the PR's level").choices([
-				...new Set(ADVICE.M.models.map((e) => e.harness)),
+				...new Set(LEVELS.flatMap((level) => ADVICE[level].models.map((e) => e.harness))),
 			]),
 		)
 		.option("--model <model>", "Model --harness's advisor runs instead")

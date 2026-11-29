@@ -2445,7 +2445,7 @@ packaging only", and the advisor says whether its recommendation goes past it.
 
 One model advises, chosen by the PR's review level: its size, one step down
 for low risk, one up for high risk, and held at the level its reviews reached
-(a stall's step-up included). Before any review, or with no PR, the level is
+(a stall's step-up, once it lands, included). Before any review, or with no PR, the level is
 its size's at medium risk, the size `quest review` reads. The first model that
 can run answers, past any that is not installed, logged out, at its usage
 limit, or unable to run sandboxed on this host, each named in a `skipped` line:

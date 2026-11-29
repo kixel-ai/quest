@@ -113,7 +113,7 @@ const EXPLORED = 64;
  * Whether ladder `name` skips its first model for `key`, the work's identity: a quarter of keys, the first byte of
  * `sha256("<name>:<key>")` below 64, so the draw holds across rounds, restarts, and hosts and each ladder draws apart
  * from the others. It only gives the later models samples: readouts credit each result to the model that ran, so no
- * field goes on the wire. Reviews key on the PR, as `owner/repo#number`; writers on the quest's path, as
+ * field goes on the wire. Reviews and advice key on the PR, as `owner/repo#number`; writers on the quest's path, as
  * `quest/m0/foo.md`.
  */
 export const explores = (name: string, key: string): boolean =>

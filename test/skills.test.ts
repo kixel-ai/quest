@@ -160,7 +160,7 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	const advise = skill("advise")!;
 	expect(advise.description).toMatch(/Use only when the user asks/);
 	expect(advise.description).toMatch(/no skill or agent runs it on its own/);
-	expect(advise.body).not.toMatch(/next apply|next decide|--accept|--force/);
+	expect(advise.body).not.toMatch(/next apply|next decide|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(
 			/run `\/quest-advise` once|run `quest advise` once|apply(?:ing)? (?:its )?advice/,
@@ -179,7 +179,12 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advise` always beside another recommendation/);
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
+	expect(advise.body).toMatch(
+		/an accept pick runs `quest review --accept <reason>`, and only the user closes the PR on a drop/,
+	);
+	expect(advise.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
 	const run = skill("run")!.body;
+	expect(run).toMatch(/but not one at a review `next decide` or `checkpoint` stop, which is the user's decision/);
 	expect(run).toMatch(
 		/when the user answers a decision with `\/quest-advise`, run it inline and keep the decision open/,
 	);

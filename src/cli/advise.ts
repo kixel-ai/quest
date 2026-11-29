@@ -187,7 +187,8 @@ export function advisors(
 			throw new ReviewInputError("--model and --effort need --harness");
 		return ranked(ADVICE[level], explore);
 	}
-	const listed = ADVICE[level].models.find((entry) => entry.harness === options.harness)!;
+	const listed = ADVICE[level].models.find((entry) => entry.harness === options.harness);
+	if (listed === undefined) throw new ReviewInputError(`no ${options.harness} advisor at level ${level}`);
 	return [{ ...listed, model: options.model ?? listed.model, effort: options.effort ?? listed.effort }];
 }
 
