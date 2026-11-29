@@ -2547,7 +2547,7 @@ with the same outcomes and every session's spend, its advisor's included, counti
 each of its `Implementer:` lines names the same arm, cohort, harness, model,
 effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`.
 The writer skip reports by size and arm, `first` or `skip`, by intent to treat: every sized PR
-from a quest branch opened since 2026-11-29 counts in the arm its quest's path draws, whoever wrote it,
+from a quest branch opened since 2026-12-01 counts in the arm its quest's path draws, whoever wrote it,
 with the same outcomes and spend, beside how many its arm's own writers started. Each implementer also carries its
 writing sessions' cost on the merged PRs they were found on, so cost per merged
 PR divides by those PRs, not the ones no host reported: a PR's spend on a

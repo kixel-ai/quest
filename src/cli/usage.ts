@@ -3,6 +3,7 @@
 // named; quest ties each to a PR by the branches and repositories token-max exports for it.
 import { spawnSync } from "node:child_process";
 import {
+	branchQuest,
 	breakageKey,
 	type BreakageRecord,
 	handedBack,
@@ -1323,19 +1324,20 @@ function sessionsOn<Row extends { sessions: number; spend: Tokens }>(
 	}
 }
 
-/** The first day, UTC, whose quest PRs count in the writer skip's readout, the first after it shipped. */
-export const SKIP_SINCE = "2026-11-29";
+/**
+ * The first day, UTC, whose quest PRs count in the writer skip's readout: past the ladder's release, so a quest the
+ * old Claude-only ladder started never counts in the skip arm, at the cost of a day or two of quests left out.
+ */
+export const SKIP_SINCE = "2026-12-01";
 
 /** The models each writer skip arm runs: every size's first writer and advisor A/B entry, or the writers after it. */
-const skipWriters = (explore: boolean): Set<string> =>
-	new Set(
-		explore
-			? Object.values(WRITERS).flatMap((list) => list.slice(1).map((e) => e.model))
-			: [
-					...Object.values(WRITERS).map((list) => list[0]!.model),
-					...Object.values(ARMS).flatMap((arms) => ARM_NAMES.map((name) => arms[name].model)),
-				],
-	);
+const SKIP_WRITERS = {
+	first: new Set([
+		...Object.values(WRITERS).map((list) => list[0]!.model),
+		...Object.values(ARMS).flatMap((arms) => ARM_NAMES.map((name) => arms[name].model)),
+	]),
+	skip: new Set(Object.values(WRITERS).flatMap((list) => list.slice(1).map((e) => e.model))),
+};
 
 /**
  * The writer skip's rollup, by intent to treat: each sized quest PR opened on or after {@link SKIP_SINCE} counts in
@@ -1351,15 +1353,16 @@ function skipRows(pulls: PullRow[]): SkipRow[] {
 	const seen = new Map<SkipRow, Set<string>>();
 	const latest = tallied(drawn, () => true);
 	for (const each of drawn) {
-		const explore = explores("writer", `${each.branch}.md`);
+		const explore = explores("writer", branchQuest(each.branch));
 		const id = JSON.stringify([each.size, explore]);
 		let row = rows.get(id);
 		if (!row) {
 			row = { size: each.size!, explore, onArm: 0, ...noOutcomes(), sessions: 0, spend: zero() };
 			rows.set(id, row);
 		}
-		const first = each.implementers[0];
-		if (first && skipWriters(explore).has(first.model)) row.onArm++;
+		// An unread line may be the first, so only a PR whose every line reads tells who started it.
+		const first = each.unread.length === 0 ? each.implementers[0] : undefined;
+		if (first && SKIP_WRITERS[explore ? "skip" : "first"].has(first.model)) row.onArm++;
 		outcome(row, each, latest);
 		sessionsOn(row, seen, each);
 	}

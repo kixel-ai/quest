@@ -25,8 +25,8 @@ Each agent runs `/quest-start`; its `quest start` refusing a quest claimed since
 
 Start each on the first entry of its `models` that can run.
 When it has an `arm` and runs that first entry, its brief says to end its `Implementer:` line with the arm, its `cohort`, and the entry's `advisor` if any, as `(arm B, cohort advisor-2026-11, advisor claude-opus-5-5)`.
-Fall to the next only when `quest agent` reports its CLI missing or logged out, continuing in that checkout and claim PR.
-Wait out a usage limit instead, even with only the claim pushed: keep its worktree and session id to resume after the reset.
+Fall to the next, in that checkout and claim PR, only when `quest agent` reports its CLI missing, logged out, or unable to run on this host before anything beyond the claim is written.
+Otherwise wait out its usage limit or logout, keeping its worktree and session id to resume.
 Skip a quest whose list runs out, and report each harness's outage once, naming the writer skip when `explore` is true.
 When the list runs out after an agent pushed the claim but nothing beyond it, its checkout included, first release the claim with `quest start --release <quest>` from that checkout, so a later round or another coordinator starts it once a writer can run; it refuses with exit 3 once work was pushed, leaving the PR its writer's.
 
