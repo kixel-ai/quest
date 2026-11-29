@@ -101,8 +101,7 @@ export default async function setup(): Promise<(() => Promise<void>) | undefined
 			} catch (error) {
 				process.stderr.write(`cannot find the test scopes: ${error}\n`);
 			}
-			// Raised again once this listener is gone, the signal ends the run as it would have without
-			// it: a signal handler another library installs may swallow it.
+			// Raised again once this listener is gone, the signal ends the run as it would have without it.
 			setImmediate(() => process.kill(process.pid, signal));
 		});
 	}

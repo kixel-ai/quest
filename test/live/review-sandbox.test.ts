@@ -27,6 +27,12 @@ import { basename, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
+// A bare `bun test` discovers this file; refuse it, since it would spend real CLI usage.
+if (process.env.QUEST_LIVE !== "1")
+	throw new Error(
+		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
+	);
+
 import { type HarnessName, agentDirectory, privateDirectory, strippedEnvironment } from "../../src/cli/agent";
 import { advise } from "../../src/cli/advise";
 import { DEFAULT_SIZE, REVIEWS, reviewLevel } from "../../src/cli/models";

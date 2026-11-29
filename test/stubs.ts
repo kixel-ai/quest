@@ -1,5 +1,5 @@
-// Vitest's `vi.stubEnv`, `vi.stubGlobal`, `vi.waitFor`, and `vi.mocked`, which `bun:test`'s `vi` lacks. A test undoes its stubs
-// with `unstubAllEnvs` and `unstubAllGlobals`, as it did under Vitest.
+// Environment and global stubs, `waitFor`, and `mocked` for the tests, which `bun:test`'s `vi` lacks. A test undoes
+// its stubs with `unstubAllEnvs` and `unstubAllGlobals`.
 
 import type { Mock } from "bun:test";
 
