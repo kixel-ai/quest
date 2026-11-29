@@ -16,7 +16,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan` closing the `/quest-run` on the mo
 
 Reproduce each first, such as under CPU contention with `quest gate`, then fix the cause. Leads, unconfirmed:
 
-- ENODEV: the gate releases the cgroup's holder (`hold?.destroy()`) before `kill(group)`. If systemd removes the emptied scope in between, the write fails on a cgroup that no longer exists, and the run fails as `Retained`. A cgroup systemd removed held no process, so that case is a stop, not a failure.
+- ENODEV: `kill()` already ignores `ENOENT` and `ENODEV` once the cgroup's directory is gone, but rethrows them while it still exists (`src/cli/supervise.ts`), and the gate wraps that as `Retained`. The gate releases the cgroup's holder (`hold?.destroy()`) before `kill(group)`, so systemd may be removing the emptied scope while the gate writes: the write fails before the directory disappears. A cgroup mid-removal holds no process, so that case is a stop, not a failure. Reproduce it before relying on this; another step in that `try`, such as `vacated()` or `emptied()`, may be what threw.
 - Exit 0: `descendant()` spawns `sleep` before the test's `trap '' TERM`, so the SIGTERM kills `sleep`. A bare `wait` then returns 0, and the shell can exit 0 by itself before the SIGKILL lands. If so, the command doesn't ignore the request as the test means it to; the test is wrong, not the gate.
 
 Name the PR that introduced each cause under `## Caused by` once blame confirms it. The tests date from [#261](https://github.com/kixel-ai/quest/pull/261) and [#685](https://github.com/kixel-ai/quest/pull/685), and the stop path last changed in [#830](https://github.com/kixel-ai/quest/pull/830).
