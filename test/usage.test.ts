@@ -1818,6 +1818,10 @@ describe("usage", () => {
 					exported(THREAD, "gpt-6.2-sol", "high", 1, changes),
 					exported(BOTH, "gpt-6.2-sol", "high", 2, mixed),
 					exported(OWNED, "gpt-6.2-sol", "high", 3, mixed),
+					exported(GONE, "gpt-6.2-sol", "high", 1, {
+						...changes,
+						repositories: ["https://github.com/acme/proj.git", "https://kixel.quest/acme/sandbox.git"],
+					}),
 					exported(HELPER, "gpt-6.2-sol", "high", 4, {
 						...mixed,
 						repositories: null,
@@ -1870,6 +1874,7 @@ describe("usage", () => {
 			expect(report.pulls.find((row) => row.number === 42)!.sessions.map((session) => session.session)).toEqual([
 				THREAD,
 				OWNED,
+				GONE,
 			]);
 			expect(report.unattributed).toMatchObject({ sessions: 2, cost: 6 });
 		},

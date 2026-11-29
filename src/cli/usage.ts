@@ -899,7 +899,7 @@ function attribute(
 	evidence: Session[],
 	pulls: Pull[],
 	pins: Pins | undefined,
-	hostedHistoryUnavailable: boolean,
+	missingHostedRepository: string | undefined,
 ) {
 	const branches = byBranch(pulls);
 	const own = new Map<Session, Pull>();
@@ -915,8 +915,8 @@ function attribute(
 		const known = owned(session);
 		// A GitHub PR that matches the branch may have a hosted counterpart missing from this report's history.
 		if (
-			hostedHistoryUnavailable &&
-			known?.some((name) => name.includes("://")) &&
+			missingHostedRepository !== undefined &&
+			known?.includes(missingHostedRepository) &&
 			known.some((name) => !name.includes("://"))
 		) {
 			ambiguous.add(session);
@@ -961,8 +961,8 @@ export interface RecordSources {
 	evidence: Session[];
 	/** The repository's PRs in the window. */
 	pulls: Pull[];
-	/** Whether paired hosted PRs are missing from the report's history. */
-	hostedHistoryUnavailable?: boolean;
+	/** The paired hosted repository URL when its PR history is unavailable. */
+	missingHostedRepository?: string;
 	/** The waits logged on this host. */
 	waits: LoggedWait[];
 	/** The shell calls sampled on this host. */
@@ -987,7 +987,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 	return buildRecords({
 		repository,
 		sessions,
-		...attribute(sessions, evidence, pulls, pins, sources.hostedHistoryUnavailable ?? false),
+		...attribute(sessions, evidence, pulls, pins, sources.missingHostedRepository),
 		pins,
 		reviewers,
 		classifiers,
@@ -1493,6 +1493,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const { client, repository } = up.github;
 	const forge = deps.hosted();
 	const { hostedBase } = deps;
+	const hostedHead = `${hostedBase}/${key(repository)}`;
 	const since = new Date(`${options.since}T00:00:00`).getTime();
 	const branch = options.quest === undefined ? undefined : questBranch(options.quest);
 	const narrowed = options.pr !== undefined || branch !== undefined;
@@ -1518,11 +1519,10 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const hostedPulls =
 		forge &&
 		(await supplement(async () => {
-			const head = `${hostedBase}/${key(repository)}`;
 			const history = new Map<string, Pull>();
 			for await (const found of forge.updatedPulls(repository, since)) {
 				if (typeof found.number !== "string" || history.has(found.number)) continue;
-				history.set(found.number, { ...found, title: "", draft: false, repository: head });
+				history.set(found.number, { ...found, title: "", draft: false, repository: hostedHead });
 			}
 			for (const pull of history.values()) {
 				if (!selected(pull)) continue;
@@ -1569,7 +1569,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			pins: await currentPins(current, advised.pins, all),
 			evidence: exported,
 			pulls: all,
-			hostedHistoryUnavailable: hostedPulls === null,
+			missingHostedRepository: hostedPulls === null ? hostedHead : undefined,
 			waits: deps.waits(since),
 			calls: deps.calls(since),
 			since,
