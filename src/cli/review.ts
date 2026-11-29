@@ -4468,7 +4468,7 @@ export function nextStep(rounds: Round[]): string {
 			? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"
 			: "next done: no findings remain on this head";
 	if (rounds.some((round) => round.findings.length > 0 && round.round >= 3))
-		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advise, as /quest-review describes";
+		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes";
 	return "next respond: fix each finding as its body recommends, or refute it with evidence the reviewer cannot rebut, commit, rerun the checks, push, then run the next round with --responses, one response per finding by its number";
 }
 

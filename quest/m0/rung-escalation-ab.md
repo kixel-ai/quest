@@ -15,7 +15,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + adopting Fable's
 Decided 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder above:
 
 - Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up for a stall, at most `XXL`, so Arm A steps `+1` level and the ceiling is `XXL` (Astra `xhigh` + Fable `high` + Neon `high`) (rejected: the 0–6 `(size + risk)` rung numbering). Wire fields follow [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006): `escalation.startingLevel`/`escalatedLevel`.
-- Stalls step up once, then ask? ✅ Arm A steps up one level on the first stall; a stall after that step, or any stall at `XXL`, hands back to the maintainer with `/quest-advise` offered. Climbing further waits until this A/B shows stepping up pays (rejected: stepping up on every stall until `XXL`).
+- Stalls step up once, then ask? ✅ Arm A steps up one level on the first stall; a stall after that step, or any stall at `XXL`, hands back to the maintainer with `/quest-advice` offered. Climbing further waits until this A/B shows stepping up pays (rejected: stepping up on every stall until `XXL`).
 
 Agent's choices, for the implementer to revisit:
 
@@ -25,8 +25,8 @@ Agent's choices, for the implementer to revisit:
   - **Minimum sample & stop date:** pool across starting levels `XXS`–`XL` for the primary readout with a minimum of **100 enrolled stalled PRs per arm** (enough to detect a ~20 percentage-point difference in autonomous resolution rate at 80% power near a 50% baseline; or ~170/arm if tightening to 15pp) OR a **30-day stop date** after enrollment begins — whichever comes first — reporting weekly PR and stall counts per starting level so thin cells are explicit and starting-level breakdowns stay a secondary cut.
 - **Wire recording:** Record `escalation: { cohort, arm, startingLevel, escalatedLevel }` on `ReviewRun` using the consolidated `quest/core` schema ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006)).
 - **Arm behavior:**
-  - In Arm A, stepping up `+1` level runs the stronger level's seats on the stalled head (giving new seats a baseline round and passing any dispute + refutation explicitly for arbitration, never lowering any seat already run, as [stall detection](/quest/m0/advise-stop.md)'s level floor keeps a carried-over model at the higher of its two efforts). If the escalated level stalls, hand back to the maintainer with the escalated level's findings and a `/quest-advise` option.
-  - In Arm B, a stall hands straight back to the maintainer with the open findings/dispute and a `/quest-advise` option.
+  - In Arm A, stepping up `+1` level runs the stronger level's seats on the stalled head (giving new seats a baseline round and passing any dispute + refutation explicitly for arbitration, never lowering any seat already run, as [stall detection](/quest/m0/advise-stop.md)'s level floor keeps a carried-over model at the higher of its two efforts). If the escalated level stalls, hand back to the maintainer with the escalated level's findings and a `/quest-advice` option.
+  - In Arm B, a stall hands straight back to the maintainer with the open findings/dispute and a `/quest-advice` option.
 
 Tests: deterministic per-PR arm draw independent of head/host changes; Arm A steps up `+1` level on first stall (on levels `XXS`–`XL`) and hands back if the escalated level stalls; Arm B hands back immediately on first stall; stalls at `XXL` and clean non-stalling PRs are not enrolled; `quest usage` reports pooled primary-metric readout, sample progress toward 100/arm and 30-day stop, weekly stall counts per level, and secondary per-starting-level cuts.
 
