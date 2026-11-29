@@ -119,8 +119,8 @@ const EXPLORED = 64;
 export const explores = (name: string, key: string): boolean =>
 	createHash("sha256").update(`${name}:${key}`).digest()[0]! < EXPLORED;
 
-/** `ladder`'s models in the order they take its seats: the first moved last when the PR `explore`s, so it runs only in place of a model that cannot. */
-export const ranked = (ladder: Ladder, explore: boolean): Asked[] =>
+/** `ladder`'s models in the order they take its seats: the first moved last when the work `explore`s, so it runs only in place of a model that cannot. */
+export const ranked = <T>(ladder: { models: readonly T[] }, explore: boolean): T[] =>
 	explore ? [...ladder.models.slice(1), ladder.models[0]!] : [...ladder.models];
 
 /** The first of `ladder`'s models `runs` allows, in {@link ranked} order, up to its seats; fewer when too few can run. */
@@ -193,8 +193,9 @@ export const sameEntry = (a: Model, b: Model): boolean =>
 /**
  * The writers that start quest `doc`, ranked, its writer A/B arm and cohort, and whether it `explore`s, skipping its
  * size's first writer: a quarter of quests, hashed from the path by {@link explores}, so a restart or respawn draws
- * the same. An exploring quest runs only the writers after the first and never falls back to Claude, so its arm stays
- * clean; it leaves the advisor A/B, so no quest sits in both. Otherwise a quest whose size runs an advisor arm starts
+ * the same. An exploring quest ranks the writers with the first last ({@link ranked}), so it starts on Sol and falls to
+ * Claude only where Sol cannot run; readouts credit it to the writer that ran. It leaves the advisor A/B, so the
+ * advisor readout never counts a quest Sol wrote. Otherwise a quest whose size runs an advisor arm starts
  * on the arm's entry, then the size's list without it, so an arm whose advisor cannot run falls to the size's own
  * writer; that arm also hashes the path. A `Maintainer:` decision or prose wait leaves it a decision to settle, so it
  * runs the next size's list and no advisor arm, which keeps each arm at its PR's size; an action is only a step for
@@ -212,7 +213,7 @@ export function questWriters(doc: Doc): {
 	const explore = explores("writer", doc.path);
 	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
 	const at = decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
-	if (explore) return { arm: null, cohort: null, explore, models: WRITERS[at].slice(1) };
+	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[at] }, explore) };
 	const arms = decision ? undefined : ARMS[sized];
 	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[at] };
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;

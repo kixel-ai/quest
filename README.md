@@ -1921,16 +1921,15 @@ XL. `/quest-run` starts a quest on the first entry that can run, and falls
 to the next only when its CLI is missing or logged out; a writer at its usage
 limit is waited out, since the model that starts a PR writes all of it.
 
-A quarter of quests skip their size's first writer, to measure Sol against
-Claude: a quest explores when the first byte of
+A quarter of quests skip their size's first writer, to give Sol samples
+against Claude: a quest explores when the first byte of
 `sha256("writer:<path>")`, its path such as `quest/m0/foo.md`, is below 64, so
-a restart or respawn draws the same, and `quest usage` recomputes the arm from
-the PR's branch. `quest unblocked --json` marks it `explore: true` and lists
-only the writers after the first, so it never falls back to Claude; where Codex
-cannot run, its start is an outage of the skip arm, and the quest waits for a
-host or session that can run Sol. An exploring quest with a decision open runs
-the next size's Sol. It runs no writer A/B arm, so neither readout mixes Sol's
-quests with Claude's.
+a restart or respawn draws the same. `quest unblocked --json` marks it
+`explore: true` and lists the writers with the first last, so it starts on Sol
+and falls to Claude like any quest where Codex cannot run. An exploring quest
+with a decision open runs the next size's list the same way. It runs no writer
+A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
+each quest to the writer that ran, as it does every other.
 
 While the writer A/B runs, every size's quests split 50/50 between two arms,
 to measure whether Claude Code's advisor tool, a stronger model the writer
@@ -2567,9 +2566,7 @@ counts as unreviewed. An `Implementer:` line's own size, as
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
 each of its `Implementer:` lines names the same arm, cohort, harness, model,
 effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`.
-The writer skip reports by size and arm, `first` or `skip`, by intent to treat: every sized PR
-from a quest branch opened since 2026-12-01 counts in the arm its quest's path draws, whoever wrote it,
-with the same outcomes and spend, beside how many its arm's own writers started. Each implementer also carries its
+Each implementer also carries its
 writing sessions' cost on the merged PRs they were found on, so cost per merged
 PR divides by those PRs, not the ones no host reported: a PR's spend on a
 model goes to its line of that model or the line it advises, whose tokens

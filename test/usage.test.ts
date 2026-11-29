@@ -1583,62 +1583,30 @@ describe("usage", () => {
 		);
 	});
 
-	test("rolls up the writer skip by the arm each quest's path draws, whoever wrote it", async () => {
-		const sized = (number: number, branch: string, created: string, ...lines: string[]) =>
-			pr(number, branch, ["## Models", "", ...lines, ""].join("\n"), created, {
-				updated_at: "2026-12-03T00:00:00Z",
-			});
-		// sha256("writer:quest/m0/w5.md") opens with 0x3f and w9's with 0x4f, both below 64; w1's and w2's are not.
-		const { root, deps, sessions } = setup({
-			pulls: [
-				sized(
-					40,
-					"quest/m0/w1",
-					"2026-12-02T00:00:00Z",
-					"- Size: M",
-					"- Implementer: Claude Code, claude-opus-5-5, high effort",
-				),
-				// A fallthrough to Sol still counts in the arm its path drew.
-				sized(
-					41,
-					"quest/m0/w2",
-					"2026-12-02T00:00:00Z",
-					"- Size: M",
-					"- Implementer: Codex, gpt-6.2-sol, xhigh effort",
-				),
-				sized(
-					42,
-					"quest/m0/w5",
-					"2026-12-02T00:00:00Z",
-					"- Size: M",
-					"- Implementer: Codex, gpt-6.2-sol, xhigh effort",
-				),
-				// Opened before the skip shipped, off a quest branch, or unsized: none is drawn.
-				sized(
-					43,
-					"quest/m0/w9",
-					"2026-11-30T00:00:00Z",
-					"- Size: M",
-					"- Implementer: Codex, gpt-6.2-sol, xhigh effort",
-				),
-				sized(
-					44,
-					"fix/w5",
-					"2026-12-02T00:00:00Z",
-					"- Size: M",
-					"- Implementer: Codex, gpt-6.2-sol, xhigh effort",
-				),
-				sized(45, "quest/m0/w9", "2026-12-02T00:00:00Z", "- Implementer: Codex, gpt-6.2-sol, xhigh effort"),
-			],
-		});
-		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
-		expect(report.skips.map((a) => [a.size, a.explore, a.pulls, a.onArm, a.merged])).toEqual([
-			["M", false, 2, 1, 2],
-			["M", true, 1, 1, 1],
-		]);
-		const text = usageLines(report).join("\n");
-		expect(text).toContain("Writer skip by size and arm, quest PRs opened since 2026-12-01:\n");
-		expect(text).toContain("   M  skip   1 PRs, 1 started on the arm's writers, 1 merged, ");
+	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {
+		const row = (pulls: ReturnType<typeof pr>[]) => async () => {
+			const { root, deps, sessions } = setup({ pulls });
+			const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
+			return {
+				report,
+				pulls:
+					report.accuracy.find((a) => a.size === "M" && a.model === "claude-opus-5-5" && a.effort === "high")
+						?.pulls ?? 0,
+			};
+		};
+		// sha256("writer:quest/m0/w5.md") opens with 0x3f, below 64, so w5 draws the skip; a Codex outage starts it on Claude.
+		const skipped = pr(
+			40,
+			"quest/m0/w5",
+			["## Models", "", "- Size: M", "- Implementer: Claude Code, claude-opus-5-5, high effort", ""].join("\n"),
+			"2026-12-02T00:00:00Z",
+			{ updated_at: "2026-12-03T00:00:00Z" },
+		);
+		const without = await row([])();
+		const withIt = await row([skipped])();
+		expect(withIt.pulls).toBe(without.pulls + 1);
+		expect(withIt.report).not.toHaveProperty("skips");
+		expect(usageLines(withIt.report).join("\n")).not.toContain("Writer skip");
 	});
 
 	test("a folded copy still names its directory's repository, and a session's gaps reach each model", async () => {

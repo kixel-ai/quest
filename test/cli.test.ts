@@ -249,7 +249,7 @@ test("unblocked routes a quest with a decision open one size up, and XL stays XL
 	expect(models(tree)).toEqual(["null null xhigh xhigh"]);
 });
 
-test("unblocked runs a quest whose path draws the writer skip on Sol alone, outside the advisor A/B", () => {
+test("unblocked ranks a quest whose path draws the writer skip with Sol first and Claude last, outside the advisor A/B", () => {
 	const quest = (tree: Tree) =>
 		JSON.parse(tree.run("unblocked", "--json").stdout).find(
 			(each: { path: string }) => each.path === "quest/m0/epic/six.md",
@@ -260,14 +260,20 @@ test("unblocked runs a quest whose path draws the writer skip on Sol alone, outs
 		arm: null,
 		cohort: null,
 		explore: true,
-		models: [{ harness: "codex", model: "gpt-6.2-sol", effort: "high" }],
+		models: [
+			{ harness: "codex", model: "gpt-6.2-sol", effort: "high" },
+			{ harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+		],
 	});
-	// A decision left open runs the next size's Sol, so the quest stays in the skip arm.
+	// A decision left open ranks the next size's list the same way.
 	tree.append("quest/m0/epic/six.md", "\n## Waiting\n\n- Maintainer: pick a name.\n");
 	expect(quest(tree)).toMatchObject({
 		arm: null,
 		explore: true,
-		models: [{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" }],
+		models: [
+			{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+			{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
+		],
 	});
 });
 
