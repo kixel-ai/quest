@@ -2752,9 +2752,9 @@ beside the writer's. A round that reuses its sessions runs no turn and queues no
 session queues it again, and its record replaces the earlier copy. A failure to queue is said on stderr and never fails the round.
 Each carries the PR the round recorded on, the branch it reviewed, and its role, classifier or reviewer, which the
 sender takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
-fork's included, as is a sub-agent it starts anywhere in that checkout, and a classifier whose reply was unusable is still
-counted as one. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
-on a stranger fork's of the same name.
+fork's included. A sub-agent goes with that review when the sender can identify its repository, and a classifier whose
+reply was unusable is still counted as one. A round that recorded on no PR is sent on a PR its branch heads in the
+checkout's own repository, never on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. `token-max` reads no
 `agy` or `grok` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
@@ -2794,8 +2794,9 @@ sessions were sent still goes with the next one, labels each session's new
 steps for its [time split](#time-splits), and posts
 `{"records": [...], "breakages": [...]}`, the breakages being those the merged
 PRs among them name under `## Caused by`, as `quest usage` reports them, with
-`Authorization: Bearer <token>`, one upload per repository, each
-queued session with its sub-agents, which stop without the hook naming them.
+`Authorization: Bearer <token>`, one upload per repository. The sender includes
+a queued session's sub-agents only when token-max provides evidence of their repository.
+The stop hook resolves Git aliases for the sessions it queues.
 Each upload is checked with `parseUpload` before it is posted. A successful response
 reports the accepted counts and any refusals and clears those sessions from the queue.
 A 401 or 403 stops uploads to that Kixel Quest until `quest login` signs in again.
