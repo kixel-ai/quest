@@ -47,7 +47,6 @@ Judge the diff against the class's rule before every `/quest-merge` run, and ask
 Ask about a high PR with every reviewer's results.
 
 Ask about every other PR in a question of its own that summarizes it and picks only the action, with `/quest-merge`'s pick prompt; none covers several PRs.
-A `/quest-advise` pick runs inline, as `/quest-merge` describes, and the PR is asked about again with its advice.
 Ask about each of its follow-ups in a question of its own beside it, as the guide's Creation section describes; the answers count only on a `/quest-merge` pick, and go in the brief of the `/quest-iterate` it dispatches.
 A blanket answer such as "use your recommendations" picks your recommended action for every PR in scope, `/quest-merge` included, and your recommended answer to each follow-up question.
 Merge only on the user's or the standing pick; skip or delete only on the user's. A skip stands until the user lifts it.
@@ -73,7 +72,7 @@ Rewrite a prose `Maintainer:` item that stays waiting as a decision or action.
 A `Maintainer (PC):` item needs the user at one of their computers: when the argument says they are away from one, such as `remote` or `on my phone`, read the waits with `--no-pc` and leave those items for a later session; when it says they are at one, such as `at my PC`, ask those first.
 For an action only the user can take, give the exact steps and the check you will run once they report it done; take any secret through the host's secret prompt.
 
-Settle a draft's items with its PR, naming cleared ones in its `/quest-iterate` brief.
+Settle a draft's items with its PR, naming cleared ones in its `/quest-iterate` brief; run a `/quest-advise` answer inline and keep the decision open.
 Remove a quest's cleared item, or its answered one after recording the answer and reason in its Plan as `Decided <date> (maintainer, /quest-run): ...`; delete a quest whose only purpose was that wait, recording why and any answer in the PR body's `## Decisions`.
 Make these edits in one draft PR on a `quest-run/<slug>` branch, run `quest check` on the edited tree, then dispatch `/quest-review` on it; it is then in scope like any PR.
 

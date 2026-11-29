@@ -647,7 +647,14 @@ export function reviewedLevel(
 	baseSha: string,
 	pull: PostedOn | undefined,
 ): Level | null {
-	const state = savedState(sessionFile(common, branch), undefined);
+	let state: State | undefined;
+	try {
+		state = savedState(sessionFile(common, branch), undefined);
+	} catch (error) {
+		// Its caller reads the rounds next, which words this for a command with no `--new`.
+		if (error instanceof ReviewInputError) return null;
+		throw error;
+	}
 	return state !== undefined && holds(root, state.floor, head, baseSha, pull) ? state.floor.level : null;
 }
 
@@ -2928,6 +2935,8 @@ export interface Question<T = unknown, E extends Asked = Model> {
 	task: string;
 	/** Filled with each turn's spend as it ends, so a caller still counts it when the question throws. */
 	spent?: Answer<unknown, E>["spent"];
+	/** Filled with each model that passed the question on and why, in the order they were asked, even when none answers. */
+	skipped?: Skip[];
 	/** Whether a turn that fails, as on a dropped connection, passes the question to the next model, as an unusable reply does. */
 	failover?: boolean;
 	/** The reply's value, throwing when it is unusable, which passes the question to the next model. */
@@ -2944,8 +2953,6 @@ export interface Answer<T = unknown, E extends Asked = Model> {
 	value: T;
 	usage: Omit<Usage, "turn"> | null;
 	spent: { entry: E; usage: Omit<Usage, "turn"> | null; session?: string }[];
-	/** The models asked before it that passed the question on, and why, in the order they were asked. */
-	skipped: Skip[];
 }
 
 /**
@@ -2973,7 +2980,7 @@ export async function ask<T, E extends Asked = Model>(
 			: `Read the change from these files, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`, ` +
 				`never a plain \`git diff\`, \`git show\`, or \`git log -p\`:${diffs.join("")}\n\n`;
 	const failures: (ReviewInputError | ReviewerUnavailableError)[] = [];
-	const skipped: Skip[] = [];
+	const skipped = question.skipped ?? [];
 	const spent = question.spent ?? [];
 	for (const entry of entries) {
 		let reply: Reply;
@@ -3033,7 +3040,7 @@ export async function ask<T, E extends Asked = Model>(
 			skipped.push({ ...entry, reason: "unusable reply" });
 			continue;
 		}
-		return { entry, session: reply.session!, value, usage, spent, skipped };
+		return { entry, session: reply.session!, value, usage, spent };
 	}
 	throw unanswered(failures, question, spent);
 }

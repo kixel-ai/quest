@@ -352,7 +352,6 @@ function fakeAsk(label = "writing", checkerFails?: "limited" | "unusable") {
 			value: question.parse({ ranges: [{ from: Number(from), to: Number(to), category: label }], note: "" }),
 			usage,
 			spent: [{ entry: entries[0]!, usage }],
-			skipped: [],
 		};
 	};
 	return { ask, asked };

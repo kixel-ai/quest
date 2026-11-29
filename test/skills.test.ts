@@ -168,6 +168,7 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	const merge = skill("merge")!.body;
 	expect(merge).toMatch(/one of `\/quest-merge`, `\/quest-advise`, skip, or delete/);
 	expect(merge).not.toMatch(/Rethink it/);
+	expect(merge).toMatch(/always offering `\/quest-merge` and `\/quest-advise` beside another recommendation/);
 	expect(merge).toMatch(/offer no bare `\/quest-iterate`/);
-	expect(skill("run")!.body).toMatch(/A `\/quest-advise` pick runs inline/);
+	expect(skill("run")!.body).toMatch(/run a `\/quest-advise` answer inline and keep the decision open/);
 });

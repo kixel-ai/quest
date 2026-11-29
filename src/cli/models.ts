@@ -138,6 +138,9 @@ export const CLASSIFIERS: readonly Model[] = [
 	sol("low"),
 ];
 
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };
+
 /**
  * The advice ladder: the one model `quest advise` asks for a fresh approach at each review level, ranked, so the first
  * that can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this
@@ -145,13 +148,13 @@ export const CLASSIFIERS: readonly Model[] = [
  * for less thought than M and up, which cost more to get wrong.
  */
 export const ADVICE: Record<Level, Ladder> = {
-	XXS: { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] },
-	XS: { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] },
-	S: { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] },
-	M: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
-	L: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
-	XL: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
-	XXL: { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] },
+	XXS: SMALL,
+	XS: SMALL,
+	S: SMALL,
+	M: LARGE,
+	L: LARGE,
+	XL: LARGE,
+	XXL: LARGE,
 };
 
 /**

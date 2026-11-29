@@ -35,7 +35,7 @@ Each round ends with a `next` line: follow it until a round of the head reports 
 A finding names a way someone is hurt and ends with the fix its reviewer recommends: make that fix, the smallest that settles it, unless you refute the finding. Do not answer a finding with a design of your own.
 Notes are yours to take or leave, and need no answer: take one only when it is plainly right and cheap.
 Refute a finding only with evidence the reviewer cannot rebut: a `path:line`, a command's output, or a recorded maintainer decision. That its scenario needs a host, user, or configuration the project does not have is such evidence, cited from where the project says so.
-A finding the reviewer keeps against such a refutation is a decision for the user: once they accept it, run `quest review --accept <their reason>` on the pushed head, which records the open findings as accepted and passes the head without another round; otherwise fix or refute it.
+A finding the reviewer keeps against such a refutation is a decision for the user, with `/quest-advise` among its choices: once they accept it, run `quest review --accept <their reason>` on the pushed head, which records the open findings as accepted and passes the head without another round; otherwise fix or refute it.
 Write each round's `--responses` file in the checkout's `.tmp/`.
 
 At a `next decide` line, which prints once a reviewer's third round still reports findings, stop: fix nothing more, change no approach, and run no further round. `quest status <pr>` prints a `checkpoint` line when the third round of an online reviewer the base requires does the same.
@@ -52,7 +52,7 @@ Push any commit not yet pushed, resolve each `duplicate` line `quest status <pr>
 
 Summarize the review, with its last round's score and rationale, any reviewer's recommended approach with your take on it, and CI from `quest status <pr>`.
 Name any decisions the review raised without answering them, then ask the user for the pick with `/quest-merge`'s prompt.
-Recommend `/quest-merge` when the PR is landable as it defines, or will be once fixed with no decision left for the user, such as failing checks or a required online reviewer's unaddressed findings, since `/quest-merge` runs `/quest-iterate` first; recommend `/quest-advise` when the review raised significant issues or decisions.
+Recommend `/quest-merge` when the PR is landable as it defines, or will be once fixed with no decision left for the user, such as failing checks or a required online reviewer's unaddressed findings, since `/quest-merge` runs `/quest-iterate` first; recommend `/quest-advise` only for a stalled or disputed PR; for significant issues or decisions, ask for the user's answers or fix instructions, which `/quest-iterate` then follows.
 
 While its required checks are still running, report that instead of asking; `/quest-run` asks once they finish.
 

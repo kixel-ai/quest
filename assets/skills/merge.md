@@ -43,6 +43,6 @@ A PR that left the queue unmerged shows why under `landing-stopped` in `quest st
 Never close a PR to unstick it, and never work around a refused merge; ask instead.
 
 Quote every `Agent:` entry of the PR's `## Decisions` in the pick prompt, never as a count.
-Ask the user for the pick with your recommended action, one of `/quest-merge`, `/quest-advise`, skip, or delete, plus "Explain it first".
+Ask the user for the pick with your recommended action, one of `/quest-merge`, `/quest-advise`, skip, or delete, always offering `/quest-merge` and `/quest-advise` beside another recommendation, plus "Explain it first".
 Their own answer, such as fix instructions, runs `/quest-iterate` with those instructions in its brief; offer no bare `/quest-iterate`.
 `/quest-advise` runs inline on the PR, with a question saying why the pick is stuck; report its advice and ask again without it, noting where its recommendation differs.

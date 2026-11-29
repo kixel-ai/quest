@@ -290,12 +290,14 @@ agyFakes("the PR's size, or its held review level, picks the advisor's effort", 
 	vi.stubEnv("FAKE_REPLY", undefined);
 	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	expect(await effort("## Models\n\n- Size: S\n")).toBe("high");
+	// The held level needs no size, so a record that names two breaks nothing.
+	expect(await effort("## Models\n\n- Size: S\n- Size: M\n")).toBe("high");
 	// The first PR merged; its remainder starts the same branch over from the base.
 	git(s.repo, "reset", "-q", "--hard", "origin/main");
 	write(s.repo, "src/lib.ts", "export const x = 3;\n");
 	git(s.repo, "commit", "-qam", "remainder");
 	expect(await effort("## Models\n\n- Size: S\n", 8)).toBe("medium");
-	// A branch with no PR takes its size at medium risk, defaulting to M.
+	// A branch with no PR takes its size at medium risk, defaulting to M, even after a review of the branch at L.
 	const none = await asked(s, {}, { pull: async () => null });
 	expect(none.advised.call).toMatchObject({ level: "M", explored: false });
 });
@@ -457,6 +459,12 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	const path = adviseFile(join(s.repo, ".git"), "feature");
 	const state = JSON.parse(readFileSync(path, "utf8"));
 	expect(state.calls.map((call: { advice: unknown }) => call.advice)).toEqual([null]);
+	// Each model that replied unusably is recorded as passed over, though none answered.
+	expect(state.calls[0].skipped.map((skip: { reason: string }) => skip.reason)).toEqual([
+		"unusable reply",
+		"unusable reply",
+		"unusable reply",
+	]);
 	// Every advisor ran, so it is a failure, not the usage error a corrupt state file is below.
 	expect((await quest("--root", s.repo, "advise", "stuck")).code).toBe(1);
 	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));

@@ -400,19 +400,27 @@ async function adviseLocked(
 	const head = git(root, ["rev-parse", "HEAD"]);
 	// An interrupt ends a lookup backing off from a rate limit at once, which releases the branch's lock.
 	const pull = await untilAborted(deps.pull(root, base.ref, branch), deps.signal);
-	// The PR's level as `quest review` holds it, else the one its size gives at medium risk, sized as a review sizes it.
+	// An open PR's level is the one `quest review` holds for it; before a review, or with no PR, the one its size gives at
+	// medium risk, sized as a review sizes it.
 	const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
-	const { size } = reviewSize(
-		root,
-		base.sha,
-		branch,
-		undefined,
-		recordedSize(pull === null ? null : recorded(pull.body), undefined),
-	);
-	const level = reviewedLevel(root, common, branch, head, base.sha, at) ?? reviewLevel(size, "medium");
+	const held = at === undefined ? null : reviewedLevel(root, common, branch, head, base.sha, at);
+	const level =
+		held ??
+		reviewLevel(
+			reviewSize(
+				root,
+				base.sha,
+				branch,
+				undefined,
+				recordedSize(pull === null ? null : recorded(pull.body), undefined),
+			).size,
+			"medium",
+		);
 	// Drawn from the PR, so every call and host of it asks the same models in the same order; no PR draws none.
 	const explore = at !== undefined && explores("advice", at);
 	const candidates = advisors(options, level, explore);
+	// Read before any advisor spends a turn, so unreadable history fails before it, and appended to once the turn ends.
+	const state = loadState(path, branch);
 	const mergeBase = git(root, ["merge-base", base.sha, head]);
 	const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])
 		.split("\0")
@@ -437,10 +445,12 @@ async function adviseLocked(
 	const start = now();
 	const spent: Answer<unknown, Asked>["spent"] = [];
 	let answer: Answer<Advice, Asked> | undefined;
+	const skipped: Skip[] = [];
 	let kept: Call | undefined;
 	try {
 		answer = await ask(candidates, {
 			spent,
+			skipped,
 			cwd: root,
 			dir,
 			env: deps.env,
@@ -475,14 +485,13 @@ async function adviseLocked(
 				head,
 				level,
 				explored: explore && options.harness === undefined,
-				skipped: answer?.skipped ?? [],
+				skipped,
 				limit: limit ?? null,
 				sessions,
 				advice: answer?.value ?? null,
 			};
-			const saved = loadState(path, branch);
-			saved.calls.push(call);
-			saveState(path, saved);
+			state.calls.push(call);
+			saveState(path, state);
 			kept = call;
 			for (const session of sessions)
 				deps.queue({

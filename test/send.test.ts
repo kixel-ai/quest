@@ -648,7 +648,6 @@ test("the sender labels each session's steps and sends its split; one no model c
 			value: question.parse({ ranges: [{ from: 0, to: 0, category: "writing" }], note: "" }),
 			usage,
 			spent: [{ entry: entries[0]!, usage }],
-			skipped: [],
 		};
 	};
 	await sendPass(deps);
