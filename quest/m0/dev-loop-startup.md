@@ -15,7 +15,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan`, follow-up from [kixel-ai/kixel.qu
 
 Known hotspots to measure first:
 
-- **Nix dev shell entry:** `nix develop --command true` measures ~1.2s warm on `kixel-ai/quest`; `nix/mk-flake.nix`'s `shellHook` walks up to `flake.nix` and hashes `flake.nix` + `flake.lock` on every shell entry; `quest run` evaluates the dev shell via `nix eval --json` on every cached run (and coordinate with [task-cache-environment.md](/quest/m0/ci/task-cache-environment.md)'s one-shot `nix develop --command env -0` capture if landed).
+- **Nix dev shell entry:** `nix develop --command true` measures ~1.2s warm on `kixel-ai/quest`; `nix/mk-flake.nix`'s `shellHook` walks up to `flake.nix` and hashes `flake.nix` + `flake.lock` on every shell entry; `quest run` evaluates the dev shell via `nix eval --json` and captures its environment once with `nix develop --command env -0` on every cached run.
 - **`quest worktree` setup (`src/cli/worktree.ts`, `src/cli/worktree-hook.ts`):** `derivedDefaults(main)` runs synchronous recursive JS `diskUsage()` over `main` and its `modules`, and `admit()` -> `usage(registry)` runs synchronous recursive `footprint(record.path)` (`diskUsage()`) over every registered worktree across all repositories while holding the global registry lock; `worktree-hook.ts` also runs multiple sequential `git` subprocesses on `WorktreeCreate` / `SessionStart`.
 
 Implementation notes:
@@ -27,5 +27,4 @@ Tests: unit and regression tests cover disk-budget capacity enforcement, free-sp
 
 ## Related
 
-- [A cached task pass covers the environment the task ran with](/quest/m0/ci/task-cache-environment.md) - addresses per-task `nix develop` startup inside `quest run`
 - [Speed up kixel-ai/quest's check and test loop](/quest/m0/fast-check/README.md) - cuts check and test runtime after startup

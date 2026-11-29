@@ -37,9 +37,11 @@ function write(dir: string, files: Record<string, string>): void {
 
 /**
  * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
- * runs its command in a dev shell and whose `eval` prints the derivation `$STUB_SHELL` and the JSON identity `$STUB_ID`
- * (default null) of the shell it enters, and a `cargo` whose `metadata` prints the
- * file `$STUB_METADATA` names, each logging its arguments.
+ * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session `TMPDIR`, a Cargo home of its own in the
+ * repository's `.git/cargo-home`, and `STUB_METADATA` (unless set, the repository's `.git/stub-metadata.json`), whose
+ * hook prints a line before the capture of its environment, and whose `eval` prints the derivation `$STUB_SHELL` of
+ * the shell it enters, and a `cargo` whose `metadata` prints the file `$STUB_METADATA` names, each logging its
+ * arguments.
  */
 function stubs(): { bin: string; log: string } {
 	const bin = tempDir();
@@ -50,10 +52,16 @@ function stubs(): { bin: string; log: string } {
 		join(bin, "nix"),
 		script(
 			[
-				`if [ "$1" = eval ]; then printf '{"drv":"%s","id":%s}' "\${STUB_SHELL:-/nix/store/stub-shell.drv}" "\${STUB_ID:-null}"; exit 0; fi`,
+				`if [ "$1" = eval ]; then printf '"%s"' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
+				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
+				// A dev shell that sets a flag of its own.
+				'export CARGO_HOME="$2/.git/cargo-home"',
+				// Its flags come from a file the repository does not track, as a hook may read them.
+				'flags=$(cat "$2/.git/stub-rustflags" 2>/dev/null || echo shell)',
 				"shift 3",
-				'IN_NIX_SHELL=impure exec "$@"',
+				'case "$*" in *quest-env*) echo "shell hook says hi" ;; esac',
+				'IN_NIX_SHELL=impure RUSTFLAGS="$flags" TMPDIR=/nix-shell.session exec "$@"',
 			].join("\n"),
 		),
 		{ mode: 0o755 },
@@ -664,7 +672,7 @@ test.if(posix)("a Cargo task runs once per crate, and reruns only the crates a c
 		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_CRATE"'\ncargo = true\n`,
 	});
 	const crates = { a: {}, b: { registry: { rand: "0.8.0" } }, c: { deps: ["a"] } };
-	const file = join(tempDir(), "metadata.json");
+	const file = join(dir, ".git", "stub-metadata.json");
 	writeFileSync(file, metadata(dir, crates));
 	const env = { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file };
 	const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
@@ -673,10 +681,9 @@ test.if(posix)("a Cargo task runs once per crate, and reruns only the crates a c
 	expect(first.code, first.stderr).toBe(0);
 	expect(ran(first)).toEqual(["test:a | testing a", "test:b | testing b", "test:c | testing c"]);
 	expect(first.stderr).toContain("quest: ran test:a (0.0s)\nquest: ran test:b (0.0s)\nquest: ran test:c (0.0s)\n");
-	// Cargo runs in the dev shell, whose hook may print first.
-	expect(first.log).toContain(
-		`nix develop ${dir} --command cargo metadata --locked --all-features --format-version 1`,
-	);
+	// Cargo runs once in the dev shell's captured environment, whose hook may print first.
+	expect(first.log.filter((line) => line.startsWith("nix develop"))).toEqual([expect.stringContaining("quest-env")]);
+	expect(first.log).toContain("cargo metadata --locked --all-features --format-version 1");
 
 	// An unchanged tree takes every pass.
 	const second = await go();
@@ -707,23 +714,17 @@ test.if(posix)("a Cargo task runs once per crate, and reruns only the crates a c
 	// Another dev shell reruns every crate.
 	expect(ran(await go({ STUB_SHELL: "/nix/store/other-shell.drv" }))).toHaveLength(3);
 
-	// An entered shell with the identity of the one `nix develop` enters now runs cargo and each crate directly.
-	const entered = { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir, STUB_ID: '"toolchain-1"' };
+	// Inside the entered dev shell, cargo and each keyed crate still run in the captured environment of the shell the
+	// digests name, entering it once; without the cache both run directly.
+	const entered = { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir };
 	const develops = (out: { log: string[] }) => out.log.filter((line) => line.startsWith("nix develop"));
 	write(dir, { "b/src/lib.rs": "fn b() { 1 }" });
-	const direct = await go({ ...entered, QUEST_DEV_SHELL_ID: "toolchain-1" });
-	expect(ran(direct)).toEqual(["test:b | testing b"]);
-	expect(develops(direct)).toEqual([]);
-	// One of another toolchain, as after an edit to a Nix file the flake imports, and one that is not
-	// `quest.lib.mkFlake`'s, which exports no identity, enter `nix develop` for cargo and each crate that runs.
-	const develop = [
-		`nix develop ${dir} --command cargo metadata --locked --all-features --format-version 1`,
-		`nix develop ${dir} --command bash -eo pipefail -c echo "testing $QUEST_CRATE"`,
-	];
-	write(dir, { "b/src/lib.rs": "fn b() { 2 }" });
-	expect(develops(await go({ ...entered, QUEST_DEV_SHELL_ID: "toolchain-0" }))).toEqual(develop);
-	write(dir, { "b/src/lib.rs": "fn b() { 3 }" });
-	expect(develops(await go({ ...entered, STUB_ID: "null" }))).toEqual(develop);
+	const inside = await go(entered);
+	expect(ran(inside)).toEqual(["test:b | testing b"]);
+	expect(develops(inside)).toEqual([expect.stringContaining("quest-env")]);
+	const uncached = await runIn(dir, { all: true, cache: false }, { ...env, ...entered });
+	expect(ran(uncached)).toHaveLength(3);
+	expect(develops(uncached)).toEqual([]);
 });
 
 test.if(posix)(
@@ -754,8 +755,8 @@ test.if(posix)(
 		write(dir, { "src/a": "2" });
 		expect(ran(await go())).toContain("test  | built");
 		expect(ran(await go({ cache: false }))).toContain("test  | built");
-		// Inside a dev shell with no identity matching the flake's, every Nix task, the build the cached task reads
-		// included, still runs in the shell the digests name.
+		// Inside the dev shell, the cached task and the build it reads still run in the captured environment of the
+		// shell the digests name, entering it once, while lint, which no digest keys, runs directly.
 		write(dir, { "src/a": "3" });
 		const inside = await runIn(
 			dir,
@@ -763,10 +764,8 @@ test.if(posix)(
 			{ ...env, IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir },
 		);
 		expect(ran(inside)).toContain("test  | built");
-		expect(inside.log.filter((line) => line.startsWith("nix develop")).sort()).toEqual([
-			`nix develop ${dir} --command bash -eo pipefail -c cat out/build; echo '<testsuites/>' > out/junit.xml`,
-			`nix develop ${dir} --command bash -eo pipefail -c echo linted`,
-			`nix develop ${dir} --command bash -eo pipefail -c mkdir -p out; echo built > out/build`,
+		expect(inside.log.filter((line) => line.startsWith("nix develop"))).toEqual([
+			expect.stringContaining("quest-env"),
 		]);
 
 		// A hit writes its recorded report where the task declares it, over whatever an earlier run left there.
@@ -777,6 +776,113 @@ test.if(posix)(
 		// A cache another user can write is refused, since every pass in it is trusted.
 		chmodSync(join(env.XDG_CACHE_HOME, "quest", "tasks"), 0o777);
 		await expect(go()).rejects.toThrow("must belong to this user and be writable by no one else");
+	},
+);
+
+test.if(posix)(
+	"a cached task and what it runs after see only the variables their digests key, and others keep the caller's",
+	async () => {
+		const show = (name: string) =>
+			`echo "${name} flags=$RUSTFLAGS profile=\${NEXTEST_PROFILE-unset} secret=\${SECRET-unset} token=\${TOKEN-unset} home=$HOME tmp=\${TMPDIR-unset}"`;
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": [
+				`[tasks.build]\ntier = "pr"\nrun = '${show("build")}'\n`,
+				`[tasks.test]\ntier = "pr"\nrun = '${show("test")}'\nafter = ["build"]\npass = ["TOKEN"]\n`,
+				`[tasks.lint]\ntier = "pr"\nrun = '${show("lint")}'\ncache = false\n`,
+			].join(""),
+		});
+		const home = tempDir();
+		const tmp = tempDir();
+		const env = { XDG_CACHE_HOME: tempDir(), HOME: home, TMPDIR: tmp, SECRET: "hidden", TOKEN: "t" };
+		const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
+		// The keyed tasks get the caller's TMPDIR, not the one the capture's `nix develop` session removed.
+		const session = "tmp=/nix-shell.session";
+		expect(ran(await go())).toEqual([
+			`build | build flags=shell profile=unset secret=unset token=unset home=${home} tmp=${tmp}`,
+			`lint  | lint flags=shell profile=unset secret=hidden token=t home=${home} ${session}`,
+			`test  | test flags=shell profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
+		]);
+		// Neither a variable the digest leaves out, a carried or passed one, nor a keyed one equal to the dev shell's,
+		// as an entered shell's own is, changes the digest, so the pass holds.
+		const other = { SECRET: "other", HOME: "/home/other", TOKEN: "u", RUSTFLAGS: "shell" };
+		expect(ran(await go(other))).toEqual([
+			`build | build flags=shell profile=unset secret=unset token=unset home=/home/other tmp=${tmp}`,
+			`lint  | lint flags=shell profile=unset secret=other token=u home=/home/other ${session}`,
+		]);
+		// A keyed one misses the pass recorded without it, and reaches both, even over the dev shell's own value.
+		for (const [name, value, flags, profile] of [
+			["NEXTEST_PROFILE", "ci", "shell", "ci"],
+			["RUSTFLAGS", "-D warnings", "-D warnings", "unset"],
+		] as const) {
+			const keyed = (task: string, secret: string, token: string) =>
+				`${task.padEnd(5)} | ${task} flags=${flags} profile=${profile} secret=${secret} token=${token} home=${home} tmp=${tmp}`;
+			const lint = `lint  | lint flags=shell profile=${profile} secret=hidden token=t home=${home} ${session}`;
+			expect(ran(await go({ [name]: value }))).toEqual([
+				keyed("build", "unset", "unset"),
+				lint,
+				keyed("test", "unset", "t"),
+			]);
+			expect((await go({ [name]: value })).stderr).toContain("quest: cached (hit) test\n");
+		}
+		// So does a flag the dev shell's hook reads from a file no digest names.
+		write(dir, { ".git/stub-rustflags": "-W unused" });
+		expect(ran(await go())).toContain(
+			`test  | test flags=-W unused profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
+		);
+		rmSync(join(dir, ".git", "stub-rustflags"));
+		// So does a Cargo configuration in the Cargo home the dev shell's hook sets, which Cargo reads, while one in the
+		// caller's home, which that Cargo home hides, changes nothing.
+		const config = join(dir, ".git", "cargo-home", "config.toml");
+		write(dir, { ".git/cargo-home/config.toml": "[build]\nrustflags = []\n" });
+		expect(ran(await go())).toContain(
+			`test  | test flags=shell profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
+		);
+		write(home, { ".cargo/config.toml": "[build]\nrustflags = []\n" });
+		expect((await go()).stderr).toContain("quest: cached (hit) test\n");
+		// One that cannot be read leaves the task uncached.
+		chmodSync(config, 0o000);
+		expect((await go()).stderr).toContain(
+			`quest: test is not cached, since it cannot read the Cargo configuration ${config}\n`,
+		);
+	},
+);
+
+test.if(posix)("a pass is not recorded when what a task it runs after reads changes as it runs", async () => {
+	const home = tempDir();
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			`[tasks.build]\ntier = "pr"\nrun = "echo built"\nenvironment = { CARGO_HOME = "${home}" }\n`,
+			`[tasks.test]\ntier = "pr"\nrun = "echo tested; echo '[build]' > ${home}/config.toml"\nafter = ["build"]\n`,
+		].join(""),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { all: true, cache: true }, env);
+	// test's own inputs hold, but build's Cargo configuration, which build's digest and so test's names, changed.
+	expect((await go()).stderr).toContain("quest: test is not cached, since its inputs changed while it ran\n");
+	expect((await go()).stderr).toContain("quest: test passed in");
+	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
+});
+
+test.if(posix)(
+	"a Cargo configuration the repository ignores, or in a passed Cargo home, is in the digest",
+	async () => {
+		const home = tempDir();
+		const dir = repository({
+			"flake.nix": "{}",
+			".gitignore": ".cargo/\n",
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n`,
+		});
+		const env = { XDG_CACHE_HOME: tempDir(), CARGO_HOME: home };
+		const go = async () => (await runIn(dir, { all: true, cache: true }, env)).stdout;
+		expect(await go()).toBe("test | tested\n");
+		expect(await go()).toBe("");
+		write(dir, { ".cargo/config.toml": "[build]\n" });
+		expect(await go()).toBe("test | tested\n");
+		write(home, { "config.toml": "[build]\n" });
+		expect(await go()).toBe("test | tested\n");
+		expect(await go()).toBe("");
 	},
 );
 
@@ -791,7 +897,7 @@ test.if(posix)("a crate that may build a path crate cargo metadata lists nowhere
 	// own crates only, resolves no b.
 	const output = JSON.parse(metadata(dir, { a: {} }));
 	output.packages[0].dependencies = [{ name: "b", kind: null, optional: true, path: `${dir}/b` }];
-	const file = join(tempDir(), "metadata.json");
+	const file = join(dir, ".git", "stub-metadata.json");
 	writeFileSync(file, JSON.stringify(output));
 	const env = { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file };
 	const first = await runIn(dir, { all: true, cache: true }, env);

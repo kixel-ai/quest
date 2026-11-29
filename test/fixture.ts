@@ -10,6 +10,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	watch,
 	writeFileSync,
@@ -80,9 +81,9 @@ export function onTestEnd(close: () => Promise<void>): void {
 	closers.push(close);
 }
 
-/** A fresh temporary directory, removed after the test. */
+/** A fresh temporary directory, removed after the test, by its real path as Git and Cargo name it. */
 export function tempDir(): string {
-	const dir = mkdtempSync(join(tmpdir(), "quest-test-"));
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "quest-test-")));
 	dirs.push(dir);
 	return dir;
 }
