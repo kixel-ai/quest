@@ -316,7 +316,9 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 	}
 }
 
-const groupId = (p: Pending) => JSON.stringify([p.url, p.origin, p.prefix, p.reviewed?.base ?? null]);
+// A fork's own PR adds the fork, so every other group keeps the ID its saved cursor, backoff, and resends are under.
+const groupId = (p: Pending) =>
+	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
 
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const queued = readdirSync(join(dir, "pending"))

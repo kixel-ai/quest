@@ -396,17 +396,26 @@ export async function pullOn(
 	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
 }
 
-/** The URL, body, repository, and number of `branch`'s open PR into `baseRef`, or null when it has none. */
+/**
+ * The URL, body, repository, and number of `branch`'s open PR into `baseRef`, with the fork when it is a fork's own,
+ * or null when it has none.
+ */
 export async function pullBody(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies,
-): Promise<{ url: string; body: string; repository: string; number: number } | null> {
+): Promise<{ url: string; body: string; repository: string; number: number; fork?: string } | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	return "skipped" in pull
 		? null
-		: { url: pull.url, body: await pull.body(), repository: pull.repository, number: pull.number };
+		: {
+				url: pull.url,
+				body: await pull.body(),
+				repository: pull.repository,
+				number: pull.number,
+				...(pull.fork && { fork: pull.repository }),
+			};
 }
 
 /**
@@ -524,9 +533,19 @@ export async function recordRounds(
 	const status = await attest("failure");
 	// An acceptance no status records has not happened, so nothing posts it.
 	if (status !== null && reviewed.accepted !== undefined) return { ...on, status };
+	// Kixel Quest refuses a whole upload naming a repository it does not serve, so an outcome kept for a PR there, as a
+	// fork's no longer served, is dropped rather than failing this post and every later one.
+	const kixel = new KixelQuest(url, token, deps, false);
+	const outcomes = reviewed.outcomes(at);
+	const unserved = new Set<string>();
+	for (const other of new Set(outcomes.map((each) => each.repository))) {
+		if (other === at.repository) continue;
+		const [owner, repo] = other.split("/") as [string, string];
+		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
+	}
 	await postReviews(url, token, deps.fetch, {
 		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
-		outcomes: reviewed.outcomes(at),
+		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	});
 	reviewed.posted?.(at);
 	// A status the token could not set before would fail the same way again.

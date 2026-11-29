@@ -2290,8 +2290,8 @@ into the same base, which posts only where Kixel Quest serves the fork; else it
 prints `; post skipped: <why>` after the record's URL and the status alone
 records the run, or, for a token that cannot push, nothing does and it prints
 `record skipped: <why>`. With no such PR, or a remote off GitHub and Kixel Quest, it
-posts nothing and prints `record skipped: <why>`. A branch whose open PR changed
-since the round was sized, as when one opens upstream mid-round, records nothing
+posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
+after the round was sized, as by one opening upstream mid-round, records nothing
 and fails. A post Kixel Quest refuses, or a
 status GitHub refuses, fails the command after the round's report, with exit
 status 1, a status printing `; status refused: <why>`. It exits 0 once the

@@ -768,7 +768,8 @@ fakes(
 fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferrals for that PR", async () => {
 	const s = setup();
 	const own: FakePull[] = [{ number: 5, body: "" }];
-	const writes = onGitHub(s.repo, [], true, own);
+	const up: FakePull[] = [];
+	const writes = onGitHub(s.repo, up, true, own);
 	writes.served.push("acme/widget");
 	try {
 		const first = await quest("--root", s.repo, "review");
@@ -785,6 +786,19 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 		expect(saved.pending).toEqual([
 			expect.objectContaining({ repository: "acme/widget", number: 5, finding: 1, outcome: "deferred" }),
 		]);
+
+		// Once the branch's PR is upstream's, a post there leaves out the deferrals kept for the unserved fork, which
+		// Kixel Quest would refuse the whole upload for.
+		up.push({ number: 7, body: "" });
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
+		const upstream = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(upstream.code, upstream.stderr).toBe(0);
+		expect(upstream.stdout).toContain("record https://github.com/upstream/widget/pull/7");
+		expect(writes.posts).toHaveLength(2);
+		expect(writes.posts[1]!.outcomes.filter((each) => each.repository === "acme/widget")).toEqual([]);
 	} finally {
 		unstubAllGlobals();
 	}
