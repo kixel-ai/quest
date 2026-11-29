@@ -2010,10 +2010,9 @@ holds a small allowance. Neon and Fable run at the same effort and Codex one ste
 medium matches Astra high. A level fills its seats left to right from the
 models that can run, a plain priority order with a vendor's second model last:
 at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
-PRs, drawn from a hash of the PR so the arm holds across rounds and Kixel Quest
-can recompute it, while the level and which models can run still decide who
-reviews, move the level's first model last, so it
-runs only in place of one that cannot, to measure the ones after it; the report
+PRs, drawn from a hash of the PR so the draw holds across rounds, while the
+level and which models can run still decide who reviews, move the level's first
+model last, so it runs only in place of one that cannot, to measure the ones after it; the report
 names it on an `explored` line. A branch with no PR yet draws none.
 
 A model may review its own work, in a session of its own, so the writer's model

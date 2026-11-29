@@ -113,8 +113,9 @@ const EXPLORED = 64;
 
 /**
  * Whether `pull` moves ladder `name`'s first model last: a quarter of PRs, the first byte of
- * `sha256("<name>:<owner/repo>#<number>")` below 64, so its arm holds across rounds and hosts, each ladder
- * draws apart from the others, and Kixel Quest recomputes the arm from the PR, with no field on the wire.
+ * `sha256("<name>:<owner/repo>#<number>")` below 64, so the draw holds across rounds and hosts and each ladder
+ * draws apart from the others. It only gives the later models samples: readouts credit each result to the model
+ * that ran, so no field goes on the wire.
  */
 export const explores = (name: string, pull: { repository: string; number: number }): boolean =>
 	createHash("sha256").update(`${name}:${pull.repository}#${pull.number}`).digest()[0]! < EXPLORED;
