@@ -1019,6 +1019,11 @@ describe("the review record", () => {
 				{ [A]: reviewStatus("SUCCESS", "looks good", A) },
 				`the quest review status on ${A} names no risk: looks good`,
 			],
+			// An advisor's acceptance is no outcome, so a status claiming one passes no head.
+			[
+				{ [A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: findings accepted by advisor`, A) },
+				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
+			],
 		];
 		for (const [statuses, why] of cases)
 			expect(await read({ statuses })).toMatchObject({
@@ -1045,8 +1050,6 @@ describe("the review record", () => {
 		for (const [outcome, review] of [
 			["passed", "local-review"],
 			["findings accepted", "local-review"],
-			// An advisor's acceptance passes a head as the maintainer's does.
-			["findings accepted by advisor", "local-review"],
 			["passed with no local reviewer", "no-local-review"],
 		] as const)
 			expect(

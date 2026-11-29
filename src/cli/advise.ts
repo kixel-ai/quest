@@ -1,24 +1,29 @@
-// `quest advise`: a stuck agent asks a stronger model, read-only, for a fresh approach to its branch. The first of
-// `ADVISORS` that can run answers; each branch gets one answered call unless `--force`, and every call is kept under
-// the clone's common Git directory, so `quest usage` and the record sender count it as advising.
+// `quest advise`: whoever is stuck, on the maintainer's say, asks a stronger model, read-only, for a fresh approach to
+// the branch. The first model of the PR's level in `ADVICE` that can run answers, and nothing it says is applied for
+// the asker; every call is kept under the clone's common Git directory, so `quest usage` and the record sender count
+// it as advising.
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { branchQuest } from "../core";
+import { type Level, branchQuest } from "../core";
 import { git } from "./git";
 import { lockFile } from "./lock";
-import { ADVISORS, type AskHarness, type Asked } from "./models";
+import { ADVICE, type AskHarness, type Asked, explores, ranked, reviewLevel } from "./models";
+import { recorded } from "./models-record";
 import {
 	type Answer,
 	ReviewInputError,
 	ReviewerUnavailableError,
 	ask,
+	type Skip,
 	baseInstructions,
 	fetchBase,
 	parseBase,
+	recordedSize,
 	requireAttrSource,
-	descends,
+	reviewSize,
+	reviewedLevel,
 	savedRounds,
 	sessionBranch,
 } from "./review";
@@ -74,11 +79,15 @@ export interface Call {
 	/** The branch's open PR then, or null. */
 	pull: string | null;
 	head: string;
+	/** The PR's review level, which picked the advice ladder. */
+	level: Level;
+	/** The models passed over before the answering one, each with why. */
+	skipped: Skip[];
 	/** The limit the caller's request set, or null. */
 	limit: string | null;
 	/** Every session that replied, the answering one last, unusable ones first. */
 	sessions: AdviseSession[];
-	/** The answer, or null when no advisor gave a usable one, which counts toward no cap. */
+	/** The answer, or null when no advisor gave a usable one. */
 	advice: Advice | null;
 }
 
@@ -91,17 +100,18 @@ interface State {
 export const RATES: Record<string, { input: number; cached: number; output: number }> = {
 	// Google's paid-tier standard rates, as published pricing summaries listed them on 2026-11-28.
 	"gemini-4-neon": { input: 3, cached: 0.15, output: 15 },
+	// xAI's rates below 200k input tokens, as https://x.ai/api and pricing summaries listed them on 2026-11-28.
+	"grok-4.7": { input: 2, cached: 0.5, output: 6 },
 };
 
-/** A branch already holds an answered call, and the run was not forced. */
-export class AdviseCapError extends Error {}
+/** Another `quest advise` is running on the branch. */
+export class AdviseBusyError extends Error {}
 
 export interface AdviseOptions {
 	root: string;
 	/** The base as `<remote>/<branch>`; origin's default branch by default. */
 	base?: string;
 	branch?: string;
-	force?: boolean;
 	harness?: AskHarness;
 	model?: string;
 	effort?: string;
@@ -125,8 +135,12 @@ export interface Advising {
 
 export interface AdviseDependencies {
 	env: NodeJS.ProcessEnv;
-	/** The URL and body of the branch's open PR into the base, or null. */
-	pull(root: string, base: string, branch: string): Promise<{ url: string; body: string } | null>;
+	/** The URL, body, repository, and number of the branch's open PR into the base, or null. */
+	pull(
+		root: string,
+		base: string,
+		branch: string,
+	): Promise<{ url: string; body: string; repository: string; number: number } | null>;
 	/** Queues a session for the record sender; must not throw. */
 	queue(session: Advising): void;
 	now?(): number;
@@ -158,14 +172,23 @@ function saveState(path: string, state: State): void {
 	renameSync(temporary, path);
 }
 
-/** The advisors a run may ask: `ADVISORS`, or only `--harness`'s entry, with `--model` and `--effort` over its own. */
-export function advisors(options: Pick<AdviseOptions, "harness" | "model" | "effort">): Asked[] {
+/**
+ * The advisors a run at `level` may ask, in order: the level's ladder, its first model moved last when the PR
+ * `explore`s; or only `--harness`'s entry of it, never moved, with `--model` and `--effort` over its own, which never
+ * falls through.
+ */
+export function advisors(
+	options: Pick<AdviseOptions, "harness" | "model" | "effort">,
+	level: Level,
+	explore: boolean,
+): Asked[] {
 	if (options.harness === undefined) {
 		if (options.model !== undefined || options.effort !== undefined)
 			throw new ReviewInputError("--model and --effort need --harness");
-		return [...ADVISORS];
+		return ranked(ADVICE[level], explore);
 	}
-	const listed = ADVISORS.find((entry) => entry.harness === options.harness)!;
+	const listed = ADVICE[level].models.find((entry) => entry.harness === options.harness);
+	if (listed === undefined) throw new ReviewInputError(`no ${options.harness} advisor at level ${level}`);
 	return [{ ...listed, model: options.model ?? listed.model, effort: options.effort ?? listed.effort }];
 }
 
@@ -290,14 +313,13 @@ function questText(root: string, branch: string, refs: string[]): { path: string
 export interface Advised {
 	call: Call & { advice: Advice };
 	entry: Asked;
-	/** An earlier answered call, which `--force` passed over. */
-	forced?: Call;
+	/** Whether the PR moved the ladder's first model last: reported, never saved, since each answer is credited to the model that gave it. */
+	explored: boolean;
 }
 
 /**
- * Ask the first advisor that can run for a fresh approach to the checkout's branch. Refuses a branch that already
- * holds an answered call unless `force`, before any advisor runs. Every session that replied is saved and queued,
- * answered or not; only an answer counts toward the cap.
+ * Ask the first advisor of the PR's level that can run for a fresh approach to the checkout's branch. Every session
+ * that replied is saved and queued, answered or not.
  */
 export async function advise(options: AdviseOptions, deps: AdviseDependencies): Promise<Advised> {
 	const now = deps.now ?? Date.now;
@@ -307,7 +329,8 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 	const question = options.question.trim();
 	const limit = options.limit?.trim() || undefined;
 	if (question === "") throw new ReviewInputError("say what you tried and where you are stuck");
-	const candidates = advisors(options);
+	if (options.harness === undefined && (options.model !== undefined || options.effort !== undefined))
+		throw new ReviewInputError("--model and --effort need --harness");
 	requireAttrSource();
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
 	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -316,11 +339,11 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 	deps.signal?.throwIfAborted();
 	const branch = sessionBranch(root, options.branch, parseBase(root, base.ref).branch);
 	const path = adviseFile(common, branch);
-	// One call at a time per branch, so two sessions cannot both pass the cap and pay for a turn. An OS lock, which the
-	// kernel drops when this process dies, however it dies.
+	// One call at a time per branch, so two sessions cannot pay for the same turn. An OS lock, which the kernel drops
+	// when this process dies, however it dies.
 	mkdirSync(dirname(path), { recursive: true });
 	const release = await lockFile(`${path}.lock`);
-	if (release === null) throw new AdviseCapError(`another quest advise is running on ${branch}`);
+	if (release === null) throw new AdviseBusyError(`another quest advise is running on ${branch}`);
 	try {
 		return await adviseLocked(options, deps, {
 			root,
@@ -330,7 +353,6 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 			path,
 			question,
 			limit,
-			candidates,
 			now,
 		});
 	} finally {
@@ -364,7 +386,6 @@ async function adviseLocked(
 		path,
 		question,
 		limit,
-		candidates,
 		now,
 	}: {
 		root: string;
@@ -374,30 +395,35 @@ async function adviseLocked(
 		path: string;
 		question: string;
 		limit: string | undefined;
-		candidates: Asked[];
 		now: () => number;
 	},
 ): Promise<Advised> {
 	// An interrupt that arrived while the lock was being taken.
 	deps.signal?.throwIfAborted();
-	const state = loadState(path, branch);
 	const head = git(root, ["rev-parse", "HEAD"]);
 	// An interrupt ends a lookup backing off from a rate limit at once, which releases the branch's lock.
 	const pull = await untilAborted(deps.pull(root, base.ref, branch), deps.signal);
-	// Only advice on this PR, or on this head's history where the PR is unknown, counts: a later PR reusing the
-	// branch's name, as a quest's remainder does, starts afresh, and a rebased one does not.
-	const prior = [...state.calls]
-		.reverse()
-		.find(
-			(call) =>
-				call.advice !== null &&
-				(pull !== null && call.pull !== null ? call.pull === pull.url : descends(root, call.head, head)),
+	// An open PR's level is the one `quest review` holds for it; before a review, or with no PR, the one its size gives at
+	// medium risk, sized as a review sizes it.
+	const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
+	const held = at === undefined ? null : reviewedLevel(root, common, branch, head, base.sha, at);
+	const level =
+		held ??
+		reviewLevel(
+			reviewSize(
+				root,
+				base.sha,
+				branch,
+				undefined,
+				recordedSize(pull === null ? null : recorded(pull.body), undefined),
+			).size,
+			"medium",
 		);
-	if (prior !== undefined && !options.force)
-		throw new AdviseCapError(
-			`${branch} was already advised at ${prior.end} by ${prior.sessions.at(-1)?.model ?? "an advisor"}; ` +
-				"each branch gets one call, so act on that advice, or pass --force to ask again",
-		);
+	// Drawn from the PR, so every call and host of it asks the same models in the same order; no PR draws none.
+	const explore = at !== undefined && explores("advice", `${at.repository}#${at.number}`);
+	const candidates = advisors(options, level, explore);
+	// Read before any advisor spends a turn, so unreadable history fails before it, and appended to once the turn ends.
+	const state = loadState(path, branch);
 	const mergeBase = git(root, ["merge-base", base.sha, head]);
 	const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])
 		.split("\0")
@@ -422,9 +448,12 @@ async function adviseLocked(
 	const start = now();
 	const spent: Answer<unknown, Asked>["spent"] = [];
 	let answer: Answer<Advice, Asked> | undefined;
+	const skipped: Skip[] = [];
+	let kept: Call | undefined;
 	try {
 		answer = await ask(candidates, {
 			spent,
+			skipped,
 			cwd: root,
 			dir,
 			env: deps.env,
@@ -457,15 +486,15 @@ async function adviseLocked(
 				branch,
 				pull: pull?.url ?? null,
 				head,
+				level,
+				skipped,
 				limit: limit ?? null,
 				sessions,
 				advice: answer?.value ?? null,
 			};
-			// Read again, since another run on the branch may have saved a call during this one's turn.
-			const saved = loadState(path, branch);
-			saved.calls.push(call);
-			saveState(path, saved);
-			state.calls = saved.calls;
+			state.calls.push(call);
+			saveState(path, state);
+			kept = call;
 			for (const session of sessions)
 				deps.queue({
 					harness: session.harness,
@@ -479,11 +508,11 @@ async function adviseLocked(
 				});
 		}
 	}
-	// `ask` returned, so the last call holds its answer.
+	// `ask` returned, so the call it saved holds its answer.
 	return {
-		call: state.calls.at(-1) as Call & { advice: Advice },
+		call: kept as Call & { advice: Advice },
 		entry: answer!.entry,
-		...(prior !== undefined && { forced: prior }),
+		explored: explore && options.harness === undefined,
 	};
 }
 
@@ -593,26 +622,14 @@ export function savedAdvice(root: string, origin: string, since: number): { pins
 /** Whether no advisor could answer because none could run: each was not installed, logged out, limited, or unsupported. */
 export const unavailable = (error: unknown): boolean => error instanceof ReviewerUnavailableError;
 
-/**
- * What the caller does with `advice`, given whether its request set a limit: apply a revision, or hand the PR back
- * for the maintainer's pick when the advice would close it, goes past the limit, or accepts the findings, since no
- * record yet tells an advisor's acceptance from the maintainer's.
- */
-export function adviceNext(advice: Advice, limited: boolean): string {
-	if (advice.verdict === "drop")
-		return "next decide: the advisor recommends dropping the PR, which only the maintainer closes; hand it back with the approaches";
-	if (limited && advice.beyond)
-		return "next decide: the advice goes past the limit your request set; hand the PR back with the approaches";
-	if (advice.verdict === "accept")
-		return "next decide: the advisor recommends accepting the open findings, which `quest review --accept` would record as the maintainer's; hand the PR back with that recommendation";
-	return "next apply: when your task lets you edit and push the PR, take the recommended approach's steps, post a PR comment starting with `Design change:` that says what changed and why, and review it with `quest review --new`; otherwise report the advice";
-}
-
-/** The advice as `quest advise` prints it, ending with what the caller does next. */
-export function adviceLines({ call, entry, forced }: Advised): string[] {
+/** The advice as `quest advise` prints it: the level it asked at, the models passed over, then the advice itself. */
+export function adviceLines({ call, entry, explored }: Advised): string[] {
 	const { advice } = call;
+	const first = ADVICE[call.level].models[0]!;
 	return [
-		...(forced ? [`forced past the advice of ${forced.end}`] : []),
+		`level ${call.level}`,
+		...(explored ? [`explored ${first.harness} ${first.model} ${first.effort}`] : []),
+		...call.skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 		`advisor ${entry.harness} ${entry.model} ${entry.effort}`,
 		`verdict ${advice.verdict}${advice.beyond && call.limit !== null ? ", beyond the request's limit" : ""}`,
 		`recommendation ${advice.recommendation}`,
@@ -625,7 +642,5 @@ export function adviceLines({ call, entry, forced }: Advised): string[] {
 		"## Steps",
 		"",
 		...advice.steps.map((step, index) => `${index + 1}. ${step}`),
-		"",
-		adviceNext(advice, call.limit !== null),
 	];
 }

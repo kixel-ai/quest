@@ -125,6 +125,7 @@ export {
 	questReadme,
 } from "./init";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
+export { LEVELS, type Level } from "./parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveLists } from "./merge";
 
 export {
@@ -167,7 +168,40 @@ export {
 	parseUpload,
 } from "./record";
 export {
+	DECISION_CATEGORIES,
+	type DecisionCategory,
+	type DecisionActor,
+	type DecisionRecord,
+	type DecisionUpload,
+	type DisputeOutcome,
+	type MaintainerLoad,
+	DECISION_ANSWERS,
+	DECISION_OUTCOMES,
+	type DecisionAnswer,
+	type DecisionOutcome,
+	DISPUTE_RULERS,
+	type DisputeRuler,
+	decisionKey,
+	parseDecisions,
+} from "./decisions";
+export {
+	AUDIT_SEVERITIES,
+	type AuditedDecision,
+	type AuditedFinding,
+	type AuditRecord,
+	type AuditSeverity,
+	type AuditUpload,
+	type Bundle,
+	type BundleLabel,
+	type MissedFinding,
+	type Recommendation,
+	auditKey,
+	parseAudits,
+} from "./audits";
+export {
 	type FindingOutcome,
+	type PostedDispute,
+	type PostedEscalation,
 	type PostedFinding,
 	type PostedRisk,
 	type PostedRound,
@@ -181,6 +215,14 @@ export {
 	type Settled,
 	parseReviews,
 } from "./reviews";
+export {
+	QUOTA_AGE,
+	QUOTA_RESOURCES,
+	type QuotaResource,
+	type QuotaSample,
+	type QuotaUpload,
+	parseQuota,
+} from "./quota";
 export {
 	type Answer,
 	type Check,

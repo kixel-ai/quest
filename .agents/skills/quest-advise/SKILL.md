@@ -1,6 +1,6 @@
 ---
 name: quest-advise
-description: Ask a stronger model for a fresh approach when you are stuck on a branch, such as review rounds that keep finding issues or an implementation that does not converge; not for routine work or a broken environment.
+description: Use only when the user asks for a fresh approach to a stuck branch, such as review rounds that keep finding issues or fixes that do not converge; no skill or agent runs it on its own. Not for routine work or broken environments.
 ---
 
 Run `quest skill advise` and follow its output.

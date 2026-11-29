@@ -20,12 +20,14 @@ import { contains } from "./land";
 import { remoteRepository, requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
 import { kixelUrl, requireToken } from "./tokens";
-import { type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
+import { type PostedOn, type PullModels, type Reviewed, type Round, SEVERITIES, type Tally, parseBase } from "./review";
 
 /** The name a PR body's review record gives each reviewer's CLI. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
 	claude: "Claude Code",
 	codex: "Codex",
+	agy: "Antigravity",
+	grok: "Grok Build",
 };
 
 /** A tally's counts, as the record's `Rounds:` line and `quest usage` write them. */
@@ -71,7 +73,7 @@ export interface ReviewSummary {
 	effort: string;
 	/** Whether it is the shadow: the size's pick one effort away, beside it on the same heads. */
 	shadow: boolean;
-	/** Whether it is the second reviewer a two-seat rung gets, from a vendor other than the pick's. */
+	/** Whether it is the second reviewer of a level with two seats or more. */
 	second: boolean;
 	/** Its latest session, null when the record names none; its round, null when the latest run left it out. */
 	session: string | null;
@@ -382,21 +384,34 @@ export async function pullModels(
 	return recorded(await pull.body());
 }
 
-/** The URL and body of `branch`'s open PR into `baseRef`, or null when it has none. */
+/** `branch`'s open PR into `baseRef`, or null when it has none, for a run that posts nothing to name it by. */
+export async function pullOn(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<PostedOn | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+}
+
+/** The URL, body, repository, and number of `branch`'s open PR into `baseRef`, or null when it has none. */
 export async function pullBody(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies,
-): Promise<{ url: string; body: string } | null> {
+): Promise<{ url: string; body: string; repository: string; number: number } | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull ? null : { url: pull.url, body: await pull.body() };
+	return "skipped" in pull
+		? null
+		: { url: pull.url, body: await pull.body(), repository: pull.repository, number: pull.number };
 }
 
 /**
  * Fail unless this host can post a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it must
  * be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it does
- * not. A branch with no such PR posts nothing, so it needs only the sign-in.
+ * not. A branch with no such PR posts nothing, so it needs only the sign-in. Returns the PR, or null without one.
  */
 export async function requirePosting(
 	root: string,
@@ -404,27 +419,31 @@ export async function requirePosting(
 	branch: string,
 	baseSha: string,
 	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
-): Promise<void> {
+): Promise<PostedOn | null> {
 	const url = kixelUrl(deps.env);
 	const token = requireToken(url, deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
-	if ("skipped" in pull || pull.hosted) return;
-	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
-	// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.
+	if ("skipped" in pull) return null;
+	const at = { repository: pull.repository, number: pull.number };
+	// A repository Kixel Quest hosts is one it serves.
+	if (pull.hosted) return at;
 	if (pull.fork) {
+		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
+		// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.
 		const tip = await pull.baseTip();
 		if (tip !== null && tip !== baseSha)
 			throw new Error(
 				`${baseRef} is at ${baseSha}, but ${pull.repository}'s ${pull.base} is at ${tip}; fetch ${pull.base} from ${pull.repository} itself, then review again`,
 			);
+		// A fork's own PR that Kixel Quest does not serve records its status alone.
+		return at;
 	}
-	// A repository Kixel Quest hosts is one it serves, and a fork's own PR it does not serve records its status alone.
-	if (pull.fork) return;
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	if (!(await new KixelQuest(url, token, deps, false).serves({ owner, repo })))
 		throw new Error(
 			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
 		);
+	return at;
 }
 
 /**
@@ -536,7 +555,7 @@ export function reviewRun(
 			harness: round.reviewer,
 			model: round.model,
 			effort: round.effort,
-			seat: round.second ? "second" : "pick",
+			seat: round.seat ?? "pick",
 			session: round.session,
 			round: round.round,
 			score: round.score,

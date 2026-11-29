@@ -14,6 +14,7 @@ export const ROLES = [
 	"reviewing",
 	"classifying",
 	"advising",
+	"auditing",
 	"merging",
 	"coordinating",
 ] as const;
@@ -142,7 +143,7 @@ export interface TimeSplit {
 
 /** One agent session, as `quest` sends it. */
 export interface SessionRecord {
-	/** `claude`, `codex`, or `agy`, which only `quest advise` runs. */
+	/** `claude`, `codex`, `agy`, or `grok`, the CLI that ran the session. */
 	harness: string;
 	/**
 	 * The harness's own session ID; a Claude sub-agent's is its agent ID. Null when its transcript names none, which

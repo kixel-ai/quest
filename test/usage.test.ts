@@ -370,7 +370,7 @@ describe("PR records", () => {
 	// The second reviewer, in its own session.
 	const second: Round = {
 		...round,
-		second: true,
+		seat: "second",
 		effort: "medium",
 		session: "thread-2",
 		round: 1,
@@ -408,7 +408,7 @@ describe("PR records", () => {
 	};
 	const tallies = [
 		{ ...tally("codex", 3, { high: 1, medium: 1, low: 2 }, 2, 1), first: { high: 1, medium: 0, low: 1 } },
-		{ ...tally("codex", 1, { high: 0, medium: 0, low: 0 }, 0, 0), second: true as const },
+		{ ...tally("codex", 1, { high: 0, medium: 0, low: 0 }, 0, 0), seat: "second" as const },
 		// A left-out reviewer still names its session, so `quest usage` counts that session as reviewing.
 		{ ...tally("claude", 2, { high: 2, medium: 0, low: 0 }, 1, 0), session: CLAUDE },
 	];
@@ -1581,6 +1581,32 @@ describe("usage", () => {
 		expect(text).toContain(
 			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n",
 		);
+	});
+
+	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {
+		const row = (pulls: ReturnType<typeof pr>[]) => async () => {
+			const { root, deps, sessions } = setup({ pulls });
+			const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
+			return {
+				report,
+				pulls:
+					report.accuracy.find((a) => a.size === "M" && a.model === "claude-opus-5-5" && a.effort === "high")
+						?.pulls ?? 0,
+			};
+		};
+		// sha256("writer:quest/m0/w5.md") opens with 0x3f, below 64, so w5 draws the skip; a Codex outage starts it on Claude.
+		const skipped = pr(
+			40,
+			"quest/m0/w5",
+			["## Models", "", "- Size: M", "- Implementer: Claude Code, claude-opus-5-5, high effort", ""].join("\n"),
+			"2026-12-02T00:00:00Z",
+			{ updated_at: "2026-12-03T00:00:00Z" },
+		);
+		const without = await row([])();
+		const withIt = await row([skipped])();
+		expect(withIt.pulls).toBe(without.pulls + 1);
+		expect(withIt.report).not.toHaveProperty("skips");
+		expect(usageLines(withIt.report).join("\n")).not.toContain("Writer skip");
 	});
 
 	test("a folded copy still names its directory's repository, and a session's gaps reach each model", async () => {

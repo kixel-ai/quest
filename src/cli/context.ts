@@ -71,13 +71,17 @@ function patchPaths(patch: string): string[] {
 	return paths;
 }
 
-/** Whether a shell command interacts with pull requests (`gh pr`, `quest pr|ready|merge|review`). */
+/** Whether a shell command interacts with pull requests (`gh pr`, `quest pr|ready|merge|review|start|iterate|status`). */
 function touchesPr(command: string): boolean {
 	for (const argv of shellCommands(command)) {
 		const [cmd, ...args] = argv;
 		const name = basename(cmd!);
 		if (name === "gh" && args[0] === "pr") return true;
-		if (name === "quest" && ["pr", "ready", "merge", "review"].includes(questCommand(args)[0] ?? "")) return true;
+		if (
+			name === "quest" &&
+			["pr", "ready", "merge", "review", "start", "iterate", "status"].includes(questCommand(args)[0] ?? "")
+		)
+			return true;
 	}
 	return false;
 }

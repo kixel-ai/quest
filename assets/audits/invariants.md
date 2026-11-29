@@ -1,15 +1,9 @@
 # Invariants audit
 
-For each invariant that matters, state what must hold, where the code relies on it, and what breaks if it is false. Rank by the cost of a violation, such as an incorrect charge, unauthorized access, or lost data. Start with the most costly even when another is easier to prove.
+Identify the invariants that matter most, ranked by violation cost (incorrect charges, unauthorized access, data loss), stating what must hold, where code relies on it, and what breaks if false.
 
-Look for assumptions in comments and names, gaps between a check and a write, retried or replayed writes, concurrent writers to one record, values two components must agree on, persisted state transitions, and arithmetic on peer-supplied values.
+Look for: assumptions in comments/names, check-then-write races, retried/replayed writes, concurrent writers, cross-component value agreement, persisted state transitions, and arithmetic on peer input.
 
-Identify what makes a violation impossible, such as a type, a database constraint, or one owner of a transition. For a pure function, property-test the implementation. When event order matters, run the repository's model checker when a model covers this invariant. Otherwise exercise the implementation with controlled event sequences. Record which cases the evidence covers and what remains unresolved. If new tooling would resolve a gap, propose it as a follow-up with its cost.
+Verify each: note what prevents violations (types, DB constraints, single owner), property-test pure functions, run/update existing model checkers (reconciling drift against current code and recording the checked commit in the next stub), or exercise controlled event sequences. Record coverage, gaps, and any follow-up tooling with cost. Preserve minimal failing inputs/sequences as regression tests (or in a fix quest).
 
-Preserve the smallest failing input or event sequence in the fix's regression test, or in a fix quest when the work needs its own PR.
-
-For invariants over stored state, check deployed data when the stub's Plan identifies a safe, authorized read-only connection or query method. If a deployed store is relevant but the Plan does not cover access, ask the maintainer to authorize the sanitized query or leave the store unchecked under `## Waiting`. Count violations in the store. Report only the query with sensitive literals removed, its scope and the count. Use synthetic data to reproduce a matching row. Zero matches describe the observed data only. Name any stores left unchecked.
-
-For each existing model, compare its actions and assumptions with implementation changes since the commit it last matched. Without a baseline, compare it with the current code. Resolve a disagreement against the intended invariant, fixing the code or the model as the evidence warrants. Re-run the checker and record the checked revision in the next stub's Plan.
-
-If the repository has no invariants whose violation warrants another run, propose listing this audit under `## Skipped audits`.
+For stored state, query deployed data only via an authorized read-only method in the stub's Plan (otherwise ask or list under `## Waiting`); report only sanitized queries, scope, and violation counts, reproducing matches with synthetic data and naming unchecked stores. If no invariants warrant recurring runs, propose adding this audit to `## Skipped audits`.

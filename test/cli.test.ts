@@ -206,10 +206,11 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
 	const advised = '{"harness":"claude","model":"claude-sonnet-5-5","effort":"high","advisor":"claude-opus-5-5"}';
 	const opusMedium = '{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}';
+	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
 	// Its path hashes to arm B, which S runs on Sonnet advised by Opus before the size's own list.
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"arm":"B","cohort":"advisor-2026-11","models":[${advised},${opusMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"arm":"B","cohort":"advisor-2026-11","explore":false,"models":[${advised},${opusMedium},${solHigh}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -238,25 +239,54 @@ test("unblocked routes a quest with a decision open one size up, and XL stays XL
 		"quest/m0/epic/one.md",
 		"\n## Waiting\n\n- moq-dev/moq: a release.\n- Maintainer (action): approve the install.\n- Maintainer (PC): log in.\n",
 	);
-	expect(models(tree)).toEqual(["B advisor-2026-11 high+claude-opus-5-5 medium"]);
+	expect(models(tree)).toEqual(["B advisor-2026-11 high+claude-opus-5-5 medium high"]);
 	tree.append("quest/m0/epic/one.md", "- Maintainer: pick a name.\n");
-	expect(models(tree)).toEqual(["null null high"]);
-	// Arm B falls to the size's writer alone when its advisor cannot run.
+	expect(models(tree)).toEqual(["null null high xhigh"]);
+	// Arm B falls to the size's writer alone when its advisor cannot run, then to Sol.
 	tree.write("quest/m0/epic/one.md", "# [L] One\n\n## Goal\n\nWork.\n");
-	expect(models(tree)).toEqual(["B advisor-2026-11 high+claude-fable-5-2 high"]);
+	expect(models(tree)).toEqual(["B advisor-2026-11 high+claude-fable-5-2 high xhigh"]);
 	tree.write("quest/m0/epic/one.md", "# [XL] One\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n");
-	expect(models(tree)).toEqual(["null null xhigh"]);
+	expect(models(tree)).toEqual(["null null xhigh xhigh"]);
+});
+
+test("unblocked ranks a quest whose path draws the writer skip with Sol first and Claude last, outside the advisor A/B", () => {
+	const quest = (tree: Tree) =>
+		JSON.parse(tree.run("unblocked", "--json").stdout).find(
+			(each: { path: string }) => each.path === "quest/m0/epic/six.md",
+		);
+	// sha256("writer:quest/m0/epic/six.md") opens with 0x1b, below 64.
+	const tree = Tree.baseline().write("quest/m0/epic/six.md", "# [S] Six\n\n## Goal\n\nWork.\n");
+	expect(quest(tree)).toMatchObject({
+		arm: null,
+		cohort: null,
+		explore: true,
+		models: [
+			{ harness: "codex", model: "gpt-6.2-sol", effort: "high" },
+			{ harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+		],
+	});
+	// A decision left open ranks the next size's list the same way.
+	tree.append("quest/m0/epic/six.md", "\n## Waiting\n\n- Maintainer: pick a name.\n");
+	expect(quest(tree)).toMatchObject({
+		arm: null,
+		explore: true,
+		models: [
+			{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+			{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
+		],
+	});
 });
 
 test("models ranks a size's writers, or the one entry that runs a PR's writer", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-sonnet-5-5\thigh\n",
+		stdout: "claude\tclaude-sonnet-5-5\thigh\ncodex\tgpt-6.2-sol\txhigh\n",
 		stderr: "",
 	});
 	expect(JSON.parse(tree.run("models", "XL", "--json").stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
+		{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 	]);
 	const writer = (size: string, model: string) => tree.run("models", size, "--writer", model).stdout;
 	expect(writer("M", "claude-opus-5-5")).toBe("claude\tclaude-opus-5-5\thigh\n");
@@ -264,8 +294,10 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 	expect(writer("XS", "claude-opus-5-5")).toBe("claude\tclaude-opus-5-5\tmedium\n");
 	expect(writer("L", "claude-sonnet-5-5")).toBe("claude\tclaude-sonnet-5-5\thigh\n");
 	expect(writer("XL", "claude-opus-5-5")).toBe("claude\tclaude-opus-5-5\txhigh\n");
-	// Codex only reviews, so an iterate on a PR Sol wrote takes its size's first entry instead.
-	for (const model of ["unknown", "gpt-6.2-sol"]) {
+	// A PR Sol wrote iterates on Sol.
+	expect(writer("S", "gpt-6.2-sol")).toBe("codex\tgpt-6.2-sol\thigh\n");
+	// No list writes Astra, so an iterate on a PR it wrote takes its size's first entry instead.
+	for (const model of ["unknown", "gpt-6.2-astra"]) {
 		const unknown = tree.run("models", "S", "--writer", model);
 		expect(unknown.code).toBe(2);
 		expect(unknown.stderr).toContain(`no write list names ${model}`);
@@ -274,7 +306,8 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 	const arm = (size: string, name: string, cohort = "advisor-2026-11") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	// Arm A is each size's own first writer.
-	for (const size of ["XS", "S", "M", "L", "XL"]) expect(arm(size, "A").stdout).toBe(tree.run("models", size).stdout);
+	for (const size of ["XS", "S", "M", "L", "XL"])
+		expect(arm(size, "A").stdout).toBe(tree.run("models", size).stdout.split("\n")[0] + "\n");
 	expect(arm("XS", "B").stdout).toBe("claude\tclaude-sonnet-5-5\thigh\tclaude-opus-5-5\n");
 	expect(arm("S", "B").stdout).toBe("claude\tclaude-sonnet-5-5\thigh\tclaude-opus-5-5\n");
 	expect(arm("M", "B").stdout).toBe("claude\tclaude-sonnet-5-5\thigh\tclaude-opus-5-5\n");
@@ -312,8 +345,8 @@ test("unblocked splits a size's quests between its arms by path, and keeps each 
 		(sum, name) => ({ ...sum, [String(name)]: (sum[String(name)] ?? 0) + 1 }),
 		{},
 	);
-	// The 40 new quests, and one.md's B.
-	expect(counts).toEqual({ A: 21, B: 20 });
+	// The 40 new quests, and one.md's B; those the writer skip draws run no arm.
+	expect(counts).toEqual({ A: 16, B: 14, null: 11 });
 	expect(arms()).toEqual(first);
 });
 

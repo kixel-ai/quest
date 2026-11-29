@@ -15,7 +15,7 @@ Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines b
 - `quest agent` knows the routing decision; write it where the record sender finds it for that session.
 - Agent's choice 2026-11-27: the switch off `Implementer:` lines moved to its own quest, since Kixel Quest can answer an armed writer's cohort and advisor only from the records this quest sends.
 
-Tests: the sender's hourly heartbeat counts the sessions that ended; `culprits()` reads `(found by reviewer Pullfrog)` and `(found by reviewer Pullfrog; incident 123)` as a reviewer finder with its name, and still reads `(found by customer; incident 123)`; a session that fell from one writer to the next at a usage limit records both and the reason; and an armed session records its cohort and advisor.
+Tests: the sender's hourly heartbeat counts the sessions that ended; `culprits()` reads `(found by reviewer Pullfrog)` and `(found by reviewer Pullfrog; incident 123)` as a reviewer finder with its name, and still reads `(found by customer; incident 123)`; a session that fell from one writer to the next on a missing CLI or a logout before any work records both and the reason, as does a review seat that fell through at a usage limit; and an armed session records its cohort and advisor.
 
 ## Waiting
 

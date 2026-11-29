@@ -163,6 +163,8 @@ export interface History {
 	pick: string;
 	requeued?: string;
 	head?: string;
+	/** The head an `unreviewed` handback paused the pick at: from then on anyone's enqueue of a head the pick put back continues it. */
+	paused?: string;
 	rounds: Round[];
 }
 function save(path: string, data: unknown): void {

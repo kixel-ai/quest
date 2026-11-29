@@ -29,7 +29,6 @@ import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
-import { systemdScopes } from "./supervise";
 import { Worktrees, save } from "./worktree";
 
 export const HARNESSES = ["claude", "codex"] as const;
@@ -257,7 +256,8 @@ export class AgentInputError extends Error {}
  * are dropped too, with the mbx priority a priority gate sets. Each CLI keeps the
  * user's configuration directory. An Antigravity session hands its commands its
  * language server's address and token, which would put a launched `agy` in that
- * session, and `AGY_` variables route `agy` to a gateway or another account.
+ * session, and `AGY_` variables route `agy` to a gateway or another account. `GROK_` variables pick `grok`'s sandbox,
+ * config overlay, and features, and `XAI_API_KEY` replaces its stored login.
  */
 const STRIPPED = [
 	/^CLAUDE(?!_CONFIG_DIR$)/,
@@ -266,6 +266,8 @@ const STRIPPED = [
 	/^OPENAI_API_KEY$/,
 	/^ANTIGRAVITY_/,
 	/^AGY_/,
+	/^GROK_(?!HOME$)/,
+	/^XAI_/,
 	/^OP_/,
 	/^QUEST_GATE_(ADMITTED|PRIORITY)$/,
 ];
@@ -515,7 +517,7 @@ export async function runAgent(
 	const checkouts = launch.harness === "codex" ? new Worktrees() : undefined;
 	let checkout: string | undefined;
 	if (checkouts) {
-		systemdScopes.check();
+		checkouts.check();
 		checkout = checkouts.registered(worktree)?.id;
 		if (checkout === undefined)
 			throw new AgentInputError(

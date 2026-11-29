@@ -1,77 +1,52 @@
-# [M] Add Neon, Astra, and Fable to top review rungs and never lower rungs
+# [M] Post review levels, and read out each seat and reviewing model
 
 ## Goal
 
-Extend the 7-rung `(size + risk)` `REVIEW_RUNGS` ladder (`0..6`) with `gemini-4-neon` (`agy`), `gpt-6.2-astra` (`codex`), and `claude-fable-5-2` (`claude`) on the top rungs — reusing `quest advise`'s read-only `agy` runner and failing loud as an outage when any required seat cannot run — and enforce that a PR's rung never lowers mid-PR across heads or reclassifications:
+Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings, each level's results by the model and effort that reviewed, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
 
-- **Rung 5 (`L high`, `XL med`):** Sol `xhigh` + Opus `high` + Neon `medium` (3 seats — Neon enters first, ahead of Astra and Fable)
-- **Rung 6 (`XL high`, ladder ceiling):** Neon `high` + Astra `high` + Fable `medium` (3 seats — replaces capping out at Opus `xhigh`; stalls at rung 6 hand back to the maintainer with no duplicate rung 7)
-
-Non-goals: using `agy`/Neon, Astra, or Fable for writers, risk classification, or initial rungs `0`–`4`; degrading silently to fewer seats when a required seat is unavailable; lowering rungs on any PR; a separate rung 7.
+Non-goals: the advice ladder, landed with manual `quest advise`; the writer ladder; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
 
 ## Plan
 
-Decided 2026-11-27 (maintainer, `/quest-plan`):
+Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999), replacing the 7-rung ladder of 2026-11-27 and 2026-11-28):
 
-- Goal? ✅ Add Neon via `agy` as the 3rd reviewer on rungs `5` (`Neon medium`)
-  and `6` (`Neon high`) of the `(size + risk)` ladder (rejected:
-  2 reviewers max without Neon; Neon only on `high` so `XL med` stays 2 seats).
-- Outage behavior when `agy` is missing, logged out, at its limit, or
-  unsupported on the host (such as macOS's default case-insensitive
-  filesystem)? ✅ Fail as an outage, matching how multi-seat rungs fail when
-  Sol or Opus cannot run; `--harness` still lets a person override manually
-  (rejected: degrade to 2 seats with a warning; fall through to Fable or Astra).
+- Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up on a first stall, at most `XXL` ([stall detection](/quest/m0/advise-stop.md) hands a later stall, or any at `XXL`, back to the maintainer, as decided on [kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307)); `XXS` and `XXL` come only from those steps, and no quest or PR is sized either (rejected: the `0`–`6` `(size + risk)` rung numbering).
+- Effort equivalence? ✅ Neon and Fable run at the same effort and every Codex model one step higher (Fable medium ≈ Astra high); Neon and Fable never run at low.
+- Vendor preference? ✅ Codex first for reviews, Neon then Fable for advice, Claude (Opus) for writing.
+- Fallbacks? ✅ A plain priority order, not conditions: a level fills its seats left to right from the models that can run, with a vendor's second model last on the list, so at `XL` with Claude at its usage limit Sol fills Opus's seat ([2026-11-28](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247240651); rejected: the literal "only without Neon" and "only without Codex" conditions, and seating one model per vendor before any second).
+- Availability? ✅ Each ladder fills its seats left to right from the models that can run, falling through on not installed, logged out, or usage limit, recording the skip in the report and telemetry, and failing as an outage only when fewer can run than the level has seats; a writer at its usage limit waits instead (rejected: waiting on usage limits for reviews, advice, and audits).
+- Exploration? ✅ On every ladder, 25% of PRs skip the first model, decided once per PR from a hash so its arm holds across rounds, while the level and which models can run still decide who reviews (rejected: reviews, advice, and audits only; reviews only). No arm or skip field goes on the wire: each posted round names the model and effort that ran, and readouts attribute its results to that reviewer, not to the one its arm would have seated, so the skip only generates samples for the other models ([2026-11-28](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040); [kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307), [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247640505); rejected: `explored` and `skipped` on `ReviewRun`).
+- Review ladder (seats; models; fallbacks, in order)? ✅
+  - `XXS`: 1; Sol medium; Opus medium
+  - `XS`: 1; Sol high; Opus medium
+  - `S`: 1; Sol xhigh; Opus high
+  - `M`: 2; Sol xhigh + Opus medium; Neon medium
+  - `L`: 2; Sol xhigh + Opus high; Neon high
+  - `XL`: 3; Astra high + Opus high + Neon medium; Sol xhigh, then Fable medium
+  - `XXL` (the ceiling; a stall here hands back to the maintainer): 3; Astra xhigh + Fable high + Neon high; Sol xhigh, then Opus xhigh
+  - (rejected: Sol and Astra both seated at `XL`; Sol at `XL` with Astra first appearing at `XXL`; Astra ahead of Sol on `M`–`L`; no Neon on any level)
 
-Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar):
+Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.
 
-- Top rungs & ceiling? ✅ Make rung 6 the ceiling (no duplicate rung 7; stalls at rung 6 hand back to the maintainer), include `gpt-6.2-astra` (`high` via `codex`) and `claude-fable-5-2` (`medium` via `claude`, instead of capping out at Opus `xhigh`, preferring Neon first on rungs 5–6 and recalibrating Fable's ROI per N reviewed PRs from cost/quality stats, since `XL high` PRs are too rare for meaningful daily recalibration), and enforce that a PR's rung never lowers mid-PR across heads or reclassifications:
-  - Rung 5 (`L high`, `XL med`): Sol `xhigh` + Opus `high` + Neon `medium`
-  - Rung 6 (`XL high`, ceiling): Neon `high` + Astra `high` + Fable `medium`
-  (rejected: duplicate rung 7; keeping Sol on rung 6; capping rung 6 at Opus `xhigh`; replacing Sol with Astra on rung 5; keeping `second-seat-ablation` active).
+[kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999) landed the levels, the review ladder in `REVIEWS`, fallthrough, the exploration arm, and the level floor, held per PR, in `src/cli/models.ts` and `src/cli/review.ts`, which print the level, the explored model, and each skip in the report and `--json`. A PR explores when the first byte of `sha256("review:<owner/repo>#<number>")` is below 64 (`explores("review", "<owner/repo>#<number>")`), which moves the level's first model last so it still stands in for one that cannot run; a branch with no PR yet draws none. What remains:
 
-The maintainer authorized the edits this needs in `assets/skills/review.md`,
-`assets/skills/merge.md`, `assets/skills/run.md`, and `README.md`.
+- `src/cli/review-record.ts`: send `level`, which `ReviewRun` has carried since [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006), from `Reviewed` once kixel.quest stores it; its strict parser rejects a run carrying it until then.
+- `src/cli/usage.ts`, on [usage reviews](/quest/m0/telemetry/usage-reviews.md)' reader of posted runs:
+  - each seat's unique valid findings: findings on a multi-seat head that no other seat raised and that a later round fixed rather than refuted. Agent's recommendation: two seats raised the same finding when they name the same file and their lines lie within 3 of each other.
+  - per level, by the model and effort that actually reviewed each seat: first-round findings, fix rate, 7-day escapes, and cost. Count every run, one a fallthrough seated, one a `--harness`, `--model`, or `--effort` override named, and one by an older release alike, since each posted round names the model and effort that ran; recompute no arm and leave no run out, as the 25% skip only gives the level's other models samples ([maintainer, 2026-11-28](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040)).
+  - Agent's recommendation: every 30 PRs reviewed at `XXL`, which are too rare for a daily readout, print each `XXL` seat's cost, unique valid findings, and escapes, for the maintainer to keep or change the panel.
 
-Recommended, for the implementer to confirm:
+Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a finding two seats raised as unique to neither, and reports each level's results by the model and effort that reviewed, a fallthrough's and an override's included.
 
-- `src/core/reviews.ts`: `"third"` is already in `SEATS` without sending any
-  `"third"` rounds yet. Checked 2026-11-28: kixel.quest pins `quest` at
-  `a8b9e776d`, whose `SEATS` includes `"third"`, and has deployed it since, so
-  clients may post `seat: "third"` with no new `kixel.quest` wire change.
-  (Cross-host `rung` persistence in `POST /reviews` is handled by
-  [Score-progress and dispute stall detection](/quest/m0/advise-stop.md); this
-  quest enforces the monotonic rung floor from local `.git/quest/review/` state
-  immediately.)
-- `src/cli/models.ts`:
-  - Add `astra = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-astra", effort })`, `fable = (effort: string): Model => ({ harness: "claude", model: "claude-fable-5-2", effort })`, and `agy = (model: string, effort: string): Model => ({ harness: "agy", model, effort })`.
-  - Update `REVIEW_RUNGS` for rungs `5` (`[sol("xhigh"), opus("high"), agy("gemini-4-neon", "medium")]`) and `6` (`[agy("gemini-4-neon", "high"), astra("high"), fable("medium")]`).
-  - Support `seats: 1 | 2 | 3` and rung floor clamping (`effectiveRung = Math.max(reviewRungIndex(size, tier), previousMaxRung)`) so a PR's rung only ever moves up across heads or reclassifications.
-- `src/cli/review.ts` & `src/cli/agent.ts`:
-  - Reuse the read-only `agy` turn runner, deny rules, limit parsing,
-    case-insensitive volume refusal, and persisted API-list pricing restored by
-    [kixel-ai/quest#993](https://github.com/kixel-ai/quest/pull/993) for `quest advise` (instead of duplicating harness plumbing); its `agy`
-    reviewer refuses `review` and `resume` turns today, so this adds them,
-    with `quest review`'s queueing of `agy` sessions' tokens as `quest advise`
-    queues them.
-  - Generalize `SeatId` / `Session` / `Tally` / `Round` from `second?: true` to
-    `seat: "pick" | "second" | "third"` so findings number cleanly across all 3 seats, all 3 seats run in
-    parallel under `runSeats`, `--accept` requires every seat on the rung, and
-    any open findings on `third` are settled.
-  - Record the highest rung run on the branch in `.git/quest/review/` so a later head that classifies at a lower tier or size stays at the PR's highest rung and never lowers.
-  - When `agy`, `codex` (Astra), or `claude` (Fable) cannot run (missing CLI, logged out, usage limit, or unsupported
-    case-insensitive filesystem), fail the run as a `ReviewOutageError` naming
-    the reason rather than dropping a seat.
-- `src/cli/usage.ts`: surface `third`-seat tallies, Astra and Fable spend, `agy` API-list spend, and **unique valid findings per seat** (findings only one seat raised on multi-seat heads that were fixed rather than refuted, giving observational 2nd/3rd-seat value while [second-seat ablation](/quest/m0/second-seat-ablation.md) is parked) alongside `pick` and `second`.
+## Waiting
 
-Tests: unit tests for 3-seat scheduling on rungs `5` and `6` (Neon + Sol + Opus on 5; Neon + Astra + Fable on 6), monotonic rung floor (a later lower-tier head never drops below a PR's prior rung), finding numbering
-and settlement across 3 seats, outage failure when any required seat is unavailable or `agy` is on a
-case-insensitive filesystem, `--accept` requiring all 3 seats on rungs `5`–`6`,
-`parseReviews` accepting `seat: "third"`, and `just review-sandbox` covering
-`agy`'s read-only review invocation.
+- kixel-ai/kixel.quest: pins a `quest/core` whose `ReviewRun` has `level`, and deploys it. Check that kixel.quest's `src/rounds.ts` stores and returns it.
+
+## Required
+
+- [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs into `quest usage`
 
 ## Related
 
-- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps PRs up this ladder on stall and persists `rung` cross-host
-- [Historical Astra audit and model/effort ranking](/quest/m0/audit-pr-backfill.md) - calibrates Fable, Astra, and Neon cost/quality on these rungs
-- [Routing evidence](/quest/m0/routing-evidence/README.md) - tracks per-rung
-  findings, fix rate, spend, and escapes
+- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps a stalled PR up a level and persists it across hosts
+- [Routing evidence](/quest/m0/routing-evidence/README.md) - tracks per-level findings, fix rate, spend, and escapes

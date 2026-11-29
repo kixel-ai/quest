@@ -139,7 +139,7 @@ Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), its writer A/B `arm` and
-`cohort`, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
+`cohort`, whether it `explore`s by skipping its size's first writer, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -424,17 +424,20 @@ under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
 that links to what it deleted, and the heading if that was the last entry.
 It also drops every `Required` link to a finished milestone, including one it
 just finished, and every epic's `Required` link to a quest in its own folder.
-Both stage the change, print one line per file (`R from -> to`, `D path`, or
-`M path`), and report on stderr any other mention of the path, such as prose
-or files outside `quest/`, without editing it. They run `quest check` on the
-result and exit 1 if it fails, for example when a quest moved into a folder
-with no README.
+Both stage the change, except edits to untracked drafts, print one line per
+file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
+mention of the path, such as prose or files outside `quest/`, without editing
+it. They run `quest check` on the result and exit 1 if it fails, for example
+when a quest moved into a folder with no README.
 
-An epic is its directory or README; removing one that holds other quests needs
-`-r`. The root and milestones are never moved or removed. `mv` refuses a
-destination that exists, and refuses to move a quest while it has a claim
-branch or open PR on `origin`, or on the upstream that holds its claims,
-since the branch would no longer name it.
+An epic is its directory or README; removing one that holds other tracked
+quests needs `-r`. The root and milestones are never moved or removed. `rm`
+deletes only the quest documents git tracks: an epic's other tracked files,
+such as designs, and its untracked drafts stay and are named on stderr, and it
+refuses an untracked draft on its own. `mv` refuses a destination that exists,
+and refuses to move a quest while it has a claim branch or open PR on
+`origin`, or on the upstream that holds its claims, since the branch would no
+longer name it.
 Neither command touches branches or PRs.
 
 ## Merge quest lists
@@ -629,7 +632,7 @@ comes last, and a missing value prints as `-`:
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
-| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally), asks [`quest advise`](#ask-for-advice-when-stuck) once, and hands the PR back for the user's decision unless the advice applies. A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
+| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advise`](#ask-for-advice-when-stuck). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
@@ -949,7 +952,10 @@ Each pick starts with an enqueue, by a writer or by the App, as when a
 workflow enqueues Dependabot's PRs with the App's token. An App enqueue of a
 head the watcher itself put back in the queue continues the watcher's pick
 instead, until a handback ends it: the watcher's re-enqueue, GitHub's
-auto-merge of it, or such a workflow picking the fixer's push. A failed build
+auto-merge of it, or such a workflow picking the fixer's push. An `unreviewed`
+handback only pauses the pick: from then on anyone's enqueue of a head the
+watcher put back continues it, so the stop rules still see its earlier rounds,
+until a push, a removal, or a signal's ejection ends it. A failed build
 or a conflict is recorded for the land fixer in `removal-<n>.json`, with the
 full log beside it. A push since the removal, a person's removal, a hold, or a
 reason the watcher does not know ends the pick, and the comment says the PR
@@ -1619,6 +1625,7 @@ caches = ["mbx"]                  # shared build caches a runner provisions
 os = ["linux", "macos"]           # default: linux and macos, or all three with nix = false
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
+pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
 cargo = true                      # run once per workspace crate, with QUEST_CRATE set
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
@@ -1633,7 +1640,7 @@ os = ["windows"]
 ```sh
 quest run                                 # this host's pr tasks the branch affects
 quest run --tier gate --fail-fast         # the merge gate
-quest run --tier nightly --os macos --all # every nightly task for macOS
+quest run --tier nightly --all            # every nightly task for this host
 quest run --only test                     # one task, whatever its tier
 quest run --no-cache                      # run every task, taking no cached pass
 quest run --tier gate --query --os linux --os macos   # a runner's matrix
@@ -1658,16 +1665,13 @@ is already inside it (with no Nix evaluation, unless it uses [the cache](#cached
 --command` otherwise. The dev shell says it is the repository's by setting
 `QUEST_DEV_SHELL` to the repository's root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does; a
 shell without it, such as another repository's, gets `nix develop` all the
-same. That shell may predate an edit to the flake, which the marker, checked as
-the shell is entered, cannot tell, so while [the cache](#cached-passes) is in
-use `quest run` also needs `QUEST_DEV_SHELL_ID`, which `mkFlake`'s shell sets. A
-nested `nix shell` keeps both variables, so a task runs with its tools while
-the outer shell's identity still matches. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
+same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
+environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
-[Quest's setup-nix action](#shared-github-actions) sets it, `nix develop`
-runs the task with that directory back in front of the shell's tools, so
-mbx's Cargo shim, not the shell's Cargo, builds.
+[Quest's setup-nix action](#shared-github-actions) sets it, a task in the dev
+shell runs with that directory back in front of the shell's tools, so mbx's
+Cargo shim, not the shell's Cargo, builds.
 
 A failed task skips the tasks that run after it, while independent ones finish;
 `--fail-fast` stops them too. A task that passes must write each `junit` and
@@ -1686,9 +1690,11 @@ each with an optional full `commit` ID. A malformed report is named, left out
 of `--report`, and fails the run once its tasks finish, while its task still
 passes, so the tasks after it run; that pass is not cached.
 
-`--query` prints the picked tasks and runs nothing, so a CI runner can plan
-its legs before installing a toolchain. Its JSON is one entry per task and
-operating system, under `include` for a GitHub Actions matrix:
+`quest run` executes only the host operating system's tasks. `--query`
+accepts any supported operating system and prints the picked tasks without
+running them, so a CI runner can plan its legs before installing a
+toolchain. Its JSON is one entry per task and operating system, under
+`include` for a GitHub Actions matrix:
 
 ```json
 {"include":[{"task":"test","os":"linux","tier":"gate","after":["build"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
@@ -1732,20 +1738,52 @@ to the task's `junit` and `metrics` paths and under `--report`.
 - a task declaring `metrics`, which describe the run that wrote them
 
 A task without Nix is never cached, since nothing pins the host's toolchain.
-A Nix task runs with the toolchain its digest names, so inside the
-repository's dev shell, which may predate an edit to the flake, `quest run`
-still runs it directly only if the shell is `quest.lib.mkFlake`'s and built
-from the toolchain `nix develop` enters now: the shell's `QUEST_DEV_SHELL_ID`
-must equal the identity the same `nix eval` that fingerprints it prints. It
-covers everything the repository gave the shell, so an edit to an imported Nix
-file moves it. Any other shell, or a stale one, runs each Nix task, and
-`cargo metadata`, through `nix develop`. `--no-cache` runs every task and
-records nothing.
+A cached task, and every task its digest covers through `after`, is keyed: it
+runs with only the variables its digest names or the dev shell sets, so nothing
+outside the digest reaches it, such as a `SECRET` the caller sets. A task
+without Nix has no digest, so a task after one is not cached.
+
+Once per run, `quest run` captures the dev shell's environment with `nix
+develop --command env -0`, after the shell's hook runs, starting from only the
+carried variables below, less the temporary directories `nix develop` removes
+when it exits. Each keyed task, and `cargo metadata` while the run uses the
+cache, runs directly in that environment, without entering the shell again, so
+it gets the toolchain its digest names even inside a stale entered shell. A
+keyed task gets:
+
+- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`
+- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
+  `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
+  `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
+  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
+  dev shell's; the digest records each of these variables the task ends up
+  with by value, whether the shell or the caller set it, so a flag a shell
+  hook reads from an untracked file still misses
+- the rest of the captured dev shell's environment, such as its `PATH` and
+  whatever its hook exports
+- unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
+  `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
+  `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
+  `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`,
+  `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
+  and certificate settings, an agent session's ID, the `QUEST_GATE_*`,
+  `MBX_*`, and `AWS_*` variables, and what Windows needs to start a program
+- unrecorded, each variable its `pass` list names, such as
+  `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
+  changes a result
+
+Every other task keeps the caller's environment. `--no-cache` runs every task
+and records nothing.
 
 The digest a pass is recorded under covers:
 
 - the derivation of the shell `nix develop` enters, from `nix eval`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
+- the caller's keyed variables above
+- each Cargo configuration file above the repository and in the Cargo home
+  the task's `environment` or captured environment names; one that exists but
+  cannot be read leaves the task uncached
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -1755,8 +1793,9 @@ clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
 agent's worktree, counts as nothing.
-A pass is recorded only if the task's inputs are unchanged once it finishes,
-so an edit saved while it ran is never filed under the old contents. A task
+A pass is recorded only if the task's inputs, and those of the tasks it runs
+after, are unchanged once it finishes, so an edit saved while it ran is never
+filed under the old contents. A task
 reading a submodule with uncommitted changes runs uncached, as do the tasks
 after it.
 
@@ -1869,11 +1908,8 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   directory up holding `flake.nix` when that `flake.nix` and its `flake.lock`
   are the ones the shell was built from, so `quest run` and `quest fmt` run
   there without entering the shell again, and a shell entered from another
-  checkout names none. It checks them only as the shell is entered. It also
-  sets `QUEST_DEV_SHELL_ID` to an identity of everything `shell` holds, which
-  `quest run` compares with the identity `nix develop` would enter now before
-  it runs cached Nix tasks directly. `perSystem`'s `quest` replaces the `quest`
-  package.
+  checkout names none. It checks them only as the shell is entered.
+  `perSystem`'s `quest` replaces the `quest` package.
 - `formatter`, the same `treefmt`, which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
   included, on the flake's source; a `checks` entry of the same name replaces
@@ -1903,25 +1939,33 @@ script from the repository root, with its `environment`, the arguments as
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Only
-Claude Code writes, and a quest whose writer is at its usage limit waits for
-it:
+the same for every repository unless its `AGENTS.md` names others. Claude
+Code writes, and Codex's Sol stands behind it:
 
-| Size | Writer |
+| Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high |
-| S | Claude Code `claude-opus-5-5` medium |
-| M | Claude Code `claude-opus-5-5` high |
-| L | Claude Code `claude-opus-5-5` high |
-| XL | Claude Code `claude-opus-5-5` xhigh |
+| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.2-sol` xhigh |
+| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.2-sol` high |
+| M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
+| L | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
+| XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's ranked `models`: its size's
 list, or the next size's while a `Maintainer:` item under its `## Waiting`,
 other than an action, leaves a decision open, since settling it is part of the work; an XL stays
 XL. `/quest-run` starts a quest on the first entry that can run, and falls
-to the next only while nothing is written: when the CLI is missing or logged
-out, or the agent stops at its usage limit with nothing beyond the claim
-commit. Once a model writes, the PR is its own.
+to the next only when its CLI is missing or logged out; a writer at its usage
+limit is waited out, since the model that starts a PR writes all of it.
+
+A quarter of quests skip their size's first writer, to give Sol samples
+against Claude: a quest explores when the first byte of
+`sha256("writer:<path>")`, its path such as `quest/m0/foo.md`, is below 64, so
+a restart or respawn draws the same. `quest unblocked --json` marks it
+`explore: true` and lists the writers with the first last, so it starts on Sol
+and falls to Claude like any quest where Codex cannot run. An exploring quest
+with a decision open runs the next size's list the same way. It runs no writer
+A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
+each quest to the writer that ran, as it does every other.
 
 While the writer A/B runs, every size's quests split 50/50 between two arms,
 to measure whether Claude Code's advisor tool, a stronger model the writer
@@ -1936,11 +1980,11 @@ pairs a writer with an advisor.
 | L | `claude-opus-5-5` high, advised by `claude-fable-5-2` |
 | XL | `claude-opus-5-5` xhigh, advised by `claude-fable-5-2` |
 
-A hash of the quest's path picks the arm, so a restart or respawn keeps it;
+A hash of the quest's path picks the arm among quests that do not explore, so a restart or respawn keeps it;
 `quest unblocked --json` names it as `arm`, `A` or `B`, with the A/B's
 `cohort`, `advisor-2026-11`, and puts its entry first in `models`, an advised
 entry naming its `advisor`. Arm B falls to the size's own writer when its entry
-cannot run. A quest with a `Maintainer:` decision open runs no arm, since it
+cannot run, and either arm to Sol, whose agent records no arm, so the A/B never counts a Codex writer. A quest with a `Maintainer:` decision open runs no arm, since it
 runs the next size's list, so an arm always runs at its PR's size; its `arm`
 and `cohort` are `null`. An entry with an advisor runs through
 `quest agent --advisor`, since no native sub-agent takes one. The agent that
@@ -1957,6 +2001,7 @@ XS, and `quest models` prints the entry to run:
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
+codex	gpt-6.2-sol	xhigh
 
 $ quest models XS --writer claude-opus-5-5
 claude	claude-opus-5-5	medium
@@ -1964,7 +2009,7 @@ claude	claude-opus-5-5	medium
 
 `--writer` prints the size's entry for that model, or else its entry at the
 nearest size that lists it, the larger on a tie. A model no list names, such
-as Codex's, is an error, and the coordinator then starts the iterate on its
+as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on its
 size's first entry that can run. An iterate on a PR whose first
 `Implementer:` line names an arm runs the model, effort, and advisor that line
 records instead, even after the PR is resized, and records it as
@@ -1983,22 +2028,37 @@ whole branch at the PR's size.
 
 `quest review` has a model no weaker than the latest writer review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
-and effort from a 7-rung `(size + risk)` ladder (`XS=0`…`XL=4` plus `low=0`,
-`medium=1`, `high=2`). It needs Git 2.41 or later, whose `--attr-source` keeps a head's
+and effort from its review level: the PR's size, one step down for `low` risk
+and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
+those steps reach them. A PR's level never lowers: a later head that
+classifies lower, a smaller `--size`, an override, or `--new` keeps the highest
+level a run on the PR, or on a head it descends from, reviewed at, while a
+later PR that reuses the branch's name from the base starts over, and the report's `level` line ends in
+`held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the risk classifier and the diffs it writes for
 reviewers, and is a usage error
-before it; `--accept` runs no diff and is exempt. Every rung lists the same two
-models, the same for every repository:
+before it; `--accept` runs no diff and is exempt. Each level fills its seats
+left to right from its models that can run, the same for every repository:
 
-| Rung | `(size, risk)` | Seats | Pick | Fallback (rungs 0–2) or second seat (rungs 3–6) |
+| Level | `(size, risk)` | Seats | Models | Fallbacks, in order |
 |---|---|---|---|---|
-| 0 | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium |
-| 1 | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
-| 2 | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
-| 3 | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` medium |
-| 4 | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
-| 5 | `L high`, `XL medium` | 2 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
-| 6 | `XL high` | 2 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` xhigh |
+| `XXS` | `XS low` | 1 | Grok Build `grok-4.7` medium | Codex `gpt-6.2-sol` medium, then Claude Code `claude-opus-5-5` medium |
+| `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
+| `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
+| `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | agy `gemini-4-neon` medium |
+| `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | agy `gemini-4-neon` high |
+| `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` high + agy `gemini-4-neon` medium | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-fable-5-2` medium |
+| `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-fable-5-2` high + agy `gemini-4-neon` high | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-opus-5-5` xhigh |
+
+Grok runs only on `XXS`, at Sol's effort, since the maintainer's Grok plan
+holds a small allowance. Neon and Fable run at the same effort and Codex one step above them, so Fable
+medium matches Astra high. A level fills its seats left to right from the
+models that can run, a plain priority order with a vendor's second model last:
+at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
+PRs, drawn from a hash of the PR so the draw holds across rounds, while the
+level and which models can run still decide who reviews, move the level's first
+model last, so it runs only in place of one that cannot, to measure the ones after it; the report
+names it on an `explored` line. A branch with no PR yet draws none.
 
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone. Every `low` PR runs a local review.
@@ -2013,21 +2073,26 @@ The reviewers run at once;
 the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
-On a one-seat rung (rungs `0`–`2`), a reviewer that cannot run passes the round
-to the next eligible one, so Opus reviews while Sol is out; on a two-seat rung
-(rungs `3`–`6`), both seats are required, so either being unavailable fails as
-an outage (exit 3). That is a failure the CLI or provider reports before any finding is
-saved, never text in the diff or a reply: a CLI that is not installed, logged
-out, or has its login rejected, or sent to a gateway with no credential,
-passes over every model of that CLI, and a
-model at its usage limit passes over only itself. The run prints a `skipped`
-line for each reviewer it passed over, such as
+A reviewer that cannot run passes its seat to the level's next model that can,
+so Opus reviews while Sol is out, and Neon stands in for a missing Codex or
+Claude on `M` and `L`. That is a failure the CLI or provider reports before any
+finding is saved, never text in the diff or a reply: a CLI that is not
+installed, logged out, or has its login rejected, or sent to a gateway with no
+credential, passes over every model of that CLI, and a model at its usage limit
+passes over only itself. `agy` also cannot run when it is older than 1.5.18,
+whose read rules miss a path given as a `file://` URI, or on a host where it
+cannot be confined, as on macOS's default case-insensitive volume, and `grok`
+cannot run on such a volume either, nor on a host whose kernel cannot apply its
+sandbox, such as Linux without Landlock, nor where its deny rules cannot name
+every path beside its directory, such as a `/tmp` too crowded for one command
+line, nor when a turn reports its sandbox unapplied. The run
+prints a `skipped` line for each reviewer it passed over, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
-The new reviewer settles the open findings of the one it replaces. When no
-eligible reviewer is left (or either required reviewer on a two-seat rung is
-out), the run fails, exiting 3 with each one's error. A reviewer `--harness`,
-`--model`, or `--effort` names never passes the round on.
+A seat's new model settles the open findings of the one it replaces. When
+fewer models can run than the level has seats, the run fails as an outage,
+exiting 3 with each one's error. A reviewer `--harness`, `--model`, or
+`--effort` names never passes its seat on.
 
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
@@ -2040,8 +2105,8 @@ names the latest writer, since each session moves its line last whenever it push
 `--exclude-model` names each model to avoid instead, with every model weaker
 than it. Without a record, or when its last line names an `unknown` model,
 none is avoided, so the never-weaker rule needs the record. `--harness` names the only reviewer instead of
-the rung's seats, at the model and effort of its first entry whose model is not avoided, and
-`--model` and `--effort` override the rung pick's or that reviewer's, as a
+the level's seats, at the model and effort of its first entry whose model is not avoided, and
+`--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
 names, in any spelling such as `openai/gpt-6.2-sol`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
@@ -2049,9 +2114,7 @@ harness and effort, passed to the CLI as given, and one it does not at
 a listed model by any spelling too. A `--harness` run keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
 findings to settle, so a head never passes one reviewer alone while the other's
-findings are open. When the latest writer changes the rung's pick to one with
-no session on the branch, its first session settles the open findings of the
-reviewer it replaces. A rung whose every reviewer is avoided is an error. The reviewer reaches its model as the user's own CLI does:
+findings are open. Exclusions that leave a level fewer models than it has seats are an error. The reviewer reaches its model as the user's own CLI does:
 Claude Code keeps `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and its
 cloud providers' `CLAUDE_CODE_USE_*` switches and settings, so a gateway such
 as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps
@@ -2112,10 +2175,9 @@ and their refutations still decide when the loop ends. Later rounds take
 `--responses`, the author's free-text fixes and refutations, which a round that
 reported findings requires. From a reviewer's third round on, a round that
 still reports findings prints `next decide`: the author stops, and the user
-picks fixing them as recommended, accepting them, or dropping the PR, unless
-the [advisor](#ask-for-advice-when-stuck), which the author runs once first,
-says to apply its advice: the author then revises the PR, posts a
-`Design change:` PR comment, and reviews it with `quest review --new`. Every
+picks fixing them as recommended, accepting them, dropping the PR, or asking
+the [advisor](#ask-for-advice-when-stuck) with `/quest-advise`, which no
+author runs on its own. Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again; `--new` keeps that list. A later round resumes the session and checks only
@@ -2210,8 +2272,8 @@ It then posts the run to Kixel Quest's `POST /reviews` and prints `record
 <url>`: the PR, its head, base branch, and merge base, the head's risk tier and
 reason, the tier its classifier set, its class, and the classifier model and
 session, the run's outcome as the status names it, and each reviewer's round
-with its harness, model, effort, seat (`pick`, or `second` for a two-seat rung's
-second reviewer), session, round number, score and rationale, and findings,
+with its harness, model, effort, seat (`pick` for the first, then `second` and
+`third` on levels with more seats), session, round number, score and rationale, and findings,
 each with its file, line, severity, and title. Notes are not posted. Beside the
 run go the outcomes of the findings an earlier posted round raised that this
 one fixed or refuted, each with its reason, named by that round's session and
@@ -2231,12 +2293,14 @@ posts nothing and prints `record skipped: <why>`. A post Kixel Quest refuses, or
 status GitHub refuses, fails the command after the round's report, with exit
 status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
-cannot be reviewed, 3 when no eligible reviewer or no classifier could run, each not installed,
-logged out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other
-failures. The only eligible reviewer's usage limit prints one line,
+cannot be reviewed, 3 when too few reviewers could run to fill the level's
+seats, or no classifier could, each not installed, logged out, its login
+rejected, at its usage limit, or unable to run on this host, and 1 for other
+failures. A reviewer named with `--harness`, `--model`, or `--effort` that
+cannot run prints its own error, such as
 `error: <harness> hit its usage limit; resets <time>`, where `<time>` is the
-reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none; with
-several, it prints `error: no eligible <size> <tier> reviewer could run: <model>
+reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none;
+otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
@@ -2254,9 +2318,9 @@ run catches what those miss.
 
 | Tier | Local review | Lands on |
 |---|---|---|
-| Low | Rung `0`–`4` (`XS`–`M`: Sol; `L`–`XL`: Sol + Opus) | Its own, once its local review passes and it is in a built-in class or one in `RISK.md`'s `## Automatic` list; else the maintainer's pick |
-| Medium | Rung `1`–`5` (`XS`–`S`: Sol; `M`–`XL`: Sol + Opus) | The maintainer's pick |
-| High | Rung `2`–`6` (`XS`: Sol; `S`–`XL`: Sol + Opus) | The maintainer's pick, with the full brief |
+| Low | Level `XXS`–`L` (`XS`–`M`: one seat; `L`–`XL`: two) | Its own, once its local review passes and it is in a built-in class or one in `RISK.md`'s `## Automatic` list; else the maintainer's pick |
+| Medium | Level `XS`–`XL` (`XS`–`S`: one seat; `M`–`L`: two; `XL`: three) | The maintainer's pick |
+| High | Level `S`–`XXL` (`XS`: one seat; `S`–`M`: two; `L`–`XL`: three) | The maintainer's pick, with the full brief |
 
 `/quest-run` carries the picks.
 
@@ -2333,18 +2397,38 @@ classifier model and session, or none when the always-high paths set the
 tier; the status names the base's `RISK.md` the tier was set against by its
 blob's first 12 characters, or `none`, which a status without it names too.
 
-Every tier runs a local review. On rungs `0`–`2` (`XS low/medium/high`,
-`S low/medium`, and `M low`), one reviewer runs, falling from Sol to Opus when Sol
-cannot run. On rungs `3`–`6` (`S high`, `M medium`, `L low` and up),
-the head gets a second reviewer: its rung's entry from the other
-vendor, so Sol and Opus both review it. It is marked `second`, in a session
-of its own that reviews every head on a two-seat rung and settles its
-findings after even if a later head drops to a one-seat rung. `--model` and
-`--effort` change only the pick, so a two-seat rung's second
-reviewer still runs; the one reviewer `--harness` names runs alone. When the
-other vendor's model is avoided on a two-seat rung, as by `--exclude-model`,
-the run fails as a usage error (pass `--harness` to run one reviewer alone);
-when either seat cannot run on a two-seat rung, it fails as an outage.
+Every tier runs a local review. Levels `XXS`–`S` run one reviewer, `M` and `L`
+two, and `XL` and `XXL` three. Each seat past the first is marked `second` or
+`third`, in a session of its own that reviews every head, and a seat whose
+model changes starts a new session that settles the earlier one's findings.
+`--model` and `--effort` pin the first reviewer and fill the level's other
+seats from the rest of its models in order, so the seat count holds, though the
+reviewer it displaces may move to another seat; the one reviewer `--harness`
+names runs alone.
+
+Neon reviews through `agy`. Having no shell or review command, it reads an
+export of the head and the diffs quest writes into its own private directory,
+under the same deny rules [`quest advise`](#ask-for-advice-when-stuck) runs it
+with; its first turn reviews and later turns resume the conversation. Its
+sessions go to the record sender with the tokens `agy` reported, priced at the
+API list rates `quest advise` uses.
+
+Grok reviews through the Grok Build CLI, `grok`, the same way, with no shell:
+each session's turns run headless in a private directory named for the session,
+since `grok` resumes a session only from the directory it started in, holding
+the head's export and the diffs; a later round under another agent directory,
+as with a different `XDG_RUNTIME_DIR`, starts a new session that still settles
+the open findings. Its `strict` sandbox keeps its reads to that directory,
+system paths, and `grok`'s own directory, `--tools` keeps only its file-reading
+tool, `dontAsk` refuses any other tool it finds, and deny rules refuse
+commands, edits, web requests, MCP calls, and every read outside the
+directory, `grok`'s own login and sessions included, written as an absolute
+path, from `~`, or through `..`. It runs on your own stored `grok` login, never
+an `XAI_API_KEY`, with no `GROK_*` variable but `GROK_HOME`, none of the
+head's configuration, and none of your Claude Code or Cursor configuration,
+which `grok` otherwise reads; your own `~/.grok` hooks and rules still load.
+Its sessions' tokens, from `--output-format json`, are priced at xAI's list
+rate.
 
 `--override <tier> --reason <text>` records the maintainer's tier for the
 branch in place of the reviewed one, posted as the run's tier and reason beside
@@ -2362,28 +2446,33 @@ the same head, base, and merge base, sets the `quest review` status to
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
 post is stored sets the status to `success`. It is a usage error when no round
-classified and reviewed that diff, when a two-seat rung lacks its second
+classified and reviewed that diff, when a level lacks its second or third
 reviewer's round, or when no finding is open, and it takes no option that
 would run or reset a round. Its status goes first, so a token that cannot
 push records nothing, printing `next stop` and exiting 1.
 
 ## Ask for advice when stuck
 
-`quest advise` asks a stronger model, read-only, for a fresh approach when an
-agent is stuck on a branch, such as a review that keeps raising findings or an
+`quest advise` asks a stronger model, read-only, for a fresh approach when a
+branch is stuck, such as a review that keeps raising findings or an
 implementation loop that does not converge. It is not for routine work or a
-broken environment.
+broken environment. The maintainer asks for it, as `/quest-advise`, and
+no skill or agent runs it on its own: `/quest-merge`, `/quest-review`, and
+`/quest-run` offer it among their choices when a PR stalls or its pick is in
+doubt, and an away session never runs it. Its advice is the maintainer's to
+pick from: nothing it says is applied for the asker, closes a PR, or accepts a
+finding.
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
+level M
 advisor agy gemini-4-neon high
 verdict revise
 recommendation Key the cache by content hash
 ...
-next apply: when your task lets you edit and push the PR, take the recommended approach's steps, ...
 ```
 
-The question says what you tried and where you are stuck; `-` reads it from
+The question says what was tried and where it is stuck; `-` reads it from
 stdin. The advisor also reads the change, the quest file its branch names, the
 open PR's body, the review rounds saved for the branch, and the base's
 `AGENTS.md` and `REVIEW.md`. It compares two or three approaches, such as
@@ -2393,44 +2482,46 @@ architecture included; `accept` the review's open findings; or `drop` the PR.
 `--limit` passes an explicit limit the request states, such as "fix the
 packaging only", and the advisor says whether its recommendation goes past it.
 
-The last line says what to do. `next apply`, for a revision within the limit,
-has an agent whose task lets it edit and push the PR take the steps, post a
-`Design change:` PR comment, and review it with `quest review --new`.
-`next decide` hands the PR back for the maintainer's pick: for advice to drop
-the PR, which only the maintainer closes, advice past the limit, and advice to
-accept the findings, since `quest review --accept` would record that
-acceptance as the maintainer's.
+One model advises, chosen by the PR's review level: its size, one step down
+for low risk, one up for high risk, and held at the level its reviews reached
+(a stall's step-up, once it lands, included). Before any review, or with no PR, the level is
+its size's at medium risk, the size `quest review` reads. The first model that
+can run answers, past any that is not installed, logged out, at its usage
+limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
-The first advisor that can run answers, past any that is not installed, logged
-out, at its usage limit, or unable to run sandboxed on this host:
+| Levels | First | Then | Then |
+|---|---|---|---|
+| `XXS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium | Codex `gpt-6.2-astra` high |
+| `M`-`XXL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
 
-| Rank | Advisor |
-|---|---|
-| 1 | Antigravity (`agy`) `gemini-4-neon` high |
-| 2 | Codex `gpt-6.2-astra` high |
-| 3 | Claude Code `claude-fable-5-2` medium |
+Neon and Fable run at the same effort and Codex one step above them, and
+neither runs at `low`. A quarter of PRs ask Neon last instead, drawn from a hash
+of `owner/repo#number` apart from the review's, so a PR's candidates keep their
+order on every call and host, and an `explored` line names the model moved; a
+branch with no PR draws none. No arm is recorded or recomputed: readouts credit
+each answer to the model that gave it, which its `advising` session names.
 
-`agy` runs only here: writes stay on Claude Code, and reviews on Codex and
-Claude Code. Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs only here and in `quest review`'s seats on levels `M` and up: writes
+stay on Claude Code. Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
 change's diff, with deny rules on commands, writes, web requests, MCP calls,
 and reads outside that directory. It compares those rules case-sensitively, so
-on a case-insensitive volume, such as macOS's default, it is passed over.
-`--harness` asks only one advisor, and `--model` and `--effort` replace its
-listed ones.
+on a case-insensitive volume, such as macOS's default, it is passed over, as is
+an `agy` older than 1.5.18, whose rules miss a path given as a `file://` URI.
+`--harness` asks only that harness's model at the level, never passing it over,
+and `--model` and `--effort` replace its listed ones.
 
-Each PR gets one answered call, as does each line of history on a branch with
-no PR, so a later PR reusing the branch's name starts afresh and a rebased one
-does not; a second refuses before any advisor runs unless `--force`, and any
-call refuses while another runs on the branch, which holds an OS lock (`flock`
+Asking is not capped: a branch is advised as often as the maintainer asks. A call
+refuses while another runs on the branch, which holds an OS lock (`flock`
 from util-linux on Linux, the base system's `lockf` on macOS, either of which
 must be on `PATH`) that the kernel drops however the call ends. Ctrl-C
 stops the call at once, even mid PR lookup, and asks no further advisor. An advisor whose turn fails passes the question
 on, and Codex and Claude read the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
-`quest/advise/`, and each session is queued for Kixel Quest with the role
+`quest/advise/` with their level and the models passed over, and each session is
+queued for Kixel Quest with the role
 `advising`, which `quest usage` reports too. `token-max` reads no `agy`
 transcript, so an `agy` session's spend is the tokens it reported, priced at
 the model's API list rate, or marked incomplete where quest knows none. It
@@ -2519,7 +2610,8 @@ counts as unreviewed. An `Implementer:` line's own size, as
 `(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
 each of its `Implementer:` lines names the same arm, cohort, harness, model,
-effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`. Each implementer also carries its
+effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`.
+Each implementer also carries its
 writing sessions' cost on the merged PRs they were found on, so cost per merged
 PR divides by those PRs, not the ones no host reported: a PR's spend on a
 model goes to its line of that model or the line it advises, whose tokens
@@ -2698,7 +2790,7 @@ counted as one. A round that recorded on no PR is sent on a PR its branch heads 
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. `token-max` reads no
-`agy` transcript, so an `agy` session's queue entry carries the tokens its turn reported, and the sender prices them at the
+`agy` or `grok` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
 model's API list rate, marking the cost incomplete where quest knows none; it keeps such a session, which has no
 transcript to prune, until a PR opens on its branch.
 
@@ -2860,7 +2952,8 @@ as a stronger model at a lower effort without matching it; `quest review`
 refuses it too.
 
 Codex starts and resumes only in a checkout registered by `quest worktree create`,
-on Linux with the `quest worktree run` supervisor available.
+on a host where `quest worktree run` can supervise it (macOS, or Linux with a
+systemd user manager).
 Ownership and host support are checked before any agent state is written. Each turn uses
 the same lifecycle as `quest worktree run`: restore the reservation before the
 turn, then release it and prune declared scratch after the agent and its
@@ -2959,10 +3052,27 @@ declared scratch is deleted and the checkout keeps only its source. Put a whole
 job, such as an agent session or a script that installs, builds, and tests, in
 one run, since the next run starts without scratch.
 
-`run` owns processes through a systemd user scope per run, so it needs Linux
-5.14+ with a systemd 254+ user manager and unified cgroup v2; it fails on other
-hosts, and fails a run whose scope its user manager has not started within 60
-seconds. It handles signals as the gate does on such a host: SIGINT, SIGTERM, or
+On Linux, `run` owns processes through a systemd user scope per run, so it needs
+Linux 5.14+ with a systemd 254+ user manager and unified cgroup v2, and fails a
+run whose scope its user manager has not started within 60 seconds. On macOS,
+which has no cgroups, `run` tracks the command's processes two ways. It polls
+`ps` every 250 ms and holds every child of a process it holds and every member
+of a process group one of those leads, even once orphaned, which covers tool
+commands that Codex starts in sessions of their own. It also sets
+`QUEST_WORKTREE_RUN` in the command's environment, which descendants inherit,
+and when it stops the run it reads every process's environment and holds each
+one that carries the variable. A process escapes only by clearing its
+environment and then leaving its group and losing its held parent between two
+polls. To stop the run, `run` SIGSTOPs everything it holds until a pass finds
+nothing new, then SIGKILLs it, so no process it holds forks its way out. The
+command keeps Quest's terminal and process group, so a terminal's Ctrl-C
+reaches it directly. Quest forwards any other signal to the processes it holds
+in that group, and kills the rest once that group has stopped. The tree is saved
+under the worktree registry's `scopes/` directory so that a crashed
+supervisor's run can still be found and stopped. Other hosts fail.
+
+
+On Linux, `run` handles signals as the gate does there: SIGINT, SIGTERM, or
 SIGHUP reaches every process in the run's scope, the run waits until the scope
 is empty, and a second signal kills everything at once. A run inside another
 Quest scope, such as a gate's, binds its own scope to that one, so the
@@ -3120,10 +3230,10 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
-| `quest-advise` | [Ask a stronger model from another vendor for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; at a review's `next decide` stop, its advice stands in for your pick unless it hands the PR back. |
+| `quest-advise` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
 | `quest-merge` | Queue a PR to land, running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, take PRs to merge, and settle what quests and drafts wait on you, in a loop until only your decisions remain, then plan the follow-ups no quest owns yet. Pass a filter such as `prs` to start no quests. |
-| `quest-afk` | Keep a session such as `quest-run` going while you are away: it acts on its recommendations, defers merges, and walks you through the rest when you return. `afk merge` also merges low-risk PRs it recommends, implements the follow-ups it recommends doing now in the PRs that add them, and once idle merges a medium-risk PR that unblocks a quest it would start; and `afk soon` asks pending questions in one batch before you leave. |
+| `quest-afk` | Keep a session such as `quest-run` going while you are away: it starts quests and fixes CI and clear defects, but takes no decision, `--accept`, or merge pick of its own, queues each for you to answer when you return, and still carries out the merge picks you gave, while `quest-run`'s standing pick waits for your return; `afk soon` asks pending questions in one batch before you leave. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is

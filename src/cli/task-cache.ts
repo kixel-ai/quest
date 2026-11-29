@@ -135,8 +135,6 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 export interface DevShell {
 	/** The store path of its derivation, which pins every tool a Nix task runs with. */
 	derivation: string;
-	/** What `quest.lib.mkFlake`'s shell of this toolchain exports as `QUEST_DEV_SHELL_ID`; null for any other shell. */
-	identity: string | null;
 }
 
 /**
@@ -152,8 +150,7 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const apply = "d: { drv = d.drvPath; id = d.questShell or null; }";
-		const result = spawnSync(nix, ["eval", "--json", `${top}#${output}`, "--apply", apply], {
+		const result = spawnSync(nix, ["eval", "--json", `${top}#${output}.drvPath`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
@@ -161,9 +158,8 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		});
 		if (result.error) throw result.error;
 		if (result.status === 0) {
-			const { drv, id } = JSON.parse(result.stdout) as { drv: unknown; id: unknown };
-			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv) && (id === null || typeof id === "string"))
-				return { derivation: drv, identity: id };
+			const drv = JSON.parse(result.stdout) as unknown;
+			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv)) return { derivation: drv };
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
 		throw new Error(
@@ -171,6 +167,52 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
+}
+
+/** Variables `nix develop` points at a directory of its session's, which it removes as the session ends. */
+const SESSION = ["TMPDIR", "TEMP", "TEMPDIR", "TMP"];
+
+/** Variables Bash or `nix develop` set for the session alone, which describe no shell a task runs in. */
+const TRANSIENT = ["NIX_BUILD_TOP", "PWD", "OLDPWD", "SHLVL", "_"];
+
+/** What separates a dev shell's hook output from the environment `env -0` prints after it. */
+const MARK = "\0quest-env\0";
+
+/**
+ * The environment a command `nix develop` runs in the flake at `top` gets, starting from `base`, once the shell's
+ * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
+ * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
+ */
+export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessEnv): Record<string, string> {
+	const result = spawnSync(
+		nix,
+		["develop", top, "--command", "sh", "-c", `printf '\\0quest-env\\0' && exec env -0`],
+		{
+			cwd: top,
+			env: base,
+			encoding: "utf8",
+			maxBuffer: 1 << 28,
+			stdio: ["ignore", "pipe", "pipe"],
+		},
+	);
+	if (result.error) throw result.error;
+	const mark = result.stdout.lastIndexOf(MARK);
+	if (result.status !== 0 || mark < 0)
+		throw new Error(
+			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+		);
+	const environment: Record<string, string> = {};
+	for (const entry of result.stdout.slice(mark + MARK.length).split("\0")) {
+		const at = entry.indexOf("=");
+		if (at > 0) environment[entry.slice(0, at)] = entry.slice(at + 1);
+	}
+	for (const name of TRANSIENT) delete environment[name];
+	for (const name of SESSION) {
+		const value = base[name];
+		if (value === undefined) delete environment[name];
+		else environment[name] = value;
+	}
+	return environment;
 }
 
 /** One crate of a Cargo workspace and everything its tests build from. */

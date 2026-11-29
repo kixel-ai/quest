@@ -1,7 +1,7 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
 import { SIZES } from "../core";
-import { ADVISORS, ARMS, ARM_NAMES, type Arm, CLASSIFIERS, REVIEW_RUNGS, SPLITTERS, WRITERS } from "./models";
+import { ADVICE, ARMS, ARM_NAMES, type Arm, CLASSIFIERS, REVIEWS, SPLITTERS, WRITERS } from "./models";
 
 const SECTION = /^## Models[ \t]*\r?$/m;
 
@@ -66,11 +66,11 @@ const KNOWN = new Map(
 	[
 		...[
 			...Object.values(WRITERS),
-			...REVIEW_RUNGS.map((rung) => rung.reviewers),
+			...Object.values(REVIEWS).map((level) => level.models),
+			...Object.values(ADVICE).map((level) => level.models),
 			...Object.values(ARMS).flatMap(Object.values),
 			CLASSIFIERS,
 			SPLITTERS,
-			ADVISORS,
 		]
 			.flat()
 			.map(({ model }) => model),
