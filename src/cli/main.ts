@@ -1435,7 +1435,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((id: string) => settled(state().stop(id)));
 	worktree
 		.command("restore <id>")
-		.description("Reserve a released checkout's disk again before rebuilding its scratch")
+		.description("Mark a released checkout active again before rebuilding its scratch")
 		.action((id: string) => record(state().restore(id)));
 	worktree
 		.command("hook")

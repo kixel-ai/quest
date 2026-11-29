@@ -1,4 +1,4 @@
-// Git checkouts under a shared disk budget. Release prunes declared scratch in place, by hand or
+// Git checkouts admitted against the filesystem's free space. Release prunes declared scratch in place, by hand or
 // once the last supervised run in the checkout stops. Remove deletes a checkout that holds no unpreserved work,
 // counting every ignored path as scratch.
 import { execFile } from "node:child_process";
@@ -439,7 +439,7 @@ function unlock(lock: string, token: string): void {
 	}
 }
 
-/** All allocations share one registry across repositories for this user/host. */
+/** Every checkout of this user and host is recorded in one registry across repositories. */
 export class Worktrees {
 	readonly home: string;
 	constructor(
@@ -460,9 +460,9 @@ export class Worktrees {
 		const token = acquire(lock);
 		try {
 			const file = join(this.home, "registry.json");
-			const registry: Registry = existsSync(file)
-				? JSON.parse(readFileSync(file, "utf8"))
-				: { version: 1, records: [] };
+			// Rebuilt from the current fields, so a registry written before capacity was retired loses its key.
+			const parsed = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Registry) : undefined;
+			const registry: Registry = { version: parsed?.version ?? 1, records: parsed?.records ?? [] };
 			if (registry.version !== 1) throw new Error("unsupported worktree registry version");
 			for (const record of registry.records) {
 				record.scratch ??= [];
@@ -527,7 +527,7 @@ export class Worktrees {
 				`supervised runs are live in this checkout: ${record.runs.map((run) => run.unit).join(", ")}`,
 			);
 	}
-	/** Releases a checkout whose last run or session stopped, keeping it charged and noting why on failure. */
+	/** Releases a checkout whose last run or session stopped, keeping it reserved and noting why on failure. */
 	private settle(registry: Registry, record: WorktreeRecord, keep: readonly string[] = []): void {
 		try {
 			this.prune(registry, record, keep);
@@ -610,7 +610,7 @@ export class Worktrees {
 			}
 		});
 		try {
-			// Cloning can need the network; the reservation stays charged without holding the shared lock.
+			// Cloning can need the network; the record stays reserved without holding the shared lock.
 			if (gitlinks(record.path).length)
 				await gitAsync(record.path, ["submodule", "update", "--init", "--recursive"]);
 			for (const module of submodules(record.path)) {
@@ -819,7 +819,7 @@ export class Worktrees {
 			return record;
 		});
 	}
-	/** Reserves the released checkout's disk again; the caller then reinstalls or rebuilds its scratch. */
+	/** Marks the released checkout active; the caller then reinstalls or rebuilds its scratch. */
 	restore(id: string): WorktreeRecord {
 		return this.locked((registry) => {
 			const record = this.find(registry, id);
@@ -889,7 +889,6 @@ export class Worktrees {
 	private activate(record: WorktreeRecord): void {
 		if (record.phase === "active") return;
 		if (record.phase !== "released") throw new Error(`cannot use a ${record.phase} checkout`);
-		this.admit(record.reserve, dirname(record.path));
 		record.phase = "active";
 	}
 	/**

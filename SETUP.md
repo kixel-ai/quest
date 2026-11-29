@@ -98,8 +98,7 @@ after a final yes.
 
 ## Opt into worktree hooks
 
-Quest can create and reclaim Claude Code's worktrees, sharing one disk budget
-across the user's repositories, through hooks in the user's own Claude Code
+Quest can create and reclaim Claude Code's worktrees through hooks in the user's own Claude Code
 settings rather than the repository's, since repository settings apply to
 every contributor. Offer them, explaining that they then apply in every
 repository the user opens in Claude Code and need `quest` on the `PATH`
