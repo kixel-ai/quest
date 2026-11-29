@@ -313,9 +313,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
-				"root, it runs directly, while the run uses the cache only if QUEST_DEV_SHELL_ID, which " +
-				"quest.lib.mkFlake's shell exports, names the toolchain nix develop enters now; otherwise it runs " +
-				"through nix develop --command. " +
+				"root, it runs directly; otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
+				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
+				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
+				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_CRATE, " +
+				"and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
+				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
 				"and nix outside that dev shell or while the run uses the cache.\n\n" +
 				"A task that passes must write the junit and metrics files it declares; --report copies them to " +
@@ -361,7 +364,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--base <ref>", "Diff against the merge base of HEAD and this ref")
 		.option(
 			"--os <os>",
-			`Run the tasks for this operating system, one of ${HOST.join(", ")} (repeatable; default: this host's)`,
+			`Pick tasks for ${HOST.join(", ")} (repeatable; default: this host's). Only --query accepts other operating systems`,
 			(value: string, previous: Host[]) => {
 				if (!HOST.includes(value as Host)) throw new InvalidArgumentError(`expected one of ${HOST.join(", ")}`);
 				return [...previous, value as Host];
@@ -1349,14 +1352,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		);
 	};
 	worktree
-		.command("capacity <bytes>")
-		.description("Set this user's shared disk budget in bytes; until set, only free disk space limits checkouts")
-		.action((bytes: string) => {
-			state().configure(positiveInteger("bytes")(bytes));
-		});
-	worktree
 		.command("status")
-		.description("Print the capacity, allocated bytes, and checkouts as JSON")
+		.description("Print the checkouts as JSON")
 		.action(() => record(state().status()));
 	worktree
 		.command("create <name>")
@@ -1376,14 +1373,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Run a command in a checkout, then release it once every process stops")
 		.description(
 			"Run a command in the checkout, restoring it first when released, without the repository-location " +
-				"variables, such as GIT_DIR, that a Git hook exports. The command and its descendants " +
-				"run in a new systemd user scope; once the command exits, descendants still in the scope " +
-				"are killed. A `quest gate` inside it runs its command in a scope of its own, bound to this one. " +
+				"variables, such as GIT_DIR, that a Git hook exports. On Linux the command and its descendants " +
+				"run in a new systemd user scope; on macOS Quest tracks its process tree instead. Once the command " +
+				"exits, descendants still in the scope are killed. On Linux, a `quest gate` inside it runs its command in a scope of its own, bound to this one. " +
 				"When no other supervised run remains, the scratch declared at creation is pruned. Put the whole job, " +
 				"such as an agent session or a script that installs, builds, and tests, in one run.\n\n" +
 				"A supervisor that crashes leaves its run recorded; the next worktree command drops it once its scope " +
-				"is empty, and releases the checkout; `quest worktree stop` ends what it left. Needs Linux 5.14+ with a systemd 254+ user manager and unified cgroup " +
-				"v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
+				"is empty, and releases the checkout; `quest worktree stop` ends what it left. Needs macOS, or Linux 5.14+ with a systemd 254+ user manager and " +
+				"unified cgroup v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
 				"the checkout reserved, and turns success into exit 1.",
 		)
 		.argument("<id>", "Checkout ID or name")
@@ -1489,7 +1486,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Run one headless agent turn per call in the foreground, on the agent CLI's own login, so a spawn " +
 				"starts any harness's agent with one legible command.\n\n" +
-				"Codex requires a registered Quest checkout and Linux worktree supervision; these are checked before any agent state is written. " +
+				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
 				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude runs directly in the given checkout.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
@@ -2456,7 +2453,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Move a quest or epic and rewrite the links to it")
 		.description(
 			"Move a quest, or an epic directory and everything under it, with git mv, and rewrite every " +
-				"root-absolute link to it under quest/. The change is staged.\n\n" +
+				"root-absolute link to it under quest/. The change is staged, except edits to untracked drafts.\n\n" +
 				"Refuses the root epic and milestones, which are permanent. Refuses outside a git work tree, when " +
 				"the destination exists, and while a moved quest has a claim branch or open PR on origin, or on " +
 				"the upstream that holds origin's claims (see quest start), since the old branch would no longer name it. A " +
@@ -2482,9 +2479,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Delete a quest, or an epic and the quests under it, with git rm, and drop every Required, Related, " +
 				"or Closes entry that links to it, with any heading left empty. It also drops every Required link to a " +
 				"finished milestone, one whose directory holds no other quest and whose README has no Required left, " +
-				"and every epic's Required entry naming a quest in its own directory. The change is staged.\n\n" +
+				"and every epic's Required entry naming a quest in its own directory. The change is staged, except edits " +
+				"to untracked drafts.\n\n" +
 				"Refuses outside a git work tree. An epic is its directory or README; removing one that holds other " +
-				"quests requires -r. The root epic and milestones are permanent.\n\n" +
+				"tracked quests requires -r. The root epic and milestones are permanent. Only quest documents git " +
+				"tracks are deleted: an epic's other tracked files and its untracked drafts stay, each named on stderr, " +
+				"and an untracked draft alone is refused.\n\n" +
 				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +
 				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
 				"exits 1 if it fails.",

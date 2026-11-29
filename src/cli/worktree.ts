@@ -14,7 +14,6 @@ import {
 	renameSync,
 	rmdirSync,
 	rmSync,
-	statSync,
 	statfsSync,
 	unlinkSync,
 	writeFileSync,
@@ -25,6 +24,12 @@ import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitError, discoveryEnv, git } from "./git";
 import { type Owner, Retained, type RunOptions, type Scopes, alive, currentOwner, systemdScopes } from "./supervise";
+import { TrackedScopes } from "./tracked";
+
+/** How this host owns a supervised run's processes: a systemd scope on Linux, a process tree saved under `home` on macOS. */
+function hostScopes(home: string): Scopes {
+	return process.platform === "darwin" ? new TrackedScopes(join(home, "scopes")) : systemdScopes;
+}
 
 /** A supervised command, live while its owner runs or its scope holds a process. */
 export interface Run {
@@ -53,12 +58,9 @@ export interface WorktreeRecord {
 	 * one to end releases it. An ended one stays, since resuming it starts outside the checkout.
 	 */
 	sessions?: Record<string, boolean>;
-	/** The last disk walk of the checkout, in bytes and when it ran (epoch milliseconds), reused until it ages out. */
-	footprint?: { bytes: number; at: number };
 }
 interface Registry {
 	version: 1;
-	capacity: number;
 	records: WorktreeRecord[];
 }
 
@@ -100,15 +102,6 @@ function entry(path: string): Stats | undefined {
 	} catch (error) {
 		if (code(error) === "ENOENT") return undefined;
 		throw error;
-	}
-}
-/** The filesystem holding a path, or its nearest existing ancestor. */
-function device(path: string): number {
-	try {
-		return statSync(path).dev;
-	} catch (error) {
-		if (code(error) !== "ENOENT" || dirname(path) === path) throw error;
-		return device(dirname(path));
 	}
 }
 /** One spelling per path: Git prints `C:/...`, Node `C:\...`, and Windows may use 8.3 names. */
@@ -191,21 +184,6 @@ function lockReason(path: string): string | undefined {
 		throw error;
 	}
 }
-/**
- * How long admission trusts a recorded footprint. An active checkout charges the larger of its footprint and its
- * reserve, so a stale value matters only once a checkout outgrows its reserve; the free-space check reads the disk
- * live. Ten minutes covers a burst of agent launches, such as a run starting a round of workers, in one walk. Writes
- * into a released checkout, such as a manual build, likewise go uncharged until the walk ages out.
- */
-export const FOOTPRINT_TTL_MS = 10 * 60_000;
-
-/** A checkout's disk usage, including the module stores its submodules cloned into its own Git directory. */
-function footprint(path: string): number {
-	const admin = adminDir(path);
-	const seen = new Set<string>();
-	return diskUsage(path, seen) + (admin ? diskUsage(join(admin, "modules"), seen) : 0);
-}
-
 /** Whether a Claude Code session still runs in the checkout. */
 function inSession(record: WorktreeRecord): boolean {
 	return Object.values(record.sessions ?? {}).some(Boolean);
@@ -467,11 +445,14 @@ export class Worktrees {
 	constructor(
 		home = process.env.QUEST_WORKTREE_HOME ??
 			join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees"),
-		private readonly scopes: Scopes = systemdScopes,
-		private readonly now: () => number = Date.now,
+		private readonly scopes: Scopes = hostScopes(home),
 	) {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
 		this.home = realpathSync(home);
+	}
+	/** Throws on a host where this registry cannot supervise a run. */
+	check(): void {
+		this.scopes.check();
 	}
 	/** Every operation first reconciles runs whose supervisor and processes are gone. */
 	private locked<T>(action: (registry: Registry) => T): T {
@@ -481,7 +462,7 @@ export class Worktrees {
 			const file = join(this.home, "registry.json");
 			const registry: Registry = existsSync(file)
 				? JSON.parse(readFileSync(file, "utf8"))
-				: { version: 1, capacity: 0, records: [] };
+				: { version: 1, records: [] };
 			if (registry.version !== 1) throw new Error("unsupported worktree registry version");
 			for (const record of registry.records) {
 				record.scratch ??= [];
@@ -555,66 +536,16 @@ export class Worktrees {
 			record.failure = `release failed; the checkout stays reserved: ${message(error)}`;
 		}
 	}
-	/** Walks the checkout's disk usage now and records it. */
-	private measure(record: WorktreeRecord): number {
-		const bytes = footprint(record.path);
-		// A checkout still cloning its submodules is far from its size, so only a finished one is remembered.
-		if (record.phase === "creating") delete record.footprint;
-		else record.footprint = { bytes, at: this.now() };
-		return bytes;
-	}
 	/**
-	 * Bytes on disk, plus the growth active reservations still expect. Released checkouts keep only
-	 * what remains. `local` is the expected growth on the filesystem holding `parent`. A footprint
-	 * walked within `FOOTPRINT_TTL_MS` is reused unless `fresh`; a checkout that shrank since then
-	 * is over-charged as used and under-charged as growth for at most that long.
+	 * Refuses a reserve the filesystem holding `parent` has no free space for. Concurrent builds filling the disk
+	 * between admissions are not accounted for and fail with ENOSPC instead.
 	 */
-	private usage(registry: Registry, parent?: string, fresh = false): { used: number; growth: number; local: number } {
-		const now = this.now();
-		const target = parent === undefined ? undefined : device(parent);
-		let used = 0;
-		let growth = 0;
-		let local = 0;
-		for (const record of registry.records) {
-			const known = record.footprint;
-			const bytes =
-				!fresh && known && known.at <= now && now - known.at < FOOTPRINT_TTL_MS
-					? known.bytes
-					: this.measure(record);
-			used += bytes;
-			if (record.phase === "released") continue;
-			const expected = Math.max(0, record.reserve - bytes);
-			growth += expected;
-			if (target !== undefined && device(record.path) === target) local += expected;
-		}
-		return { used, growth, local };
-	}
-	/** An unset capacity leaves admission to the free-space check alone. */
-	private admit(registry: Registry, reserve: number, parent: string): void {
-		const { used, growth, local } = this.usage(registry, parent);
-		if (registry.capacity && used + growth + reserve > registry.capacity)
-			throw new Error(
-				`disk capacity exceeded: ${used + growth} allocated + ${reserve} requested > ${registry.capacity}`,
-			);
+	private admit(reserve: number, parent: string): void {
 		const fs = statfsSync(parent);
-		if (Number(fs.bavail) * Number(fs.bsize) < local + reserve)
-			throw new Error("insufficient free space after accounting for concurrent build reservations");
+		if (Number(fs.bavail) * Number(fs.bsize) < reserve) throw new Error("insufficient free space for the reserve");
 	}
-	/** Capacity persists; reducing it below existing allocations is rejected. */
-	configure(capacity: number): void {
-		this.locked((registry) => {
-			if (!Number.isSafeInteger(capacity) || capacity <= 0)
-				throw new Error("capacity must be a positive safe integer in bytes");
-			const { used, growth } = this.usage(registry, undefined, true);
-			if (used + growth > capacity) throw new Error("capacity is below existing allocations");
-			registry.capacity = capacity;
-		});
-	}
-	status(): { capacity: number; allocated: number; records: WorktreeRecord[] } {
-		return this.locked((registry) => {
-			const { used, growth } = this.usage(registry, undefined, true);
-			return { capacity: registry.capacity, allocated: used + growth, records: registry.records };
-		});
+	status(): { records: WorktreeRecord[] } {
+		return this.locked((registry) => ({ records: registry.records }));
 	}
 	/** A registered checkout at this exact canonical path, still owned by its recorded Git worktree. */
 	registered(path: string): WorktreeRecord | undefined {
@@ -646,7 +577,7 @@ export class Worktrees {
 			mkdirSync(dirname(path), { recursive: true });
 			exclude(repository);
 			if (existsSync(path)) throw new Error(`refusing to adopt an existing checkout: ${path}`);
-			this.admit(registry, reserve, dirname(path));
+			this.admit(reserve, dirname(path));
 			const record: WorktreeRecord = {
 				id: randomUUID(),
 				name,
@@ -680,32 +611,30 @@ export class Worktrees {
 		});
 		try {
 			// Cloning can need the network; the reservation stays charged without holding the shared lock.
-			// A checkout without submodules skips their list, which would read the index again.
-			if (gitlinks(record.path).length) {
+			if (gitlinks(record.path).length)
 				await gitAsync(record.path, ["submodule", "update", "--init", "--recursive"]);
-				for (const module of submodules(record.path)) {
-					const untracked = (ref: string) => git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
-					const fetch = (refs: string[]) =>
-						gitAsync(module, ["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...refs]);
-					// Named tag refs work even when the server refuses unadvertised SHA wants.
-					// Keep preservation refs outside origin's branch-prune namespace.
-					const tags = git(module, ["for-each-ref", "--format=%(refname)", "refs/tags"])
-						.split("\n")
-						.filter(Boolean)
-						.filter(untracked);
-					if (tags.length)
-						await fetch(
-							tags.map((tag) => `${tag}:refs/remotes/quest-pins/tags/${tag.slice("refs/tags/".length)}`),
-						);
-					const tips = [
-						...new Set([
-							git(module, ["rev-parse", "HEAD"]),
-							...git(module, ["for-each-ref", "--format=%(objectname)"]).split("\n").filter(Boolean),
-						]),
-					].filter(untracked);
-					// A pin update may have fetched only a SHA, without an advertised branch or tag.
-					if (tips.length) await fetch(tips.map((tip) => `${tip}:refs/remotes/quest-pins/commits/${tip}`));
-				}
+			for (const module of submodules(record.path)) {
+				const untracked = (ref: string) => git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
+				const fetch = (refs: string[]) =>
+					gitAsync(module, ["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...refs]);
+				// Named tag refs work even when the server refuses unadvertised SHA wants.
+				// Keep preservation refs outside origin's branch-prune namespace.
+				const tags = git(module, ["for-each-ref", "--format=%(refname)", "refs/tags"])
+					.split("\n")
+					.filter(Boolean)
+					.filter(untracked);
+				if (tags.length)
+					await fetch(
+						tags.map((tag) => `${tag}:refs/remotes/quest-pins/tags/${tag.slice("refs/tags/".length)}`),
+					);
+				const tips = [
+					...new Set([
+						git(module, ["rev-parse", "HEAD"]),
+						...git(module, ["for-each-ref", "--format=%(objectname)"]).split("\n").filter(Boolean),
+					]),
+				].filter(untracked);
+				// A pin update may have fetched only a SHA, without an advertised branch or tag.
+				if (tips.length) await fetch(tips.map((tip) => `${tip}:refs/remotes/quest-pins/commits/${tip}`));
 			}
 			return await this.lockedWait((registry) => {
 				const current = this.find(registry, record.id);
@@ -790,8 +719,6 @@ export class Worktrees {
 			for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
 		}
 		record.phase = "released";
-		// The next admission walks what the release left; a walk here could fail the release after it deleted the scratch.
-		delete record.footprint;
 	}
 	/**
 	 * Prunes the scratch declared at creation, except the paths in `keep`, which removal still deletes;
@@ -897,7 +824,7 @@ export class Worktrees {
 		return this.locked((registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
-			this.activate(registry, record);
+			this.activate(record);
 			return record;
 		});
 	}
@@ -926,7 +853,7 @@ export class Worktrees {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
 			const before = structuredClone(record);
-			this.activate(registry, record);
+			this.activate(record);
 			record.sessions = { ...record.sessions, [session]: true };
 			delete record.failure;
 			return before;
@@ -959,10 +886,10 @@ export class Worktrees {
 				else delete record.failure;
 			});
 	}
-	private activate(registry: Registry, record: WorktreeRecord): void {
+	private activate(record: WorktreeRecord): void {
 		if (record.phase === "active") return;
 		if (record.phase !== "released") throw new Error(`cannot use a ${record.phase} checkout`);
-		this.admit(registry, Math.max(0, record.reserve - this.measure(record)), dirname(record.path));
+		this.admit(record.reserve, dirname(record.path));
 		record.phase = "active";
 	}
 	/**
@@ -976,7 +903,7 @@ export class Worktrees {
 		const record = this.locked((registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
-			this.activate(registry, record);
+			this.activate(record);
 			record.runs.push(run); // Recorded before the scope exists, so a crash is reconciled.
 			return { id: record.id, path: record.path };
 		});

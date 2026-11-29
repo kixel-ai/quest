@@ -205,6 +205,8 @@ function sender(
 				return new Response("", { status: transcriptStatus });
 			}
 			expect(String(input)).toBe(ENDPOINT);
+			// A redirect fails the upload, never followed into a GET or off Kixel Quest with the token.
+			expect(init?.redirect).toBe("error");
 			uploads.push({
 				token: String((init?.headers as Record<string, string>).authorization),
 				body: JSON.parse(String(init?.body)),

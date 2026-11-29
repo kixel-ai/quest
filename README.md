@@ -424,17 +424,20 @@ under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
 that links to what it deleted, and the heading if that was the last entry.
 It also drops every `Required` link to a finished milestone, including one it
 just finished, and every epic's `Required` link to a quest in its own folder.
-Both stage the change, print one line per file (`R from -> to`, `D path`, or
-`M path`), and report on stderr any other mention of the path, such as prose
-or files outside `quest/`, without editing it. They run `quest check` on the
-result and exit 1 if it fails, for example when a quest moved into a folder
-with no README.
+Both stage the change, except edits to untracked drafts, print one line per
+file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
+mention of the path, such as prose or files outside `quest/`, without editing
+it. They run `quest check` on the result and exit 1 if it fails, for example
+when a quest moved into a folder with no README.
 
-An epic is its directory or README; removing one that holds other quests needs
-`-r`. The root and milestones are never moved or removed. `mv` refuses a
-destination that exists, and refuses to move a quest while it has a claim
-branch or open PR on `origin`, or on the upstream that holds its claims,
-since the branch would no longer name it.
+An epic is its directory or README; removing one that holds other tracked
+quests needs `-r`. The root and milestones are never moved or removed. `rm`
+deletes only the quest documents git tracks: an epic's other tracked files,
+such as designs, and its untracked drafts stay and are named on stderr, and it
+refuses an untracked draft on its own. `mv` refuses a destination that exists,
+and refuses to move a quest while it has a claim branch or open PR on
+`origin`, or on the upstream that holds its claims, since the branch would no
+longer name it.
 Neither command touches branches or PRs.
 
 ## Merge quest lists
@@ -949,7 +952,10 @@ Each pick starts with an enqueue, by a writer or by the App, as when a
 workflow enqueues Dependabot's PRs with the App's token. An App enqueue of a
 head the watcher itself put back in the queue continues the watcher's pick
 instead, until a handback ends it: the watcher's re-enqueue, GitHub's
-auto-merge of it, or such a workflow picking the fixer's push. A failed build
+auto-merge of it, or such a workflow picking the fixer's push. An `unreviewed`
+handback only pauses the pick: from then on anyone's enqueue of a head the
+watcher put back continues it, so the stop rules still see its earlier rounds,
+until a push, a removal, or a signal's ejection ends it. A failed build
 or a conflict is recorded for the land fixer in `removal-<n>.json`, with the
 full log beside it. A push since the removal, a person's removal, a hold, or a
 reason the watcher does not know ends the pick, and the comment says the PR
@@ -1619,6 +1625,7 @@ caches = ["mbx"]                  # shared build caches a runner provisions
 os = ["linux", "macos"]           # default: linux and macos, or all three with nix = false
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
+pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
 cargo = true                      # run once per workspace crate, with QUEST_CRATE set
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
@@ -1633,7 +1640,7 @@ os = ["windows"]
 ```sh
 quest run                                 # this host's pr tasks the branch affects
 quest run --tier gate --fail-fast         # the merge gate
-quest run --tier nightly --os macos --all # every nightly task for macOS
+quest run --tier nightly --all            # every nightly task for this host
 quest run --only test                     # one task, whatever its tier
 quest run --no-cache                      # run every task, taking no cached pass
 quest run --tier gate --query --os linux --os macos   # a runner's matrix
@@ -1658,16 +1665,13 @@ is already inside it (with no Nix evaluation, unless it uses [the cache](#cached
 --command` otherwise. The dev shell says it is the repository's by setting
 `QUEST_DEV_SHELL` to the repository's root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does; a
 shell without it, such as another repository's, gets `nix develop` all the
-same. That shell may predate an edit to the flake, which the marker, checked as
-the shell is entered, cannot tell, so while [the cache](#cached-passes) is in
-use `quest run` also needs `QUEST_DEV_SHELL_ID`, which `mkFlake`'s shell sets. A
-nested `nix shell` keeps both variables, so a task runs with its tools while
-the outer shell's identity still matches. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
+same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
+environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
-[Quest's setup-nix action](#shared-github-actions) sets it, `nix develop`
-runs the task with that directory back in front of the shell's tools, so
-mbx's Cargo shim, not the shell's Cargo, builds.
+[Quest's setup-nix action](#shared-github-actions) sets it, a task in the dev
+shell runs with that directory back in front of the shell's tools, so mbx's
+Cargo shim, not the shell's Cargo, builds.
 
 A failed task skips the tasks that run after it, while independent ones finish;
 `--fail-fast` stops them too. A task that passes must write each `junit` and
@@ -1686,9 +1690,11 @@ each with an optional full `commit` ID. A malformed report is named, left out
 of `--report`, and fails the run once its tasks finish, while its task still
 passes, so the tasks after it run; that pass is not cached.
 
-`--query` prints the picked tasks and runs nothing, so a CI runner can plan
-its legs before installing a toolchain. Its JSON is one entry per task and
-operating system, under `include` for a GitHub Actions matrix:
+`quest run` executes only the host operating system's tasks. `--query`
+accepts any supported operating system and prints the picked tasks without
+running them, so a CI runner can plan its legs before installing a
+toolchain. Its JSON is one entry per task and operating system, under
+`include` for a GitHub Actions matrix:
 
 ```json
 {"include":[{"task":"test","os":"linux","tier":"gate","after":["build"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
@@ -1732,20 +1738,52 @@ to the task's `junit` and `metrics` paths and under `--report`.
 - a task declaring `metrics`, which describe the run that wrote them
 
 A task without Nix is never cached, since nothing pins the host's toolchain.
-A Nix task runs with the toolchain its digest names, so inside the
-repository's dev shell, which may predate an edit to the flake, `quest run`
-still runs it directly only if the shell is `quest.lib.mkFlake`'s and built
-from the toolchain `nix develop` enters now: the shell's `QUEST_DEV_SHELL_ID`
-must equal the identity the same `nix eval` that fingerprints it prints. It
-covers everything the repository gave the shell, so an edit to an imported Nix
-file moves it. Any other shell, or a stale one, runs each Nix task, and
-`cargo metadata`, through `nix develop`. `--no-cache` runs every task and
-records nothing.
+A cached task, and every task its digest covers through `after`, is keyed: it
+runs with only the variables its digest names or the dev shell sets, so nothing
+outside the digest reaches it, such as a `SECRET` the caller sets. A task
+without Nix has no digest, so a task after one is not cached.
+
+Once per run, `quest run` captures the dev shell's environment with `nix
+develop --command env -0`, after the shell's hook runs, starting from only the
+carried variables below, less the temporary directories `nix develop` removes
+when it exits. Each keyed task, and `cargo metadata` while the run uses the
+cache, runs directly in that environment, without entering the shell again, so
+it gets the toolchain its digest names even inside a stale entered shell. A
+keyed task gets:
+
+- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`
+- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
+  `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
+  `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
+  `CARGO_BUILD_*`, `CARGO_TARGET_*`, and `NEXTEST_*` variables, over the
+  dev shell's; the digest records each of these variables the task ends up
+  with by value, whether the shell or the caller set it, so a flag a shell
+  hook reads from an untracked file still misses
+- the rest of the captured dev shell's environment, such as its `PATH` and
+  whatever its hook exports
+- unrecorded, the caller's `PATH`, behind the dev shell's tools, `HOME`,
+  `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
+  `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
+  `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`,
+  `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
+  and certificate settings, an agent session's ID, the `QUEST_GATE_*`,
+  `MBX_*`, and `AWS_*` variables, and what Windows needs to start a program
+- unrecorded, each variable its `pass` list names, such as
+  `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
+  changes a result
+
+Every other task keeps the caller's environment. `--no-cache` runs every task
+and records nothing.
 
 The digest a pass is recorded under covers:
 
 - the derivation of the shell `nix develop` enters, from `nix eval`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
+- the caller's keyed variables above
+- each Cargo configuration file above the repository and in the Cargo home
+  the task's `environment` or captured environment names; one that exists but
+  cannot be read leaves the task uncached
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -1755,8 +1793,9 @@ clean one whose bytes checkout may convert: through a `filter` driver, such as
 Git LFS, whose smudge a checkout can skip, a `working-tree-encoding`, or to
 CRLF endings by its attributes and `core.autocrlf` or `core.eol`. An untracked nested repository, such as an
 agent's worktree, counts as nothing.
-A pass is recorded only if the task's inputs are unchanged once it finishes,
-so an edit saved while it ran is never filed under the old contents. A task
+A pass is recorded only if the task's inputs, and those of the tasks it runs
+after, are unchanged once it finishes, so an edit saved while it ran is never
+filed under the old contents. A task
 reading a submodule with uncommitted changes runs uncached, as do the tasks
 after it.
 
@@ -1869,11 +1908,8 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   directory up holding `flake.nix` when that `flake.nix` and its `flake.lock`
   are the ones the shell was built from, so `quest run` and `quest fmt` run
   there without entering the shell again, and a shell entered from another
-  checkout names none. It checks them only as the shell is entered. It also
-  sets `QUEST_DEV_SHELL_ID` to an identity of everything `shell` holds, which
-  `quest run` compares with the identity `nix develop` would enter now before
-  it runs cached Nix tasks directly. `perSystem`'s `quest` replaces the `quest`
-  package.
+  checkout names none. It checks them only as the shell is entered.
+  `perSystem`'s `quest` replaces the `quest` package.
 - `formatter`, the same `treefmt`, which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
   included, on the flake's source; a `checks` entry of the same name replaces
@@ -2912,7 +2948,8 @@ as a stronger model at a lower effort without matching it; `quest review`
 refuses it too.
 
 Codex starts and resumes only in a checkout registered by `quest worktree create`,
-on Linux with the `quest worktree run` supervisor available.
+on a host where `quest worktree run` can supervise it (macOS, or Linux with a
+systemd user manager).
 Ownership and host support are checked before any agent state is written. Each turn uses
 the same lifecycle as `quest worktree run`: restore the reservation before the
 turn, then release it and prune declared scratch after the agent and its
@@ -2978,23 +3015,21 @@ since Windows has no `SIGTERM`.
 
 ## Prunable local checkouts
 
-The experimental `quest worktree` commands share one disk budget across this
-user's repositories and release a checkout's disk by deleting its declared
-scratch in place. They only operate on Git worktrees they create; use the
+The experimental `quest worktree` commands release a checkout's disk by deleting
+its declared scratch in place. They only operate on Git worktrees they create; use the
 owning application for Codex or other managed checkouts. Claude Code's
 checkouts are Quest's own once you opt into its hooks (see
 [Claude Code checkouts](#claude-code-checkouts)).
 
-Set a shared capacity and an explicit reservation in bytes, covering the
-checkout, the module stores its submodules clone, and its expected build output. Measure representative jobs before
-choosing the budget. Until a capacity is set, only free disk space limits new
-reservations. Reservations serialize creators and account for concurrent
-expected growth. They do not enforce filesystem quotas against arbitrary
-writers, and Git objects stored in the shared repository are not charged; each
-checkout's own submodule stores are.
+Give an explicit reservation in bytes, covering the checkout, the module stores
+its submodules clone, and its expected build output. Measure representative jobs
+before choosing it. Creating or restoring a checkout fails unless the
+filesystem has that much free space. Nothing accounts for the other checkouts'
+expected growth, so builds that run at once can still fill the disk and fail
+with `ENOSPC`, and nothing enforces filesystem quotas against arbitrary
+writers.
 
 ```sh
-quest worktree capacity 20000000000
 quest worktree create example --reserve 3000000000 --scratch node_modules dist
 quest worktree run example -- sh -c 'just install && just test'
 quest worktree status
@@ -3011,10 +3046,27 @@ declared scratch is deleted and the checkout keeps only its source. Put a whole
 job, such as an agent session or a script that installs, builds, and tests, in
 one run, since the next run starts without scratch.
 
-`run` owns processes through a systemd user scope per run, so it needs Linux
-5.14+ with a systemd 254+ user manager and unified cgroup v2; it fails on other
-hosts, and fails a run whose scope its user manager has not started within 60
-seconds. It handles signals as the gate does on such a host: SIGINT, SIGTERM, or
+On Linux, `run` owns processes through a systemd user scope per run, so it needs
+Linux 5.14+ with a systemd 254+ user manager and unified cgroup v2, and fails a
+run whose scope its user manager has not started within 60 seconds. On macOS,
+which has no cgroups, `run` tracks the command's processes two ways. It polls
+`ps` every 250 ms and holds every child of a process it holds and every member
+of a process group one of those leads, even once orphaned, which covers tool
+commands that Codex starts in sessions of their own. It also sets
+`QUEST_WORKTREE_RUN` in the command's environment, which descendants inherit,
+and when it stops the run it reads every process's environment and holds each
+one that carries the variable. A process escapes only by clearing its
+environment and then leaving its group and losing its held parent between two
+polls. To stop the run, `run` SIGSTOPs everything it holds until a pass finds
+nothing new, then SIGKILLs it, so no process it holds forks its way out. The
+command keeps Quest's terminal and process group, so a terminal's Ctrl-C
+reaches it directly. Quest forwards any other signal to the processes it holds
+in that group, and kills the rest once that group has stopped. The tree is saved
+under the worktree registry's `scopes/` directory so that a crashed
+supervisor's run can still be found and stopped. Other hosts fail.
+
+
+On Linux, `run` handles signals as the gate does there: SIGINT, SIGTERM, or
 SIGHUP reaches every process in the run's scope, the run waits until the scope
 is empty, and a second signal kills everything at once. A run inside another
 Quest scope, such as a gate's, binds its own scope to that one, so the

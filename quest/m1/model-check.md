@@ -231,10 +231,10 @@ checkpoints and outages to count by hand:
 - Run the live sandbox test, `just review-sandbox`, with the CLIs installed
   at the time, through `quest gate`, and plan a quest for any failure.
 - Check first:
-  - [openai/codex#49333](https://github.com/openai/codex/issues/49333): if
-    `--ignore-user-config` stops skipping the project layer, the Codex
-    review's plants fire. [Codex project config](/quest/m0/codex-project-config.md)
-    tracks it.
+  - [openai/codex#49333](https://github.com/openai/codex/issues/49333):
+    Codex calls `--ignore-user-config` skipping the project layer intended,
+    since project trust lives in the user config. If a release changes that,
+    the Codex review's plants fire in the trusted-home case.
   - The test runs a login with no file to copy, such as one in the macOS
     keychain, on the credentials its CLI reads from the environment
     (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CODEX_API_KEY`). m0
