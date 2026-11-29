@@ -32,6 +32,7 @@ import { repositoryPath } from "../github/client";
 import { git } from "./git";
 import { type Line, causeLines, culpritOf, culprits } from "./breakage";
 import { fixes } from "./land-fixer";
+import { hostedRepository } from "./forge";
 import { MERGER } from "./land-watch-fix";
 import { githubRepository, requireRemote } from "./github";
 import { type GitHub, type GitHubReader, type ObjectValue, link, object } from "../github/client";
@@ -79,6 +80,8 @@ export interface Session {
 	cwd: string | null;
 	/** The GitHub repositories, as lowercase `owner/repo`, its host resolved for it; null when it could not. */
 	repositories: string[] | null;
+	/** Repositories on the sender's Kixel Quest, when it asked token-max for hosted evidence. */
+	hostedRepositories?: string[] | null;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
 	branches: { name: string; first: number; last: number }[];
 	/** Epoch milliseconds of its first and last request in the window. */
@@ -334,7 +337,7 @@ export function daysBefore(now: Date, days: number): string {
 }
 
 /** Run `token-max sessions` from PATH, or return null when it is not installed. It always reads this host. */
-export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
+export function runTokenMax(since: Date, ssh: string[], hostedUrl?: string): Session[] | null {
 	const hosts = ssh.flatMap((host) => ["--ssh", host]);
 	const args = ["sessions", "--since", since.toISOString(), ...hosts];
 	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
@@ -345,11 +348,11 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 	if (result.error) throw result.error;
 	// token-max prints its error as one JSON object, naming the host that failed.
 	if (result.status !== 0) throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}`);
-	return parseSessions(result.stdout);
+	return parseSessions(result.stdout, hostedUrl);
 }
 
 /** The sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
-export function parseSessions(text: string): Session[] {
+export function parseSessions(text: string, hostedUrl?: string): Session[] {
 	const fail = (what: string): never => {
 		throw new Error(`token-max printed a session without ${what}`);
 	};
@@ -371,6 +374,13 @@ export function parseSessions(text: string): Session[] {
 			if (row === null || typeof row !== "object") return fail("a JSON object");
 			const repositories = row.repositories;
 			if (repositories !== null && !Array.isArray(repositories)) fail("a repository list");
+			const urls =
+				repositories === null ? null : (repositories as unknown[]).map((url) => word(url, "a repository URL"));
+			const names = (parse: (url: string) => Repository | null) =>
+				urls?.flatMap((url) => {
+					const named = parse(url);
+					return named ? [key(named)] : [];
+				}) ?? null;
 			const branches = Array.isArray(row.branches) ? row.branches : fail("a branch list");
 			const models = Array.isArray(row.models) ? row.models : fail("a model list");
 			// A session's unreadable or unfinished lines may hide any model's requests, so each model's cost is then
@@ -383,14 +393,10 @@ export function parseSessions(text: string): Session[] {
 				parent: optional(row.parent, "a parent"),
 				review: flag(row.review, "a review mark"),
 				cwd: optional(row.cwd, "a directory"),
-				// A repository that is not on GitHub can head no PR here, so only GitHub's count.
-				repositories:
-					repositories === null
-						? null
-						: (repositories as unknown[]).flatMap((url) => {
-								const named = githubRepository(word(url, "a repository URL"));
-								return named ? [key(named)] : [];
-							}),
+				repositories: names(githubRepository),
+				...(hostedUrl === undefined
+					? {}
+					: { hostedRepositories: names((url) => hostedRepository(hostedUrl, url)) }),
 				branches: branches.map((b: Record<string, unknown>) => ({
 					name: word(b?.name, "a branch name"),
 					first: time(b.first, "a branch's first time"),
@@ -475,19 +481,23 @@ export function fold(sessions: Session[]): { kept: Session[]; dropped: Session[]
 	return { kept, dropped };
 }
 
-/** A PR as `quest usage` reads it from GitHub. */
-export interface Pull {
+/** The PR fields that session and breakage records read on either forge. */
+export interface RecordPull {
 	number: number;
 	url: string;
-	title: string;
 	branch: string;
 	/** The head repository, lowercased as `owner/repo`, or null once a fork's is deleted. */
 	repository: string | null;
 	state: PullRow["state"];
-	draft: boolean;
 	created: number;
 	closed: number | null;
 	body: string;
+}
+
+/** A PR as `quest usage` reads it from GitHub. */
+export interface Pull extends RecordPull {
+	title: string;
+	draft: boolean;
 }
 
 /** `repository` as lowercase `owner/repo`. */
@@ -538,45 +548,67 @@ export async function readPull(client: GitHub, repository: Repository, number: n
 	return response.status === 404 ? null : pull(object(await response.json()));
 }
 
+/** Read the indicated GitHub PRs, skipping numbers that do not exist. */
+export async function readPulls(client: GitHub, repository: Repository, numbers: Set<number>): Promise<Pull[]> {
+	const pulls: Pull[] = [];
+	for (const number of numbers) {
+		const found = await readPull(client, repository, number);
+		if (found !== null) pulls.push(found);
+	}
+	return pulls;
+}
+
 /** What {@link fixBreakages} reads. */
 export interface FixSources {
-	client: GitHub;
 	repository: Repository;
-	pulls: Pull[];
+	pulls: RecordPull[];
+	readMissing(numbers: Set<number>): Promise<RecordPull[]>;
+	/** The origin of PR links, when Kixel Quest hosts the repository. */
+	origin?: string;
 	/** The PRs a narrowed report shows; unset, every breakage. */
 	only?: Set<number>;
 }
 
 /**
  * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
- * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
+ * the incident its line closes. A culprit outside `pulls` is looked up once; a link to no PR names no
  * culprit. An incident several lines close keeps the line of the fix updated last, so no body can send one twice.
  * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
  */
-export async function fixBreakages({ client, repository, pulls, only }: FixSources): Promise<BreakageRecord[]> {
-	const known = new Map<number, Pull | null>(pulls.map((each) => [each.number, each]));
+export async function fixBreakages({
+	repository,
+	pulls,
+	readMissing,
+	origin,
+	only,
+}: FixSources): Promise<BreakageRecord[]> {
+	const known = new Map(pulls.map((each) => [each.number, each]));
+	const fixes = pulls
+		.filter((fix) => fix.state === "merged")
+		.flatMap((fix) =>
+			culprits(fix.body, repository, origin)
+				.filter(({ number }) => number !== fix.number && (!only || only.has(fix.number) || only.has(number)))
+				.map((cause) => ({ fix, cause })),
+		);
+	const missing = new Set(fixes.map(({ cause }) => cause.number).filter((number) => !known.has(number)));
+	if (missing.size) for (const pull of await readMissing(missing)) known.set(pull.number, pull);
 	const breakages: BreakageRecord[] = [];
 	const seen = new Set<string>();
-	// GitHub lists the newest update first.
-	for (const fix of pulls.filter((each) => each.state === "merged"))
-		for (const cause of culprits(fix.body, repository)) {
-			if (cause.number === fix.number) continue;
-			// A narrowed report reads no culprit of a breakage it leaves out.
-			if (only && !only.has(fix.number) && !only.has(cause.number)) continue;
-			if (!known.has(cause.number)) known.set(cause.number, await readPull(client, repository, cause.number));
-			const culprit = known.get(cause.number);
-			if (!culprit) continue;
-			const breakage: BreakageRecord = {
-				repository: key(repository),
-				culprit: culpritOf(culprit),
-				fix: fix.number,
-				incident: cause.incident,
-				found: cause.found,
-				at: new Date(fix.created).toISOString(),
-			};
-			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
-			seen.add(breakageKey(breakage));
-		}
+	// The forge lists the newest update first.
+	for (const { fix, cause } of fixes) {
+		const culprit = known.get(cause.number);
+		if (!culprit) continue;
+		const breakage: BreakageRecord = {
+			repository: key(repository),
+			culprit: culpritOf(culprit),
+			fix: fix.number,
+			incident: cause.incident,
+			found: cause.found,
+			at: new Date(fix.created).toISOString(),
+		};
+		if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
+		seen.add(breakageKey(breakage));
+	}
 	return breakages;
 }
 
@@ -767,8 +799,8 @@ function owners(sessions: Session[]): (session: Session) => string[] | null {
 }
 
 /** `pulls` by head branch, oldest first, as {@link headed} takes them. */
-function byBranch(pulls: Pull[]): Map<string, Pull[]> {
-	const branches = new Map<string, Pull[]>();
+function byBranch(pulls: RecordPull[]): Map<string, RecordPull[]> {
+	const branches = new Map<string, RecordPull[]>();
 	for (const each of [...pulls].sort((a, b) => a.created - b.created))
 		branches.set(each.branch, [...(branches.get(each.branch) ?? []), each]);
 	return branches;
@@ -786,7 +818,7 @@ export interface Reached {
  * repositories, or null when none is, or when such PRs come from several repositories, since a checkout with remotes
  * for both a fork and its upstream cannot tell which one's branch it was on.
  */
-function headed(branches: Map<string, Pull[]>, reached: Reached): Pull | null {
+function headed(branches: Map<string, RecordPull[]>, reached: Reached): RecordPull | null {
 	const open = (branches.get(reached.name) ?? []).filter(
 		(each) =>
 			(each.closed === null || each.closed >= reached.first) &&
@@ -798,7 +830,7 @@ function headed(branches: Map<string, Pull[]>, reached: Reached): Pull | null {
 }
 
 /** Whether some PR among `pulls` heads a branch, by the rule that attributes a session's own PR. */
-export function heading(pulls: Pull[]): (reached: Reached) => boolean {
+export function heading(pulls: RecordPull[]): (reached: Reached) => boolean {
 	const branches = byBranch(pulls);
 	return (reached) => headed(branches, reached) !== null;
 }
@@ -842,11 +874,11 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 function attribute(
 	sessions: Session[],
 	evidence: Session[],
-	pulls: Pull[],
+	pulls: RecordPull[],
 	pins?: Pins,
-): { own: Map<Session, Pull>; known: (session: Session) => string[] | null } {
+): { own: Map<Session, RecordPull>; known: (session: Session) => string[] | null } {
 	const branches = byBranch(pulls);
-	const own = new Map<Session, Pull>();
+	const own = new Map<Session, RecordPull>();
 	const owned = owners(evidence);
 	for (const session of sessions) {
 		const url = pinOf(session, pins)?.pull?.toLowerCase();
@@ -871,7 +903,12 @@ function attribute(
  * {@link attribute} uses, with that branch, so a PR that opens on it later can be noticed. A review that recorded on a
  * PR, a session whose repository is unknown and that has no pin, or one that named no branch has none to wait for.
  */
-export function unheaded(sessions: Session[], evidence: Session[], pulls: Pull[], pins?: Pins): Map<Session, Reached> {
+export function unheaded(
+	sessions: Session[],
+	evidence: Session[],
+	pulls: RecordPull[],
+	pins?: Pins,
+): Map<Session, Reached> {
 	const branches = byBranch(pulls);
 	const owned = owners(evidence);
 	const waiting = new Map<Session, Reached>();
@@ -892,7 +929,7 @@ export interface RecordSources {
 	/** Every exported copy, folded ones included, for the repositories each directory belongs to. */
 	evidence: Session[];
 	/** The repository's PRs in the window. */
-	pulls: Pull[];
+	pulls: RecordPull[];
 	/** The waits logged on this host. */
 	waits: LoggedWait[];
 	/** The shell calls sampled on this host. */
@@ -1491,9 +1528,9 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
 	const breakages = await fixBreakages({
-		client,
 		repository,
 		pulls: all,
+		readMissing: (numbers) => readPulls(client, repository, numbers),
 		only: narrowed ? new Set(rows.map((row) => row.number)) : undefined,
 	});
 	return {

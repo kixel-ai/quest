@@ -5,7 +5,7 @@ import { gunzipSync } from "node:zlib";
 
 import { expect, test } from "vitest";
 
-import { REFERENCE_LINE, parseUpload } from "../src/core";
+import { REFERENCE_LINE, type UpdatedPull, parseUpload } from "../src/core";
 import { hook } from "../src/cli/hooks";
 import {
 	type Pending,
@@ -27,10 +27,10 @@ const URL_ = "https://kixel.example";
 const ENDPOINT = `${URL_}/records`;
 
 /** A checkout that uses Quest, with a GitHub origin. */
-function checkout(): string {
+function checkout(origin = "https://github.com/acme/proj.git"): string {
 	const dir = tempDir();
 	execFileSync("git", ["init", "-q", dir]);
-	execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/proj.git"]);
+	execFileSync("git", ["-C", dir, "remote", "add", "origin", origin]);
 	writeFileSync(join(dir, "AGENTS.md"), `${REFERENCE_LINE}\n`);
 	return dir;
 }
@@ -236,6 +236,152 @@ const CULPRIT = {
 };
 
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
+
+test("the stop hook queues a session in a hosted clone", () => {
+	const env = home();
+	const root = checkout(`${URL_}/acme/proj.git`);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: true });
+});
+
+const hostedPull = (number: number, branch: string, overrides: Partial<UpdatedPull> = {}): UpdatedPull => ({
+	number,
+	url: `${URL_}/acme/proj/pull/${number}`,
+	branch,
+	state: "open",
+	created: Date.parse("2026-11-06T10:10:00Z"),
+	updated: Date.parse("2026-11-06T11:00:00Z"),
+	closed: null,
+	body: "",
+	...overrides,
+});
+
+function hostedSender(env: NodeJS.ProcessEnv, sessions: Session[] | null) {
+	const fake = sender(env, 200, sessions, () => {}, [], []);
+	const post = fake.deps.fetch;
+	fake.deps.github = () => {
+		throw new Error("a hosted repository must never ask GitHub");
+	};
+	return {
+		...fake,
+		updated(read: (since: number, cursor: string | null) => Response) {
+			fake.deps.fetch = ((input: string, init?: RequestInit) => {
+				if (input === ENDPOINT) return post(input, init);
+				expect(input).toBe(`${URL_}/forge/updated`);
+				expect(init?.method).toBe("POST");
+				expect(init?.headers).toMatchObject({ Authorization: "Bearer secret" });
+				const { repository, since, cursor } = JSON.parse(String(init?.body));
+				expect(repository).toEqual({ owner: "acme", repo: "proj" });
+				return Promise.resolve(read(since, cursor));
+			}) as typeof fetch;
+		},
+	};
+}
+
+const hostedPage = (pulls: UpdatedPull[], next: string | null = null) =>
+	Response.json({ value: { pulls, next }, asOf: null });
+const hostedCulprit = () =>
+	hostedPull(3, "quest/m0/c", {
+		state: "merged",
+		created: Date.parse(CULPRIT.created_at),
+		closed: Date.parse(CULPRIT.closed_at),
+		updated: Date.parse(CULPRIT.updated_at),
+		body: CULPRIT.body,
+	});
+
+test("a hosted sender reads every page before advancing its cursor and dates a breakage from its fix", async () => {
+	const env = home();
+	const root = checkout(`${URL_}/acme/proj.git`);
+	const clone = checkout(`${URL_}/acme/proj.git`);
+	const github = checkout();
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const open = hostedPull(7, "quest/m0/a");
+	const merged = hostedPull(8, "quest/m0/b", {
+		state: "merged",
+		closed: Date.parse("2026-11-06T11:00:00Z"),
+		body: `## Caused by\n\n- [acme/proj#3](${URL_}/acme/proj/pull/3) - lost a frame (found by canary)\n`,
+	});
+	const fake = hostedSender(env, [
+		session("s1", open.branch, { cwd: root, repositories: [], hostedRepositories: ["acme/proj"] }),
+		session("sub", merged.branch, {
+			parent: "s1",
+			cwd: clone,
+			repositories: [],
+			hostedRepositories: ["acme/proj"],
+		}),
+		session("github", open.branch, { parent: "s1", cwd: github, hostedRepositories: [] }),
+	]);
+	const from = Date.parse("2026-11-06T10:00:00Z");
+	const reads: [number, string | null][] = [];
+	let fails = true;
+	fake.updated((since, cursor) => {
+		reads.push([since, cursor]);
+		if (since === 0) return hostedPage([hostedCulprit()]);
+		if (cursor === null) return hostedPage([open], "second");
+		return fails ? new Response(null, { status: 500 }) : hostedPage([merged]);
+	});
+	const cursorDir = join(env.XDG_STATE_HOME!, "quest", "records", "read");
+	await expect(sendPass(fake.deps)).rejects.toThrow("HTTP 500");
+	expect(existsSync(cursorDir)).toBe(false);
+	expect(fake.uploads).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
+	fails = false;
+	fake.clock.now += fake.deps.interval;
+	await sendPass(fake.deps);
+	expect(reads).toEqual([
+		[from, null],
+		[from, "second"],
+		[from, null],
+		[from, "second"],
+		[0, null],
+	]);
+	const { records, breakages } = parseUpload(fake.uploads[0]!.body);
+	expect(records.map((record) => [record.session, record.pulls])).toEqual([
+		["s1", [7]],
+		["sub", [8]],
+	]);
+	expect(breakages).toEqual([
+		expect.objectContaining({
+			fix: 8,
+			at: new Date(merged.created).toISOString(),
+			culprit: expect.objectContaining({ number: 3 }),
+		}),
+	]);
+	expect(readdirSync(cursorDir)).toHaveLength(1);
+	expect(pending(env)).toHaveLength(0);
+});
+
+test("an unserved hosted clone is dropped with the existing notice before token-max runs", async () => {
+	const env = home();
+	const root = checkout(`${URL_}/acme/proj.git`);
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const fake = hostedSender(env, null);
+	fake.updated(() =>
+		Response.json({ error: "Repository is not hosted here, so updated is not served." }, { status: 404 }),
+	);
+	expect(await sendPass(fake.deps)).toEqual([]);
+	expect(fake.windows).toEqual([]);
+	expect(pending(env)).toHaveLength(0);
+	expect(queue(stopped(root), env).notices.join("\n")).toContain(`${URL_} does not serve acme/proj`);
+});
+
+test("an incident from a hosted clone posts open and with a hosted culprit", async () => {
+	const env = home();
+	const root = checkout(`${URL_}/acme/proj.git`);
+	const fake = hostedSender(env, []);
+	fake.updated((since, cursor) => {
+		expect(since).toBe(0);
+		return cursor === null ? hostedPage([], "earlier") : hostedPage([hostedCulprit()]);
+	});
+	const incident = { cwd: root, id: "deploy 42", at: fake.clock.now, found: "canary" as const };
+	expect(await reportIncident({ ...incident, pull: null }, fake.deps)).toMatchObject({ culprit: null });
+	expect(await reportIncident({ ...incident, pull: 3 }, fake.deps)).toMatchObject({
+		culprit: { number: 3, merged: new Date(CULPRIT.closed_at).toISOString(), size: "M" },
+	});
+	expect(fake.uploads.map(({ body }) => parseUpload(body).breakages[0]?.incident)).toEqual([
+		"deploy 42",
+		"deploy 42",
+	]);
+});
 
 test("the sender posts each queued session with its sub-agents, from its transcript's start", async () => {
 	const env = home();

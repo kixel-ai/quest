@@ -12,7 +12,7 @@ import {
 } from "../core";
 import { canonicalModel, recorded } from "./models-record";
 import { parseReview } from "./review-record";
-import type { Pull } from "./usage";
+import type { RecordPull } from "./usage";
 
 /** One culprit a `## Caused by` section names, and who or what found the breakage and its incident, when its line says. */
 export interface Cause {
@@ -35,23 +35,21 @@ export interface Line extends Cause {
  * `(found by customer; replaces <PR URL>; incident <id>)`: who found it, an article allowed, the closed fix of
  * `repository` it redoes, as its URL or a Markdown link to it, and the incident the fix closes.
  */
-export function causeLines(body: string, repository: Repository): Line[] {
+export function causeLines(body: string, repository: Repository, origin = "https://github.com"): Line[] {
 	const heading = /^## Caused by[ \t]*\r?$/m.exec(body);
 	if (!heading) return [];
 	const rest = body.slice(heading.index + heading[0].length);
 	const section = rest.slice(0, /^## /m.exec(rest)?.index ?? rest.length);
 	const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const name = `${escape(repository.owner)}/${escape(repository.repo)}`;
-	const culprit = new RegExp(
-		`^- \\[${name}#(\\d+)\\]\\(https://github\\.com/${name}/pull/(\\d+)\\) - \\S[^\\r\\n]*`,
-		"gim",
-	);
+	const url = `${escape(origin)}/${name}/pull/`;
+	const culprit = new RegExp(`^- \\[${name}#(\\d+)\\]\\(${url}(\\d+)\\) - \\S[^\\r\\n]*`, "gim");
 	const tail = new RegExp(
 		`\\((?:found by (?:an? |the )?(${FINDERS.join("|")})(?:; |(?=\\))))?(?:replaces ([^;\\r\\n]+?)(?:; |(?=\\))))?(?:incident ([^\\r\\n]+?))?\\)\\s*$`,
 		"i",
 	);
 	// An unreadable replacement names none, keeping the line's other parts.
-	const replacement = new RegExp(`^(?:\\[${name}#\\d+\\]\\()?https://github\\.com/${name}/pull/(\\d+)\\)?$`, "i");
+	const replacement = new RegExp(`^(?:\\[${name}#\\d+\\]\\()?${url}(\\d+)\\)?$`, "i");
 	return [...section.matchAll(culprit)]
 		.filter((match) => match[1] === match[2])
 		.map((match) => {
@@ -70,9 +68,9 @@ export function causeLines(body: string, repository: Repository): Line[] {
  * The culprits of `repository` that `body`'s `## Caused by` section names, read from its {@link causeLines}. Each culprit
  * and incident keeps its first line, and a culprit whose lines name incidents drops its line naming none.
  */
-export function culprits(body: string, repository: Repository): Cause[] {
+export function culprits(body: string, repository: Repository, origin?: string): Cause[] {
 	const found = new Map<string, Cause>();
-	for (const { number, found: by, incident } of causeLines(body, repository)) {
+	for (const { number, found: by, incident } of causeLines(body, repository, origin)) {
 		const id = JSON.stringify([number, incident]);
 		if (!found.has(id)) found.set(id, { number, found: by, incident });
 	}
@@ -85,7 +83,7 @@ export function culprits(body: string, repository: Repository): Cause[] {
  * `pull` as a culprit. Its body is its author's text, so a record this version cannot read leaves the field empty
  * rather than stopping the records of every other PR.
  */
-export function culpritOf(pull: Pull): Culprit {
+export function culpritOf(pull: RecordPull): Culprit {
 	const own = recorded(pull.body);
 	const risk = recordedRisk(pull.body);
 	const tier = risk === null || "malformed" in risk ? null : risk.tier;

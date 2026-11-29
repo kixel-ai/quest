@@ -3,7 +3,7 @@ import { type GatedRun, type Role, type SessionRecord, type SessionWait, type Ti
 import { type CallLine, sessionGroup, shellGroups } from "./calls";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
-import type { Pins, Pull, Session } from "./usage";
+import type { Pins, RecordPull, Session } from "./usage";
 import type { LoggedWait } from "./waits";
 
 /** The role the first quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
@@ -34,7 +34,7 @@ export interface RecordInput {
 	/** The sessions to build records for, each once. */
 	sessions: Session[];
 	/** The PR each session's own branch heads, from `attribute`. */
-	own: Map<Session, Pull>;
+	own: Map<Session, RecordPull>;
 	/** The repositories a session is known to be in, or null when unknown. */
 	known?: (session: Session) => string[] | null;
 	/** The sessions `quest review` started, whose branch and role stand over every inference below. */
@@ -92,7 +92,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	// A sub-agent of a review works on the PR the review was queued with, even where its checkout's own branch heads
 	// another, as under `quest review --branch`.
 	const ownOf = (s: Session) => (inReview(s) ? undefined : input.own.get(s));
-	const descendants = (s: Session, seen = new Set<Session>()): Pull[] => {
+	const descendants = (s: Session, seen = new Set<Session>()): RecordPull[] => {
 		seen.add(s);
 		return (children.get(s) ?? []).flatMap((child) => {
 			if (seen.has(child)) return [];
@@ -101,7 +101,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		});
 	};
 	// Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
-	const pullsOf = (s: Session, depth = 0): { pulls: Pull[]; via: "own" | "parent" | "children" | "none" } => {
+	const pullsOf = (s: Session, depth = 0): { pulls: RecordPull[]; via: "own" | "parent" | "children" | "none" } => {
 		const own = ownOf(s);
 		if (own) return { pulls: [own], via: "own" };
 		const parent = parentOf(s);

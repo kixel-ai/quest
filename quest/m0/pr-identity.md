@@ -32,6 +32,5 @@ Tests: each PR shape, a record's `pulls`, and the PR argument accept a number an
 
 ## Related
 
-- [Hosted origins](/quest/m0/telemetry/hosted-origins.md) - reads a hosted repository's PRs, whose identities this widens
 - [Sessions](/quest/m0/telemetry/sessions.md) - also changes `culprits()`, to keep a reviewer's name
 - [Caused by severity](/quest/m0/caused-by-severity.md) - also changes `culprits()`, for a severity; whichever lands second rebases onto the other's regex

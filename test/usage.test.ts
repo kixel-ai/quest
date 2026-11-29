@@ -81,6 +81,16 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 const parse = (...rows: object[]) => parseSessions(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
 
 describe("parseSessions", () => {
+	test("keeps hosted remote evidence separate from GitHub in the sender", () => {
+		const row = exported(THREAD, "gpt-6.2-sol", "high", 0.5, {
+			repositories: ["https://kixel.example/Acme/Hosted.git", "https://github.com/acme/proj.git"],
+		});
+		expect(parseSessions(JSON.stringify(row), "https://kixel.example")[0]).toMatchObject({
+			repositories: ["acme/proj"],
+			hostedRepositories: ["acme/hosted"],
+		});
+	});
+
 	test("reads each session's host, ID, repositories, branches, and spend per model and effort", () => {
 		const [session] = parse(
 			exported(THREAD, "gpt-6.2-sol", "high", 0.5, {

@@ -13,15 +13,15 @@ import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
-import { KixelQuest, Refused } from "./forge";
+import { KixelQuest, type KixelQuestForge, Refused, Unserved, hostedForge, hostedRepository } from "./forge";
 import { discoveryEnv } from "./git";
-import { readRemote, remoteRepository } from "./github";
+import { readRemote, remoteHost } from "./github";
 import { eachLine } from "./messages";
 import { questRoot } from "./rules";
 import { type Labeled, type SplitDependencies, type Steps, labelSession, readSteps, splitOf } from "./split";
 import {
 	type Pins,
-	type Pull,
+	type RecordPull,
 	type Reached,
 	type Reviewed,
 	type Session,
@@ -32,11 +32,12 @@ import {
 	heading,
 	key,
 	readPull,
+	readPulls,
 	sessionRecords,
 	unheaded,
 	updatedPulls,
 } from "./usage";
-import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
+import { KIXEL_QUEST_URL, kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
 import { sendTranscripts } from "./transcripts";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
@@ -51,9 +52,11 @@ export interface Pending {
 	queued: string;
 	/** The Kixel Quest the hook checked a token for, which this record is sent to whatever environment the sender runs in. */
 	url: string;
-	/** The checkout's quest root, its `origin` on GitHub as `owner/repo`, and where its quest tree sits below the top level. */
+	/** The checkout's quest root, its origin as `owner/repo`, and where its quest tree sits below the top level. */
 	root: string;
 	origin: string;
+	/** Whether the origin is hosted by the Kixel Quest this record is sent to. */
+	hosted?: true;
 	prefix: string;
 	/**
 	 * For a session `quest review` started, the PR it recorded on, the branch it reviewed, and the role it played
@@ -124,6 +127,11 @@ export interface Queued {
 	queued: boolean;
 }
 
+function recordOrigin(root: string, url: string) {
+	const remote = readRemote(root, "origin");
+	return remote === null ? null : remoteHost(remote, (value) => hostedRepository(url, value));
+}
+
 /**
  * Queue the session's record for Kixel Quest, in a checkout that uses Quest. A user holding no token for it
  * queues nothing and is told once. A sender's last failure, if the person has not seen it, is said too.
@@ -140,12 +148,9 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		return { notices, queued: false };
 	};
 	const run = (args: string[]) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: discoveryEnv() });
-	const remote = readRemote(root, "origin");
-	const origin = remote === null ? null : remoteRepository(remote).repository;
-	// A checkout off GitHub has no PRs for a record to name.
-	if (origin === null) return { notices, queued: false };
-	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
 	const url = kixelUrl(env);
+	const origin = recordOrigin(root, url);
+	if (origin === null) return { notices, queued: false };
 	const token = tokenFor(url, env);
 	if (token === null)
 		return said(`login:${url}`, `quest: ${notSignedIn(url)}, so it sends no session records until then.`);
@@ -169,7 +174,8 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		queued: randomUUID(),
 		url,
 		root,
-		origin: repository,
+		origin: key(origin.repository),
+		...(origin.forge === "kixel" && { hosted: true }),
 		prefix: run(["rev-parse", "--show-prefix"]).stdout.trim(),
 		...(reviewed && { reviewed }),
 		...(untracked && { untracked }),
@@ -219,7 +225,7 @@ export interface SendDependencies {
 	env: NodeJS.ProcessEnv;
 	github(): GitHubDependencies;
 	/** token-max's sessions on this host since an instant, or null when it is not installed. */
-	sessions(since: Date): Session[] | null;
+	sessions(since: Date, hostedUrl?: string): Session[] | null;
 	waits(since: number): LoggedWait[];
 	calls(since: number): CallLine[];
 	/** Asks the models that split each session's time. */
@@ -311,7 +317,8 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 	}
 }
 
-const groupId = (p: Pending) => JSON.stringify([p.url, p.origin, p.prefix]);
+const groupId = (p: Pending) =>
+	JSON.stringify(p.hosted ? [p.url, p.origin, p.prefix, "hosted"] : [p.url, p.origin, p.prefix]);
 
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const queued = readdirSync(join(dir, "pending"))
@@ -364,7 +371,10 @@ async function sendTo(
 	}
 	// A group backing off sits the pass out, so it neither reruns token-max nor widens the others' window.
 	for (const id of [...groups.keys()]) if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) groups.delete(id);
-	const client = new GitHub(deps.github());
+	let client: GitHub | undefined;
+	const github = () => (client ??= new GitHub(deps.github()));
+	let namer: ReturnType<typeof currentNamer> | undefined;
+	const currentGitHub = (name: string) => (namer ??= currentNamer(github()))(name);
 	const failed = (id: string, origin: string, error: unknown) => {
 		const wait = backOff(deps, id);
 		failures.push(
@@ -373,19 +383,16 @@ async function sendTo(
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
-	const kixel = new KixelQuest(
-		url,
-		token,
-		{
-			env: deps.env,
-			fetch: deps.fetch,
-			now: deps.now,
-			sleep: async () => {},
-			github: deps.github,
-			remedy: "its records stay queued",
-		},
-		false,
-	);
+	const forgeDeps = {
+		env: { ...deps.env, [KIXEL_QUEST_URL]: url },
+		fetch: deps.fetch,
+		now: deps.now,
+		sleep: deps.sleep,
+		github: deps.github,
+		warn: () => {},
+		remedy: "its records stay queued",
+	};
+	const kixel = new KixelQuest(url, token, forgeDeps, false);
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
 	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
@@ -398,65 +405,83 @@ async function sendTo(
 		);
 		sent.push({ endpoint: `${url}/records`, repository, records, breakages, refused: true });
 	};
-	const bases = new Map<string, Repository>();
+	const bases = new Map<
+		string,
+		{ repository: Repository; hosted?: { forge: KixelQuestForge; pulls: RecordPull[]; from: number; read: number } }
+	>();
+	const window = (id: string, group: typeof queued, since: number) =>
+		Math.min(since, readCursor(deps.env, id) ?? since, ...group.map((q) => q.pending.read ?? Infinity));
+	const drop = (id: string, group: typeof queued, repository: Repository) => {
+		for (const q of group) settle(q);
+		clearBackoff(deps.env, id);
+		const unserved = once(
+			deps.env,
+			`unserved:${url}:${key(repository)}`,
+			`${url} does not serve ${key(repository)}, so its sessions' records are dropped on this host.`,
+		);
+		if (unserved !== null) notes.push(unserved);
+	};
 	for (const [id, group] of [...groups]) {
-		const { origin, prefix } = group[0]!.pending;
+		const { origin, prefix, hosted } = group[0]!.pending;
+		const [owner, repo] = origin.split("/") as [string, string];
+		const named = { owner, repo };
 		try {
-			const [owner, repo] = origin.split("/") as [string, string];
-			const repository = await baseRepository(client, { owner, repo }, prefix);
+			if (hosted) {
+				// GET /forge lists the GitHub index. The hosted PR read itself checks access to the repository.
+				const forge = hostedForge(named, forgeDeps);
+				const read = deps.now() - CLOCK_SKEW;
+				const from = window(id, group, Math.min(...group.map((q) => q.pending.start)));
+				const pulls: RecordPull[] = [];
+				for await (const pull of forge.updated(named, from)) pulls.push({ ...pull, repository: origin });
+				bases.set(id, { repository: named, hosted: { forge, pulls, from, read } });
+				continue;
+			}
+			const repository = await baseRepository(github(), named, prefix);
 			if (await kixel.serves(repository)) {
-				bases.set(id, repository);
+				bases.set(id, { repository });
 				continue;
 			}
 			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub
 			// request every pass to resolve again.
-			for (const q of group) settle(q);
-			clearBackoff(deps.env, id);
-			const unserved = once(
-				deps.env,
-				`unserved:${url}:${key(repository)}`,
-				`${url} does not serve ${key(repository)}, so its sessions' records are dropped on this host.`,
-			);
-			if (unserved !== null) notes.push(unserved);
+			drop(id, group, repository);
 		} catch (error) {
 			if (error instanceof Refused) {
 				refuseAll(error.status, origin, 0, 0);
 				return true;
 			}
-			failed(id, origin, error);
+			if (error instanceof Unserved) drop(id, group, named);
+			else failed(id, origin, error);
 		}
 		groups.delete(id);
 	}
 	const active = [...groups.values()].flat();
 	if (active.length === 0) return false;
 	const since = Math.min(...active.map((q) => q.pending.start));
-	const listed = deps.sessions(new Date(since));
+	const listed = deps.sessions(new Date(since), active.some((q) => q.pending.hosted) ? url : undefined);
 	if (listed === null)
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
-	const current = currentNamer(client);
 	const waits = deps.waits(since);
 	const calls = deps.calls(since);
 	for (const [id, group] of groups) {
-		const { origin } = group[0]!.pending;
+		const { origin, hosted } = group[0]!.pending;
 		const roots = new Set(group.map((q) => q.pending.root));
 		try {
+			const current = hosted ? async (name: string) => name : currentGitHub;
+			const { repository, hosted: hostedRead } = bases.get(id)!;
 			// Looked up here, so a repository GitHub fails to answer for holds back only the groups it fails for.
-			const exported = await currentNames(current, listed);
+			const exported = hosted
+				? listed.map((s) => ({ ...s, repositories: s.hostedRepositories ?? null }))
+				: await currentNames(current, listed);
 			const { kept } = fold(exported);
 			const byId = new Map(kept.flatMap((s) => (s.id === null ? [] : [[`${s.harness}\0${s.id}`, s] as const])));
-			const repository = bases.get(id)!;
 			// PRs are read from the last upload's read, if earlier, so a fix that merged after its sessions were sent,
 			// as through the merge queue, still reaches the store with the next session. A resend reads from its earlier
 			// upload's read too, if earlier, so it drops no PR that upload named.
-			const read = deps.now() - CLOCK_SKEW;
-			const from = Math.min(
-				since,
-				readCursor(deps.env, id) ?? since,
-				...group.map((q) => q.pending.read ?? Number.POSITIVE_INFINITY),
-			);
-			const pulls: Pull[] = await updatedPulls(client, repository, from);
+			const read = hostedRead?.read ?? deps.now() - CLOCK_SKEW;
+			const from = hostedRead?.from ?? window(id, group, since);
+			const pulls = hostedRead?.pulls ?? (await updatedPulls(github(), repository, from));
 			const emit = new Set<Session>();
 			const missing: typeof group = [];
 			// Sessions token-max cannot read, built from the tokens their queue entries carry.
@@ -474,8 +499,10 @@ async function sendTo(
 			for (const s of untracked) byId.set(`${s.harness}\0${s.id}`, s);
 			for (const q of group) {
 				const session = byId.get(`${q.pending.harness}\0${q.pending.session}`);
-				if (session) emit.add(session);
-				else missing.push(q);
+				if (session) {
+					if (hosted && !session.repositories?.length) session.repositories = [origin];
+					emit.add(session);
+				} else missing.push(q);
 			}
 			// A session token-max no longer lists, as when its transcript was deleted, can never be built: it is
 			// dropped and said, so it does not hold back the rest of its group forever. One remembered to name a PR
@@ -511,10 +538,14 @@ async function sendTo(
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;
-					if (roots.has(own)) return true;
-					const remote = readRemote(own, "origin");
-					const named = remote === null ? null : remoteRepository(remote).repository;
-					return named !== null && (await current(key(named))) === here;
+					const named = roots.has(own) ? null : recordOrigin(own, url);
+					const matches =
+						roots.has(own) ||
+						(named !== null &&
+							named.forge === (hosted ? "kixel" : "github") &&
+							(await current(key(named.repository))) === here);
+					if (matches && hosted && !s.repositories?.length) s.repositories = [here];
+					return matches;
 				}
 				return (
 					s.repositories !== null &&
@@ -580,7 +611,15 @@ async function sendTo(
 			});
 			const upload: RecordUpload = {
 				records: [...records.values()],
-				breakages: await fixBreakages({ client, repository, pulls }),
+				breakages: await fixBreakages({
+					repository,
+					pulls,
+					origin: hosted ? url : undefined,
+					readMissing: (numbers) =>
+						hostedRead === undefined
+							? readPulls(github(), repository, numbers)
+							: hostedCulprits(hostedRead.forge, repository, numbers),
+				}),
 			};
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
@@ -619,6 +658,10 @@ async function sendTo(
 				refused: false,
 			});
 		} catch (error) {
+			if (error instanceof Refused) {
+				refuseAll(error.status, origin, 0, 0);
+				break;
+			}
 			failed(id, origin, error);
 		}
 	}
@@ -663,6 +706,22 @@ export interface Incident {
 	at: number;
 }
 
+/** Find older hosted PRs in one scan, retaining only the culprits the records need. */
+async function hostedCulprits(
+	forge: KixelQuestForge,
+	repository: Repository,
+	numbers: Set<number>,
+): Promise<RecordPull[]> {
+	const pulls: RecordPull[] = [];
+	const missing = new Set(numbers);
+	for await (const pull of forge.updated(repository, 0)) {
+		if (!missing.delete(pull.number)) continue;
+		pulls.push({ ...pull, repository: key(repository) });
+		if (missing.size === 0) break;
+	}
+	return pulls;
+}
+
 /**
  * Post `incident` as a breakage to Kixel Quest, with the token the user paired with it, and return it. Unlike the
  * sender, it posts at once and fails loud on anything Kixel Quest does not take, refusal and an unserved repository
@@ -676,18 +735,25 @@ export async function reportIncident(
 	if (root === null) throw new Error(`${incident.cwd} is not in a checkout that uses Quest`);
 	const url = kixelUrl(deps.env);
 	const token = requireToken(url, deps.env);
-	const remote = readRemote(root, "origin");
-	const origin = remote === null ? null : remoteRepository(remote).repository;
-	if (origin === null) throw new Error("origin is not on GitHub");
-	const client = new GitHub(deps.github());
-	const prefix = spawnSync("git", ["-C", root, "rev-parse", "--show-prefix"], {
-		encoding: "utf8",
-		env: discoveryEnv(),
-	}).stdout.trim();
-	const repository = await baseRepository(client, origin, prefix);
+	const origin = recordOrigin(root, url);
+	if (origin === null) throw new Error(`origin names no GitHub or Kixel Quest repository at ${url}`);
+	let repository = origin.repository;
+	let found: RecordPull | null = null;
+	if (origin.forge === "github") {
+		const client = new GitHub(deps.github());
+		const prefix = spawnSync("git", ["-C", root, "rev-parse", "--show-prefix"], {
+			encoding: "utf8",
+			env: discoveryEnv(),
+		}).stdout.trim();
+		repository = await baseRepository(client, repository, prefix);
+		if (incident.pull !== null) found = await readPull(client, repository, incident.pull);
+	} else if (incident.pull !== null) {
+		const forge = hostedForge(repository, { ...deps, now: Date.now, sleep: async () => {}, warn: () => {} });
+		const [pull] = await hostedCulprits(forge, repository, new Set([incident.pull]));
+		found = pull ?? null;
+	}
 	let culprit: BreakageRecord["culprit"] = null;
 	if (incident.pull !== null) {
-		const found = await readPull(client, repository, incident.pull);
 		if (found === null) throw new Error(`${key(repository)} has no PR #${incident.pull}`);
 		culprit = culpritOf(found);
 	}
@@ -898,7 +964,7 @@ function forget(env: NodeJS.ProcessEnv, id: string, pending: Pending): boolean {
 async function resendsDue(
 	env: NodeJS.ProcessEnv,
 	id: string,
-	pulls: Pull[],
+	pulls: RecordPull[],
 	sent: { pending: Pending }[],
 	current: (name: string) => Promise<string>,
 ): Promise<{ forget: string[]; resend: Pending[] }> {

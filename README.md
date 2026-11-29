@@ -2754,10 +2754,13 @@ on a stranger fork's of the same name.
 model's API list rate, marking the cost incomplete where quest knows none; it keeps such a session, which has no
 transcript to prune, until a PR opens on its branch.
 
-Kixel Quest refuses a whole upload naming a repository it does not index or
-the sender cannot read, so the sender asks `GET /forge` which repositories it
-serves and sends only those. The rest are dropped from this host's queue, so an
-unserved repository costs no GitHub requests, and the next stop says so once.
+Kixel Quest refuses a whole upload naming a repository it does not serve to
+the sender. For GitHub clones the sender checks the fork's base against
+`GET /forge`. For clones with a hosted origin, such as
+`https://kixel.quest/<owner>/<repo>.git`, the sender checks access and reads
+PRs through `POST /forge/updated` using the paired Kixel Quest token.
+It drops unserved repositories from this host's queue, and the next stop
+says so once.
 
 The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
 and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
@@ -2797,7 +2800,8 @@ window. token-max missing is retried each pass.
 
 A deploy or alert reports what it found with `quest records incident`, which
 posts one breakage at once to Kixel Quest and fails loud on any
-answer but a 2xx, since nothing retries it:
+answer but a 2xx, since nothing retries it. It accepts both GitHub and hosted
+clones and reads `--pr` on the clone's forge:
 
 ```console
 $ quest records incident https://alerts.example/1 --found canary

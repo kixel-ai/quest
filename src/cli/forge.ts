@@ -23,6 +23,8 @@ import {
 	type PullView,
 	type Repository,
 	type Status,
+	type UpdatedPage,
+	type UpdatedPull,
 	type Watch,
 	type WatchOptions,
 	forgeJson,
@@ -126,6 +128,9 @@ export class Refused extends Error {
 		super(message);
 	}
 }
+
+/** Kixel Quest has no hosted repository it can read for this token. */
+export class Unserved extends Error {}
 
 /** A PR named on the command line, and whether Kixel Quest hosts its repository rather than GitHub. */
 export interface Located {
@@ -287,6 +292,14 @@ export class KixelQuest {
 	async #send(method: "GET" | "POST", path: string, body: unknown, deadline: number): Promise<unknown> {
 		const failed = (why: string) => this.#failed(method, path, why);
 		const { response, text } = await this.#fetch(method, path, body, deadline);
+		// A Worker that predates the updated call answers a different 404. Keep those records queued.
+		if (
+			this.hosted &&
+			path === "/forge/updated" &&
+			response.status === 404 &&
+			reason(text) === ", Repository is not hosted here, so updated is not served."
+		)
+			throw new Unserved(failed("HTTP 404" + reason(text)).message);
 		// A malformed wait point, token, thread, or body is the caller's to fix on any forge; the other reads take no
 		// free-form argument, so their 400 means the CLI and Kixel Quest disagree on the wire, which reading GitHub
 		// sidesteps.
@@ -345,6 +358,16 @@ export class KixelQuestForge implements Forge, ForgeWrites {
 
 	pulls(repository: Repository): Promise<Answer<OpenPull[]>> {
 		return this.kixel.call("pulls", { repository });
+	}
+
+	/** A hosted repository's recently updated PRs, newest first, including merged and closed PRs. */
+	async *updated(repository: Repository, since: number): AsyncGenerator<UpdatedPull> {
+		let cursor: string | null = null;
+		do {
+			const { value }: Answer<UpdatedPage> = await this.kixel.call("updated", { repository, since, cursor });
+			yield* value.pulls;
+			cursor = value.next;
+		} while (cursor !== null);
 	}
 
 	files(repository: Repository): Promise<Answer<PullFiles[]>> {

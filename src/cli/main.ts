@@ -1821,7 +1821,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						github: () => gitHubDependencies(warn),
-						sessions: (since) => runTokenMax(since, []),
+						sessions: (since, hostedUrl) => runTokenMax(since, [], hostedUrl),
 						waits: (since) => readWaits(since),
 						calls: (since) => readCalls(since),
 						ask,
