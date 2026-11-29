@@ -25,7 +25,7 @@ import {
 	WAIT_KINDS,
 } from "../core";
 import { savedAdvice } from "./advise";
-import type { Arm } from "./models";
+import { ARMS, ARM_NAMES, type Arm, WRITERS, explores } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
 import { repositoryPath } from "../github/client";
@@ -104,6 +104,8 @@ export interface PullRow {
 	branch: string;
 	/** The head repository, lowercased as `owner/repo`, or null once a fork's is deleted. */
 	repository: string | null;
+	/** When it opened, in epoch milliseconds. */
+	created: number;
 	state: "open" | "closed" | "merged";
 	draft: boolean;
 	/** Its body, as a draft now or any earlier version, had a `## Waiting` section, so it was handed back to the maintainer. */
@@ -210,6 +212,21 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 }
 
 /**
+ * One writer skip arm at one size: the quest PRs opened since the skip shipped whose path hashes to it, whoever wrote
+ * them, so a fallthrough or a hand-picked writer dilutes the contrast rather than biasing it.
+ */
+export interface SkipRow extends ReturnType<typeof noOutcomes> {
+	size: Size;
+	/** Whether its quests skip the size's first writer. */
+	explore: boolean;
+	/** Its PRs whose first Implementer line ran the arm's writers: Claude's for the rest, those after it for the skipped. */
+	onArm: number;
+	/** The sessions on its PRs in every role, and their spend. */
+	sessions: number;
+	spend: Tokens;
+}
+
+/**
  * The PRs of one risk tier, or of none (`tier` null): how many merged, how many a reviewer raised, how many the
  * maintainer overrode, how many were later fixed, and how long they waited on a person.
  */
@@ -283,6 +300,8 @@ export interface Usage {
 	reviewers: ReviewerRow[];
 	/** The writer A/B's arms, while it runs. */
 	arms: ArmRow[];
+	/** The writer skip's arms. */
+	skips: SkipRow[];
 	tiers: TierRow[];
 	classes: ClassRow[];
 	online: OnlineRow[];
@@ -712,6 +731,7 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		title: each.title,
 		branch: each.branch,
 		repository: each.repository,
+		created: each.created,
 		state: each.state,
 		draft: each.draft,
 		handedBack: each.draft && handedBack(each.body),
@@ -1277,14 +1297,7 @@ function armRows(pulls: PullRow[]): ArmRow[] {
 			rows.set(id, row);
 		}
 		outcome(row, each, latest);
-		const counted = seen.get(row) ?? new Set<string>();
-		seen.set(row, counted);
-		for (const session of each.sessions) {
-			// A session on several PRs of the arm, as a coordinator is, counts once, its shares adding up to its cost.
-			if (!counted.has(identity(session))) row.sessions++;
-			counted.add(identity(session));
-			for (const spent of shareOf(session)) add(row.spend, spent);
-		}
+		sessionsOn(row, seen, each);
 	}
 	return [...rows.values()].sort((a, b) =>
 		order(
@@ -1292,6 +1305,65 @@ function armRows(pulls: PullRow[]): ArmRow[] {
 			[b.size, b.cohort, b.arm, b.harness, b.model, b.effort, b.advisor],
 		),
 	);
+}
+
+/** Add `each`'s sessions and their spend to an arm's `row`, each session once over the arm's PRs. */
+function sessionsOn<Row extends { sessions: number; spend: Tokens }>(
+	row: Row,
+	seen: Map<Row, Set<string>>,
+	each: PullRow,
+) {
+	const counted = seen.get(row) ?? new Set<string>();
+	seen.set(row, counted);
+	for (const session of each.sessions) {
+		// A session on several PRs of the arm, as a coordinator is, counts once, its shares adding up to its cost.
+		if (!counted.has(identity(session))) row.sessions++;
+		counted.add(identity(session));
+		for (const spent of shareOf(session)) add(row.spend, spent);
+	}
+}
+
+/** The first day, UTC, whose quest PRs count in the writer skip's readout, the first after it shipped. */
+export const SKIP_SINCE = "2026-11-29";
+
+/** The models each writer skip arm runs: every size's first writer and advisor A/B entry, or the writers after it. */
+const skipWriters = (explore: boolean): Set<string> =>
+	new Set(
+		explore
+			? Object.values(WRITERS).flatMap((list) => list.slice(1).map((e) => e.model))
+			: [
+					...Object.values(WRITERS).map((list) => list[0]!.model),
+					...Object.values(ARMS).flatMap((arms) => ARM_NAMES.map((name) => arms[name].model)),
+				],
+	);
+
+/**
+ * The writer skip's rollup, by intent to treat: each sized quest PR opened on or after {@link SKIP_SINCE} counts in
+ * the arm its quest's path, the branch with `.md`, hashes to, as `quest unblocked` draws it, with every session's
+ * spend on it, beside how many of its PRs the arm's own writers started.
+ */
+function skipRows(pulls: PullRow[]): SkipRow[] {
+	const since = Date.parse(SKIP_SINCE);
+	const drawn = pulls.filter(
+		(each) => each.size !== null && each.branch.startsWith("quest/") && each.created >= since,
+	);
+	const rows = new Map<string, SkipRow>();
+	const seen = new Map<SkipRow, Set<string>>();
+	const latest = tallied(drawn, () => true);
+	for (const each of drawn) {
+		const explore = explores("writer", `${each.branch}.md`);
+		const id = JSON.stringify([each.size, explore]);
+		let row = rows.get(id);
+		if (!row) {
+			row = { size: each.size!, explore, onArm: 0, ...noOutcomes(), sessions: 0, spend: zero() };
+			rows.set(id, row);
+		}
+		const first = each.implementers[0];
+		if (first && skipWriters(explore).has(first.model)) row.onArm++;
+		outcome(row, each, latest);
+		sessionsOn(row, seen, each);
+	}
+	return [...rows.values()].sort((a, b) => order([a.size, String(a.explore)], [b.size, String(b.explore)]));
 }
 
 /** One row per risk tier among `pulls`, lowest first, and PRs with none last. */
@@ -1493,6 +1565,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		accuracy: accuracyRows(rows),
 		reviewers: reviewerRows(rows),
 		arms: armRows(rows),
+		skips: skipRows(rows),
 		tiers: tierRows(rows),
 		classes: classRows(rows),
 		online: onlineRows(rows),
@@ -1788,6 +1861,19 @@ export function usageLines(report: Usage): string[] {
 					a.model,
 					advised(a),
 					`${a.pulls} PRs, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.fixes} later fixes; ${a.sessions} sessions, ${tokens(a.spend)}`,
+				]),
+			),
+		);
+	if (report.skips.length)
+		lines.push(
+			"",
+			`Writer skip by size and arm, quest PRs opened since ${SKIP_SINCE}:`,
+			...table(
+				report.skips.map((a) => [
+					" ",
+					a.size,
+					a.explore ? "skip" : "first",
+					`${a.pulls} PRs, ${a.onArm} started on the arm's writers, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.fixes} later fixes; ${a.sessions} sessions, ${tokens(a.spend)}`,
 				]),
 			),
 		);
