@@ -23,7 +23,7 @@ Decided 2026-11-28 (maintainer, `/quest-run`), with the [audit ladder](/quest/m0
 
 Recommended, for the implementer to confirm:
 
-- Both passes cover only PRs merged before the [audit ladder](/quest/m0/audit-pr.md) ships, since its explicit selection skips every PR merged from that day on, leaving those to the automatic ladder and its arm readout.
+- Both passes cover only PRs merged before the [audit ladder](/quest/m0/audit-pr.md) ships, leaving later PRs to the automatic ladder.
 - Run `quest audit-pr` across active Quest repositories (`kixel-ai/quest`, `kixel-ai/kixel.quest`, `moq-dev/moq`, `moq-dev/moq.pro`, plus `kixel-ai/dotfiles`, `kixel-ai/kixel.ai`, `moq-dev/hang.live` where active in the 14-day window) in two `--size`-filtered passes using `audit-pr.md`'s `--size` flag, larger PRs first so a budget stop drops the `XS`/`S` pass rather than the PRs with the most signal:
   - `quest audit-pr --since <14-days-ago> --all --size M,L,XL,unknown --harness codex --model gpt-6.2-astra --effort high`
   - `quest audit-pr --since <14-days-ago> --all --size XS,S --harness codex --model gpt-6.2-astra --effort high`

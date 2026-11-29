@@ -22,7 +22,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 
 import {
 	LEVELS,
@@ -1739,7 +1739,7 @@ const grok: Reviewer = {
 		grokDeny(dir, env);
 	},
 	// Resolved, as the turn's directory is, so two spellings of one directory are one place.
-	place: (env) => realpathSync(privateDirectory(agentDirectory(env))),
+	place: (env) => resolved(agentDirectory(env)),
 	login: "grok login",
 	profile: "GROK_HOME",
 	// None: a shell's XAI_API_KEY would bill the API account in place of the stored login.
@@ -1801,6 +1801,16 @@ const grok: Reviewer = {
 		};
 	},
 };
+
+/** `path` with the symlinks of as much of it as exists resolved, creating nothing. */
+function resolved(path: string): string {
+	const rest: string[] = [];
+	for (let at = path; ; at = dirname(at)) {
+		if (existsSync(at)) return join(realpathSync(at), ...rest);
+		if (dirname(at) === at) return path;
+		rest.unshift(basename(at));
+	}
+}
 
 /**
  * A new private directory holding `files`, for `harness`'s CLI to run in: under the user's agent directory, which no
@@ -3963,18 +3973,16 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const earlier = previous?.findings ?? [];
 	// Responses answer findings by number; a reviewer with none of its own would read others' as its own.
 	const answered = earlier.length > 0 ? responses : undefined;
-	// A round checks only what changed since the last one when nothing but the head changed: the same
-	// reviewer, base, instructions, and REVIEW.md, the same place for a CLI that resumes only where it started, a range
-	// the last round's covers, and its head still here to diff against. Anything else starts a new session that reviews the whole change, since a resumed one keeps its first
-	// instructions.
+	// A round checks only what changed since the last one when nothing but the head changed: the same reviewer, base,
+	// instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything
+	// else starts a new session that reviews the whole change, since a resumed one keeps its first instructions.
 	const last = stored?.last;
-	const resume =
+	const same =
 		previous !== undefined &&
 		last !== undefined &&
 		sameSeat(stored!, { reviewer: harness, seat: role }) &&
 		stored!.given.instructions === given.instructions &&
 		stored!.given.rules === given.rules &&
-		stored!.place === reviewer.place?.(shared.env) &&
 		sameModel(last.model, picked.model) &&
 		last.effort === picked.effort &&
 		last.base.ref === shared.base.ref &&
@@ -3982,12 +3990,14 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		present(root, previous.head);
 
 	// The last round already passed this head, and has nothing left to settle; it repeats against the run's base
-	// and size.
-	if (resume && previous!.head === change.head && previous!.mergeBase === change.mergeBase && earlier.length === 0) {
+	// and size, running no CLI, so wherever its CLI would run.
+	if (same && previous!.head === change.head && previous!.mergeBase === change.mergeBase && earlier.length === 0) {
 		const { size, from: sizeFrom } = shared.sized;
 		shared.ready().catch(() => {});
 		return { round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true }, session: stored! };
 	}
+	// A CLI that resumes only where it started resumes only from the same place.
+	const resume = same && stored!.place === reviewer.place?.(shared.env);
 
 	const cli = await prepare(harness, root, shared.env, shared.signal);
 	await shared.ready();

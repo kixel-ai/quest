@@ -2514,6 +2514,28 @@ grokFakes("level XXS seats Grok first, read-only in its session's own directory,
 	}
 });
 
+grokFakes("a passing Grok round repeats where its agent directory cannot be made, creating nothing", async () => {
+	const s = setup();
+	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
+	const first = await quest("--root", s.repo, "review", "--size", "XS");
+	expect(first.code, first.stderr).toBe(0);
+	expect(reviewersOf(first.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
+	// As a runtime directory logout removed, under a parent this user cannot write.
+	const locked = tempDir();
+	chmodSync(locked, 0o500);
+	try {
+		vi.stubEnv("XDG_RUNTIME_DIR", join(locked, "gone"));
+		const before = s.calls().length;
+		const again = await quest("--root", s.repo, "review", "--size", "XS");
+		expect(again.code, again.stderr).toBe(0);
+		expect(reviewersOf(again.stdout)).toEqual(["reviewer grok grok-4.7 medium"]);
+		expect(grokTurns(s.calls().slice(before))).toEqual([]);
+		expect(existsSync(join(locked, "gone"))).toBe(false);
+	} finally {
+		chmodSync(locked, 0o700);
+	}
+});
+
 grokFakes("a Grok that cannot run passes its XXS seat to Sol, then Opus, recording why", async () => {
 	const s = setup();
 	const run = async (reason: string, reviewer = "reviewer codex gpt-6.2-sol medium") => {

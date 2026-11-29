@@ -111,7 +111,7 @@ list rather than behind a condition. Each ladder fills
 its seats from the models that can run, records each skip, and fails as an
 outage only when fewer can run than the level has seats, except that a
 writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR
-from a hash that readouts recompute, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Grok
+from a hash only to give the other models samples, and readouts attribute each result to the model and effort that ran, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Grok
 `grok-4.7` `medium`, then Sol `medium`, then Opus `medium` (Grok's small
 yearly allowance falling through to Sol at its usage limit); `XS` Sol `high`, then Opus `medium`; `S` Sol
 `xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
