@@ -10,10 +10,10 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { type BreakageRecord, type Finder, type RecordUpload, type Repository, parseUpload } from "../core";
 import { type Untracked, untrackedSession } from "./advise";
-import { culpritOf } from "./breakage";
+import { type CulpritPull, culpritOf } from "./breakage";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
-import { KixelQuest, type KixelQuestForge, Refused, Unserved, hostedForge, hostedRepository } from "./forge";
+import { KixelQuest, KixelQuestForge, Refused, Unserved, hostedRepository } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteHost } from "./github";
 import { eachLine } from "./messages";
@@ -32,7 +32,6 @@ import {
 	heading,
 	key,
 	readPull,
-	readPulls,
 	sessionRecords,
 	unheaded,
 	updatedPulls,
@@ -389,10 +388,10 @@ async function sendTo(
 		now: deps.now,
 		sleep: deps.sleep,
 		github: deps.github,
-		warn: () => {},
 		remedy: "its records stay queued",
 	};
 	const kixel = new KixelQuest(url, token, forgeDeps, false);
+	const hostedForge = new KixelQuestForge(new KixelQuest(url, token, forgeDeps, true));
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
 	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
@@ -407,7 +406,7 @@ async function sendTo(
 	};
 	const bases = new Map<
 		string,
-		{ repository: Repository; hosted?: { forge: KixelQuestForge; pulls: RecordPull[]; from: number; read: number } }
+		{ repository: Repository; hosted?: { pulls: RecordPull[]; from: number; read: number } }
 	>();
 	const window = (id: string, group: typeof queued, since: number) =>
 		Math.min(since, readCursor(deps.env, id) ?? since, ...group.map((q) => q.pending.read ?? Infinity));
@@ -428,12 +427,11 @@ async function sendTo(
 		try {
 			if (hosted) {
 				// GET /forge lists the GitHub index. The hosted PR read itself checks access to the repository.
-				const forge = hostedForge(named, forgeDeps);
 				const read = deps.now() - CLOCK_SKEW;
 				const from = window(id, group, Math.min(...group.map((q) => q.pending.start)));
 				const pulls: RecordPull[] = [];
-				for await (const pull of forge.updated(named, from)) pulls.push({ ...pull, repository: origin });
-				bases.set(id, { repository: named, hosted: { forge, pulls, from, read } });
+				for await (const pull of hostedForge.updated(named, from)) pulls.push({ ...pull, repository: origin });
+				bases.set(id, { repository: named, hosted: { pulls, from, read } });
 				continue;
 			}
 			const repository = await baseRepository(github(), named, prefix);
@@ -449,15 +447,17 @@ async function sendTo(
 				refuseAll(error.status, origin, 0, 0);
 				return true;
 			}
-			if (error instanceof Unserved) drop(id, group, named);
-			else failed(id, origin, error);
+			if (error instanceof Unserved) {
+				// Hosted reads conceal unauthorized repositories behind the same 404 as missing ones.
+				if (tokenFor(url, deps.env) === token) drop(id, group, named);
+			} else failed(id, origin, error);
 		}
 		groups.delete(id);
 	}
 	const active = [...groups.values()].flat();
 	if (active.length === 0) return false;
 	const since = Math.min(...active.map((q) => q.pending.start));
-	const listed = deps.sessions(new Date(since), active.some((q) => q.pending.hosted) ? url : undefined);
+	const listed = deps.sessions(new Date(since), url);
 	if (listed === null)
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
@@ -527,6 +527,7 @@ async function sendTo(
 			// name the same origin. With no checkout left, every repository token-max resolved for it
 			// must be this group's.
 			const routed = async (s: Session): Promise<boolean> => {
+				if (!s.repositories?.length && s.repositoryKnown) return false;
 				// Repositories token-max resolved that are none of this group's, as for a deleted nested clone of
 				// another, rule it out whatever checkout now holds its folder.
 				if (
@@ -615,10 +616,10 @@ async function sendTo(
 					repository,
 					pulls,
 					origin: hosted ? url : undefined,
-					readMissing: (numbers) =>
+					readMissing: (number) =>
 						hostedRead === undefined
-							? readPulls(github(), repository, numbers)
-							: hostedCulprits(hostedRead.forge, repository, numbers),
+							? readPull(github(), repository, number)
+							: hostedForge.culprit({ ...repository, number }),
 				}),
 			};
 			const due = await resendsDue(deps.env, id, pulls, group, current);
@@ -630,6 +631,15 @@ async function sendTo(
 			}
 			if (!response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+			const accepted = await acknowledgement(response, endpoint, upload);
+			for (const line of accepted.refused) notes.push(`${endpoint} refused ${line}`);
+			const keptRecords = new Set(
+				[...records.keys()].filter(
+					(s) => !accepted.refused.some((line) => line.startsWith(`session ${s.harness} ${s.id}:`)),
+				),
+			);
+			if (keptRecords.size !== accepted.records)
+				throw new Error(`${endpoint} answered with inconsistent session refusals`);
 			// After the records, since Kixel Quest stores a transcript only for a session whose record it holds.
 			notes.push(
 				...(await sendTranscripts({
@@ -639,12 +649,21 @@ async function sendTo(
 					token,
 					repository: key(repository),
 					state: dir,
-					sessions: records.keys(),
-					acknowledged: response,
+					sessions: keptRecords,
 				})),
 			);
 			clearBackoff(deps.env, id);
-			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
+			remember(deps.env, id, {
+				group,
+				emit: keptRecords,
+				byId,
+				from,
+				waiting: unheaded([...keptRecords], exported, pulls, pins),
+			});
+			for (const q of group) {
+				const s = byId.get(`${q.pending.harness}\0${q.pending.session}`);
+				if (s && records.has(s) && !keptRecords.has(s)) forget(deps.env, id, q.pending);
+			}
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
@@ -653,8 +672,8 @@ async function sendTo(
 			sent.push({
 				endpoint,
 				repository: key(repository),
-				records: upload.records.length,
-				breakages: upload.breakages.length,
+				records: accepted.records,
+				breakages: accepted.breakages,
 				refused: false,
 			});
 		} catch (error) {
@@ -666,6 +685,27 @@ async function sendTo(
 		}
 	}
 	return true;
+}
+
+/** The numbers Kixel Quest kept and the reasons it refused the rest. */
+async function acknowledgement(response: Response, endpoint: string, upload: RecordUpload) {
+	const answer = (await response.json()) as { records?: unknown; breakages?: unknown; refused?: unknown } | null;
+	const { records, breakages, refused } = answer ?? {};
+	if (
+		typeof records !== "number" ||
+		!Number.isSafeInteger(records) ||
+		records < 0 ||
+		records > upload.records.length ||
+		typeof breakages !== "number" ||
+		!Number.isSafeInteger(breakages) ||
+		breakages < 0 ||
+		breakages > upload.breakages.length ||
+		!Array.isArray(refused) ||
+		refused.length !== upload.records.length - records + upload.breakages.length - breakages ||
+		!refused.every((line): line is string => typeof line === "string")
+	)
+		throw new Error(`${endpoint} answered without valid upload counts and refusals`);
+	return { records, breakages, refused };
 }
 
 /** End a pass: throw its failures, else leave its notes for the stop hook to say, or clear the last failure. */
@@ -706,22 +746,6 @@ export interface Incident {
 	at: number;
 }
 
-/** Find older hosted PRs in one scan, retaining only the culprits the records need. */
-async function hostedCulprits(
-	forge: KixelQuestForge,
-	repository: Repository,
-	numbers: Set<number>,
-): Promise<RecordPull[]> {
-	const pulls: RecordPull[] = [];
-	const missing = new Set(numbers);
-	for await (const pull of forge.updated(repository, 0)) {
-		if (!missing.delete(pull.number)) continue;
-		pulls.push({ ...pull, repository: key(repository) });
-		if (missing.size === 0) break;
-	}
-	return pulls;
-}
-
 /**
  * Post `incident` as a breakage to Kixel Quest, with the token the user paired with it, and return it. Unlike the
  * sender, it posts at once and fails loud on anything Kixel Quest does not take, refusal and an unserved repository
@@ -738,7 +762,7 @@ export async function reportIncident(
 	const origin = recordOrigin(root, url);
 	if (origin === null) throw new Error(`origin names no GitHub or Kixel Quest repository at ${url}`);
 	let repository = origin.repository;
-	let found: RecordPull | null = null;
+	let found: CulpritPull | null = null;
 	if (origin.forge === "github") {
 		const client = new GitHub(deps.github());
 		const prefix = spawnSync("git", ["-C", root, "rev-parse", "--show-prefix"], {
@@ -748,9 +772,10 @@ export async function reportIncident(
 		repository = await baseRepository(client, repository, prefix);
 		if (incident.pull !== null) found = await readPull(client, repository, incident.pull);
 	} else if (incident.pull !== null) {
-		const forge = hostedForge(repository, { ...deps, now: Date.now, sleep: async () => {}, warn: () => {} });
-		const [pull] = await hostedCulprits(forge, repository, new Set([incident.pull]));
-		found = pull ?? null;
+		const forge = new KixelQuestForge(
+			new KixelQuest(url, token, { ...deps, now: Date.now, sleep: async () => {} }, true),
+		);
+		found = await forge.culprit({ ...repository, number: incident.pull });
 	}
 	let culprit: BreakageRecord["culprit"] = null;
 	if (incident.pull !== null) {

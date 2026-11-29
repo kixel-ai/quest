@@ -14,6 +14,9 @@ import { canonicalModel, recorded } from "./models-record";
 import { parseReview } from "./review-record";
 import type { RecordPull } from "./usage";
 
+/** The PR fields a recorded culprit needs. */
+export type CulpritPull = Pick<RecordPull, "number" | "body" | "state" | "closed">;
+
 /** One culprit a `## Caused by` section names, and who or what found the breakage and its incident, when its line says. */
 export interface Cause {
 	number: number;
@@ -83,7 +86,7 @@ export function culprits(body: string, repository: Repository, origin?: string):
  * `pull` as a culprit. Its body is its author's text, so a record this version cannot read leaves the field empty
  * rather than stopping the records of every other PR.
  */
-export function culpritOf(pull: RecordPull): Culprit {
+export function culpritOf(pull: CulpritPull): Culprit {
 	const own = recorded(pull.body);
 	const risk = recordedRisk(pull.body);
 	const tier = risk === null || "malformed" in risk ? null : risk.tier;

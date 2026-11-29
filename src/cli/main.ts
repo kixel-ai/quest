@@ -1795,11 +1795,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Send each session record the stop hook queued, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": [...]}, the breakages the merged PRs among them name under ## Caused by, with the token ` +
-				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
+				"quest login stored for its URL as a bearer token, one upload per repository, " +
 				`then again every ${SEND_INTERVAL / 1000} seconds until stopped, at low priority. A record is built as quest usage ` +
 				"builds it, from token-max's sessions on this host since the earliest queued session's first instant and " +
 				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A repository Kixel " +
-				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
+				"Quest does not serve, as checked by GET /forge for GitHub clones or POST /forge/updated for hosted clones, " +
+				"has its sessions dropped, said once. A sent session whose " +
 				"latest branch, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
@@ -1812,7 +1813,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"notes leave the host, except for a person who agreed at quest login to upload transcripts: each sent session's " +
 				"transcript is then uploaded gzipped too, and again only once it, the sign-in, or its repository changes. A session no model could label is sent without its split, and the next stop says why. " +
 				"Exactly one sender runs per user, " +
-				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",
+				"as the service quest records install sets up; start no other.\n\nGitHub clones use GH_TOKEN, GITHUB_TOKEN, or gh auth token.",
 		)
 		.action(() => {
 			background();
@@ -1848,7 +1849,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Without --pr the incident is open, its culprit unknown; report the same ID again with --pr to close it on " +
 				"its culprit, whose tier, size, writers, and local reviewers are read from its PR body, or name it on the " +
 				"culprit's ## Caused by line of the fix, as (incident <id>), whose record then replaces it. It posts at once " +
-				"and retries nothing, for a deploy or alert to call.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
+				"and retries nothing, for a deploy or alert to call.\n\nGitHub clones use GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 when Kixel Quest took it, 2 for invalid arguments, and 1 for other failures, refusal included.",
 		)
 		.addOption(new Option("--found <by>", "Who or what found it").choices(FINDERS).makeOptionMandatory())

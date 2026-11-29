@@ -213,7 +213,11 @@ function sender(
 			const answered = typeof status === "number" ? status : status();
 			const body = parseUpload(JSON.parse(String(init?.body)));
 			return answered === 200
-				? json({ records: body.records.length, breakages: body.breakages.length, refused: refusedRecords })
+				? json({
+						records: body.records.length - refusedRecords.length,
+						breakages: body.breakages.length,
+						refused: refusedRecords,
+					})
 				: new Response("", { status: answered });
 		}) as typeof fetch,
 	};
@@ -255,21 +259,62 @@ const hostedPull = (number: number, branch: string, overrides: Partial<UpdatedPu
 	...overrides,
 });
 
-function hostedSender(env: NodeJS.ProcessEnv, sessions: Session[] | null) {
-	const fake = sender(env, 200, sessions, () => {}, [], []);
+function hostedSender(env: NodeJS.ProcessEnv, sessions: Session[] | null, refused: string[] = []) {
+	const fake = sender(env, 200, sessions, () => {}, [], [], 200, refused);
 	const post = fake.deps.fetch;
 	fake.deps.github = () => {
 		throw new Error("a hosted repository must never ask GitHub");
 	};
 	return {
 		...fake,
-		updated(read: (since: number, cursor: string | null) => Response) {
+		forge(read: (since: number, cursor: string | null) => Response, token = "secret") {
 			fake.deps.fetch = ((input: string, init?: RequestInit) => {
 				if (input === ENDPOINT) return post(input, init);
-				expect(input).toBe(`${URL_}/forge/updated`);
 				expect(init?.method).toBe("POST");
-				expect(init?.headers).toMatchObject({ Authorization: "Bearer secret" });
-				const { repository, since, cursor } = JSON.parse(String(init?.body));
+				expect(init?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+				const { repository, since, cursor, pull, from } = JSON.parse(String(init?.body));
+				if (input === `${URL_}/forge/view`) {
+					if (pull.number === 4)
+						return Promise.resolve(Response.json({ error: "acme/proj#4 was not found" }, { status: 409 }));
+					expect(pull).toEqual({ owner: "acme", repo: "proj", number: 3 });
+					return Promise.resolve(
+						Response.json({
+							value: {
+								url: `${URL_}/acme/proj/pull/3`,
+								state: "merged",
+								body: CULPRIT.body,
+								title: "Culprit",
+								author: "me",
+								draft: false,
+								comments: [],
+								reviews: [],
+								threads: [],
+							},
+							asOf: null,
+						}),
+					);
+				}
+				if (input === `${URL_}/forge/watch`) {
+					expect(pull).toEqual({ owner: "acme", repo: "proj", number: 3 });
+					const events =
+						from === new Date(0).toISOString()
+							? []
+							: [
+									{
+										type: "merged",
+										point: CULPRIT.closed_at,
+										actor: "me",
+										url: `${URL_}/acme/proj/pull/3`,
+									},
+								];
+					return Promise.resolve(
+						Response.json({
+							value: { events, cursor: events.length ? "merged" : "first", pollInterval: 5000 },
+							asOf: null,
+						}),
+					);
+				}
+				expect(input).toBe(`${URL_}/forge/updated`);
 				expect(repository).toEqual({ owner: "acme", repo: "proj" });
 				return Promise.resolve(read(since, cursor));
 			}) as typeof fetch;
@@ -279,14 +324,8 @@ function hostedSender(env: NodeJS.ProcessEnv, sessions: Session[] | null) {
 
 const hostedPage = (pulls: UpdatedPull[], next: string | null = null) =>
 	Response.json({ value: { pulls, next }, asOf: null });
-const hostedCulprit = () =>
-	hostedPull(3, "quest/m0/c", {
-		state: "merged",
-		created: Date.parse(CULPRIT.created_at),
-		closed: Date.parse(CULPRIT.closed_at),
-		updated: Date.parse(CULPRIT.updated_at),
-		body: CULPRIT.body,
-	});
+const hostedUnserved = () =>
+	Response.json({ error: "Repository is not hosted here, so updated is not served." }, { status: 404 });
 
 test("a hosted sender reads every page before advancing its cursor and dates a breakage from its fix", async () => {
 	const env = home();
@@ -309,13 +348,19 @@ test("a hosted sender reads every page before advancing its cursor and dates a b
 			hostedRepositories: ["acme/proj"],
 		}),
 		session("github", open.branch, { parent: "s1", cwd: github, hostedRepositories: [] }),
+		session("removed", open.branch, {
+			parent: "s1",
+			cwd: join(root, "removed-github-clone"),
+			repositories: ["acme/proj"],
+			hostedRepositories: [],
+			repositoryKnown: true,
+		}),
 	]);
 	const from = Date.parse("2026-11-06T10:00:00Z");
 	const reads: [number, string | null][] = [];
 	let fails = true;
-	fake.updated((since, cursor) => {
+	fake.forge((since, cursor) => {
 		reads.push([since, cursor]);
-		if (since === 0) return hostedPage([hostedCulprit()]);
 		if (cursor === null) return hostedPage([open], "second");
 		return fails ? new Response(null, { status: 500 }) : hostedPage([merged]);
 	});
@@ -332,7 +377,6 @@ test("a hosted sender reads every page before advancing its cursor and dates a b
 		[from, "second"],
 		[from, null],
 		[from, "second"],
-		[0, null],
 	]);
 	const { records, breakages } = parseUpload(fake.uploads[0]!.body);
 	expect(records.map((record) => [record.session, record.pulls])).toEqual([
@@ -355,28 +399,61 @@ test("an unserved hosted clone is dropped with the existing notice before token-
 	const root = checkout(`${URL_}/acme/proj.git`);
 	expect(queue(stopped(root), env).queued).toBe(true);
 	const fake = hostedSender(env, null);
-	fake.updated(() =>
-		Response.json({ error: "Repository is not hosted here, so updated is not served." }, { status: 404 }),
-	);
+	fake.forge(hostedUnserved);
 	expect(await sendPass(fake.deps)).toEqual([]);
 	expect(fake.windows).toEqual([]);
 	expect(pending(env)).toHaveLength(0);
 	expect(queue(stopped(root), env).notices.join("\n")).toContain(`${URL_} does not serve acme/proj`);
 });
 
+test("a hosted 404 with a token replaced during the read leaves records for the new token", async () => {
+	const env = home();
+	const root = checkout(`${URL_}/acme/proj.git`);
+	queue(stopped(root), env);
+	const fake = hostedSender(env, [
+		session("s1", "quest/m0/a", { cwd: root, repositories: [], hostedRepositories: ["acme/proj"] }),
+	]);
+	fake.forge(() => {
+		writeTokens(env, { [URL_]: "fresh" });
+		return hostedUnserved();
+	});
+	expect(await sendPass(fake.deps)).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
+	fake.forge(() => hostedPage([hostedPull(7, "quest/m0/a")]), "fresh");
+	expect(await sendPass(fake.deps)).toEqual([expect.objectContaining({ records: 1 })]);
+	expect(fake.uploads[0]?.token).toBe("Bearer fresh");
+	expect(pending(env)).toHaveLength(0);
+});
+
+test("a hosted sender reports the accepted counts and names refused sessions", async () => {
+	const env = home();
+	const root = checkout(`${URL_}/acme/proj.git`);
+	queue(stopped(root), env);
+	const refusal = "session claude s1: only people who can push to acme/proj post its sessions, for now";
+	const fake = hostedSender(
+		env,
+		[session("s1", "quest/m0/a", { cwd: root, repositories: [], hostedRepositories: ["acme/proj"] })],
+		[refusal],
+	);
+	fake.forge(() => hostedPage([]));
+	expect(await sendPass(fake.deps)).toEqual([expect.objectContaining({ records: 0, breakages: 0 })]);
+	expect(remembered(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining(refusal)]);
+});
+
 test("an incident from a hosted clone posts open and with a hosted culprit", async () => {
 	const env = home();
 	const root = checkout(`${URL_}/acme/proj.git`);
 	const fake = hostedSender(env, []);
-	fake.updated((since, cursor) => {
-		expect(since).toBe(0);
-		return cursor === null ? hostedPage([], "earlier") : hostedPage([hostedCulprit()]);
+	fake.forge(() => {
+		throw new Error("incidents look up PRs by number");
 	});
 	const incident = { cwd: root, id: "deploy 42", at: fake.clock.now, found: "canary" as const };
 	expect(await reportIncident({ ...incident, pull: null }, fake.deps)).toMatchObject({ culprit: null });
 	expect(await reportIncident({ ...incident, pull: 3 }, fake.deps)).toMatchObject({
 		culprit: { number: 3, merged: new Date(CULPRIT.closed_at).toISOString(), size: "M" },
 	});
+	await expect(reportIncident({ ...incident, pull: 4 }, fake.deps)).rejects.toThrow("acme/proj has no PR #4");
 	expect(fake.uploads.map(({ body }) => parseUpload(body).breakages[0]?.incident)).toEqual([
 		"deploy 42",
 		"deploy 42",

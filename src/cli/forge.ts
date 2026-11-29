@@ -35,6 +35,7 @@ import {
 } from "../core";
 import { type GitHubDependencies, reading } from "../github/client";
 import { GitHubForge } from "../github/forge";
+import type { CulpritPull } from "./breakage";
 import { GitError } from "./git";
 import { pullRequest, type RemoteHost, readRemote, remoteHost } from "./github";
 import { kixelPath, kixelUrl, notSignedIn, tokenFor, tokensPath } from "./tokens";
@@ -131,6 +132,8 @@ export class Refused extends Error {
 
 /** Kixel Quest has no hosted repository it can read for this token. */
 export class Unserved extends Error {}
+
+class MissingPull extends Error {}
 
 /** A PR named on the command line, and whether Kixel Quest hosts its repository rather than GitHub. */
 export interface Located {
@@ -292,31 +295,34 @@ export class KixelQuest {
 	async #send(method: "GET" | "POST", path: string, body: unknown, deadline: number): Promise<unknown> {
 		const failed = (why: string) => this.#failed(method, path, why);
 		const { response, text } = await this.#fetch(method, path, body, deadline);
+		const why = response.ok ? "" : reason(text);
 		// A Worker that predates the updated call answers a different 404. Keep those records queued.
 		if (
 			this.hosted &&
 			path === "/forge/updated" &&
 			response.status === 404 &&
-			reason(text) === ", Repository is not hosted here, so updated is not served."
+			why === ", Repository is not hosted here, so updated is not served."
 		)
-			throw new Unserved(failed("HTTP 404" + reason(text)).message);
+			throw new Unserved(failed("HTTP 404" + why).message);
+		if (this.hosted && path === "/forge/view" && response.status === 409 && /#[1-9]\d* was not found$/.test(why))
+			throw new MissingPull(failed("HTTP 409" + why).message);
 		// A malformed wait point, token, thread, or body is the caller's to fix on any forge; the other reads take no
 		// free-form argument, so their 400 means the CLI and Kixel Quest disagree on the wire, which reading GitHub
 		// sidesteps.
 		const write = (FORGE_WRITES as readonly string[]).includes(path.slice("/forge/".length));
 		if (response.status === 400 && (path === "/forge/watch" || write))
-			throw new InputError(`Kixel Quest refused ${method} ${path}${reason(text) || ", a bad request"}`);
+			throw new InputError(`Kixel Quest refused ${method} ${path}${why || ", a bad request"}`);
 		// A write the forge declines as things stand, such as a PR another session holds, is a refusal to report.
 		if (response.status === 409 && write)
-			throw new Refusal(reason(text).slice(2) || `Kixel Quest refused ${method} ${path}`);
+			throw new Refusal(why.slice(2) || `Kixel Quest refused ${method} ${path}`);
 		// Past the person's budget of GitHub requests, or below the installation's reserve: retrying sooner is refused too.
 		if (response.status === 429) {
 			const wait = retryAfter(response.headers.get("retry-after"), this.deps.now());
 			throw failed(
-				`it is rate limiting your requests (HTTP 429${reason(text)})${wait === null ? "" : `; try again in ${wait} second${wait === 1 ? "" : "s"}`}`,
+				`it is rate limiting your requests (HTTP 429${why})${wait === null ? "" : `; try again in ${wait} second${wait === 1 ? "" : "s"}`}`,
 			);
 		}
-		if (!response.ok) throw failed(`HTTP ${response.status}${reason(text)}`);
+		if (!response.ok) throw failed(`HTTP ${response.status}${why}`);
 		try {
 			return JSON.parse(text);
 		} catch {
@@ -368,6 +374,33 @@ export class KixelQuestForge implements Forge, ForgeWrites {
 			yield* value.pulls;
 			cursor = value.next;
 		} while (cursor !== null);
+	}
+
+	/** A hosted PR by number, with the exact landing instant from its event stream if merged. */
+	async culprit(pull: PullRequest): Promise<CulpritPull | null> {
+		let value: PullView;
+		try {
+			({ value } = await this.view(pull));
+		} catch (error) {
+			if (error instanceof MissingPull) return null;
+			throw error;
+		}
+		const { state, body } = value;
+		const { number } = pull;
+		if (state !== "merged") return { number, state, body, closed: null };
+		const watch = this.watch(pull, { since: new Date(0).toISOString(), deadline: Infinity });
+		for (;;) {
+			const from = watch.resume;
+			const { value } = await watch.poll();
+			const merged = value.events.find((event) => event.type === "merged");
+			if (merged) {
+				const closed = Date.parse(merged.point);
+				if (Number.isFinite(closed)) return { number, state, body, closed };
+				throw new Error(`${pull.owner}/${pull.repo}#${number} has an invalid hosted merge timestamp`);
+			}
+			if (watch.resume === from)
+				throw new Error(`${pull.owner}/${pull.repo}#${number} has no hosted merge event`);
+		}
 	}
 
 	files(repository: Repository): Promise<Answer<PullFiles[]>> {

@@ -30,7 +30,7 @@ import { type Implementer, canonicalModel, recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
 import { repositoryPath } from "../github/client";
 import { git } from "./git";
-import { type Line, causeLines, culpritOf, culprits } from "./breakage";
+import { type CulpritPull, type Line, causeLines, culpritOf, culprits } from "./breakage";
 import { fixes } from "./land-fixer";
 import { hostedRepository } from "./forge";
 import { MERGER } from "./land-watch-fix";
@@ -82,6 +82,8 @@ export interface Session {
 	repositories: string[] | null;
 	/** Repositories on the sender's Kixel Quest, when it asked token-max for hosted evidence. */
 	hostedRepositories?: string[] | null;
+	/** Whether token-max found a repository URL, including ones on another forge. */
+	repositoryKnown?: boolean;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
 	branches: { name: string; first: number; last: number }[];
 	/** Epoch milliseconds of its first and last request in the window. */
@@ -396,7 +398,10 @@ export function parseSessions(text: string, hostedUrl?: string): Session[] {
 				repositories: names(githubRepository),
 				...(hostedUrl === undefined
 					? {}
-					: { hostedRepositories: names((url) => hostedRepository(hostedUrl, url)) }),
+					: {
+							hostedRepositories: names((url) => hostedRepository(hostedUrl, url)),
+							repositoryKnown: Boolean(urls?.length),
+						}),
 				branches: branches.map((b: Record<string, unknown>) => ({
 					name: word(b?.name, "a branch name"),
 					first: time(b.first, "a branch's first time"),
@@ -548,21 +553,11 @@ export async function readPull(client: GitHub, repository: Repository, number: n
 	return response.status === 404 ? null : pull(object(await response.json()));
 }
 
-/** Read the indicated GitHub PRs, skipping numbers that do not exist. */
-export async function readPulls(client: GitHub, repository: Repository, numbers: Set<number>): Promise<Pull[]> {
-	const pulls: Pull[] = [];
-	for (const number of numbers) {
-		const found = await readPull(client, repository, number);
-		if (found !== null) pulls.push(found);
-	}
-	return pulls;
-}
-
 /** What {@link fixBreakages} reads. */
 export interface FixSources {
 	repository: Repository;
 	pulls: RecordPull[];
-	readMissing(numbers: Set<number>): Promise<RecordPull[]>;
+	readMissing(number: number): Promise<CulpritPull | null>;
 	/** The origin of PR links, when Kixel Quest hosts the repository. */
 	origin?: string;
 	/** The PRs a narrowed report shows; unset, every breakage. */
@@ -582,7 +577,7 @@ export async function fixBreakages({
 	origin,
 	only,
 }: FixSources): Promise<BreakageRecord[]> {
-	const known = new Map(pulls.map((each) => [each.number, each]));
+	const known = new Map<number, CulpritPull | null>(pulls.map((each) => [each.number, each]));
 	const fixes = pulls
 		.filter((fix) => fix.state === "merged")
 		.flatMap((fix) =>
@@ -590,12 +585,11 @@ export async function fixBreakages({
 				.filter(({ number }) => number !== fix.number && (!only || only.has(fix.number) || only.has(number)))
 				.map((cause) => ({ fix, cause })),
 		);
-	const missing = new Set(fixes.map(({ cause }) => cause.number).filter((number) => !known.has(number)));
-	if (missing.size) for (const pull of await readMissing(missing)) known.set(pull.number, pull);
 	const breakages: BreakageRecord[] = [];
 	const seen = new Set<string>();
 	// The forge lists the newest update first.
 	for (const { fix, cause } of fixes) {
+		if (!known.has(cause.number)) known.set(cause.number, await readMissing(cause.number));
 		const culprit = known.get(cause.number);
 		if (!culprit) continue;
 		const breakage: BreakageRecord = {
@@ -1530,7 +1524,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const breakages = await fixBreakages({
 		repository,
 		pulls: all,
-		readMissing: (numbers) => readPulls(client, repository, numbers),
+		readMissing: (number) => readPull(client, repository, number),
 		only: narrowed ? new Set(rows.map((row) => row.number)) : undefined,
 	});
 	return {
