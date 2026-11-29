@@ -23,6 +23,8 @@ import {
 	recordedSize,
 	requireAttrSource,
 	reviewSize,
+	emptyTree,
+	floorPlanned,
 	reviewedLevel,
 	savedRounds,
 	sessionBranch,
@@ -407,15 +409,20 @@ async function adviseLocked(
 	// medium risk, sized as a review sizes it.
 	const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
 	const held = at === undefined ? null : reviewedLevel(root, common, branch, head, base.sha, at);
+	const mergeBase = git(root, ["merge-base", base.sha, head]);
 	const level =
 		held ??
 		reviewLevel(
-			reviewSize(
+			floorPlanned(
 				root,
-				base.sha,
-				branch,
-				undefined,
-				recordedSize(pull === null ? null : recorded(pull.body), undefined),
+				reviewSize(
+					root,
+					base.sha,
+					branch,
+					undefined,
+					recordedSize(pull === null ? null : recorded(pull.body), undefined),
+				),
+				{ mergeBase, head, empty: emptyTree(root) },
 			).size,
 			"medium",
 		);
@@ -424,7 +431,6 @@ async function adviseLocked(
 	const candidates = advisors(options, level, explore);
 	// Read before any advisor spends a turn, so unreadable history fails before it, and appended to once the turn ends.
 	const state = loadState(path, branch);
-	const mergeBase = git(root, ["merge-base", base.sha, head]);
 	const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])
 		.split("\0")
 		.filter(Boolean);

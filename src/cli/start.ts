@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 
-import { type OpenPull, Refusal, questBranch } from "../core";
+import { type Claim, type OpenPull, Refusal, questBranch } from "../core";
 import {
 	type ClaimDependencies,
 	type Hosting,
@@ -171,7 +171,7 @@ async function place(
 	const worktrees = new Worktrees();
 	const held = checkedOut(root).get(`refs/heads/${branch}`);
 	if (held !== undefined) {
-		// A quest worktree an earlier release left stays charged for its growth again.
+		// A quest worktree an earlier release left is marked active again.
 		const owned = await waiting(() => worktrees.registered(canonical(held)));
 		if (owned) await waiting(() => worktrees.restore(owned.id));
 		checkout(held, branch, sha, warn);
@@ -365,6 +365,37 @@ export function describe(branch: string, pull: OpenPull | null, now: number): st
 	// A draft without the hand-back heading is still its starter's; the others wait on the maintainer.
 	const state = !pull.draft ? "ready for review" : pull.handedBack ? "draft, waiting" : "draft";
 	return `${pull.url} (${state}, last active ${ago(now, pull.updated)})`;
+}
+
+/**
+ * What `quest unblocked --unclaimed` says of the quests at `paths` that `claims` hold, one line each: writers'
+ * claims first, then each contributor's together under a line naming them and their newest activity, so whoever
+ * reads it can decide once per author whether to take their quests over.
+ */
+export function skipped(paths: string[], claims: Claim[], now: number): string[] {
+	const byBranch = new Map(claims.map((claim) => [claim.branch, claim]));
+	const lines: string[] = [];
+	const contributors = new Map<string, { path: string; claim: Claim; pull: OpenPull }[]>();
+	for (const path of paths) {
+		const claim = byBranch.get(questBranch(path));
+		if (claim === undefined) continue;
+		if (claim.contributor === null || claim.pull === null) {
+			lines.push(`skipped ${path}: held by ${describe(claim.branch, claim.pull, now)}`);
+			continue;
+		}
+		const held = contributors.get(claim.contributor) ?? [];
+		held.push({ path, claim, pull: claim.pull });
+		contributors.set(claim.contributor, held);
+	}
+	for (const [author, held] of [...contributors].sort(([a], [b]) => a.localeCompare(b))) {
+		const newest = Math.max(...held.map(({ pull }) => pull.updated));
+		const count = held.length === 1 ? "1 quest" : `${held.length} quests`;
+		lines.push(
+			`skipped ${count} held by contributor ${author}, who cannot push to the upstream (last active ${ago(now, newest)}):`,
+		);
+		for (const { path, claim } of held) lines.push(`  ${path}: ${describe(claim.branch, claim.pull, now)}`);
+	}
+	return lines;
 }
 
 /** Delete `branch` on `remote` only while its tip is still `sha`. */

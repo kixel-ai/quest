@@ -25,7 +25,6 @@ async function fixture() {
 	git("commit", "-m", "initial");
 	const home = join(dir, "state");
 	const worktrees = new Worktrees(home);
-	worktrees.configure(100_000_000);
 	const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
 	mkdirSync(join(record.path, "cache"));
 	return { dir, home, worktrees, record };

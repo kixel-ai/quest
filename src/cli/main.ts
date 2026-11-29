@@ -109,7 +109,15 @@ import {
 	nextStep,
 	roundLines,
 } from "./review";
-import { type Recorded, pullBody, pullModels, pullOn, recordRounds, requirePosting } from "./review-record";
+import {
+	type Recorded,
+	pullBody,
+	pullContributor,
+	pullModels,
+	pullOn,
+	recordRounds,
+	requirePosting,
+} from "./review-record";
 import { AdviseBusyError, advise, adviceLines, unavailable } from "./advise";
 import {
 	BASH_MAX_TIMEOUT_MS,
@@ -128,7 +136,7 @@ import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { installSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
-import { describe, notUpstream, releaseQuest, startQuest } from "./start";
+import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { credential } from "./git-credential";
 import { login, logout } from "./login";
 import { KIXEL_QUEST_URL, kixelUrl, tokensPath } from "./tokens";
@@ -600,7 +608,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"GitHub remote's upstream is its repository, or the furthest parent up its fork chain reached " +
 				"through parents whose default branch has quest/README.md, so a fork with its own quests is its own " +
 				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest is listed on stderr with its PR and how long ago that PR was last " +
-				"active, so a stale claim can be offered for takeover. Off GitHub, only branches are checked. " +
+				"active, so a stale claim can be offered for takeover. A claim whose PR author cannot push to the upstream is a " +
+				"contributor's: those are grouped under a line per author with their newest activity, so one answer can take " +
+				"over all of them; where the reading token cannot see collaborator permissions, they are listed like the rest. " +
+				"Off GitHub, only branches are checked. " +
 				FORGE_READS +
 				"Outside conditions are never checked.\n\n" +
 				"Given a path, piped output lists its blockers, one per line with nesting indented, with an " +
@@ -667,12 +678,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					(result) => {
 						if (result === null) return 1;
 						const byBranch = new Map(result.holdings.map((claim) => [claim.branch, claim]));
-						const now = Date.now();
-						for (const quest of result.ranked) {
-							const claim = byBranch.get(questBranch(quest.path));
-							if (claim)
-								warn(`skipped ${quest.path}: held by ${describe(claim.branch, claim.pull, now)}`);
-						}
+						const paths = result.ranked.map((quest) => quest.path);
+						for (const line of skipped(paths, result.holdings, Date.now())) warn(line);
 						show(
 							result.ranked.filter((quest) => !byBranch.has(questBranch(quest.path))),
 							result.docs,
@@ -892,7 +899,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print a pull request's head, checks, merge state, reviews, reactions, and unresolved review threads " +
 				"in one call. It reports facts; it does not decide whether the PR is ready.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, class, auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, class, auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest link-list conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
@@ -907,7 +914,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
 				"activity, which GitHub lists up to minutes late); landing-stopped is the latest exit from the merge queue, auto-merge, or " +
 				"quest land's queue, with the reason (such as merge_conflict, failed_checks, manual, or manually_disabled), " +
-				"actor, and time, until the PR enters the merge queue or auto-merge again. Then " +
+				"actor, and time, until the PR enters the merge queue or auto-merge again; author gives the PR author's login and whether they can push to " +
+				"the base, write or read (an owner, or a collaborator whose permission allows it; a bot or anyone else reads), or - when the forge does not say, " +
+				"where QUEST_FORGE=github asks GitHub; read marks a contributor's PR. Then " +
 				"a check line per failing or pending check, marked required or optional, counting only each check's latest run (by name, app, and workflow file) " +
 				"and dropping a cancelled check once a newer GitHub Actions run of its workflow exists on the head (reading the head's " +
 				"workflow runs, which needs Actions read access); a required check or workflow nothing reports prints as pending required " +
@@ -1354,14 +1363,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		);
 	};
 	worktree
-		.command("capacity <bytes>")
-		.description("Set this user's shared disk budget in bytes; until set, only free disk space limits checkouts")
-		.action((bytes: string) => {
-			state().configure(positiveInteger("bytes")(bytes));
-		});
-	worktree
 		.command("status")
-		.description("Print the capacity, allocated bytes, and checkouts as JSON")
+		.description("Print the checkouts as JSON")
 		.action(() => record(state().status()));
 	worktree
 		.command("create <name>")
@@ -1443,7 +1446,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((id: string) => settled(state().stop(id)));
 	worktree
 		.command("restore <id>")
-		.description("Reserve a released checkout's disk again before rebuilding its scratch")
+		.description("Mark a released checkout active again before rebuilding its scratch")
 		.action((id: string) => record(state().restore(id)));
 	worktree
 		.command("hook")
@@ -2009,7 +2012,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when the latest writer or a model that cannot run passes the first seat to another CLI, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
-				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}. ` +
+				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size or --accept, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. ` +
 				"The reviewer reaches its model as the user's own CLI " +
 				"does: Claude Code keeps ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, and its cloud providers' " +
 				"CLAUDE_CODE_USE_* switches and settings, and Codex keeps CODEX_CA_CERTIFICATE and sends its requests to " +
@@ -2058,6 +2061,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"each directory holding a changed path, never the checkout's, so a change cannot instruct its own " +
 				"reviewer, and is told to disregard other instructions and run no builds, tests, or quest commands. " +
 				"The base is fetched first, since the sandbox has no network.\n\n" +
+				"On a PR whose author cannot push to its base, read from GitHub once before any reviewer runs (a failed read refuses " +
+				"the run, as does a repository Kixel Quest hosts until its server names an author), each reviewer is told so, shown the PR body as data, and makes the " +
+				"security pass over the diff and body without running anything, reporting a failure as a high `Security pass:` finding.\n\n" +
 				"Before the reviewers run, the head gets a risk tier, low, medium, or high, from its change alone, never " +
 				"from who wrote it: who is hurt if it is wrong, and whether anything catches it first. A changed path, " +
 				"either side of a rename, that a pattern holds makes it high: RISK.md, .github/workflows/, .github/actions/, and each pattern the `## High` list of the base's " +
@@ -2244,6 +2250,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						posting,
+						// A PR's own build reads no forge, so it can tell no contributor.
+						contributor: own
+							? undefined
+							: (dir, base, branch) => pullContributor(dir, base, branch, github),
 						// A build that posts nothing needs no forge login, so without one it tells PRs apart by their heads.
 						...(own && {
 							identify: (dir: string, base: string, branch: string) =>
@@ -2348,7 +2358,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"such as fix the packaging only, and the advisor says whether its recommendation goes past it. The " +
 				"verdict is advice for the maintainer's pick: it closes no PR and accepts no finding.\n\n" +
 				"The advisor is the first model that can run on the PR's review level, as quest review holds it, or the " +
-				"level its size gives at medium risk until a review ran or when the branch has no PR: " +
+				"level its size gives at medium risk until a review ran or when the branch has no PR, sized as quest review sizes it, planned quests included: " +
 				`${advisorLevels}. One that is not installed, logged out, at its ` +
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
 				"not fit the schema, and the output names each in a skipped line. A quarter of PRs, hashed from " +

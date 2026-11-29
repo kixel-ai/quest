@@ -657,7 +657,7 @@ describe("wire", () => {
 
 	test("requests and answers round-trip, maps included", () => {
 		const holdings: Holdings = {
-			claims: [{ branch: "quest/m0/one", url: null, pull: null }],
+			claims: [{ branch: "quest/m0/one", url: null, pull: null, contributor: null }],
 			landed: new Map([["quest/m0/done", "d".repeat(40)]]),
 		};
 		const sources = { upstream: { repository, tips: new Map([["quest/m0/one", "c".repeat(40)]]) } };

@@ -522,7 +522,7 @@ describe("start on GitHub", () => {
 		// The fork's branch is seen as a claim even before its PR is listed.
 		github.pulls.length = 0;
 		expect(await claims(work, "origin", [BRANCH], deps(github))).toEqual([
-			{ branch: BRANCH, url: null, pull: null },
+			{ branch: BRANCH, url: null, pull: null, contributor: null },
 		]);
 	});
 
@@ -1118,7 +1118,9 @@ test("claims reports the earliest open PR on each branch", async () => {
 	github.open("example/project", BRANCH, "b/project");
 	github.open("example/project", "feature", "example/project");
 	const held = await claims(work, "origin", [BRANCH, "quest/m0/epic/two"], deps(github));
-	expect(held).toEqual([{ branch: BRANCH, url: first.html_url, pull: expect.objectContaining({ number: 1 }) }]);
+	expect(held).toEqual([
+		{ branch: BRANCH, url: first.html_url, pull: expect.objectContaining({ number: 1 }), contributor: null },
+	]);
 });
 
 test("claims from a fork count the parent's branches and PRs, and the fork's own", async () => {

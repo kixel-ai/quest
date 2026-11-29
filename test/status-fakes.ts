@@ -49,6 +49,8 @@ export function pull(
 					id: "PR_1",
 					url: URL_,
 					body: "Summary.",
+					author: { __typename: "User", login: "maintainer" },
+					authorAssociation: "OWNER",
 					updatedAt: "2026-10-07T12:00:00Z",
 					baseRefName: "main",
 					baseRefOid: "b".repeat(40),

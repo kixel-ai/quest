@@ -153,6 +153,10 @@ included. A branch whose tip is the head of a merged PR holds nothing, since
 its work landed; a closed, unmerged PR's branch still holds its quest. It
 lists each one it skips on stderr with its PR and how long ago that PR was
 last active, so you can decide whether a stale claim should be taken over.
+Claims by PR authors who cannot push to the upstream come last, grouped under
+one line per contributor with their newest activity, so you can decide once
+per author; where the reading token cannot see collaborator permissions, they
+are listed with the rest.
 On GitHub, the upstream is found by walking up the remote's fork chain while
 each parent's default branch has `quest/README.md`. In a contributor's fork,
 the upstream is the project it forked, and the fork's own branches and PRs
@@ -597,6 +601,7 @@ that it counts only a review a maintainer's `quest review` run posted to Kixel Q
 ```console
 $ quest status 128
 url https://github.com/kixel-ai/quest/pull/128
+author kixelated write
 state open
 draft false
 head 0ade9d977d54c6f48152410532c58e9ea78db3d0
@@ -622,6 +627,7 @@ comes last, and a missing value prints as `-`:
 | Line | Fields |
 | --- | --- |
 | `url`, `state`, `draft`, `head` | The PR URL; `open`, `closed`, or `merged`; `true` or `false`; the head SHA. |
+| `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when the forge does not say, as a Kixel Quest older than this line, which `QUEST_FORGE=github` reads from GitHub. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest link-list conflicts resolved as `quest resolve` does (as `quest` reads GitHub; Kixel Quest's read counts only a matching diff until it adopts this check), `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. The review that counts is the newest passing run [`quest review` posted](#review-locally) to Kixel Quest from someone who can push to the repository, read through Kixel Quest; a run with findings open counts for none. `-` when none counts. Read from GitHub, as with `QUEST_FORGE=github`, it is the newest passing `quest review` commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it, and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. Read from GitHub, the status carries the final tier after any reviewer raised it and its class, and not the classifier's own tier or its reason, which print `-`. |
@@ -1162,7 +1168,7 @@ repository borrows from the daemon's own. It ignores fixer configuration and nev
 follows the fixer's Git alternates. Pack indexes are rebuilt with
 `git index-pack` rather than trusted; the fetch into the daemon's repository
 checks every object and link, since the import enables `fetch.fsckObjects=true`. It records `mechanical fix by <recorded agent/model>: <reason>` and the new head in
-`## Review`. Forks refusing maintainer edits, refused pushes, invalid results,
+`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository or a writer's PR comment opens `Maintainer decision: takeover` on a line of its own, gets no fixer, whose checks would run it, and is handed back: no security pass has read it. The watcher's own merge of the base runs nothing and goes through. Forks refusing maintainer edits, refused pushes, invalid results,
 crashes, or the fixer deadline hand back with a marked comment naming the exit
 status or signal, with the tail of the job's retained log. A validated fix whose push
 GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
@@ -2068,6 +2074,12 @@ level and which models can run still decide who reviews, move the level's first
 model last, so it runs only in place of one that cannot, to measure the ones after it; the report
 names it on an `explored` line. A branch with no PR yet draws none.
 
+On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
+reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
+a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
+reviewer runs when the forge cannot say whether the author can push, as for a repository Kixel Quest hosts until its server sends the `author` line; a PR's own build,
+which reads no forge, tells no reviewer.
+
 A model may review its own work, in a session of its own, so the writer's model
 is never skipped for that alone. Every `low` PR runs a local review.
 
@@ -2105,7 +2117,13 @@ exiting 3 with each one's error. A reviewer `--harness`, `--model`, or
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
 the `Size:` line of the `## Models` record in its open PR's body, and a PR with
-neither gets M's reviewers. `--size` overrides both. The first reviewer whose
+neither gets M's reviewers. A change that plans work is raised to the largest
+size among the leaf quests it adds or whose title, `## Goal`, or `## Plan` it
+edits, each at the larger of its sizes on the merge base and the head, so an S
+PR that adds an XL follow-up is reviewed at XL, and the report's `size` line
+says `planned`; edits to other sections, deleted quests, and epics count for
+nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
+them. The first reviewer whose
 model is not weaker than the latest writer's reviews, which may be the writer's
 own model: only Sonnet is weaker, than every other model, so no list names
 it. The record's last `Implementer:` line
@@ -2489,7 +2507,7 @@ packaging only", and the advisor says whether its recommendation goes past it.
 One model advises, chosen by the PR's review level: its size, one step down
 for low risk, one up for high risk, and held at the level its reviews reached
 (a stall's step-up, once it lands, included). Before any review, or with no PR, the level is
-its size's at medium risk, the size `quest review` reads. The first model that
+its size's at medium risk, the size `quest review` reads, planned quests included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
 limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
@@ -3023,23 +3041,21 @@ since Windows has no `SIGTERM`.
 
 ## Prunable local checkouts
 
-The experimental `quest worktree` commands share one disk budget across this
-user's repositories and release a checkout's disk by deleting its declared
-scratch in place. They only operate on Git worktrees they create; use the
+The experimental `quest worktree` commands release a checkout's disk by deleting
+its declared scratch in place. They only operate on Git worktrees they create; use the
 owning application for Codex or other managed checkouts. Claude Code's
 checkouts are Quest's own once you opt into its hooks (see
 [Claude Code checkouts](#claude-code-checkouts)).
 
-Set a shared capacity and an explicit reservation in bytes, covering the
-checkout, the module stores its submodules clone, and its expected build output. Measure representative jobs before
-choosing the budget. Until a capacity is set, only free disk space limits new
-reservations. Reservations serialize creators and account for concurrent
-expected growth. They do not enforce filesystem quotas against arbitrary
-writers, and Git objects stored in the shared repository are not charged; each
-checkout's own submodule stores are.
+Give an explicit reservation in bytes, covering the checkout, the module stores
+its submodules clone, and its expected build output. Measure representative jobs
+before choosing it. Creating a checkout fails unless the
+filesystem has that much free space; restoring one checks nothing. Nothing accounts for the other checkouts'
+expected growth, so builds that run at once can still fill the disk and fail
+with `ENOSPC`, and nothing enforces filesystem quotas against arbitrary
+writers.
 
 ```sh
-quest worktree capacity 20000000000
 quest worktree create example --reserve 3000000000 --scratch node_modules dist
 quest worktree run example -- sh -c 'just install && just test'
 quest worktree status
@@ -3095,8 +3111,8 @@ Release deletes only declared scratch, and refuses a path that Git does not
 ignore, that holds tracked files or another repository or worktree, or that is reached
 through a symbolic link; links at or inside scratch are removed, never followed.
 Missing paths are skipped, so release can be rerun. The checkout, its Git state,
-and untracked files stay in place, and `status` charges what remains. A failed
-automatic release is recorded on the checkout, which stays reserved. To manage a
+and untracked files stay in place. A failed
+automatic release is recorded on the checkout, which stays recorded as active. To manage a
 checkout by hand, stop its unsupervised work first:
 
 ```sh
@@ -3104,8 +3120,8 @@ quest worktree release example
 quest worktree restore example
 ```
 
-`release` refuses while supervised runs are live. `restore` reserves the
-checkout's disk again; then reinstall or rebuild its scratch, for example with
+`release` refuses while supervised runs are live. `restore` marks the
+checkout active again, with no free-space check; then reinstall or rebuild its scratch, for example with
 `just install`.
 
 Once a checkout is finished, remove it and its record:
@@ -3136,7 +3152,7 @@ since module stores and their local branches are deleted with the checkout, and
 a module store must have no linked worktrees of its own.
 Scratch paths inside submodules use that submodule's ignore rules. Only after
 those checks does removal use the force Git requires for submodules.
-A failed creation stays charged until its partial checkout is inspected and
+A failed creation stays recorded until its partial checkout is inspected and
 removed, then `release` drops its record. Unlock it before removing it; Git
 requires `--force` for submodules, so preserve their files and commits first. Records live in
 `$QUEST_WORKTREE_HOME`, or `$XDG_STATE_HOME/quest/worktrees` (default
