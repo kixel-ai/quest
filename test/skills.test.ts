@@ -183,7 +183,7 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 		"An accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch` and upstream write access.",
 	);
 	expect(advise.body).toContain(
-		"On your own fork PR without that access, give an upstream maintainer the exact head, findings, and proposed reason.",
+		"On your own fork PR without that access, pass the acceptance pick to `/quest-review` to record and hand off its outside wait.",
 	);
 	expect(advise.body).toContain("Only the user closes the PR on a drop.");
 	expect(advise.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
