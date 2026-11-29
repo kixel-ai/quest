@@ -104,6 +104,8 @@ export interface PullRow {
 	branch: string;
 	/** The head repository, lowercased as `owner/repo`, or null once a fork's is deleted. */
 	repository: string | null;
+	/** When it opened, in epoch milliseconds. */
+	created: number;
 	state: "open" | "closed" | "merged";
 	draft: boolean;
 	/** Its body, as a draft now or any earlier version, had a `## Waiting` section, so it was handed back to the maintainer. */
@@ -188,7 +190,7 @@ export interface ReviewerRow {
 	model: string;
 	effort: string;
 	shadow: boolean;
-	/** The second reviewer a two-seat rung gets, whose findings show what the second review catches. */
+	/** The second reviewer a two-seat level gets, whose findings show what the second review catches. */
 	second: boolean;
 	/** PRs whose record tallies this reviewer, each branch counted once, and its findings across every round. */
 	reviewed: number;
@@ -712,6 +714,7 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		title: each.title,
 		branch: each.branch,
 		repository: each.repository,
+		created: each.created,
 		state: each.state,
 		draft: each.draft,
 		handedBack: each.draft && handedBack(each.body),
@@ -1277,14 +1280,7 @@ function armRows(pulls: PullRow[]): ArmRow[] {
 			rows.set(id, row);
 		}
 		outcome(row, each, latest);
-		const counted = seen.get(row) ?? new Set<string>();
-		seen.set(row, counted);
-		for (const session of each.sessions) {
-			// A session on several PRs of the arm, as a coordinator is, counts once, its shares adding up to its cost.
-			if (!counted.has(identity(session))) row.sessions++;
-			counted.add(identity(session));
-			for (const spent of shareOf(session)) add(row.spend, spent);
-		}
+		sessionsOn(row, seen, each);
 	}
 	return [...rows.values()].sort((a, b) =>
 		order(
@@ -1292,6 +1288,22 @@ function armRows(pulls: PullRow[]): ArmRow[] {
 			[b.size, b.cohort, b.arm, b.harness, b.model, b.effort, b.advisor],
 		),
 	);
+}
+
+/** Add `each`'s sessions and their spend to an arm's `row`, each session once over the arm's PRs. */
+function sessionsOn<Row extends { sessions: number; spend: Tokens }>(
+	row: Row,
+	seen: Map<Row, Set<string>>,
+	each: PullRow,
+) {
+	const counted = seen.get(row) ?? new Set<string>();
+	seen.set(row, counted);
+	for (const session of each.sessions) {
+		// A session on several PRs of the arm, as a coordinator is, counts once, its shares adding up to its cost.
+		if (!counted.has(identity(session))) row.sessions++;
+		counted.add(identity(session));
+		for (const spent of shareOf(session)) add(row.spend, spent);
+	}
 }
 
 /** One row per risk tier among `pulls`, lowest first, and PRs with none last. */

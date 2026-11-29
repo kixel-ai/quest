@@ -10,6 +10,8 @@ import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 
 
 import { description } from "../../package.json";
 import {
+	LEVELS,
+	type Level,
 	AUDITS,
 	type Doc,
 	type RankedQuest,
@@ -88,11 +90,11 @@ import {
 	type Model,
 	SPLITTERS,
 	SPLIT_CHECKERS,
-	REVIEW_RUNGS,
+	REVIEWS,
 	WRITERS,
 	questWriters,
 	writerAt,
-	ADVISORS,
+	ADVICE,
 	type AskHarness,
 } from "./models";
 import { canonicalModel } from "./models-record";
@@ -107,8 +109,8 @@ import {
 	nextStep,
 	roundLines,
 } from "./review";
-import { type Recorded, pullBody, pullModels, recordRounds, requirePosting } from "./review-record";
-import { AdviseCapError, advise, adviceLines, unavailable } from "./advise";
+import { type Recorded, pullBody, pullModels, pullOn, recordRounds, requirePosting } from "./review-record";
+import { AdviseBusyError, advise, adviceLines, unavailable } from "./advise";
 import {
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_HOOKS,
@@ -583,10 +585,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"section, a ## Parked item, or a ## Scheduled date after today's local date. Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, arm, cohort, models} objects, where hosts lists the operating systems " +
+				"ordered array of {path, dependents, hosts, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, and models ranks the {harness, model, effort, advisor?} " +
 				"entries that write the quest: its size's list, or the next size's while a Maintainer: item other than an " +
-				"action under its ## Waiting leaves a decision open (quest models lists them). While the writer A/B runs, arm is A or B for " +
+				"action under its ## Waiting leaves a decision open (quest models lists them). explore is true for the quarter of " +
+				"quests whose path, as sha256(\"writer:<path>\")'s first byte below 64, skips its size's first writer: models then " +
+				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While the writer A/B runs, arm is A or B for " +
 				"a size that runs one, and null for a quest routed up for an open decision, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
 				"records the arm, cohort, and any advisor on its Implementer line.\n\n" +
@@ -911,7 +915,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reviewer's latest review, marked current or stale against the head; a checkpoint line per bot " +
 				"reviewer that approves or requests changes, its round, and its review, when that review is of the " +
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
-				"where /quest-review stops, asks quest advise once, and hands the PR back unless the advice applies; a reacted:<content> line per " +
+				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and last, " +
 				"for an open PR, a duplicate line per quest it adds that another open PR also adds, at the same path or under the same title " +
@@ -1493,7 +1497,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
-				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, " +
+				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, GROK_* (except GROK_HOME), XAI_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, " +
 				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's. " +
 				"--advisor turns on Claude Code's advisor tool with that model, setting CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1, " +
 				"without which Claude Code drops the tool silently on an account its rollout has not reached; it is refused for Codex.\n\n" +
@@ -1967,12 +1971,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			else for (const line of messageLines(found)) print(line);
 		});
 
-	const reviewers = REVIEW_RUNGS.map((rung, index) => {
-		const cells = SIZES.flatMap((size, s) =>
-			TIERS.filter((_, t) => s + t === index).map((tier) => `${size} ${tier}`),
-		).join("/");
-		const joiner = rung.seats === 2 ? " + " : ", then ";
-		return `rung ${index} (${cells}): ${rung.reviewers.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(joiner)}`;
+	const reviewers = LEVELS.map((level) => {
+		const { seats, models } = REVIEWS[level];
+		const named = models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+		return `${level}, ${seats} seat${seats > 1 ? "s" : ""}: ${named.slice(0, seats).join(" + ")}, falling to ${named.slice(seats).join(", then ")}`;
 	}).join("; ");
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
@@ -1989,20 +1991,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("review")
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
-			"Review the checkout's committed branch against its base with reviewers picked by its (size + risk) rung, never one " +
-				`weaker than the model that changed it last, which may review its own work. The 7 rungs (harness, model, effort; rungs 0-2 run 1 seat with fallback, rungs 3-6 run both seats): ${reviewers}. The ` +
-				"first whose model is not avoided reviews. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. On a one-seat rung, a reviewer that cannot run, as its CLI or provider reports before any " +
-				"finding is saved, passes the round to the next whose model is not avoided: a CLI that is not installed, " +
+			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
+				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
+				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
-				"only itself; the run's report and record name each it passed over and why. On a two-seat rung, both seats are required, so either being unavailable fails as an outage. A reviewer --harness, --model, " +
-				"or --effort names never passes the round on. " +
+				"only itself; agy also cannot run when older than 1.5.18, whose read rules miss file:// URIs, or on a host where it cannot be confined, as on a case-insensitive volume, nor can grok on such a volume, on a host whose kernel cannot apply its sandbox, where its deny rules cannot name every path beside its directory in one command line, or when a turn reports its sandbox unapplied. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
+				"or --effort names never passes its seat on. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
 				"so a reviewer is never weaker than the writer: the model the last Implementer line names in the `## Models` record of the body of the branch's open PR. " +
 				"When it names none or an `unknown` model, none is avoided. " +
-				"--harness names the only reviewer instead of the rung's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
-				"--effort override that reviewer's, or without --harness, the rung pick's; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
-				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When the latest writer changes the rung's pick to one with no session on the branch, its first session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
+				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
+				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
+				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when the latest writer or a model that cannot run passes the first seat to another CLI, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
 				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}. ` +
@@ -2073,26 +2075,25 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"offered only the classes whose scope, backticked patterns in parentheses after the class's name, holds " +
 				"every changed path, either side of a rename: each path must match one pattern whole, so a directory " +
 				"needs a trailing / or /**, and a change that touches no path falls in no class. " +
-				"The tier combines with size to pick the rung: every low head runs a local reviewer; rungs 0-2 (XS low/medium/high, S low/medium, M low) run one reviewer, falling from Sol to Opus when Sol cannot run; rungs 3-6 (S high, M medium, L low and up) run a second reviewer beside the pick: the rung's entry from the other " +
-				"vendor, in its own session, which reviews every head on a two-seat rung and settles its findings after. " +
-				"--model and --effort change only the pick, so a two-seat rung's second reviewer still runs; excluding either vendor's model on a two-seat rung requires --harness to run one reviewer alone. " +
+				"The tier combines with size to pick the level, so every low head runs a local reviewer. Each seat past the first is its own session, which reviews every head. " +
+				"Neon runs through agy, and Grok through grok, with no shell, reading an export of the head and the diffs quest writes; grok runs in its strict sandbox in a directory named for its session, which it resumes only from there, so a round under another agent directory starts a new session. " +
+				"--model and --effort pin the first reviewer and fill the level's other seats from the rest of its models in order, so the seat count holds, though the reviewer it displaces may move to another seat; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
 				"--override and --reason record the maintainer's tier for the branch, which holds until the reviewed " +
 				"tier grows riskier than the one overridden, other than to the override's own tier.\n\n" +
 				"Prints the size and where it came from, base, and head, its risk tier and reason, the classifier's tier, " +
 				"an overridden line with the tier the maintainer overrode, " +
 				"how it was set (model or paths), and reason, a class line naming the class, and for a model a classifier line (harness, model, " +
-				"effort, session) and its usage line, a skipped line (harness, model, effort, reason) for each reviewer passed over, then for each reviewer its harness, model, and " +
-				"effort, followed by second for the second reviewer, session, round, an " +
+				"effort, session) and its usage line, a level line, ending in held when an earlier run's level holds it above this head's, an explored line (harness, model, effort) naming the first model the PR moves last, a skipped line (harness, model, effort, reason) for each reviewer passed over, then for each reviewer its harness, model, and " +
+				"effort, followed by second or third for those seats, session, round, an " +
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
 				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
 				"`next decide` when a reviewer's third or later round still reports findings, to stop until the user picks " +
-				"fixing them as recommended, accepting them, or dropping the PR, unless quest advise, which the author runs " +
-				"once first, prints `next apply`, which it follows with a `Design change:` PR comment and a quest review --new " +
-				"round, `next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
+				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advise, " +
+				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the first model moved last or null, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun src/cli/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"Every run that records needs this host signed in with quest login, and Kixel Quest serving the repository of the branch's open PR, both checked before any reviewer runs. " +
@@ -2101,29 +2102,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"its description the head's risk tier, class, and risk file and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. " +
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier, class, and who set it, " +
-				"and each reviewer's round, its seat (pick or second), session, round number, score and rationale, and findings with their file, line, and severity, " +
+				"and each reviewer's round, its seat (pick, second, or third), session, round number, score and rationale, and findings with their file, line, and severity, " +
 				"with the outcome of each finding of an earlier posted round that this run fixed or refuted, sent to the PR that round was posted on, and kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from there; the PR body is left as is. " +
 				"--accept <reason> runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
-				"when none classified and reviewed it, when a two-seat rung lacks its second reviewer's round, or when no finding is open; sets the status to failure " +
+				"when none classified and reviewed it, when a level lacks its second or third reviewer's round, or when no finding is open; sets the status to failure " +
 				"described `findings accepted`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub and Kixel Quest, it prints `record skipped: <why>` and changes nothing.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
-				"or a checkout that cannot be reviewed, 3 when no eligible reviewer or no classifier could run, each not installed, logged " +
+				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, or no classifier could, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
 				"refuses, or a status GitHub refuses. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
-				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A usage limit of the only " +
-				"eligible reviewer prints one line, " +
+				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
+				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
-				"timestamp, or `unknown` when the CLI named none; with several, it prints `error: no eligible <size> <tier> " +
-				"reviewer could run: <model> <effort> (<error>), ...`, each error as the only reviewer's would read.",
+				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
+				"reviewers could run: <model> <effort> (<error>), ...`, the models out for the same reason sharing one.",
 		)
 		.option("--base <remote/branch>", "Base branch to review against (default: origin's default branch)")
 		.addOption(
 			new Option(
 				"--harness <name>",
-				"The only reviewer to run, instead of the pick and the second reviewer",
+				"The only reviewer to run, instead of the pick and the second and third reviewers",
 			).choices(HARNESSES),
 		)
 		.option("--model <model>", "Model the pick, or --harness's reviewer, runs instead")
@@ -2241,6 +2242,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						posting,
+						// A build that posts nothing needs no forge login, so without one it tells PRs apart by their heads.
+						...(own && {
+							identify: (dir: string, base: string, branch: string) =>
+								pullOn(dir, base, branch, github).catch(() => null),
+						}),
 						queue: (session) => started.push(session),
 					},
 				);
@@ -2278,6 +2284,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									rounds,
 									tallies,
 									risk,
+									level: reviewed.level,
+									explored: reviewed.explored ?? null,
 									skipped,
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,
@@ -2309,40 +2317,53 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			},
 		);
 
-	const advisorList = ADVISORS.map((entry) => `${entry.harness} ${entry.model} ${entry.effort}`).join(", then ");
+	// Consecutive levels that ask the same models read as one, as `XXS-S`.
+	const advisorGroups: { levels: Level[]; list: string }[] = [];
+	for (const level of LEVELS) {
+		const list = ADVICE[level].models
+			.map((entry) => `${entry.harness} ${entry.model} ${entry.effort}`)
+			.join(", then ");
+		const last = advisorGroups.at(-1);
+		if (last?.list === list) last.levels.push(level);
+		else advisorGroups.push({ levels: [level], list });
+	}
+	const advisorLevels = advisorGroups
+		.map(({ levels, list }) => `${levels[0]}${levels.length > 1 ? `-${levels.at(-1)}` : ""}: ${list}`)
+		.join("; ");
 	program
 		.command("advise")
 		.summary("Ask a stronger model, read-only, for a fresh approach when stuck on a branch")
 		.description(
-			"Ask a stronger model for a fresh approach to the checkout's committed branch, for an agent that is stuck, " +
+			"Ask a stronger model for a fresh approach to the checkout's committed branch, when someone is stuck, " +
 				"such as a review that keeps raising findings or an implementation loop that does not converge; not for " +
-				"routine work or a broken environment. The question says what the agent tried and where it is stuck; - " +
-				"reads it from stdin. The advisor also gets the quest file the branch names, the open PR's body, the review " +
-				"rounds saved for the branch, and the base's agent instructions in place of the checkout's, and is asked " +
-				"to compare two or three approaches, such as patching, redesigning, or dropping the change, and recommend " +
-				"one, with a verdict: revise the PR, however far, accept the review's open findings, or drop the PR. " +
-				"--limit passes an explicit limit the caller's request states, such as fix the packaging only, and the " +
-				"advisor says whether its recommendation goes past it. The output ends with a `next` line: `next apply` " +
-				"for a revision within the limit, which a caller whose task lets it edit and push the PR applies, posting a " +
-				"`Design change:` PR comment and reviewing it with quest review --new; else `next decide`, handing the PR " +
-				"back for the maintainer's pick, for advice to drop the PR, advice past the limit, or advice to accept the " +
-				"findings, which quest review --accept would still record as the maintainer's.\n\n" +
-				`The first advisor that can run answers: ${advisorList}. One that is not installed, logged out, at its ` +
+				"routine work or a broken environment. The maintainer asks for it, as /quest-advise; no quest command " +
+				"or skill runs it on its own, and nothing it says is applied for the asker. The question says what was " +
+				"tried and where it is stuck; - reads it from stdin. The advisor also gets the quest file the branch " +
+				"names, the open PR's body, the review rounds saved for the branch, and the base's agent instructions in " +
+				"place of the checkout's, and is asked to compare two or three approaches, such as patching, redesigning, " +
+				"or dropping the change, and recommend one, with a verdict: revise the PR, however far, accept the " +
+				"review's open findings, or drop the PR. --limit passes an explicit limit the caller's request states, " +
+				"such as fix the packaging only, and the advisor says whether its recommendation goes past it. The " +
+				"verdict is advice for the maintainer's pick: it closes no PR and accepts no finding.\n\n" +
+				"The advisor is the first model that can run on the PR's review level, as quest review holds it, or the " +
+				"level its size gives at medium risk until a review ran or when the branch has no PR: " +
+				`${advisorLevels}. One that is not installed, logged out, at its ` +
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
-				"not fit the schema. --harness asks only that advisor, at its listed model and effort unless --model or " +
-				"--effort replaces them. Each runs read-only as `quest review` runs its reviewers: Claude Code and Codex " +
+				"not fit the schema, and the output names each in a skipped line. A quarter of PRs, hashed from " +
+				"owner/repo#number apart from the review's draw, move the first model last, which an explored line names, " +
+				"and a branch with no PR draws none. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
+				"--effort replaces them, and passes it over to none. Each runs read-only as `quest review` runs its reviewers: Claude Code and Codex " +
 				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
 				"an export of the head and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
 				"rules case-sensitively, so a host whose path to that directory matches names case-insensitively, as " +
 				"macOS's default volume, passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
-				"Each PR gets one answered call, as does each line of history on a branch with no PR, and one call runs on a branch at a time: a second refuses before any advisor runs, naming the first's time " +
-				"and model, unless --force. Every call is kept under the clone's common Git directory in quest/advise/, " +
-				"with each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +
+				"One call runs on a branch at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
+				"with its level, the models it passed over, and each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +
 				"reported, priced at the model's API list rate, or marked incomplete where no rate is known. Each " +
 				"session is queued for Kixel Quest with role advising, and `quest usage` counts it so.\n\n" +
-				"Exits 0 with the advice, 1 when the branch was already advised or on another failure, 2 on a usage " +
+				"Exits 0 with the advice, 1 when another call is running on the branch or on another failure, 2 on a usage " +
 				"error, and 3 when no advisor could run.",
 		)
 		.argument("<question...>", "What you tried and where you are stuck; - reads it from stdin")
@@ -2351,9 +2372,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--branch <name>",
 			"Branch whose quest, PR, and saved rounds the checkout's HEAD stands for, instead of the checked-out one or its upstream",
 		)
-		.option("--force", "Ask again on a branch that was already advised")
 		.option("--limit <text>", "An explicit limit the request you work on states, such as fix the packaging only")
-		.addOption(new Option("--harness <name>", "The only advisor to ask").choices(ADVISORS.map((e) => e.harness)))
+		.addOption(
+			new Option("--harness <name>", "The only advisor to ask, at the PR's level").choices([
+				...new Set(LEVELS.flatMap((level) => ADVICE[level].models.map((e) => e.harness))),
+			]),
+		)
 		.option("--model <model>", "Model --harness's advisor runs instead")
 		.option("--effort <level>", "Reasoning effort --harness's advisor runs at instead, never max", effortLevel)
 		.action(
@@ -2362,7 +2386,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				options: {
 					base?: string;
 					branch?: string;
-					force?: boolean;
 					harness?: AskHarness;
 					model?: string;
 					effort?: string;
@@ -2401,7 +2424,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							return 0;
 						},
 						(error) => {
-							if (error instanceof AdviseCapError) {
+							if (error instanceof AdviseBusyError) {
 								out.stderr(`error: ${error.message}\n`);
 								return 1;
 							}

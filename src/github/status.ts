@@ -495,7 +495,7 @@ function summarize(
  * and whose latest verdict on the head, ignoring plain comments, is not an approval or a dismissal, in its third,
  * sixth, ... round. A dismissed review was an approval or a change
  * request, so it shows the bot gates too, as when a push dismisses its approval. A round is one commit it reviewed;
- * a rethink at a checkpoint leaves the next one three rounds on, so nothing restarts the count.
+ * a design change the user picks at a checkpoint leaves the next one three rounds on, so nothing restarts the count.
  */
 const GATING = ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"];
 
