@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { scope } from "../src/cli/gate";
 import { Worktrees } from "../src/cli/worktree";
 import { created, onTerminal, signalled, tempDir } from "./fixture";
@@ -25,7 +25,6 @@ async function fixture() {
 	git("commit", "-m", "initial");
 	const home = join(dir, "state");
 	const worktrees = new Worktrees(home);
-	worktrees.configure(100_000_000);
 	const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
 	mkdirSync(join(record.path, "cache"));
 	return { dir, home, worktrees, record };
@@ -81,7 +80,7 @@ function stopped(pid: number): boolean {
 	}
 }
 
-describe.runIf(process.platform === "linux" || process.platform === "darwin")("supervised runs", () => {
+describe.if(process.platform === "linux" || process.platform === "darwin")("supervised runs", () => {
 	it("forwards arguments and status, stops orphaned descendants, then releases", async () => {
 		const { dir, home, worktrees, record } = await fixture();
 		const pidFile = join(dir, "orphan");
@@ -150,7 +149,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("s
 		expect(existsSync(join(record.path, "cache"))).toBe(false);
 	});
 
-	it.runIf(process.platform === "darwin")(
+	it.if(process.platform === "darwin")(
 		"stops an orphan in a session of its own, as Codex starts tool commands",
 		async () => {
 			const { dir, home, worktrees, record } = await fixture();
@@ -172,7 +171,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("s
 	);
 });
 
-describe.runIf(process.platform === "linux")("supervised runs under systemd", () => {
+describe.if(process.platform === "linux")("supervised runs under systemd", () => {
 	it("lets a terminal Ctrl-C reach the command once", async () => {
 		const { dir, home } = await fixture();
 		const child = join(dir, "child.js");

@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import { checkout, snapshot } from "../src/cli/tree";
 import { check, formatFinding } from "../src/core";
 import { GIT_SETTINGS, Tree, configure, initRepository, run, tempDir, template } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 function git(root: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
@@ -136,7 +137,7 @@ describe("committed submodule links", () => {
 
 describe("checkout submodule links", () => {
 	afterEach(() => {
-		vi.unstubAllEnvs();
+		unstubAllEnvs();
 	});
 
 	test("reads a checked-out submodule from disk", () => {
@@ -197,9 +198,9 @@ describe("checkout submodule links", () => {
 		commit(tree.path);
 		// A pre-commit hook in the superproject runs `quest check` with these set.
 		const store = join(tree.path, ".git");
-		vi.stubEnv("GIT_DIR", store);
-		vi.stubEnv("GIT_WORK_TREE", tree.path);
-		vi.stubEnv("GIT_INDEX_FILE", join(store, "index"));
+		stubEnv("GIT_DIR", store);
+		stubEnv("GIT_WORK_TREE", tree.path);
+		stubEnv("GIT_INDEX_FILE", join(store, "index"));
 		const result = run("--root", tree.path, "check");
 		expect(result.stderr).toBe(
 			"quest: quest/m0/epic/one.md:11: link does not resolve: ../../../dependency/nested/missing.md\n",

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { expect, test, vi } from "vitest";
+import { expect, test } from "bun:test";
 
 import {
 	type Advice,
@@ -25,6 +25,7 @@ import { ADVICE as LADDER, explores } from "../src/cli/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../src/cli/review";
 import { type Pull, sessionRecords } from "../src/cli/usage";
 import { type Setup, agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
+import { stubEnv } from "./stubs";
 
 const ADVICE: Advice = {
 	approaches: [
@@ -101,7 +102,7 @@ test("advice must compare at least two approaches and recommend one of them", ()
 
 agyFakes("a packaging-only request hands back advice to change the CLI", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify({ ...ADVICE, recommendation: "Patch", beyond: true }));
+	stubEnv("FAKE_ASK", JSON.stringify({ ...ADVICE, recommendation: "Patch", beyond: true }));
 	const run = await quest("--root", s.repo, "advise", "--limit", "fix the packaging only", "the build keeps failing");
 	expect(run.code).toBe(0);
 	expect(run.stdout).toContain("verdict revise, beyond the request's limit");
@@ -181,8 +182,8 @@ test("an advising session is attributed to its pinned PR with the advising role"
 
 agyFakes("agy answers first, read-only from a private export, and its tokens are kept and queued", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	vi.stubEnv("ANTIGRAVITY_CONVERSATION_ID", "outer");
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", "outer");
 	const { advised, queued } = await asked(s);
 	expect(advised.entry).toEqual(LADDER.M.models[0]);
 	expect(advised.call.advice).toEqual(ADVICE);
@@ -239,7 +240,7 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 	git(s.repo, "checkout", "-qb", "quest/m0/a");
 	write(s.repo, "quest/m0/a.md", "# [S] HEAD-QUEST remainder\n");
 	git(s.repo, "commit", "-qam", "rewrite");
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	// A blank limit is no limit.
 	const { advised } = await asked(s, { limit: " " });
 	expect(advised.call.limit).toBeNull();
@@ -251,7 +252,7 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 
 agyFakes("a branch is advised as often as asked, one call at a time, and the advice only informs", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify({ ...ADVICE, verdict: "accept" }));
+	stubEnv("FAKE_ASK", JSON.stringify({ ...ADVICE, verdict: "accept" }));
 	await asked(s);
 	const { advised } = await asked(s);
 	const state = JSON.parse(readFileSync(adviseFile(join(s.repo, ".git"), "feature"), "utf8"));
@@ -272,23 +273,23 @@ agyFakes("a branch is advised as often as asked, one call at a time, and the adv
 
 agyFakes("the PR's size, or its held review level, picks the advisor's effort", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	const effort = async (body: string, number = 7) => (await asked(s, {}, { number, body })).advised.entry.effort;
 	// A PR's size in its record, read as a review reads it, gives the level at medium risk.
 	expect(await effort("## Models\n\n- Size: S\n")).toBe("medium");
 	expect(await effort("## Models\n\n- Size: M\n")).toBe("high");
 	expect(await effort("no record")).toBe("high");
 	// A PR with a review holds the level it reached, whatever its size says; a later PR from the branch starts over.
-	vi.stubEnv("FAKE_ASK", undefined);
-	vi.stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the library." }));
-	vi.stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_ASK", undefined);
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the library." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	await review(
 		{ root: s.repo, size: "L", fresh: true },
 		{ env: process.env, queue: () => {}, identify: async () => ({ repository: "acme/proj", number: 7 }) },
 	);
-	vi.stubEnv("FAKE_RISK", undefined);
-	vi.stubEnv("FAKE_REPLY", undefined);
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_RISK", undefined);
+	stubEnv("FAKE_REPLY", undefined);
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	expect(await effort("## Models\n\n- Size: S\n")).toBe("high");
 	// The held level needs no size, so a record that names two breaks nothing.
 	expect(await effort("## Models\n\n- Size: S\n- Size: M\n")).toBe("high");
@@ -307,7 +308,7 @@ agyFakes(
 	"a quarter of PRs ask Neon last, by the advice ladder's own hash, and a branch with no PR draws none",
 	async () => {
 		const s = setup();
-		vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 		const pick = (explore: boolean) => {
 			for (let number = 1; ; number++) if (explores("advice", `acme/proj#${number}`) === explore) return number;
 		};
@@ -332,8 +333,8 @@ agyFakes(
 
 agyFakes("each model passed over is recorded and printed, and the ladder falls on to the next that runs", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	vi.stubEnv("FAKE_OFFLINE", "1");
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_OFFLINE", "1");
 	const { advised } = await asked(s);
 	expect(advised.entry).toEqual(LADDER.M.models[1]);
 	expect(advised.call.skipped).toHaveLength(1);
@@ -345,7 +346,7 @@ agyFakes("each model passed over is recorded and printed, and the ladder falls o
 
 agyFakes("an interrupt during a stalled PR lookup ends the call at once and frees the branch", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	const interrupted = new AbortController();
 	// A lookup backing off from a rate limit, which the interrupt arrives during.
 	const stalled = () => {
@@ -359,23 +360,23 @@ agyFakes("an interrupt during a stalled PR lookup ends the call at once and free
 
 agyFakes("agy offline, too old, or on a host that cannot confine it, passes the question on", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	vi.stubEnv("FAKE_OFFLINE", "1");
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_OFFLINE", "1");
 	const offline = await asked(s);
 	expect(offline.advised.entry.harness).toBe("claude");
 	// Codex reads the change from a diff written as a review's is, not a plain `git diff`.
 	const codex =
 		(await asked(s, { harness: "codex" })).advised && s.calls().find((call) => call.argv.includes("exec"));
 	expect(codex!.stdin).toMatch(/diff-1\.diff` holds `git diff [0-9a-f]+\.\.[0-9a-f]+`/);
-	vi.stubEnv("FAKE_OFFLINE", undefined);
+	stubEnv("FAKE_OFFLINE", undefined);
 	// An agy older than 1.5.18 reads a `file://` URI past its read rules.
-	vi.stubEnv("FAKE_AGY_VERSION", "1.5.17");
+	stubEnv("FAKE_AGY_VERSION", "1.5.17");
 	expect((await asked(s)).advised.entry.harness).toBe("claude");
-	vi.stubEnv("FAKE_AGY_VERSION", undefined);
+	stubEnv("FAKE_AGY_VERSION", undefined);
 	// A workspace inside a repository would load that repository's agent configuration.
 	const inside = join(s.repo, ".tmp", "run");
 	mkdirSync(inside, { recursive: true, mode: 0o700 });
-	vi.stubEnv("XDG_RUNTIME_DIR", inside);
+	stubEnv("XDG_RUNTIME_DIR", inside);
 	const confined = await asked(s);
 	expect(confined.advised.entry.harness).toBe("claude");
 	// agy never ran a turn in either case.
@@ -384,8 +385,8 @@ agyFakes("agy offline, too old, or on a host that cannot confine it, passes the 
 
 agyFakes("an agy turn cut off mid-stream passes the question on and keeps what it spent", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	vi.stubEnv("FAKE_CUT", "1");
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_CUT", "1");
 	const { advised, queued } = await asked(s);
 	expect(advised.entry.harness).toBe("claude");
 	expect(queued[0]).toMatchObject({
@@ -397,7 +398,7 @@ agyFakes("an agy turn cut off mid-stream passes the question on and keeps what i
 
 agyFakes("an interrupted call asks no other advisor", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	const before = s.calls().length;
 	const interrupted = new AbortController();
 	interrupted.abort(new Error("interrupted"));
@@ -407,11 +408,11 @@ agyFakes("an interrupted call asks no other advisor", async () => {
 
 fakes("a missing or logged-out advisor passes the question on, each read-only", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	// Only the fakes, Git, and the locker are on PATH, so no installed agy answers in the fake's place.
 	rmSync(join(s.bin, "agy"));
 	const dir = (tool: string) => dirname(execFileSync("which", [tool], { encoding: "utf8" }).trim());
-	vi.stubEnv("PATH", `${s.bin}:${dir("git")}:${dir(process.platform === "darwin" ? "lockf" : "flock")}`);
+	stubEnv("PATH", `${s.bin}:${dir("git")}:${dir(process.platform === "darwin" ? "lockf" : "flock")}`);
 	// With agy missing, Fable answers.
 	const fable = await asked(s);
 	expect(fable.advised.entry).toEqual(LADDER.M.models[1]);
@@ -420,8 +421,8 @@ fakes("a missing or logged-out advisor passes the question on, each read-only", 
 	expect(claude.argv).toEqual(expect.arrayContaining(["--permission-mode", "dontAsk", "--setting-sources", ""]));
 	expect(claude.argv[claude.argv.indexOf("--tools") + 1]).not.toMatch(/Edit|Write/);
 	// Logged out of Claude Code too, Astra answers.
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
-	vi.stubEnv("FAKE_FAILS", "claude");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("FAKE_FAILS", "claude");
 	const { advised, queued } = await asked(s);
 	expect(advised.entry).toEqual(LADDER.M.models[2]);
 	expect(advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy", "claude"]);
@@ -437,7 +438,7 @@ fakes("a missing or logged-out advisor passes the question on, each read-only", 
 
 agyFakes("when no advisor can run, the question fails as unavailable and saves no call", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("FAKE_LOGGED_OUT", "1");
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnrunError);
 	expect(unavailable(error)).toBe(true);
@@ -448,7 +449,7 @@ agyFakes("when no advisor can run, the question fails as unavailable and saves n
 
 agyFakes("an unusable reply passes the question on, and a call that got no advice is still kept", async () => {
 	const s = setup();
-	vi.stubEnv("FAKE_ASK", JSON.stringify({ nope: true }));
+	stubEnv("FAKE_ASK", JSON.stringify({ nope: true }));
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnansweredError);
 	expect(unavailable(error)).toBe(false);
@@ -464,7 +465,7 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	]);
 	// Every advisor ran, so it is a failure, not the usage error a corrupt state file is below.
 	expect((await quest("--root", s.repo, "advise", "stuck")).code).toBe(1);
-	vi.stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	const run = await quest("--root", s.repo, "advise", "stuck", "again");
 	expect(run.code).toBe(0);
 	expect(run.stdout).toContain("verdict revise");

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 import { QUOTA_AGE, type QuotaUpload, parseQuota } from "../src/core";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");

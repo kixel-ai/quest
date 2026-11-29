@@ -4,5 +4,4 @@
 !/test
 !/package.json
 !/tsconfig.json
-!/vitest.config.ts
 !/scripts

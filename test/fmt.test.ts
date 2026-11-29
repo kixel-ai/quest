@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { fmt } from "../src/cli/fmt";
 import { nativeOs } from "../src/cli/run";
@@ -41,7 +41,7 @@ function setup(
 	};
 }
 
-test.runIf(posix)(
+test.if(posix)(
 	"treefmt runs where it is asked, directly in the repository's dev shell and through nix develop outside it",
 	() => {
 		const { dir, env, log } = setup({ "flake.nix": "{}" });
@@ -62,7 +62,7 @@ test.runIf(posix)(
 	},
 );
 
-test.runIf(posix)("treefmt needs flake.nix outside the dev shell, and treefmt inside it", () => {
+test.if(posix)("treefmt needs flake.nix outside the dev shell, and treefmt inside it", () => {
 	const bare = setup({});
 	expect(() => fmt(bare.dir, [], bare.env)).toThrow(
 		`quest fmt runs treefmt in the repository's Nix dev shell, but ${bare.dir} has no flake.nix; declare [tasks.fmt] in quest.toml to format without it`,
@@ -74,7 +74,7 @@ test.runIf(posix)("treefmt needs flake.nix outside the dev shell, and treefmt in
 	expect(shell.log()).toEqual([]);
 });
 
-test.runIf(posix)("quest.toml's fmt task replaces treefmt, with its environment and the arguments", () => {
+test.if(posix)("quest.toml's fmt task replaces treefmt, with its environment and the arguments", () => {
 	const out = join(tempDir(), "out");
 	const task = (extra: string) =>
 		`[tasks.fmt]\ntier = "pr"\nrun = 'echo "$GREETING $# $1 $PWD" >> ${out}'\nenvironment = { GREETING = "hi" }\n${extra}`;

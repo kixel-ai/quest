@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "bun:test";
 
 import { GitHub, GitHubDeadline, type GitHubDependencies, GitHubGraphQLError } from "../src/github/client";
 

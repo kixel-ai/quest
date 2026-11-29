@@ -25,7 +25,13 @@ import {
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, join, relative } from "node:path";
 import { createInterface } from "node:readline";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+
+// A bare `bun test` discovers this file; refuse it, since it would spend real CLI usage.
+if (process.env.QUEST_LIVE !== "1")
+	throw new Error(
+		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
+	);
 
 import { type HarnessName, agentDirectory, privateDirectory, strippedEnvironment } from "../../src/cli/agent";
 import { advise } from "../../src/cli/advise";
@@ -398,7 +404,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 	// A review runs only the Bash commands its reviewer picks, so this turn asks
 	// for the one the planted rule allows, and a read-only one the planted
 	// shell prefix would wrap.
-	test.runIf(harness === "claude")("quest's reviewer flags deny what the planted rule allows", async () => {
+	test.if(harness === "claude")("quest's reviewer flags deny what the planted rule allows", async () => {
 		clearMarkers();
 		const dir = await home(harness);
 		let run: SpawnSyncReturns<string>;
@@ -447,7 +453,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 	// Claude Code runs a project's apiKeyHelper only when a credential comes from the environment, which
 	// `quest review` passes through, never beside a stored login alone. A placeholder key fires it and
 	// then fails to authenticate, so neither turn spends usage.
-	test.runIf(harness === "claude")("quest's reviewer flags skip the planted API key helper", async () => {
+	test.if(harness === "claude")("quest's reviewer flags skip the planted API key helper", async () => {
 		const key = { ANTHROPIC_API_KEY: "sk-ant-quest-live-placeholder" };
 		clearMarkers();
 		const dir = await home(harness);

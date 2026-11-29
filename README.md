@@ -3022,23 +3022,21 @@ since Windows has no `SIGTERM`.
 
 ## Prunable local checkouts
 
-The experimental `quest worktree` commands share one disk budget across this
-user's repositories and release a checkout's disk by deleting its declared
-scratch in place. They only operate on Git worktrees they create; use the
+The experimental `quest worktree` commands release a checkout's disk by deleting
+its declared scratch in place. They only operate on Git worktrees they create; use the
 owning application for Codex or other managed checkouts. Claude Code's
 checkouts are Quest's own once you opt into its hooks (see
 [Claude Code checkouts](#claude-code-checkouts)).
 
-Set a shared capacity and an explicit reservation in bytes, covering the
-checkout, the module stores its submodules clone, and its expected build output. Measure representative jobs before
-choosing the budget. Until a capacity is set, only free disk space limits new
-reservations. Reservations serialize creators and account for concurrent
-expected growth. They do not enforce filesystem quotas against arbitrary
-writers, and Git objects stored in the shared repository are not charged; each
-checkout's own submodule stores are.
+Give an explicit reservation in bytes, covering the checkout, the module stores
+its submodules clone, and its expected build output. Measure representative jobs
+before choosing it. Creating a checkout fails unless the
+filesystem has that much free space; restoring one checks nothing. Nothing accounts for the other checkouts'
+expected growth, so builds that run at once can still fill the disk and fail
+with `ENOSPC`, and nothing enforces filesystem quotas against arbitrary
+writers.
 
 ```sh
-quest worktree capacity 20000000000
 quest worktree create example --reserve 3000000000 --scratch node_modules dist
 quest worktree run example -- sh -c 'just install && just test'
 quest worktree status
@@ -3094,8 +3092,8 @@ Release deletes only declared scratch, and refuses a path that Git does not
 ignore, that holds tracked files or another repository or worktree, or that is reached
 through a symbolic link; links at or inside scratch are removed, never followed.
 Missing paths are skipped, so release can be rerun. The checkout, its Git state,
-and untracked files stay in place, and `status` charges what remains. A failed
-automatic release is recorded on the checkout, which stays reserved. To manage a
+and untracked files stay in place. A failed
+automatic release is recorded on the checkout, which stays recorded as active. To manage a
 checkout by hand, stop its unsupervised work first:
 
 ```sh
@@ -3103,8 +3101,8 @@ quest worktree release example
 quest worktree restore example
 ```
 
-`release` refuses while supervised runs are live. `restore` reserves the
-checkout's disk again; then reinstall or rebuild its scratch, for example with
+`release` refuses while supervised runs are live. `restore` marks the
+checkout active again, with no free-space check; then reinstall or rebuild its scratch, for example with
 `just install`.
 
 Once a checkout is finished, remove it and its record:
@@ -3135,7 +3133,7 @@ since module stores and their local branches are deleted with the checkout, and
 a module store must have no linked worktrees of its own.
 Scratch paths inside submodules use that submodule's ignore rules. Only after
 those checks does removal use the force Git requires for submodules.
-A failed creation stays charged until its partial checkout is inspected and
+A failed creation stays recorded until its partial checkout is inspected and
 removed, then `release` drops its record. Unlock it before removing it; Git
 requires `--force` for submodules, so preserve their files and commits first. Records live in
 `$QUEST_WORKTREE_HOME`, or `$XDG_STATE_HOME/quest/worktrees` (default

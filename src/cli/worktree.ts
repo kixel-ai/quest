@@ -1,4 +1,4 @@
-// Git checkouts under a shared disk budget. Release prunes declared scratch in place, by hand or
+// Git checkouts admitted against the filesystem's free space. Release prunes declared scratch in place, by hand or
 // once the last supervised run in the checkout stops. Remove deletes a checkout that holds no unpreserved work,
 // counting every ignored path as scratch.
 import { execFile } from "node:child_process";
@@ -14,7 +14,6 @@ import {
 	renameSync,
 	rmdirSync,
 	rmSync,
-	statSync,
 	statfsSync,
 	unlinkSync,
 	writeFileSync,
@@ -62,7 +61,6 @@ export interface WorktreeRecord {
 }
 interface Registry {
 	version: 1;
-	capacity: number;
 	records: WorktreeRecord[];
 }
 
@@ -104,15 +102,6 @@ function entry(path: string): Stats | undefined {
 	} catch (error) {
 		if (code(error) === "ENOENT") return undefined;
 		throw error;
-	}
-}
-/** The filesystem holding a path, or its nearest existing ancestor. */
-function device(path: string): number {
-	try {
-		return statSync(path).dev;
-	} catch (error) {
-		if (code(error) !== "ENOENT" || dirname(path) === path) throw error;
-		return device(dirname(path));
 	}
 }
 /** One spelling per path: Git prints `C:/...`, Node `C:\...`, and Windows may use 8.3 names. */
@@ -195,13 +184,6 @@ function lockReason(path: string): string | undefined {
 		throw error;
 	}
 }
-/** A checkout's disk usage, including the module stores its submodules cloned into its own Git directory. */
-function footprint(path: string): number {
-	const admin = adminDir(path);
-	const seen = new Set<string>();
-	return diskUsage(path, seen) + (admin ? diskUsage(join(admin, "modules"), seen) : 0);
-}
-
 /** Whether a Claude Code session still runs in the checkout. */
 function inSession(record: WorktreeRecord): boolean {
 	return Object.values(record.sessions ?? {}).some(Boolean);
@@ -457,7 +439,7 @@ function unlock(lock: string, token: string): void {
 	}
 }
 
-/** All allocations share one registry across repositories for this user/host. */
+/** Every checkout of this user and host is recorded in one registry across repositories. */
 export class Worktrees {
 	readonly home: string;
 	constructor(
@@ -480,7 +462,9 @@ export class Worktrees {
 			const file = join(this.home, "registry.json");
 			const registry: Registry = existsSync(file)
 				? JSON.parse(readFileSync(file, "utf8"))
-				: { version: 1, capacity: 0, records: [] };
+				: { version: 1, records: [] };
+			// Retired: a registry written before it keeps no key that nothing reads.
+			delete (registry as { capacity?: number }).capacity;
 			if (registry.version !== 1) throw new Error("unsupported worktree registry version");
 			for (const record of registry.records) {
 				record.scratch ??= [];
@@ -545,7 +529,7 @@ export class Worktrees {
 				`supervised runs are live in this checkout: ${record.runs.map((run) => run.unit).join(", ")}`,
 			);
 	}
-	/** Releases a checkout whose last run or session stopped, keeping it charged and noting why on failure. */
+	/** Releases a checkout whose last run or session stopped, keeping it reserved and noting why on failure. */
 	private settle(registry: Registry, record: WorktreeRecord, keep: readonly string[] = []): void {
 		try {
 			this.prune(registry, record, keep);
@@ -555,50 +539,15 @@ export class Worktrees {
 		}
 	}
 	/**
-	 * Bytes on disk, plus the growth active reservations still expect. Released checkouts keep only
-	 * what remains. `local` is the expected growth on the filesystem holding `parent`.
+	 * Refuses a reserve the filesystem holding `parent` has no free space for. Concurrent builds filling the disk
+	 * between admissions are not accounted for and fail with ENOSPC instead.
 	 */
-	private usage(registry: Registry, parent?: string): { used: number; growth: number; local: number } {
-		const target = parent === undefined ? undefined : device(parent);
-		let used = 0;
-		let growth = 0;
-		let local = 0;
-		for (const record of registry.records) {
-			const bytes = footprint(record.path);
-			used += bytes;
-			if (record.phase === "released") continue;
-			const expected = Math.max(0, record.reserve - bytes);
-			growth += expected;
-			if (target !== undefined && device(record.path) === target) local += expected;
-		}
-		return { used, growth, local };
-	}
-	/** An unset capacity leaves admission to the free-space check alone. */
-	private admit(registry: Registry, reserve: number, parent: string): void {
-		const { used, growth, local } = this.usage(registry, parent);
-		if (registry.capacity && used + growth + reserve > registry.capacity)
-			throw new Error(
-				`disk capacity exceeded: ${used + growth} allocated + ${reserve} requested > ${registry.capacity}`,
-			);
+	private admit(reserve: number, parent: string): void {
 		const fs = statfsSync(parent);
-		if (Number(fs.bavail) * Number(fs.bsize) < local + reserve)
-			throw new Error("insufficient free space after accounting for concurrent build reservations");
+		if (Number(fs.bavail) * Number(fs.bsize) < reserve) throw new Error("insufficient free space for the reserve");
 	}
-	/** Capacity persists; reducing it below existing allocations is rejected. */
-	configure(capacity: number): void {
-		this.locked((registry) => {
-			if (!Number.isSafeInteger(capacity) || capacity <= 0)
-				throw new Error("capacity must be a positive safe integer in bytes");
-			const { used, growth } = this.usage(registry);
-			if (used + growth > capacity) throw new Error("capacity is below existing allocations");
-			registry.capacity = capacity;
-		});
-	}
-	status(): { capacity: number; allocated: number; records: WorktreeRecord[] } {
-		return this.locked((registry) => {
-			const { used, growth } = this.usage(registry);
-			return { capacity: registry.capacity, allocated: used + growth, records: registry.records };
-		});
+	status(): { records: WorktreeRecord[] } {
+		return this.locked((registry) => ({ records: registry.records }));
 	}
 	/** A registered checkout at this exact canonical path, still owned by its recorded Git worktree. */
 	registered(path: string): WorktreeRecord | undefined {
@@ -630,7 +579,7 @@ export class Worktrees {
 			mkdirSync(dirname(path), { recursive: true });
 			exclude(repository);
 			if (existsSync(path)) throw new Error(`refusing to adopt an existing checkout: ${path}`);
-			this.admit(registry, reserve, dirname(path));
+			this.admit(reserve, dirname(path));
 			const record: WorktreeRecord = {
 				id: randomUUID(),
 				name,
@@ -663,7 +612,7 @@ export class Worktrees {
 			}
 		});
 		try {
-			// Cloning can need the network; the reservation stays charged without holding the shared lock.
+			// Cloning can need the network; the record stays reserved without holding the shared lock.
 			if (gitlinks(record.path).length)
 				await gitAsync(record.path, ["submodule", "update", "--init", "--recursive"]);
 			for (const module of submodules(record.path)) {
@@ -872,12 +821,12 @@ export class Worktrees {
 			return record;
 		});
 	}
-	/** Reserves the released checkout's disk again; the caller then reinstalls or rebuilds its scratch. */
+	/** Marks the released checkout active; the caller then reinstalls or rebuilds its scratch. */
 	restore(id: string): WorktreeRecord {
 		return this.locked((registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
-			this.activate(registry, record);
+			this.activate(record);
 			return record;
 		});
 	}
@@ -898,15 +847,15 @@ export class Worktrees {
 		return this.locked((registry) => registry.records.filter((record) => record.sessions?.[session] !== undefined));
 	}
 	/**
-	 * Marks a Claude Code session running in the checkout, which makes it a session's checkout, and reserves
-	 * it again. Returns the record as it was, whose phase and failure tell whether a release deleted scratch.
+	 * Marks a Claude Code session running in the checkout, which makes it a session's checkout, and marks
+	 * it active again. Returns the record as it was, whose phase and failure tell whether a release deleted scratch.
 	 */
 	attach(id: string, session: string): WorktreeRecord {
 		return this.locked((registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
 			const before = structuredClone(record);
-			this.activate(registry, record);
+			this.activate(record);
 			record.sessions = { ...record.sessions, [session]: true };
 			delete record.failure;
 			return before;
@@ -939,10 +888,9 @@ export class Worktrees {
 				else delete record.failure;
 			});
 	}
-	private activate(registry: Registry, record: WorktreeRecord): void {
+	private activate(record: WorktreeRecord): void {
 		if (record.phase === "active") return;
 		if (record.phase !== "released") throw new Error(`cannot use a ${record.phase} checkout`);
-		this.admit(registry, Math.max(0, record.reserve - footprint(record.path)), dirname(record.path));
 		record.phase = "active";
 	}
 	/**
@@ -956,7 +904,7 @@ export class Worktrees {
 		const record = this.locked((registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
-			this.activate(registry, record);
+			this.activate(record);
 			record.runs.push(run); // Recorded before the scope exists, so a crash is reconciled.
 			return { id: record.id, path: record.path };
 		});

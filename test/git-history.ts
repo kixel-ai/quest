@@ -5,10 +5,8 @@ import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import { afterEach } from "vitest";
-
 import type { History, TreeEntry } from "../src/core";
-import { tempDir } from "./fixture";
+import { onTestEnd, tempDir } from "./fixture";
 
 const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
@@ -119,20 +117,18 @@ class Objects {
 
 const readers = new Map<string, Objects>();
 
-// Registered after the fixture's and the budget's hooks, so it runs before them (Vitest runs after-hooks as a
-// stack): each reader exits before its repository is removed and is reaped before the budget samples the CPU.
-afterEach(async () => {
-	const open = [...readers.values()];
-	readers.clear();
-	await Promise.all(open.map((reader) => reader.close()));
-});
-
 /** `dir`'s object reader, started once per test and closed when the test ends. */
 function objects(dir: string): Objects {
 	let reader = readers.get(dir);
 	if (reader === undefined) {
-		reader = new Objects(dir);
-		readers.set(dir, reader);
+		const opened = new Objects(dir);
+		reader = opened;
+		readers.set(dir, opened);
+		// Each reader exits before its repository is removed and is reaped before the budget samples the CPU.
+		onTestEnd(async () => {
+			readers.delete(dir);
+			await opened.close();
+		});
 	}
 	return reader;
 }

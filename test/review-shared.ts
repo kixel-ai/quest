@@ -1,0 +1,178 @@
+// Helpers the review test files share; test/review.test.ts and review-*.test.ts are one suite split so
+// `bun test --parallel` runs it on every core.
+
+import { join } from "node:path";
+import { expect } from "bun:test";
+
+import { type ReviewUpload, parseReviews } from "../src/core";
+import { KIXEL, type Call, git } from "./review-fakes";
+import { stubEnv, stubGlobal } from "./stubs";
+
+// Codex prints its reset in the local time zone, which this process shares.
+export const codexReset = new Date(2026, 10, 5, 15, 15).toISOString().replace(".000Z", "Z");
+
+/**
+ * Point the fixture's origin at `acme/widget` on GitHub, still fetched from its local copy, and answer the
+ * API with `pulls` as the open PRs from `acme:<branch>` into main. With `fork`, `acme/widget` is a fork of
+ * `upstream/widget`, whose root holds the quest tree, and the PRs are upstream's. Returns the PR bodies
+ * each PATCH wrote.
+ */
+/** What a run on GitHub alone prints, since `onGitHub` keeps the reads of a repository Kixel Quest serves there. */
+export const OVERRIDDEN = `quest: QUEST_FORGE=github spends your GitHub quota on reads Kixel Quest (${KIXEL}) may serve; set it only to rerun a command Kixel Quest failed\n`;
+
+/** An open PR from `feature` into `main`, from `acme/widget` unless `head` names another repository. */
+export type FakePull = { number: number; body: string | null; head?: string; sha?: string };
+
+export function onGitHub(
+	repo: string,
+	pulls: FakePull[],
+	fork = false,
+	/** The fork's own open PRs, from `acme/widget` into itself, when `fork` is set. */
+	forkPulls: FakePull[] = [],
+): { body: string }[] & {
+	statuses: { sha: string; state: string; context: string; description: string; target_url: string }[];
+	/** The repository each of `statuses` was set in. */
+	attestedIn: string[];
+	forkMergeBase: string | undefined;
+	/** The fork's base tip on GitHub, by default the checkout's fetched one. */
+	forkBaseTip: string | undefined;
+	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
+	forbidden: boolean;
+	/** How many times upstream's PRs were listed. */
+	upstreamLists: number;
+	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
+	listing: ((count: number) => void) | undefined;
+	/** The repositories Kixel Quest serves. */
+	served: string[];
+	posts: ReviewUpload[];
+} {
+	const upstreamPulls = pulls;
+	const local = git(repo, "remote", "get-url", "origin");
+	git(repo, "remote", "set-url", "origin", "https://github.com/acme/widget.git");
+	git(repo, "config", `url.${local}.insteadOf`, "https://github.com/acme/widget.git");
+	const owner = fork ? "upstream" : "acme";
+	const writes = Object.assign([] as { body: string }[], {
+		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
+		attestedIn: [] as string[],
+		posts: [] as ReviewUpload[],
+		forkMergeBase: undefined as string | undefined,
+		forkBaseTip: undefined as string | undefined,
+		forbidden: false,
+		upstreamLists: 0,
+		listing: undefined as ((count: number) => void) | undefined,
+		served: [`${fork ? "upstream" : "acme"}/widget`],
+	});
+	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+	const info = (login: string, parent: string | null) => ({
+		owner: { login },
+		name: "widget",
+		fork: parent !== null,
+		...(parent === null ? {} : { parent: { owner: { login: parent }, name: "widget" } }),
+		default_branch: "main",
+		clone_url: `https://github.com/${login}/widget.git`,
+		ssh_url: `git@github.com:${login}/widget.git`,
+	});
+	stubEnv("GH_TOKEN", "token");
+	stubEnv("QUEST_FORGE", "github");
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const url = new URL(input);
+		if (url.origin === KIXEL) {
+			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
+			// It serves the repository, whose reads QUEST_FORGE keeps on GitHub.
+			if (url.pathname === "/forge") return json({ login: "agent", repositories: writes.served });
+			if (url.pathname === "/reviews" && init?.method === "POST") {
+				const upload = parseReviews(JSON.parse(String(init.body)));
+				writes.posts.push(upload);
+				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
+			}
+		}
+		// GitHub follows a renamed repository's former name.
+		if (url.pathname === "/repos/acme/widget" || url.pathname === "/repos/acme/widget-old")
+			return json(info("acme", fork ? "upstream" : null));
+		if (url.pathname === "/repos/upstream/widget") return json(info("upstream", null));
+		if (url.pathname.startsWith("/repos/upstream/widget/contents/"))
+			return url.pathname.endsWith("/contents/quest/README.md") ? json({}) : json({}, 404);
+		const listed = /^\/repos\/(acme|upstream)\/widget\/pulls$/.exec(url.pathname);
+		if (listed && (listed[1] === owner || fork)) {
+			expect(url.searchParams.get("state")).toBe("open");
+			const at = listed[1]!;
+			if (at === owner) writes.listing?.(++writes.upstreamLists);
+			const pulls = at === owner ? upstreamPulls : forkPulls;
+			const row = ({ head, sha, ...p }: FakePull, ref: string, base: string) => ({
+				...p,
+				html_url: `https://github.com/${at}/widget/pull/${p.number}`,
+				head: { ref, repo: { full_name: head ?? "acme/widget" }, ...(sha === undefined ? {} : { sha }) },
+				base: { ref: base },
+				draft: false,
+				created_at: "2026-10-01T00:00:00Z",
+				updated_at: "2026-10-01T00:00:00Z",
+			});
+			// The record's PR among others: one from another branch, and one from the same branch into another base.
+			return json([
+				...pulls.map((p) => row(p, "feature", "main")),
+				row({ number: 90, body: "other" }, "other", "main"),
+				row({ number: 91, body: "other" }, "feature", "release"),
+			]);
+		}
+		const at = /^\/repos\/(acme|upstream)\/widget\/pulls\/(\d+)$/.exec(url.pathname);
+		const patched = at && (at[1] === owner || fork) ? [at[0], at[2]] : null;
+		const holding = at?.[1] === owner ? pulls : forkPulls;
+		if (patched && init?.method === "PATCH") {
+			const { body } = JSON.parse(String(init.body)) as { body: string };
+			writes.push({ body });
+			holding.find((p) => p.number === Number(patched[1]))!.body = body;
+			return json({});
+		}
+		// GitHub's merge base for a fork PR's head, by default the checkout's own; `forkMergeBase` stands in for a fork
+		// whose base moved past what the checkout fetched.
+		if (url.pathname === "/repos/acme/widget/branches/main" && fork)
+			return json({ commit: { sha: writes.forkBaseTip ?? git(repo, "rev-parse", "origin/main") } });
+		const compared = /^\/repos\/acme\/widget\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+		if (compared && fork)
+			return json({
+				merge_base_commit: {
+					sha: writes.forkMergeBase ?? git(repo, "merge-base", "origin/main", compared[1]!),
+				},
+			});
+		const attested = /^\/repos\/(acme|upstream)\/widget\/statuses\/([0-9a-f]{40})$/.exec(url.pathname);
+		if (attested && (attested[1] === owner || fork) && init?.method === "POST") {
+			if (writes.forbidden) return json({ message: "Resource not accessible by integration" }, 403);
+			writes.statuses.push({ sha: attested[2]!, ...JSON.parse(String(init.body)) });
+			writes.attestedIn.push(`${attested[1]}/widget`);
+			return json({}, 201);
+		}
+		if (patched && (init?.method ?? "GET") === "GET")
+			return json({ body: holding.find((p) => p.number === Number(patched[1]))!.body });
+		throw new Error(`unexpected ${init?.method ?? "GET"} ${url.pathname}`);
+	});
+	return writes;
+}
+
+/** A risk file whose `## High` list holds `high`, after a line of prose the classifier reads. */
+export const riskFile = (high: string[]) =>
+	[
+		"# Risk",
+		"",
+		"CUSTOMER-PROSE: the averaging library ships to paying customers.",
+		"",
+		"## High",
+		"",
+		...high,
+		"",
+	].join("\n");
+
+/** The turns that ran the classifier, Haiku, rather than a reviewer. */
+export const classifying = (calls: Call[]) => calls.filter((call) => call.argv.includes("claude-haiku-5-5"));
+
+export const reviewersOf = (out: string) => out.split("\n").filter((line) => line.startsWith("reviewer "));
+
+/** Push a commit that `change` makes to origin's main, returning its SHA. */
+export function moveBase(repo: string, change: (dir: string) => void): string {
+	const base = join(repo, "..", "base");
+	git(repo, "worktree", "add", "-q", base, "origin/main");
+	change(base);
+	git(base, "add", "-A");
+	git(base, "commit", "-qm", "move the base");
+	git(base, "push", "-q", "origin", "HEAD:main");
+	return git(base, "rev-parse", "HEAD");
+}

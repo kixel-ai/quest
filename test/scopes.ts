@@ -77,7 +77,7 @@ function managed(): boolean {
 	}
 }
 
-/** Vitest's global setup: marks the run, clears what dead runs left, and stops this run's scopes when it ends. */
+/** The runner's setup (scripts/test.ts): marks the run, clears what dead runs left, and stops this run's scopes when it ends. */
 export default async function setup(): Promise<(() => Promise<void>) | undefined> {
 	if (process.platform !== "linux") return undefined;
 	const own = `${process.pid}:${startTime(process.pid)}`;
@@ -101,8 +101,7 @@ export default async function setup(): Promise<(() => Promise<void>) | undefined
 			} catch (error) {
 				process.stderr.write(`cannot find the test scopes: ${error}\n`);
 			}
-			// Raised again once this listener is gone, the signal ends the run as it would have without
-			// it: signal-exit, which Vite's bundler loads, re-raises a signal only when it listens alone.
+			// Raised again once this listener is gone, the signal ends the run as it would have without it.
 			setImmediate(() => process.kill(process.pid, signal));
 		});
 	}

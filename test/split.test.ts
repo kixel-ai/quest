@@ -1,7 +1,7 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import { NOTE_LIMIT, SPLIT_CATEGORIES, type SessionRecord, type SessionWait, parseRecord } from "../src/core";
 import { SPLITTERS, SPLIT_CHECKERS, type Model } from "../src/cli/models";

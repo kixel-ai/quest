@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { AUDITS, check, formatFinding, ready } from "../src/core";
 import { CONTEXT_LIMIT, hook } from "../src/cli/hooks";

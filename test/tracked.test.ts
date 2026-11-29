@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 import { type Held, type Proc, adopt, parse } from "../src/cli/tracked";
 
 const proc = (pid: number, ppid: number, pgid: number, extra: Partial<Proc> = {}): Proc => ({

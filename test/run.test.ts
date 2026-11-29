@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 import { main } from "../src/cli/main";
 import { REFERENCE_LINE } from "../src/core";
@@ -126,7 +126,7 @@ async function runIn(
 	return { code, stdout, stderr, log: logged };
 }
 
-test.runIf(posix)("a task starts once those it runs after pass, and independent tasks start at once", async () => {
+test.if(posix)("a task starts once those it runs after pass, and independent tasks start at once", async () => {
 	const dir = repository({
 		"quest.toml": [
 			task("build", "touch built; echo built"),
@@ -146,7 +146,7 @@ test.runIf(posix)("a task starts once those it runs after pass, and independent 
 	expect(out.log.filter((line) => line.startsWith("quest gate "))).toHaveLength(3);
 });
 
-test.runIf(posix)("a failed task skips those after it while the others finish, and fails the run", async () => {
+test.if(posix)("a failed task skips those after it while the others finish, and fails the run", async () => {
 	const dir = repository({
 		"quest.toml": [
 			task("build", "exit 3"),
@@ -164,7 +164,7 @@ test.runIf(posix)("a failed task skips those after it while the others finish, a
 	expect(out.stderr).toContain("quest: 1 passed, 1 failed, 2 skipped\n");
 });
 
-test.runIf(posix)("fail-fast stops the running tasks and starts no more", async () => {
+test.if(posix)("fail-fast stops the running tasks and starts no more", async () => {
 	const dir = repository({
 		"quest.toml": [
 			task("slow", "exec sleep 300"),
@@ -180,7 +180,7 @@ test.runIf(posix)("fail-fast stops the running tasks and starts no more", async 
 
 // Under an enclosing gate, whose group owner signals its whole process group, a task's own gate passes on no
 // signal it receives: fail-fast must still reach the command. The real gate, admitted at once.
-test.runIf(posix)("fail-fast stops a task's command under an enclosing gate", async () => {
+test.if(posix)("fail-fast stops a task's command under an enclosing gate", async () => {
 	// broken fails only once slow's gate runs its command, which the gate's signal handling then covers.
 	const fifo = join(tempDir(), "started");
 	execFileSync("mkfifo", [fifo]);
@@ -199,7 +199,7 @@ test.runIf(posix)("fail-fast stops a task's command under an enclosing gate", as
 	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
 });
 
-test.runIf(posix)("tasks get the tier, the merge base, and their environment inside the shell", async () => {
+test.if(posix)("tasks get the tier, the merge base, and their environment inside the shell", async () => {
 	const dir = repository({
 		"quest.toml": task(
 			"env",
@@ -232,7 +232,7 @@ test.runIf(posix)("tasks get the tier, the merge base, and their environment ins
 	expect((await runIn(dir, { all: true }, { QUEST_BASE: "outer" })).stdout).toBe("env | pr  it's /elsewhere hello\n");
 });
 
-test.runIf(posix)("the base is --base, else QUEST_LAND_BASE, else origin and [repo] merge", async () => {
+test.if(posix)("the base is --base, else QUEST_LAND_BASE, else origin and [repo] merge", async () => {
 	const dir = repository({
 		"quest.toml": `[repo]\nmerge = "trunk"\n${task("a", "echo a", 'paths = ["a/"]')}${task("b", "echo b", 'paths = ["b/"]')}`,
 	});
@@ -250,7 +250,7 @@ test.runIf(posix)("the base is --base, else QUEST_LAND_BASE, else origin and [re
 	await expect(missing).rejects.toThrow("cannot find the merge base of nowhere and HEAD");
 });
 
-test.runIf(posix)("query prints one matrix entry per task and operating system and runs nothing", async () => {
+test.if(posix)("query prints one matrix entry per task and operating system and runs nothing", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": [
@@ -271,7 +271,7 @@ test.runIf(posix)("query prints one matrix entry per task and operating system a
 	expect(out.log).toEqual([]);
 });
 
-test.runIf(posix)("query picks each operating system's tasks and what they run after on its own", async () => {
+test.if(posix)("query picks each operating system's tasks and what they run after on its own", async () => {
 	const dir = repository({
 		"quest.toml": [
 			task("build", "true", 'paths = ["build/"]\nos = ["linux", "macos"]'),
@@ -288,43 +288,40 @@ test.runIf(posix)("query picks each operating system's tasks and what they run a
 	expect(JSON.parse(only.stdout).include).toHaveLength(2);
 });
 
-test.runIf(posix)(
-	"a Nix task enters the dev shell unless already in this repository's, and needs flake.nix",
-	async () => {
-		const nixTask = '[tasks.nixed]\ntier = "pr"\nrun = "echo shell=$IN_NIX_SHELL"\n';
-		const dir = repository({
-			"flake.nix": "{}",
-			"quest.toml": nixTask + task("plain", "echo shell=$IN_NIX_SHELL"),
-		});
-		const outside = await runIn(dir, { all: true });
-		expect(outside.code, outside.stderr).toBe(0);
-		expect(outside.stdout.split("\n").sort()).toEqual(["", "nixed | shell=impure", "plain | shell="]);
-		expect(outside.log).toContain(`nix develop ${dir} --command bash -eo pipefail -c echo shell=$IN_NIX_SHELL`);
-		// Inside this repository's dev shell, no task calls nix.
-		const inside = await runIn(dir, { all: true }, { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir });
-		expect(inside.code).toBe(0);
-		expect(inside.log.filter((line) => line.startsWith("nix "))).toEqual([]);
-		// Another repository's dev shell has the wrong toolchain.
-		const other = await runIn(dir, { all: true }, { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: tempDir() });
-		expect(other.log.filter((line) => line.startsWith("nix "))).toHaveLength(1);
+test.if(posix)("a Nix task enters the dev shell unless already in this repository's, and needs flake.nix", async () => {
+	const nixTask = '[tasks.nixed]\ntier = "pr"\nrun = "echo shell=$IN_NIX_SHELL"\n';
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": nixTask + task("plain", "echo shell=$IN_NIX_SHELL"),
+	});
+	const outside = await runIn(dir, { all: true });
+	expect(outside.code, outside.stderr).toBe(0);
+	expect(outside.stdout.split("\n").sort()).toEqual(["", "nixed | shell=impure", "plain | shell="]);
+	expect(outside.log).toContain(`nix develop ${dir} --command bash -eo pipefail -c echo shell=$IN_NIX_SHELL`);
+	// Inside this repository's dev shell, no task calls nix.
+	const inside = await runIn(dir, { all: true }, { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir });
+	expect(inside.code).toBe(0);
+	expect(inside.log.filter((line) => line.startsWith("nix "))).toEqual([]);
+	// Another repository's dev shell has the wrong toolchain.
+	const other = await runIn(dir, { all: true }, { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: tempDir() });
+	expect(other.log.filter((line) => line.startsWith("nix "))).toHaveLength(1);
 
-		const bare = repository({ "quest.toml": nixTask + task("plain", "echo plain") });
-		await expect(runIn(bare, { all: true })).rejects.toThrow(
-			"quest.toml: nixed run in the Nix dev shell, but there is no flake.nix",
-		);
-		symlinkSync("missing.nix", join(bare, "flake.nix"));
-		await expect(runIn(bare, { all: true })).rejects.toThrow(
-			"quest.toml: nixed run in the Nix dev shell, but flake.nix is a symlink, not a regular file",
-		);
-		rmSync(join(bare, "flake.nix"));
-		// A run that picks only tasks without Nix needs neither the flake nor nix.
-		const plain = await runIn(bare, { only: ["plain"] });
-		expect(plain.code).toBe(0);
-		expect(plain.stdout).toBe("plain | plain\n");
-	},
-);
+	const bare = repository({ "quest.toml": nixTask + task("plain", "echo plain") });
+	await expect(runIn(bare, { all: true })).rejects.toThrow(
+		"quest.toml: nixed run in the Nix dev shell, but there is no flake.nix",
+	);
+	symlinkSync("missing.nix", join(bare, "flake.nix"));
+	await expect(runIn(bare, { all: true })).rejects.toThrow(
+		"quest.toml: nixed run in the Nix dev shell, but flake.nix is a symlink, not a regular file",
+	);
+	rmSync(join(bare, "flake.nix"));
+	// A run that picks only tasks without Nix needs neither the flake nor nix.
+	const plain = await runIn(bare, { only: ["plain"] });
+	expect(plain.code).toBe(0);
+	expect(plain.stdout).toBe("plain | plain\n");
+});
 
-test.runIf(posix)("inside nix develop, mbx's Cargo shim goes back in front of the dev shell's tools", async () => {
+test.if(posix)("inside nix develop, mbx's Cargo shim goes back in front of the dev shell's tools", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": '[tasks.nixed]\ntier = "pr"\nrun = "echo first=${PATH%%:*}"\nenvironment = { A = "1" }\n',
@@ -342,7 +339,7 @@ test.runIf(posix)("inside nix develop, mbx's Cargo shim goes back in front of th
 	expect(plain.log).toContain(`nix develop ${dir} --command env A=1 bash -eo pipefail -c echo first=\${PATH%%:*}`);
 });
 
-test.runIf(posix)("only --query accepts tasks for another operating system", async () => {
+test.if(posix)("only --query accepts tasks for another operating system", async () => {
 	const here = nativeOs();
 	const other = here === "linux" ? "macos" : "linux";
 	const dir = repository({ "quest.toml": task("port", "touch ran", `os = ["${other}"]`) });
@@ -361,7 +358,7 @@ const METRICS = JSON.stringify({
 	samples: [{ metrics: { bench: { latency: { value: 1 } } } }],
 });
 
-test.runIf(posix)("a task's reports are checked and copied, and a stale one never counts", async () => {
+test.if(posix)("a task's reports are checked and copied, and a stale one never counts", async () => {
 	const dir = repository({
 		"quest.toml": [
 			task(
@@ -453,7 +450,7 @@ test("a report Kixel Quest's reader would refuse is named", () => {
 });
 
 // The real CLI and the real gate, admitted at once so a loaded host does not hold the test.
-test.runIf(posix)("quest run runs a fixture repository's quest.toml end to end", async () => {
+test.if(posix)("quest run runs a fixture repository's quest.toml end to end", async () => {
 	const dir = repository({
 		"quest.toml": [
 			'[repo]\ninvalidate_all = ["shared/"]\n',
@@ -546,7 +543,7 @@ test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's 
 		expect(problems(flake), flake).toEqual(missing);
 });
 
-test.runIf(posix)("quest check reports a malformed quest.toml, and Nix tasks without flake.nix", async () => {
+test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks without flake.nix", async () => {
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, { "AGENTS.md": `${REFERENCE_LINE}\n`, "quest/README.md": "# Quests\n\n## Goal\n\nWork.\n" });
@@ -605,7 +602,7 @@ test.runIf(posix)("quest check reports a malformed quest.toml, and Nix tasks wit
 	expect((await check()).stderr).toContain("flake.nix's nixConfig must list https://nix.kixel.quest");
 });
 
-test.runIf(posix)("a pass whose inputs changed while the task ran is not recorded", async () => {
+test.if(posix)("a pass whose inputs changed while the task ran is not recorded", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": '[tasks.edit]\ntier = "pr"\nrun = "echo ran; date +%N >> src/a"\npaths = ["src/"]\n',
@@ -662,7 +659,7 @@ function metadata(
 
 const ran = (out: { stdout: string }) => out.stdout.split("\n").filter(Boolean).sort();
 
-test.runIf(posix)("a Cargo task runs once per crate, and reruns only the crates a change reaches", async () => {
+test.if(posix)("a Cargo task runs once per crate, and reruns only the crates a change reaches", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n\n[workspace.dependencies]\nserde = "1"\n',
@@ -730,7 +727,7 @@ test.runIf(posix)("a Cargo task runs once per crate, and reruns only the crates 
 	expect(develops(uncached)).toEqual([]);
 });
 
-test.runIf(posix)(
+test.if(posix)(
 	"a pass is reused for the same inputs, except under cache = false, --no-cache, or a change to what it runs after",
 	async () => {
 		const dir = repository({
@@ -782,7 +779,7 @@ test.runIf(posix)(
 	},
 );
 
-test.runIf(posix)(
+test.if(posix)(
 	"a cached task and what it runs after see only the variables their digests key, and others keep the caller's",
 	async () => {
 		const show = (name: string) =>
@@ -851,7 +848,7 @@ test.runIf(posix)(
 	},
 );
 
-test.runIf(posix)("a pass is not recorded when what a task it runs after reads changes as it runs", async () => {
+test.if(posix)("a pass is not recorded when what a task it runs after reads changes as it runs", async () => {
 	const home = tempDir();
 	const dir = repository({
 		"flake.nix": "{}",
@@ -868,7 +865,7 @@ test.runIf(posix)("a pass is not recorded when what a task it runs after reads c
 	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
 });
 
-test.runIf(posix)(
+test.if(posix)(
 	"a Cargo configuration the repository ignores, or in a passed Cargo home, is in the digest",
 	async () => {
 		const home = tempDir();
@@ -889,7 +886,7 @@ test.runIf(posix)(
 	},
 );
 
-test.runIf(posix)("a crate that may build a path crate cargo metadata lists nowhere is never cached", async () => {
+test.if(posix)("a crate that may build a path crate cargo metadata lists nowhere is never cached", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"Cargo.toml": '[workspace]\nmembers = ["a"]\n',
@@ -910,7 +907,7 @@ test.runIf(posix)("a crate that may build a path crate cargo metadata lists nowh
 	expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual(["test:a | testing a"]);
 });
 
-test.runIf(posix)("a pass whose inputs cannot be read again is not recorded, and the run finishes", async () => {
+test.if(posix)("a pass whose inputs cannot be read again is not recorded, and the run finishes", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		// A file whose name holds a newline, which the task cache cannot hash, appears as the task runs.
@@ -925,7 +922,7 @@ test.runIf(posix)("a pass whose inputs cannot be read again is not recorded, and
 	expect((await runIn(dir, { all: true, cache: true }, env)).stdout).toBe("odd | ran\n");
 });
 
-test.runIf(posix)(
+test.if(posix)(
 	"a hit replays its reports byte for byte, and a pass with a malformed one is never recorded",
 	async () => {
 		const dir = repository({

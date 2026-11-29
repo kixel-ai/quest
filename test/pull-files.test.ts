@@ -2,7 +2,7 @@
 // from GitHub's GraphQL and REST answers, and the wire they travel in.
 import { execFileSync } from "node:child_process";
 
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../src/core";
 import { type Output, main } from "../src/cli/main";
@@ -10,18 +10,19 @@ import type { GitHub } from "../src/github/client";
 import { openPullFiles } from "../src/github/files";
 import { Tree, tempDir, template } from "./fixture";
 import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 let kixel: FakeKixelQuest;
 beforeEach(() => {
 	kixel = new FakeKixelQuest();
-	for (const [name, value] of Object.entries(kixelEnv())) vi.stubEnv(name, value);
-	vi.stubEnv("GH_TOKEN", "");
-	vi.stubEnv("GITHUB_TOKEN", "");
-	vi.stubGlobal("fetch", kixel.fetch);
+	for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
+	stubEnv("GH_TOKEN", "");
+	stubEnv("GITHUB_TOKEN", "");
+	stubGlobal("fetch", kixel.fetch);
 });
 afterEach(() => {
-	vi.unstubAllEnvs();
-	vi.unstubAllGlobals();
+	unstubAllEnvs();
+	unstubAllGlobals();
 });
 
 async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -110,10 +111,10 @@ describe("quest pr list in a fork on GitHub", () => {
 	};
 
 	test("lists the parent's PRs, not the fork's, while the parent keeps quests", async () => {
-		vi.stubEnv("GH_TOKEN", "token");
-		vi.stubEnv("XDG_CACHE_HOME", tempDir());
+		stubEnv("GH_TOKEN", "token");
+		stubEnv("XDG_CACHE_HOME", tempDir());
 		const asked: string[] = [];
-		vi.stubGlobal("fetch", async (input: URL | string, init?: RequestInit & { body?: string }) => {
+		stubGlobal("fetch", async (input: URL | string, init?: RequestInit & { body?: string }) => {
 			const url = new URL(input);
 			// Kixel Quest does not serve this repository, so the person's own token reads it.
 			if (url.origin === KIXEL) return kixel.fetch(input, init);
@@ -156,11 +157,11 @@ describe("quest pr list in a fork on GitHub", () => {
 	});
 
 	test("reads files through the Kixel Quest serving the upstream, never GitHub's lists or a minted token", async () => {
-		vi.stubEnv("GH_TOKEN", "token");
+		stubEnv("GH_TOKEN", "token");
 		kixel.served = ["example/project"];
 		const pull = kixel.add({ branch: "quest/m0/a", files: ["quest/m0/a.md"] });
 		const asked: string[] = [];
-		vi.stubGlobal("fetch", async (input: URL | string, init?: RequestInit) => {
+		stubGlobal("fetch", async (input: URL | string, init?: RequestInit) => {
 			const url = new URL(input);
 			if (url.origin === KIXEL) return kixel.fetch(input, init);
 			asked.push(url.pathname);

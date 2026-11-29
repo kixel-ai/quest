@@ -1,5 +1,5 @@
 // A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
-import { expect } from "vitest";
+import { expect } from "bun:test";
 
 import { type GitHubReadDependencies } from "../src/github/client";
 import { reviewTarget } from "../src/github/review-trust";
