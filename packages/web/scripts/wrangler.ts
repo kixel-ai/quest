@@ -1,8 +1,10 @@
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { resolve } from "node:path";
 
-/** Find the checkout's Wrangler entry point so it runs with Node. */
+/**
+ * The Wrangler entry point that the workspace holding Worker directory `worker` installed, run with Node. A fixed path,
+ * as the gate's web-types task runs, not Bun's resolver: a Bun process that started before `bun install` made
+ * node_modules, as deploy.ts does on a fresh checkout, never sees it, and resolves into Bun's global cache instead.
+ */
 export function wrangler(worker: string): string {
-	const manifest = createRequire(join(worker, "package.json")).resolve("wrangler/package.json");
-	return join(dirname(manifest), "bin/wrangler.js");
+	return resolve(worker, "../../node_modules/wrangler/bin/wrangler.js");
 }

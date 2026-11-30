@@ -6,7 +6,6 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { wrangler } from "./wrangler";
 
@@ -32,7 +31,7 @@ let server: ChildProcess | null = null;
 function migrations(): string {
 	const hash = createHash("sha256");
 	hash.update(readFileSync(join(root, "wrangler.jsonc"))).update("\0");
-	hash.update(readFileSync(createRequire(import.meta.url).resolve("wrangler/package.json"))).update("\0");
+	hash.update(readFileSync(join(bin, "../../package.json"))).update("\0");
 	for (const file of readdirSync(join(root, "migrations")).sort())
 		hash
 			.update(`${file}\0`)
