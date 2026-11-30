@@ -3316,7 +3316,12 @@ For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
 while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
 it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
-the result. Claude Code stops a subagent's background commands when it ends.
+the result. Claude Code stops a subagent's background commands when it ends,
+and a print-mode or Agent SDK session's when its turn ends. A session someone
+attends (`CLAUDE_CODE_ENTRYPOINT` of `cli`, `claude-desktop`, `claude-vscode`,
+or `t3-code`) keeps them and wakes when each ends, so its `Stop` hook refuses
+only on gates: an orchestrator can wait on agents and PRs in the background
+while the user keeps talking to it.
 A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are

@@ -69,8 +69,18 @@ export function questRoot(cwd: string): string | null {
 	}
 }
 
-/** Set to "1" in the environment of an agent `quest agent` runs, which no one attends. */
-export const HEADLESS = "QUEST_HEADLESS";
+/**
+ * The `CLAUDE_CODE_ENTRYPOINT` values of Claude Code sessions someone attends,
+ * which keep their background commands across turns and wake when each ends.
+ * Print mode (`sdk-cli`, as `quest agent` runs), the Agent SDK, and any other
+ * entrypoint end with the turn.
+ */
+const ATTENDED = new Set(["cli", "claude-desktop", "claude-vscode", "t3-code"]);
+
+/** Whether a Claude Code hook running in `env` belongs to a session someone attends (see `ATTENDED`). */
+export function attended(env: NodeJS.ProcessEnv): boolean {
+	return ATTENDED.has(env.CLAUDE_CODE_ENTRYPOINT ?? "");
+}
 
 /** The fields of a Claude Code `Stop` or `SubagentStop` hook's JSON input that `runningTasks` reads. */
 export interface StopInput {

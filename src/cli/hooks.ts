@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { version } from "./version";
-import { HEADLESS, type StopInput, broken, questRoot, runningTasks, usesQuest } from "./rules";
+import { type StopInput, attended, broken, questRoot, runningTasks, usesQuest } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import { claimSessionPacks, contextPacks, packsForToolCall, resetSessionPacks } from "./context";
@@ -49,9 +49,9 @@ const SESSION = "startup|resume|clear|compact";
  * without the session's. PreToolUse blocks the calls that break a rule a
  * program can check, its question dialogs included. PreToolUse and the
  * PostToolUse events also sample each shell call's CPU (see calls.ts). Stop and
- * SubagentStop refuse to end a turn while a gate, agent turn, or wait the agent
- * started still runs in the background; once a session's turn ends, Stop
- * queues its record to send.
+ * SubagentStop refuse to end a turn while a gate the agent started still runs
+ * in the background, and so do agent turns and waits, except in an attended
+ * session's Stop; once a session's turn ends, Stop queues its record to send.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
@@ -319,8 +319,8 @@ const BLOCK_ON_TASKS =
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
  * rule as the reason; it and the PostToolUse events log a shell call they let
  * through (see calls.ts). Stop and SubagentStop refuse to end the turn while a
- * gate, agent turn, or wait the agent started runs in the background (see
- * `runningTasks`).
+ * gate the agent started runs in the background, and so do agent turns and
+ * waits, except in an attended session's Stop (see `runningTasks`).
  */
 export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
 	const value = input as Partial<HookInput> | null;
@@ -428,8 +428,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					},
 					deps.env,
 				);
-			// A subagent's or headless agent's background commands end with it; an attended session is woken when they end.
-			const waits = event === "SubagentStop" || deps.env[HEADLESS] === "1";
+			// A subagent's or headless session's background commands end with it; an attended session wakes when they end.
+			const waits = event === "SubagentStop" || !attended(deps.env);
 			const tasks = runningTasks(value as StopInput, waits);
 			if (tasks.length === 0) return event === "Stop" ? stopped(value, "claude", deps) : "";
 			const named = tasks.map((command) => `- ${command}`).join("\n");

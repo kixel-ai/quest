@@ -38,6 +38,6 @@ Each round (at start and when an agent reports): dispatch all non-decision quest
 
 ## Loop
 
-- Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, wait (in the background, per context) with `quest wait` only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
+- Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, wait with `quest wait`, as context directs, only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
 - Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then `/quest-plan` unowned follow-ups (including cross-repo follow-ups from this run's picks) and write the final summary (plan PRs, settled/remaining waits with options + recommendations).
 - Extra controls: `"decisions"` (batch-ask all pending questions now, then continue) and `"finish up"` (run `/quest-finish`).
