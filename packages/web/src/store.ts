@@ -1001,7 +1001,13 @@ function keySurfaced(storage: DurableObjectStorage): void {
 		.join(", ");
 	storage.transactionSync(() => {
 		storage.sql.exec("ALTER TABLE decision_records RENAME TO decision_records_unkeyed");
-		storage.sql.exec("DROP INDEX decision_records_pull");
+		// Its indexes moved with it under their names, which RECORDS would otherwise find taken.
+		const indexes = storage.sql
+			.exec<{ name: string }>(
+				"SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'decision_records_unkeyed' AND sql IS NOT NULL",
+			)
+			.toArray();
+		for (const { name } of indexes) storage.sql.exec(`DROP INDEX ${name}`);
 		storage.sql.exec(RECORDS);
 		storage.sql.exec(`INSERT INTO decision_records (${columns}) SELECT ${columns} FROM decision_records_unkeyed`);
 		storage.sql.exec("DROP TABLE decision_records_unkeyed");

@@ -23,12 +23,13 @@ Agent's choices:
 - **Who claims an entry:** the body edit that first holds its text, read from the same GitHub `userContentEdits` history the asked decisions read, and the session on this host that was on the PR's branch when that edit landed, within `CLOCK_SKEW`. Each host's sender claims only its own sessions, so a later session that carries the entry verbatim claims nothing, wherever it ran.
 - **Ambiguous edits claim nothing, and say so:** two sessions on the branch at the edit; an edit that removes an entry and adds one in its place, which rewords it; and, on a PR with more than the 100 edits read, an entry already in the oldest edit read.
 - **An entry removed later still counts:** it was decided unasked, whatever became of it.
+- **The sender's first-sent cache** (`unsent` and `firstSent` in `packages/cli/src/decisions.ts`) keys by surfacing too, so an unasked entry at index 1 never reads as the asked decision already sent at that index.
 
 Tests: an entry counts once across sessions that rewrite the body; a reworded entry adds none; `quest usage --json` reports the surfaced share per category and seat with N and its interval.
 
 ## Required
 
-- [Decision schema for unasked choices](/quest/m0/telemetry/decision-schema.md) - keys decisions by `surfaced` in the Worker first, so an unasked entry never replaces an asked decision of the same index
+- [Drop unproduced decision fields](/quest/m0/telemetry/decision-schema.md) - waits on the same deploy of the Worker keying decisions by `surfaced`, so an unasked entry never replaces an asked decision of the same index, and stops sending the fields an unasked entry would otherwise carry
 - [Decision record opt-in](/quest/m0/telemetry/decision-opt-in.md) - sends decision records only from hosts that opted in, so unasked ones start gated
 
 ## Related
