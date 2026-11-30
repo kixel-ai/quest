@@ -1212,6 +1212,42 @@ app.post("/pending/:id/allow", admin, async (c) => {
 	return c.redirect("/people");
 });
 
+// A repository's share of the webhook index's REST spend, for an admin measuring a rollout.
+app.get("/repos/:id/webhook-spend", async (c) => {
+	const now = Date.now();
+	const holder = await records.bearer(c.env, c.req.header("Authorization"), now);
+	if (!holder) return c.json({ error: "Not a token." }, 401);
+	const admin = await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND admin = 1")
+		.bind(holder.githubId)
+		.first();
+	if (!admin) return c.notFound();
+
+	const id = Number(c.req.param("id"));
+	const from = Number(c.req.query("from"));
+	const to = Number(c.req.query("to"));
+	if (
+		![id, from, to].every(Number.isSafeInteger) ||
+		id <= 0 ||
+		from <= 0 ||
+		from >= to ||
+		to - from > spend.RETENTION / 1000
+	)
+		return c.json({ error: "Use a repository ID and a window of up to seven days in epoch seconds." }, 400);
+
+	const repo = await c.env.DB.prepare("SELECT id, owner, name FROM repositories WHERE id = ?").bind(id).first();
+	if (!repo) return c.notFound();
+	const { results } = await fanout
+		.index(c.env, id)
+		.prepare(
+			`SELECT installation_id, trigger, route, SUM(requests) AS paid, SUM(free) AS free
+			FROM github_webhook_routes WHERE reset > ?1 AND reset <= ?2
+			GROUP BY installation_id, trigger, route ORDER BY paid DESC, trigger, route`,
+		)
+		.bind(from, to)
+		.all();
+	return c.json({ repository: repo, routes: results }, 200, { "Cache-Control": "no-store" });
+});
+
 // Which repositories are indexed is the App's installation, chosen on GitHub: its user token cannot reach a private
 // repository before the App does, so the app cannot add one itself.
 app.get("/repos", admin, async (c) => {

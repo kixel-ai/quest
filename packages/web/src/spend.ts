@@ -40,9 +40,9 @@ export interface Asker {
 	review?: true;
 }
 
-/** The repository whose webhook work makes a request, with the event(s) known when its pass starts. */
+/** Where a repository's webhook pass keeps its own route counts, and which work the counts cover. */
 interface Webhook {
-	repository: number;
+	storage: DurableObjectStorage;
 	trigger: string;
 }
 
@@ -127,7 +127,7 @@ export async function charged<T>(
 		env,
 		...(typeof caller === "string"
 			? { caller, asker: null }
-			: "repository" in caller
+			: "storage" in caller
 				? { caller: "webhook", asker: null, webhook: { ...caller } }
 				: { caller: "forge", ...caller }),
 		background: caller === "backfill",
@@ -154,6 +154,13 @@ export function webhookTriggers(triggers: readonly string[]): void {
 async function settle(env: Env, tally: Tally): Promise<void> {
 	while (tally.pending.size > 0) await Promise.allSettled([...tally.pending]);
 	tally.closed = true;
+	if (tally.webhook) {
+		try {
+			recordWebhook(tally.webhook, tally.windows.values());
+		} catch (error) {
+			console.error("recording repository GitHub spend failed:", error);
+		}
+	}
 	await record(env, tally);
 }
 
@@ -719,20 +726,6 @@ async function record(env: Env, tally: Tally): Promise<void> {
 				: []),
 		]),
 	);
-	const webhook = tally.webhook;
-	if (webhook === undefined) return;
-	const routes = windows.flatMap((w) =>
-		w.resource !== "core"
-			? []
-			: [...w.routes].map(([path, counts]) =>
-					env.DB.prepare(
-						`INSERT INTO github_webhook_routes (installation_id, reset, repository_id, trigger, route, requests, free)
-						VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-						ON CONFLICT DO UPDATE SET requests = requests + ?6, free = free + ?7`,
-					).bind(w.installation, w.reset, webhook.repository, webhook.trigger, path, counts.requests, counts.free),
-				),
-	);
-	if (routes.length > 0) await env.DB.batch(routes);
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -741,6 +734,28 @@ const DAY = 24 * HOUR;
 /** How long spend is kept. */
 export const RETENTION = 7 * DAY;
 
+function recordWebhook({ storage, trigger }: Webhook, windows: Iterable<Window>): void {
+	const core = [...windows].filter((window) => window.resource === "core");
+	if (core.length === 0) return;
+	storage.transactionSync(() => {
+		const sql = storage.sql;
+		sql.exec("DELETE FROM github_webhook_routes WHERE reset < ?", Math.floor((Date.now() - RETENTION) / 1000));
+		for (const window of core)
+			for (const [route, { requests, free }] of window.routes)
+				sql.exec(
+					`INSERT INTO github_webhook_routes (reset, installation_id, trigger, route, requests, free)
+					VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+					ON CONFLICT DO UPDATE SET requests = requests + ?5, free = free + ?6`,
+					window.reset,
+					window.installation,
+					trigger,
+					route,
+					requests,
+					free,
+				);
+	});
+}
+
 /** Forgets windows that reset longer ago than spend is kept, and the samples and hosts of a person's token older than it. */
 export async function prune(env: Env, now: number): Promise<void> {
 	const before = Math.floor((now - RETENTION) / 1000);
@@ -748,7 +763,6 @@ export async function prune(env: Env, now: number): Promise<void> {
 		env.DB.prepare("DELETE FROM github_windows WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_spend WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_routes WHERE reset < ?").bind(before),
-		env.DB.prepare("DELETE FROM github_webhook_routes WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_graphql_windows WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_samples WHERE hour < ?").bind(Math.floor((now - RETENTION) / HOUR)),
 	]);

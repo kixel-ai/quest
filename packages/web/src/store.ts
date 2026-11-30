@@ -137,6 +137,16 @@ export const TABLES = [
 
 /** The index's schema, as D1 held it but for references to D1's own tables. */
 export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS github_webhook_routes (
+	reset INTEGER NOT NULL,
+	installation_id INTEGER NOT NULL,
+	trigger TEXT NOT NULL,
+	route TEXT NOT NULL,
+	requests INTEGER NOT NULL,
+	free INTEGER NOT NULL,
+	PRIMARY KEY (reset, installation_id, trigger, route)
+);
+
 CREATE TABLE IF NOT EXISTS quests (
 	repository_id INTEGER NOT NULL,
 	path TEXT NOT NULL,

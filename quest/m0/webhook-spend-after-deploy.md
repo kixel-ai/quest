@@ -26,15 +26,9 @@ WHERE w.reset > ?1 AND w.reset <= ?2
 ORDER BY i.account, w.used DESC, webhook_paid DESC;
 ```
 
-Historical `github_routes` rows only identify the installation and route. For the after period, break down the index's webhook spend by repository and the kind of work the delivery requested. For example, `check_run_or_status` covers check and status deliveries that refresh the same PR facts. `mixed` identifies a read coalesced across several kinds of work, `index` an index pass without a recorded trigger, and `runs` work after a batch of run reads. Actual run reads are attributed separately to `runs` in `github_spend`.
+Historical `github_routes` rows only identify the installation and route. For the after period, read the repository IDs from D1 (`SELECT id FROM repositories WHERE id > 0`). For each ID, call `GET /repos/<id>/webhook-spend?from=<epoch>&to=<epoch>` on production with the bearer token of an admin from `quest login`. Collect the JSON results for the same completed resets as the D1 queries, then sort by paid calls.
 
-```sql
-SELECT w.repository_id, r.owner, r.name, w.trigger, w.route, SUM(w.requests) AS paid, SUM(w.free) AS free
-FROM github_webhook_routes w
-LEFT JOIN repositories r ON r.id = w.repository_id
-WHERE w.reset > ?1 AND w.reset <= ?2
-GROUP BY w.repository_id, w.trigger, w.route ORDER BY paid DESC;
-```
+`check_run_or_status` covers check and status deliveries that refresh the same PR facts. `pull_request_activity` covers PR deliveries and direct review uploads, which ask the index for the same work. `mixed` identifies a read coalesced across several kinds of pending work, `index` an index pass without a recorded trigger, and `runs` work after a batch of run reads. Actual run reads are attributed separately to `runs` in `github_spend`.
 
 ## Required
 

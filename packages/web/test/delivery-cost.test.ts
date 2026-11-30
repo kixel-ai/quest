@@ -5,6 +5,7 @@ import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakeRepo } from "./fake-github";
+import { issue } from "./issue";
 import { attest } from "./review";
 import { drainQueues, elapse } from "./runs";
 
@@ -14,6 +15,7 @@ import { drainQueues, elapse } from "./runs";
 const REPO = 610;
 /** The repository's index, in its object. */
 const index = () => fanout.index(env, REPO);
+const object = () => env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
 const INSTALLATION = 61;
 const BASE = "main";
 /** Open pull requests on the base, which a push to it reads again. */
@@ -49,7 +51,7 @@ async function deliver(event: string, payload: object): Promise<void> {
 }
 
 async function settle(): Promise<void> {
-	await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))));
+	await elapse(object());
 	await drainQueues(REPO);
 }
 
@@ -99,9 +101,9 @@ beforeEach(async () => {
 		headers.set("X-RateLimit-Reset", String(Math.floor(Date.now() / 3600_000 + 1) * 3600));
 		return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 	});
-	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
+	await object().remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		["app", "installations", "repositories", "people", "sessions", "tokens", "github_webhook_routes"].map((table) =>
+		["app", "installations", "repositories", "people", "sessions", "tokens"].map((table) =>
 			env.DB.prepare(`DELETE FROM ${table}`),
 		),
 	);
@@ -164,7 +166,7 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	expect(await stale()).toBe(0);
 	expect(await cost(() => deliver("check_run", { action: "created", check_run: { head_sha: first } }))).toEqual([0, 0]);
 	expect(await stale()).toBe(1);
-	// The status query reads the current checks without probing either REST endpoint.
+	// One finishing reads its status, and its checks only cost REST quota when they moved.
 	expect(await cost(() => deliver("check_run", { action: "completed", check_run: { head_sha: first } }))).toEqual([
 		0,
 		STATUS,
@@ -172,16 +174,14 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	expect(await stale()).toBe(0);
 	github.setChecks(REPO, first, [{ name: "ci", conclusion: "failure" }]);
 	expect(await cost(() => deliver("check_run", { action: "completed", check_run: { head_sha: first } }))).toEqual([
-		0,
+		1,
 		STATUS,
 	]);
 	expect(await cost(() => deliver("status", { sha: second, state: "success" }))).toEqual([0, STATUS]);
 	// A start delivered after its finish leaves the row stale with nothing to read, so the sweep reads its status.
 	expect(await cost(() => deliver("check_run", { action: "created", check_run: { head_sha: first } }))).toEqual([0, 0]);
 	expect(await stale()).toBe(1);
-	await runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))), (object) =>
-		object.sweep(Date.now()),
-	);
+	await runInDurableObject(object(), (repository) => repository.sweep(Date.now()));
 	expect(await stale()).toBe(0);
 	// The sweep also has the queue read its base again, which a delivery then does not pay for.
 	await drainQueues(REPO);
@@ -229,7 +229,7 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	expect(row).toBe(moved);
 });
 
-test("a burst refreshes checks without REST probes and the sweep still finds missed results", async () => {
+test("a burst probes each commit once and the sweep reads only new results", async () => {
 	const head = await github.commit(REPO, repo().commit, { "widget.txt": "one\n" }, "widget");
 	const probes = (from: number) => github.log.slice(from).filter((call) => call.path.includes(`/commits/${head}/`));
 	const opened = github.log.length;
@@ -239,14 +239,11 @@ test("a burst refreshes checks without REST probes and the sweep still finds mis
 	}
 	await settle();
 	expect(probes(opened)).toHaveLength(2);
-	const sweep = () =>
-		runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))), (object) =>
-			object.sweep(Date.now()),
-		);
-	const failing = () =>
+	const sweep = () => runInDurableObject(object(), (repository) => repository.sweep(Date.now()));
+	const rows = () =>
 		index()
-			.prepare("SELECT json_array_length(checks, '$.failing') AS n FROM pulls ORDER BY number")
-			.all<{ n: number }>();
+			.prepare("SELECT json_array_length(checks, '$.failing') AS n, status_at FROM pulls ORDER BY number")
+			.all<{ n: number; status_at: number }>();
 
 	await sweep();
 	const before = github.log.length;
@@ -255,16 +252,33 @@ test("a burst refreshes checks without REST probes and the sweep still finds mis
 	await deliver("status", { sha: head, state: "success" });
 	await deliver("check_suite", { action: "completed", check_suite: { head_sha: head } });
 	await settle();
-	expect(probes(before)).toHaveLength(0);
-	expect((await failing()).results).toEqual([{ n: 1 }, { n: 1 }]);
-	const measured = await env.DB.prepare(
-		`SELECT installation_id, repository_id, trigger, SUM(requests + free) AS calls
-		FROM github_webhook_routes WHERE trigger = 'mixed' GROUP BY 1, 2, 3`,
-	).all<{ installation_id: number; repository_id: number; trigger: string; calls: number }>();
-	expect(measured.results).toEqual([
-		{ installation_id: INSTALLATION, repository_id: REPO, trigger: "mixed", calls: expect.any(Number) },
-	]);
-	expect(measured.results[0]?.calls).toBeGreaterThan(0);
+	expect(probes(before)).toHaveLength(2);
+	const indexed = (await rows()).results;
+	expect(indexed.map((row) => row.n)).toEqual([1, 1]);
+	await sweep();
+	expect((await rows()).results).toEqual(indexed);
+
+	const reset = Math.floor(Date.now() / 3600_000 + 1) * 3600;
+	const url = `https://kixel.quest/repos/${REPO}/webhook-spend?from=${reset - 3600}&to=${reset}`;
+	const token = await issue(1, "spend-measurement", Date.now());
+	const request = () => SELF.fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+	await env.DB.prepare("UPDATE people SET admin = 0 WHERE github_id = 1").run();
+	expect((await request()).status).toBe(404);
+	await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = 1").run();
+	const measured = await request();
+	expect(measured.status).toBe(200);
+	expect(await measured.json()).toMatchObject({
+		repository: { id: REPO, owner: "moq-dev", name: "example" },
+		routes: expect.arrayContaining([
+			{
+				installation_id: INSTALLATION,
+				trigger: "mixed",
+				route: "GET /repos/:owner/:repo/commits/:x/check-runs?per_page",
+				paid: 1,
+				free: 0,
+			},
+		]),
+	});
 
 	github.setChecks(REPO, head, [{ name: "ci", conclusion: "success" }]);
 	const missed = github.log.length;
@@ -273,5 +287,31 @@ test("a burst refreshes checks without REST probes and the sweep still finds mis
 		`/repos/moq-dev/example/commits/${head}/check-runs?per_page=100`,
 		`/repos/moq-dev/example/commits/${head}/status?per_page=100`,
 	]);
-	expect((await failing()).results).toEqual([{ n: 0 }, { n: 0 }]);
+	expect((await rows()).results.map((row) => row.n)).toEqual([0, 0]);
+
+	// A PR edit arrives during a status read. The completed check work belongs only to the first pass.
+	let edit: Promise<void> | undefined;
+	github.beforeRequest = (_, path) => {
+		if (!path.endsWith("/check-runs")) return false;
+		github.setPull(REPO, { number: 2, title: "Edited during a check read" });
+		edit = object().changed({ pulls: [2] });
+		return true;
+	};
+	await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+	await settle();
+	expect(edit).toBeDefined();
+	await edit;
+	await settle();
+	const measuredAfterEdit = await request();
+	expect(await measuredAfterEdit.json()).toMatchObject({
+		routes: expect.arrayContaining([
+			{
+				installation_id: INSTALLATION,
+				trigger: "pull_request_activity",
+				route: "GET /repos/:owner/:repo/pulls/:x",
+				paid: 3,
+				free: 0,
+			},
+		]),
+	});
 });

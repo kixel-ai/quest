@@ -125,8 +125,8 @@ interface Marks {
 	checked?: number[];
 	/** Commits whose runs to read, as a check suite finishing names them. */
 	heads?: string[];
-	/** The distinct delivery triggers that marked this work, for route accounting. */
-	triggers?: string[];
+	/** By pending work item and trigger, the version that last marked it, for route accounting. */
+	triggers?: Record<string, Record<string, number>>;
 	/**
 	 * The version of the newest mark that is more than CI progress, whose read waits only `BURST`; any newer is CI
 	 * progress alone, which waits `PROGRESS`. Marks stored before it was kept count as activity.
@@ -136,6 +136,16 @@ interface Marks {
 
 /** The version of the newest mark in `marks` that is more than CI progress. */
 const activityOf = (marks: Marks) => marks.activity ?? marks.version;
+
+/** The units of work a mark asks for. */
+function markKeys(marks: Partial<Marks>): string[] {
+	return [
+		...(["all", "tree", "claims", "statuses"] as const).filter((key) => marks[key]),
+		...(marks.pulls ?? []).map((number) => `pull:${number}`),
+		...(marks.checked ?? []).map((number) => `check:${number}`),
+		...(marks.heads ?? []).map((sha) => `head:${sha}`),
+	];
+}
 
 /** The quest tree last indexed: the commit it was read from, its files, and the day its states were derived on. */
 interface Tree {
@@ -319,7 +329,7 @@ interface Write {
 	/** As GitHub answered it when `fetched` began. */
 	pull: Pull;
 	fetched: number;
-	/** Check ETags from the sweep, when it probed this head. */
+	/** The ETags from a probe of this head, when they differ from those already recorded. */
 	checks: Pages | null;
 	/**
 	 * Shares the listed base's required checks across one read of many pull requests; the status read refuses them, and
@@ -643,7 +653,7 @@ export class Repository extends DurableObject<Env> {
 				// rebuild cut short left underived. D1 restored from an older copy is behind without a note of it, so
 				// what decides an append reads through the log's `read`, which catches that.
 				if (info) await this.#log(info.id).settle();
-				const attribution = caller === "webhook" ? { repository: this.#id(), trigger: "index" } : caller;
+				const attribution = caller === "webhook" ? { storage: this.ctx.storage, trigger: "index" } : caller;
 				return await spend.charged(this.env, attribution, op);
 			} finally {
 				const changed = this.#changed;
@@ -982,7 +992,7 @@ export class Repository extends DurableObject<Env> {
 		// Only CI progress: a check or status on a commit, or a finished suite.
 		const progress = !marks.tree && !marks.claims && !rest.statuses && !marks.pulls?.length && base === undefined;
 		if (Object.values(rest).some((mark) => (Array.isArray(mark) ? mark.length > 0 : mark)))
-			await this.#mark({ ...rest, triggers: trigger === undefined ? undefined : [trigger] }, progress);
+			await this.#mark(rest, progress, trigger);
 		return [...(rest.pulls ?? []), ...(rest.checked ?? [])];
 	}
 
@@ -2239,7 +2249,9 @@ export class Repository extends DurableObject<Env> {
 			if (!info) return;
 			const now = Date.now();
 			const marks = await this.ctx.storage.get<Marks>("marks");
-			spend.webhookTriggers(marks?.triggers ?? []);
+			spend.webhookTriggers([
+				...new Set(Object.values(marks?.triggers ?? {}).flatMap((triggers) => Object.keys(triggers))),
+			]);
 			if (marks && !(await this.#read(info, marks, now))) {
 				await this.#releases(info, now);
 				return;
@@ -2267,7 +2279,11 @@ export class Repository extends DurableObject<Env> {
 					await this.#enqueueRuns(info.id, marked);
 					// Handed off, so a pull request read that fails below does not hand them again on each retry.
 					const left = await this.ctx.storage.get<Marks>("marks");
-					if (left?.version === marks.version) await this.ctx.storage.put("marks", { ...left, heads: [] });
+					if (left?.version === marks.version) {
+						const triggers = { ...left.triggers };
+						for (const { sha } of marked) delete triggers[`head:${sha}`];
+						await this.ctx.storage.put("marks", { ...left, heads: [], triggers });
+					}
 				}
 				const client = await this.#client(info, now, "index");
 				// Owed before any read, so one that fails part way still leaves the prompts owed.
@@ -2285,7 +2301,7 @@ export class Repository extends DurableObject<Env> {
 					const whole = new Set(marks.pulls);
 					for (const number of whole) await this.#readPull(info, client, number, { bases, probes });
 					for (const number of new Set(marks.checked))
-						if (!whole.has(number)) await this.#refresh(info, client, number, bases, null);
+						if (!whole.has(number)) await this.#refresh(info, client, number, bases, probes);
 				}
 				if (marks.all) await this.#readClosed(info, client, true);
 				// Reading every PR again may find one that opened or closed without its webhook.
@@ -2310,7 +2326,17 @@ export class Repository extends DurableObject<Env> {
 		// burst, longer when it is CI progress alone, unless the alarm is already due sooner.
 		const left = await this.ctx.storage.get<Marks>("marks");
 		if (left?.version === marks.version) await this.ctx.storage.delete("marks");
-		else if (left) await this.#wake(Date.now() + (activityOf(left) > marks.version ? BURST : PROGRESS));
+		else if (left) {
+			// A newer mark keeps the read due. Only the work marked again belongs to that next pass's trigger tally.
+			const triggers = Object.fromEntries(
+				Object.entries(left.triggers ?? {}).flatMap(([key, tags]) => {
+					const newer = Object.entries(tags).filter(([, version]) => version > marks.version);
+					return newer.length === 0 ? [] : [[key, Object.fromEntries(newer)]];
+				}),
+			);
+			await this.ctx.storage.put("marks", { ...left, triggers });
+			await this.#wake(Date.now() + (activityOf(left) > marks.version ? BURST : PROGRESS));
+		}
 		return true;
 	}
 
@@ -2360,14 +2386,18 @@ export class Repository extends DurableObject<Env> {
 		if (marks && (this.#lastMark(pull.number, pull.base.ref, pull.head.sha) ?? 0) < readAt) {
 			const pulls = statusOnly ? marks.pulls : marks.pulls.filter((n) => n !== pull.number);
 			const checked = marks.checked?.filter((n) => n !== pull.number);
-			if (pulls.length !== marks.pulls.length || checked?.length !== marks.checked?.length)
-				Object.assign(update, { marks: { ...marks, pulls, checked }, "prompts:stale": true });
+			if (pulls.length !== marks.pulls.length || checked?.length !== marks.checked?.length) {
+				const triggers = { ...marks.triggers };
+				if (!statusOnly) delete triggers[`pull:${pull.number}`];
+				delete triggers[`check:${pull.number}`];
+				Object.assign(update, { marks: { ...marks, pulls, checked, triggers }, "prompts:stale": true });
+			}
 		}
 		if (Object.keys(update).length > 0) await this.ctx.storage.put(update);
 	}
 
 	/** Marks what to read again once its burst ends; `progress` marks are only CI progress, whose read waits longer. */
-	async #mark(marks: Partial<Marks>, progress = false): Promise<void> {
+	async #mark(marks: Partial<Marks>, progress = false, trigger?: string): Promise<void> {
 		// The statuses it says may have changed stop being served from the index until a read that begins after it.
 		const info = await this.ctx.storage.get<Info>("info");
 		if (info && (marks.all || marks.statuses)) {
@@ -2395,6 +2425,9 @@ export class Repository extends DurableObject<Env> {
 		const pending = await this.ctx.storage.get<Marks>("marks");
 		const old = pending ?? NO_MARKS;
 		const version = old.version + 1;
+		const triggers = { ...old.triggers };
+		if (trigger !== undefined)
+			for (const key of markKeys(marks)) triggers[key] = { ...triggers[key], [trigger]: version };
 		await this.ctx.storage.put("marks", {
 			version,
 			activity: progress ? activityOf(old) : version,
@@ -2405,7 +2438,7 @@ export class Repository extends DurableObject<Env> {
 			pulls: [...new Set([...old.pulls, ...(marks.pulls ?? [])])],
 			checked: [...new Set([...(old.checked ?? []), ...(marks.checked ?? [])])],
 			heads: [...new Set([...(old.heads ?? []), ...(marks.heads ?? [])])],
-			triggers: [...new Set([...(old.triggers ?? []), ...(marks.triggers ?? [])])],
+			triggers,
 		});
 		// A failed read's wait is kept, so a mark never hurries GitHub while it refuses. Otherwise the read is due once the
 		// first mark's burst ends, which later marks never postpone, and a mark due sooner brings it forward; an alarm set
@@ -2636,7 +2669,7 @@ export class Repository extends DurableObject<Env> {
 			for (const row of known.values()) {
 				const checks = await this.#checks(info, client, row.number, row.head_sha, heads);
 				if (checks || marked(row)) {
-					await this.#refresh(info, client, row.number, bases, checks);
+					await this.#refresh(info, client, row.number, bases, heads);
 					changed = true;
 				}
 			}
@@ -2663,11 +2696,11 @@ export class Repository extends DurableObject<Env> {
 			)
 				continue;
 			const moved = !conditional || !unmoved;
-			const checks = await this.#checks(info, client, pull.number, pull.head.sha, heads, mode === "marked");
+			const checks = await this.#checks(info, client, pull.number, pull.head.sha, heads);
 			// One that moved on since it was listed is read whole.
 			const read = { pull, fetched: listedAt, checks, bases, statusOnly: !moved };
 			if ((checks || moved || (row !== undefined && marked(row))) && !(await this.#write(info, client, read)))
-				await this.#readPull(info, client, pull.number);
+				await this.#readPull(info, client, pull.number, { bases, probes: heads });
 		}
 		// One that left the listing closed without its webhook, so it is read for its closed row.
 		for (const number of known.keys()) if (!open.has(number)) await this.#readPull(info, client, number);
@@ -2809,7 +2842,7 @@ export class Repository extends DurableObject<Env> {
 		const fetched = this.#tick();
 		const pull = await this.#finishClose(info, client, await client.get<Pull>(`${this.#path(info)}/pulls/${number}`));
 		if (pull.state === "open") {
-			const checks = await this.#checks(info, client, number, pull.head.sha, read.probes ?? new Map(), true);
+			const checks = await this.#checks(info, client, number, pull.head.sha, read.probes ?? new Map());
 			await this.#write(info, client, { pull, fetched, checks, bases: read.bases, statusOnly: false });
 			return;
 		}
@@ -2836,19 +2869,19 @@ export class Repository extends DurableObject<Env> {
 	/**
 	 * Reads one open pull request's status again, as when its checks finished or its base moved, from the pull request as
 	 * last read, which those leave as it was. One read before the pull request was kept, or that moved meanwhile, is read
-	 * whole. `bases` shares each base's required checks across one read of many. The status query reads current checks
-	 * itself; rechecking REST ETags is only needed during a sweep, to recover changes without a delivery.
+	 * whole. `bases` shares each base's required checks across one read of many, and `probes` shares each head's ETags.
 	 */
-	async #refresh(info: Info, client: Cached, number: number, bases: Bases, checks: Pages | null): Promise<void> {
+	async #refresh(info: Info, client: Cached, number: number, bases: Bases, probes: Map<string, Pages>): Promise<void> {
 		const pull = await this.ctx.storage.get<Pull>(`pull:${number}`);
-		if (pull === undefined) return this.#readPull(info, client, number, { bases });
+		if (pull === undefined) return this.#readPull(info, client, number, { bases, probes });
 		const fetched = this.#tick();
+		const checks = await this.#checks(info, client, number, pull.head.sha, probes);
 		if (!(await this.#write(info, client, { pull, fetched, checks, bases, statusOnly: true })))
-			await this.#readPull(info, client, number, { bases });
+			await this.#readPull(info, client, number, { bases, probes });
 	}
 
 	/**
-	 * The check runs and commit statuses' ETags when they differ from those the pull request last recorded. The sweep
+	 * The check runs and commit statuses' ETags when they differ from those the pull request last recorded. The pass
 	 * probes each commit once, even when several PRs share it. Each PR records the result only after its status is read.
 	 */
 	async #checks(
@@ -2857,11 +2890,9 @@ export class Repository extends DurableObject<Env> {
 		number: number,
 		head: string,
 		heads: Map<string, Pages>,
-		firstRead = false,
 	): Promise<Pages | null> {
 		const old = (await this.ctx.storage.get<Pages>(`checks:${number}`)) ?? {};
 		const commit = `${this.#path(info)}/commits/${head}`;
-		if (firstRead && old[`${commit}/check-runs?per_page=100`] !== undefined) return null;
 		let etags = heads.get(head);
 		if (etags === undefined) {
 			etags = {};
