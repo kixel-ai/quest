@@ -405,7 +405,7 @@ const REVIEWING = ["quest-review", "quest-iterate", "quest-advice"];
 function category(a: Answer): DecisionCategory {
 	const words = [a.header ?? "", a.question, ...a.options].join("\n");
 	if (/\/quest-merge\b/.test(words)) return "merge-pick";
-	if (a.skill === "quest-plan" || a.skill === "quest-import") return "plan";
+	if (a.skill === "quest-plan" || a.skill === "quest-import" || a.skill === "quest-brainstorm") return "plan";
 	const reviewing = a.skill !== null && REVIEWING.includes(a.skill);
 	if (/--accept\b/.test(words) || (reviewing && a.options.some((option) => /^accept\b/i.test(label(option)))))
 		return "review-accept";
