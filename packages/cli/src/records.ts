@@ -13,7 +13,7 @@ import { type TranscriptFacts, transcriptFacts } from "./transcript";
 import type { Pins, Pull, Session } from "./usage";
 import type { LoggedWait } from "./waits";
 
-/** The role the first quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
+/** The role the first role-bearing quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
 const SKILL_ROLES: Record<string, Role> = {
 	"quest-plan": "planning",
 	"quest-recurring": "planning",
@@ -137,8 +137,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		if (pinned) return pinned;
 		if (s.id !== null && input.classifiers.has(s.id)) return "classifying";
 		if (s.review || (s.id !== null && input.reviewers.has(s.id))) return "reviewing";
-		const skill = factsOf(s)?.skill;
-		const fromSkill = skill ? SKILL_ROLES[skill] : undefined;
+		const skills = factsOf(s)?.skills ?? [];
+		const fromSkill = skills.map((name) => SKILL_ROLES[name]).find((role): role is Role => role !== undefined);
 		if (fromSkill) return fromSkill;
 		const own = ownOf(s);
 		const parent = parentOf(s);
@@ -149,6 +149,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		}
 		const branch = own?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
+		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
 		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";
 		return s.start < own.created ? "implementing" : "iterating";
 	};

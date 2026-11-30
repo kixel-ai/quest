@@ -260,6 +260,39 @@ test("a resend by its sender replaces the decision and its disputes, and counts 
 	expect((await rows("SELECT count(*) AS n FROM decision_records")).results).toEqual([{ n: 3 }]);
 });
 
+test("an asked and an unasked decision of one index are two rows, each replaced only by its own resend", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	const unasked = (title: string) => {
+		// A post without the fields nothing produces, as the sender will send once every Worker takes it.
+		const {
+			outcome: _,
+			disputes: __,
+			...rest
+		} = decision({
+			title,
+			surfaced: false,
+			recommended: null,
+			picked: null,
+			answer: null,
+			load: { prompts: 0, waiting: 0, answerMs: null },
+		});
+		return rest;
+	};
+	expect(await (await post(alice, { decisions: [decision(), unasked("Unasked")] })).json()).toEqual({
+		decisions: 2,
+		refused: [],
+	});
+	expect((await post(alice, { decisions: [unasked("Unasked, resent")] })).status).toBe(200);
+	const read = () => rows("SELECT surfaced, idx, title, outcome FROM decision_records ORDER BY surfaced");
+	const expected = [
+		{ surfaced: 0, idx: 1, title: "Unasked, resent", outcome: null },
+		{ surfaced: 1, idx: 1, title: "Ship the plan as one quest", outcome: null },
+	];
+	expect((await read()).results).toEqual(expected);
+	expect((await post(alice, { decisions: [decision({ title: "Asked, resent" })] })).status).toBe(200);
+	expect((await read()).results).toEqual([expected[0], { ...expected[1], title: "Asked, resent" }]);
+});
+
 test("only members of a repository's account post its decisions, and none of the rest is logged", async () => {
 	const bob = await issue(BOB, "host", NOW);
 	const secret = decision({ title: "Only a member's title", repository: "kixel-ai/other" });
