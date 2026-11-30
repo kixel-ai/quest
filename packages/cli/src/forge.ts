@@ -82,13 +82,19 @@ function overridden(deps: ForgeDependencies): void {
 }
 
 /**
- * The forge whose answers `repository`'s reads use: Kixel Quest when it serves the repository to this person. Asking Kixel Quest gives up at `deadline`, epoch milliseconds.
+ * The forge whose answers reads of `repository`, or of each of several, use: Kixel Quest when it serves every one to
+ * this person. Asking Kixel Quest gives up at `deadline`, epoch milliseconds.
  */
-export async function forgeFor(repository: Repository, deps: ForgeDependencies, deadline = Infinity): Promise<Forge> {
+export async function forgeFor(
+	repository: Repository | Repository[],
+	deps: ForgeDependencies,
+	deadline = Infinity,
+): Promise<Forge> {
 	const kixel = kixelQuest(deps);
-	return kixel !== null && (await kixel.serves(repository, deadline))
-		? new KixelQuestForge(kixel)
-		: new GitHubForge(reading(deps.github()));
+	const all = Array.isArray(repository) ? repository : [repository];
+	if (kixel !== null && (await Promise.all(all.map((each) => kixel.serves(each, deadline)))).every(Boolean))
+		return new KixelQuestForge(kixel);
+	return new GitHubForge(reading(deps.github()));
 }
 
 /** Kixel Quest refused the person's token, as a sender must tell from a failure that may pass. */

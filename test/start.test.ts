@@ -824,6 +824,23 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		expect(asked).toContain("PATCH /repos/example/project/pulls/1");
 	});
 
+	test("a checkout pushing to a fork Kixel Quest does not serve reads its claims from GitHub", async () => {
+		const { bare, kixel, github, asked } = served();
+		const forkBare = upstream();
+		github.fork("me/project");
+		const work = clone(FORK, { [FORK]: forkBare, [UPSTREAM]: bare });
+		const out = await cli("--root", work, "start", ONE);
+		expect(out.code, out.stderr).toBe(0);
+		expect(tip(forkBare)).not.toBe("");
+		expect(kixel.calls).toEqual([]);
+		expect(asked.some((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toBe(true);
+		// Once it serves the fork too, Kixel Quest answers.
+		kixel.served = ["example/project", "me/project"];
+		const released = await cli("--root", work, "start", "--release", ONE);
+		expect(released.code, released.stderr).toBe(0);
+		expect(kixel.calls.map(({ call }) => call)).toContain("pulls");
+	});
+
 	test("an earlier PR only the list after the open sees keeps the claim, closing this one", async () => {
 		const { bare, work, kixel, github } = served();
 		// The racing claimer's PR is #1, so this one opens as #2.
@@ -882,7 +899,7 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 			github,
 			warn: () => {},
 		};
-		const deps = { github, forge: (repository: Repository) => forgeFor(repository, forge), warn: () => {} };
+		const deps = { github, forge: (repositories: Repository[]) => forgeFor(repositories, forge), warn: () => {} };
 		expect(await pullModels(work, "origin/main", "feature", deps)).toEqual({ sizes: ["S"], implementers: [] });
 		expect(kixel.calls.map(({ call }) => call)).toEqual(["pulls"]);
 		expect(asked.filter((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toEqual([]);

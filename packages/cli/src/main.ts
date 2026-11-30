@@ -200,7 +200,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				};
 	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
 		github: () => cancellable(gitHubDependencies(warn), signal),
-		forge: (repository) => forgeFor(repository, cancellable(forgeDependencies(), signal)),
+		forge: (repositories) => forgeFor(repositories, cancellable(forgeDependencies(), signal)),
 		warn,
 	});
 	/** The PR `value` names, with the GitHub forge taking its writes. */

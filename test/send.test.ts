@@ -214,7 +214,13 @@ function sender(
 			const answered = typeof status === "number" ? status : status();
 			const body = parseUpload(JSON.parse(String(init?.body)));
 			return answered === 200
-				? json({ records: body.records.length, breakages: body.breakages.length, refused: refusedRecords })
+				? json({
+						records: body.records.length,
+						breakages:
+							body.breakages.length -
+							refusedRecords.filter((line) => line.startsWith("breakage ")).length,
+						refused: refusedRecords,
+					})
 				: new Response("", { status: answered });
 		}) as typeof fetch,
 	};
@@ -961,6 +967,41 @@ test("the sender sends the breakages a merged fix in its window names, reading a
 			at: "2026-11-06T10:20:00.000Z",
 		},
 	]);
+});
+
+test("a breakage Kixel Quest left out is not counted as sent, and is said once", async () => {
+	const env = home();
+	const root = checkout();
+	const fix = {
+		...CULPRIT,
+		number: 8,
+		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
+		merged_at: "2026-11-06T10:50:00Z",
+		created_at: "2026-11-06T10:20:00Z",
+		updated_at: "2026-11-06T10:50:00Z",
+		closed_at: "2026-11-06T10:50:00Z",
+		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n",
+	};
+	const refused = ["breakage acme/proj 3: only people who can push to a repository report its breakages"];
+	const pass = async () => {
+		queue(stopped(root), env);
+		const { deps } = sender(
+			env,
+			200,
+			[session("s1", "quest/m0/a")],
+			() => {},
+			[fix],
+			undefined,
+			undefined,
+			refused,
+		);
+		expect(await sendPass(deps)).toEqual([
+			{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
+		]);
+		return queue(stopped(root), env).notices.join("\n");
+	};
+	expect(await pass()).toContain("left out 1 breakages of acme/proj");
+	expect(await pass()).not.toContain("left out");
 });
 
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {

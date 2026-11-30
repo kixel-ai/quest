@@ -301,7 +301,7 @@ async function openPull(
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
 	const fetchesHead = same(github.fetched, head);
 	if (pull === undefined && held.length === 0 && !same(head, repository) && fetchesHead) {
-		pull = pullsFrom((await (await deps.forge(head)).pulls(head)).value, branch).find(
+		pull = pullsFrom((await (await deps.forge([head])).pulls(head)).value, branch).find(
 			(each) => each.base === base && each.head?.toLowerCase() === name,
 		);
 		if (pull !== undefined) {

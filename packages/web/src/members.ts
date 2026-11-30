@@ -266,8 +266,9 @@ export function record(
 			`UPDATE people SET login = coalesce(?2, login),
 				members_at = CASE WHEN ?3 = 0 THEN ?4 ELSE members_at END,
 				grants_at = CASE WHEN ?7 = 0 THEN ?4 ELSE grants_at END,
-				members_retry_at = CASE WHEN ?3 + ?7 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
-				members_answered = CASE WHEN ?3 + ?7 = 0 THEN NULL ELSE coalesce(?6, members_answered) END
+				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
+				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?6, members_answered) END,
+				grants_retry_at = CASE WHEN ?7 = 0 THEN NULL ELSE coalesce(?5, grants_retry_at) END
 			WHERE github_id = ?1`,
 		).bind(
 			githubId,

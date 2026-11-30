@@ -13,8 +13,8 @@ import { type Snapshot, snapshot } from "./tree";
 export interface ClaimDependencies {
 	/** Called only when the remote is on GitHub, so other forges need no token. */
 	github(): GitHubDependencies;
-	/** The forge answering reads of a repository on GitHub, such as its claims and open PRs. */
-	forge(repository: Repository): Promise<Forge>;
+	/** The forge answering reads of repositories on GitHub, such as their claims and open PRs, that serves them all. */
+	forge(repositories: Repository[]): Promise<Forge>;
 	warn(message: string): void;
 }
 
@@ -27,7 +27,10 @@ export interface Hosting {
 	defaultBranch: string;
 	/** Where this checkout's tree sits in the repository: empty at the top level, else a path ending in `/`. */
 	prefix: string;
-	/** The forge answering reads of `repository`, chosen on first use. */
+	/**
+	 * The forge answering reads of `repository`, chosen on first use. It must serve `head` too, which a claim read reads
+	 * beside it, so a fork Kixel Quest does not serve, as a private one in the person's own account, reads GitHub.
+	 */
 	forge(): Promise<Forge>;
 	/** The forge taking writes to `repository`, created on first use. */
 	writes(): ForgeWrites;
@@ -94,7 +97,7 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		head,
 		defaultBranch: up.defaultBranch,
 		prefix,
-		forge: () => (forge ??= deps.forge(up.repository)),
+		forge: () => (forge ??= deps.forge(same(head, up.repository) ? [up.repository] : [up.repository, head])),
 		writes: () => (writes ??= new GitHubWrites(deps.github(), landingCheck(root))),
 		link: (path: string) =>
 			`https://github.com/${owner}/${repo}/blob/${up.defaultBranch}/${encodeURI(prefix + path)}`,

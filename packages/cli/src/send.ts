@@ -600,6 +600,23 @@ async function sendTo(
 			}
 			if (!response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+			// Kixel Quest takes breakages only from people who can push to their repository, so what it took is counted.
+			const taken = (await response.clone().json()) as { breakages?: unknown; refused?: unknown } | null;
+			if (typeof taken?.breakages !== "number")
+				throw new Error(`${endpoint} answered 200 without the number of breakages it took`);
+			const leftOut = Array.isArray(taken.refused)
+				? taken.refused.filter(
+						(line): line is string => typeof line === "string" && line.startsWith("breakage "),
+					)
+				: [];
+			if (leftOut.length > 0) {
+				const notice = once(
+					deps.env,
+					`breakages-left-out:${endpoint}:${key(repository)}`,
+					`${endpoint} left out ${leftOut.length} breakages of ${key(repository)}: ${leftOut[0]}`,
+				);
+				if (notice !== null) notes.push(notice);
+			}
 			// After the records, since Kixel Quest stores a transcript only for a session whose record it holds.
 			notes.push(
 				...(await sendTranscripts({
@@ -626,7 +643,7 @@ async function sendTo(
 				endpoint,
 				repository: key(repository),
 				records: upload.records.length,
-				breakages: upload.breakages.length,
+				breakages: taken.breakages,
 				decisions: decisions.length,
 				refused: false,
 			});
