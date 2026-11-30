@@ -393,17 +393,20 @@ function dropXargsOptions(args: string[]): string[] {
 	return args.slice(i);
 }
 
-/** Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`. */
-export function shellCommands(line: string): string[][] {
+/**
+ * Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`,
+ * adding the names of the wrappers peeled off (`env`, `nix`, ...) to `wrappers` when given.
+ */
+export function shellCommands(line: string, wrappers?: Set<string>): string[][] {
 	const out: string[][] = [];
 	for (const simple of parse(line).commands) {
 		const env = new Set<string>();
-		const argv = ungate(unwrap([...simple.argv], env), env);
+		const argv = ungate(unwrap([...simple.argv], env, wrappers), env, wrappers);
 		if (argv === null) continue;
 		const [name, ...args] = argv;
 		if (SHELLS.has(basename(name!))) {
 			const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
-			if (flag !== -1 && args[flag + 1] !== undefined) out.push(...shellCommands(args[flag + 1]!));
+			if (flag !== -1 && args[flag + 1] !== undefined) out.push(...shellCommands(args[flag + 1]!, wrappers));
 			continue;
 		}
 		out.push(argv);

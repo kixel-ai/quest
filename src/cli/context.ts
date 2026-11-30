@@ -78,10 +78,11 @@ function patchPaths(patch: string): string[] {
 
 /**
  * The context packs a shell command triggers: `pr` for pull request commands (`gh pr`,
- * `quest pr|ready|merge|review|start|iterate|status`) and `nix` for `nix` or `just`.
+ * `quest pr|ready|merge|review|start|iterate|status`) and `nix` for `nix` (wrapping or not), `nix-*`, or `just`.
  */
 function packsForCommand(command: string, found: Set<string>): void {
-	for (const argv of shellCommands(command)) {
+	const wrappers = new Set<string>();
+	for (const argv of shellCommands(command, wrappers)) {
 		const [cmd, ...args] = argv;
 		const name = basename(cmd!);
 		if (name === "gh" && args[0] === "pr") found.add("pr");
@@ -90,8 +91,9 @@ function packsForCommand(command: string, found: Set<string>): void {
 			["pr", "ready", "merge", "review", "start", "iterate", "status"].includes(questCommand(args)[0] ?? "")
 		)
 			found.add("pr");
-		if (name === "nix" || name === "just") found.add("nix");
+		if (name === "nix" || name.startsWith("nix-") || name === "just") found.add("nix");
 	}
+	if (wrappers.has("nix")) found.add("nix");
 }
 
 /** The context pack names triggered by a `PreToolUse` tool call, in canonical order. */

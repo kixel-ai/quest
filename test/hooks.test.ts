@@ -487,9 +487,8 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["pr"]) },
 	});
 	expect(hook(prCall, deps)).toBe("");
-	// Wrapped and workflow PR commands (`nix develop --command`, `bash -c`, `env`, `quest start|iterate|status`) inject the pr pack once.
+	// Wrapped and workflow PR commands (`bash -c`, `env`, `quest start|iterate|status`) inject the pr pack once.
 	for (const [session_id, command] of [
-		["s-nix-pr", "nix develop --command quest pr list"],
 		["s-sh-pr", "env FOO=1 bash -c 'gh pr list'"],
 		["s-start-pr", "quest start quest/m0/foo.md"],
 		["s-iterate-pr", "quest iterate 42"],
@@ -518,18 +517,27 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 	).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
 	});
-	// Nix files, justfiles, and `nix` or `just` commands (also through `nix develop --command`) inject the nix pack.
+	// Nix files, justfiles, and `nix`, `nix-*`, or `just` commands, or any command `nix` wraps, inject the nix pack.
 	const nixPack = { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix"]) } };
 	expect(JSON.parse(edit("flake.nix", { session_id: "s-nix-flake" }))).toEqual(nixPack);
 	expect(JSON.parse(edit("nix/shell.nix", { session_id: "s-nix-file" }))).toEqual(nixPack);
 	expect(JSON.parse(edit("Justfile", { session_id: "s-nix-just" }))).toEqual(nixPack);
 	for (const [session_id, command] of [
 		["s-nix-build", "nix build .#quest"],
-		["s-nix-dev", "nix develop --command just check"],
+		["s-nix-dev", "nix develop -c cargo build"],
+		["s-nix-legacy", "nix-shell --run make"],
 		["s-nix-gate", "quest gate just test"],
 	] as const) {
 		expect(JSON.parse(hook({ ...prCall, session_id, tool_input: { command } }, deps))).toEqual(nixPack);
 	}
+	expect(
+		JSON.parse(
+			hook(
+				{ ...prCall, session_id: "s-nix-pr", tool_input: { command: "nix develop --command quest pr list" } },
+				deps,
+			),
+		),
+	).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix", "pr"]) } });
 	expect(hook({ ...prCall, session_id: "s-nix-not", tool_input: { command: "echo just nix" } }, deps)).toBe("");
 	// Resume preserves injected packs; compact resets them so they re-inject on next matching edit.
 	hook({ hook_event_name: "SessionStart", cwd, session_id: "s-packs", source: "resume" }, deps);

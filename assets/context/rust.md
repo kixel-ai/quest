@@ -11,4 +11,4 @@
 - Model each lifecycle as one enum whose variants carry their data, never flags or `Option`s beside it. Mark a state terminal only after its fallible work succeeds (consume `self`, as `finish(self)`), and guard each value with one lock, not two locks or split atomics.
 - Branch on typed error variants, `std::io::ErrorKind`, or documented codes (`raw_os_error()` where an OS API requires errno), never on error message text or `Debug` output.
 - Encode no special cases in values (no `u64::MAX` sentinel or reserved string; use a typed field or separate type). Enforce policy where objects are created instead of adding `allow-*` opt-out flags, and prefer opinionated defaults over config: each config key a consumer needs is a gap to close.
-- Give every `unsafe` block a `// SAFETY:` comment stating the invariant it relies on, and a test exercising the ordering or lifetime rule behind it.
+- Give every `unsafe` block a `// SAFETY:` comment stating the invariant it relies on and, when that invariant is an ordering or lifetime rule, a test exercising it.
