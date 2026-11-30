@@ -506,14 +506,23 @@ test("the home page's numbers and flagged classes are the factory page's, for th
 				.prepare("UPDATE closed_pulls SET reverts = ? WHERE repository_id = ? AND number = ?")
 				.bind(JSON.stringify([1 + int(40)]), EXAMPLE, 1 + int(40))
 				.run();
+		// Each failed run after a pass starts a break.
 		for (let i = 0; i < 8; i++) {
 			const sha = `red-${i}`;
+			const failed = next() > 0.5;
 			await viewsOf(EXAMPLE)
 				.prepare(
 					`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
-					runner_ms, jobs, on_default) VALUES (?, ?, 1, 'ci', 'push', 'main', ?, 'failure', ?, 0, '[]', 1)`,
+					runner_ms, jobs, on_default) VALUES (?, ?, 1, 'ci', 'push', 'main', ?, ?, ?, 0, ?, 1)`,
 				)
-				.bind(EXAMPLE, 900 + i, sha, at())
+				.bind(
+					EXAMPLE,
+					900 + i,
+					sha,
+					failed ? "failure" : "success",
+					at(),
+					JSON.stringify(failed ? [{ conclusion: "failure", failed: true }] : []),
+				)
 				.run();
 			if (next() > 0.5)
 				await viewsOf(EXAMPLE)
