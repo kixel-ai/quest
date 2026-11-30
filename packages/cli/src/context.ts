@@ -66,18 +66,18 @@ const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
 const NIX_EXTS = new Set([".nix", ".just"]);
 const JUSTFILES = new Set(["justfile", ".justfile"]);
 const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
-const PROMPTING_DIR = /(^|\/)(\.claude\/rules|\.claude\/skills|\.agents\/skills|assets\/skills|assets\/context)\//;
+const PROMPTING_DIR = /(^|\/)(\.(claude|agents)\/(rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
 
 /** The context packs relevant to a file path being read, created, or edited. */
-function packsForPath(path: string, found: Set<string>, writing: boolean): void {
-	const norm = path.replaceAll("\\", "/");
+function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: string): void {
+	const norm = (cwd ? resolve(cwd, path) : path).replaceAll("\\", "/");
 	const base = basename(norm);
 	const ext = extname(base).toLowerCase();
 	if (RUST_EXTS.has(ext) || base === "Cargo.toml") found.add("rust");
 	if (TS_EXTS.has(ext) || base === "package.json" || base === "tsconfig.json") found.add("ts");
 	if (UNIFFI_PATH.test(norm)) found.add("uniffi");
 	if (NIX_EXTS.has(ext) || JUSTFILES.has(base.toLowerCase())) found.add("nix");
-	if (writing && (PROMPTING_FILES.has(base) || PROMPTING_DIR.test(norm))) found.add("prompting");
+	if (writing && (PROMPTING_FILES.has(base) || (ext === ".md" && PROMPTING_DIR.test(norm)))) found.add("prompting");
 }
 
 /** The file paths a Read, Write, Edit, MultiEdit, or Codex `apply_patch` call touches, as given. */
@@ -126,10 +126,10 @@ function packsForCommand(command: string, found: Set<string>): void {
 }
 
 /** The context pack names triggered by a `PreToolUse` tool call, in canonical order. */
-export function packsForToolCall(tool: string, input: Record<string, unknown>): string[] {
+export function packsForToolCall(tool: string, input: Record<string, unknown>, cwd?: string): string[] {
 	const found = new Set<string>();
 	const writing = tool !== "Read";
-	for (const path of toolPaths(tool, input)) packsForPath(path, found, writing);
+	for (const path of toolPaths(tool, input)) packsForPath(path, found, writing, cwd);
 	if (tool === "Bash" && typeof input.command === "string") packsForCommand(input.command, found);
 	return CONTEXT_PACKS.filter((pack) => found.has(pack.name)).map((pack) => pack.name);
 }

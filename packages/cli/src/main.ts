@@ -2661,7 +2661,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Quest, so its agents need not run this, and check the rules under its last section, Checked, on " +
 				"each tool call, so the context they add leaves that section out.\n\n" +
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
-				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files, Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
+				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files (edits and writes only for `prompting`), Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
 				"`rule:<name>` prints a standard rule file, named by its path under its rules directory without `.md`: " +
 				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules) and ~/.agents/rules, and in a repository " +
 				"that uses Quest its .claude/rules and .agents/rules, each walked recursively, counting a linked copy once. " +

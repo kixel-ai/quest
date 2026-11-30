@@ -540,13 +540,19 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		["s-edit-review", "REVIEW.md"],
 		["s-edit-skill", "skills/foo/SKILL.md"],
 		["s-edit-rule", ".claude/rules/custom.md"],
+		["s-edit-agents-rule", ".agents/rules/style.md"],
 		["s-edit-asset-skill", "assets/skills/run.md"],
+		["s-edit-asset-audit", "assets/audits/instructions.md"],
 	] as const) {
 		expect(JSON.parse(edit(file, { session_id }))).toEqual({
 			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
 		});
 		expect(edit(file, { session_id })).toBe("");
 	}
+	// Relative edit paths resolve against the hook's working directory before directory matching.
+	expect(JSON.parse(edit("run.md", { session_id: "s-edit-rel-skill", cwd: join(cwd, "assets", "skills") }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
+	});
 	// A UniFFI Rust edit injects only the unseen uniffi pack.
 	expect(JSON.parse(edit("rs/moq-ffi/src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["uniffi"]) },
