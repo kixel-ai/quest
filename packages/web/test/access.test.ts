@@ -830,49 +830,9 @@ describe("outside collaborators", () => {
 		const listing = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("member")}` } });
 		expect(listing.status).toBe(200);
 		github.memberships.set("moq-dev/member", "none");
-		// Once the membership read is due again, with the grants still failing.
-		vi.setSystemTime(NOW + 2 * auth.ACCESS_AGE + 2);
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + auth.ACCESS_RETRY + 2);
 		expect((await ask("moq-dev/closed", token("member"))).status).not.toBe(200);
 		expect((await browser("member").fetch("/list?kind=quest&state=waiting&repo=moq-dev/closed")).status).toBe(302);
-	});
-
-	test("a grant listing that failed never holds back reading their membership again", async () => {
-		github.grantsDown = true;
-		const later = NOW + auth.ACCESS_AGE + 1;
-		vi.setSystemTime(later);
-		await auth.reread(env, IDS.member, later - auth.ACCESS_AGE, later);
-		const retries = () =>
-			env.DB.prepare("SELECT members_retry_at, grants_retry_at FROM people WHERE github_id = ?")
-				.bind(IDS.member)
-				.first();
-		expect(await retries()).toEqual({ members_retry_at: null, grants_retry_at: later + auth.ACCESS_RETRY });
-		// A step that needs a membership read just now reads it, though the grants wait out their retry, unasked.
-		github.memberships.set("moq-dev/member", "none");
-		const listings = () => github.log.filter((call) => call.path.startsWith("/user/installations")).length;
-		const before = listings();
-		expect(await auth.reread(env, IDS.member, later, later + 1, [CLOSED], Access.write)).toBe(false);
-		expect(listings()).toBe(before);
-		const held = await env.DB.prepare("SELECT count(*) AS n FROM org_memberships WHERE github_id = ?")
-			.bind(IDS.member)
-			.first<number>("n");
-		expect(held).toBe(0);
-	});
-
-	test("a membership read that failed is not asked again before its retry, though their grants are", async () => {
-		github.memberships.set("kixel-ai/member", "down");
-		const later = NOW + auth.ACCESS_AGE + 1;
-		vi.setSystemTime(later);
-		await auth.reread(env, IDS.member, later - auth.ACCESS_AGE, later);
-		const asked = () => github.log.filter((call) => call.path.includes("/memberships/member")).length;
-		const listings = () => github.log.filter((call) => call.path.startsWith("/user/installations")).length;
-		const [membersBefore, listingsBefore] = [asked(), listings()];
-		for (const at of [later + 1, later + 2]) await auth.reread(env, IDS.member, at - 1, at);
-		expect(asked()).toBe(membersBefore);
-		expect(listings()).toBeGreaterThan(listingsBefore);
-		// Its retry due, it is asked again.
-		const due = later + auth.ACCESS_RETRY + 1;
-		await auth.reread(env, IDS.member, due - 1, due);
-		expect(asked()).toBeGreaterThan(membersBefore);
 	});
 
 	test("a step that writes or maintains never stands on a fresh read grant beside a stale membership", async () => {

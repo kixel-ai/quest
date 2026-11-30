@@ -30,7 +30,3 @@ CREATE TABLE account_reads (
 -- or Tokens object from before this still advances without reading grants. Only when to read them again: whether a
 -- listing is whole stands on `account_reads`.
 ALTER TABLE people ADD COLUMN grants_at INTEGER;
-
--- When a grant listing that failed is next tried, epoch ms; apart from `members_retry_at`, so a person's own token
--- failing to list grants never holds back the App's read of their memberships.
-ALTER TABLE people ADD COLUMN grants_retry_at INTEGER;

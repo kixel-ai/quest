@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { ACCESS_RETRY, type App, lapse, loadApp, type SignedIn } from "./auth";
+import { ACCESS_RETRY, type App, lapse, loadApp, READ_AT, type SignedIn } from "./auth";
 import { seal, sha256, unseal } from "./crypto";
 import * as github from "./github";
 import { notify } from "./live";
@@ -106,27 +106,15 @@ export class Tokens extends DurableObject<Env> {
 	async #fresh(githubId: number, after: number, now: number, review?: true): Promise<ReviewMembership | null> {
 		// Requests that found it stale together queue here; the first one's read serves the rest.
 		const state = await this.env.DB.prepare(
-			"SELECT members_at, grants_at, members_retry_at, grants_retry_at FROM people WHERE github_id = ?",
+			`SELECT ${READ_AT} AS read_at, members_retry_at FROM people p WHERE github_id = ?`,
 		)
 			.bind(githubId)
-			.first<{
-				members_at: number | null;
-				grants_at: number | null;
-				members_retry_at: number | null;
-				grants_retry_at: number | null;
-			}>();
-		// Memberships and grants each stand on a read since `after` or wait out their own failed read's retry, whoever
-		// asks meanwhile, and only a half that does neither is read, so one failing never holds back reading the other
-		// nor is asked again before its retry.
-		const due = (at: number | null | undefined, retry: number | null | undefined) =>
-			(at ?? 0) <= after && (retry ?? 0) <= now;
-		const halves = {
-			members: due(state?.members_at, state?.members_retry_at),
-			grants: due(state?.grants_at, state?.grants_retry_at),
-		};
-		if (!halves.members && !halves.grants) return null;
+			.first<{ read_at: number | null; members_retry_at: number | null }>();
+		if (state?.read_at != null && state.read_at > after) return null;
+		// A failed read is not asked again until its retry, whoever asks meanwhile.
+		if (state?.members_retry_at != null && state.members_retry_at > now) return null;
 		try {
-			return await this.#members(githubId, now, review, halves);
+			return await this.#members(githubId, now, review);
 		} catch (err) {
 			console.error("reading membership failed:", err);
 			return null;
@@ -144,7 +132,7 @@ export class Tokens extends DurableObject<Env> {
 		});
 	}
 
-	async #members(githubId: number, now: number, review?: true, halves?: members.Halves): Promise<ReviewMembership> {
+	async #members(githubId: number, now: number, review?: true): Promise<ReviewMembership> {
 		const held = () =>
 			this.env.DB.prepare(
 				`SELECT json_array((SELECT json_group_array(json_array(account_id, role)) FROM org_memberships WHERE github_id = ?1),
@@ -154,7 +142,6 @@ export class Tokens extends DurableObject<Env> {
 				.first<string>("held");
 		const before = await held();
 		let refreshed: ReviewMembership;
-		let recorded = false;
 		try {
 			const person = await this.env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
 				.bind(githubId)
@@ -166,7 +153,6 @@ export class Tokens extends DurableObject<Env> {
 				now,
 				() => this.#token(githubId, now),
 				review,
-				halves,
 			);
 			// Store the answers the uploader's budget could still pay for without starting an ordinary read's backoff.
 			const refused = read.failed.flatMap(({ accountId, error }) =>
@@ -174,19 +160,17 @@ export class Tokens extends DurableObject<Env> {
 			);
 			const retryAt = refused.length === 0 ? now + ACCESS_RETRY : null;
 			await this.env.DB.batch(members.record(this.env, githubId, read, now, retryAt));
-			recorded = true;
 			const failures = [...read.failed, ...read.grantsFailed];
 			if (failures.length > 0 && retryAt !== null)
 				throw new AggregateError(
 					failures.map((f) => f.error),
 					`GitHub could not say about ${failures.length} allowed account(s)`,
 				);
-			// An account is answered for only where it holds them or listed their grants in full: a grant there may be stale.
-			const settled = new Set([...read.found.map((m) => m.accountId), ...read.grantsListed]);
-			refreshed = { answered: read.answered.filter((id) => settled.has(id)), refused };
+			// An account whose grants could not be listed is not answered for: a grant there may be stale.
+			const unlisted = new Set(read.grantsFailed.map((f) => f.accountId));
+			refreshed = { answered: read.answered.filter((id) => !unlisted.has(id)), refused };
 		} catch (err) {
-			// A read that was recorded set each half's retry itself, so a grant listing that failed never delays memberships.
-			if (!recorded) await this.env.DB.batch(lapse(this.env, githubId, now));
+			await this.env.DB.batch(lapse(this.env, githubId, now));
 			throw err;
 		}
 		if ((await held()) !== before) await notify(this.env, [githubId]);

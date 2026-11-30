@@ -25,16 +25,8 @@ export interface Grant {
 	level: 1 | 2;
 }
 
-/** Which halves of a person's access a read asks GitHub about; one left out keeps what was last read of it. */
-export interface Halves {
-	members: boolean;
-	grants: boolean;
-}
-
 /** What reading a person's memberships found: each account GitHub answered for on its own, and each it could not. */
 export interface Read {
-	/** The halves GitHub was asked about; one it was not keeps its rows, stamp, and retry as they stand. */
-	halves: Halves;
 	/** The accounts the person belongs to, with their role. */
 	found: Membership[];
 	/** The repositories they were invited to under the allowed accounts they do not belong to, indexed or not. */
@@ -62,7 +54,6 @@ export interface Read {
  * own account it is, as its owner. Each account is settled on its own, so one that cannot be read leaves the others'
  * answers standing. With the person's GitHub `token`, also their grants under each allowed account they are not a
  * member of; with none, as for someone whose sign-in here lapsed, they hold none. Empty for no one this site serves.
- * Only the `halves` asked for are read: without memberships, grants are listed beside the memberships on record.
  */
 export async function lookup(
 	env: Env,
@@ -70,35 +61,10 @@ export async function lookup(
 	now: number,
 	token: () => Promise<string | null>,
 	review?: true,
-	halves: Halves = { members: true, grants: true },
 ): Promise<Read> {
-	const read = halves.members ? await memberships(env, user, now, review) : await recorded(env, user.id);
-	read.halves = halves;
-	if (halves.grants) await grants(env, read, token);
+	const read = await memberships(env, user, now, review);
+	await grants(env, read, token);
 	return read;
-}
-
-/** The memberships on record for the person, standing in for a read of them. */
-async function recorded(env: Env, githubId: number): Promise<Read> {
-	const { results } = await env.DB.prepare("SELECT account_id, role FROM org_memberships WHERE github_id = ?")
-		.bind(githubId)
-		.all<{ account_id: number; role: Membership["role"] }>();
-	const found = results.map((row) => ({ accountId: row.account_id, role: row.role }));
-	return { ...empty(), found };
-}
-
-/** A read that found nothing and asked GitHub about nothing. */
-function empty(): Read {
-	return {
-		halves: { members: false, grants: false },
-		found: [],
-		grants: [],
-		grantsFailed: [],
-		grantsListed: [],
-		failed: [],
-		answered: [],
-		login: null,
-	};
 }
 
 /** Fills in {@link lookup}'s grants, under each allowed account `read` did not find the person a member of. */
@@ -237,7 +203,7 @@ async function memberships(env: Env, user: { id: number; login: string }, now: n
 				if (result.value !== null) found.push(result.value);
 			}
 		}
-		return { ...empty(), found, failed, answered, login };
+		return { found, grants: [], grantsFailed: [], grantsListed: [], failed, answered, login };
 	});
 }
 
@@ -248,7 +214,7 @@ async function memberships(env: Env, user: { id: number; login: string }, now: n
  * say which stand in doubt meanwhile, and whatever GitHub last confirmed more than `MEMBERSHIP_GRACE` ago ends. A null
  * `retryAt` keeps that backoff untouched. An account no longer allowed holds no one. Grants follow the same rule, by the
  * account GitHub listed them under, each account's listing stamped on its own, so neither read's failure holds back what
- * the other said. A half the read left out is not touched.
+ * the other said.
  */
 export function record(
 	env: Env,
@@ -259,37 +225,6 @@ export function record(
 ): D1PreparedStatement[] {
 	const failed = JSON.stringify(read.failed.map((f) => f.accountId));
 	const grantsFailed = JSON.stringify(read.grantsFailed.map((f) => f.accountId));
-	return [
-		...(read.halves.members ? recordMembers(env, githubId, read, now, failed) : []),
-		...(read.halves.grants ? recordGrants(env, githubId, read, now, grantsFailed) : []),
-		env.DB.prepare(
-			`UPDATE people SET login = coalesce(?2, login),
-				members_at = CASE WHEN ?8 AND ?3 = 0 THEN ?4 ELSE members_at END,
-				grants_at = CASE WHEN ?9 AND ?7 = 0 THEN ?4 ELSE grants_at END,
-				members_retry_at = CASE WHEN NOT ?8 THEN members_retry_at WHEN ?3 = 0 THEN NULL
-					ELSE coalesce(?5, members_retry_at) END,
-				members_answered = CASE WHEN NOT ?8 THEN members_answered WHEN ?3 = 0 THEN NULL
-					ELSE coalesce(?6, members_answered) END,
-				grants_retry_at = CASE WHEN NOT ?9 THEN grants_retry_at WHEN ?7 = 0 THEN NULL
-					ELSE coalesce(?5, grants_retry_at) END
-			WHERE github_id = ?1`,
-		).bind(
-			githubId,
-			read.login,
-			read.failed.length,
-			now,
-			retryAt,
-			retryAt === null ? null : JSON.stringify({ retry: retryAt, accounts: read.answered }),
-			read.grantsFailed.length,
-			read.halves.members ? 1 : 0,
-			read.halves.grants ? 1 : 0,
-		),
-		...(read.failed.length + read.grantsFailed.length > 0 ? expire(env, githubId, now) : []),
-	];
-}
-
-/** {@link record}'s statements for the memberships a read found. */
-function recordMembers(env: Env, githubId: number, read: Read, now: number, failed: string): D1PreparedStatement[] {
 	return [
 		env.DB.prepare(
 			`DELETE FROM org_memberships WHERE github_id = ?1 AND (account_id NOT IN (SELECT value FROM json_each(?2))
@@ -303,18 +238,6 @@ function recordMembers(env: Env, githubId: number, read: Read, now: number, fail
 				ON CONFLICT (github_id, account_id) DO UPDATE SET role = ?3, checked_at = ?4`,
 			).bind(githubId, m.accountId, m.role, now),
 		),
-	];
-}
-
-/** {@link record}'s statements for the grants a read listed. */
-function recordGrants(
-	env: Env,
-	githubId: number,
-	read: Read,
-	now: number,
-	grantsFailed: string,
-): D1PreparedStatement[] {
-	return [
 		// Grants under an account whose grants it could not list stand, as its memberships do, and so does when they were
 		// last listed there; the rest are made what it found. An account they belong to now is listed no more, so it
 		// loses its stamp, and one they just left has none until its grants are listed. Only under an account still
@@ -339,5 +262,22 @@ function recordGrants(
 				ON CONFLICT (github_id, account_id) DO UPDATE SET grants_at = ?3`,
 			).bind(githubId, accountId, now),
 		),
+		env.DB.prepare(
+			`UPDATE people SET login = coalesce(?2, login),
+				members_at = CASE WHEN ?3 = 0 THEN ?4 ELSE members_at END,
+				grants_at = CASE WHEN ?7 = 0 THEN ?4 ELSE grants_at END,
+				members_retry_at = CASE WHEN ?3 + ?7 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
+				members_answered = CASE WHEN ?3 + ?7 = 0 THEN NULL ELSE coalesce(?6, members_answered) END
+			WHERE github_id = ?1`,
+		).bind(
+			githubId,
+			read.login,
+			read.failed.length,
+			now,
+			retryAt,
+			retryAt === null ? null : JSON.stringify({ retry: retryAt, accounts: read.answered }),
+			read.grantsFailed.length,
+		),
+		...(read.failed.length + read.grantsFailed.length > 0 ? expire(env, githubId, now) : []),
 	];
 }
