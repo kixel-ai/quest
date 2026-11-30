@@ -2,29 +2,33 @@
 
 ## Goal
 
-Add `POST /host-metrics` ingestion and an authenticated transcript-preference sync endpoint in `packages/web`, derive compact hourly/daily host, command, wait-reason, and cache-savings rollup tables from immutable R2 raw logs (including extracting non-shared `shell[].cpu` and extended `GatedRun` fields from `POST /records` without double-counting historical `shared: true` groups), render distilled Ops/Stats views on `/factory` answering host saturation, unwrapped command compute, wait reasons, and total CPU saved by cache layer, and delete the superseded `quest/m0/insight/host-resource-telemetry.md`.
+Add `POST /host-metrics` ingestion and an authenticated transcript-preference sync endpoint in `packages/web`, derive compact hourly/daily host, command, wait-reason, and cache-savings rollup tables from immutable R2 raw logs, add `groupId` deduplication and exit status to `ShellGroup`/`ShellCall` atomically across `packages/core`, `packages/cli`, and `packages/web` (preserving `shared`'s meaning and deduplicating historical shared CPU cleanly without dropping it), render distilled Ops/Stats views on `/factory` with clearly labeled savings estimates vs raw hit/byte counts, and delete the superseded `quest/m0/insight/host-resource-telemetry.md`.
 
 ## Plan
 
-Decided 2026-11-29 in the [host metrics epic](/quest/m0/host-metrics/README.md): ✅ sequence server ingestion and `/factory` views after [kixel-ai/quest#1057](https://github.com/kixel-ai/quest/pull/1057) (monorepo merge), superseding `quest/m0/insight/host-resource-telemetry.md` so schema, ingestion, and views land atomically in the unified workspace.
+Decided 2026-11-29 in the [host metrics epic](/quest/m0/host-metrics/README.md): ✅ sequence server ingestion, `SessionRecord` shell wire updates, preference sync, and `/factory` views after [kixel-ai/quest#1057](https://github.com/kixel-ai/quest/pull/1057) (monorepo merge), superseding `quest/m0/insight/host-resource-telemetry.md` so schema, CLI, ingestion, and views land atomically in the unified workspace.
 
 Implementation guidance (agent's choices, revisit if needed):
 
 - **Ingestion and raw log (`packages/web/src/`):**
   - Add `POST /host-metrics` validating payloads with `parseHostMetrics` from `packages/core`, authenticating with the existing bearer token (attributed to `sender` + `host`), appending raw JSON entries to the immutable R2 `posts` log, and deriving compact hourly/daily rollup rows (no unbounded raw JSON scans on page load). Survives `just rebuild`.
-  - Update `POST /records` derivation and `just rebuild` to extract:
-    - Extended `GatedRun` fields (`waitReason`, `peakMemBytes`, `io*`, `psi*`, `exit`, `task`, `crate`, `topPrograms`) across sessions and non-agent `host-runs`,
-    - Non-shared `shell[].cpu` (excluding historical `shared: true` groups from attributed CPU totals and counting deduplicated `groupId` groups once).
-  - Add an authenticated preference-sync route (e.g., `POST /tokens/preferences`) and wire `quest setup --transcripts/--no-transcripts` in `packages/cli` to update the active token's transcript consent on the server in place without requiring a fresh device login.
+  - Feed **all** `HostMetricsUpload.gateRuns` (both agent and non-agent CI/land/manual runs) and `admitWaits` during `POST /host-metrics` ingestion and `just rebuild` into the unified command and wait-reason rollups, joining agent `gateRuns` to sessions/PRs by `(harness, session)` when present.
+  - Add `groupId` to `ShellGroup` (deterministic hash of cgroup path + group start, leaving `shared: boolean`'s existing meaning unchanged) and `exit` to `ShellCall` across `packages/core`, `packages/cli`, and `packages/web` atomically (deploying the Worker parser before releasing the CLI). During `POST /records` derivation and `just rebuild`:
+    - Count `shell[].cpu` once per `groupId` on new records.
+    - For historical records predating `groupId` that carry `shared: true`, deduplicate overlapping copies by `(repository, start, end, cpu)` across sessions in the same parent/child tree (or report remaining unattributed shared CPU in its own bucket) rather than silently dropping all historical shared CPU to zero.
+  - Add an authenticated preference-sync route (e.g., `POST /tokens/preferences`) and wire `quest setup --transcripts` / `--no-transcripts` in `packages/cli` to update the active token's transcript consent on the server in place. After a successful sync:
+    - Update `login.json[url].transcripts` to match the confirmed server state.
+    - When enabling `transcripts: true`, delete the cached refusal marker `$XDG_STATE_HOME/quest/records/transcripts-refused/<digest(url\0token)>` so `sendTranscripts` resumes immediately instead of staying suppressed after a prior 403.
 - **Distilled `/factory` views (`packages/web/src/factory.tsx`):**
-  - **Host health & saturation:** per-host CPU %, cgroup workload group shares (`agents`, `gated`, `ci`, `land`, `nix`, `t3`, `other`), RAM/swap/OOM headroom, PSI stalls (`cpu`/`mem`/`io`), disk free + cache sizes, network RX/TX bytes, and saturation alerts, normalized by hardware spec (`HostSpec`), with per-host drill-downs.
-  - **Compute & waits by command:** unwrapped command, `quest.toml` task/crate, `just` recipe, and leaf binary (`topPrograms`) CPU-hours, peak RAM, failure waste, and `gate-queue` / `agent-admit` wait time broken down by `waitReason` (`load` vs `memory` vs `queue`).
-  - **Setup CPU & cost savings:** CPU-hours, wall-hours, and estimated dollar/quota savings by layer (`quest run` local/remote task cache, diff-based path skipping, `mbx-cache`, Nix/`harmonia` cache, prompt cache from `cacheRead`, and `/forge` index hits) alongside total spend per merged PR.
+  - **Host health & saturation:** per-host CPU %, cgroup workload group shares (`land`, `ci`, `gated`, `agents`, `nix`, `other`), RAM/swap/OOM headroom, PSI stalls (`cpu`/`mem`/`io`), disk free + cache sizes, network overlay vs physical RX/TX bytes, and saturation alerts, normalized by hardware spec (`HostSpec`), with per-host drill-downs.
+  - **Compute & waits by command:** unwrapped command, `quest.toml` task/crate, and `justfile` recipe CPU-hours, peak RAM, I/O, PSI, failure waste, and `gate-queue` / `agent-admit` wait time broken down by `waitReason` (`load` vs `memory` vs `queue`), covering both agent and non-agent runs.
+  - **Setup CPU & cost savings (clearly labeled):**
+    - **Baseline-estimated CPU/wall savings** (explicitly labeled as estimates): `quest run` local hits (from this host's prior run), `quest run` remote hits (from the producing host's prior run), and diff-skipped tasks (from historical task median on the same OS/arch), plus prompt-cache dollar savings derived from `cacheRead`.
+    - **Raw hit and byte counts** (never fabricated into CPU-hours where no time baseline exists): configured `mbx-cache` action hits/misses/blobs, Nix/substituter path hits and bytes downloaded, and `/forge` index hits vs GitHub fallbacks.
 - **Cleanup:**
   - Delete `quest/m0/insight/host-resource-telemetry.md` (fully superseded by this epic).
-  - Note in PR `## Follow-ups` for `kixel-ai/dotfiles`: switch the weekly `host-tune` loop to `kixel.quest`'s host rollups and retire the local `below` recorder once live data is verified.
 
-Tests: `POST /host-metrics` validates, stores in R2, derives hourly/daily rollups, and survives `just rebuild`; `POST /records` extracts non-shared `shell[].cpu` and extended `GatedRun` fields while excluding historical `shared: true` duplicates; `POST /tokens/preferences` syncs transcript consent on the active token; `/factory` renders host saturation, command/wait-reason breakdowns, and cache CPU-savings views without scanning raw session JSON at render time; `quest check` passes with `host-resource-telemetry.md` removed.
+Tests: `POST /host-metrics` validates, stores in R2, derives hourly/daily host, command (`gateRuns` + `admitWaits`), and cache-savings rollups, and survives `just rebuild`; `POST /records` deduplicates new `ShellGroup.groupId` CPU without altering `shared` semantics and preserves historical `shared: true` CPU via deduplication rather than dropping it; `POST /tokens/preferences` syncs transcript consent on the active token, updates `login.json`, and clears any cached `transcripts-refused` marker when re-enabling; `/factory` renders host saturation, command/wait-reason breakdowns (including non-agent `gateRuns`), and clearly labeled estimated savings vs raw hit/byte counts without scanning raw session JSON at render time; `quest check` passes with `host-resource-telemetry.md` removed.
 
 ## Waiting
 
