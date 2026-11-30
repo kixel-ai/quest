@@ -2798,7 +2798,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
 are read from the transcript on this host, and only their names and times
-leave it; the decisions posted beside it carry each question's header and first line and its option labels only for a person who agreed to upload transcripts and whose transcripts Kixel Quest still takes. The split's notes are lines a model wrote, told to name no one and
+leave it, as no question's words or option labels leave it with the decisions posted beside it. The split's notes are lines a model wrote, told to name no one and
 quote no message.
 
 Records go to [Kixel Quest](https://kixel.quest), the same one the
@@ -2881,9 +2881,10 @@ answered (the session's one PR where it ran detached, none on a branch heading n
 GitHub's record of the body's edits, with the prompts the session had asked on that PR. Its `rulesVersion` is the
 version of the `quest` whose stop hook queued the session, `unknown` for a stop queued before quest recorded it.
 These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
-rewrites none of them. The question's header and first line and the recommended and picked option labels go only
-for a person who agreed to upload transcripts at `quest login` and whose transcripts Kixel Quest still takes;
-otherwise the title is the category, and a typed answer's words never leave the host. A forked Codex session
+rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
+the category, and the recommended and picked labels are left empty. A pass reads GitHub's body history only for
+decisions not yet kept, and when that read fails, it sends them with their PRs' current bodies and says so, so the
+stored records are never sent again. A forked Codex session
 leaves out the answers it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
 as a failed upload does, sending records and decisions again. Any other refusal, a token refusal included, or a
 transcript quest cannot read for decisions, drops them and is said once, without holding back the records or

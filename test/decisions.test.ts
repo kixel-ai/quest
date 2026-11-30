@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../src/core";
-import { askedDecisions, decisionRows, firstSent, sessionAnswers, wilson, withoutText } from "../src/cli/decisions";
+import { askedDecisions, decisionRows, firstSent, sessionAnswers, wilson } from "../src/cli/decisions";
 import type { Pull, Session } from "../src/cli/usage";
 import { tempDir } from "./fixture";
 
@@ -189,11 +189,11 @@ describe("askedDecisions", () => {
 				...base,
 				index: 1,
 				at: "2026-11-06T09:02:30.000Z",
-				title: "Store: Which store keeps the log?",
+				title: "scope question",
 				actor,
 				category: "scope",
-				recommended: "R2",
-				picked: "R2",
+				recommended: null,
+				picked: null,
 				answer: "agreed",
 				load: { prompts: 1, waiting: 2, answerMs: 90_000 },
 				rulesVersion: "v1",
@@ -202,10 +202,10 @@ describe("askedDecisions", () => {
 				...base,
 				index: 2,
 				at: "2026-11-06T09:02:30.000Z",
-				title: "Wire: Which wire shape?",
+				title: "public-api question",
 				actor,
 				category: "public-api",
-				recommended: "JSON",
+				recommended: null,
 				picked: null,
 				answer: "override",
 				load: { prompts: 2, waiting: 2, answerMs: 90_000 },
@@ -215,11 +215,11 @@ describe("askedDecisions", () => {
 				...base,
 				index: 3,
 				at: "2026-11-06T09:06:05.000Z",
-				title: "Pick: Pick #7?",
+				title: "merge-pick question",
 				actor,
 				category: "merge-pick",
-				recommended: "/quest-merge",
-				picked: "/quest-advice",
+				recommended: null,
+				picked: null,
 				answer: "other-option",
 				load: { prompts: 3, waiting: 2, answerMs: 5_000 },
 				rulesVersion: "v1",
@@ -247,10 +247,10 @@ describe("askedDecisions", () => {
 				{ "Which hosts?": "linux, macos", "Keep the follow-up?": "Explain it first", "Which name?": "b" },
 			),
 		);
-		expect(read([path]).map((d) => [d.category, d.recommended, d.picked, d.answer])).toEqual([
-			["plan", "linux, macos", "linux, macos", "agreed"],
-			["plan", "Keep", "Explain it first", null],
-			["plan", null, "b", null],
+		expect(read([path]).map((d) => [d.category, d.answer])).toEqual([
+			["plan", "agreed"],
+			["plan", null],
+			["plan", null],
 		]);
 	});
 
@@ -439,14 +439,15 @@ test("firstSent keeps each decision's PR, load, arm, and rules as first sent", (
 	expect(firstSent(resend, dir, false)).toEqual(resent);
 });
 
-test("withoutText keeps only the category and how the answer compared", () => {
+test("no question words or option labels leave the host, only the category and how the answer compared", () => {
 	const path = transcript(
 		...asked("q", "2026-11-06T09:01:00Z", 1_000, [question("Rotate key sk-1?", "Key", ["Yes (Recommended)"])], {
 			"Rotate key sk-1?": "Yes",
 		}),
 	);
-	const [plain] = withoutText(read([path]));
+	const [plain] = read([path]);
 	expect(plain).toMatchObject({ title: "scope question", recommended: null, picked: null, answer: "agreed" });
+	expect(JSON.stringify(plain)).not.toContain("sk-1");
 	expect(parseDecisions({ decisions: [plain!] }).decisions).toHaveLength(1);
 });
 

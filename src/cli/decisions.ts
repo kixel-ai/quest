@@ -119,7 +119,6 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 		const body = number === null ? null : bodyAt(number, pulls, history, end);
 		const writer = WRITING.includes(record.role) && body !== null ? armOf(body, model) : null;
 		prompts.set(number, (prompts.get(number) ?? 0) + 1);
-		const recommended = a.recommended.map(label);
 		const picked = pickedOptions(a);
 		return {
 			repository,
@@ -127,7 +126,8 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 			session: session.id!,
 			index: i + 1,
 			at: a.time,
-			title: title(a),
+			// Only what a decision was about leaves the host, never the question's words or its option labels.
+			title: `${category(a)} question`,
 			actor: {
 				role: record.role,
 				harness: session.harness,
@@ -138,9 +138,8 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 			},
 			category: category(a),
 			surfaced: true,
-			recommended: recommended.length ? recommended.join(", ") : null,
-			// A typed answer is the person's own words, which stay on this host; its answer still says it was typed.
-			picked: picked.every((p) => isOption(a, p)) ? picked.map(label).join(", ") || null : null,
+			recommended: null,
+			picked: null,
 			answer: answerOf(a, picked),
 			outcome: null,
 			load: {
@@ -283,6 +282,10 @@ interface FirstSent {
 	rulesVersion: string;
 }
 
+/** Where the first-sent context of `decision`'s session is kept. */
+const firstSentPath = (dir: string, decision: DecisionRecord) =>
+	join(dir, `${digest(JSON.stringify([decision.repository, decision.actor.harness, decision.session]))}.json`);
+
 /** Days a session's first-sent context is kept untouched, beyond which a resend reads it afresh. */
 const KEEP_DAYS = 90;
 
@@ -296,7 +299,7 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolean): DecisionRecord[] {
 	const first = decisions[0];
 	if (!first) return decisions;
-	const path = join(dir, `${digest(JSON.stringify([first.repository, first.actor.harness, first.session]))}.json`);
+	const path = firstSentPath(dir, first);
 	let kept: Record<string, FirstSent> = {};
 	try {
 		kept = JSON.parse(readFileSync(path, "utf8")) as Record<string, FirstSent>;
@@ -349,12 +352,16 @@ export function pruneFirstSent(dir: string, now: number): void {
 	}
 }
 
-/**
- * `decisions` as a host whose person did not agree to upload transcripts sends them: the question's words and option
- * labels stay on this host, and only its category and how the answer compared with the recommendation leave it.
- */
-export const withoutText = (decisions: DecisionRecord[]): DecisionRecord[] =>
-	decisions.map((d) => ({ ...d, title: `${d.category} question`, recommended: null, picked: null }));
+/** Those of `decisions`, one session's, that `firstSent` keeps nothing for in `dir` yet. */
+export function unsent(decisions: DecisionRecord[], dir: string): DecisionRecord[] {
+	const first = decisions[0];
+	if (!first) return [];
+	let kept: Record<string, FirstSent> = {};
+	try {
+		kept = JSON.parse(readFileSync(firstSentPath(dir, first), "utf8")) as Record<string, FirstSent>;
+	} catch {}
+	return decisions.filter((d) => !kept[d.index]);
+}
 
 /** An option's label without the `(Recommended)` mark, so a pick and its recommendation compare alike. */
 const label = (option: string) => option.replace(RECOMMENDED, "").trim();
@@ -385,20 +392,6 @@ function answerOf(a: Answer, picked: string[]): DecisionAnswer | null {
 	const chosen = new Set(picked.map(label));
 	const recommended = new Set(a.recommended.map(label));
 	return chosen.size === recommended.size && [...chosen].every((p) => recommended.has(p)) ? "agreed" : "other-option";
-}
-
-/** The longest title kept, so a long question stays one readable line. */
-const TITLE = 200;
-
-/** One line naming the question: its header and its first line. */
-function title(a: Answer): string {
-	const first =
-		a.question
-			.split(/\r?\n/)
-			.find((line) => line.trim() !== "")
-			?.trim() ?? a.question.trim();
-	const text = a.header ? `${a.header}: ${first}` : first;
-	return text.length > TITLE ? `${text.slice(0, TITLE - 1)}…` : text || "(no question text)";
 }
 
 /** The skills whose dialogs offer to accept a review's open findings, as the review checkpoint does. */

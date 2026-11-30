@@ -1663,15 +1663,15 @@ test("the sender posts each session's asked decisions after its records, retryin
 					number: 7,
 					session: "s1",
 					index: 1,
-					title: "Store: Which store?",
+					title: "scope question",
 					actor: expect.objectContaining({
 						role: "implementing",
 						harness: "claude",
 						model: "m",
 						effort: "high",
 					}),
-					recommended: "R2",
-					picked: "R2",
+					recommended: null,
+					picked: null,
 					answer: "agreed",
 					load: { prompts: 1, waiting: 0, answerMs: 60_000 },
 					// The quest that queued the stop names the rules.
@@ -1683,37 +1683,30 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toEqual([]);
 });
 
-test("a host that did not agree to upload transcripts sends no question words or labels", async () => {
+test("a failed read of the PRs' body history never sends the records again", async () => {
 	const env = home();
-	queue(stopped(checkout()), env);
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	const root = checkout();
+	queue(stopped(root), env);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	const github = deps.github;
+	deps.github = () => {
+		const base = github();
+		return {
+			...base,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) =>
+				new URL(String(input)).pathname === "/graphql"
+					? new Response("", { status: 422 })
+					: (base.fetch as typeof fetch)(input, init)) as typeof fetch,
+		};
+	};
 	const posts = decisionsAnswer(deps, [{ refused: [] }]);
-	await sendPass(deps);
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
+	expect(uploads).toHaveLength(1);
 	expect(posts[0]!.body).toEqual({
-		decisions: [
-			expect.objectContaining({ title: "scope question", recommended: null, picked: null, answer: "agreed" }),
-		],
+		decisions: [expect.objectContaining({ number: 7, load: expect.objectContaining({ waiting: 0 }) })],
 	});
-});
-
-test("once Kixel Quest refuses this person's transcripts, decisions go without their words too", async () => {
-	const env = home();
-	saveLogin(URL_, { token: "secret", transcripts: true }, env);
-	queue(stopped(checkout()), env);
-	const { deps } = sender(
-		env,
-		200,
-		[session("s1", "quest/m0/a", { files: [askedTranscript()] })],
-		undefined,
-		[],
-		["acme/proj"],
-		403,
-	);
-	const posts = decisionsAnswer(deps, [{ refused: [] }]);
-	await sendPass(deps);
-	expect(posts[0]!.body).toEqual({
-		decisions: [expect.objectContaining({ title: "scope question", recommended: null, picked: null })],
-	});
+	expect(pending(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices.join("\n")).toContain("GitHub's body history failed");
 });
 
 test("decisions never hold back records or refuse the token: what they fail on is said once and dropped", async () => {
