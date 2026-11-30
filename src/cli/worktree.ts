@@ -374,7 +374,7 @@ export function derivedDefaults(main: string): { reserve: number; scratch: strin
  * rename, which fails while a non-empty lock exists. A dead owner's lock is reclaimed by unlinking
  * that exact owner file, so a reclaimer can never remove a lock some later owner took.
  */
-function acquire(lock: string): string {
+export function acquire(lock: string): string {
 	const token = randomUUID();
 	const staging = `${lock}.${token}`;
 	mkdirSync(staging, { mode: 0o700 });
@@ -430,7 +430,7 @@ function acquire(lock: string): string {
 		rmSync(staging, { recursive: true, force: true });
 	}
 }
-function unlock(lock: string, token: string): void {
+export function unlock(lock: string, token: string): void {
 	unlinkSync(join(lock, `${token}.json`));
 	try {
 		rmdirSync(lock);

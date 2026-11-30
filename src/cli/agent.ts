@@ -41,7 +41,7 @@ import { LIMIT } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
 import { questScope } from "./supervise";
 import { MARKER } from "./tracked";
-import { Worktrees, save } from "./worktree";
+import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
 
 export const HARNESSES = ["claude", "codex"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
@@ -733,7 +733,8 @@ async function stopRuns(dir: string, worktree: string | undefined, deps: AgentDe
 	for (const run of runs(dir, worktree)) {
 		const runner = load<Runner>(join(run, "runner"));
 		if (runner === undefined || runState(run) !== "running") continue;
-		writeFileSync(join(run, "stop"), "");
+		// Names this stop, so a wait that sees the runner die first leaves the outcome to it.
+		save(join(run, "stop"), runnerOf(process.pid));
 		// A run whose agent already reported has printed its outcome and only saves its exit.
 		if (!read(join(run, "out")).includes("outcome ")) {
 			queued = true;
@@ -953,22 +954,19 @@ export function startAgent(
 
 /**
  * Hold the worktree's launch lock in `parent` until the returned release, so of two concurrent starts only one
- * queues a turn. A lock whose holder died is taken over.
+ * queues a turn. It is the worktree registry's lock, which reclaims a dead holder's lock without ever removing a
+ * later holder's.
  */
 function reserve(parent: string, worktree: string): () => void {
 	const lock = join(parent, `.${digest(worktree)}.lock`);
-	for (let attempt = 0; ; attempt++) {
-		try {
-			writeFileSync(lock, JSON.stringify(runnerOf(process.pid)), { flag: "wx", mode: 0o600 });
-			return () => rmSync(lock, { force: true });
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		}
-		const holder = load<Runner>(lock);
-		if (attempt > 0 || (holder !== undefined && lives(holder, lock)))
-			throw new Error(`an agent is already starting in ${worktree}`);
-		rmSync(lock, { force: true });
+	let token: string;
+	try {
+		token = acquire(lock);
+	} catch (error) {
+		if (error instanceof Busy) throw new Error(`an agent is already starting in ${worktree}`);
+		throw error;
 	}
+	return () => unlock(lock, token);
 }
 
 /** Retire the worktree's last run and queue the turn, under the launch lock. */
@@ -1113,7 +1111,16 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 			bound = { runner: current.runner, live: lives(current.runner, current.path) };
 		const running =
 			bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
-		if (!running) return report(exit());
+		if (!running) {
+			const ended = exit();
+			if (ended !== undefined) return report(ended);
+			// Start may have handed the run to the detached runner since the read, or a stop may still be recording
+			// the outcome of a runner it killed: either way the turn is not lost yet.
+			const latest = attempt("runner", json<Runner>);
+			const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
+			const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
+			if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
+		}
 		await sleep(POLL_MS);
 	}
 }
