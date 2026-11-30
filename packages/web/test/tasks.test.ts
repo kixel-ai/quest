@@ -95,7 +95,9 @@ const PRIVATE_JOB = {
 	repository_visibility: "private",
 };
 
-const tokens: Record<number, string> = { [MEMBER]: "member-token", [OUTSIDER]: "outsider-token" };
+const MEMBER_TOKEN = "member-token";
+const OUTSIDER_TOKEN = "outsider-token";
+const tokens: Record<number, string> = { [MEMBER]: MEMBER_TOKEN, [OUTSIDER]: OUTSIDER_TOKEN };
 
 const DIGEST_A = "a".repeat(64);
 const DIGEST_B = "b".repeat(64);
@@ -257,8 +259,8 @@ describe("writes", () => {
 		]);
 
 		const before = requests.length;
-		expect((await upload(bearer(tokens[MEMBER]!), DIGEST_A, pass("test", null), "moq-dev/closed")).status).toBe(403);
-		expect((await upload(bearer(tokens[MEMBER]!), DIGEST_A, pass("test", null))).status).toBe(403);
+		expect((await upload(bearer(MEMBER_TOKEN), DIGEST_A, pass("test", null), "moq-dev/closed")).status).toBe(403);
+		expect((await upload(bearer(MEMBER_TOKEN), DIGEST_A, pass("test", null))).status).toBe(403);
 		expect((await upload(null, DIGEST_A, pass("test", null))).status).toBe(401);
 		// The runner's hash is no token: only the token whose hash the Worker holds is the runner's.
 		const hash = env.TASKS_RUNNER_TOKEN_SHA256;
@@ -299,7 +301,7 @@ describe("reads", () => {
 			{ task: "test", crate: null, digest: DIGEST_A },
 			{ task: "test", crate: null, digest: DIGEST_B },
 		];
-		for (const auth of [bearer(tokens[MEMBER]!), bearer(RUNNER), await job(PRIVATE_JOB)]) {
+		for (const auth of [bearer(MEMBER_TOKEN), bearer(RUNNER), await job(PRIVATE_JOB)]) {
 			const res = await lookup(auth, units, "moq-dev/closed");
 			expect(res.status).toBe(200);
 			expect(await res.json()).toEqual({ results: [pass("test", null), null] });
@@ -308,7 +310,7 @@ describe("reads", () => {
 
 		// To anyone else, it is no repository at all.
 		requests = [];
-		for (const auth of [null, bearer(tokens[OUTSIDER]!)]) {
+		for (const auth of [null, bearer(OUTSIDER_TOKEN)]) {
 			const res = await lookup(auth, units, "moq-dev/closed");
 			expect(res.status).toBe(404);
 			const unknown = await lookup(auth, units, "moq-dev/nothing");
@@ -317,7 +319,7 @@ describe("reads", () => {
 			});
 		}
 		// The member's own account's repositories only.
-		expect((await lookup(bearer(tokens[MEMBER]!), units, "kixel-ai/secret")).status).toBe(404);
+		expect((await lookup(bearer(MEMBER_TOKEN), units, "kixel-ai/secret")).status).toBe(404);
 		expect(requests).toEqual([]);
 	});
 
