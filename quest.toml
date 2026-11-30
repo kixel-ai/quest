@@ -13,8 +13,8 @@ tier = "gate"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 run = """
 bun run prettier --cache --check .
-shfmt -d scripts/*.sh
-nixfmt --check flake.nix nix/*.nix
+git ls-files -z '*.sh' .envrc | xargs -0 shfmt -d
+git ls-files -z '*.nix' | xargs -0 nixfmt --check
 """
 
 [tasks.tsc]
