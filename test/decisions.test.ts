@@ -460,7 +460,7 @@ test("wilson gives the 95% score interval, none without trials", () => {
 	expect(wilson(0, 5)!.low).toBeCloseTo(0, 10);
 });
 
-test("decisionRows groups by rules, category, and asker, counting answers, PRs, and the median wait", () => {
+test("decisionRows groups by rules, category, and asker, counting answers, PRs, escapes, and the median wait", () => {
 	const decision = (index: number, extra: Partial<DecisionRecord>): DecisionRecord => ({
 		repository: "acme/proj",
 		number: 7,
@@ -480,14 +480,22 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 		rulesVersion: "v1",
 		...extra,
 	});
-	const rows = decisionRows([
-		decision(1, {}),
-		decision(2, { answer: "other-option", number: 8 }),
-		decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
-		decision(4, { answer: "override", number: null }),
-		decision(5, { category: "merge-pick" }),
-		decision(6, { rulesVersion: "v2" }),
-	]);
+	// #7 escaped its first week; #8 is merged too recently to judge.
+	const rows = decisionRows(
+		[
+			decision(1, {}),
+			decision(2, { answer: "other-option", number: 8 }),
+			decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
+			decision(4, { answer: "override", number: null }),
+			decision(5, { category: "merge-pick", number: 9 }),
+			decision(6, { rulesVersion: "v2" }),
+		],
+		new Map([
+			[7, true],
+			[8, null],
+			[9, false],
+		]),
+	);
 	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.pulls, r.answered, r.agreed])).toEqual([
 		["v1", "merge-pick", 1, 1, 1, 1],
 		["v1", "scope", 4, 2, 3, 1],
@@ -495,4 +503,10 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 	]);
 	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
 	expect(rows[1]!.agreement).toEqual(wilson(1, 3));
+	expect(rows.map((r) => [r.judged, r.escaped])).toEqual([
+		[1, 0],
+		[2, 2],
+		[1, 1],
+	]);
+	expect(rows[1]!.escape).toEqual(wilson(2, 2));
 });

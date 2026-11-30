@@ -1575,6 +1575,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				only: narrowed ? new Set(byNumber.keys()) : null,
 				unread: unreadDecisions,
 			}),
+			new Map(allRows.map((row) => [row.number, row.escaped[7]])),
 		);
 		if (!narrowed) {
 			unattributed = { sessions: left.length, ...zero() };
@@ -1966,7 +1967,7 @@ export function usageLines(report: Usage): string[] {
 	if (report.decisions.length)
 		lines.push(
 			"",
-			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation:",
+			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of those on PRs merged a week or more that a fix opened within 7 days names under ## Caused by:",
 			...table(
 				report.decisions.map((d) => [
 					" ",
@@ -1983,6 +1984,10 @@ export function usageLines(report: Usage): string[] {
 							: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
 					}, ${d.otherOption} other option, ${d.override} overridden; median answer ${
 						d.medianAnswerMs === null ? "-" : duration(d.medianAnswerMs)
+					}; escaped ${d.escaped}/${d.judged}${
+						d.escape === null
+							? ""
+							: ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
 					}`,
 				]),
 			),
