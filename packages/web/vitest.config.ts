@@ -1,12 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { unstable_readConfig } from "wrangler";
 // Two projects: test/unit/ runs in Node, for code that needs no binding, and the rest in workerd against a local D1
 // with the real migrations. A test that imports `cloudflare:test` fails to load in test/unit/, so none lands there by
 // mistake, and `cloudflare:workers` loads there as test/unit/workers.ts, which fails whatever uses it. Each workerd
 // test file costs a workerd start, and each of its tests the file's setup, so a test that needs no binding belongs in
 // test/unit/.
 export default defineConfig(async () => {
+	const config = fileURLToPath(new URL("./wrangler.jsonc", import.meta.url));
+	const organization = unstable_readConfig({ config }).vars.GITHUB_ORG;
+	if (typeof organization !== "string" || !organization) throw new Error("wrangler.jsonc requires GITHUB_ORG");
 	const migrations = await readD1Migrations(fileURLToPath(new URL("./migrations", import.meta.url)));
 	return {
 		envDir: false,
@@ -50,7 +54,7 @@ export default defineConfig(async () => {
 							// workerd's verbose log prints every error leaving a Durable Object method as "Uncaught (in
 							// promise)", even when its caller handles it. A truly unhandled rejection still fails the run.
 							verbose: false,
-							wrangler: { configPath: "./wrangler.jsonc" },
+							wrangler: { configPath: config },
 							miniflare: {
 								// Every test runs at the same faked instant, and nothing can empty the Cache API between
 								// tests, so a report kept under that instant would outlive its test. A test that needs one
@@ -59,7 +63,7 @@ export default defineConfig(async () => {
 								// Fixed test bindings override local .env and .dev.vars values.
 								bindings: {
 									TEST_MIGRATIONS: migrations,
-									GITHUB_ORG: "kixel-ai",
+									GITHUB_ORG: organization,
 									TOKEN_KEY: btoa("test-key-test-key-test-key-test!"),
 									ALERT_WEBHOOK: "https://discord.test/api/webhooks/1/alert",
 									// Test-only B2 keys, each naming itself, and Nix signing keys made for these tests.
