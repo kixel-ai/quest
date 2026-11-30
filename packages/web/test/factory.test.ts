@@ -417,31 +417,41 @@ test("the index's history of a repository begins when it starts indexing it", as
 	);
 });
 
-test("a run attempt the index failed to read leaves its period without the history of runs", async () => {
+test("a run attempt the index failed to read leaves every period it spans without the history of runs", async () => {
 	await indexed(EXAMPLE, NOW - 30 * DAY);
-	// Given up on, last updated in the week before.
+	const days = (n: 1 | 7, at = NOW) => factory.report(env, ALICE, { days: n, repository: null }, at);
+	// Given up on, from its start the day before yesterday until GitHub last updated it yesterday.
 	await index()
 		.prepare(
-			`INSERT INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at)
-			VALUES (5, 1, 'main', 'ci', 1, 'GitHub failed', ?, 'completed', 'failure', ?)`,
+			`INSERT INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at,
+			started_at) VALUES (5, 1, 'main', 'ci', 1, 'GitHub failed', ?, 'completed', 'failure', ?, ?)`,
 		)
-		.bind(NOW - 8 * DAY, iso(NOW - 9 * DAY))
+		.bind(NOW - 1, iso(NOW - 23 * 60 * 60 * 1000), iso(NOW - 25 * 60 * 60 * 1000))
 		.run();
-	const report = await factory.report(env, ALICE, WEEK, NOW);
-	expect(report.shipped.history).toBe(true);
-	expect(report.broke.history).toBe(false);
-	expect(report.cost.find((row) => row.id === "runner")?.history).toBe(false);
-	expect(report.cost.find((row) => row.id === "price")?.history).toBe(true);
-	// The day before holds no unread attempt.
-	expect((await factory.report(env, ALICE, { days: 1, repository: null }, NOW)).broke.history).toBe(true);
-	// Nor does a week whose read is failing still, once its first failure falls outside it.
+	const day = await days(1);
+	expect(day.shipped.history).toBe(true);
+	expect(day.broke.history).toBe(false);
+	expect(day.cost.find((row) => row.id === "runner")?.history).toBe(false);
+	expect(day.cost.find((row) => row.id === "price")?.history).toBe(true);
+	// The week before ended before it began.
+	expect((await days(7)).broke.history).toBe(true);
+	// With no start known, it reaches back as far as a run can last.
+	await index().prepare("UPDATE run_unread SET started_at = NULL").run();
+	expect((await days(7)).broke.history).toBe(false);
+
+	// A read failing still spans from its attempt's start, as last seen, to its first failure.
 	await index().prepare("DELETE FROM run_unread").run();
+	const known = {
+		branch: "main",
+		workflow: "ci",
+		seen: { status: "completed", conclusion: null, updated: "", started: iso(NOW - 4 * DAY) },
+	};
 	await index()
-		.prepare("INSERT INTO run_reads (key, read, due, failed_at) VALUES ('k', '{}', ?, ?)")
-		.bind(NOW + DAY, NOW - 3 * DAY)
+		.prepare("INSERT INTO run_reads (key, read, due, failed_at, known) VALUES ('k', '{}', ?, ?, ?)")
+		.bind(NOW + DAY, NOW - 3 * DAY, JSON.stringify(known))
 		.run();
-	expect((await factory.report(env, ALICE, WEEK, NOW)).broke.history).toBe(true);
-	expect((await factory.report(env, ALICE, { days: 7, repository: null }, NOW + 5 * DAY)).broke.history).toBe(false);
+	expect((await days(7)).broke.history).toBe(true);
+	expect((await days(7, NOW + 5 * DAY)).broke.history).toBe(false);
 });
 
 test("a period after a lone backfilled row, which the index never read, has no history to compare", async () => {

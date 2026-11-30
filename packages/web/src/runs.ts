@@ -350,7 +350,7 @@ export class Reads {
 		// What it learnt then, which a retry that fails before learning anything gives up with.
 		this.#storage.sql.exec(
 			`UPDATE run_reads SET known = (SELECT json_object('branch', branch, 'event', event, 'workflow', workflow,
-				'seen', json_object('status', status, 'conclusion', conclusion, 'updated', updated_at))
+				'seen', json_object('status', status, 'conclusion', conclusion, 'updated', updated_at, 'started', started_at))
 				FROM run_unread WHERE run_id = ?1 AND attempt = ?2) WHERE key = ?3`,
 			run,
 			attempt,
@@ -444,8 +444,8 @@ export class Reads {
 			(!event || event === "schedule") &&
 			(this.#indexedSchedule(repository, { id: what.id }) ?? branch === defaultBranch);
 		this.#storage.sql.exec(
-			`INSERT OR REPLACE INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at, event, cleared)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+			`INSERT OR REPLACE INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at, event, started_at, cleared)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 			what.id,
 			what.attempt,
 			branch,
@@ -457,6 +457,7 @@ export class Reads {
 			known.seen.conclusion,
 			known.seen.updated,
 			event ?? null,
+			known.seen.started ?? null,
 		);
 		if (main)
 			this.#storage.sql.exec("UPDATE run_reads SET parked = version + 1, due = ? WHERE seq = ?", at + PARK, row.seq);

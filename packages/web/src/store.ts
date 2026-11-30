@@ -952,6 +952,8 @@ CREATE TABLE IF NOT EXISTS run_unread (
 	conclusion TEXT,
 	updated_at TEXT NOT NULL,
 	event TEXT,
+	-- When the attempt started, as GitHub last reported it; null where it did not say.
+	started_at TEXT,
 	-- A maintainer cleared it: it holds nothing and is not listed, but is kept so the daily pass leaves it be.
 	cleared INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (run_id, attempt)
@@ -1074,6 +1076,10 @@ export function open(storage: DurableObjectStorage): boolean {
 		if (!have.has(column)) storage.sql.exec(`ALTER TABLE run_reads ADD COLUMN ${column} ${type}`);
 	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'event'").toArray().length === 0)
 		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN event TEXT");
+	if (
+		storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'started_at'").toArray().length === 0
+	)
+		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN started_at TEXT");
 	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
 	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }

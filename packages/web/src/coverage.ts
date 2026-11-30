@@ -13,7 +13,7 @@ export type Source = (typeof SOURCES)[number];
 
 /**
  * A span the index read a source over, epoch ms; `until` is null while it still reads it. An `unread` span is instead
- * a moment it failed to read, such as a run attempt whose read was given up, so no period holding it is whole.
+ * one it failed to read, such as a run attempt whose read was given up, so no period it touches is whole.
  */
 export interface Span {
 	source: Source;
@@ -45,13 +45,19 @@ export const SCHEMA = `CREATE TABLE IF NOT EXISTS coverage (
 	PRIMARY KEY (source, since)
 )`;
 
+/** The longest GitHub lets a workflow run take, which bounds an unread attempt whose start is not known. */
+const RUN_LIMIT = 35 * 24 * 60 * 60 * 1000;
+
 /**
- * The statement reading a repository's spans, and the run attempts it has not read: each given up, at when GitHub last
- * updated it, and each whose read is failing, at its first failure, which follows the attempt's end.
+ * The statement reading a repository's spans, and the run attempts it has not read, each from its start to its end:
+ * each given up, ending when GitHub last updated it or else when given up, and each whose read is failing, ending at
+ * its first failure, which follows it. An attempt with no start known reaches back as far as any can.
  */
 export const READ = `SELECT source, since, until, 0 AS unread FROM coverage
-UNION ALL SELECT 'runs', at, at, 1 FROM (SELECT coalesce(unixepoch(updated_at) * 1000, given_up_at) AS at FROM run_unread)
-UNION ALL SELECT 'runs', failed_at, failed_at, 1 FROM run_reads WHERE failed_at IS NOT NULL`;
+UNION ALL SELECT 'runs', coalesce(unixepoch(started) * 1000, ended - ${RUN_LIMIT}), ended, 1 FROM (
+	SELECT started_at AS started, coalesce(unixepoch(updated_at) * 1000, given_up_at) AS ended FROM run_unread
+	UNION ALL SELECT known ->> '$.seen.started', failed_at FROM run_reads WHERE failed_at IS NOT NULL
+)`;
 
 /**
  * Repository `id`'s spans. Asked beside SQL that finds nothing, which is all an object from before the spans runs, so
@@ -91,10 +97,10 @@ export function restart(storage: DurableObjectStorage, now: number): void {
 	begin(storage, now);
 }
 
-/** Whether `spans` hold `period` whole for `source`, joining spans that touch, with no moment in it unread. */
+/** Whether `spans` hold `period` whole for `source`, joining spans that touch, with no unread span in it. */
 function holds(spans: Span[], source: Source, period: Period): boolean {
 	const mine = spans.filter((s) => s.source === source);
-	if (mine.some((s) => s.unread === 1 && s.since >= period.since && s.since < period.until)) return false;
+	if (mine.some((s) => s.unread === 1 && s.since < period.until && (s.until ?? s.since) >= period.since)) return false;
 	const sorted = mine.filter((s) => s.unread === 0).sort((a, b) => a.since - b.since);
 	let start: number | null = null;
 	let end = Number.NEGATIVE_INFINITY;
