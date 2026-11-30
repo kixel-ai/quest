@@ -2954,6 +2954,11 @@ stdout only; nothing is stored or posted.
 
 ## Headless agents
 
+Coordinators dispatch entries from `quest`'s ranked lists through async
+worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
+can set the entry's provider, model, and effort, else as native subagents on
+the same harness, else through `quest agent`.
+
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own
 sub-agents cannot run, with one command whose arguments name the whole launch:

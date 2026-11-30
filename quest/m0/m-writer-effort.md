@@ -10,7 +10,8 @@ Non-goal: other sizes' writers.
 
 Decided 2026-11-28 (maintainer, `/quest-plan` of the agent audit's follow-ups, recorded in [routing evidence](/quest/m0/routing-evidence/README.md)):
 
-- Which arms? ✅ M on Opus medium against high, and the [second-seat ablation](/quest/m0/second-seat-ablation.md) (rejected: S on Opus low against medium; plan-time splitting at L and XL, which would reopen the 2026-11-22 no-split decision and which XL is too rare to sample). (Amended 2026-11-28: `second-seat-ablation.md` was parked while raising the review bar; this M writer cohort proceeds on its own now that the `advisor-2026-11` trial ended keeping M on Opus high.)
+- Which arms? ✅ M on Opus medium against high, and the [second-seat ablation](/quest/m0/second-seat-ablation.md) (rejected: S on Opus low against medium; plan-time splitting at L and XL, which would reopen the 2026-11-22 no-split decision and which XL is too rare to sample). (Amended 2026-11-28: `second-seat-ablation.md` was parked while raising the review bar; this M writer cohort still proceeds on its own once the advisor trial ends.)
+- Amended 2026-11-29 (maintainer): the `advisor-2026-11` trial ended keeping M on Opus high, unblocking this quest.
 - Metric? ✅ 7-day escapes decide, with first-round findings and cost beside them (rejected: the routing evidence rule of first-round findings at 0.25 per PR, for this arm only).
 
 Why: from 2026-11-09 to 11-21, M PRs written on Opus medium escaped within 7 days at 11% (25 of 221), against 10% (12 of 118) on Opus high, at a median writing cost of $5.83 against $8.93. Rounds were 4.2 against 4.0. Those PRs were not randomized: the table moved M to Opus high on 2026-11-23, so the arms also differ by date and reviewer.

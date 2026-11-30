@@ -5,6 +5,8 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
+import { parse } from "../src/core";
+import { questWriters } from "../src/cli/models";
 import { Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -309,8 +311,11 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 	});
 	expect(arm("S", "C").code).toBe(2);
 	expect(
-		tree.run("models", "S", "--arm", "A", "--cohort", "advisor-2026-11", "--writer", "claude-opus-5-5").code,
-	).toBe(2);
+		tree.run("models", "S", "--arm", "A", "--cohort", "advisor-2026-11", "--writer", "claude-opus-5-5"),
+	).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("give --writer or --arm, not both"),
+	});
 });
 
 test("unblocked leaves arm and cohort null when no writer A/B runs, while keeping the 25% writer skip", () => {
@@ -324,6 +329,38 @@ test("unblocked leaves arm and cohort null when no writer A/B runs, while keepin
 	}[];
 	expect(items.every((q) => q.arm === null && q.cohort === null)).toBe(true);
 	expect(items.filter((q) => q.explore)).toHaveLength(11);
+});
+
+test("questWriters splits an armed size deterministically across a running cohort", () => {
+	const ab = {
+		cohort: "test-cohort",
+		arms: {
+			M: {
+				A: { harness: "claude" as const, model: "claude-opus-5-5", effort: "high" },
+				B: { harness: "claude" as const, model: "claude-opus-5-5", effort: "medium" },
+			},
+		},
+	};
+	const draw = (path: string, body = "# [M] Q\n\n## Goal\n\nWork.\n") => questWriters(parse(path, body), ab);
+	const counts: Record<string, number> = {};
+	for (let n = 0; n < 40; n++) {
+		const path = `quest/m0/epic/q${n}.md`;
+		const first = draw(path);
+		expect(draw(path)).toEqual(first);
+		const key = String(first.arm);
+		counts[key] = (counts[key] ?? 0) + 1;
+		if (first.arm === "B") {
+			expect(first.cohort).toBe("test-cohort");
+			expect(first.models[0]).toEqual(ab.arms.M.B);
+		}
+	}
+	expect(counts).toEqual({ A: 16, B: 13, null: 11 });
+	// An open maintainer decision leaves the arm and routes one size up.
+	const decided = draw(
+		"quest/m0/epic/one.md",
+		"# [M] One\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n",
+	);
+	expect(decided).toMatchObject({ arm: null, cohort: null });
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {

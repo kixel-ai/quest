@@ -200,7 +200,10 @@ export const sameEntry = (a: Model, b: Model): boolean =>
  * prose wait leaves it a decision to settle, so it runs the next size's list and no arm, which keeps each arm at its
  * PR's size; an action is only a step for the maintainer, not part of the work.
  */
-export function questWriters(doc: Doc): {
+export function questWriters(
+	doc: Doc,
+	ab: { cohort: string | null; arms: Partial<Record<Size, Record<Arm, Model>>> } = { cohort: COHORT, arms: ARMS },
+): {
 	arm: Arm | null;
 	cohort: string | null;
 	explore: boolean;
@@ -213,11 +216,11 @@ export function questWriters(doc: Doc): {
 	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
 	const at = decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
 	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[at] }, explore) };
-	const arms = decision || COHORT === null ? undefined : ARMS[sized];
+	const arms = decision || ab.cohort === null ? undefined : ab.arms[sized];
 	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[at] };
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
-	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
+	return { arm, cohort: ab.cohort, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }
 
 /**
