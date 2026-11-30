@@ -76,17 +76,9 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		[
-			"breakages",
-			"record_tokens",
-			"deliveries",
-			"repositories",
-			"installations",
-			"sessions",
-			"tokens",
-			"people",
-			"app",
-		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+		["record_tokens", "deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
+		),
 	);
 	// The previous test's logs, which the repository's object would otherwise derive again once indexed anew.
 	await resetRaw();

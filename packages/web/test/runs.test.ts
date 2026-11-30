@@ -75,7 +75,7 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		["deliveries", "repositories", "installations", "runs", "judged_runs", "run_pulls", "app"].map((t) =>
+		["deliveries", "repositories", "installations", "judged_runs", "app"].map((t) =>
 			env.DB.prepare(`DELETE FROM ${t}`),
 		),
 	);

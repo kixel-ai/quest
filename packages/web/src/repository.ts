@@ -56,7 +56,7 @@ import {
 	withoutClass,
 } from "./risk";
 import * as rounds from "./rounds";
-import { type Read, Reads, runs, type Unread } from "./runs";
+import { type Read, Reads, type Unread } from "./runs";
 import { Shared } from "./shared";
 import * as spend from "./spend";
 import * as store from "./store";
@@ -441,8 +441,6 @@ export class Repository extends DurableObject<Env> {
 	/** The posts log as this repository's views derive it, in its own lane, so a post's check never waits on a read. */
 	#posted?: raw.Stream;
 	#postsTail: Promise<unknown> = Promise.resolve();
-	/** The `Runs` object's handover of the reads it kept, under way. */
-	#taking: Promise<void> | null = null;
 	/** The first derivation of the views here under way, which calls that overlap it share. */
 	#deriving: Promise<void> | null = null;
 	/** The GitHub answers people's reads share, which the webhooks this hears stop serving. */
@@ -514,14 +512,12 @@ export class Repository extends DurableObject<Env> {
 	/**
 	 * Derives the views here from the repository's log and the posts log until the first time both finish, as after the
 	 * move or a removal, so a read never answers from views that were never derived, or derived only in part. The log's
-	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it
-	 * whole, and copies the daily snapshots of the workflow series, which are in no log, from D1, where they were before.
+	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it whole.
 	 */
 	async #ready(): Promise<void> {
 		if ((await this.ctx.storage.get<boolean>(DERIVED)) === true) return;
 		this.#deriving ??= (async () => {
 			const id = this.#id();
-			await workflow.copySnapshots(this.env, this.ctx.storage, id);
 			await this.#log(id).rebuild();
 			await this.#posts(() => this.#replayPosts());
 			await this.ctx.storage.put(DERIVED, true);
@@ -1007,9 +1003,9 @@ export class Repository extends DurableObject<Env> {
 		const today = day(now);
 		const daily = full || (await this.ctx.storage.get<string>("statuses")) !== today;
 		await this.#reporting(info, async () => {
-			// Reconcile the run reads once a day; otherwise take over any reads the old Runs object kept.
-			if (daily) await this.#enqueueRuns(info.id, [{ kind: "reconcile", day: today }]);
-			else await this.#runReads(info.id);
+			// Reconcile the run reads once a day; otherwise read again any parked attempt the old read code enqueued.
+			if (daily) await this.#enqueueRuns([{ kind: "reconcile", day: today }]);
+			else await this.#runReads();
 			const client = await this.#client(info, now);
 			if (full) await this.ctx.storage.put("prompts:stale", true);
 			// Kept until the claims and prompts are derived again, so a later read that fails does not leave them
@@ -1060,8 +1056,6 @@ export class Repository extends DurableObject<Env> {
 
 	/** Drops what {@link remove} drops, once no pass runs. */
 	async #drop(id: number, installationId: number): Promise<void> {
-		// First, so the reads its `Runs` object kept never come back.
-		await this.#runReads(id);
 		// Even with no info stored, as for a row a delivery indexed hidden. Its readers' rows go with it, so they are found
 		// first.
 		const readers = await viewers(this.env, id);
@@ -1844,7 +1838,7 @@ export class Repository extends DurableObject<Env> {
 		return this.#serial(async () => {
 			const info = await this.ctx.storage.get<Info>("info");
 			if (!info || !(await this.#maintains(info.id, request.person))) return "gone";
-			const reads = await this.#runReads(info.id);
+			const reads = await this.#runReads();
 			if (request.action === "retry") {
 				if (!reads.retry(request.run, request.attempt)) return "stale";
 				await this.#schedule("runs", Date.now());
@@ -1859,30 +1853,16 @@ export class Repository extends DurableObject<Env> {
 		});
 	}
 
-	/** The run reads waiting, once the `Runs` object that kept them before the move handed them over. */
-	async #runReads(id: number): Promise<Reads> {
-		this.#taking ??= (async () => {
-			if ((await this.ctx.storage.get<boolean>("runs:taken")) === true) return;
-			// Kept here before the `Runs` object forgets them, so a handover cut short anywhere is taken again whole.
-			const from = runs(this.env, id);
-			await this.#reads.adopt(await from.take());
-			// Due for what it adopted before the old object's alarm goes, whichever caller took them.
-			const due = this.#reads.due();
-			if (due !== null) await this.#schedule("runs", due);
-			await from.forget();
-			await this.ctx.storage.put("runs:taken", true);
-		})().finally(() => {
-			this.#taking = null;
-		});
-		await this.#taking;
+	/** The run reads waiting. */
+	async #runReads(): Promise<Reads> {
 		// A parked attempt whose read code from before the give-up enqueued is read again.
 		if (this.#reads.recover()) await this.#schedule("runs", Date.now());
 		return this.#reads;
 	}
 
 	/** Keeps `reads` for a batch to read soon. */
-	async #enqueueRuns(id: number, reads: Read[]): Promise<void> {
-		if (await (await this.#runReads(id)).enqueue(reads)) await this.#schedule("runs", Date.now());
+	async #enqueueRuns(reads: Read[]): Promise<void> {
+		if (await (await this.#runReads()).enqueue(reads)) await this.#schedule("runs", Date.now());
 	}
 
 	/**
@@ -1895,7 +1875,7 @@ export class Repository extends DurableObject<Env> {
 		const info = await this.ctx.storage.get<Info>("info");
 		if (!info) return;
 		await this.#ready();
-		const reads = await this.#runReads(info.id);
+		const reads = await this.#runReads();
 		this.#runsLog ??= new raw.Writer(this.env, this.ctx.storage, stream(info.id, this.#db), "runs");
 		const log = this.#runsLog;
 		const ran = (changed: boolean) => this.#markRan(changed);
@@ -1947,7 +1927,7 @@ export class Repository extends DurableObject<Env> {
 				// First, so a failing read of the pull requests holds none of them.
 				const marked = (marks.heads ?? []).map((sha) => ({ kind: "head" as const, sha }));
 				if (marked.length > 0) {
-					await this.#enqueueRuns(info.id, marked);
+					await this.#enqueueRuns(marked);
 					// Handed off, so a pull request read that fails below does not hand them again on each retry.
 					const left = await this.ctx.storage.get<Marks>("marks");
 					if (left?.version === marks.version) await this.ctx.storage.put("marks", { ...left, heads: [] });
@@ -3449,7 +3429,7 @@ export class Repository extends DurableObject<Env> {
 					heads.add(pull.head_sha);
 					if (release.isRelease(releases, pull.head_ref)) releaseHeads.add(pull.head_sha);
 				}
-				const reads = releaseHeads.size > 0 ? await this.#runReads(info.id) : undefined;
+				const reads = releaseHeads.size > 0 ? await this.#runReads() : undefined;
 				const held = reads?.holding() ?? [];
 				let scheduled: release.Check | undefined;
 				let api: Api | undefined;
