@@ -11,10 +11,10 @@ Found 2026-11-24 in the earlier change: kixel-ai/quest#831's session, costed at 
 Measured 2026-11-28 by the agent audit in [routing evidence](/quest/m0/routing-evidence/README.md): of about $67k of spend since 2026-11-01 on the maintainer's hosts but the laptop, `quest usage` traced about $12.6k (19%) to a PR across eight repositories. On the busiest agent host, sessions with no resolved repository held 86% of Claude spend, every one with a deleted checkout and a recorded branch. 43% of merged non-bot PRs had any session cost attributed.
 
 - Decided 2026-11-28 (maintainer, `/quest-plan`): ✅ wait for sessions (rejected: a stopgap matching a session with no repository by its recorded branch against the reported PRs' head branches, deleted once sessions lands).
-- Recommended: once [sessions](/quest/m0/telemetry/sessions.md) makes each record name its PR from the first request, read the repository from the record (or from Kixel Quest's store), and keep the path lookup only for a record without it.
+- Recommended: once [first-request PR](/quest/m0/telemetry/first-request-pull.md) makes each record name its PR from the first request, read the repository from the record (or from Kixel Quest's store), and keep the path lookup only for a record without it.
 
 Tests: a session whose checkout no longer exists counts toward the repository its record names.
 
 ## Required
 
-- [Sessions](/quest/m0/telemetry/sessions.md) - records that name their PR
+- [First-request PR](/quest/m0/telemetry/first-request-pull.md) - records that name their PR

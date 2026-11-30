@@ -87,6 +87,7 @@ import {
 	REVIEWS,
 	WRITERS,
 	questWriters,
+	rankedSize,
 	writerAt,
 	ADVICE,
 	type AskHarness,
@@ -635,10 +636,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"section, a ## Parked item, or a ## Scheduled date after today's local date. Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
+				"ordered array of {path, dependents, hosts, size, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, and models ranks the {harness, model, effort} " +
-				"entries that write the quest: its size's list, or the next size's while a Maintainer: item other than an " +
-				"action under its ## Waiting leaves a decision open (quest models lists them). explore is true for the quarter of " +
+				"entries that write the quest: size's list, the quest's own size or the next while a Maintainer: item other than an " +
+				"action under its ## Waiting leaves a decision open (quest models lists them), which quest agent start --size records. explore is true for the quarter of " +
 				"quests whose path, as sha256(\"writer:<path>\")'s first byte below 64, skips its size's first writer: models then " +
 				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While a writer A/B runs, arm is A or B for " +
 				"a size that runs one, and null for a quest routed up for an open decision, cohort names the A/B's cohort beside an arm, " +
@@ -688,7 +689,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							JSON.stringify(
 								shown.map((quest) => {
 									const doc = byPath.get(quest.path)!;
-									return { ...quest, hosts: hosts(doc), ...questWriters(doc) };
+									return { ...quest, hosts: hosts(doc), size: rankedSize(doc), ...questWriters(doc) };
 								}),
 							),
 						);
@@ -1583,8 +1584,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--permission-mode <mode>",
 				"Claude Code's --permission-mode, or Codex's sandbox mode; the agent cannot prompt",
 			);
-	type LaunchOptions = Omit<Launch, "worktree">;
-	const launch = (worktree: string, prompt: string, session: string | undefined, options: LaunchOptions) => {
+	type LaunchOptions = Omit<Launch, "worktree" | "routing">;
+	const launch = (
+		worktree: string,
+		prompt: string,
+		session: string | undefined,
+		options: Omit<Launch, "worktree">,
+	) => {
 		try {
 			code = startAgent({ ...options, worktree }, prompt, session, agentDependencies());
 		} catch (error) {
@@ -1603,12 +1609,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	launchOptions(
 		agent
 			.command("start")
-			.description("Start a new agent session in a worktree with a prompt")
+			.description(
+				"Start a new agent session in a worktree with a prompt. --size names the size whose ranked list the " +
+					"entry came from, as quest unblocked --json's size, so the session's record carries its routing: " +
+					"that size, the entry, --arm and --cohort when it runs a writer A/B arm, and each entry an earlier " +
+					"start in the worktree fell past, because its CLI was missing or its session was logged out or at " +
+					"its usage limit, cleared once a turn in the worktree finishes.",
+			)
 			.argument("<worktree>", "Checkout the agent works in")
 			.argument("<prompt>", "The agent's instructions")
+			.addOption(new Option("--size <size>", "Size whose ranked list chose this entry").choices(SIZES))
+			.addOption(new Option("--arm <arm>", "Writer A/B arm this entry runs, with --cohort").choices(ARM_NAMES))
+			.option("--cohort <cohort>", "Writer A/B cohort of --arm")
 			.passThroughOptions(),
-	).action((worktree: string, prompt: string, options: LaunchOptions) =>
-		launch(worktree, prompt, undefined, options),
+	).action(
+		(
+			worktree: string,
+			prompt: string,
+			{ size, arm, cohort, ...options }: LaunchOptions & { size?: Size; arm?: Arm; cohort?: string },
+		) => {
+			if ((arm === undefined) !== (cohort === undefined))
+				throw new UsageError("give --arm and --cohort together");
+			if (arm !== undefined && size === undefined) throw new UsageError("--arm needs --size");
+			const routing = size === undefined ? undefined : { size, arm: arm ?? null, cohort: cohort ?? null };
+			launch(worktree, prompt, undefined, { ...options, ...(routing && { routing }) });
+		},
 	);
 	launchOptions(
 		agent
@@ -1872,6 +1897,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
+				"A record of a session quest agent start --size or quest review routed carries that routing. Once an hour " +
+				'has passed since its last answered heartbeat, it posts one to /heartbeats, {"ended": [...]}, naming ' +
+				"each session whose stop it queued for a repository Kixel Quest serves since then, sent or not, so Kixel " +
+				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +

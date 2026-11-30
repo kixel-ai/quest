@@ -22,5 +22,5 @@ Tests: a bare `found by reviewer` is refused, naming its line; a line with no se
 
 ## Waiting
 
-- CLI rollout: the guide's `## Caused by` format, in `assets/context/pr.md` on its main (line 7 reads `found by check|reviewer|queue|canary|person`), names the reviewer, as `found by reviewer Pullfrog`, planned in its `quest/m0/telemetry/sessions.md`. Check that file shows the reviewer's name in the format.
+- CLI rollout: the guide's `## Caused by` format in `assets/context/pr.md` names the reviewer, as `found by reviewer Pullfrog`. Check that a `quest` release carries it and that host configuration pins it, so authors get the wording before the queue refuses a bare `found by reviewer`.
 - CLI rollout: the guide's `## Caused by` format in `assets/context/pr.md` names a severity and a replaced fix, as `(found by check; severity medium; replaces <PR URL>)`, planned in its `quest/m0/caused-by-severity.md` and `quest/m0/escape-window.md`. Check that a `quest` release carries both fields and that host configuration pins it, so the `quest` installed on the agent hosts gives authors the wording before the queues refuse a line without a severity.

@@ -1,0 +1,4 @@
+# Bun reads only its working directory's bunfig, so the Worker's commands, run from here, need the root's guard too:
+# without node_modules, fail instead of resolving packages into Bun's global cache at versions bun.lock never pinned.
+[install]
+auto = "disable"

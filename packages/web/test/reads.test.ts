@@ -1045,6 +1045,7 @@ test("a writers read names each model's share of a pull request's writing sessio
 					size: "S",
 					picked: { harness: "claude", model: "claude-sonnet-5-5", effort: "high" },
 					arm: "B",
+					cohort: "m-writer-effort",
 					passed: [],
 				}),
 				session("b", "iterating", "claude-opus-5-5", 1),
