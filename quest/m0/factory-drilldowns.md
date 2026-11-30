@@ -11,10 +11,6 @@ Found by the 2026-11-28 browser audit and 2026-11-29 operator audit: production'
 Decided 2026-11-28 (maintainer, `/quest-plan`): ✅ summary rows linking to drill-down pages (rejected: collapsing sections in place, which keeps the page's size and the server time building it; moving only Bottlenecks).
 
 - Each drill-down page takes the same period and repository filter as `/factory`, so links between them keep the view.
-- The main page computes only what it shows, so moving a section out also stops its queries there; measure `/factory`'s server time and HTML byte size before and after with [page timing](/quest/m0/page-timing.md) if it has landed.
+- The main page computes only what it shows, so moving a section out also stops its queries there. Measure `/factory`'s server time and HTML byte size before and after, and compare server time with the [production baseline](https://github.com/kixel-ai/quest/pull/1077).
 - Remove embedded raw `<details>` data tables from the main `/factory` SVG charts (keep tabular numbers on dedicated drill-downs only), and move the 12-chart GitHub quota grid exclusively to `/factory/quota`.
 - Check at 390 px and 1440 px, in dark and light, with no horizontal overflow.
-
-## Related
-
-- [Record where the slow pages' time goes on production](/quest/m0/page-timing.md) - measures what this saves
