@@ -2,6 +2,7 @@
 // the person's token before agents stall. `GET /rate_limit` costs no quota. Each sample is queued on disk until Kixel
 // Quest takes it, so an outage or a 503 loses nothing, and what is older than a week is dropped, which bounds the queue
 // by time alone.
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -26,9 +27,11 @@ export interface QuotaDependencies {
 	interval: number;
 }
 
-const directory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "quota");
-const lastPath = (env: NodeJS.ProcessEnv) => join(directory(env), "last");
-const nextPath = (env: NodeJS.ProcessEnv) => join(directory(env), "next");
+// Kept per Kixel Quest URL, so a sample taken for a test server is never posted to production, nor the reverse.
+const directory = (env: NodeJS.ProcessEnv, url: string) =>
+	join(stateDirectory(env), "quota", createHash("sha256").update(url).digest("hex").slice(0, 32));
+const lastPath = (env: NodeJS.ProcessEnv, url: string) => join(directory(env, url), "last");
+const nextPath = (env: NodeJS.ProcessEnv, url: string) => join(directory(env, url), "next");
 
 /** The epoch ms in `path`, or null when it is missing or unreadable. */
 function readInstant(path: string): number | null {
@@ -67,13 +70,13 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const url = kixelUrl(env);
 	const token = tokenFor(url, env);
 	if (token === null || existsSync(refusal(env, url, token))) return [];
-	const queue = join(directory(env), "pending");
+	const queue = join(directory(env, url), "pending");
 	mkdirSync(queue, { recursive: true, mode: 0o700 });
 	const lines: string[] = [];
-	const last = readInstant(lastPath(env));
+	const last = readInstant(lastPath(env, url));
 	if (last === null || deps.now() - last >= HOUR) {
 		// Set before the call, so a GitHub outage skips an hour instead of retrying every pass.
-		writeFileSync(lastPath(env), String(deps.now()));
+		writeFileSync(lastPath(env, url), String(deps.now()));
 		try {
 			const upload = await sample(deps);
 			writeFileSync(join(queue, `${upload.at}.json`), JSON.stringify(upload));
@@ -81,7 +84,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			lines.push(`quota not sampled: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
-	if (deps.now() < (readInstant(nextPath(env)) ?? 0)) return lines;
+	if (deps.now() < (readInstant(nextPath(env, url)) ?? 0)) return lines;
 	const files = readdirSync(queue)
 		.filter((name) => name.endsWith(".json"))
 		.sort((a, b) => Number.parseInt(a) - Number.parseInt(b));
@@ -138,7 +141,8 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			);
 		} else {
 			const after = Number(response.headers.get("retry-after"));
-			if (Number.isFinite(after) && after > 0) writeFileSync(nextPath(env), String(deps.now() + after * 1000));
+			if (Number.isFinite(after) && after > 0)
+				writeFileSync(nextPath(env, url), String(deps.now() + after * 1000));
 			lines.push(`${url}/quota answered ${response.status}, so quota samples stay queued`);
 			break;
 		}

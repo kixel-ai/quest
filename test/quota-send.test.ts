@@ -6,11 +6,13 @@ import { expect, test } from "bun:test";
 import { QUOTA_AGE, parseQuota } from "../src/core";
 import { type QuotaDependencies, quotaPass } from "../src/cli/quota";
 import { stateDirectory } from "../src/cli/send";
+import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 
 const URL_ = "https://kixel.example";
 const HOUR = 3_600_000;
+const digest = (url: string) => createHash("sha256").update(url).digest("hex").slice(0, 32);
 
 /** A host signed in to `URL_` whose clock the test moves, with GitHub answering and Kixel Quest answering `answers`. */
 function host(answers: (() => Response)[] = []) {
@@ -59,7 +61,7 @@ function host(answers: (() => Response)[] = []) {
 		interval: 60_000,
 	};
 	const queued = () => {
-		const dir = join(stateDirectory(env), "quota", "pending");
+		const dir = join(stateDirectory(env), "quota", digest(URL_), "pending");
 		return existsSync(dir) ? readdirSync(dir).sort() : [];
 	};
 	return { env, clock, deps, posted, lookups, queued };
@@ -177,4 +179,23 @@ test("a host without a token samples nothing", async () => {
 	writeTokens(h.env, {});
 	expect(await quotaPass(h.deps)).toEqual([]);
 	expect(h.lookups).toEqual([]);
+});
+
+test("a sample queued for one Kixel Quest is never posted to another", async () => {
+	const h = host([]);
+	await quotaPass(h.deps);
+	expect(h.queued()).toHaveLength(1);
+	const other = "https://production.example";
+	writeTokens(h.env, { [URL_]: "secret", [other]: "prod" });
+	h.env.QUEST_KIXEL_URL = other;
+	const back = h.deps.fetch;
+	h.deps.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+		if (String(input).startsWith(`${other}/quota`)) {
+			expect((JSON.parse(String(init?.body)) as { samples: unknown[] }).samples).toHaveLength(2);
+			return Promise.resolve(ok());
+		}
+		return String(input).endsWith("/quota") ? Promise.reject(new Error("wrong server")) : back(input, init);
+	}) as typeof fetch;
+	expect((await quotaPass(h.deps)).join()).toContain("sent the quota");
+	expect(h.queued()).toHaveLength(1);
 });
