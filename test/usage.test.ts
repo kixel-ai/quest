@@ -185,6 +185,7 @@ describe("causes", () => {
 		expect(read("lost a frame (found by canary; incident https://alerts.example/1)")).toEqual({
 			number: 7,
 			found: "canary",
+			reviewer: null,
 			incident: "https://alerts.example/1",
 			replaces: null,
 		});
@@ -193,6 +194,7 @@ describe("causes", () => {
 		).toEqual({
 			number: 7,
 			found: "person",
+			reviewer: null,
 			incident: "x",
 			replaces: 9,
 		});
@@ -204,6 +206,7 @@ describe("causes", () => {
 		expect(read("lost a frame (found by queue; replaces #9; incident x)")).toEqual({
 			number: 7,
 			found: "queue",
+			reviewer: null,
 			incident: "x",
 			replaces: null,
 		});
@@ -212,7 +215,7 @@ describe("causes", () => {
 			`- ${link(7)} - a (replaces https://github.com/moq-dev/moq/pull/9)\n- ${link(7)} - b (replaces https://github.com/moq-dev/moq/pull/8; incident x)`,
 		);
 		expect(causeLines(two, repository).map((line) => line.replaces)).toEqual([9, 8]);
-		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, incident: "x" }]);
+		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, reviewer: null, incident: "x" }]);
 		// Another repository's PR replaces nothing here.
 		expect(read("lost a frame (replaces https://github.com/moq-dev/quest/pull/9)")).toMatchObject({
 			replaces: null,
@@ -227,11 +230,38 @@ describe("causes", () => {
 			`- ${link(7)} - lost a frame (incident a)\n- ${link(7)} - again (found by person; incident b)\n- ${link(7)} - plain\n- ${link(7)} - dup (incident a)\n- ${link(8)} - other`,
 		);
 		expect(culprits(lines, repository)).toEqual([
-			{ number: 7, found: null, incident: "a" },
-			{ number: 7, found: "person", incident: "b" },
-			{ number: 8, found: null, incident: null },
+			{ number: 7, found: null, reviewer: null, incident: "a" },
+			{ number: 7, found: "person", reviewer: null, incident: "b" },
+			{ number: 8, found: null, reviewer: null, incident: null },
 		]);
 		expect(causes(lines, repository)).toEqual([7, 8]);
+	});
+
+	test("keeps the reviewer a reviewer finder names, with or without an incident after it", () => {
+		const read = (line: string) => culprits(body(`- ${link(7)} - ${line}`), repository);
+		expect(read("lost a frame (found by reviewer Pullfrog)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: null },
+		]);
+		expect(read("lost a frame (found by reviewer Pullfrog; incident 123)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: "123" },
+		]);
+		expect(
+			read("lost a frame (found by the reviewer Claude Code; replaces https://github.com/moq-dev/moq/pull/9)"),
+		).toEqual([{ number: 7, found: "reviewer", reviewer: "Claude Code", incident: null }]);
+		// A bare reviewer names none, and another finder still reads as before.
+		expect(read("lost a frame (found by reviewer)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: null, incident: null },
+		]);
+		expect(read("lost a frame (found by person; incident 123)")).toEqual([
+			{ number: 7, found: "person", reviewer: null, incident: "123" },
+		]);
+		// Only a reviewer takes a name: another finder followed by words, or a name in its own parenthesis, reads as none.
+		expect(read("lost a frame (found by canary deploy; incident 123)")).toEqual([
+			{ number: 7, found: null, reviewer: null, incident: null },
+		]);
+		expect(read("lost a frame (found by reviewer (Pullfrog))")).toEqual([
+			{ number: 7, found: null, reviewer: null, incident: null },
+		]);
 	});
 });
 
@@ -915,7 +945,7 @@ describe("usage", () => {
 		const fork13 = unrated.replaceAll(THREAD, "thread-fork");
 		// #11 also names #2, older than the window and read on its own, which a customer found, and #99, which is no PR.
 		const body11 =
-			"Fix.\n\n## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - missed a case\n" +
+			"Fix.\n\n## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - missed a case (found by reviewer Pullfrog)\n" +
 			"- [acme/proj#2](https://github.com/acme/proj/pull/2) - dropped a header (found by a customer; incident page 7)\n" +
 			"- [acme/proj#99](https://github.com/acme/proj/pull/99) - mistyped\n";
 		const body2 =
@@ -1502,9 +1532,9 @@ describe("usage", () => {
 		);
 		expect(text).toContain("#11 - - merged: PR 11 (fix/a)\n");
 		// #11 breaks down by culprit, #2 read from GitHub; #12 never merged, and #99 is no PR.
-		expect(report.breakages.map((b) => [b.culprit?.number, b.fix, b.found, b.at])).toEqual([
-			[10, 11, null, "2026-11-06T20:00:00.000Z"],
-			[2, 11, "customer", "2026-11-06T20:00:00.000Z"],
+		expect(report.breakages.map((b) => [b.culprit?.number, b.fix, b.found, b.reviewer, b.at])).toEqual([
+			[10, 11, "reviewer", "Pullfrog", "2026-11-06T20:00:00.000Z"],
+			[2, 11, "customer", null, "2026-11-06T20:00:00.000Z"],
 		]);
 		expect(report.breakages.map((b) => b.incident)).toEqual([null, "page 7"]);
 		expect(report.breakages[1]!.culprit).toEqual({
@@ -1518,7 +1548,7 @@ describe("usage", () => {
 		expect(report.breakages[0]!.culprit).toMatchObject({ tier: "high", size: "L" });
 		expect(text).toContain(
 			"Breakages, by the merged fix naming its culprit under ## Caused by:\n" +
-				"   #10  high, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, finder unrecorded, opened before it merged\n" +
+				"   #10  high, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, found by reviewer Pullfrog, opened before it merged\n" +
 				"   #2   no tier, XS, written by gpt-6.2-sol low, no local review; fixed by #11, closing incident page 7, found by customer, 17.8d after merge\n",
 		);
 		// #10 is the one PR with a tier, and a later PR fixed it; #11, #5, and #6 of the rest merged.

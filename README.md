@@ -134,13 +134,13 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names (empty when it runs anywhere), its writer A/B `arm` and
+section names (empty when it runs anywhere), the `size` whose writers rank it, its writer A/B `arm` and
 `cohort`, whether it `explore`s by skipping its size's first writer, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
@@ -2884,6 +2884,16 @@ agent on macOS running `quest records sender` with the current `PATH`, and
 removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
+A session `quest agent start --size` or a `quest review` seat routed is sent
+with its `routing`, as [Headless agents](#headless-agents) describes; any other
+session's is `null`. Once an hour has passed since its last answered heartbeat,
+the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
+session whose stop it queued for a repository Kixel Quest serves since then,
+whether or not its record has reached the store yet, so a host that stopped
+sending shows, which a missing record alone cannot. A failed heartbeat keeps its
+sessions for the next and is said by the next stop; a 401 or 403 stops records
+and heartbeats until `quest login` signs in again.
+
 The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
 `GET /rate_limit`. A separate `PUT` carries `{host, at, samples: [], requests}`
@@ -3027,6 +3037,17 @@ quest agent admit
 `--effort` takes any level the CLI does except `max`, which costs about as much
 as a stronger model at a lower effort without matching it; `quest review`
 refuses it too.
+
+`start --size <size>` records what the session was routed for, which its record
+carries to Kixel Quest: the size whose list ranked the entry (`quest unblocked
+--json`'s `size`), the entry, `--arm` and `--cohort` when it runs a writer A/B
+arm, and each entry an earlier routed start of that size in the same worktree,
+on the branch it has checked out now, fell past because its CLI was missing or its session was logged out or at its usage limit,
+those that fell ahead of the entry when it fell itself before. A turn in the
+worktree that finishes, a resume included, clears that list. `quest review`
+records the same for each reviewer seat it opens a session for, naming the
+review level whose ladder seated it and each model ranked above it that was
+passed over.
 
 Codex starts and resumes only in a checkout registered by `quest worktree create`,
 on a host where `quest worktree run` can supervise it (macOS, or Linux with a

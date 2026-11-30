@@ -62,6 +62,7 @@ const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
 		},
 	],
 	split: null,
+	routing: null,
 	...extra,
 });
 

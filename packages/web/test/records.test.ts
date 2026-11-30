@@ -309,6 +309,7 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 			size: "XL",
 			picked: { harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 			arm: null,
+			cohort: null,
 			passed: [{ harness: "claude", model: "claude-fable-5-2", effort: "high", reason: "limited" }],
 		},
 	});
@@ -328,12 +329,13 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 	const picked = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 	const passed = { ...picked, reason: "limited" };
 	for (const [routing, error] of [
-		[{ size: "M", picked, arm: null, passed: [passed] }, "the routing passes over the entry it ran"],
+		[{ size: "M", picked, arm: null, cohort: null, passed: [passed] }, "the routing passes over the entry it ran"],
 		[
 			{
 				size: "M",
 				picked,
 				arm: null,
+				cohort: null,
 				passed: [
 					{ ...passed, model: "x" },
 					{ ...passed, model: "x" },
@@ -341,11 +343,16 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 			},
 			"the routing passes over an entry twice",
 		],
-		[{ size: "M", picked, arm: null, passed: [{ ...passed, model: "x", reason: "bored" }] }, "a passed entry's reason"],
-		[{ size: "M", picked, arm: "C", passed: [] }, "the routing's arm"],
-		[{ size: "XXL", picked, arm: null, passed: [] }, "the routing's size"],
 		[
-			{ size: "M", picked: { ...picked, seat: "pick" }, arm: null, passed: [] },
+			{ size: "M", picked, arm: null, cohort: null, passed: [{ ...passed, model: "x", reason: "bored" }] },
+			"a passed entry's reason",
+		],
+		[{ size: "M", picked, arm: "C", cohort: "c", passed: [] }, "the routing's arm"],
+		[{ size: "XXXL", picked, arm: null, cohort: null, passed: [] }, "the routing's size"],
+		[{ size: "M", picked, arm: "A", cohort: null, passed: [] }, "the routing's arm and cohort go together"],
+		[{ size: "M", picked, arm: null, passed: [] }, "the routing's cohort"],
+		[
+			{ size: "M", picked: { ...picked, seat: "pick" }, arm: null, cohort: null, passed: [] },
 			"the routed entry has an unknown field seat",
 		],
 	] as const) {

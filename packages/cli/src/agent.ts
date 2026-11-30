@@ -33,6 +33,7 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import type { Arm, Level, PassedReason, Routing } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
@@ -40,6 +41,7 @@ import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
 import { questScope } from "./supervise";
+import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
 import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
 
@@ -54,6 +56,15 @@ export interface Launch {
 	/** Claude Code's `--permission-mode`, or Codex's sandbox mode. */
 	permissionMode: string;
 	worktree: string;
+	/** What a start was routed for, which the new session's record carries; absent for a launch no ranking chose. */
+	routing?: Routed;
+}
+
+/** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
+export interface Routed {
+	size: Level;
+	arm: Arm | null;
+	cohort: string | null;
 }
 
 /** What an agent run reports when its process exits. */
@@ -523,8 +534,70 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	const harness = HARNESS[launch.harness];
 	const id = session ?? randomUUID();
 	const [name, ...args] = session === undefined ? harness.start(launch, id) : harness.resume(launch, id);
-	requireProgram(name!, deps.env);
+	try {
+		requireProgram(name!, deps.env);
+	} catch (error) {
+		if (session === undefined) passOver(launch, worktree, deps, "missing");
+		throw error;
+	}
 	return { worktree, checkouts, checkout, id, name: name!, args };
+}
+
+/**
+ * Where the entries a worktree's starts fell past wait for the start that runs: each routed start whose CLI was missing,
+ * or whose session was logged out or at its usage limit, in the order they fell, cleared once a turn there finishes.
+ */
+const passedPath = (deps: AgentDependencies, worktree: string) =>
+	join(spawnDirectory(deps.base, worktree), "passed", `${digest(worktree)}.json`);
+
+type Passed = Routing["passed"][number];
+
+/** The branch `worktree` has checked out, or null when its HEAD is detached. */
+function branchOf(worktree: string): string | null {
+	try {
+		return git(worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
+ * size, as a quest dispatched again after a decision opened, follows another ranking, and a start on another branch,
+ * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
+ * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
+ */
+function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
+	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
+}
+
+/** Record that a routed start in `worktree` fell past its entry, for `reason`. */
+function passOver(launch: Launch, worktree: string, deps: AgentDependencies, reason: PassedReason): void {
+	if (launch.routing === undefined) return;
+	const path = passedPath(deps, worktree);
+	const entry = { harness: launch.harness, model: launch.model, effort: launch.effort };
+	// An entry that falls again keeps its first place in the ranking's order, with its latest reason.
+	const fell = passedOver(deps, worktree, launch.routing.size);
+	const at = fell.findIndex((each) => sameRouted(each, entry));
+	const kept =
+		at === -1 ? [...fell, { ...entry, reason }] : fell.map((each, i) => (i === at ? { ...entry, reason } : each));
+	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), { recursive: true, mode: 0o700 });
+	save(path, { size: launch.routing.size, branch: branchOf(worktree), passed: kept });
+}
+
+const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
+	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
+
+/**
+ * The routing of a start's new session: its entry, and those starts in its worktree fell past before it. Starts fall
+ * down a ranking in order, so when its own entry fell before, only the entries that fell ahead of it rank above it.
+ */
+function routingOf(launch: Launch & { routing: Routed }, worktree: string, deps: AgentDependencies): Routing {
+	const picked = { harness: launch.harness, model: launch.model, effort: launch.effort };
+	const fell = passedOver(deps, worktree, launch.routing.size);
+	const at = fell.findIndex((each) => sameRouted(each, picked));
+	return { ...launch.routing, picked, passed: at === -1 ? fell : fell.slice(0, at) };
 }
 
 /**
@@ -586,11 +659,22 @@ export async function runAgent(
 			terminate("SIGKILL");
 		}
 	};
+	const routing =
+		session === undefined && launch.routing
+			? routingOf({ ...launch, routing: launch.routing }, worktree, deps)
+			: undefined;
 	const announce = (value: string | undefined) => {
 		if (value === undefined || value === state.session) return;
 		state.session = value;
 		update();
 		deps.stdout(`session ${value}\n`);
+		// Its record is still sent without it, so the agent keeps running.
+		if (routing !== undefined)
+			try {
+				saveRouting(deps.env, launch.harness, value, routing);
+			} catch (error) {
+				deps.stderr(`quest: cannot keep this session's routing: ${(error as Error).message}\n`);
+			}
 	};
 
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -679,6 +763,11 @@ export async function runAgent(
 		}
 		if (outcome === "logged-out")
 			deps.stderr(`quest: ${name} is logged out; run \`${LOGINS[launch.harness].command}\`\n`);
+		// A routed start that could not run passes its entry to the next start in the worktree. Any turn there that
+		// finishes, a resume included, settles them; a failed or stopped one leaves them for the start that follows.
+		if (routing !== undefined && (outcome === "logged-out" || outcome === "limited"))
+			passOver(launch, worktree, deps, outcome);
+		if (outcome === "finished") rmSync(passedPath(deps, worktree), { force: true });
 		deps.stdout(`outcome ${outcome}\n`);
 		if (result.reply !== undefined) deps.stdout(`\n${result.reply}\n`);
 		return interrupted || EXIT[outcome];
