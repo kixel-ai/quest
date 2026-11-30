@@ -25,7 +25,7 @@ This epic owns the end-to-end pilot validation once all children land: convert o
 
 ## Waiting
 
-- kixel-ai/quest: ship the remaining CI tooling not yet landed in `m0` (`quest cache push`, `quest.lib.mkFlake`, thin shared GitHub Actions reusable workflows for public repositories' nightly, release, and deploy legs on every OS, the read-only check of outside contributors' PRs, and npm OIDC, and remote task-cache upload/lookup); `quest.toml` parsing, `quest fmt`, and local content-addressed `quest run` have already landed there. To plan there with `/quest-plan`.
+- kixel-ai/quest: ship the remaining CI tooling not yet landed in `m0` (`quest.lib.mkFlake`, thin shared GitHub Actions reusable workflows for public repositories' nightly, release, and deploy legs on every OS, the read-only check of outside contributors' PRs, and npm OIDC, and remote task-cache upload/lookup); `quest.toml` parsing, `quest fmt`, local content-addressed `quest run`, and `quest cache push` have already landed there. To plan there with `/quest-plan`.
 - Host configuration: retire `nixos/modules/ci-runners.nix`, `nixos/modules/quest-land.nix`, and a Linux host's `private` Actions runners once active repositories' queues run on Kixel Quest's native CI hosts and private async work moves there; to plan there with `/quest-plan`.
 
 ## Required

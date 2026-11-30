@@ -2,7 +2,7 @@
 
 ## Goal
 
-D1 holds only global state: `app`, `people`, `tokens`, `sessions`, `accounts`, `record_tokens`, `deliveries`, `installations`, `pending_installations`, `github_windows`, `github_graphql_windows`, `github_spend`, `github_routes`, `github_samples`, `github_hosts`, `repositories`, `raw_cursors`, `raw_skipped`, `transcript_reads`, a person's log of who read their transcripts, and `session_owners`, each session's sender and repository, which a transcript's URL names neither of.
+D1 holds only global state: `app`, `people`, `tokens`, `sessions`, `accounts`, `record_tokens`, `deliveries`, `installations`, `pending_installations`, `github_windows`, `github_graphql_windows`, `github_spend`, `github_routes`, `github_samples`, `repositories`, `raw_cursors`, `raw_skipped`, `transcript_reads`, a person's log of who read their transcripts, and `session_owners`, each session's sender and repository, which a transcript's URL names neither of.
 Every repository's rows live in that repository's Durable Object SQLite, so one repository's load never takes D1 down for the rest of the site, and no code budgets its queries against D1's per-invocation limit.
 Every page keeps what it shows today. The R2 raw log stays the source of truth that derived views rebuild from.
 

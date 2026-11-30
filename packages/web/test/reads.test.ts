@@ -10,7 +10,9 @@ import {
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
+import { forget } from "../src/installation";
 import { ago, FRESH, RECHECK, SETTLE } from "../src/reads";
+import { chooseSlug } from "../src/repos";
 import { RESERVE } from "../src/spend";
 import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -123,18 +125,15 @@ beforeEach(async () => {
 		[
 			"deliveries",
 			"repositories",
+			"repository_slug_choices",
 			"installations",
 			"sessions",
 			"tokens",
-			"readers",
 			"record_tokens",
 			"people",
 			"app",
 			"github_windows",
 			"github_spend",
-			"review_records",
-			"review_rounds",
-			"review_findings",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
 	);
 	await auth.storeApp(
@@ -188,9 +187,14 @@ test("GET /forge names the token's person and the repositories they can read", a
 	expect(parseForgeInfo(await alice.json())).toEqual({
 		login: "alice",
 		repositories: ["moq-dev/example", "moq-dev/other"],
+		slugs: { "moq-dev/example": "example", "moq-dev/other": "other" },
 	});
 	const bob = await forge(await issue(BOB, "laptop", NOW));
-	expect(parseForgeInfo(await bob.json())).toEqual({ login: "bob", repositories: ["moq-dev/example"] });
+	expect(parseForgeInfo(await bob.json())).toEqual({
+		login: "bob",
+		repositories: ["moq-dev/example"],
+		slugs: { "moq-dev/example": "example" },
+	});
 	expect((await forge("not-a-token")).status).toBe(401);
 });
 
@@ -461,6 +465,7 @@ async function aliceFork(options: { public?: boolean; reads?: boolean } = {}): P
 	fork.private = !options.public;
 	if (options.reads) fork.writers = new Set();
 	github.installations.set(8, { account: "alice", repositories: new Set([FORK]), suspended: false });
+	expect(await chooseSlug(env, FORK, "alice-example")).toBeNull();
 	await env.DB.prepare(
 		"INSERT INTO accounts (github_id, login, added_at) VALUES (?, 'alice', 0) ON CONFLICT DO NOTHING",
 	)
@@ -486,7 +491,7 @@ test("a claim read's fork indexed under another installation is read on that ins
 
 /** What a read answered, and whether it minted installation 8 a token: spent that installation's limit, that is. */
 async function _spentFork(read: () => Promise<Response>): Promise<{ response: Response; spent: boolean }> {
-	await env.DB.prepare("UPDATE installations SET token = NULL WHERE id = 8").run();
+	await forget(env, 8);
 	const before = github.log.length;
 	const response = await read();
 	const spent = github.log.slice(before).some((call) => call.path === "/app/installations/8/access_tokens");
@@ -510,7 +515,7 @@ test("an indexed status naming another repository's required workflow that has n
 	github.installations.get(INSTALLATION)?.repositories.add(SECRET);
 	github.repos.get(EXAMPLE)?.workflows.push({ repositoryId: SECRET, path: ".github/workflows/ci.yml" });
 	// A token minted since, which reaches it.
-	await env.DB.prepare("UPDATE installations SET token = NULL").run();
+	await forget(env, INSTALLATION);
 	const token = await issue(ALICE, "fedora", NOW);
 	await pushed("main");
 	await settle();
@@ -538,7 +543,7 @@ test("a read reaching a repository indexed nowhere here reads it only while it i
 	// The installation reaches it, but no webhook has indexed it yet.
 	const secret = await github.createRepo(103, "moq-dev", "secret", TREE);
 	github.installations.get(INSTALLATION)?.repositories.add(103);
-	await env.DB.prepare("UPDATE installations SET token = NULL").run();
+	await forget(env, INSTALLATION);
 	const token = await issue(ALICE, "fedora", NOW);
 	const held = () =>
 		ask(token, "held", {
@@ -1085,7 +1090,6 @@ test("GitHub access and names take over from a retired hosted copy", async () =>
 			`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, hosted_id)
 			VALUES (-5, 0, 'moq-dev', 'example', 'main', 1, 5), (-6, 0, 'moq-dev', 'retired', 'main', 0, 6)`,
 		),
-		env.DB.prepare("INSERT INTO readers (github_id, repository_id, access) VALUES (?, -6, 3)").bind(BOB),
 	]);
 	try {
 		expect((await ask(bob, "writers", { pull: PULL })).status).toBe(200);

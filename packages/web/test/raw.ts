@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
 import * as fanout from "../src/fanout";
 import { stream } from "../src/forge";
-import { POSTS } from "../src/records";
+import { POSTS, posted } from "../src/records";
 import { asD1, METRIC_VIEWS, RECORD_TABLES } from "../src/store";
 import * as views from "../src/views";
 
@@ -159,25 +159,34 @@ export async function dropViews(id: number): Promise<void> {
 }
 
 /**
- * Copies the rows of repository `id`'s views into D1, as the rows from before they moved into its object, which a
- * {@link resetRaw} then leaves to its seed.
+ * Resets the raw store with repository `id`'s record views as the seeds at the head of its log and the posts log, as a
+ * log seeded before D1 dropped those tables holds the rows from before it.
  */
-export async function intoD1(id: number): Promise<void> {
-	const views = viewsOf(id);
-	const found = await views.batch<Record<string, unknown>>(
-		DERIVED.map((table) => views.prepare(`SELECT * FROM ${table}`)),
-	);
-	const statements = DERIVED.flatMap((table, i) =>
-		(found[i]?.results ?? []).map((row) =>
-			env.DB.prepare(
-				`INSERT OR REPLACE INTO ${table} (${Object.keys(row).join(", ")})
-				VALUES (${Object.keys(row)
-					.map(() => "?")
-					.join(", ")})`,
-			).bind(...Object.values(row)),
-		),
-	);
-	if (statements.length > 0) await env.DB.batch(statements);
+export async function intoSeeds(id: number): Promise<void> {
+	const db = viewsOf(id);
+	const logs = [stream(id, fanout.index(env, id)), posted(id, db)];
+	const seeds: { log: string; table: string; rows: Record<string, unknown>[] }[] = [];
+	for (const log of logs)
+		for (const table of log.tables.filter((table) => table.gone)) {
+			const where = table.where ?? { sql: "true", bind: [] };
+			const { results } = await db
+				.prepare(`SELECT * FROM ${table.name} WHERE ${where.sql}`)
+				.bind(...where.bind)
+				.all<Record<string, unknown>>();
+			seeds.push({ log: log.name, table: table.name, rows: results });
+		}
+	await resetRaw();
+	for (const { log, table, rows } of seeds)
+		if (rows.length > 0)
+			await env.RAW.put(
+				`log/${log}/${"0".repeat(16)}-${table}-${"0".repeat(8)}.json`,
+				JSON.stringify({ kind: "rows", at: Date.now(), context: { table }, body: rows }),
+			);
+	for (const log of logs)
+		await env.LOG.get(env.LOG.idFromName(log.name)).tables(
+			[],
+			log.tables.filter((table) => table.gone).map((table) => table.name),
+		);
 }
 
 /**
