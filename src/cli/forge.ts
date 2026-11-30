@@ -1,7 +1,6 @@
-// Which forge answers a repository's reads and takes its writes. A repository Kixel Quest hosts, named by a remote or
-// PR URL on Kixel Quest, is read and written there alone. For one on GitHub, reads go to Kixel Quest's index for a
-// person holding its token when it serves the repository, else GitHub, and writes go to GitHub. A Kixel Quest failure
-// fails the command, naming the setting that reads GitHub instead where that would help. Kixel Quest answers the
+// Which forge answers a repository's reads. Reads go to Kixel Quest's index for a person holding its token when it
+// serves the repository, else GitHub, and writes go to GitHub. A Kixel Quest failure
+// fails the command, naming the setting that reads GitHub instead. Kixel Quest answers the
 // reads that must not lag its index, `pulls`, `files`, and `view`, from GitHub itself, sharing them between callers
 // until a webhook touches what they read, so they draw on its installation's rate limit rather than the person's.
 import {
@@ -11,13 +10,8 @@ import {
 	type ForgeCall,
 	type ForgeCalls,
 	type ForgeInfo,
-	type ForgeWrites,
-	FORGE_WRITES,
-	type Hold,
 	type Holdings,
 	type OpenPull,
-	type Opening,
-	type Pick,
 	type PullFiles,
 	type PullRequest,
 	type PullView,
@@ -29,13 +23,10 @@ import {
 	InputError,
 	parseForgeAnswer,
 	parseForgeInfo,
-	Refusal,
 } from "../core";
 import { type GitHubDependencies, reading } from "../github/client";
 import { GitHubForge } from "../github/forge";
-import { GitError } from "./git";
-import { pullRequest, type RemoteHost, readRemote, remoteHost } from "./github";
-import { kixelPath, kixelUrl, notSignedIn, tokenFor, tokensPath } from "./tokens";
+import { kixelUrl, tokenFor, tokensPath } from "./tokens";
 
 /** The variable that, set to `github`, reads GitHub even where Kixel Quest serves the repository. */
 export const FORGE = "QUEST_FORGE";
@@ -69,7 +60,7 @@ export function kixelQuest(deps: ForgeDependencies): KixelQuest | null {
 	}
 	const url = kixelUrl(deps.env);
 	const token = tokenFor(url, deps.env);
-	return token === null ? null : new KixelQuest(url, token, deps, false);
+	return token === null ? null : new KixelQuest(url, token, deps);
 }
 
 /**
@@ -90,27 +81,10 @@ function overridden(deps: ForgeDependencies): void {
 	);
 }
 
-/** Kixel Quest's backend for `repository`, which it hosts, failing without the person's token for it. */
-export function hostedForge(repository: Repository, deps: ForgeDependencies): KixelQuestForge {
-	const name = `${repository.owner}/${repository.repo}`;
-	if (deps.env[FORGE] === "github") throw new Error(`Kixel Quest hosts ${name}, so ${FORGE}=github cannot reach it`);
-	const url = kixelUrl(deps.env);
-	const token = tokenFor(url, deps.env);
-	if (token === null) throw new Error(`Kixel Quest hosts ${name}, but ${notSignedIn(url)}`);
-	return new KixelQuestForge(new KixelQuest(url, token, deps, true));
-}
-
 /**
- * The forge whose answers `repository`'s reads use: Kixel Quest when it hosts the repository, or serves it to this
- * person. Asking Kixel Quest gives up at `deadline`, epoch milliseconds.
+ * The forge whose answers `repository`'s reads use: Kixel Quest when it serves the repository to this person. Asking Kixel Quest gives up at `deadline`, epoch milliseconds.
  */
-export async function forgeFor(
-	repository: Repository,
-	deps: ForgeDependencies,
-	deadline = Infinity,
-	hosted = false,
-): Promise<Forge> {
-	if (hosted) return hostedForge(repository, deps);
+export async function forgeFor(repository: Repository, deps: ForgeDependencies, deadline = Infinity): Promise<Forge> {
 	const kixel = kixelQuest(deps);
 	return kixel !== null && (await kixel.serves(repository, deadline))
 		? new KixelQuestForge(kixel)
@@ -127,68 +101,14 @@ export class Refused extends Error {
 	}
 }
 
-/** A PR named on the command line, and whether Kixel Quest hosts its repository rather than GitHub. */
-export interface Located {
-	pull: PullRequest;
-	hosted: boolean;
-}
-
-/**
- * The PR `value` names: a GitHub PR URL, a Kixel Quest one (`<url>/<owner>/<repo>/pull/<number>`), or a number in
- * the repository the origin remote at `root` names on either.
- */
-export function locate(value: string, root: string, env: NodeJS.ProcessEnv): Located {
-	const base = kixelUrl(env);
-	const path = kixelPath(value, base);
-	if (/^[1-9]\d*$/.test(value)) {
-		// Outside a checkout, pullRequest says so.
-		const host = originHost(root, env);
-		if (host?.forge === "kixel") return { pull: { ...host.repository, number: Number(value) }, hosted: true };
-	} else if (path !== null) {
-		const match = /^([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?(?:[?#].*)?$/.exec(path);
-		if (!match) throw new InputError(`expected a Kixel Quest PR URL, ${base}/<owner>/<repo>/pull/<number>`);
-		return { pull: { owner: match[1]!, repo: match[2]!, number: Number(match[3]) }, hosted: true };
-	}
-	return { pull: pullRequest(value, root), hosted: false };
-}
-
-/** The forge and repository the origin at `root` names, or null when it names neither or git cannot read `root`. */
-export function originHost(root: string, env: NodeJS.ProcessEnv): RemoteHost | null {
-	try {
-		const origin = readRemote(root, "origin");
-		return origin === null ? null : remoteHost(origin, (url) => hostedRepository(kixelUrl(env), url));
-	} catch (error) {
-		if (error instanceof GitError) return null;
-		throw error;
-	}
-}
-
-/** The repository `value` on Kixel Quest at `base` names, as `<base>/<owner>/<repo>[.git]`, or null. */
-export function hostedRepository(base: string, value: string): Repository | null {
-	const at = new URL(base);
-	const prefix = at.pathname.replace(/\/+$/, "");
-	let url: URL;
-	try {
-		url = new URL(value);
-	} catch {
-		return null;
-	}
-	// Credentials in the URL, as a helper may leave, name the same repository.
-	if (url.protocol !== at.protocol || url.host !== at.host || !url.pathname.startsWith(`${prefix}/`)) return null;
-	const match = /^([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url.pathname.slice(prefix.length + 1));
-	return match ? { owner: match[1]!, repo: match[2]! } : null;
-}
-
 /** Kixel Quest's forge API, with a person's token. */
 export class KixelQuest {
 	#info: Promise<ForgeInfo> | undefined;
 
-	/** `hosted` when it hosts the repository, so reading GitHub instead would not help. */
 	constructor(
 		readonly url: string,
 		private readonly token: string,
 		private readonly deps: Omit<ForgeDependencies, "warn">,
-		private readonly hosted: boolean,
 	) {}
 
 	/** The person the token names, and the repositories Kixel Quest serves them, by `deadline`; kept once read. */
@@ -234,10 +154,9 @@ export class KixelQuest {
 		}
 	}
 
-	/** A failed request, naming the setting that reads GitHub instead where Kixel Quest does not host the repository. */
+	/** A failed request, naming the setting that reads GitHub instead. */
 	#failed(method: string, path: string, why: string): Error {
-		const instead = this.hosted ? "" : `; ${this.deps.remedy ?? REMEDY}`;
-		return new Error(`Kixel Quest (${this.url}) failed ${method} ${path}: ${why}${instead}`);
+		return new Error(`Kixel Quest (${this.url}) failed ${method} ${path}: ${why}; ${this.deps.remedy ?? REMEDY}`);
 	}
 
 	/** The answer to a request, as text; Kixel Quest's refusal of the person's token and any network failure throw. */
@@ -287,15 +206,10 @@ export class KixelQuest {
 	async #send(method: "GET" | "POST", path: string, body: unknown, deadline: number): Promise<unknown> {
 		const failed = (why: string) => this.#failed(method, path, why);
 		const { response, text } = await this.#fetch(method, path, body, deadline);
-		// A malformed wait point, token, thread, or body is the caller's to fix on any forge; the other reads take no
-		// free-form argument, so their 400 means the CLI and Kixel Quest disagree on the wire, which reading GitHub
-		// sidesteps.
-		const write = (FORGE_WRITES as readonly string[]).includes(path.slice("/forge/".length));
-		if (response.status === 400 && (path === "/forge/watch" || write))
+		// A malformed wait point is the caller's to fix on any forge; the other reads take no free-form argument, so
+		// their 400 means the CLI and Kixel Quest disagree on the wire, which reading GitHub sidesteps.
+		if (response.status === 400 && path === "/forge/watch")
 			throw new InputError(`Kixel Quest refused ${method} ${path}${reason(text) || ", a bad request"}`);
-		// A write the forge declines as things stand, such as a PR another session holds, is a refusal to report.
-		if (response.status === 409 && write)
-			throw new Refusal(reason(text).slice(2) || `Kixel Quest refused ${method} ${path}`);
 		// Past the person's budget of GitHub requests, or below the installation's reserve: retrying sooner is refused too.
 		if (response.status === 429) {
 			const wait = retryAfter(response.headers.get("retry-after"), this.deps.now());
@@ -329,8 +243,8 @@ function reason(text: string): string {
 	}
 }
 
-/** Reads from Kixel Quest's index, and writes to a repository it hosts. */
-export class KixelQuestForge implements Forge, ForgeWrites {
+/** Reads from Kixel Quest's index. */
+export class KixelQuestForge implements Forge {
 	readonly name = "Kixel Quest";
 
 	constructor(private readonly kixel: KixelQuest) {}
@@ -376,46 +290,5 @@ export class KixelQuestForge implements Forge, ForgeWrites {
 
 	view(pull: PullRequest): Promise<Answer<PullView>> {
 		return this.kixel.call("view", { pull });
-	}
-
-	async open(opening: Opening): Promise<OpenPull> {
-		return (await this.kixel.call("open", { opening })).value;
-	}
-
-	async close(pull: PullRequest): Promise<void> {
-		await this.kixel.call("close", { pull });
-	}
-
-	async edit(pull: PullRequest, { title, body }: { title: string | null; body: string | null }): Promise<void> {
-		await this.kixel.call("edit", { pull, title, body });
-	}
-
-	async comment(pull: PullRequest, { body, thread }: { body: string; thread: string | null }): Promise<string> {
-		return (await this.kixel.call("comment", { pull, body, thread })).value.url;
-	}
-
-	async resolve(pull: PullRequest, thread: string): Promise<void> {
-		await this.kixel.call("resolve", { pull, thread });
-	}
-
-	async hold(pull: PullRequest, token: string | null): Promise<Hold> {
-		return (await this.kixel.call("hold", { pull, token })).value;
-	}
-
-	async ready(pull: PullRequest, token: string | null): Promise<Hold | null> {
-		return (await this.kixel.call("ready", { pull, token })).value;
-	}
-
-	async release(pull: PullRequest, token: string): Promise<Hold> {
-		return (await this.kixel.call("release", { pull, token })).value;
-	}
-
-	/** Kixel Quest's queue fast-forwards the base, so it takes no merge method, and it lands nothing at once. */
-	async pick(pull: PullRequest, { head, method, direct }: Pick): Promise<void> {
-		if (method !== null || direct)
-			throw new InputError(
-				`Kixel Quest lands by fast-forwarding the base through its queue, so it takes no --${method ?? "direct"}`,
-			);
-		await this.kixel.call("pick", { pull, head });
 	}
 }

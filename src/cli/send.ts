@@ -380,19 +380,14 @@ async function sendTo(
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
-	const kixel = new KixelQuest(
-		url,
-		token,
-		{
-			env: deps.env,
-			fetch: deps.fetch,
-			now: deps.now,
-			sleep: async () => {},
-			github: deps.github,
-			remedy: "its records stay queued",
-		},
-		false,
-	);
+	const kixel = new KixelQuest(url, token, {
+		env: deps.env,
+		fetch: deps.fetch,
+		now: deps.now,
+		sleep: async () => {},
+		github: deps.github,
+		remedy: "its records stay queued",
+	});
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
 	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.

@@ -1,6 +1,6 @@
-// A fake Kixel Quest hosting one repository, or serving it from GitHub: its PRs, holds, picks, and review threads in
-// memory, served over the forge wire. It parses every request with quest's own wire parsers, so a request the CLI shapes wrongly fails here
-// as it would on Kixel Quest, and answers refusals with 409 as Kixel Quest does.
+// A fake Kixel Quest serving a GitHub repository's reads: its PRs and review threads in memory, over the forge wire. It
+// parses every request with quest's own wire parsers, so a request the CLI shapes wrongly fails here as it would on
+// Kixel Quest, and answers refusals with 409 as Kixel Quest does.
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,13 +9,11 @@ import {
 	type Claim,
 	type ForgeCall,
 	FORGE_CALLS,
-	type Hold,
 	type OpenPull,
 	type PostedReview,
 	forgeJson,
 	handedBack,
 	parseForgeRequest,
-	withoutHandBack,
 } from "../src/core";
 import { tokensPath } from "../src/cli/tokens";
 
@@ -41,9 +39,6 @@ export interface KixelPull {
 	reviews: PostedReview[];
 	/** The paths it changes. */
 	files: string[];
-	hold: Hold | null;
-	/** The head a pick named, while it stands. */
-	picked: string | null;
 }
 
 /** The env a CLI run reads: the fake's URL, and a config directory pairing its token with it. */
@@ -72,8 +67,6 @@ export class FakeKixelQuest {
 	served: string[] = [];
 	/** What a call, or every call without `call`, answers instead, such as an outage, with its `Retry-After`. */
 	fail: { status: number; error: string; call?: ForgeCall; retryAfter?: string } | undefined;
-	#holds = 0;
-	#released = new Set<string>();
 	#clock = Date.parse("2026-11-17T00:00:00Z");
 
 	/** Open a PR as another person did. */
@@ -92,8 +85,6 @@ export class FakeKixelQuest {
 			comments: [],
 			reviews: [],
 			files: [],
-			hold: null,
-			picked: null,
 			...pull,
 		};
 		this.pulls.push(added);
@@ -140,7 +131,7 @@ export class FakeKixelQuest {
 	};
 
 	#serve(call: ForgeCall, request: any): unknown {
-		const repository = request.pull ?? request.repository ?? request.opening?.repository;
+		const repository = request.pull ?? request.repository;
 		if (repository !== undefined && `${repository.owner}/${repository.repo}` !== "example/project")
 			throw new Refused("Kixel Quest does not host that repository");
 		const pull = request.pull === undefined ? undefined : this.#pull(request.pull.number);
@@ -192,54 +183,6 @@ export class FakeKixelQuest {
 					})),
 				};
 			}
-			case "open": {
-				const { branch, base, title, body, draft } = request.opening;
-				const taken = this.pulls.find((each) => each.state === "open" && each.branch === branch);
-				if (taken) throw new Refused(`${this.url(taken.number)} already claims ${branch}`);
-				return this.#open(this.add({ branch, base, title, body, draft }));
-			}
-			case "close":
-				pull!.state = "closed";
-				return null;
-			case "edit":
-				if (request.title !== null) pull!.title = request.title;
-				if (request.body !== null) pull!.body = request.body;
-				return null;
-			case "comment":
-				if (request.thread !== null) this.#thread(pull!, request.thread);
-				pull!.comments.push({ body: request.body, thread: request.thread });
-				return { url: `${this.url(pull!.number)}#comment-${pull!.comments.length}` };
-			case "resolve":
-				this.#thread(pull!, request.thread);
-				pull!.threads.set(request.thread, true);
-				return null;
-			case "hold":
-				return this.#hold(pull!, request.token);
-			case "ready": {
-				if (request.token === null) {
-					this.#unheld(pull!);
-					pull!.draft = false;
-					return null;
-				}
-				const hold = this.#hold(pull!, request.token);
-				pull!.body = withoutHandBack(pull!.body);
-				pull!.draft = false;
-				return hold;
-			}
-			case "release": {
-				if (pull!.hold?.token === request.token) pull!.hold = null;
-				else if (!this.#released.has(request.token))
-					throw new Refused(`${request.token} names no hold on ${this.url(pull!.number)}`);
-				this.#released.add(request.token);
-				return { label: "quest:active", token: request.token };
-			}
-			case "pick":
-				this.#live(pull!);
-				if (pull!.sha !== request.head)
-					throw new Refused(`${this.url(pull!.number)} head moved to ${pull!.sha}`);
-				this.#unheld(pull!);
-				pull!.picked = request.head;
-				return null;
 			default:
 				throw new Error(`the fake serves no ${call}`);
 		}
@@ -264,31 +207,6 @@ export class FakeKixelQuest {
 			handedBack: handedBack(pull.body),
 			body: pull.body,
 		};
-	}
-
-	#thread(pull: KixelPull, id: string): void {
-		if (!pull.threads.has(id)) throw new Refused(`${id} is not a review thread on ${this.url(pull.number)}`);
-	}
-
-	#live(pull: KixelPull): void {
-		if (pull.state !== "open") throw new Refused(`${this.url(pull.number)} is ${pull.state}`);
-	}
-
-	#unheld(pull: KixelPull): void {
-		if (pull.hold !== null) throw new Refused(`${this.url(pull.number)} is held by ${pull.hold.label}`);
-	}
-
-	#hold(pull: KixelPull, token: string | null): Hold {
-		this.#live(pull);
-		if (token !== null) {
-			if (pull.hold?.token !== token) throw new Refused(`${token} no longer holds ${this.url(pull.number)}`);
-			return pull.hold;
-		}
-		this.#unheld(pull);
-		if (pull.draft && !handedBack(pull.body))
-			throw new Refused(`${this.url(pull.number)} is a draft its starter still holds`);
-		pull.hold = { label: "quest:active", token: `hold-${++this.#holds}` };
-		return pull.hold;
 	}
 }
 

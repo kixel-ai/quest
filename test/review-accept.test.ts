@@ -556,7 +556,7 @@ fakes("a review run from the judged checkout's own source records nothing", asyn
 	const installed = [join(s.bin, "codex")];
 	// An installed quest and a source run in another checkout both record as ever.
 	const outside = await questFrom(installed, "--root", s.repo, "review", "--json");
-	expect(JSON.parse(outside.stdout).record).toEqual({ skipped: "origin is not on GitHub or Kixel Quest" });
+	expect(JSON.parse(outside.stdout).record).toEqual({ skipped: "origin is not on GitHub" });
 
 	const inside = await questFrom(own, "--root", s.repo, "review", "--new");
 	expect(inside.stderr).toBe("");

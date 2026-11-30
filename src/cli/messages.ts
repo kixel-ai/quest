@@ -5,10 +5,9 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { hostedRepository, originHost } from "./forge";
-import { type Remote, type RemoteHost, readRemote, remoteHost, urlHost } from "./github";
+import type { Repository } from "../core";
+import { type Remote, githubRepository, originRepository, readRemote, remoteRepository } from "./github";
 import { RECOMMENDED, checkoutRoot } from "./rules";
-import { kixelUrl } from "./tokens";
 
 /**
  * Visit each line of the file at `path`, reading it in bounded chunks since logs reach gigabytes. The last line is
@@ -117,7 +116,7 @@ export type Entry = Message | Answer;
 /** Which messages `messages` returns: those since a local `YYYY-MM-DD`, from one repository or, when null, every one. */
 export interface MessagesQuery {
 	since: string;
-	/** A repository as the output names it, `owner/name` on GitHub, `<host>/owner/name` on Kixel Quest, else its directory; null for all. */
+	/** A repository as the output names it, `owner/name` on GitHub, else its directory; null for all. */
 	repository: string | null;
 }
 
@@ -125,13 +124,15 @@ export interface MessagesQuery {
 export interface Repositories {
 	/** The repository the directory `dir`, where `session` ran, belongs to, as the output names it. */
 	name(dir: string, session?: string): string;
-	/** The repository a recorded origin URL names on either forge, as `name` would, or null for neither. */
+	/** The GitHub repository a recorded origin URL names, as `name` would, or null for none. */
 	origin(url: string): string | null;
 	/**
 	 * Whether `repository` is the one the checkout naming `dir`, where `session` ran, names by its configured origin
 	 * or by the URL git fetches that origin from, after `insteadOf` rewrites.
 	 */
 	names(dir: string, session: string | undefined, repository: string): boolean;
+	/** Whether `url` is the configured origin of the checkout naming `dir`, or the URL git fetches it from. */
+	fetches(dir: string, session: string | undefined, url: string): boolean;
 }
 
 export interface MessagesDependencies {
@@ -181,20 +182,13 @@ const folded = (name: string) => (isAbsolute(name) ? name : name.toLowerCase());
 
 /**
  * Names each directory's repository by its checkout's configured `origin`, before `insteadOf` rewrites, as
- * `owner/name` on GitHub or `<host>/owner/name` on Kixel Quest, so the same name on both forges differs, else the
- * directory itself, or for a session T3 Code drives in a worktree it removed, its project's. `projects` maps each T3
+ * `owner/name` on GitHub, else the directory itself, or for a session T3 Code drives in a worktree it removed, its project's. `projects` maps each T3
  * Code session to its project.
  */
-export function repositories(
-	env: NodeJS.ProcessEnv,
-	projects: ReadonlyMap<string, T3Project> = new Map(),
-): Repositories {
-	const kixel = kixelUrl(env);
-	const named = (host: RemoteHost | null) => forgeName(host, kixel);
-	const hosted = (url: string) => hostedRepository(kixel, url);
+export function repositories(projects: ReadonlyMap<string, T3Project> = new Map()): Repositories {
 	// By checkout, so its subdirectories and removed worktrees share one lookup: the repository its origin names, as
-	// `remoteHost` picks it, and the names of its configured URL and of the URL git uses, case-folded.
-	const origins = new Map<string, { name: string | null; aliases: string[] }>();
+	// `remoteRepository` picks it, and the names of its configured URL and of the URL git uses, case-folded.
+	const origins = new Map<string, { name: string | null; aliases: string[]; urls: string[] }>();
 	const origin = (checkout: string) => {
 		let found = origins.get(checkout);
 		if (found === undefined) {
@@ -210,9 +204,10 @@ export function repositories(
 			}
 			const urls = remote === null || used === null ? [] : [remote.configured.fetch, used];
 			found = {
-				name: remote === null ? null : named(remoteHost(remote, hosted)),
+				urls,
+				name: remote === null ? null : forgeName(remoteRepository(remote).repository),
 				aliases: urls.flatMap((url) => {
-					const one = named(urlHost(url, hosted));
+					const one = forgeName(githubRepository(url));
 					return one === null ? [] : [folded(one)];
 				}),
 			};
@@ -251,10 +246,15 @@ export function repositories(
 	};
 	return {
 		name: (dir, session) => name(source(dir, session)),
-		origin: (url) => named(urlHost(url, hosted)),
+		origin: (url) => forgeName(githubRepository(url)),
 		names(dir, session, repository) {
 			const own = checkout(source(dir, session));
 			return own !== null && origin(own).aliases.includes(folded(repository));
+		},
+		fetches(dir, session, url) {
+			const own = checkout(source(dir, session));
+			const bare = (each: string) => each.replace(/\/?(?:\.git)?\/?$/, "");
+			return own !== null && origin(own).urls.some((each) => bare(each) === bare(url));
 		},
 	};
 }
@@ -271,19 +271,17 @@ function physical(dir: string): string | null {
 	}
 }
 
-/** A repository on either forge as the output names it, or null for none. */
-function forgeName(host: RemoteHost | null, kixel: string): string | null {
-	if (host === null) return null;
-	const { owner, repo } = host.repository;
-	return host.forge === "kixel" ? `${new URL(kixel).host}/${owner}/${repo}` : `${owner}/${repo}`;
+/** A GitHub repository as the output names it, or null for none. */
+function forgeName(repository: Repository | null): string | null {
+	return repository === null ? null : `${repository.owner}/${repository.repo}`;
 }
 
 /**
  * The repository the checkout holding the existing directory `dir` names, as the output names it, or null when its
- * origin names neither forge. Unlike `Repositories.name`, it never names a missing directory by its history.
+ * origin names no GitHub repository. Unlike `Repositories.name`, it never names a missing directory by its history.
  */
-export function checkoutRepository(dir: string, env: NodeJS.ProcessEnv): string | null {
-	return forgeName(originHost(checkoutRoot(realpathSync(dir)), env), kixelUrl(env));
+export function checkoutRepository(dir: string): string | null {
+	return forgeName(originRepository(checkoutRoot(realpathSync(dir))));
 }
 
 /** Files under `dir` with `.jsonl` names written since `since`, recursively; a log untouched since holds nothing newer. */
@@ -471,8 +469,16 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			const url = (payload.git as Record<string, unknown> | undefined)?.repository_url;
 			const recorded = typeof url === "string" ? repositories.origin(url) : null;
 			const current = cwd !== null && dir !== null && !isAbsolute(dir);
-			const repository =
-				current && (recorded === null || repositories.names(cwd, payload.id, recorded))
+			// A recorded URL that names no GitHub repository and is not the checkout's own, such as a Kixel Quest one the
+			// directory held before, is another repository's, so the directory stands for it.
+			const foreign =
+				recorded === null &&
+				typeof url === "string" &&
+				url !== "" &&
+				!(cwd !== null && repositories.fetches(cwd, payload.id, url));
+			const repository = foreign
+				? (cwd ?? dir)
+				: current && (recorded === null || repositories.names(cwd, payload.id, recorded))
 					? dir
 					: (recorded ?? dir);
 			if (repository === null) throw new Error(`${path} names no directory`);
@@ -763,7 +769,7 @@ export function messages(query: MessagesQuery, deps: MessagesDependencies): Entr
 	const state = join(t3, "userdata", "statev2.sqlite");
 	if (existsSync(t3) && !existsSync(state))
 		throw new Error(`T3 Code is installed at ${t3} but keeps no state at ${state}, where quest reads its messages`);
-	const scope = repositories(deps.env, existsSync(t3) ? readT3Projects(state) : undefined);
+	const scope = repositories(existsSync(t3) ? readT3Projects(state) : undefined);
 	const wanted = query.repository === null ? null : folded(query.repository);
 	const keep = (entry: Entry) => wanted === null || folded(entry.repository) === wanted;
 	const found: Entry[] = [];
@@ -793,7 +799,7 @@ export function messages(query: MessagesQuery, deps: MessagesDependencies): Entr
 	if (others.size) {
 		const unnamed = [...others].filter((name) => isAbsolute(name)).length;
 		deps.warn?.(
-			`printed ${query.repository}'s entries only, leaving out ${others.size} other ${others.size === 1 ? "repository's" : "repositories'"}, ${unnamed} of them ${unnamed === 1 ? "a directory" : "directories"} no GitHub or Kixel Quest origin names`,
+			`printed ${query.repository}'s entries only, leaving out ${others.size} other ${others.size === 1 ? "repository's" : "repositories'"}, ${unnamed} of them ${unnamed === 1 ? "a directory" : "directories"} no GitHub origin names`,
 		);
 	}
 	return found.filter(keep).sort((a, b) => a.time.localeCompare(b.time));
