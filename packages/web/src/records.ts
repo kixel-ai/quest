@@ -1070,14 +1070,17 @@ export const REVERTS = `SELECT x.repository_id, x.number AS fix, x.merged_at, j.
 
 /**
  * Each push run on its default branch, as first read, that starts a break: its latest attempt failed where its
- * workflow's last finished run before it passed, and its next finished run failed too, so the failure outlasted the
- * run, as a runner killed mid-test or a flake's does not. Runs are ordered by id, as GitHub creates them on each push.
+ * workflow's last finished run before it passed. It counts as soon as it fails, so a break shows while the default
+ * branch is still red, and one the next merge fixed forward still names its culprit; a rerun attempt that passed is
+ * what clears a flake. A run that failed only because its runner was killed, or whose failing jobs were all cancelled,
+ * is no finished run: none of its jobs failed on its own (`failed`, as `jobs.failedOnItsOwn` judges it). Runs are
+ * ordered by id, as GitHub creates them on each push.
  * `adjacent` says whether the run just before it passed on the commit its own merged onto, the previous PR merged
- * into the same base, which makes its commit the first bad one; after a cancelled run, a commit no run was read for,
- * or a push no PR merged, a commit between may have broken it and the culprit is not known. Nor is it when another PR
- * merged into the base the same second as its PR or as the one before, since the queue lands a batch in one push that
- * GitHub often dates alike. Each closed PR it looks among is a seek of `closed_pulls_base_merged`, without which a red
- * run cost the square of its base's history.
+ * into the same base, which makes its commit the first bad one; after a cancelled or killed run, a commit no run was
+ * read for, or a push no PR merged, a commit between may have broken it and the culprit is not known. Nor is it when
+ * another PR merged into the base the same second as its PR or as the one before, since the queue lands a batch in one
+ * push that GitHub often dates alike. Each closed PR it looks among is a seek of `closed_pulls_base_merged`, without
+ * which a red run cost the square of its base's history.
  */
 export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha IS (SELECT CASE WHEN COUNT(*) = 1
 			THEN MAX(p.merge_sha) END FROM closed_pulls c
@@ -1088,14 +1091,16 @@ export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha
 			AND NOT EXISTS (SELECT 1 FROM closed_pulls s WHERE s.repository_id = c.repository_id AND s.base = c.base
 				AND s.merged_at = c.merged_at AND s.number <> c.number)) AS adjacent
 	FROM (
-	SELECT u.*, lag(u.conclusion) OVER w AS before, lead(u.conclusion) OVER w AS after FROM (
-		SELECT u.*, lag(u.conclusion) OVER w AS just_before, lag(u.head_sha) OVER w AS just_before_sha FROM runs u
-		WHERE u.event = 'push' AND u.on_default = 1
-		AND u.attempt = (SELECT max(z.attempt) FROM runs z WHERE z.repository_id = u.repository_id AND z.id = u.id)
+	SELECT u.*, lag(u.outcome) OVER w AS before FROM (
+		SELECT u.*, lag(u.outcome) OVER w AS just_before, lag(u.head_sha) OVER w AS just_before_sha FROM (
+			SELECT u.*, CASE WHEN u.conclusion = 'success' THEN 'success' WHEN u.conclusion = 'failure'
+				AND EXISTS (SELECT 1 FROM json_each(u.jobs) j WHERE j.value ->> 'failed') THEN 'failure' END AS outcome
+			FROM runs u WHERE u.event = 'push' AND u.on_default = 1
+			AND u.attempt = (SELECT max(z.attempt) FROM runs z WHERE z.repository_id = u.repository_id AND z.id = u.id)) u
 		WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u
-	WHERE u.conclusion IN ('success', 'failure')
+	WHERE u.outcome IS NOT NULL
 	WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u
-	WHERE u.conclusion = 'failure' AND u.before = 'success' AND u.after = 'failure'`;
+	WHERE u.outcome = 'failure' AND u.before = 'success'`;
 
 /**
  * The CTEs every query reading `CULPRIT` holds: each PR a revert names its culprit, and each red run that starts a

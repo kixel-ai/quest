@@ -302,6 +302,7 @@ const SHAPES = [
 	"/actions/runs/:x/attempts/:x",
 	"/actions/runs/:x/attempts/:x/jobs",
 	"/actions/jobs/:x/logs",
+	"/check-runs/:x/annotations",
 	"/actions/artifacts/:x/zip",
 	"/actions/workflows/:x",
 	"/actions/workflows/:x/dispatches",

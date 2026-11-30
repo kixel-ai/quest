@@ -2,7 +2,7 @@
 
 ## Goal
 
-Whenever a scheduled (`schedule`), nightly, or release/deploy GitHub Actions workflow run fails, times out, or hits `startup_failure` on an installed repository, Kixel Quest automatically opens or updates an alert incident in that repository's `alerts` store (reusing `packages/web/src/release.ts`'s `scheduled()` and `stillScheduled()` logic and [open breaks](/quest/m0/open-breaks.md)'s killed-runner classifier), and auto-resolves it when a subsequent run or rerun of that same `(workflow_id, event, target)` succeeds, when a `schedule` workflow is unscheduled/disabled/deleted, or when a non-scheduled workflow is disabled/deleted. Every installed repository's nightlies and release workflows are monitored automatically without per-repo `alert.yml` workflows or manual cron jobs.
+Whenever a scheduled (`schedule`), nightly, or release/deploy GitHub Actions workflow run fails, times out, or hits `startup_failure` on an installed repository, Kixel Quest automatically opens or updates an alert incident in that repository's `alerts` store (reusing `packages/web/src/release.ts`'s `scheduled()` and `stillScheduled()` logic and `packages/web/src/jobs.ts`'s `failedOnItsOwn` killed-runner classifier), and auto-resolves it when a subsequent run or rerun of that same `(workflow_id, event, target)` succeeds, when a `schedule` workflow is unscheduled/disabled/deleted, or when a non-scheduled workflow is disabled/deleted. Every installed repository's nightlies and release workflows are monitored automatically without per-repo `alert.yml` workflows or manual cron jobs.
 
 Non-goals: alerting on pull-request runs (those belong to the PR and merge queue), alerting on `cancelled` runs or jobs killed by runner preemption, duplicating incidents for runs Kixel Quest itself dispatched under [coalesced nightlies](/quest/m1/ci/nightly-release.md) or [deploy sandboxes](/quest/m1/ci/deploy.md), or dispatching triage agents in `m0` (covered by [alert triage](/quest/m1/alert-triage.md)).
 
@@ -21,7 +21,7 @@ Implementation notes:
   - Skip runs that Kixel Quest itself dispatched for [coalesced nightlies](/quest/m1/ci/nightly-release.md) or [deploy sandboxes](/quest/m1/ci/deploy.md) (which emit their own reserved `namespace = 'nightly'` / `namespace = 'deploy'` alerts directly into the same hub), so one failure never produces duplicate incidents.
 - **Killed-runner exclusion & failing-job excerpts:**
   - Exclude `cancelled` runs immediately.
-  - Because `runs.jobs` stores only `{name, runner, labels, started, completed, conclusion}` without exit codes or log output, fetch check-run annotations and/or bounded tails of failing job logs ONLY when a qualifying workflow run fails or times out (never on passing runs, avoiding unnecessary API fan-out), and apply [open breaks](/quest/m0/open-breaks.md)'s shared killed-runner classifier (exit 143/129 or all failing jobs cancelled/killed) to suppress preempted-runner noise and attach a bounded failure excerpt to genuine alerts.
+  - Default-branch `push` runs that fail already keep each unfinished job's check-run annotation messages (`annotations` in the run's raw entry, read by `failureAnnotations` in `packages/web/src/forge.ts`), and `runs.jobs` keeps each job's `failed`, as `packages/web/src/jobs.ts`'s `failedOnItsOwn` judges it (exit 143/129, a runner shutdown or lost runner, or a cancel short of its timeout is no failure of its own). Widen that read to the qualifying runs above, ONLY when they fail or time out (never on passing runs, avoiding unnecessary API fan-out), use `failed` to suppress preempted-runner noise, and attach a bounded failure excerpt from the annotations to genuine alerts.
 - **Fingerprint, severity, and ref/target-scoped auto-resolution:**
   - Key incidents in `Repository` DO under reserved `namespace = 'ci'`, `source = String(workflow_id)`, and an unambiguous structured fingerprint covering `(event, target)`:
     - For `schedule` and `push` runs: `target` is the run's `head_branch` (or tag ref for tag pushes), so consecutive failures collapse into one incident while a `push` run never collides with a `schedule` run and a `main` run never collides with `release` or a `v*` tag.
@@ -37,7 +37,6 @@ Tests: against a fake GitHub and local Worker, a failed, timed-out, or `startup_
 ## Required
 
 - [Structured alert ingestion, scoped keys, and deduplication](/quest/m0/alerts/ingest.md) - Repository DO `alerts` store, reserved fingerprint namespaces, and R2 lifecycle log
-- [Count a break on main while main is still red](/quest/m0/open-breaks.md) - shared killed-runner job classification
 
 ## Related
 

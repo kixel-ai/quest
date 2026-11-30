@@ -370,9 +370,10 @@ export function snapshotPoints(open: (number | null)[], quests: (number | null)[
 /**
  * What the derivation reads, bumped when it reads more, so what is stored is derived again: 1 added friction, 2 its
  * repeated failures and refusals, 3 red runs only once they start a break, 4 child sessions only of their parent's
- * sender, 5 no culprit for a red run whose PR shares its merge second with another.
+ * sender, 5 no culprit for a red run whose PR shares its merge second with another, 6 red runs as soon as they fail,
+ * unless their runner was killed.
  */
-const VERSION = 5;
+const VERSION = 6;
 
 /** The most merged PRs one derivation's batch writes, which bounds its statements and bound JSON. */
 const PAGE = 50;

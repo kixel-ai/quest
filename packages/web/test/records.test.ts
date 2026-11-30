@@ -27,7 +27,7 @@ import {
 	WAIT_KINDS,
 } from "../src/schema";
 import { Browser, ORIGIN } from "./browser";
-import { FakeGitHub, type FakeRun } from "./fake-github";
+import { FakeGitHub, type FakeJob, type FakeRun } from "./fake-github";
 import { issue } from "./issue";
 import {
 	behindTheLog,
@@ -755,8 +755,11 @@ test("a revert read before its culprit closed, and the first red run of a break,
 	);
 	const run = index().prepare(
 		`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
-			runner_ms, jobs, on_default) VALUES (?, ?, ?, ?, 'push', 'main', ?, ?, ?, 0, '[]', 1)`,
+			runner_ms, jobs, on_default) VALUES (?, ?, ?, ?, 'push', 'main', ?, ?, ?, 0, ?, 1)`,
 	);
+	// A failed run's job failed on its own, unless its runner was killed.
+	const failed = (conclusion: string) =>
+		JSON.stringify(conclusion === "success" ? [] : [{ conclusion: "failure", failed: conclusion === "failure" }]);
 	// Each workflow's push runs, in the order GitHub created them, each on the merge of the PR it names.
 	const runs: [string, number, string | null][] = [
 		// PR 7 broke check: it passed on PR 8's merge, failed on PR 7's twice, and failed again on PR 9's.
@@ -765,7 +768,7 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["check", 9, "failure"],
 		// A runner killed mid-test failed lint on PR 11's merge, which passed again on PR 12's: no break.
 		["lint", 10, "success"],
-		["lint", 11, "failure"],
+		["lint", 11, "killed"],
 		["lint", 12, "success"],
 		// PR 14's run was cancelled, so build broke at PR 14's merge or PR 15's, and no one is named.
 		["build", 13, "success"],
@@ -787,6 +790,17 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["ci", 25, null],
 		["ci", 27, "failure"],
 		["ci", 28, "failure"],
+		// PR 30 broke fmt and PR 31 fixed it forward: the break still names PR 30.
+		["fmt", 29, "success"],
+		["fmt", 30, "failure"],
+		["fmt", 31, "success"],
+		// A runner was killed on PR 33's merge, so bench broke at PR 33's or PR 34's, and no one is named.
+		["bench", 32, "success"],
+		["bench", 33, "killed"],
+		["bench", 34, "failure"],
+		// Main is still red on PR 36's merge, the newest run: the break counts now.
+		["deploy", 35, "success"],
+		["deploy", 36, "failure"],
 	];
 	await index().batch([
 		// PR 5 reverts PR 6's merge by commit and closed first.
@@ -796,12 +810,28 @@ test("a revert read before its culprit closed, and the first red run of a break,
 			insert.bind(EXAMPLE, pull, NOW, NOW + 3 + i - (pull === 23 || pull === 25 ? 1 : 0), sha(pull), "[]"),
 		),
 		...runs.flatMap(([workflow, pull, conclusion], i) =>
-			conclusion === null ? [] : [run.bind(EXAMPLE, 100 + i, 1, workflow, sha(pull), conclusion, NOW + 100 + i)],
+			conclusion === null
+				? []
+				: [
+						run.bind(
+							EXAMPLE,
+							100 + i,
+							1,
+							workflow,
+							sha(pull),
+							conclusion === "killed" ? "failure" : conclusion,
+							NOW + 100 + i,
+							failed(conclusion),
+						),
+					],
 		),
-		run.bind(EXAMPLE, 101, 2, "check", sha(7), "failure", NOW + 200),
+		run.bind(EXAMPLE, 101, 2, "check", sha(7), "failure", NOW + 200, failed("failure")),
 	]);
 	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.fix, b.run])).toEqual([
 		["red", 7, null, 101],
+		["red", 36, null, 129],
+		["red", null, null, 127],
+		["red", 30, null, 123],
 		["red", null, null, 120],
 		["red", null, null, 116],
 		["red", null, null, 112],
@@ -809,9 +839,9 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["revert", 6, 5, null],
 	]);
 	const [low] = await records.rollup(env, ALICE, "tier");
-	expect([low?.key, low?.forge?.closed, low?.forge?.culprits]).toEqual(["low", 24, 2]);
+	expect([low?.key, low?.forge?.closed, low?.forge?.culprits]).toEqual(["low", 32, 4]);
 	const culprits = (await records.closedPulls(env, ALICE, { since: NOW, until: NOW + 100 })).filter((p) => p.culprit);
-	expect(culprits.map((p) => p.number).sort()).toEqual([6, 7]);
+	expect(culprits.map((p) => p.number).sort((a, b) => a - b)).toEqual([6, 7, 30, 36]);
 	// The URL read when it closed named the repository as it was; its link names it as it is.
 	expect(culprits.map((p) => p.url)).toContain("https://github.com/moq-dev/example/pull/7");
 	// The closed PRs merged around a red run's are seeks by base and merge time, never a range over the repository's
@@ -1591,6 +1621,59 @@ test("each GitHub read of a closed PR or a run is in the raw store as GitHub ans
 	]);
 	expect(await sql("SELECT number FROM closed_pulls")).toEqual([]);
 	expect(await sql("SELECT id FROM runs")).toEqual([]);
+});
+
+test("a failed push on the default branch keeps why its jobs failed, and one whose runner was killed breaks nothing", async () => {
+	const repo = github.repos.get(EXAMPLE);
+	if (!repo) throw new Error("no repo");
+	const job = (name: string, conclusion: string, annotations?: string[]) => ({
+		name,
+		runner: "fedora",
+		started: at(0),
+		completed: at(1),
+		conclusion,
+		...(annotations && { annotations }),
+	});
+	const push = async (id: number, conclusion: string, jobs: FakeJob[]) => {
+		repo.runs.push({
+			id,
+			sha: String(id % 10).repeat(40),
+			status: "completed",
+			conclusion,
+			event: "push",
+			branch: "main",
+			started: at(id - 900),
+			jobs,
+		});
+		await suiteDone(id);
+	};
+	await push(940, "success", [job("test", "success")]);
+	// Its runner stopped mid-test, and `fail-fast` cancelled the job beside it.
+	const killed = [
+		job("build", "success"),
+		job("test", "failure", ["Process completed with exit code 143."]),
+		job("lint", "cancelled", ["The operation was canceled."]),
+	];
+	await push(941, "failure", killed);
+	expect(await records.breakages(env, ALICE)).toEqual([]);
+	// Main is red on the newest run: the break counts at once, though the killed run before it hides its culprit.
+	await push(942, "failure", [job("test", "failure", ["Process completed with exit code 1."])]);
+	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.run])).toEqual([["red", null, 942]]);
+
+	const runs = (await logged(`repository/${EXAMPLE}`)).filter((entry) => entry.kind === "run");
+	expect(runs.map((entry) => (entry.body as { annotations?: unknown }).annotations)).toEqual([
+		undefined,
+		[null, ["Process completed with exit code 143."], ["The operation was canceled."]],
+		[["Process completed with exit code 1."]],
+	]);
+	const failed = await sql(
+		"SELECT id, (SELECT json_group_array(j.value ->> 'failed') FROM json_each(jobs) j) AS failed FROM runs ORDER BY id",
+	);
+	expect(failed).toEqual([
+		{ id: 940, failed: "[0]" },
+		{ id: 941, failed: "[0,0,0]" },
+		{ id: 942, failed: "[1]" },
+	]);
 });
 
 test("one command rebuilds every dropped view to the same rows and the same factory page, for an admin only", async () => {
