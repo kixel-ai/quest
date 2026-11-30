@@ -13,8 +13,14 @@ tier = "gate"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 run = """
 bun run prettier --cache --check .
-git ls-files -z '*.sh' .envrc | xargs -0 shfmt -d
-git ls-files -z '*.nix' | xargs -0 nixfmt --check
+# The working tree's files, as the task's cache hashes them: tracked and untracked, unignored, less those deleted unstaged.
+listed() {
+	git ls-files -z --cached --others --exclude-standard -- "$@" | while IFS= read -r -d '' file; do
+		if [[ -e $file ]]; then printf '%s\\0' "$file"; fi
+	done
+}
+listed '*.sh' .envrc | xargs -0 shfmt -d
+listed '*.nix' | xargs -0 nixfmt --check
 """
 
 [tasks.tsc]
