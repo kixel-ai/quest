@@ -1529,7 +1529,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					"entry came from, as quest unblocked --json's size, so the session's record carries its routing: " +
 					"that size, the entry, --arm and --cohort when it runs a writer A/B arm, and each entry an earlier " +
 					"start in the worktree fell past, because its CLI was missing or its session was logged out or at " +
-					"its usage limit, cleared once a start's session runs.",
+					"its usage limit, cleared once a turn in the worktree finishes.",
 			)
 			.argument("<worktree>", "Checkout the agent works in")
 			.argument("<prompt>", "The agent's instructions")
@@ -1818,10 +1818,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled at quest login, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record of a session quest agent start --size or quest review routed carries that routing. Each hour, " +
-				'and when it starts, it posts a heartbeat to /heartbeats, {"ended": [...]}, naming each session whose ' +
-				"stop it queued and whose upload was answered since the last answered heartbeat, so Kixel Quest can tell a " +
-				"host that stopped sending from one with no sessions. " +
+				"A record of a session quest agent start --size or quest review routed carries that routing. Once an hour " +
+				'has passed since its last answered heartbeat, it posts one to /heartbeats, {"ended": [...]}, naming ' +
+				"each session whose stop it queued for a repository Kixel Quest serves since then, sent or not, so Kixel " +
+				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +

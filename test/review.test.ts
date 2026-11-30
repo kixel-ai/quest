@@ -480,15 +480,15 @@ fakes("a reviewer's first turn that hit its usage limit after its session opened
 		expect.objectContaining({
 			harness: "codex",
 			session: "thread-1",
-			routing: { size: "M", picked: sol, arm: null, cohort: null, passed: [] },
+			routing: { size: "S", picked: sol, arm: null, cohort: null, passed: [] },
 		}),
 	);
-	// Opus's session records the seat it took, and Sol's fall at its usage limit before it.
+	// Opus's session records the level whose ladder seated it, and Sol's fall at its usage limit before it.
 	expect(queued).toContainEqual(
 		expect.objectContaining({
 			harness: "claude",
 			routing: {
-				size: "M",
+				size: "S",
 				picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
 				arm: null,
 				cohort: null,

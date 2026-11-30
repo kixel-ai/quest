@@ -3888,9 +3888,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
-	// A seat's routing passes over each model ranked above it that could not run for a reason a record names.
+	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
+	// run for a reason a record names.
 	const routing = (entry: Asked): Routing => ({
-		size: sized.size,
+		size: level,
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
@@ -4420,7 +4421,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				cwd: root,
 				start: started,
 				role: "reviewing",
-				...(shared.routing && { routing: shared.routing(picked) }),
+				// A resumed session keeps the routing it opened with.
+				...(shared.routing && !resume && { routing: shared.routing(picked) }),
 				...(isolated && {
 					untracked: { model: context.model, effort: context.effort, ...spentOn(session), end: Date.now() },
 				}),

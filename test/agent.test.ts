@@ -1047,3 +1047,43 @@ posix(
 		).toBe(2);
 	},
 );
+
+posix(
+	"a start's passed entries survive a failed start, rank only those ahead of a recovered entry, and clear once a resume finishes",
+	async () => {
+		const s = setup();
+		stubEnv("XDG_STATE_HOME", tempDir());
+		const entry = (model: string) => [
+			"--harness",
+			"claude",
+			"--model",
+			model,
+			"--effort",
+			"high",
+			"--permission-mode",
+			"auto",
+		];
+		const start = (model: string) => turn("agent", "start", "--size", "M", ...entry(model), s.worktree, "go");
+		const routed = (stdout: string) => readRouting(process.env, "claude", /^session (\S+)$/m.exec(stdout)![1]!);
+		// A and B fall, and C fails on an error of its own, which settles nothing.
+		stubEnv("FAKE_MODE", "logged-out");
+		await start("a");
+		stubEnv("FAKE_MODE", "limited");
+		const limited = await start("b");
+		stubEnv("FAKE_MODE", "noisy");
+		expect((await start("c")).code).toBe(1);
+		// A recovered: it ranks above B, so it passed over nothing.
+		stubEnv("FAKE_MODE", "logged-out");
+		expect(routed((await start("d")).stdout)?.passed.map((p) => p.model)).toEqual(["a", "b"]);
+		stubEnv("FAKE_MODE", "");
+		const recovered = await start("a");
+		expect(routed(recovered.stdout)?.passed).toEqual([]);
+		// A finished turn settled them, so B, waited out and resumed, leaves nothing for the next start.
+		stubEnv("FAKE_MODE", "limited");
+		await start("b");
+		stubEnv("FAKE_MODE", "");
+		const session = /^session (\S+)$/m.exec(limited.stdout)![1]!;
+		expect((await turn("agent", "resume", ...entry("b"), s.worktree, session, "continue")).code).toBe(0);
+		expect(routed((await start("e")).stdout)?.passed).toEqual([]);
+	},
+);

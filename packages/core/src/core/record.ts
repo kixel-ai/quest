@@ -1,7 +1,6 @@
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
-import { SIZES, type Size } from "./doc";
-import { parser } from "./parse";
+import { LEVELS, type Level, parser } from "./parse";
 
 // The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape, and that
 // `quest usage` prints. One session is one record: a resend under the same harness and session ID replaces it. A
@@ -158,11 +157,12 @@ const ARMS = ["A", "B"] as const;
 export type Arm = (typeof ARMS)[number];
 
 /**
- * What `quest` routed a session for: the quest size it ranked models by, for the record's role, the entry it ran, its
+ * What `quest` routed a session for: the size whose list ranked its entry, for the record's role, the entry it ran, its
  * writer A/B arm and that A/B's cohort, and each entry ranked above it that it passed over, in rank order, with why.
  */
 export interface Routing {
-	size: Size;
+	/** A writer's quest size, or the review level whose ladder seated a reviewer, which may be `XXS` or `XXL`. */
+	size: Level;
 	picked: RoutedModel;
 	/** Null when the session runs no arm. */
 	arm: Arm | null;
@@ -340,7 +340,7 @@ export function parseRouting(value: unknown): Routing {
 	if (!Array.isArray(value.passed)) return fail("the routing's passed entries");
 	const picked = isObject(value.picked) ? value.picked : fail("the routed entry");
 	const routing: Routing = {
-		size: oneOf(value.size, SIZES, "the routing's size"),
+		size: oneOf(value.size, LEVELS, "the routing's size"),
 		picked: routed(picked, "the routed entry", []),
 		arm: value.arm === null ? null : oneOf(value.arm, ARMS, "the routing's arm"),
 		cohort: maybe(value.cohort, "the routing's cohort"),
@@ -490,8 +490,8 @@ export interface EndedSession {
 }
 
 /**
- * A heartbeat's body: every session the host saw end since its last heartbeat, each sent once its record's upload was
- * answered, so one the store never received is a record lost.
+ * A heartbeat's body: every session the host saw end since its last heartbeat, each named once the sender found its
+ * repository served, before its record is built or sent, so one the store never receives is a record lost.
  */
 export interface Heartbeat {
 	ended: EndedSession[];

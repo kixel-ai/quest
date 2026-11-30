@@ -2818,11 +2818,13 @@ once per outage.
 
 A session `quest agent start --size` or a `quest review` seat routed is sent
 with its `routing`, as [Headless agents](#headless-agents) describes; any other
-session's is `null`. When it starts and every hour after, the sender posts
-`{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each session whose
-stop it queued and whose upload Kixel Quest answered since its last answered
-heartbeat, so a host that stopped sending shows, which a missing record alone
-cannot. A failed heartbeat keeps its sessions for the next.
+session's is `null`. Once an hour has passed since its last answered heartbeat,
+the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
+session whose stop it queued for a repository Kixel Quest serves since then,
+whether or not its record has reached the store yet, so a host that stopped
+sending shows, which a missing record alone cannot. A failed heartbeat keeps its
+sessions for the next and is said by the next stop; a 401 or 403 stops records
+and heartbeats until `quest login` signs in again.
 
 The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
@@ -2971,9 +2973,12 @@ refuses it too.
 carries to Kixel Quest: the size whose list ranked the entry (`quest unblocked
 --json`'s `size`), the entry, `--arm` and `--cohort` when it runs a writer A/B
 arm, and each entry an earlier routed start in the same worktree fell past
-because its CLI was missing or its session was logged out or at its usage limit.
-A start whose session runs clears that list. `quest review` records the same for
-each reviewer seat, naming each model ranked above it that was passed over.
+because its CLI was missing or its session was logged out or at its usage limit,
+those that fell ahead of the entry when it fell itself before. A turn in the
+worktree that finishes, a resume included, clears that list. `quest review`
+records the same for each reviewer seat it opens a session for, naming the
+review level whose ladder seated it and each model ranked above it that was
+passed over.
 
 Codex starts and resumes only in a checkout registered by `quest worktree create`,
 on a host where `quest worktree run` can supervise it (macOS, or Linux with a

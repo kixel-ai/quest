@@ -33,7 +33,7 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Arm, PassedReason, Routing, Size } from "@kixel-ai/quest-core/core";
+import type { Arm, Level, PassedReason, Routing } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
@@ -62,7 +62,7 @@ export interface Launch {
 
 /** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
 export interface Routed {
-	size: Size;
+	size: Level;
 	arm: Arm | null;
 	cohort: string | null;
 }
@@ -545,7 +545,7 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 
 /**
  * Where the entries a worktree's starts fell past wait for the start that runs: each routed start whose CLI was missing,
- * or whose session was logged out or at its usage limit, oldest first, cleared once a routed start's session runs.
+ * or whose session was logged out or at its usage limit, in the order they fell, cleared once a turn there finishes.
  */
 const passedPath = (deps: AgentDependencies, worktree: string) =>
 	join(spawnDirectory(deps.base, worktree), "passed", `${digest(worktree)}.json`);
@@ -562,22 +562,27 @@ function passOver(launch: Launch, worktree: string, deps: AgentDependencies, rea
 	if (launch.routing === undefined) return;
 	const path = passedPath(deps, worktree);
 	const entry = { harness: launch.harness, model: launch.model, effort: launch.effort };
-	const kept = passedOver(deps, worktree).filter((each) => !sameRouted(each, entry));
+	// An entry that falls again keeps its first place in the ranking's order, with its latest reason.
+	const fell = passedOver(deps, worktree);
+	const at = fell.findIndex((each) => sameRouted(each, entry));
+	const kept =
+		at === -1 ? [...fell, { ...entry, reason }] : fell.map((each, i) => (i === at ? { ...entry, reason } : each));
 	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), { recursive: true, mode: 0o700 });
-	save(path, [...kept, { ...entry, reason }]);
+	save(path, kept);
 }
 
 const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
 
-/** The routing of a start's new session: its entry, and those starts in its worktree fell past before it. */
+/**
+ * The routing of a start's new session: its entry, and those starts in its worktree fell past before it. Starts fall
+ * down a ranking in order, so when its own entry fell before, only the entries that fell ahead of it rank above it.
+ */
 function routingOf(launch: Launch & { routing: Routed }, worktree: string, deps: AgentDependencies): Routing {
 	const picked = { harness: launch.harness, model: launch.model, effort: launch.effort };
-	return {
-		...launch.routing,
-		picked,
-		passed: passedOver(deps, worktree).filter((each) => !sameRouted(each, picked)),
-	};
+	const fell = passedOver(deps, worktree);
+	const at = fell.findIndex((each) => sameRouted(each, picked));
+	return { ...launch.routing, picked, passed: at === -1 ? fell : fell.slice(0, at) };
 }
 
 /**
@@ -743,11 +748,11 @@ export async function runAgent(
 		}
 		if (outcome === "logged-out")
 			deps.stderr(`quest: ${name} is logged out; run \`${LOGINS[launch.harness].command}\`\n`);
-		// A start that could not run passes its entry to the next start in the worktree; one that ran settles them.
-		if (routing !== undefined) {
-			if (outcome === "logged-out" || outcome === "limited") passOver(launch, worktree, deps, outcome);
-			else if (outcome !== "stopped") rmSync(passedPath(deps, worktree), { force: true });
-		}
+		// A routed start that could not run passes its entry to the next start in the worktree. Any turn there that
+		// finishes, a resume included, settles them; a failed or stopped one leaves them for the start that follows.
+		if (routing !== undefined && (outcome === "logged-out" || outcome === "limited"))
+			passOver(launch, worktree, deps, outcome);
+		if (outcome === "finished") rmSync(passedPath(deps, worktree), { force: true });
 		deps.stdout(`outcome ${outcome}\n`);
 		if (result.reply !== undefined) deps.stdout(`\n${result.reply}\n`);
 		return interrupted || EXIT[outcome];

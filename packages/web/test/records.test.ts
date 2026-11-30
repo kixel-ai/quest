@@ -361,7 +361,7 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 			"a passed entry's reason",
 		],
 		[{ size: "M", picked, arm: "C", cohort: "c", passed: [] }, "the routing's arm"],
-		[{ size: "XXL", picked, arm: null, cohort: null, passed: [] }, "the routing's size"],
+		[{ size: "XXXL", picked, arm: null, cohort: null, passed: [] }, "the routing's size"],
 		[{ size: "M", picked, arm: "A", cohort: null, passed: [] }, "the routing's arm and cohort go together"],
 		[{ size: "M", picked, arm: null, passed: [] }, "the routing's cohort"],
 		[

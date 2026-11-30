@@ -890,11 +890,11 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
 	expect(slept).toEqual([60_000, 60_000, 60_000]);
 	// The failed pass keeps the session; the next sends it, and the last finds the queue empty. A failed pass still
-	// beats, and the next beat waits an hour.
+	// beats, naming the session whose upload failed, and the next beat waits an hour.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
 		expect.stringContaining("answered 500"),
-		`sent a heartbeat naming 0 ended sessions to ${URL_}/heartbeats`,
+		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
 		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
@@ -1776,10 +1776,28 @@ test("a session `quest` routed is sent with its routing, and one it did not rout
 	await sendPass(deps);
 	const records = (uploads[0]!.body as { records: { session: string; routing: Routing | null }[] }).records;
 	expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: routing, sub: null });
-	// A routing the store would refuse fails where it is made, not at a later upload.
+	// A routing the store would refuse fails where it is made, not at a later upload, and a review seat whose routing
+	// cannot be kept is still queued.
 	expect(() => saveRouting(env, "claude", "s2", { ...routing, cohort: null })).toThrow(
 		"the routing's arm and cohort go together",
 	);
+	const seat = queue(
+		{
+			harness: "codex",
+			session: "seat",
+			cwd: checkout(),
+			start: Date.parse("2026-11-06T10:00:00Z"),
+			pull: null,
+			branch: "quest/m0/a",
+			role: "reviewing",
+			routing: { ...routing, cohort: null },
+		},
+		env,
+	);
+	expect(seat).toEqual({
+		queued: true,
+		notices: [expect.stringContaining("cannot keep this session's routing: malformed session record")],
+	});
 });
 
 test("the sender's hourly heartbeat names each session it saw end, once, and beats with none", async () => {
@@ -1800,10 +1818,12 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	]);
 	expect(beats[1]!.token).toBe("Bearer secret");
 
-	// A failed beat keeps its sessions for the next, which a session stopping twice joins once.
+	// A session is named even when its record fails to upload, so records a host stops delivering show as lost. A
+	// failed beat keeps its sessions for the next, which a session stopping twice joins once.
 	queue({ ...stopped(root), session: "s2" }, env);
 	queue({ ...stopped(root), session: "s2" }, env);
-	await sendPass(deps);
+	const failing = sender(env, 500, [session("s2", "quest/m0/a")]);
+	await expect(sendPass(failing.deps)).rejects.toThrow("answered 500");
 	clock.now += HEARTBEAT_INTERVAL;
 	beat.status = 500;
 	await expect(heartbeat(deps)).rejects.toThrow(`${URL_}/heartbeats answered 500`);
@@ -1811,10 +1831,10 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
 	expect(beats.at(-1)!.body.ended).toEqual([{ repository: "acme/proj", harness: "claude", session: "s2" }]);
 
-	// A refused token sends no more heartbeats, or records.
+	// A refused token is said, as a refused upload is, and sends no more heartbeats, or records.
 	clock.now += HEARTBEAT_INTERVAL;
 	beat.status = 401;
-	expect(await heartbeat(deps)).toEqual([]);
+	await expect(heartbeat(deps)).rejects.toThrow(`${URL_} refused this host's token (401)`);
 	clock.now += HEARTBEAT_INTERVAL;
 	const sent = beats.length;
 	expect(await heartbeat(deps)).toEqual([]);

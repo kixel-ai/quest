@@ -193,7 +193,13 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		if (first === null) throw new Error(`${stopped.transcript} records no instant, so its session cannot be read`);
 		start = first;
 	}
-	if ("routing" in stopped && stopped.routing) saveRouting(env, stopped.harness, stopped.session, stopped.routing);
+	// The record is still sent without its routing.
+	if ("routing" in stopped && stopped.routing)
+		try {
+			saveRouting(env, stopped.harness, stopped.session, stopped.routing);
+		} catch (error) {
+			notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
+		}
 	const dir = enqueue(env, {
 		harness: stopped.harness,
 		session: stopped.session,
@@ -360,7 +366,7 @@ function writeBeat(env: NodeJS.ProcessEnv, beat: Beat): void {
 
 const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
 
-/** Add `ended`, whose records `url` answered, to its next heartbeat, each session once. */
+/** Add `ended`, whose records go to `url`, to its next heartbeat, each session once. */
 function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): void {
 	if (ended.length === 0) return;
 	const beat = readBeat(env, url);
@@ -370,9 +376,10 @@ function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): 
 
 /**
  * Post a heartbeat to each Kixel Quest this host holds an unrefused token for, the one its environment names and every
- * one a session was sent to, once an hour has passed since its last was answered: the sessions this host saw end since,
- * so a session no record matches shows a record lost, and an hour with none shows the host still sending. A heartbeat
- * that fails keeps its sessions for the next; a refused token is refused for records too.
+ * one a session was queued for, once an hour has passed since its last was answered: the sessions this host saw end
+ * since, each named once the sender found its repository served, so a session no record matches shows a record lost,
+ * and an hour with none shows the host still running. A heartbeat that fails keeps its sessions for the next and is
+ * left for the stop hook to say; a refused token is refused for records too.
  */
 export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: string; ended: number }[]> {
 	const urls = new Set([kixelUrl(deps.env)]);
@@ -397,7 +404,12 @@ export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: str
 				redirect: "error",
 			});
 			if (response.status === 401 || response.status === 403) {
-				if (tokenFor(url, deps.env) === token) refuse(deps.env, url, token);
+				if (tokenFor(url, deps.env) !== token) continue;
+				refuse(deps.env, url, token);
+				// Said as a refused record upload says it, since session records stop with it.
+				failures.push(
+					`${url} refused this host's token (${response.status}), so it is sent no more session records until \`quest login\` signs in again`,
+				);
 				continue;
 			}
 			if (!response.ok)
@@ -412,7 +424,11 @@ export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: str
 		writeBeat(deps.env, { url, last: deps.now(), ended: now.ended.filter((e) => !named.has(endedKey(e))) });
 		sent.push({ endpoint, ended: body.ended.length });
 	}
-	if (failures.length > 0) throw new Error(`heartbeats were not sent: ${failures.join("; ")}`);
+	if (failures.length > 0) {
+		const failure = `heartbeats were not sent: ${failures.join("; ")}`;
+		writeFailure(deps.env, failure);
+		throw new Error(failure);
+	}
 	return sent;
 }
 
@@ -532,6 +548,20 @@ async function sendTo(
 				: await baseRepository(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
 				bases.set(id, repository);
+				// Named as soon as its repository is known served, before anything can fail to build or send its
+				// record, so a host whose records stop reaching the store still names what it saw end. A resend's
+				// session was named before.
+				noteEnded(
+					deps.env,
+					url,
+					[...bySession(group).values()]
+						.filter((pending) => pending.read === undefined)
+						.map((pending) => ({
+							repository: key(repository),
+							harness: pending.harness,
+							session: pending.session,
+						})),
+				);
 				continue;
 			}
 			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub
@@ -716,18 +746,6 @@ async function sendTo(
 			if (decisions.length > 0)
 				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
 			clearBackoff(deps.env, id);
-			// Each session the stop hook saw end, not a resend of one already named.
-			noteEnded(
-				deps.env,
-				url,
-				[...bySession(group).values()]
-					.filter((pending) => pending.read === undefined)
-					.map((pending) => ({
-						repository: key(repository),
-						harness: pending.harness,
-						session: pending.session,
-					})),
-			);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
