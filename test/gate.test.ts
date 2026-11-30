@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { constants, hostname } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import { afterEach, describe, expect, mock, test, vi } from "bun:test";
@@ -1282,7 +1283,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
  * Just, as a recipe like `[script("quest", "gate", "--", "bash")]` has it, runs an outermost gate
  * that owns `command` through a process group, as on macOS or Linux without a systemd user
  * manager: a Bun script that follows its own signals as `quest gate` does, short of admission, and
- * creates `handled-<n>` once it has handled its nth signal. Just leads a process group of its own,
+ * prints the number of signals it has handled. Just leads a process group of its own,
  * as under a terminal or a CI runner.
  */
 function outermostUnderJust(dir: string, command: string[]) {
@@ -1292,13 +1293,13 @@ function outermostUnderJust(dir: string, command: string[]) {
 	const interrupt = fileURLToPath(new URL("../src/cli/interrupt.ts", import.meta.url));
 	writeFileSync(
 		script,
-		`import { writeFileSync } from "node:fs";
+		`import { writeFileSync, writeSync } from "node:fs";
 		import { group } from ${JSON.stringify(gate)};
 		import { cancelled, interrupts } from ${JSON.stringify(interrupt)};
 		const cancel = interrupts();
 		let handled = 0;
 		for (const name of ["SIGINT", "SIGTERM", "SIGHUP"])
-			process.on(name, () => writeFileSync(${JSON.stringify(dir)} + "/handled-" + ++handled, ""));
+			process.on(name, () => writeSync(1, ++handled + "\\n"));
 		writeFileSync(${JSON.stringify(pid)}, String(process.pid));
 		const status = await group(${JSON.stringify(command)}, process.env, cancel);
 		cancel.close();
@@ -1308,7 +1309,10 @@ function outermostUnderJust(dir: string, command: string[]) {
 	delete env.QUEST_GATE_ADMITTED;
 	delete env.QUEST_GATE_GROUP;
 	const [file, ...args] = just(dir, [process.execPath, config, script].map(quote).join(" "));
-	const child = spawn(file, args, { env, stdio: "inherit", detached: true });
+	const child = spawn(file, args, { env, stdio: ["inherit", "pipe", "inherit"], detached: true });
+	const lines = createInterface({ input: child.stdout });
+	const receipts = lines[Symbol.asyncIterator]();
+	onTestEnd(async () => lines.close());
 	return {
 		/** Signal Just alone, which forwards SIGTERM to the gate. */
 		just: (name: NodeJS.Signals) => process.kill(child.pid!, name),
@@ -1317,7 +1321,7 @@ function outermostUnderJust(dir: string, command: string[]) {
 		/** Signal Just's whole process group, which holds the gate too. */
 		group: (name: NodeJS.Signals) => process.kill(-child.pid!, name),
 		/** Resolves once the gate has handled its nth signal. */
-		handled: (n: number) => created(join(dir, `handled-${n}`)),
+		handled: async (n: number) => expect(await receipts.next()).toMatchObject({ value: String(n), done: false }),
 		exited: once(child, "exit"),
 	};
 }
