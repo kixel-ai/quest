@@ -13,6 +13,8 @@ Decided 2026-11-25 (maintainer, `/quest-run` in kixel-ai/kixel.quest, recorded i
 
 Decided 2026-11-30 (maintainer, `/quest-run`): ✅ dependency and pin bumps from other authors, such as Dependabot's, become ordinary picks (rejected: a built-in non-path rule for lockfile-only bumps). This repository's `chore` class and `/quest-run`'s standing pick for it go with the other classes; the release watcher's own pin-bump PRs keep their existing merge path.
 
+Decided 2026-11-30 (maintainer, `/quest-run`): ✅ a workflow a repository commits to enqueue dependency bumps, such as moq-dev/moq's Dependabot enqueue, is that repository maintainer's standing pick and is out of this quest's scope (rejected: a cross-repo follow-up to remove or gate that workflow; accepting the finding unaddressed).
+
 Agent's recommendations, for the implementer to revisit:
 
 - `## Low` items read like `## High` ones: a backticked pattern in the same syntax (`patternError`), ` - `, and why a low change there needs no pick. Match them with the strict `names` that class scopes use today, never `matches`: a file pattern such as `**/*.md` must not cover `notes.md/run.ts`, and a directory is covered only through a pattern ending in `/` or `/**`.
