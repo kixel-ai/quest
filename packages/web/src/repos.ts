@@ -145,23 +145,16 @@ export class Installation extends DurableObject<Env> {
 
 		const client = await mint(this.env, app, installationId, now);
 		const reached = (await client.all<RepositoryInfo>("/installation/repositories?per_page=100", "repositories")).items;
-		const { results: generations } = await this.env.DB.prepare(
-			"SELECT id, generation FROM repositories WHERE installation_id = ?",
-		)
-			.bind(installationId)
-			.all<{ id: number; generation: number }>();
-		const generation = new Map(generations.map((row) => [row.id, row.generation]));
 		for (const repo of reached) {
-			const info: Info = {
+			const info = {
 				id: repo.id,
 				installationId,
 				owner: repo.owner.login,
 				name: repo.name,
 				defaultBranch: repo.default_branch,
 				private: repo.private,
-				// An unindexed one, as the previous deploy's objects read -1.
-				generation: generation.get(repo.id) ?? -1,
-			};
+				generation: -1,
+			} satisfies Info;
 			await repository(this.env, repo.id).track(info);
 		}
 		const ids = new Set(reached.map((repo) => repo.id));
