@@ -52,7 +52,7 @@ const RUST_EXTS = new Set([".rs"]);
 const TS_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".svelte", ".js", ".jsx", ".mjs", ".cjs"]);
 const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
 
-/** The context packs relevant to a file path being created or edited. */
+/** The context packs relevant to a file path being read, created, or edited. */
 function packsForPath(path: string, found: Set<string>): void {
 	const base = basename(path);
 	const ext = extname(base).toLowerCase();
@@ -91,6 +91,7 @@ export function packsForToolCall(tool: string, input: Record<string, unknown>): 
 	const found = new Set<string>();
 	const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : undefined);
 	switch (tool) {
+		case "Read":
 		case "Write":
 		case "Edit":
 		case "MultiEdit": {
