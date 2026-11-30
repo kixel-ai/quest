@@ -1,6 +1,6 @@
 // `quest login`: this host gets a token to post with once a person signed in at Kixel Quest approves the code it shows,
 // as OAuth's device authorization grant (RFC 8628) does, which Kixel Quest's `/login/device` and `/login/token` serve.
-import { type Login, kixelUrl, loginFor, removeLogin, saveLogin, tokenFor } from "./tokens";
+import { type Login, kixelUrl, loginFor, tokenFor, updateLogin } from "./tokens";
 
 /** What signing in needs from its host. */
 export interface LoginDependencies {
@@ -50,12 +50,17 @@ export async function login(deps: LoginDependencies, transcriptsOverride?: boole
 		const answer = await post(deps, url, "/login/token", { device_code: code.device_code });
 		const token = issued(answer, url);
 		if (token === null) continue;
-		const current = loginFor(url, deps.env);
-		const declinedSince =
-			current?.transcripts === false && (previous?.transcripts !== false || previous.token !== current.token);
-		const enabled = transcripts && !declinedSince;
-		saveLogin(url, { token, transcripts: enabled }, deps.env);
-		if (transcripts && declinedSince)
+		let enabled = transcripts;
+		await updateLogin(url, deps.env, (current) => {
+			const declinedSince =
+				current?.transcripts === false &&
+				(previous?.transcripts !== false ||
+					previous.token !== current.token ||
+					previous.decline !== current.decline);
+			enabled = transcripts && !declinedSince;
+			return { token, transcripts: enabled, decline: current?.decline };
+		});
+		if (transcripts && !enabled)
 			deps.say(`Keeping transcript uploads disabled for ${url} after a decline during login.`);
 		return { url, label, transcripts: enabled };
 	}
@@ -79,9 +84,14 @@ export async function logout(
 			);
 	}
 	// A `quest login` that saved its token while the revoke was in flight holds one this did not revoke; keep it.
-	if (tokenFor(url, env) !== token)
-		throw new Error(`this host signed in to ${url} again while logging out; run \`quest logout\` again`);
-	return { url, removed: removeLogin(url, env), revoked: token !== null };
+	let removed = false;
+	await updateLogin(url, env, (current) => {
+		if ((current?.token ?? null) !== token)
+			throw new Error(`this host signed in to ${url} again while logging out; run \`quest logout\` again`);
+		removed = current !== null;
+		return null;
+	});
+	return { url, removed, revoked: token !== null };
 }
 
 const expired = "the code expired before anyone approved it; run `quest login` again for a new one";

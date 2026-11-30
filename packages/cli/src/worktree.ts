@@ -64,10 +64,10 @@ interface Registry {
 	records: WorktreeRecord[];
 }
 
-/** Another live process holds the registry lock. */
+/** Another live process holds the directory lock. */
 export class Busy extends Error {}
 
-/** Runs a registry operation, waiting out the short critical sections of concurrent hooks and commands. */
+/** Run an operation, waiting out the short critical sections of concurrent hooks and commands. */
 export async function waiting<T>(action: () => T | Promise<T>): Promise<T> {
 	for (;;) {
 		try {
@@ -370,11 +370,11 @@ export function derivedDefaults(main: string): { reserve: number; scratch: strin
 }
 
 /**
- * The registry lock is a directory holding one file named for its owner. It is created whole by a
+ * This directory lock holds one file named for its owner. It is created whole by a
  * rename, which fails while a non-empty lock exists. A dead owner's lock is reclaimed by unlinking
  * that exact owner file, so a reclaimer can never remove a lock some later owner took.
  */
-export function acquire(lock: string): string {
+export function acquire(lock: string, resource = "worktree registry"): string {
 	const token = randomUUID();
 	const staging = `${lock}.${token}`;
 	mkdirSync(staging, { mode: 0o700 });
@@ -411,7 +411,7 @@ export function acquire(lock: string): string {
 				}
 				if (alive(owner))
 					throw new Busy(
-						`worktree registry is locked by process ${owner.pid} on ${owner.host ?? "an unknown host"}: ${lock}`,
+						`${resource} is locked by process ${owner.pid} on ${owner.host ?? "an unknown host"}: ${lock}`,
 					);
 				try {
 					unlinkSync(join(lock, holder));

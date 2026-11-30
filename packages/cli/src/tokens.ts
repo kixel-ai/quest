@@ -1,8 +1,10 @@
 // This host's Kixel Quest sign-ins, which `quest login` writes, and the Kixel Quest they pair with: one built-in URL,
 // or the one `QUEST_KIXEL_URL` names. The forge reads and the record sender both send a token only to the URL the
 // user's file pairs it with.
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
+import { acquire, unlock, waiting } from "./worktree";
 
 /** Kixel Quest's own URL. */
 export const KIXEL_QUEST = "https://kixel.quest";
@@ -13,6 +15,8 @@ export const KIXEL_QUEST_URL = "QUEST_KIXEL_URL";
 export interface Login {
 	token: string | null;
 	transcripts: boolean;
+	/** The latest setup decline, so repeating a saved no supersedes a pending yes. */
+	decline?: string;
 }
 
 /** The host's sign-ins and choices, by Kixel Quest origin. */
@@ -64,16 +68,34 @@ export const notSignedIn = (url: string) => `this host is not signed in to ${url
 
 /** Pair `login` with `url`, replacing any earlier entry there. */
 export function saveLogin(url: string, login: Login, env: NodeJS.ProcessEnv = process.env): void {
-	writeObject(tokensPath(env), { ...readLogins(env), [url]: login });
+	changeLogin(url, env, () => login);
 }
 
-/** Forget the entry for `url`, returning whether there was one. */
-export function removeLogin(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
-	const logins = readLogins(env);
-	if (!Object.hasOwn(logins, url)) return false;
-	delete logins[url];
-	writeObject(tokensPath(env), logins);
-	return true;
+/** Read and update one origin together, preserving changes from other Quest commands. */
+export function updateLogin(
+	url: string,
+	env: NodeJS.ProcessEnv,
+	update: (current: Login | null) => Login | null,
+): Promise<void> {
+	return waiting(() => changeLogin(url, env, update));
+}
+
+function changeLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
+	const path = tokensPath(env);
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	const lock = `${path}.lock`;
+	const owner = acquire(lock, "sign-ins file");
+	try {
+		const logins = readLogins(env);
+		const current = Object.hasOwn(logins, url) ? logins[url]! : null;
+		const next = update(current);
+		if (next === current) return;
+		if (next === null) delete logins[url];
+		else logins[url] = next;
+		writeObject(path, logins);
+	} finally {
+		unlock(lock, owner);
+	}
 }
 
 function readLogins(env: NodeJS.ProcessEnv): Record<string, Login> {
@@ -88,6 +110,8 @@ function readLogins(env: NodeJS.ProcessEnv): Record<string, Login> {
 			throw new Error(
 				`${path}: the sign-in to ${url} is not {"token": "..." or null, "transcripts": true or false}`,
 			);
+		if (login.decline !== undefined && typeof login.decline !== "string")
+			throw new Error(`${path}: the decline revision for ${url} must be a string`);
 	}
 	return logins as Record<string, Login>;
 }

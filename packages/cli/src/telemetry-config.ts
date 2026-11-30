@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
-import { kixelUrl, loginFor, saveLogin } from "./tokens";
+import { kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
@@ -65,7 +66,7 @@ export async function setupTelemetry(
 ): Promise<void> {
 	const { env, ask, say } = deps;
 	// A decline must take effect even if setup later waits at a prompt or fails in the other store.
-	if (options.transcripts === false) setTranscripts(kixelUrl(env), false, deps);
+	if (options.transcripts === false) await setTranscripts(kixelUrl(env), false, deps);
 	const unresolved: string[] = [];
 	if (options.hostMetrics !== undefined) {
 		setHostMetrics(options.hostMetrics, env);
@@ -84,12 +85,12 @@ export async function setupTelemetry(
 	if (options.transcripts !== false) {
 		const url = kixelUrl(env);
 		if (options.transcripts === true) {
-			setTranscripts(url, true, deps);
+			await setTranscripts(url, true, deps);
 		} else {
 			const saved = loginFor(url, env);
 			if (saved === null || options.reconfigure) {
 				const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
-				if (answer != null) setTranscripts(url, answeredYes(answer), deps);
+				if (answer != null) await setTranscripts(url, answeredYes(answer), deps);
 				else if (saved === null) unresolved.push("transcript uploads");
 			}
 		}
@@ -98,22 +99,23 @@ export async function setupTelemetry(
 		say(`${unresolved.join(" and ")} stay off until opted in via interactive \`quest setup\` or its flags.`);
 }
 
-function setTranscripts(
+async function setTranscripts(
 	url: string,
 	transcripts: boolean,
 	{ env, say }: { env: NodeJS.ProcessEnv; say(line: string): void },
 ) {
 	// A sign-in may have finished while setup waited for answers. Keep its token and check its current consent.
-	const current = loginFor(url, env);
-	if (
-		transcripts &&
-		current?.token != null &&
-		(!current.transcripts || transcriptsRefused(url, current.token, env))
-	) {
-		say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
-	} else if (transcripts !== current?.transcripts) {
-		saveLogin(url, { token: current?.token ?? null, transcripts }, env);
-	}
+	let needsLogin = false;
+	await updateLogin(url, env, (current) => {
+		if (!transcripts) return { token: current?.token ?? null, transcripts: false, decline: randomUUID() };
+		if (current?.token != null) {
+			needsLogin = !current.transcripts || transcriptsRefused(url, current.token, env);
+			return current;
+		}
+		if (current?.transcripts) return current;
+		return { token: null, transcripts: true };
+	});
+	if (needsLogin) say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
 }
 
 function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): void {

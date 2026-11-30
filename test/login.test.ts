@@ -182,8 +182,26 @@ test("a decline made while a device code is pending keeps local uploads disabled
 	};
 	expect((await login(deps)).transcripts).toBe(false);
 	expect(server.transcripts).toEqual([true]);
-	expect(loginFor(KIXEL, env)).toEqual({ token: "issued-1", transcripts: false });
+	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
 	expect(said.at(-1)).toContain("after a decline during login");
+});
+
+test("repeating an already saved decline overrides a pending affirmative login for that origin", async () => {
+	const env = user();
+	saveLogin(KIXEL, { token: "active", transcripts: false }, env);
+	const decline = () => setupTelemetry({ transcripts: false }, { env, say: () => {} });
+	await decline();
+	const previous = loginFor(KIXEL, env)!.decline;
+	const server = new FakeLogin();
+	const { deps } = host(server, null, env);
+	deps.sleep = async () => {
+		await decline();
+		server.approve();
+	};
+	expect((await login(deps, true)).transcripts).toBe(false);
+	expect(server.transcripts).toEqual([true]);
+	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
+	expect(loginFor(KIXEL, env)!.decline).not.toBe(previous);
 });
 
 test("logout revokes the token, then removes it, after which a command needing Kixel Quest names quest login", async () => {

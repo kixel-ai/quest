@@ -82,7 +82,7 @@ test.skipIf(process.platform === "win32")(
 		expect(first).toContain("hardware specs");
 		expect(first).toContain(`agent transcripts with its session records to ${origin}?`);
 		expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: false } });
-		expect(loginFor(origin, env)).toEqual({ token: null, transcripts: false });
+		expect(loginFor(origin, env)).toMatchObject({ token: null, transcripts: false });
 		expect(tokenFor(origin, env)).toBeNull();
 		for (const path of [configPath(env), tokensPath(env)]) expect(statSync(path).mode & 0o777).toBe(0o600);
 		expect(statSync(dirname(configPath(env))).mode & 0o777).toBe(0o700);
@@ -135,7 +135,7 @@ test("flags work without a terminal and metrics opt-out clears data with the sen
 	expect(loginFor(other, env)).toBeNull();
 	expect(setup(local, "--no-host-metrics", "--no-transcripts", "--reconfigure").code).toBe(0);
 	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: false, transcripts: true });
-	expect(loginFor(other, env)).toEqual({ token: null, transcripts: false });
+	expect(loginFor(other, env)).toMatchObject({ token: null, transcripts: false });
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 	expect(setup(env, "--host-metrics").code).toBe(0);
 	for (const path of queues) expect(existsSync(path)).toBe(false);
@@ -147,11 +147,11 @@ test("setup can disable an active token's transcript uploads, and re-enabling as
 	mkdirSync(dirname(tokensPath(env)), { recursive: true });
 	writeFileSync(tokensPath(env), JSON.stringify({ [origin]: { token: "active", transcripts: true } }));
 	expect(setup(env, "--no-transcripts").code).toBe(0);
-	expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: false });
+	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 	const result = setup(env, "--transcripts");
 	expect(result.code).toBe(0);
 	expect(result.out).toContain(`To enable transcript uploads for ${origin}, run \`quest login --transcripts\`.`);
-	expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: false });
+	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 });
 
 test("explicit transcript opt-out takes effect before the host-metrics prompt", async () => {
@@ -165,7 +165,7 @@ test("explicit transcript opt-out takes effect before the host-metrics prompt", 
 			ask: async (question) => {
 				asked = true;
 				expect(question).toContain("hardware specs");
-				expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: false });
+				expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 				return null;
 			},
 			say: () => {},
