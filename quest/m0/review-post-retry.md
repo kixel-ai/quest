@@ -95,5 +95,4 @@ Tests, with a mocked clock and fetch:
 
 ## Related
 
-- [The record sender posts each host's GitHub quota](/quest/m0/telemetry/quota.md) - the same queue-through-a-refusal design for a telemetry upload
 - [Read GitHub on the caller's token while Kixel Quest's quota is spent](/quest/m0/forge-spent-reads.md) - leaves the person's own Kixel Quest 429 failing, which this quest handles for review posts

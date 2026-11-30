@@ -26,7 +26,7 @@ export const RULES = {
 	tmp: "Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.",
 	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	agentWait:
-		"Launch each `quest agent start` or `resume` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`. Collect completion notifications or use the harness's wait. `tail --pid` on `/dev/null` blocks incoming messages.",
+		"Run `quest agent start` or `resume` in the foreground: it returns once the turn is queued. Collect each outcome with `quest agent wait <worktree>` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`, and run it again if the harness ends it: the agent keeps running. `tail --pid` on `/dev/null` blocks incoming messages.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	nextest:
 		"Where a repository's `.config/nextest.toml` kills hung tests (`terminate-after`), run Rust tests through its test recipe or `cargo nextest run`, not plain `cargo test`, which skips that config, so a hung test never ends and holds the host's test slots. `cargo test --doc` runs the doctests nextest cannot.",
@@ -85,7 +85,7 @@ export interface StopInput {
 }
 
 /**
- * The `quest gate`, `quest agent start` or `resume`, and `quest wait` commands
+ * The `quest gate`, `quest agent start`, `resume`, or `wait`, and `quest wait` commands
  * still running in the background that the agent ending its turn started, in
  * a repository that uses Quest. Claude Code lists the whole session's
  * background work, subagents' included, so a command counts as this agent's
@@ -103,7 +103,8 @@ export function runningTasks(input: StopInput): string[] {
 		const calls = questCalls(task.command);
 		const gate = calls.some((call) => call[0] === "gate");
 		const blocking = calls.some(
-			(call) => call[0] === "wait" || (call[0] === "agent" && ["start", "resume"].includes(call[1] ?? "")),
+			(call) =>
+				call[0] === "wait" || (call[0] === "agent" && ["start", "resume", "wait"].includes(call[1] ?? "")),
 		);
 		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
 	});
@@ -540,7 +541,7 @@ function shell(
 		else if (basename(name!) === "quest") {
 			const command = questCommand(args);
 			if (name === "quest" && command[0] === "pr") gh(command, input, check);
-			if (detached && command[0] === "agent" && ["start", "resume"].includes(command[1] ?? ""))
+			if (detached && command[0] === "agent" && ["start", "resume", "wait"].includes(command[1] ?? ""))
 				found.add("agentWait");
 		}
 	}

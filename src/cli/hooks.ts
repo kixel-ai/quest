@@ -56,7 +56,7 @@ const SESSION = "startup|resume|clear|compact";
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
 	{ event: "SubagentStart" },
-	{ event: "PreToolUse", matcher: "Bash|Write|Edit|MultiEdit|AskUserQuestion" },
+	{ event: "PreToolUse", matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion" },
 	{ event: "PostToolUse", matcher: "Bash" },
 	{ event: "PostToolUseFailure", matcher: "Bash" },
 	{ event: "Stop" },

@@ -1,6 +1,6 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -26,6 +26,7 @@ import { init } from "../src/cli/setup";
 import { CONTEXT } from "../src/cli/skills";
 import { contextPacks } from "../src/cli/context";
 import { readCalls } from "../src/cli/calls";
+import { logDirectory } from "../src/cli/waits";
 import { tempDir } from "./fixture";
 
 const ours = { type: "command", command: HOOK_COMMAND };
@@ -116,7 +117,7 @@ test("setup widens an earlier version's tool matchers to the question dialogs", 
 	);
 	expect(setup(claude(path))).toContain(`${path}: installed Quest's hooks`);
 	expect(read(path).hooks.PreToolUse).toEqual([
-		{ matcher: "Bash|Write|Edit|MultiEdit|AskUserQuestion", hooks: [ours] },
+		{ matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion", hooks: [ours] },
 	]);
 	const hooks = join(dir, "hooks.json");
 	writeFileSync(hooks, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash|apply_patch", hooks: [ours] }] } }));
@@ -369,7 +370,7 @@ test.each([
 	const transcript = join(tempDir(), "agent.jsonl");
 	writeFileSync(
 		transcript,
-		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4"]
+		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5"]
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
@@ -381,6 +382,7 @@ test.each([
 	const nested = shell("c2", "cd x && bash -c '/nix/store/q/bin/quest gate quest wait 808'");
 	const loop = shell("c3", 'for target in check test; do quest gate just "$target"; done');
 	const login = shell("c4", "/bin/bash -lc 'quest agent resume .worktrees/a'");
+	const collect = shell("c5", "quest agent wait .worktrees/a");
 	const stop = {
 		hook_event_name: event,
 		cwd,
@@ -405,6 +407,7 @@ test.each([
 			nested,
 			loop,
 			login,
+			collect,
 			{ id: "a1", type: "subagent", status: "running", description: "review" },
 		],
 	};
@@ -417,7 +420,7 @@ test.each([
 		kind: "stop",
 		harness: "claude",
 		session: "s1",
-		running: ["b1", "b2", "b6", "b3", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4"],
+		running: ["b1", "b2", "b6", "b3", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5"],
 	});
 	expect(output.reason.split("\n").filter((line: string) => line.startsWith("- "))).toEqual([
 		`- ${gate.command}`,
@@ -427,20 +430,21 @@ test.each([
 		`- ${nested.command}`,
 		`- ${loop.command}`,
 		`- ${login.command}`,
+		`- ${collect.command}`,
 	]);
 	// Without a transcript, every running gate counts as the agent's, but no agent turn or wait does.
 	const unowned = JSON.parse(hook({ ...stop, [key]: "" }, deps)).reason;
 	expect(unowned).toContain("just check");
 	expect(unowned).toContain(nested.command);
 	expect(unowned).toContain(loop.command);
-	for (const task of [agent, wait, rooted, login]) expect(unowned).not.toContain(task.command);
+	for (const task of [agent, wait, rooted, login, collect]) expect(unowned).not.toContain(task.command);
 	const gates = new Set(["b1", "b2", "c2", "c3"]);
 	const ungated = { ...stop, background_tasks: stop.background_tasks.filter((task) => !gates.has(task.id)) };
 	expect(hook({ ...ungated, [key]: "" }, deps)).toBe("");
 	// A running agent turn or wait alone still holds the agent that started it.
 	expect(JSON.parse(hook(ungated, deps)).reason).toContain(wait.command);
 	// It lets the turn end once they end, and outside a repository that uses Quest.
-	const owned = new Set(["b1", "b4", "b5", "b9", "c2", "c3", "c4"]);
+	const owned = new Set(["b1", "b4", "b5", "b9", "c2", "c3", "c4", "c5"]);
 	expect(hook({ ...stop, background_tasks: stop.background_tasks.filter((task) => !owned.has(task.id)) }, deps)).toBe(
 		"",
 	);
@@ -464,11 +468,47 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 			},
 			deps,
 		);
+	const read = (session_id: string, file_path: string) =>
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd,
+				session_id,
+				tool_use_id: "t0",
+				tool_name: "Read",
+				tool_input: { file_path },
+			},
+			deps,
+		);
 	// First Rust edit injects the rust pack; a second Rust edit injects nothing.
 	expect(JSON.parse(edit("src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
 	});
 	expect(edit("src/main.rs")).toBe("");
+	// A session ID of `..` claims inside the state directory and a reset never removes its parent.
+	expect(JSON.parse(edit("src/lib.rs", { session_id: ".." }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
+	});
+	hook({ hook_event_name: "SessionStart", cwd, session_id: "..", source: "startup" }, deps);
+	expect(edit("src/lib.rs", { session_id: ".." })).not.toBe("");
+	expect(existsSync(logDirectory("context", deps.env))).toBe(true);
+	expect(edit("src/main.rs")).toBe("");
+	// A Read in a session whose Edit already loaded the pack injects nothing.
+	expect(read("s-packs", "src/other.rs")).toBe("");
+	// A first Read injects the pack, and neither a later Read nor an Edit repeats it.
+	for (const [session_id, file, pack] of [
+		["s-read-rs", "src/lib.rs", ["rust"]],
+		["s-read-ts", "src/app.ts", ["ts"]],
+		["s-read-ffi", "rs/moq-ffi/src/lib.rs", ["rust", "uniffi"]],
+	] as const) {
+		expect(JSON.parse(read(session_id, file))).toEqual({
+			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(pack) },
+		});
+		expect(read(session_id, file)).toBe("");
+		expect(edit(file, { session_id })).toBe("");
+	}
+	// A Read of a file no pack covers injects nothing.
+	expect(read("s-read-md", "README.md")).toBe("");
 	// A UniFFI Rust edit injects only the unseen uniffi pack.
 	expect(JSON.parse(edit("rs/moq-ffi/src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["uniffi"]) },
