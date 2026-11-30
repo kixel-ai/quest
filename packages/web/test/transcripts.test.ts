@@ -208,6 +208,13 @@ test("an agreed session's transcript is read by its sender and its repository's 
 	const dave = await issue(4, "fedora", NOW);
 	expect(await read(bob, "s1")).toBe(text);
 	expect((await reads()).results).toEqual([{ reader: 2, sender: ALICE, session: "s1", read_at: NOW }]);
+	// A fresh read of the account grants nothing through a membership row older than it, as one left by a repository
+	// that moved accounts in between would be.
+	await env.DB.prepare("UPDATE org_memberships SET checked_at = ? WHERE github_id = 2")
+		.bind(NOW - 61_000)
+		.run();
+	expect(await read(bob, "s1")).toBe(404);
+	await env.DB.prepare("UPDATE org_memberships SET checked_at = ? WHERE github_id = 2").bind(NOW).run();
 	// Carol belongs to moq-dev but does not own it; Dave belongs to no allowed account, so his token is no one's.
 	expect(await read(carol, "s1")).toBe(404);
 	expect(await read(dave, "s1")).toBe(401);

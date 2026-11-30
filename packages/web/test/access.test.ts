@@ -453,6 +453,39 @@ test("an account taken off the allow-list holds none of its members, at once", a
 	}
 });
 
+test("an account taken off the allow-list leaves no answer of its own standing, for this Worker or one deploy back", async () => {
+	const retry = NOW + auth.ACCESS_RETRY;
+	await env.DB.prepare("UPDATE people SET members_retry_at = ?1, members_answered = ?2 WHERE github_id = ?3")
+		.bind(retry, JSON.stringify({ retry, accounts: [MOQ_DEV, KIXEL_AI] }), IDS.other)
+		.run();
+	try {
+		await disallow(env, MOQ_DEV, NOW);
+		const answered = await env.DB.prepare("SELECT members_answered FROM people WHERE github_id = ?")
+			.bind(IDS.other)
+			.first<string>("members_answered");
+		expect(JSON.parse(answered ?? "null")).toEqual({ retry, accounts: [KIXEL_AI] });
+		const left = await env.DB.prepare("SELECT DISTINCT account_id FROM membership_reads").all<{ account_id: number }>();
+		expect(left.results.map((r) => r.account_id)).toEqual([KIXEL_AI]);
+	} finally {
+		await env.DB.prepare("INSERT OR IGNORE INTO accounts (github_id, login, added_at) VALUES (?, 'moq-dev', 0)")
+			.bind(MOQ_DEV)
+			.run();
+	}
+});
+
+test("an account's cached answers go with its last installation", async () => {
+	const accounts = async () =>
+		(
+			await env.DB.prepare("SELECT DISTINCT account_id FROM membership_reads ORDER BY account_id").all<{
+				account_id: number;
+			}>()
+		).results.map((r) => r.account_id);
+	expect(await accounts()).toEqual([MOQ_DEV, KIXEL_AI].sort((a, b) => a - b));
+	github.installations.delete(31);
+	await deliver("installation", { action: "deleted", installation: { id: 31 } });
+	expect(await accounts()).toEqual([MOQ_DEV]);
+});
+
 test("a transcript read for someone else, or a run posted by a writer, needs a membership read just now", async () => {
 	github.installationsDown = true;
 	vi.setSystemTime(NOW + 2 * 60_000);

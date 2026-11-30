@@ -6,7 +6,7 @@
 
 ## Plan
 
-`membership_reads` (migration 0045) keeps each account's last answer and backoff; the Worker still writes the two old columns from it (`members.legacy`) for a Worker one deploy back, and `auth.refresh` types the Tokens stub as one that may ignore `accounts`, so an older object reads every account under the person's one backoff.
+`membership_reads` (migration 0046) keeps each account's last answer and backoff; the Worker still writes the two old columns from it (`members.legacy`) for a Worker one deploy back, and `auth.refresh` types the Tokens stub as one that may ignore `accounts`, so an older object reads every account under the person's one backoff.
 
 Start only after a successful `deploy` run on `main` shipped the Worker with `membership_reads` and earlier Tokens objects left the live set (`packages/web/migrations/AGENTS.md`, `packages/web/scripts/skew.ts`). Link that run in the PR's Validation.
 

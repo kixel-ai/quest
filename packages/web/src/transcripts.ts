@@ -158,9 +158,10 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 		const maintains =
 			id !== null &&
 			(await reread(env, reader, now - READ_AGE, now, [id])) &&
+			// Checked since the re-read, should the repository have moved to an account it did not ask.
 			(
-				await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)
-					.bind(reader, id)
+				await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain, "?3")}`)
+					.bind(reader, id, now - READ_AGE)
 					.all()
 			).results.length > 0;
 		// Anyone else is answered as for a session that does not exist, on a whole read, so the answer does not tell

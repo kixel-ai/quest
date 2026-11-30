@@ -190,6 +190,11 @@ export class Installation extends DurableObject<Env> {
 	async #drop(installationId: number): Promise<void> {
 		for (const id of await this.#indexed(installationId)) await repository(this.env, id).remove(id, installationId);
 		await this.env.DB.batch([
+			// The account's cached answers go with its last installation, so a reinstall asks again.
+			this.env.DB.prepare(
+				`DELETE FROM membership_reads WHERE account_id = (SELECT account_id FROM installations WHERE id = ?1)
+				AND NOT EXISTS (SELECT 1 FROM installations i WHERE i.account_id = membership_reads.account_id AND i.id <> ?1)`,
+			).bind(installationId),
 			this.env.DB.prepare("DELETE FROM repositories WHERE installation_id = ?").bind(installationId),
 			this.env.DB.prepare("DELETE FROM installations WHERE id = ?").bind(installationId),
 		]);
@@ -356,8 +361,13 @@ export async function disallow(env: Env, githubId: number, now: number): Promise
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM accounts WHERE github_id = ?").bind(githubId),
 		env.DB.prepare("DELETE FROM org_memberships WHERE account_id = ?").bind(githubId),
-		// Nor do its answers stand, should it be allowed again.
+		// Nor do its answers stand, should it be allowed again, here or in the copy a Worker one deploy back reads.
 		env.DB.prepare("DELETE FROM membership_reads WHERE account_id = ?").bind(githubId),
+		env.DB.prepare(
+			`UPDATE people SET members_answered = json_set(members_answered, '$.accounts',
+				json((SELECT json_group_array(value) FROM json_each(members_answered, '$.accounts') WHERE value IS NOT ?1)))
+			WHERE ?1 IN (SELECT value FROM json_each(members_answered, '$.accounts'))`,
+		).bind(githubId),
 	]);
 	// A refresh records an installation as indexed only while its account is allowed, so one this misses is recorded
 	// after the removal finds the account gone. A row not refreshed since the account was recorded on it may be any

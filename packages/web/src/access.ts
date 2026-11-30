@@ -12,10 +12,12 @@ export const ELIGIBLE = "EXISTS (SELECT 1 FROM org_memberships WHERE github_id =
 
 /**
  * Whether person `?1` holds at least `level` in repository `r`: a member of the account its installation is on reads
- * and writes, and an owner maintains. Negative ids belong to the retired forge and grant nothing.
+ * and writes, and an owner maintains. Negative ids belong to the retired forge and grant nothing. With `checkedAfter`, a
+ * SQL parameter, only a membership checked after it grants.
  */
-export function holds(level: Access): string {
+export function holds(level: Access, checkedAfter?: string): string {
 	const role = level === Access.maintain ? ` AND m.role = '${ADMIN}'` : "";
+	const fresh = checkedAfter ? ` AND m.checked_at > ${checkedAfter}` : "";
 	return `(r.id > 0 AND EXISTS (SELECT 1 FROM org_memberships m JOIN installations i ON i.account_id = m.account_id
-		WHERE m.github_id = ?1 AND i.id = r.installation_id${role}))`;
+		WHERE m.github_id = ?1 AND i.id = r.installation_id${role}${fresh}))`;
 }
