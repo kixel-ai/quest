@@ -18,6 +18,8 @@ Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + adopting Fable's
 
 Landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053): every question a session asks and a person answers is a surfaced `DecisionRecord` (`src/cli/decisions.ts`), with its recommendation, pick, answer kind, answer time, the session's prompts on the PR, and the PR's `## Waiting` depth, posted by the record sender to `/decisions` and rolled up in `quest usage`'s `Decisions asked` table (agreement with N and a Wilson 95% interval, by `rulesVersion`, category, role, harness, model, effort, and arm). Merge picks, follow-up questions, and asked `--accept` requests arrive that way, categorized by the asking skill and the question's words.
 
+Decided 2026-11-30 (maintainer, /quest-run on [#1053](https://github.com/kixel-ai/quest/pull/1053#issuecomment-7267680753)): ✅ land the asked-decision capture first and keep the rest here (rejected: finish the whole Goal in #1053).
+
 What remains, as the agent planned it, for the implementer to revisit:
 
 - **Unasked local choices:** each `Agent:` entry under a PR's `## Decisions` is an unasked `local-choice` decision of the session that wrote it, so `quest usage` can report the surfaced vs. unflagged share. The open problem is attribution: a later session that rewrites the whole body also carries the earlier entries, so neither "the session whose transcript holds the entry" nor "the PR's implementing session" counts each entry once. Settle the key before sending any.
