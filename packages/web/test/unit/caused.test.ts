@@ -145,3 +145,15 @@ test("a merged fix's breakages: one per culprit and incident, across repositorie
 	]);
 	expect(breakagesOf({ ...fix, body: "No culprit.\n" })).toEqual([]);
 });
+
+test("an incident runs to its field's end, a line naming no finder keeps its fields, and no PR is numbered 0", () => {
+	const [spaced, unfound] = causedBy(
+		body("- [a/b#1](u) - x (found by canary; incident deploy 42)", "- [a/b#2](u) - y (incident INC-3; severity low)"),
+	);
+	expect(spaced).toMatchObject({ found: "canary", incident: "deploy 42" });
+	expect(unfound).toMatchObject({ found: null, incident: "INC-3", severity: "low" });
+	expect(causedBy(body("- [a/b#0](u) - x (found by check; replaces https://github.com/a/b/pull/0)"))).toEqual([]);
+	expect(
+		causedBy(body("- [a/b#1](u) - x (found by check; replaces https://github.com/a/b/pull/0)"))[0]?.replaces,
+	).toBeNull();
+});

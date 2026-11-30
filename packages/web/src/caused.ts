@@ -28,16 +28,14 @@ export interface Caused {
 
 /** The culprit a line starts with, as the guide's link or a bare reference, with the ` - ` that opens what it got wrong. */
 const CULPRIT = /^\[?([\w.-]+\/[\w.-]+)#(\d+)\]?(?:\([^)]*\))?(\s+[-\u2013\u2014:]\s)?/;
-/**
- * The `(found by [a|an|the] <finder> …; <field>; …)` group that ends a line, as the records reader reads it: its
- * finder, what follows the finder before the first `;`, and the fields after it, where a Markdown link's parentheses
- * may stand.
- */
-const FOUND =
-	/\(\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^;()]*)((?:;(?:[^()]|\([^()]*\))*)?)\)\s*\.?\s*$/i;
-const INCIDENT = /\bincident\s+([^\s;)]+)/i;
-const SEVERITY = new RegExp(`(?:^|;)\\s*severity\\s+(${SEVERITIES.join("|")})\\s*(?=;|$)`, "i");
-const REPLACES = /(?:^|;)\s*replaces\s+([^;\s]+)\s*(?=;|$)/i;
+/** The parenthesized group that ends a line, where a Markdown link's parentheses may stand, its fields split by `;`. */
+const GROUP = /\(((?:[^()]|\([^()]*\))*)\)\s*\.?\s*$/;
+/** A group's first field naming its finder, `found by [a|an|the] <finder> …`, and what follows the finder. */
+const FOUND = /^\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^()]*)$/i;
+/** A field naming its incident, which runs to the field's end, spaces included, as `quest records incident` takes it. */
+const INCIDENT = /^\s*incident\s+(\S.*?)\s*$/i;
+const SEVERITY = new RegExp(`^\\s*severity\\s+(${SEVERITIES.join("|")})\\s*$`, "i");
+const REPLACES = /^\s*replaces\s+(\S+)\s*$/i;
 /** A pull request as its URL or a Markdown link to it names it. */
 const PULL_URL = /^(?:\[[^\]]*\]\()?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\)?$/i;
 /** The longest reviewer name a line keeps; anything longer is prose, not a name. */
@@ -78,24 +76,31 @@ function items(body: string): { line: number; text: string }[] {
 export function causedBy(body: string): Caused[] {
 	return items(body).flatMap(({ line, text }) => {
 		const culprit = CULPRIT.exec(text);
-		const said = FOUND.exec(text);
+		const fields = GROUP.exec(text)?.[1]?.split(";") ?? [];
+		const said = FOUND.exec(fields[0] ?? "");
 		// A reference opening the line with neither the dash nor a finder after it is context, not the culprit.
 		if (culprit === null || (culprit[3] === undefined && said === null)) return [];
+		const number = Number(culprit[2]);
+		// No pull request is numbered 0 or past what a record holds.
+		if (!Number.isSafeInteger(number) || number < 1) return [];
 		const word = said?.[1]?.toLowerCase();
 		const found = (FINDERS as readonly string[]).includes(word ?? "") ? (word as Finder) : null;
 		const name = found === "reviewer" ? (said?.[2]?.trim() ?? "") : "";
-		const fields = said?.[3] ?? "";
-		const replaced = PULL_URL.exec(REPLACES.exec(fields)?.[1] ?? "");
+		const field = (pattern: RegExp) => fields.map((f) => pattern.exec(f)?.[1]).find((v) => v !== undefined) ?? null;
+		const replaced = PULL_URL.exec(field(REPLACES) ?? "");
+		const replacing = Number(replaced?.[2]);
 		return [
 			{
 				repository: (culprit[1] as string).toLowerCase(),
-				culprit: Number(culprit[2]),
+				culprit: number,
 				found,
 				reviewer: name === "" || name.length > NAME_LIMIT ? null : name,
-				incident: INCIDENT.exec(fields)?.[1] ?? null,
-				severity: (SEVERITY.exec(fields)?.[1]?.toLowerCase() as Severity | undefined) ?? null,
+				incident: field(INCIDENT),
+				severity: (field(SEVERITY)?.toLowerCase() as Severity | undefined) ?? null,
 				replaces:
-					replaced === null ? null : { repository: (replaced[1] as string).toLowerCase(), number: Number(replaced[2]) },
+					replaced === null || !Number.isSafeInteger(replacing) || replacing < 1
+						? null
+						: { repository: (replaced[1] as string).toLowerCase(), number: replacing },
 				at: line,
 			},
 		];

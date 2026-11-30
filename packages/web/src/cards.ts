@@ -117,7 +117,7 @@ export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.
 		AND e.number = u.number AND (e.state IN ('waiting', 'queued', 'testing') OR (e.state = 'dropped' AND e.head = u.head_sha
 			AND NOT coalesce(e.told = ${TOLD} AND CASE e.reason
 				WHEN 'unreviewed' THEN json_extract(u.review_record, '$.at') > ${DROPPED}
-				WHEN 'caused_by' THEN u.caused_by IS NULL AND u.status_at > ${DROPPED} END, 0))))`;
+				WHEN 'caused_by' THEN u.caused_by = '' AND u.status_at > ${DROPPED} END, 0))))`;
 
 /** A merge card, as the inbox shows it. */
 export interface Card {

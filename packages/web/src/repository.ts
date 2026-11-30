@@ -41,7 +41,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, indexFix, POSTS, posted } from "./records";
+import { type Checked, derived, indexFix, POSTS, posted } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -2430,22 +2430,37 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Records `pull`, read closed: a merged one's `## Caused by` lines first, appended to the posts log as the index's
-	 * own upload, so a read that fails between appends them again rather than never.
+	 * Records `pull`, read closed. The first read of one that landed, merged or as the queue's landing of its head, first
+	 * appends its `## Caused by` lines to the posts log as the index's own upload, so a read that fails between appends
+	 * them again rather than never, and a later edit of its description changes none of what it records.
 	 */
 	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
-		if (pull.merged_at !== null)
-			await indexFix(
-				this.env,
-				{
-					repository: `${info.owner}/${info.name}`.toLowerCase(),
-					number: pull.number,
-					created: new Date(Date.parse(pull.created_at)).toISOString(),
-					body: pull.body ?? "",
-				},
-				Date.now(),
-			);
+		const [known, landed] = await this.#db.batch([
+			this.#db.prepare("SELECT 1 FROM closed_pulls WHERE repository_id = ? AND number = ?").bind(info.id, pull.number),
+			this.#db
+				.prepare(
+					`SELECT 1 FROM queue_entries WHERE repository_id = ? AND number = ? AND base = ? AND head = ?
+					AND state = 'landed'`,
+				)
+				.bind(info.id, pull.number, pull.base.ref, pull.head.sha),
+		]);
+		const named =
+			(known?.results.length ?? 0) === 0 && (pull.merged_at !== null || (landed?.results.length ?? 0) > 0)
+				? await indexFix(
+						this.env,
+						{
+							repository: `${info.owner}/${info.name}`.toLowerCase(),
+							number: pull.number,
+							created: new Date(Date.parse(pull.created_at)).toISOString(),
+							body: pull.body ?? "",
+						},
+						Date.now(),
+					)
+				: [];
 		await closed(this.#db, this.#reader(info, client), pull);
+		// Derived now by each object it names, this one included, rather than at the next sweep; a failure is owed to the
+		// next post or sweep.
+		if (named.length > 0) await derived(this.env, named);
 	}
 
 	/**
@@ -2705,7 +2720,7 @@ export class Repository extends DurableObject<Env> {
 				recordedSize(body),
 				JSON.stringify(localReviews(body)),
 				pull.user?.id ?? null,
-				refused(body),
+				refused(body) ?? "",
 			);
 		await this.#db.batch([
 			open,

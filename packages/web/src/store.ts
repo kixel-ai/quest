@@ -957,7 +957,8 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	["breakages", "reviewer", "TEXT"],
 	["breakages", "severity", "TEXT"],
 	["breakages", "replaces", "INTEGER"],
-	// Why the queue would refuse its description's `## Caused by` lines now, or null when it would not.
+	// Why the queue would refuse its description's `## Caused by` lines now, empty when it would not, and null for a row
+	// not read since the column was added.
 	["pulls", "caused_by", "TEXT"],
 ];
 

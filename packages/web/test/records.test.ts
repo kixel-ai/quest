@@ -718,7 +718,7 @@ test("an incident stays open until its culprit is known, and the fix that closes
 	expect(JSON.parse(kept?.culprit_record ?? "")).toEqual(culprit);
 });
 
-test("a fix merged by hand records its lines from the index, across repositories, and a host's copy never replaces one", async () => {
+test("a fix merged by hand records its lines from the index once, across repositories of its installation", async () => {
 	const alice = await issue(ALICE, "host", NOW);
 	await merge(3);
 	// An alert a host reported against the other repository, which the fix's line closes.
@@ -726,25 +726,35 @@ test("a fix merged by hand records its lines from the index, across repositories
 		repository: "moq-dev/other",
 		culprit: null,
 		fix: null,
-		incident: "alert-1",
+		incident: "alert 1",
 		found: "canary",
 		at: at(-5),
 	};
 	expect((await send(alice, { records: [], breakages: [alert] })).status).toBe(200);
-	const fix = [
-		"Fix.",
-		"",
-		"## Caused by",
-		"",
-		"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by reviewer Pullfrog; severity high; replaces https://github.com/moq-dev/example/pull/5)",
-		"- [moq-dev/other#7](https://github.com/moq-dev/other/pull/7) - wrong order (found by person; incident alert-1)",
-		"- [moq-dev/unknown#1](https://github.com/moq-dev/unknown/pull/1) - not indexed here (found by check)",
-		"",
-	].join("\n");
-	await merge(6, fix);
-	await sweep();
-
-	const found = await records.breakages(env, ALICE);
+	const lines = (...more: string[]) =>
+		[
+			"Fix.",
+			"",
+			"## Caused by",
+			"",
+			"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by reviewer Pullfrog; severity high; replaces https://github.com/moq-dev/example/pull/5)",
+			"- [moq-dev/other#7](https://github.com/moq-dev/other/pull/7) - wrong order (found by person; incident alert 1)",
+			"- [moq-dev/unknown#1](https://github.com/moq-dev/unknown/pull/1) - not indexed here (found by check)",
+			"- [moq-dev/example#0](https://github.com/moq-dev/example/pull/0) - no such PR (found by check)",
+			...more,
+			"",
+		].join("\n");
+	// The other repository is under another installation, whose readers may not read this one: its line is left out.
+	await merge(6, lines());
+	expect((await records.breakages(env, ALICE)).map((b) => [b.repository, b.culprit, b.fix])).toEqual([
+		["moq-dev/example", 3, 6],
+		["moq-dev/other", null, null],
+	]);
+	await env.DB.prepare("UPDATE repositories SET installation_id = ? WHERE id = ?").bind(INSTALLATION, OTHER).run();
+	await merge(8, lines());
+	const found = (await records.breakages(env, ALICE)).sort(
+		(a, b) => (a.incident ? 1 : 0) - (b.incident ? 1 : 0) || (b.fix ?? 0) - (a.fix ?? 0),
+	);
 	expect(
 		found.map((b) => [
 			b.repository,
@@ -758,30 +768,51 @@ test("a fix merged by hand records its lines from the index, across repositories
 			b.replaces,
 		]),
 	).toEqual([
+		["moq-dev/example", 3, null, 8, null, "reviewer", "Pullfrog", "high", 5],
 		["moq-dev/example", 3, null, 6, null, "reviewer", "Pullfrog", "high", 5],
-		// The alert keeps when it fired and who saw it; the fix's line closes it, naming its culprit.
-		["moq-dev/other", 7, "moq-dev/example", 6, "alert-1", "person", null, null, null],
+		// The alert keeps when it fired; the fix's line closes it, naming its culprit and how it was found.
+		["moq-dev/other", 7, "moq-dev/example", 8, "alert 1", "person", null, null, null],
 	]);
-	expect(found[0]).toMatchObject({
-		at: Date.parse(github.repos.get(EXAMPLE)?.pulls.get(6)?.created ?? ""),
-		merged: expect.any(Number),
-	});
-	expect(found[1]?.at).toBe(Date.parse(at(-5)));
-	expect(await sql("SELECT key, sender FROM breakages")).toEqual([{ key: "pull:3:6", sender: records.INDEX_SENDER }]);
+	expect(found[2]?.at).toBe(Date.parse(at(-5)));
+	expect(await sql("SELECT key, sender FROM breakages ORDER BY key")).toEqual([
+		{ key: "pull:3:6", sender: records.INDEX_SENDER },
+		{ key: "pull:3:8", sender: records.INDEX_SENDER },
+	]);
 
-	// A host's copy of the same line, as `quest` parses it today, is taken and leaves the index's row as it was.
+	// An edit after the merge records nothing more, as the index reads a landed fix's lines once.
+	const entries = async () => (await stored("log/posts/")).size;
+	const before = await entries();
+	github.setPull(EXAMPLE, { number: 8, body: lines("- [moq-dev/example#2](u) - another (found by check)") });
+	await deliver("pull_request", {
+		action: "edited",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 8, base: { ref: "main" } },
+	});
+	await settle();
+	expect(await entries()).toBe(before);
+
+	// A host's copy, as `quest` parses it today, fills in the culprit as its body recorded it and nothing else, and an
+	// earlier report of the alert moves when it was found.
+	const record = { number: 3, merged: at(-60), tier: "low" as const, size: "S" as const, writers: [], reviewers: [] };
 	const copy: BreakageRecord = {
 		repository: "moq-dev/example",
-		culprit: { number: 3, merged: at(-60), tier: "low", size: "S", writers: [], reviewers: [] },
+		culprit: record,
 		fix: 6,
 		incident: null,
 		found: "person",
 		at: at(1),
 	};
-	const res = await send(alice, { records: [session("s1")], breakages: [copy] });
-	expect(await res.json()).toMatchObject({ breakages: 1, refused: [] });
+	const res = await send(alice, { records: [session("s1")], breakages: [copy, { ...alert, at: at(-9) }] });
+	expect(await res.json()).toMatchObject({ breakages: 2, refused: [] });
 	await sweep();
-	expect((await records.breakages(env, ALICE))[0]).toMatchObject({ found: "reviewer", reviewer: "Pullfrog" });
+	const after = await records.breakages(env, ALICE);
+	expect(after.find((b) => b.fix === 6)).toMatchObject({ found: "reviewer", reviewer: "Pullfrog", severity: "high" });
+	expect(after.find((b) => b.incident === "alert 1")).toMatchObject({ culprit: 7, fix: 8, at: Date.parse(at(-9)) });
+	const [kept] = await sql<{ culprit_record: string; sender: number }>(
+		"SELECT culprit_record, sender FROM breakages WHERE key = 'pull:3:6'",
+	);
+	expect(kept).toEqual({ culprit_record: JSON.stringify(record), sender: records.INDEX_SENDER });
 });
 
 test("two people sending one session at once leave one copy whole, and the other is refused", async () => {
