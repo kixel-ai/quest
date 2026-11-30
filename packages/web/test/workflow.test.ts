@@ -11,6 +11,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import worker from "../src/index";
+import * as raw from "../src/raw";
 import * as records from "../src/records";
 import type { BreakageRecord, SessionRecord } from "../src/schema";
 import {
@@ -382,6 +383,22 @@ test("a quest PR's phases, timed by the index as it happened, sum to its lead ti
 	await pullEvent("reopened", 1);
 	await sweep();
 	expect(await of("#1")).toEqual({});
+});
+
+test("replay refreshes the workflow totals when owed posts arrive after reconciliation", async () => {
+	await closed(1, { size: "M" });
+	await sweep();
+	await raw.append(env, records.POSTS, {
+		kind: "records",
+		at: NOW,
+		context: { sender: ALICE, host: "host", repositories: { "moq-dev/example": EXAMPLE } },
+		body: JSON.stringify({ records: [session("owed")], breakages: [] }),
+	});
+	await object().sweep(NOW);
+	expect((await of("#1"))["cost/by-size/usd/size:M"]).toBeUndefined();
+	await records.indexPosts(env);
+	await object().replayPosts();
+	expect(await of("#1")).toMatchObject({ "cost/by-size/usd/size:M": 2, "cost/by-size/tokens/size:M": 1000 });
 });
 
 test("a fix's and a revert's spend is charged to the PR each redoes, split among the PRs each fixed", async () => {

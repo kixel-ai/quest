@@ -189,6 +189,7 @@ export const POSTS: raw.Stream = {
 
 /** How far the per-repository post index holds the log. */
 const INDEXED_AT = "indexed/posts";
+const INDEX_SEEDED = "indexed/posts/seeded";
 
 /**
  * The post keys each repository needs, with session locations as of this index's cursor. The transcript lookup's
@@ -239,8 +240,8 @@ const INDEX: raw.Stream = {
 
 /** Brings the post index up to the log, resuming where a sweep cut short stopped. */
 export async function indexPosts(env: Env): Promise<void> {
-	await raw.seed(env, POSTS);
-	if (!(await hasPostIndex(env))) {
+	const { cursor, seeded } = await postIndexState(env);
+	if (cursor === null) {
 		// The cursor and its projection start empty together. The log may take several sweeps to index.
 		await env.DB.batch([
 			...INDEX.tables.map(({ name }) =>
@@ -251,22 +252,42 @@ export async function indexPosts(env: Env): Promise<void> {
 			env.DB.prepare(
 				"DELETE FROM raw_skipped WHERE stream = ?1 AND NOT EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?1)",
 			).bind(INDEXED_AT),
+			env.DB.prepare(
+				"DELETE FROM raw_cursors WHERE stream = ?1 AND NOT EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?2)",
+			).bind(INDEX_SEEDED, INDEXED_AT),
 			env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES (?, 'log/posts/') ON CONFLICT DO NOTHING").bind(
 				INDEXED_AT,
 			),
 		]);
 	}
-	await raw.replay(env, INDEX);
+	await raw.seed(env, POSTS);
+	const replayed = await raw.replay(env, INDEX);
+	if (!seeded || cursor === null)
+		await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES (?, ?) ON CONFLICT DO NOTHING")
+			.bind(INDEX_SEEDED, replayed.key)
+			.run();
 }
 
-async function hasPostIndex(env: Env): Promise<boolean> {
-	return (await env.DB.prepare("SELECT key FROM raw_cursors WHERE stream = ?").bind(INDEXED_AT).first()) !== null;
+async function postIndexState(env: Env): Promise<{ cursor: string | null; seeded: boolean }> {
+	const found = await env.DB.prepare(
+		`SELECT (SELECT key FROM raw_cursors WHERE stream = ?1) AS cursor,
+		EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?2) AS seeded`,
+	)
+		.bind(INDEXED_AT, INDEX_SEEDED)
+		.first<{ cursor: string | null; seeded: number }>();
+	return { cursor: found?.cursor ?? null, seeded: found?.seeded === 1 };
+}
+
+/** A first-time repository alarm can leave its post initialization to the sweep while the index catches up. */
+export async function postIndexBackfilling(env: Env): Promise<boolean> {
+	const { cursor, seeded } = await postIndexState(env);
+	return cursor !== null && !seeded;
 }
 
 /** Rebuilds the index for the repository views after the shared posts rebuild has checked for intentional losses. */
 export async function rebuildPostIndex(env: Env, skipped: { key: string; error: string }[]): Promise<void> {
 	// With no index yet, each repository rebuild reads the raw log directly.
-	if (!(await hasPostIndex(env))) return;
+	if ((await postIndexState(env)).cursor === null) return;
 	for (const part of chunks(skipped)) {
 		await env.DB.prepare(
 			`INSERT INTO raw_skipped (stream, key, error)
@@ -282,21 +303,32 @@ export async function rebuildPostIndex(env: Env, skipped: { key: string; error: 
  * The repository's next indexed keys, with enough of the global cursor to advance over irrelevant keys.
  * After an indexing error the index may have missed a move, so the replay reads that suffix directly.
  */
-async function indexed(env: Env, id: number, at: string): Promise<{ objects: raw.Location[]; through: string } | null> {
+async function indexed(
+	env: Env,
+	db: D1Database,
+	id: number,
+	at: string,
+): Promise<{ objects: raw.Location[]; through: string } | null> {
 	const page = 128;
-	const [state, keys] = await env.DB.batch<{ key: string; skipped: string | null; size: number }>([
-		env.DB.prepare(
-			`SELECT key, (SELECT min(key) FROM raw_skipped WHERE stream = ?1) AS skipped
-			FROM raw_cursors WHERE stream = ?1`,
-		).bind(INDEXED_AT),
-		env.DB.prepare(
-			"SELECT key, size FROM posts_by_repository WHERE repository_id = ? AND key > ? ORDER BY key LIMIT ?",
-		).bind(id, at, page),
+	const [[state, keys], localSkip] = await Promise.all([
+		env.DB.batch<{ key: string; skipped: string | null; size: number }>([
+			env.DB.prepare(
+				`SELECT key, (SELECT min(key) FROM raw_skipped WHERE stream = ?1) AS skipped
+				FROM raw_cursors WHERE stream = ?1`,
+			).bind(INDEXED_AT),
+			env.DB.prepare(
+				"SELECT key, size FROM posts_by_repository WHERE repository_id = ? AND key > ? ORDER BY key LIMIT ?",
+			).bind(id, at, page),
+		]),
+		db.prepare("SELECT min(key) AS key FROM raw_skipped WHERE stream = ?").bind(POSTS.name).first<string>("key"),
 	]);
 	const cursor = state?.results[0];
 	if (cursor === undefined) return null;
+	// A repository can reject a move the index accepts. Its own skip marker also bounds which keys it trusts.
+	const skipped =
+		cursor.skipped === null || (localSkip !== null && localSkip < cursor.skipped) ? localSkip : cursor.skipped;
 	// The key without its extension sorts immediately before the object it names.
-	const beforeSkip = cursor.skipped?.slice(0, -".json".length);
+	const beforeSkip = skipped?.slice(0, -".json".length);
 	const through = beforeSkip !== undefined && beforeSkip < cursor.key ? beforeSkip : cursor.key;
 	if (through <= at) return null;
 	const objects = (keys?.results ?? []).filter(({ key }) => key <= through);
@@ -346,7 +378,7 @@ export function posted(repositoryId: number, db: D1Database): raw.Stream {
 		tables: POSTED,
 		others: SHARED,
 		db,
-		index: (env, at) => indexed(env, repositoryId, at),
+		index: (env, at) => indexed(env, db, repositoryId, at),
 		async derive(env, entry, shadow) {
 			if (entry.kind === heartbeats.KIND) return { statements: [], unseen: true };
 			if (entry.kind === rounds.KIND) {

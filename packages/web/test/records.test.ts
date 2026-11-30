@@ -2351,7 +2351,7 @@ test("rows from before the raw store are copied into it by the first sweep, with
 	// D1 notes again the late tables that joined the posts log, and how far the index of it holds once the sweep replayed
 	// it. A repository's object keeps its own cursor, and notes the late tables of its views.
 	expect(await sql("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
-		["indexed/posts", "joined/posts", "posts"].map((stream) => ({ stream })),
+		["indexed/posts", "indexed/posts/seeded", "joined/posts", "posts"].map((stream) => ({ stream })),
 	);
 	expect(await indexed("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
 		[`joined/repository/${EXAMPLE}`, "posts", `repository/${EXAMPLE}`].map((stream) => ({ stream })),
@@ -2457,12 +2457,49 @@ test("a stalled post index does not hold back an owed session move", async () =>
 	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
 });
 
-test("an admin rebuild of an indexed log removes a session after an earlier move stops deriving", async () => {
+test("a newly tracked repository's alarm leaves initialization to the index backfill", async () => {
+	const id = 102;
+	await github.createRepo(id, "moq-dev", "new", TREE);
+	github.installations.get(INSTALLATION)?.repositories.add(id);
+	const old = await owedPost(session("elsewhere"), EXAMPLE);
+	await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES ('indexed/posts', 'log/posts/')").run();
+	await object(id).track({
+		id,
+		installationId: INSTALLATION,
+		owner: "moq-dev",
+		name: "new",
+		defaultBranch: "main",
+		private: false,
+		generation: -1,
+	});
+	const read = vi.spyOn(env.RAW, "get");
+	await alarm(id);
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
+	const derived = () => runInDurableObject(object(id), (_, state) => state.storage.get<boolean>("raw:derived"));
+	expect(await derived()).toBeUndefined();
+	await records.indexPosts(env);
+	read.mockClear();
+	await alarm(id);
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
+	expect(await derived()).toBe(true);
+	await records.replayPosts(env);
+	await object(EXAMPLE).replayPosts();
+});
+
+test.each([
+	["the upload body cannot be parsed", { body: "{" }],
+	["the repository rejects the upload timestamp", { at: null }],
+])("an admin rebuild removes a session when %s", async (_reason, invalid) => {
 	await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = ?").bind(ALICE).run();
 	const alice = await issue(ALICE, "host", NOW);
 	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
 	const moved = session("moving", { repository: "moq-dev/other" });
-	const lost = await owedPost(moved, OTHER);
+	const lost = await raw.append(env, records.POSTS, {
+		kind: "records",
+		at: NOW,
+		context: { sender: ALICE, host: "host", repositories: { "moq-dev/example": EXAMPLE, "moq-dev/other": OTHER } },
+		body: JSON.stringify({ records: [moved, session("alongside")], breakages: [] }),
+	});
 	const resent = await owedPost(moved, OTHER);
 	await sweep();
 	expect(await sql("SELECT key FROM posts_by_repository WHERE repository_id = ? AND key = ?", EXAMPLE, resent)).toEqual(
@@ -2472,7 +2509,7 @@ test("an admin rebuild of an indexed log removes a session after an earlier move
 	// An older copy stops deriving and the admin means to lose it. The resend now removes the original copy.
 	const text = await (await env.RAW.get(lost))?.text();
 	if (text === undefined) throw new Error("the move was not logged");
-	await env.RAW.put(lost, JSON.stringify({ ...JSON.parse(text), body: "{" }));
+	await env.RAW.put(lost, JSON.stringify({ ...JSON.parse(text), ...invalid }));
 	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('posts', ?, 'retired')").bind(lost).run();
 	expect((await rebuild(alice)).lines.at(-1)).toMatch(/^rebuilt /);
 	expect(await sql("SELECT session FROM session_records")).toEqual([]);

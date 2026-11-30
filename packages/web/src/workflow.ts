@@ -424,11 +424,11 @@ export async function copySnapshots(env: Env, storage: DurableObjectStorage, id:
 }
 
 /**
- * Derives the repository's series again where its marks say something changed, and takes today's snapshot. Each PR's
- * points are replaced whole; a PR that is no longer merged loses them. A failure leaves the marks for the next sweep.
+ * Derives the repository's series again where its marks say something changed, and takes today's snapshot when `now`
+ * is given. Each PR's points are replaced whole; a PR that is no longer merged loses them. A failure leaves the marks for the next sweep.
  * True when marks changed what it derived, beyond the snapshot.
  */
-export async function derive(original: Env, db: Db, repositoryId: number, now: number): Promise<boolean> {
+export async function derive(original: Env, db: Db, repositoryId: number, now?: number): Promise<boolean> {
 	// The series derive in the repository's own database, beside the closed PRs, runs, and sessions they derive from.
 	const env = Object.create(original, { DB: { value: asD1(db) } }) as Env;
 	// A derivation that reads more than the one before derives every merged PR and the escaped bugs again, once.
@@ -450,6 +450,7 @@ export async function derive(original: Env, db: Db, repositoryId: number, now: n
 		),
 	]);
 	const through = last?.results[0]?.id ?? null;
+	if (now === undefined && through === null) return false;
 	const touched = (marked?.results ?? []).map((row) => row.number);
 	// A fix's spend is charged to what it fixed, so a fix that changed changes its culprits too. A reported fix that
 	// is no longer merged has left `FIXES`, so its culprits come from the reports themselves.
@@ -475,13 +476,15 @@ export async function derive(original: Env, db: Db, repositoryId: number, now: n
 		statements.push(...replacing(env, repositoryId, bugPoints(bugs), "bugs"));
 	}
 	// A snapshot replaces the day's whole, so a measure it no longer has, as an age once nothing is open, goes.
-	statements.push(
-		env.DB.prepare("DELETE FROM workflow_points WHERE repository_id = ? AND subject = ? AND pull IS NULL").bind(
-			repositoryId,
-			new Date(now).toISOString().slice(0, 10),
-		),
-		...upserting(env, repositoryId, await snapshot(db, repositoryId, now)),
-	);
+	if (now !== undefined) {
+		statements.push(
+			env.DB.prepare("DELETE FROM workflow_points WHERE repository_id = ? AND subject = ? AND pull IS NULL").bind(
+				repositoryId,
+				new Date(now).toISOString().slice(0, 10),
+			),
+			...upserting(env, repositoryId, await snapshot(db, repositoryId, now)),
+		);
+	}
 	statements.push(
 		env.DB.prepare(
 			`DELETE FROM workflow_series WHERE repository_id = ?

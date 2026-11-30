@@ -40,7 +40,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, POSTS, posted } from "./records";
+import { type Checked, POSTS, posted, postIndexBackfilling } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -640,7 +640,12 @@ export class Repository extends DurableObject<Env> {
 				if (changed && info) await notify(this.env, await viewers(this.env, info.id));
 			}
 		};
-		const run = this.#tail.then(told, told);
+		return this.#ordered(told);
+	}
+
+	/** Runs a repository write in order with reconciliation and removal. */
+	#ordered<T>(op: () => Promise<T>): Promise<T> {
+		const run = this.#tail.then(op, op);
 		this.#tail = run.catch(() => {});
 		return run;
 	}
@@ -730,6 +735,17 @@ export class Repository extends DurableObject<Env> {
 	/** Derives the posts log into the views here, as after a post naming the repository was appended. */
 	async replayPosts(): Promise<{ key: string }> {
 		const { key } = await this.#posts(() => this.#replayPosts());
+		// A scheduled reconcile may have derived its series before owed posts arrived.
+		const id = this.#id();
+		const marked = await this.#db
+			.prepare("SELECT 1 FROM workflow_marks WHERE repository_id = ? LIMIT 1")
+			.bind(id)
+			.first();
+		if (marked !== null) {
+			await this.#ordered(async () => {
+				if (await this.ctx.storage.get<Info>("info")) await this.#workflow(id);
+			});
+		}
 		return { key };
 	}
 
@@ -1009,14 +1025,18 @@ export class Repository extends DurableObject<Env> {
 				await this.#log(info.id).replay();
 				await this.#reconcile(info, now);
 			} finally {
-				try {
-					await workflow.derive(this.env, this.#db, info.id, now);
-				} catch (err) {
-					console.error(`${info.owner}/${info.name} workflow series:`, err);
-				}
+				await this.#workflow(info.id, now);
 			}
 		}, "reconcile");
 		await this.#readScores(now);
+	}
+
+	async #workflow(id: number, now?: number): Promise<void> {
+		try {
+			await workflow.derive(this.env, this.#db, id, now);
+		} catch (err) {
+			console.error(`repository ${id} workflow series:`, err);
+		}
 	}
 
 	/**
@@ -2214,7 +2234,12 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/** The index task: what webhooks marked, and what follows it. */
-	#alarm(): Promise<void> {
+	async #alarm(): Promise<void> {
+		// Installation refresh can arm this before the sweep's first post backfill has finished.
+		if (!(await this.ctx.storage.get<boolean>(DERIVED)) && (await postIndexBackfilling(this.env))) {
+			await this.#wake(Date.now() + BURST);
+			return;
+		}
 		return this.#serial(async () => {
 			const info = await this.ctx.storage.get<Info>("info");
 			if (!info) return;
