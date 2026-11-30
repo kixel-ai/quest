@@ -21,4 +21,4 @@ Before the fix (paid and free an hour): kixel-ai paid `commits/:x/check-runs` 27
 
 ## Waiting
 
-- Worker rollout: the change that keeps the sweep's token has deployed and a full day has passed from an hour after it; check that `strftime('%s','now') > DEPLOYED + 3600 + 86400` (`DEPLOYED` is the deploy's time in epoch seconds)
+- Worker rollout: the change that keeps the sweep's token has deployed and a full day has passed from an hour after it; check that `CAST(strftime('%s','now') AS INTEGER) > DEPLOYED + 3600 + 86400` (`DEPLOYED` is the deploy's time in epoch seconds)

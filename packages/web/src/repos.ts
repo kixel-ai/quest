@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import * as auth from "./auth";
-import { EVENTS, GitHubError, type RepositoryInfo } from "./github";
+import { type Api, EVENTS, GitHubError, type RepositoryInfo } from "./github";
 import { appClient, credentials, forget, installationClient } from "./installation";
 import { notify } from "./live";
 import type { Info } from "./repository";
@@ -146,19 +146,16 @@ export class Installation extends DurableObject<Env> {
 
 		// On the cached token, which `forget` drops when the repositories it reaches may have changed; one added without a
 		// webhook is listed once that token expires, within the hour. A token GitHub refuses, as one revoked, is replaced.
-		const listing = async () =>
-			(
-				await (
-					await installationClient(this.env, installationId, now)
-				).all<RepositoryInfo>("/installation/repositories?per_page=100", "repositories")
-			).items;
+		const listing = async (client: Api) =>
+			(await client.all<RepositoryInfo>("/installation/repositories?per_page=100", "repositories")).items;
+		const client = await installationClient(this.env, installationId, now);
 		let reached: RepositoryInfo[];
 		try {
-			reached = await listing();
+			reached = await listing(client);
 		} catch (err) {
 			if (!(err instanceof GitHubError) || err.status !== 401) throw err;
-			await forget(this.env, installationId);
-			reached = await listing();
+			await forget(this.env, installationId, client.token);
+			reached = await listing(await installationClient(this.env, installationId, now));
 		}
 		const { results: generations } = await this.env.DB.prepare(
 			"SELECT id, generation FROM repositories WHERE installation_id = ?",

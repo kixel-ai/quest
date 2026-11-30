@@ -112,8 +112,20 @@ interface Cached {
  * installation had when it was minted, so listing them after a change needs a new one; a token is otherwise kept until
  * it nears expiry, since GitHub's ETags differ per token and a new one pays again for every conditional read. It
  * records when it forgot, as a negative expiry, so a mint begun before it never caches its older token after it.
+ * Given the token GitHub `rejected`, it forgets only that one.
  */
-export async function forget(env: Env, installationId: number): Promise<void> {
+export async function forget(env: Env, installationId: number, rejected?: string): Promise<void> {
+	if (rejected !== undefined) {
+		// Only the token GitHub refused, so a replacement another caller cached meanwhile is kept.
+		const row = await env.DB.prepare("SELECT token FROM installations WHERE id = ?")
+			.bind(installationId)
+			.first<{ token: string | null }>();
+		if (!row?.token || (await unseal(env, `installation:${installationId}:token`, row.token)) !== rejected) return;
+		await env.DB.prepare("UPDATE installations SET token = NULL, token_expires_at = ? WHERE id = ? AND token = ?")
+			.bind(-Date.now(), installationId, row.token)
+			.run();
+		return;
+	}
 	await env.DB.prepare("UPDATE installations SET token = NULL, token_expires_at = ? WHERE id = ?")
 		.bind(-Date.now(), installationId)
 		.run();
