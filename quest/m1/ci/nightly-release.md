@@ -4,7 +4,7 @@
 
 Kixel Quest drives the full post-merge and release gating lifecycle directly from each repository's `quest.toml`:
 
-- **Coalesced all-arch `nightly` on `main`:** scheduled (or coalesced post-merge, keeping at most one active run and one pending newest `main` commit) runs execute all `nightly` tasks (`--all` unscoped across Linux, macOS, Windows, slow suites, and benchmarks), ingest JUnit and `metrics.json` into Kixel Quest, push `cache` flake outputs, and report nightly failures through Kixel Quest's existing Discord alerting (`src/alert.ts`) and dashboard anomaly summary (retiring per-repo `alert.yml` workflows; no in-worker bisector or auto-quest-filer per drop auto-filers).
+- **Coalesced all-arch `nightly` on `main`:** scheduled (or coalesced post-merge, keeping at most one active run and one pending newest `main` commit) runs execute all `nightly` tasks (`--all` unscoped across Linux, macOS, Windows, slow suites, and benchmarks), ingest JUnit and `metrics.json` into Kixel Quest, push `cache` flake outputs, and emit nightly failures into Kixel Quest's [alert hub](/quest/m0/alerts/README.md) (feeding [alert triage](/quest/m1/alert-triage.md), Discord/Web Push notifications, and dashboard anomaly summary; retiring per-repo `alert.yml` workflows; no in-worker statistical bisector or metric auto-filer per drop auto-filers).
 - **`release` merge queue:** for repositories whose `quest.toml` sets a `release` branch (such as `moq` and `a private deployment`), the same merge queue Durable Object serves `release` (for example `main -> release` PRs), running that repository's full all-arch `nightly` + `release-gate` tasks on demand and gating `kixel.quest release` (`src/release.ts`) on required nightly results passing for the target commit, landing as a merge commit when green and dispatching the fixer when dropped.
 - **Where it runs:** a public repository's `nightly` runs every OS on GitHub-hosted runners through one thin shared GitHub Actions workflow, and a private repository's runs on Kixel Quest hosts; the `release` queue's candidates, a synchronous gate, run their Linux legs on Kixel Quest hosts and a public repository's macOS/Windows legs on GitHub-hosted runners until our own macOS/Windows hosts exist. Either way JUnit and `metrics.json` flow back into Kixel Quest.
 
@@ -18,7 +18,7 @@ Decided 2026-11-26 (maintainer, `/quest-plan`, see the [CI epic](/quest/m1/ci/RE
 
 Implementation notes:
 
-- Coalesce `nightly` per repository on the default branch in the Repository DO: if a newer `main` commit arrives while one nightly run is active, replace any queued pending commit rather than running every intermediate commit. Keep existing Discord failure alerts (`src/alert.ts`) active until the nightly anomaly alert replaces per-repo `alert.yml`.
+- Coalesce `nightly` per repository on the default branch in the Repository DO: if a newer `main` commit arrives while one nightly run is active, replace any queued pending commit rather than running every intermediate commit. Emit failures into the [alert hub](/quest/m0/alerts/README.md) (replacing per-repo `alert.yml` and feeding [alert triage](/quest/m1/alert-triage.md)), and auto-resolve open nightly alerts when a subsequent run passes.
 - When `release` queue builds a `main -> release` candidate, honor the merge method (`merge` commit for `main -> release` so `release` preserves `main`'s history and the next release PR diffs only new commits, matching `host configuration/bin/repo-settings`'s `RELEASE_BRANCH_RULESET`).
 - Reuse the task cache ([task-cache](/quest/m0/task-cache.md)) when available so a `main -> release` PR whose head already passed nightly skips every unchanged task.
 
@@ -32,3 +32,4 @@ Tests: against a fake Worker and fake GitHub, verify multiple pushes to `main` c
 
 - [Content-addressed task cache](/quest/m0/task-cache.md) - lets an on-demand release gate skip tasks already passed on the same nightly commit
 - [Reviews and platform runs over the Kixel mesh](/quest/m2/capabilities.md) - long-term replacement for GitHub Actions macOS and Windows legs
+- [Automated alert and nightly triage agents](/quest/m1/alert-triage.md) - investigates and fixes or escalates coalesced nightly failures

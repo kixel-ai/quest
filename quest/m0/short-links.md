@@ -22,7 +22,7 @@ Decided 2026-11-29 (maintainer, `/quest-plan` operator audit):
 
 Design notes:
 
-- Store `slug` (unique, case-insensitive, normalized) on `repositories` in D1, reserving top-level route names (`inbox`, `stats`, `factory`, `ops`, `queue`, `repos`, `people`, `tokens`, `login`, `sign-in`, `sign-out`, `p`, `api`, `llms.txt`, `github`, `forge`, `records`, `reviews`, `decisions`, `heartbeats`, `quota`, `transcripts`, `mbx`, `rebuild`, `live`). Refuse onboarding a colliding repo until an explicit non-colliding slug is chosen.
+- Store `slug` (unique, case-insensitive, normalized) on `repositories` in D1, reserving top-level route names (`inbox`, `alerts`, `a`, `stats`, `factory`, `ops`, `queue`, `repos`, `people`, `tokens`, `login`, `sign-in`, `sign-out`, `p`, `api`, `llms.txt`, `github`, `forge`, `records`, `reviews`, `decisions`, `heartbeats`, `quota`, `transcripts`, `mbx`, `rebuild`, `live`). Refuse onboarding a colliding repo until an explicit non-colliding slug is chosen.
 - `GET /<repo>/<number>`:
   - HTML view for humans: distilled PR brief (title, status, color-coded size and risk tier, review score/rounds, dollar cost, open findings/prompts, GitHub link; deep details collapsed on demand, never auto-expanded code diffs).
   - Markdown/JSON view for agents: crisp structured summary + open decisions/findings + `## Agent Instructions` naming `quest status`, `quest pr view`, `quest merge`, and the `.json` endpoint.

@@ -3,7 +3,7 @@
 ## Goal
 
 The control plane runs one headless agent per job on a host and follows it to its end.
-A job names a repository, a quest or a PR, what to do (`/quest-start`, `/quest-iterate`, `/quest-review`, a queue fix, or a typed request), and the harness, model, and effort `quest`'s shipped routing picks first for its size.
+A job names a repository, a quest, an alert, or a PR, what to do (`/quest-start`, `/quest-iterate`, `/quest-review`, a queue fix, an alert triage, or a typed request), and the harness, model, and effort `quest`'s shipped routing picks first for its size.
 The host fetches into its mirror of the repository, makes a worktree with `quest worktree`, and runs `quest agent` there in the repository's dev shell, with the job's GitHub traffic on the [forwarder](/quest/m1/forwarder.md).
 A job page shows its state, checkpoints, result, token usage, total CPU and wall time, the commands it ran through `quest gate` with each one's wait, CPU, and wall time, and its transcript, and the person can stop it there.
 The agent ends with a result and nothing runs between jobs.
