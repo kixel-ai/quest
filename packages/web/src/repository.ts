@@ -1909,11 +1909,16 @@ export class Repository extends DurableObject<Env> {
 			case "ran":
 				return this.#ran();
 			case "workflow":
-				// Serial, so the series derive from views the logs have caught up.
-				return this.#serial(async () => {
-					const info = await this.ctx.storage.get<Info>("info");
-					if (info) await this.#workflow(info.id);
-				});
+				// Serial, so the series derive from views the logs have caught up, and only once derived, so one a removal
+				// cleared stays cleared; the sweep derives them otherwise.
+				return this.#serial(
+					async () => {
+						const info = await this.ctx.storage.get<Info>("info");
+						if (info && (await this.ctx.storage.get<boolean>(DERIVED))) await this.#workflow(info.id);
+					},
+					"action",
+					false,
+				);
 			default:
 				return this.#pass(task.slice("queue:".length));
 		}

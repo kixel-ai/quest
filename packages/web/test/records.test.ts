@@ -2480,6 +2480,15 @@ test.each([
 	expect((await rebuild(alice)).lines.at(-1)).toMatch(/^rebuilt /);
 	expect(await sql("SELECT session FROM session_records")).toEqual([]);
 	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
+	// The meant loss leaves the index whole: a later post another repository sends reaches this one only if it names it.
+	const elsewhere = await owedPost(session("elsewhere", { repository: "moq-dev/other" }), OTHER);
+	const later = await owedPost(session("later"), EXAMPLE);
+	await records.indexPosts(env);
+	const read = vi.spyOn(env.RAW, "get");
+	await object(EXAMPLE).replayPosts();
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(elsewhere);
+	expect(read.mock.calls.map(([key]) => key)).toContain(later);
+	expect(await sql("SELECT session FROM session_records")).toEqual([{ session: "later" }]);
 	await env.RAW.put(lost, text);
 	behindTheLog();
 });

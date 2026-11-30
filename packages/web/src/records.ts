@@ -317,10 +317,12 @@ export async function rebuildPostIndex(env: Env, skipped: { key: string; error: 
 async function indexed(env: Env, id: number, at: string): Promise<{ objects: raw.Location[]; through: string } | null> {
 	const page = 128;
 	const [state, keys] = await env.DB.batch<{ key: string; skipped: string | null; size: number }>([
+		// A post D1's own views skip too, as one an admin named a meant loss, holds no move anything derives.
 		env.DB.prepare(
-			`SELECT key, (SELECT min(key) FROM raw_skipped WHERE stream = ?1) AS skipped
+			`SELECT key, (SELECT min(key) FROM raw_skipped WHERE stream = ?1
+				AND key NOT IN (SELECT key FROM raw_skipped WHERE stream = ?2)) AS skipped
 			FROM raw_cursors WHERE stream = ?1`,
-		).bind(INDEXED_AT),
+		).bind(INDEXED_AT, POSTS.name),
 		env.DB.prepare(
 			"SELECT key, size FROM posts_by_repository WHERE repository_id = ? AND key > ? ORDER BY key LIMIT ?",
 		).bind(id, at, page),
