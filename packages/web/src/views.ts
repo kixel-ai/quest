@@ -13,9 +13,13 @@ import { repository } from "./repos";
  * never shows one in part. One that fails leaves the rows of the stream it was on, and of those after it, as they were.
  */
 export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entries: number; skipped: number }> {
-	// A repository with metrics from before the raw store has no log until its first read: its rebuild seeds one.
+	// A repository with rows from before the raw store has no log until its first read: its rebuild seeds one.
+	// Two queries, since D1 takes at most five terms in a compound SELECT.
 	const found = await env.DB.batch<{ id: number }>([
-		env.DB.prepare("SELECT id FROM repositories"),
+		env.DB.prepare(
+			`SELECT id FROM repositories UNION SELECT repository_id FROM closed_pulls UNION SELECT repository_id FROM runs
+			UNION SELECT repository_id FROM run_pulls UNION SELECT repository_id FROM quest_days`,
+		),
 		env.DB.prepare("SELECT DISTINCT repository_id AS id FROM metric_runs"),
 	]);
 	const logged = (await raw.streams(env, "repository/")).map((name) => {
