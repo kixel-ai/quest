@@ -65,9 +65,9 @@ export async function setupTelemetry(
 	},
 ): Promise<void> {
 	const { env, ask, say } = deps;
-	const url = kixelUrl(env);
 	// Explicit choices take effect before any prompt, each attempted even if the other fails, so a decline in one
-	// store never waits on the other.
+	// store never waits on the other. The origin resolves inside the transcript step, so a malformed URL cannot
+	// block the host-wide opt-out.
 	const failures: string[] = [];
 	const attempt = async (step: () => unknown) => {
 		try {
@@ -77,9 +77,10 @@ export async function setupTelemetry(
 		}
 	};
 	const { hostMetrics, transcripts } = options;
-	if (transcripts !== undefined) await attempt(() => setTranscripts(url, transcripts, deps));
+	if (transcripts !== undefined) await attempt(() => setTranscripts(kixelUrl(env), transcripts, deps));
 	if (hostMetrics !== undefined) await attempt(() => setHostMetrics(hostMetrics, env));
 	if (failures.length > 0) throw new Error(failures.join("; "));
+	const url = kixelUrl(env);
 	// Otherwise take the sign-ins lock once up front, so one held from another host fails before any prompt.
 	if (transcripts === undefined) await updateLogin(url, env, (current) => current);
 	const unresolved: string[] = [];

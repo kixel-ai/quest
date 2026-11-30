@@ -173,6 +173,18 @@ test("explicit opt-outs take effect despite a malformed settings file or another
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 });
 
+test("a host-metrics opt-out takes effect despite a malformed Kixel Quest URL", () => {
+	const env = { ...user(), QUEST_KIXEL_URL: "not a url" };
+	const queues = pendingMetrics(env);
+	mkdirSync(dirname(configPath(env)), { recursive: true });
+	writeFileSync(configPath(env), JSON.stringify({ telemetry: { hostMetrics: true } }));
+	const result = setup(env, "--no-host-metrics");
+	expect(result.code).toBe(1);
+	expect(result.err).toContain("QUEST_KIXEL_URL: not a url is not a URL");
+	expect(hostMetricsEnabled(env)).toBe(false);
+	for (const path of queues) expect(existsSync(path)).toBe(false);
+});
+
 test("a transcript decline takes effect even when the host-metrics change fails", () => {
 	const env = user();
 	saveLogin(origin, { token: "active", transcripts: true }, env);
