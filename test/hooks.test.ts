@@ -1,6 +1,6 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -26,6 +26,7 @@ import { init } from "../src/cli/setup";
 import { CONTEXT } from "../src/cli/skills";
 import { contextPacks } from "../src/cli/context";
 import { readCalls } from "../src/cli/calls";
+import { logDirectory } from "../src/cli/waits";
 import { tempDir } from "./fixture";
 
 const ours = { type: "command", command: HOOK_COMMAND };
@@ -116,7 +117,7 @@ test("setup widens an earlier version's tool matchers to the question dialogs", 
 	);
 	expect(setup(claude(path))).toContain(`${path}: installed Quest's hooks`);
 	expect(read(path).hooks.PreToolUse).toEqual([
-		{ matcher: "Bash|Write|Edit|MultiEdit|AskUserQuestion", hooks: [ours] },
+		{ matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion", hooks: [ours] },
 	]);
 	const hooks = join(dir, "hooks.json");
 	writeFileSync(hooks, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash|apply_patch", hooks: [ours] }] } }));
@@ -467,11 +468,47 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 			},
 			deps,
 		);
+	const read = (session_id: string, file_path: string) =>
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd,
+				session_id,
+				tool_use_id: "t0",
+				tool_name: "Read",
+				tool_input: { file_path },
+			},
+			deps,
+		);
 	// First Rust edit injects the rust pack; a second Rust edit injects nothing.
 	expect(JSON.parse(edit("src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
 	});
 	expect(edit("src/main.rs")).toBe("");
+	// A session ID of `..` claims inside the state directory and a reset never removes its parent.
+	expect(JSON.parse(edit("src/lib.rs", { session_id: ".." }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
+	});
+	hook({ hook_event_name: "SessionStart", cwd, session_id: "..", source: "startup" }, deps);
+	expect(edit("src/lib.rs", { session_id: ".." })).not.toBe("");
+	expect(existsSync(logDirectory("context", deps.env))).toBe(true);
+	expect(edit("src/main.rs")).toBe("");
+	// A Read in a session whose Edit already loaded the pack injects nothing.
+	expect(read("s-packs", "src/other.rs")).toBe("");
+	// A first Read injects the pack, and neither a later Read nor an Edit repeats it.
+	for (const [session_id, file, pack] of [
+		["s-read-rs", "src/lib.rs", ["rust"]],
+		["s-read-ts", "src/app.ts", ["ts"]],
+		["s-read-ffi", "rs/moq-ffi/src/lib.rs", ["rust", "uniffi"]],
+	] as const) {
+		expect(JSON.parse(read(session_id, file))).toEqual({
+			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(pack) },
+		});
+		expect(read(session_id, file)).toBe("");
+		expect(edit(file, { session_id })).toBe("");
+	}
+	// A Read of a file no pack covers injects nothing.
+	expect(read("s-read-md", "README.md")).toBe("");
 	// A UniFFI Rust edit injects only the unseen uniffi pack.
 	expect(JSON.parse(edit("rs/moq-ffi/src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["uniffi"]) },
