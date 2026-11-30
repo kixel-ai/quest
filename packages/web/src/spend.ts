@@ -6,8 +6,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // reported used, less the Worker's own requests in it, is kept as one remainder rather than charged to anyone.
 // Each request is first admitted by its installation's `Gate`, the one place that sees every request on that token in
 // flight and the most used window responses report. The Worker's own callers are admitted until GitHub would refuse
-// them anyway. A person's `/forge` read is admitted only within their hourly budget and above the reserve kept for the
-// Worker.
+// them anyway. A person's `/forge` read stays above the reserve kept for the Worker. Review authorization can use a
+// slice of that reserve within a per-sender hourly budget.
 
 /** Who in the Worker made a GitHub request. */
 export type Caller =
@@ -34,13 +34,20 @@ export type Caller =
 	/** Reading a person's membership in an allowed account. */
 	| "members";
 
-/** A person's `/forge` read, by their GitHub id: charged as `forge`, and to their own hourly budget. */
+/** A person's forge read or review permission check, charged to their GitHub id. */
 export interface Asker {
 	asker: number;
+	review?: true;
 }
 
 /** The share of an installation's limit, of each resource, kept for the Worker's own callers. */
 export const RESERVE = 0.25;
+
+/** Give review permission checks one fifth of the reserve, keeping the rest for internal work. */
+const REVIEW_RESERVE = RESERVE * 0.8;
+
+/** A sender can spend at most one fifth of the review allowance per clock hour, even above the reserve. */
+const REVIEW_SENDER_SHARE = RESERVE / 25;
 
 /** The hourly limit GitHub gives every installation at least, assumed for one no response has reported yet. */
 const LEAST_QUOTA = 5000;
@@ -60,9 +67,12 @@ export class Refused extends Error {
 	constructor(
 		readonly asker: number,
 		readonly retryAfter: number,
+		reason: "budget" | "reserve" | "spent",
 	) {
 		super(
-			`GitHub's limit for this installation is down to what Kixel Quest keeps for its own work; try again in ${retryAfter} seconds.`,
+			reason === "budget"
+				? `This review uploader has used their GitHub permission-check budget; try again in ${retryAfter} seconds.`
+				: `GitHub's limit for this installation is down to what Kixel Quest keeps for its own work; try again in ${retryAfter} seconds.`,
 		);
 	}
 }
@@ -83,8 +93,9 @@ interface Window {
 interface Tally {
 	env: Env;
 	caller: Caller;
-	/** The person charged as well, for a `/forge` read. */
+	/** The person charged as well, for a forge read or review permission check. */
 	asker: number | null;
+	review?: true;
 	/** Admitted only above the reserve, as a person's read is. */
 	background: boolean;
 	windows: Map<string, Window>;
@@ -98,12 +109,12 @@ const scope = new AsyncLocalStorage<Tally>();
 
 /**
  * Runs `op`, charging `caller` for each installation request it makes, and records the spend once it ends. An asker is
- * charged as `forge`, and each of their requests is admitted against their budget and the reserve before it is sent.
+ * charged as `forge`, and each of their requests is admitted against the applicable reserve and budget.
  */
 export async function charged<T>(env: Env, caller: Exclude<Caller, "forge"> | Asker, op: () => Promise<T>): Promise<T> {
 	const tally: Tally = {
 		env,
-		...(typeof caller === "string" ? { caller, asker: null } : { caller: "forge", asker: caller.asker }),
+		...(typeof caller === "string" ? { caller, asker: null } : { caller: "forge", ...caller }),
 		background: caller === "backfill",
 		windows: new Map(),
 		pending: new Set(),
@@ -139,17 +150,24 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 		const url = input instanceof Request ? input.url : String(input);
 		throw new Error(`a GitHub request on installation ${installation} outlived its ${tally.caller} scope: ${url}`);
 	}
-	const { env, asker, background } = tally;
+	const { env, asker, background, review } = tally;
 	const resource = resourceOf(input);
 	const own = init?.signal ?? (input instanceof Request ? input.signal : null);
 	/** Sends the request once the installation's gate admits it, aborting with `signal`. */
 	const admitted = async (signal: AbortSignal): Promise<Response> => {
 		signal.throwIfAborted();
 		const gate = env.INSTALLATION.get(env.INSTALLATION.idFromName(String(installation)));
-		const admission = await gate.admit({ resource, cost: await costOf(resource, input, init), asker, background });
+		const ask: Ask = {
+			resource,
+			cost: await costOf(resource, input, init),
+			asker,
+			background,
+			review,
+		};
+		const admission = await gate.admit(ask);
 		if ("refused" in admission) {
 			if (asker === null) return limited(installation, resource, admission.retryAfter);
-			throw new Refused(asker, admission.retryAfter);
+			throw new Refused(asker, admission.retryAfter, admission.refused);
 		}
 		// The request was sent either way, so failing to settle it must not fail the op; its ticket expires instead.
 		const settle = (report: Report) =>
@@ -266,6 +284,7 @@ const SHAPES = [
 		"/app/installations/:x",
 		"/app/installations/:x/access_tokens",
 		"/installation/repositories",
+		"/user/:x",
 		"/user/installations/:x/repositories",
 		"/users/:x",
 		"/apps/:x",
@@ -447,6 +466,8 @@ export interface Ask {
 	asker: number | null;
 	/** One of the Worker's that keeps out of the reserve, as a person's does; absent from a Worker one deploy back. */
 	background?: boolean;
+	/** A person's review authorization request, allowed to use part of the reserve. */
+	review?: true;
 }
 
 /** An admitted request, which its sender hands back to settle it: what it spends, whose, and in which hour. */
@@ -454,13 +475,12 @@ export interface Ticket extends Ask {
 	/** Unique across the gate's restarts, so a settlement never settles another request. */
 	id: string;
 	hour: number;
+	/** Whether this gate charged the review allowance. A gate one deploy back omits it. */
+	reviewCharged?: true;
 }
 
 /** An admitted request's ticket to settle, or why it was refused and how many seconds until it may be sent. */
-export type Admission =
-	| { ticket: Ticket }
-	// "budget" is no longer sent: it stays in the type for the previous Worker's types, until a deploy after it.
-	| { refused: "budget" | "reserve" | "spent"; retryAfter: number };
+export type Admission = { ticket: Ticket } | { refused: "budget" | "reserve" | "spent"; retryAfter: number };
 
 /** What a request admitted came to. */
 export interface Report {
@@ -490,6 +510,8 @@ export class Gate {
 		sql.exec(`CREATE TABLE IF NOT EXISTS gate_spend (
 			github_id INTEGER NOT NULL, resource TEXT NOT NULL, hour INTEGER NOT NULL, points INTEGER NOT NULL,
 			PRIMARY KEY (github_id, resource, hour))`);
+		if (sql.exec("SELECT 1 FROM pragma_table_info('gate_spend') WHERE name = 'review_points'").toArray().length === 0)
+			sql.exec("ALTER TABLE gate_spend ADD COLUMN review_points INTEGER NOT NULL DEFAULT 0");
 		// The requests admitted and not yet settled. Each counts until it settles or `TICKET_LIFE` passes, by when its
 		// request has been aborted. Stored rather than held in memory, since the Durable Object idles while they fly, and
 		// an eviction or restart then would let people's requests spend what those already have.
@@ -500,8 +522,8 @@ export class Gate {
 	/**
 	 * Admits `ask` or refuses it. The Worker's own callers come first: one is refused only once the limit as reported
 	 * cannot pay for it, as GitHub would refuse it, since a request in flight may already count in that report. A
-	 * background one is refused once it would leave less than `RESERVE` of the limit, less what is in flight, and so is a
-	 * person's. Both are shares of the limit as reported, or of GitHub's least while no window reported is running.
+	 * background or forge read stays above `RESERVE` of the limit. A review permission check can spend part of the
+	 * reserve but has its own per-sender limit. Both reserve thresholds count in-flight requests.
 	 */
 	admit(ask: Ask): Admission {
 		const now = Date.now();
@@ -520,29 +542,44 @@ export class Gate {
 		const quota = limit?.quota ?? LEAST_QUOTA;
 		const running = limit !== undefined;
 		const left = quota - (running ? limit.used : 0) - ask.cost;
+		const review = ask.asker !== null && ask.review === true;
 		if (ask.asker === null && ask.background !== true) {
 			if (running && left < 0) return { refused: "spent", retryAfter: limit.reset - seconds };
 		} else {
+			const reserve = quota * (review ? REVIEW_RESERVE : RESERVE);
 			// Short of the reserve as reported, it waits for the window to reset, or a window's length before any report.
-			if (left < quota * RESERVE)
-				return { refused: "reserve", retryAfter: running ? limit.reset - seconds : HOUR / 1000 };
+			if (left < reserve) return { refused: "reserve", retryAfter: running ? limit.reset - seconds : HOUR / 1000 };
 			// Short only through what is in flight, it waits until every such request has ended.
 			const flying = this.#flying(ask.resource);
-			if (left - flying.points < quota * RESERVE)
+			if (left - flying.points < reserve)
 				return { refused: "reserve", retryAfter: Math.ceil((flying.ended - now) / 1000) };
 		}
 		if (ask.asker !== null) {
+			if (review) {
+				const spent =
+					this.#sql
+						.exec<{ review_points: number }>(
+							"SELECT review_points FROM gate_spend WHERE github_id = ? AND resource = ? AND hour = ?",
+							ask.asker,
+							ask.resource,
+							hour,
+						)
+						.toArray()[0]?.review_points ?? 0;
+				if (spent + ask.cost > Math.max(1, Math.floor(quota * REVIEW_SENDER_SHARE)))
+					return { refused: "budget", retryAfter: ((hour + 1) * HOUR) / 1000 - seconds };
+			}
 			this.#sql.exec(
-				`INSERT INTO gate_spend (github_id, resource, hour, points) VALUES (?1, ?2, ?3, ?4)
-				ON CONFLICT (github_id, resource, hour) DO UPDATE SET points = points + ?4`,
+				`INSERT INTO gate_spend (github_id, resource, hour, points, review_points) VALUES (?1, ?2, ?3, ?4, ?5)
+				ON CONFLICT (github_id, resource, hour) DO UPDATE SET points = points + ?4, review_points = review_points + ?5`,
 				ask.asker,
 				ask.resource,
 				hour,
 				ask.cost,
+				review ? ask.cost : 0,
 			);
 			this.#sql.exec("DELETE FROM gate_spend WHERE hour <= ?", hour - 24);
 		}
-		const ticket = { ...ask, id: crypto.randomUUID(), hour };
+		const ticket: Ticket = { ...ask, id: crypto.randomUUID(), hour, ...(review ? { reviewCharged: true } : {}) };
 		this.#sql.exec(
 			"INSERT INTO gate_tickets (id, resource, cost, at) VALUES (?, ?, ?, ?)",
 			ticket.id,
@@ -582,11 +619,13 @@ export class Gate {
 			);
 		if (report.free && admitted.asker !== null)
 			this.#sql.exec(
-				"UPDATE gate_spend SET points = max(0, points - ?1) WHERE github_id = ?2 AND resource = ?3 AND hour = ?4",
+				`UPDATE gate_spend SET points = max(0, points - ?1), review_points = max(0, review_points - ?5)
+				WHERE github_id = ?2 AND resource = ?3 AND hour = ?4`,
 				admitted.cost,
 				admitted.asker,
 				admitted.resource,
 				admitted.hour,
+				admitted.reviewCharged ? admitted.cost : 0,
 			);
 	}
 

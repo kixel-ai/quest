@@ -1,11 +1,12 @@
 // Typechecks, lints, and runs the tests that the changes since a base can affect, as scripts/route.ts routes them:
 // `just web-check`'s steps after the asset build and type generation.
 //
-//   bun scripts/check.ts [--no-tests] [--all | <base>]
+//   bun scripts/check.ts [--no-tests] [--all] [<base>]
 //
 // The base is `<base>`, else GITHUB_BASE_REF (a `quest-bump` pull request's base in CI), else origin/main. The changes are every
 // path that differs from where HEAD forked from it, the working tree's and untracked files included. `--all`, or a
-// change any test can reach, runs every test.
+// change any test can reach, runs every test. A full check also checks RPC against the base when it contains a Worker.
+// It can run without a base when the default has no merge base in this checkout.
 //
 // Beside the typechecks it refuses Durable Object RPC skew between the fork point and the working tree
 // (scripts/skew.ts), since that fails calls for minutes after the deploy and no test sees it. The typechecks, lint, and
@@ -69,32 +70,52 @@ async function rpc(fork: string): Promise<boolean> {
 
 const args = process.argv.slice(2);
 const noTests = args[0] === "--no-tests";
-const [arg = "", ...extra] = noTests ? args.slice(1) : args;
+const checkArgs = noTests ? args.slice(1) : args;
+const full = checkArgs[0] === "--all";
+const [arg, ...extra] = full ? checkArgs.slice(1) : checkArgs;
 const root = resolve("../..");
-if (extra.length > 0) throw new Error("usage: bun scripts/check.ts [--no-tests] [--all | <base>]");
+if (extra.length > 0 || arg?.startsWith("-"))
+	throw new Error("usage: bun scripts/check.ts [--no-tests] [--all] [<base>]");
 let tests: "all" | string[] = "all";
 let fork: string | undefined;
-if (arg !== "--all") {
-	const base = arg || (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "origin/main");
-	const merged = spawnSync("git", ["merge-base", base, "HEAD"], { encoding: "utf8" });
-	if (merged.status !== 0) throw new Error(`no merge base with ${base}: fetch it, or run \`just web-check --all\``);
-	const changed = [
-		...git("-C", root, "diff", "--name-only", "--no-renames", merged.stdout.trim()).split("\n"),
-		...git("-C", root, "ls-files", "--others", "--exclude-standard").split("\n"),
-	].filter((path) => path !== "");
-	const worker = `${WORKER_PATH}/`;
-	const shared = changed.some((path) => path.startsWith("packages/core/") || path === "bun.lock");
-	const paths = [
-		...new Set(changed.filter((path) => path.startsWith(worker)).map((path) => path.slice(worker.length))),
-	];
-	tests = shared ? "all" : route(paths);
-	console.error(`check: ${paths.length} Worker paths changed since ${base}`);
+const base = arg ?? (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "origin/main");
+const resolved = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], { encoding: "utf8" });
+const merged =
+	resolved.status === 0
+		? spawnSync("git", ["merge-base", resolved.stdout.trim(), "HEAD"], { encoding: "utf8" })
+		: resolved;
+if (merged.error) throw merged.error;
+if (merged.status !== 0) {
+	if (arg !== undefined || !full || merged.status !== 1)
+		throw new Error(`no merge base with ${base}: ${merged.stderr.trim() || "fetch its history or pass another base"}`);
+	console.error(`check: no merge base with ${base}; running the full check without an RPC base`);
+} else {
 	const ref = merged.stdout.trim();
-	const affectsRpc =
-		shared ||
-		paths.some((path) => (path.startsWith("src/") && !path.startsWith("src/client/")) || path === "wrangler.jsonc");
+	let affectsRpc = full;
+	if (!full) {
+		const changed = [
+			...git("-C", root, "diff", "--name-only", "--no-renames", ref).split("\n"),
+			...git("-C", root, "ls-files", "--others", "--exclude-standard").split("\n"),
+		].filter((path) => path !== "");
+		const worker = `${WORKER_PATH}/`;
+		const shared = changed.some((path) => path.startsWith("packages/core/") || path === "bun.lock");
+		const paths = [
+			...new Set(changed.filter((path) => path.startsWith(worker)).map((path) => path.slice(worker.length))),
+		];
+		tests = shared ? "all" : route(paths);
+		console.error(`check: ${paths.length} Worker paths changed since ${base}`);
+		affectsRpc =
+			shared ||
+			paths.some((path) => (path.startsWith("src/") && !path.startsWith("src/client/")) || path === "wrangler.jsonc");
+	}
 	// A base before the import has no Worker. The production handoff checks its separately verified baseline.
-	if (affectsRpc && git("-C", root, "ls-tree", ref, "--", `${WORKER_PATH}/wrangler.jsonc`).trim()) fork = ref;
+	if (affectsRpc) {
+		if (git("-C", root, "ls-tree", ref, "--", `${WORKER_PATH}/wrangler.jsonc`).trim()) {
+			fork = ref;
+			console.error(`check: checking Durable Object RPC against ${base} (${ref.slice(0, 12)})`);
+		} else
+			console.error(`check: ${base} (${ref.slice(0, 12)}) has no Worker; the deploy checks its production baseline`);
+	}
 }
 
 // The skew check reports a type error of the working tree's own only where its typecheck does too: each side's

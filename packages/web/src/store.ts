@@ -708,7 +708,7 @@ CREATE TABLE IF NOT EXISTS review_records (
 	classifier_session TEXT,
 	-- One of quest's \`RUN_OUTCOMES\`.
 	outcome TEXT NOT NULL,
-	-- Who posted it, and whether they could push to the repository when they did: only a writer's run gates.
+	-- Who posted it, and whether the Worker considered them a writer when they did.
 	sender INTEGER NOT NULL,
 	writer INTEGER NOT NULL,
 	-- When it was accepted, epoch ms.
@@ -931,6 +931,8 @@ CREATE TABLE IF NOT EXISTS run_unread (
  * is added where its table lacks it, so an object made before and one made after hold the same tables.
  */
 const ADDED: [table: (typeof RECORD_TABLES)[number], name: string, type: string][] = [
+	// A writer flag from a review recorded before GitHub push access was checked cannot govern a merge.
+	["review_records", "push_verified", "INTEGER NOT NULL DEFAULT 0"],
 	// What a posted run holds past the columns beside it, exactly as parsed, as JSON: its rounds and calibration fields
 	// as it was posted with them, since a later run sending one of its rounds again replaces that round's rows.
 	["review_records", "run", "TEXT"],

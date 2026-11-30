@@ -5,6 +5,7 @@ import * as auth from "../src/auth";
 import { brief } from "../src/cards";
 import { settle as settleAnswers } from "../src/decisions";
 import * as fanout from "../src/fanout";
+import * as raw from "../src/raw";
 import * as records from "../src/records";
 import { linked } from "../src/review";
 import { postedRuns } from "../src/rounds";
@@ -220,6 +221,9 @@ beforeEach(async () => {
 	await github.createRepo(REPO, "moq-dev", "example", TREE);
 	repo().required = ["quest land", "ci"];
 	github.installations.set(INSTALLATION, { account: "moq-dev", repositories: new Set([REPO]), suspended: false });
+	await runInDurableObject(env.INSTALLATION.get(env.INSTALLATION.idFromName(String(INSTALLATION))), (_, state) => {
+		state.storage.sql.exec("DELETE FROM gate_spend");
+	});
 	await deliver("installation", { action: "created" });
 	await settle();
 
@@ -2316,6 +2320,60 @@ async function review(runs: unknown[], outcomes: unknown[] = [], githubId = 1): 
 }
 
 describe("posted review rounds", () => {
+	test("a legacy writer's run stays as telemetry without governing, including on replay", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		const run = posted(head, base);
+		await raw.append(env, records.POSTS, {
+			kind: "reviews",
+			at: Date.now(),
+			context: { sender: 1, repositories: { "moq-dev/example": REPO }, writers: [REPO] },
+			body: JSON.stringify({ runs: [run], outcomes: [] }),
+		});
+		await records.derived(env, [REPO]);
+		await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
+		await settle();
+		expect(await postedRuns(index(), REPO, 1)).toHaveLength(1);
+		expect(await cards()).toEqual({});
+
+		vi.setSystemTime(Date.now() + 60_000);
+		await review([run]);
+		expect(await cards()).toEqual({ 1: head });
+	});
+
+	test("a renamed personal repository owner can govern once GitHub confirms their current login", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		// On a personal installation the membership refresh can rely on the owner's ID without updating their login.
+		await env.DB.batch([
+			env.DB.prepare("INSERT INTO accounts (github_id, login, added_at) VALUES (1, 'alice', 0)"),
+			env.DB.prepare("UPDATE installations SET account_id = 1 WHERE id = ?").bind(INSTALLATION),
+			env.DB.prepare("INSERT INTO org_memberships VALUES (1, 1, 'admin', ?)").bind(Date.now()),
+		]);
+		try {
+			vi.setSystemTime(Date.now() + 60_000);
+			github.users.delete("alice");
+			github.users.set("renamed", 1);
+			repo().writers = new Set(["renamed"]);
+			github.nameFailures = 1;
+			const runs = [posted(head, base)];
+			const token = await issue(1, "renamed host", Date.now());
+			const unavailable = await SELF.fetch("https://kixel.quest/reviews", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}` },
+				body: JSON.stringify({ runs, outcomes: [] }),
+			});
+			expect(unavailable.status).toBe(503);
+			expect(unavailable.headers.get("Retry-After")).toBeTruthy();
+			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+			expect(await env.DB.prepare("SELECT login FROM people WHERE github_id = 1").first("login")).toBe("alice");
+			await review(runs);
+			expect(await cards()).toEqual({ 1: head });
+		} finally {
+			await env.DB.prepare("DELETE FROM accounts WHERE github_id = 1").run();
+		}
+	});
+
 	test("only current repository writers' uploads govern, while organization members' runs are stored", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });

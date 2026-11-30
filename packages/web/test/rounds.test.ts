@@ -240,7 +240,7 @@ test("a merge base GitHub fails to read fails the lookup rather than passing ove
 	const record = (id: string, head: string, outcome: string, at: number) =>
 		env.DB.prepare(
 			`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
-				sender, writer, at) VALUES (1, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', ?, 1, 1, ?)`,
+				sender, writer, push_verified, at) VALUES (1, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', ?, 1, 1, 1, ?)`,
 		).bind(id, head, C, outcome, at);
 	await env.DB.batch([record("1:1:000000", A, "passed", 1), record("2:1:000000", B, "findings open", 2)]);
 	const reader = {
@@ -272,7 +272,7 @@ test("of a post's stale runs on a tapped diff, the later sent counts, whichever 
 		index
 			.prepare(
 				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
-				sender, writer, at) VALUES (7, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', ?, 1, 1, 5)`,
+				sender, writer, push_verified, at) VALUES (7, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', ?, 1, 1, 1, 5)`,
 			)
 			.bind(id, head, M, outcome);
 	await index.batch([
@@ -315,7 +315,7 @@ test("a run gone stale for its risk file lets an older run of the same diff coun
 		index
 			.prepare(
 				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, risk_file,
-				outcome, sender, writer, at) VALUES (9, ?, ?, ?, 'main', ?, 'low', 'r', 'low', ?, ?, 1, 1, ?)`,
+				outcome, sender, writer, push_verified, at) VALUES (9, ?, ?, ?, 'main', ?, 'low', 'r', 'low', ?, ?, 1, 1, 1, ?)`,
 			)
 			.bind(number, id, head, M, riskFile, outcome, at);
 	// On A, an older quest's run, or one naming the base's risk file as it is again after a revert; then one on B, whose
@@ -377,7 +377,8 @@ async function merged(id: number, c: (typeof cases)[number]) {
 	await index
 		.prepare(
 			`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, risk_file,
-			outcome, sender, writer, at) VALUES (?, 1, '1:1:000000', ?, 'main', ?, 'low', 'r', 'low', 'none', 'passed', 1, 1, 1)`,
+				outcome, sender, writer, push_verified, at)
+				VALUES (?, 1, '1:1:000000', ?, 'main', ?, 'low', 'r', 'low', 'none', 'passed', 1, 1, 1, 1)`,
 		)
 		.bind(id, reviewed, base)
 		.run();

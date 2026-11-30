@@ -1,6 +1,7 @@
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { ACCESS_RETRY, reread, Unknown } from "./auth";
+import type { Api } from "./github";
 import { installationClient } from "./installation";
 import * as raw from "./raw";
 import { bearer, check, derived, POSTS, type Found as RepositoryAccess, readable } from "./records";
@@ -79,6 +80,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		sender,
 		repositories: Object.fromEntries(ids),
 		writers,
+		pushVerified: true,
 	};
 	const entry: raw.Entry = { kind: KIND, at: now, context, body };
 	const named = [...new Set(ids.values())];
@@ -111,22 +113,44 @@ async function pushAccess(env: Env, sender: number, targets: RepositoryAccess[],
 		.bind(sender)
 		.first<string>("login");
 	if (login === null) throw new Error("the review uploader has no GitHub login");
-	return charged(env, { asker: sender }, async () => {
+	return charged(env, { asker: sender, review: true }, async () => {
 		const writers: number[] = [];
 		for (const target of targets) {
 			const api = await installationClient(env, target.installationId, now);
-			const path = `/repos/${target.name}/collaborators/${encodeURIComponent(login)}/permission`;
-			const answer = await api.send("GET", path, undefined, [404]);
-			if (answer.status === 404) continue;
-			const { permission, user } = await answer.json<{ permission?: unknown; user?: { id?: unknown } }>();
-			if (permission === "read" || permission === "none") continue;
-			// A login may be reused between the membership lookup and this read. A grant must name the token's holder.
-			if ((permission !== "write" && permission !== "admin" && permission !== "maintain") || user?.id !== sender)
-				throw new Error("GitHub did not return the uploader's repository permission");
-			writers.push(target.id);
+			const first = await permission(api, target.name, login, sender);
+			if (first === "granted") {
+				writers.push(target.id);
+				continue;
+			}
+			// A personal installation's membership refresh can confirm the owner's ID without learning their new login.
+			const current = await api.get<{ login?: unknown; id?: unknown }>(`/user/${sender}`);
+			if (current.id !== sender || typeof current.login !== "string" || current.login.length === 0)
+				throw new Error("GitHub did not return the uploader's current login");
+			const latest =
+				current.login.toLowerCase() === login.toLowerCase()
+					? first
+					: await permission(api, target.name, current.login, sender);
+			if (latest === "granted") writers.push(target.id);
+			if (latest === "mismatch") throw new Error("GitHub did not return the uploader's repository permission");
 		}
 		return writers;
 	});
+}
+
+/** A positive grant must identify the token's holder, since another user may have taken the old login. */
+async function permission(api: Api, repository: string, login: string, sender: number) {
+	const path = `/repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`;
+	const answer = await api.send("GET", path, undefined, [404]);
+	if (answer.status === 404) {
+		await answer.body?.cancel();
+		return "denied";
+	}
+	const { permission, user } = await answer.json<{ permission?: unknown; user?: { id?: unknown } }>();
+	if (user?.id !== undefined && user.id !== sender) return "mismatch";
+	if (permission === "read" || permission === "none") return "denied";
+	if (permission !== "write" && permission !== "admin" && permission !== "maintain")
+		throw new Error("GitHub did not return a recognized repository permission");
+	return user?.id === sender ? "granted" : "mismatch";
 }
 
 /** A posted round or finding a conflict check found. */

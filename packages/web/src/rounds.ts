@@ -18,9 +18,8 @@ import type { Db } from "./store";
 // Local review rounds as `quest review` posts them: each run's classification of a PR's head and each seat's round on
 // it, in place of the PR body's `## Review` record, and each finding's outcome as it settles. A post is appended to
 // the `posts` stream as sent and its rows derive from it alone, beside the online reviewers' rounds a repository's
-// reads derive, marked `origin = 'post'`. Only a run its sender posted while they could push to the repository gates
-// anything: anyone's is stored and charted. A head's review is the newest such run that applies to its diff, and a PR
-// body's record counts for nothing.
+// reads derive, marked `origin = 'post'`. Only a run with recorded GitHub push verification can gate anything.
+// Earlier runs remain telemetry. A head's review is the newest verified run that applies to its diff.
 
 /** The rows of `review_rounds` and `review_findings` this stream writes. */
 export const POST = "post";
@@ -33,8 +32,10 @@ export interface Context {
 	sender: number;
 	/** Each repository it names, as lowercase `owner/repo`, by id. */
 	repositories: Record<string, number>;
-	/** The ids of those the sender could push to when they posted. */
+	/** The ids of those the Worker considered writable when the sender posted. */
 	writers: number[];
+	/** Whether GitHub confirmed each push grant, absent from older posts. */
+	pushVerified?: true;
 }
 
 /** A posted round's id: unique within its PR, since a session's rounds are numbered. */
@@ -62,7 +63,8 @@ const SAME = `${NAMED} AND (f.body IS NULL OR excluded.body IS NULL OR f.body = 
  * handful of statements however much it holds.
  */
 export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId: number): D1PreparedStatement[] {
-	const { sender, repositories, writers } = entry.context as Context;
+	const { sender, repositories, writers, pushVerified } = entry.context as Context;
+	const writer = writers.includes(repositoryId);
 	const upload = parseReviews(JSON.parse(entry.body as string));
 	const id = (name: string) => {
 		const found = repositories[name];
@@ -97,10 +99,11 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 			c?.effort ?? null,
 			c?.session ?? null,
 			run.outcome,
-			writers.includes(repositoryId) ? 1 : 0,
+			writer ? 1 : 0,
 			run.risk.riskFile,
 			// Nested, so the row's JSON escapes it once; SQL reads it back as JSON text with `->`.
 			rest,
+			writer && pushVerified === true ? 1 : 0,
 		]);
 		for (const r of run.rounds) {
 			const round = roundId(r.harness, r.session, r.round);
@@ -146,8 +149,9 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 			env.DB.prepare(
 				`INSERT OR REPLACE INTO ${shadow}review_records (repository_id, number, id, head, base_ref, base, tier, reason,
 					classified, class, classifier_harness, classifier_model, classifier_effort, classifier_session, outcome,
-					writer, risk_file, run, sender, at)
-				SELECT ${Array.from({ length: 17 }, (_, i) => v(i)).join(", ")}, j.value -> '$[17]', ?2, ?3 FROM json_each(?1) j`,
+					writer, risk_file, run, push_verified, sender, at)
+				SELECT ${Array.from({ length: 17 }, (_, i) => v(i)).join(", ")}, j.value -> '$[17]', ${v(18)}, ?2, ?3
+				FROM json_each(?1) j`,
 			).bind(part, sender, entry.at),
 		),
 		// A round sent again drops the findings it no longer holds; one it holds keeps its outcome while it is the same
@@ -295,7 +299,7 @@ async function candidates(db: Db, repositoryId: number, number: number, head: st
 		.prepare(
 			`SELECT id, head, base_ref, base, tier, reason, classified, class, risk_file, outcome, at, (SELECT h.seen_at FROM pull_heads h
 			WHERE h.repository_id = d.repository_id AND h.number = d.number AND h.head_sha = d.head) AS seen
-		FROM review_records d WHERE repository_id = ?1 AND number = ?2 AND writer = 1
+		FROM review_records d WHERE repository_id = ?1 AND number = ?2 AND writer = 1 AND push_verified = 1
 		ORDER BY head = ?3 DESC, seen IS NULL, seen DESC, at DESC, id DESC`,
 		)
 		.bind(repositoryId, number, head)
@@ -705,8 +709,7 @@ export interface ShownFinding {
 }
 
 /**
- * The SQL for the JSON array of the gating posted rounds of the PR whose row is `alias`, in the order they were
- * posted: only those of runs a writer posted.
+ * The SQL for the PR's posted rounds used in historical metrics and merge cards, including earlier writers' rounds.
  */
 export const shownRounds = (alias: string) => `(SELECT json_group_array(json_object('harness', o.harness,
 	'model', o.model, 'effort', o.effort, 'seat', o.seat, 'session', o.session, 'round', o.round, 'head', o.head,

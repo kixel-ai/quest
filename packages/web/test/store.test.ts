@@ -494,7 +494,7 @@ test("an object made before the review views gained their calibration columns ga
 			.toArray()
 			.map((row) => row.name);
 	const added = {
-		review_records: ["run"],
+		review_records: ["run", "push_verified"],
 		review_rounds: ["notes"],
 		review_findings: ["body"],
 	};

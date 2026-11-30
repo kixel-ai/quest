@@ -22,3 +22,7 @@ Changes:
 - Add a distilled host resource trend summary (CPU, RAM, disk headroom, gate wait vs run CPU-hours, and saturation warnings) to the Ops/Stats view, with raw per-host breakdowns behind a drill-down.
 
 Tests: heartbeat uploads with and without `resources` validate cleanly (backwards-compatible with older `quest` binaries) and survive `just rebuild`; non-shared `shell[].cpu` and `gated[].cpu` roll up accurately per host while historical `shared: true` groups are excluded from totals and new overlapping cgroups count once; disk/memory saturation alerts trigger at configured thresholds without scanning raw session JSON at render time.
+
+## Parked
+
+- until [server views](/quest/m0/host-metrics/server-views.md) ships and removes this quest - the [consent-gated host metrics epic](/quest/m0/host-metrics/README.md) supersedes heartbeat resource uploads.

@@ -165,6 +165,7 @@ test("a request's route names its method, the shape of its path, and its query's
 		["/repos/kixel-ai/a/commits/main/statuses?per_page=100", "/repos/:owner/:repo/commits/:x/statuses?per_page"],
 		["/repos/kixel-ai/a", "/repos/:owner/:repo"],
 		["/repos/kixel-ai/a/collaborators/alice/permission", "/repos/:owner/:repo/collaborators/:x/permission"],
+		["/user/1234", "/user/:x"],
 		// A repository named by its id, as GitHub's pagination links do, takes its endpoint's route.
 		["/repositories/123/pulls?state=open&per_page=100&page=2", "/repos/:owner/:repo/pulls?page,per_page,state"],
 		["/repositories/123", "/repos/:owner/:repo"],
@@ -625,6 +626,28 @@ test("below the reserve of a limit an asker's or a backfill's request on it is r
 	vi.setSystemTime((github.reset + 1) * 1000);
 	await spend.charged(env, { asker: ALICE }, () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
 	expect(github.sent).toBe(sent + 4);
+});
+
+test("review permission checks can use a slice of the reserve, with an hourly budget for each sender", async () => {
+	await inGate(INSTALLATION, (sql) => {
+		const gate = new spend.Gate(sql);
+		const limit = { resource: "core", quota: 100, used: 75, reset: github.reset } as const;
+		const own = gate.admit({ resource: "core", cost: 1, asker: null });
+		if (!("ticket" in own)) throw new Error("expected the Worker's own request to pass");
+		gate.settle(own.ticket, { limit, free: false });
+		const alice = { resource: "core", cost: 1, asker: ALICE, review: true } as const;
+		expect(gate.admit({ resource: "core", cost: 1, asker: ALICE })).toMatchObject({ refused: "reserve" });
+		const first = gate.admit(alice);
+		if (!("ticket" in first)) throw new Error("expected the review permission check to pass");
+		expect(gate.admit(alice)).toEqual({ refused: "budget", retryAfter: 3600 });
+		gate.settle(first.ticket, { limit, free: true });
+		expect(gate.admit(alice)).toHaveProperty("ticket");
+		for (const asker of [BOB, 3, 4, 5]) expect(gate.admit({ ...alice, asker })).toHaveProperty("ticket");
+		expect(gate.admit({ ...alice, asker: 6 })).toMatchObject({ refused: "reserve" });
+		expect(gate.admit({ resource: "core", cost: 1, asker: null })).toHaveProperty("ticket");
+		vi.setSystemTime(Date.now() + HOUR);
+		expect(gate.admit(alice)).toHaveProperty("ticket");
+	});
 });
 
 test("against a plain model of its rules, the gate admits exactly what the rules allow through requests in flight, refunds, hours and resets", async () => {

@@ -99,7 +99,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 tier = "gate"
 paths = ["packages/web/", "packages/core/", "justfile"]
 cache = false
-run = 'just web-check --no-tests "${QUEST_BASE:---all}"'
+run = 'just web-check --no-tests --all ${QUEST_BASE:+"$QUEST_BASE"}'
 
 [tasks.test-web]
 tier = "gate"
