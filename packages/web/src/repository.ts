@@ -2674,14 +2674,14 @@ export class Repository extends DurableObject<Env> {
 				`INSERT INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, quest, draft, held,
 				handed_back, waits, updated_at, reviews, review_record, checks, auto_merge, merge_queue, landing_stopped, fork,
 				risk, signals, summary, review, follow_ups, status, status_at, marked_at, open_pull, merges, size,
-				local_reviews, author_id)
+				local_reviews, author_id, review_head)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
+				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
 			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34, base = ?6,
 				head_ref = ?7, head_sha = ?8, quest = ?9, draft = ?10, held = ?11, handed_back = ?12, waits = ?13, updated_at = ?14,
 				reviews = ?15, review_record = ?16, checks = ?17, auto_merge = ?18, merge_queue = ?19, landing_stopped = ?20,
 				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25, follow_ups = ?26,
-				status = ?27, status_at = ?28, open_pull = ?30, size = ?32, local_reviews = ?33,
+				status = ?27, status_at = ?28, open_pull = ?30, size = ?32, local_reviews = ?33, review_head = ?35,
 				merges = CASE WHEN head_sha = ?8 AND json_extract(merges, '$.class') = json_extract(?31, '$.class')
 					THEN json_set(?31, '$.at', json_extract(merges, '$.at')) ELSE ?31 END`,
 			)
@@ -2733,6 +2733,7 @@ export class Repository extends DurableObject<Env> {
 				recordedSize(body),
 				JSON.stringify(localReviews(body)),
 				pull.user?.id ?? null,
+				head.reviewed,
 			);
 		await this.#db.batch([
 			open,

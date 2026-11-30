@@ -308,15 +308,17 @@ test("a PR brief keeps the findings a diff-identical head carries, links the cur
 	await attest(github, REPO, 73, { outcome: "findings open" });
 	await deliver("pull_request", { action: "edited", installation, repository, pull_request: { number: 73 } });
 	await settle();
-	// A push that only rewords the commit keeps the review of the head before it, and the index's URL can be stale.
+	// A push that only rewords the commit keeps the review, findings open, of the head before it.
 	const reworded = "b".repeat(40);
-	await index()
-		.prepare(
-			`UPDATE pulls SET head_sha = ?1, url = 'https://github.com/moq-dev/old/pull/73',
-				review_record = json_object('state', 'diff-identical', 'head', ?2) WHERE number = 73`,
-		)
-		.bind(reworded, head)
-		.run();
+	github.commits.set(reworded, { files: new Map(repo.files), parents: [repo.commit], message: "reworded" });
+	github.diffs.set(head, "same diff\n");
+	github.diffs.set(reworded, "same diff\n");
+	github.setPull(REPO, { number: 73, sha: reworded });
+	await deliver("pull_request", { action: "synchronize", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	expect(await status(73)).toMatchObject({ head: reworded, reviewRecord: null });
+	// The index's URL can name a repository that has since taken the old name.
+	await index().prepare("UPDATE pulls SET url = 'https://github.com/moq-dev/old/pull/73' WHERE number = 73").run();
 	const token = await issue(1, "brief", Date.now());
 	const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
 	const brief = await res.json<{ githubUrl: string; findings: unknown[]; reviews: unknown[] }>();
@@ -326,9 +328,14 @@ test("a PR brief keeps the findings a diff-identical head carries, links the cur
 		{ reviewer: expect.stringContaining("gpt-6.1-sol"), rounds: 1, score: 9, claimed: false },
 		{ reviewer: "claude, m, high effort", rounds: 0, score: 10, claimed: true },
 	]);
-	await index()
-		.prepare("UPDATE pulls SET review_record = json_set(review_record, '$.state', 'stale') WHERE number = 73")
-		.run();
+	// A push that changes the diff leaves the earlier run's findings judging other code.
+	const changed = "c".repeat(40);
+	github.commits.set(changed, { files: new Map(repo.files), parents: [reworded], message: "changed" });
+	github.diffs.set(changed, "another diff\n");
+	github.setPull(REPO, { number: 73, sha: changed });
+	await deliver("pull_request", { action: "synchronize", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	expect(await status(73)).toMatchObject({ head: changed });
 	const stale = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
 	expect((await stale.json<{ findings: unknown[] }>()).findings).toEqual([]);
 	expect(

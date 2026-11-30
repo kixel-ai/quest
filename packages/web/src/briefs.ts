@@ -124,9 +124,7 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 		.prepare(
 			`SELECT title, CASE WHEN draft THEN 'draft' ELSE 'open' END AS state, summary, size,
 			json_extract(risk, '$.tier') AS tier, local_reviews AS reviews, ${shownRounds("p")} AS posted, head_sha AS head,
-			json_extract(status, '$.signals') AS signals,
-			CASE WHEN json_extract(review_record, '$.state') IN ('current', 'diff-identical')
-				THEN json_extract(review_record, '$.head') END AS reviewed
+			json_extract(status, '$.signals') AS signals, review_head AS reviewed
 			FROM pulls p WHERE repository_id = ?1 AND number = ?2
 		UNION ALL
 		SELECT title, CASE WHEN merged_at IS NULL THEN 'closed' ELSE 'merged' END,
