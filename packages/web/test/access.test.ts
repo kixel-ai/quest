@@ -782,6 +782,20 @@ describe("outside collaborators", () => {
 		expect(spend.status).toBe(404);
 	});
 
+	test("a member who just became one is never signed out while GitHub cannot list their grant", async () => {
+		github.memberships.set("moq-dev/member", "none");
+		github.collaborators.set("member", new Map([[CLOSED, "write"]]));
+		github.grantsDown = true;
+		const at = NOW + 1000;
+		vi.setSystemTime(at);
+		await auth.reread(env, IDS.member, at - 1, at);
+		const page = () => browser("member").fetch("/grants");
+		expect((await page()).status).toBe(503);
+		github.grantsDown = false;
+		vi.setSystemTime(at + auth.ACCESS_RETRY + 1);
+		expect((await page()).status).toBe(200);
+	});
+
 	test("never read the private Nix cache on a grant alone", async () => {
 		const res = await SELF.fetch("https://nix.kixel.quest/private/nix-cache-info", {
 			headers: { Authorization: `Basic ${btoa(`quest:${token("writer")}`)}` },

@@ -226,10 +226,42 @@ export async function sessionPerson(env: Env, cookie: string, now: number): Prom
 	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile.
 	const checked = (await current(env, row.github_id, row.read_at, now)) ? await find() : row;
 	if (!checked) return null;
-	const found = await person(env, checked.github_id);
-	// Neither a membership nor a grant on record, with no full read of both since ACCESS_AGE, is not yet a refusal.
-	if (!found && (checked.read_at === null || checked.read_at <= now - ACCESS_AGE)) throw new Unknown();
-	return found;
+	// Neither a membership nor a grant on record is a refusal only once every account answered recently.
+	if (!(await admitted(env, checked.github_id, now))) return null;
+	return person(env, checked.github_id);
+}
+
+/**
+ * Whether the person holds a membership or a grant, which counts as no only once every account answered recently: their
+ * memberships all at once, and their grants under each account they are not a member of. An account whose grants were
+ * not listed recently, as for someone just admitted or just leaving one, is read now, at most once per retry while
+ * GitHub cannot answer; still unsure, it throws {@link Unknown}.
+ */
+export async function admitted(env: Env, githubId: number, now: number, review?: ReviewCheck): Promise<boolean> {
+	const held = await env.DB.prepare(`SELECT ${ADMITTED} AS admitted`).bind(githubId).first<number>("admitted");
+	if (held === 1) return true;
+	// Read in one batch, so a concurrent read cannot land between the two.
+	const settle = async () => {
+		const [state, unsure] = await env.DB.batch([
+			env.DB.prepare(
+				`SELECT ${ADMITTED} AS admitted, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at`,
+			).bind(githubId),
+			unsettled(env, githubId, now - ACCESS_AGE),
+		]);
+		const found = state?.results[0] as { admitted: number; members_at: number | null } | undefined;
+		return {
+			admitted: found?.admitted === 1,
+			settled: found?.members_at != null && found.members_at > now - ACCESS_AGE && (unsure?.results.length ?? 0) === 0,
+		};
+	};
+	let state = await settle();
+	if (!state.admitted && !state.settled) {
+		await reread(env, githubId, now - 1, now, [], Access.read, review);
+		state = await settle();
+	}
+	if (state.admitted) return true;
+	if (!state.settled) throw new Unknown();
+	return false;
 }
 
 /** The statement ending every session of the person, for a batch that ends what else they hold with it. */

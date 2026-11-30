@@ -1,6 +1,6 @@
 import type { Role } from "@kixel-ai/quest-core/core";
-import { Access, ADMITTED, granted, holds } from "./access";
-import { ACCESS_AGE, current, READ_AT, type ReviewCheck, reread, Unknown, unsettled } from "./auth";
+import { Access, granted, holds } from "./access";
+import { admitted, current, READ_AT, type ReviewCheck } from "./auth";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
 import * as decisionRecords from "./decision-records";
@@ -111,34 +111,7 @@ export async function bearer(
 	if (!row) return null;
 	await current(env, row.github_id, row.read_at, now, review);
 	const held = { githubId: row.github_id, tokenId: row.id, label: row.label };
-	const admitted = await env.DB.prepare(`SELECT ${ADMITTED} AS admitted`).bind(row.github_id).first<number>("admitted");
-	if (admitted === 1) return held;
-	// No row says they belong anywhere, which counts only once every account answered recently: their memberships all
-	// at once, and their grants under each account they are not a member of. Read in one batch, so a concurrent read
-	// cannot land between the two.
-	const settle = async () => {
-		const [state, unsure] = await env.DB.batch([
-			env.DB.prepare(
-				`SELECT ${ADMITTED} AS admitted, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at`,
-			).bind(row.github_id),
-			unsettled(env, row.github_id, now - ACCESS_AGE),
-		]);
-		const found = state?.results[0] as { admitted: number; members_at: number | null } | undefined;
-		return {
-			admitted: found?.admitted === 1,
-			settled: found?.members_at != null && found.members_at > now - ACCESS_AGE && (unsure?.results.length ?? 0) === 0,
-		};
-	};
-	let state = await settle();
-	// An account whose grants were not listed recently, as for someone just admitted or just leaving one, is read now, at most
-	// once per retry while GitHub cannot answer.
-	if (!state.admitted && !state.settled) {
-		await reread(env, row.github_id, now - 1, now, [], Access.read, review);
-		state = await settle();
-	}
-	if (state.admitted) return held;
-	if (!state.settled) throw new Unknown();
-	return null;
+	return (await admitted(env, row.github_id, now, review)) ? held : null;
 }
 
 /**
