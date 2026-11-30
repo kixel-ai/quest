@@ -126,7 +126,7 @@ function sender(
 	const clock = clockOf(env);
 	const json = (value: unknown) =>
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
-	const github = async (input: string | URL | Request) => {
+	const github = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
 		// A transferred repository: GitHub redirects its former name to the current one.
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
@@ -140,7 +140,16 @@ function sender(
 				fork: false,
 			});
 		// No PR body was ever edited, so each reads as it stands.
-		if (url.pathname === "/graphql") return json({ data: { repository: {} } });
+		if (url.pathname === "/graphql") {
+			const { query } = JSON.parse(String(init?.body)) as { query: string };
+			const unedited = (number: number) => ({
+				body: (pulls as { number: number; body?: string }[]).find((pull) => pull.number === number)?.body ?? "",
+				lastEditedAt: null,
+				userContentEdits: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+			});
+			const nodes = [...query.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, unedited(Number(m[1]))]);
+			return json({ data: { repository: Object.fromEntries(nodes) } });
+		}
 		if (url.pathname === "/repos/acme/other/pulls") return json([]);
 		if (url.pathname === "/repos/acme/proj/pulls/3") return json(CULPRIT);
 		if (url.pathname === "/repos/acme/proj/pulls")
@@ -927,20 +936,49 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 	expect(pending(env)).toEqual([]);
 });
 
-test("the sender sends the breakages a merged fix in its window names, reading an older culprit", async () => {
+test("the sender uses a fix's merge-time attribution, reading an older culprit", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
+	const body =
+		"## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n";
 	const fix = {
 		...CULPRIT,
 		number: 8,
 		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
 		merged_at: "2026-11-06T10:50:00Z",
 		created_at: "2026-11-06T10:20:00Z",
-		updated_at: "2026-11-06T10:50:00Z",
+		updated_at: "2026-11-06T11:00:00Z",
 		closed_at: "2026-11-06T10:50:00Z",
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n",
+		body: body.replaceAll(/(?:#|pull\/)3/g, (match) => match.replace("3", "7")),
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
+	const github = deps.github;
+	deps.github = () => {
+		const base = github();
+		return {
+			...base,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				if (new URL(String(input)).pathname !== "/graphql") return base.fetch(input, init);
+				return Response.json({
+					data: {
+						repository: {
+							p8: {
+								body: fix.body,
+								lastEditedAt: fix.updated_at,
+								userContentEdits: {
+									nodes: [
+										{ editedAt: fix.updated_at, diff: fix.body },
+										{ editedAt: fix.created_at, diff: body },
+									],
+									pageInfo: { hasNextPage: false, endCursor: null },
+								},
+							},
+						},
+					},
+				});
+			}) as typeof fetch,
+		};
+	};
 	expect(await sendPass(deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, decisions: 0, refused: false },
 	]);

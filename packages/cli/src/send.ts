@@ -43,6 +43,7 @@ import {
 	type Reached,
 	type Reviewed,
 	type Session,
+	fixBodies,
 	fixBreakages,
 	currentNamer,
 	currentNames,
@@ -577,9 +578,19 @@ async function sendTo(
 				since,
 				pins,
 			});
+			const { attributed, unread } = await fixBodies(client, repository, pulls);
+			for (const number of unread) {
+				const repo = key(repository);
+				const notice = once(
+					deps.env,
+					`unread-fix:${repo}#${number}`,
+					`Merge-time attribution unavailable for ${repo}#${number}. Its breakages were omitted.`,
+				);
+				if (notice) notes.push(notice);
+			}
 			const upload: RecordUpload = {
 				records: [...records.values()],
-				breakages: await fixBreakages({ client, repository, pulls }),
+				breakages: await fixBreakages({ client, repository, pulls, attribution: attributed }),
 			};
 			const decisions = await groupDecisions({
 				env: deps.env,
