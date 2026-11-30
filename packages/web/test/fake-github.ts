@@ -2151,9 +2151,12 @@ export class FakeGitHub {
 		return items.slice((page - 1) * size, page * size);
 	}
 
-	/** Answers with `body` and its ETag, or `304 Not Modified` when the request already holds that ETag. */
+	/**
+	 * Answers with `body` and its ETag, or `304 Not Modified` when the request already holds that ETag. As GitHub's, the
+	 * ETag covers the token too, so another token's read of the same answer is paid.
+	 */
 	async #conditional(c: Context, body: unknown): Promise<Response> {
-		const etag = `"${await sha1(JSON.stringify(body))}"`;
+		const etag = `"${await sha1(JSON.stringify([c.req.header("Authorization") ?? null, body]))}"`;
 		c.header("ETag", etag);
 		if (c.req.header("If-None-Match") === etag) return c.body(null, 304);
 		return c.json(body);
@@ -2224,6 +2227,12 @@ export class FakeGitHub {
 		return [...this.#access.values(), ...this.#refresh.values()].some((t) => t.userId === userId);
 	}
 
+	/** Every token minted for the installation stops working, as when one is revoked before it expires. */
+	revokeInstallation(installationId: number) {
+		for (const [token, t] of this.#installationTokens)
+			if (t.installationId === installationId) this.#installationTokens.delete(token);
+	}
+
 	/** Every token the person holds stops working, as when they revoke the App in their settings. */
 	revokeUser(userId: number) {
 		for (const map of [this.#access, this.#refresh]) {
@@ -2263,10 +2272,15 @@ export class FakeGitHub {
 		}
 		return Promise.resolve(this.app.fetch(new Request(`http://fake${url.pathname}${url.search}`, req))).then(
 			async (res) => {
-				// As GitHub does, every GET answer carries an ETag of its body, and one the request already holds is a 304.
+				// As GitHub does, every GET answer carries an ETag of its body and the token that read it, and one the request
+				// already holds is a 304.
 				if (req.method === "GET" && res.status === 200 && !res.headers.has("ETag")) {
 					const body = await res.arrayBuffer();
-					const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", body));
+					const token = new TextEncoder().encode(`${req.headers.get("Authorization") ?? ""}\n`);
+					const keyed = new Uint8Array(token.byteLength + body.byteLength);
+					keyed.set(token);
+					keyed.set(new Uint8Array(body), token.byteLength);
+					const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", keyed));
 					const headers = new Headers(res.headers);
 					headers.set("ETag", `"${[...digest].map((b) => b.toString(16).padStart(2, "0")).join("")}"`);
 					const held = req.headers.get("If-None-Match") === headers.get("ETag");

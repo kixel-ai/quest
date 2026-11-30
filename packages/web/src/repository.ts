@@ -474,19 +474,12 @@ export class Repository extends DurableObject<Env> {
 		void ctx.blockConcurrencyWhile(() => this.#openIndex());
 	}
 
-	/**
-	 * Creates the index's, queue's, and measurements' tables, and the first time, copies the index's and queue's rows
-	 * from D1, where they were before the move. The queue's are copied once the queue object of each base with a row or
-	 * an open pull request answers, which it does only once no pass the Worker from before the move began runs there, so
-	 * none writes D1 after; each base the sweep would pass, or whose old object had a pass due, then reads GitHub again.
-	 * An alarm set before the tasks kept their own times is the index's, as every alarm was then.
-	 */
+	/** Opens the repository's tables and initializes the index from D1 when needed. */
 	async #openIndex(): Promise<void> {
-		const alarm = await this.ctx.storage.getAlarm();
-		if (alarm !== null && (await this.ctx.storage.list({ prefix: DUE, limit: 1 })).size === 0)
-			await this.ctx.storage.put(`${DUE}index`, alarm);
 		const id = this.#id();
-		if (store.open(this.ctx.storage)) await store.copy(this.env, this.ctx.storage, id, Date.now());
+		const unmoved = store.open(this.ctx.storage);
+		store.openQueue(this.ctx.storage);
+		if (unmoved) await store.copy(this.env, this.ctx.storage, id, Date.now());
 		const unverified = this.ctx.storage.sql
 			.exec<{ number: number }>(
 				`SELECT number FROM pulls WHERE repository_id = ? AND json_extract(review_record, '$.source') = 'post'
@@ -495,24 +488,6 @@ export class Repository extends DurableObject<Env> {
 			)
 			.toArray();
 		if (unverified.length > 0) await this.#mark({ pulls: unverified.map((row) => row.number) });
-		if (!store.openQueue(this.ctx.storage)) return;
-		// A base's first pass writes its row only once it has read the base's rules; an open pull request's event began it.
-		const open = await this.#db
-			.prepare("SELECT DISTINCT base FROM pulls WHERE repository_id = ?")
-			.bind(id)
-			.all<{ base: string }>();
-		const bases = new Set([...(await store.queueBases(this.env, id)), ...open.results.map((row) => row.base)]);
-		// A pass an old object had due is kept as soon as it answers, since it then forgot it, so an open that fails, as on
-		// another base's retirement or the copy, and is tried again keeps it.
-		const retired = await Promise.allSettled(
-			[...bases].map(async (base) => {
-				if (await queues.retired(this.env, id, base).retire()) await this.#schedule(`queue:${base}`, Date.now());
-			}),
-		);
-		const failed = retired.find((result) => result.status === "rejected");
-		if (failed) throw failed.reason;
-		await store.copyQueue(this.env, this.ctx.storage, id, Date.now());
-		for (const base of await queues.swept(this.#db, id)) await this.#schedule(`queue:${base}`, Date.now());
 	}
 
 	/** The repository this object holds, as its name says. */

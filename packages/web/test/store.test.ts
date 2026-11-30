@@ -1,7 +1,6 @@
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as fanout from "../src/fanout";
-import { Queue, retired } from "../src/queue";
 import * as store from "../src/store";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
@@ -351,106 +350,17 @@ test("a repository indexed anew drops what its object kept from a removal that n
 	expect(await rows(id, "SELECT number FROM card_skips")).toEqual([{ number: 5 }]);
 });
 
-/** Repository `id`'s queue rows on `base` as a Worker from before the move left them in D1. */
-function queued(id: number, base: string): D1PreparedStatement[] {
-	return [
-		env.DB.prepare(
-			"INSERT INTO queues (repository_id, base, gated, error, updated_at, native) VALUES (?, ?, 1, NULL, ?, 0)",
-		).bind(id, base, NOW),
-		env.DB.prepare(
-			`INSERT INTO queue_entries (repository_id, base, number, title, url, head, source, picked_at, state, candidate,
-				updated_at) VALUES (?, ?, 1, 'One', 'u1', 'h1', 'pick', '2030-03-04T11:00:00Z', 'testing', 1, ?)`,
-		).bind(id, base, NOW),
-		env.DB.prepare(
-			`INSERT INTO queue_candidates (repository_id, base, n, numbers, state, base_sha, sha, updated_at)
-			VALUES (?, ?, 1, '[1]', 'testing', 'b1', 'c1', ?)`,
-		).bind(id, base, NOW),
-		env.DB.prepare(
-			"INSERT INTO queue_drops (repository_id, base, number, head, reason, at) VALUES (?, ?, 2, 'h2', 'merge_conflict', ?)",
-		).bind(id, base, NOW - MINUTE),
-		env.DB.prepare("INSERT INTO own_stretches (repository_id, number, from_at, to_at) VALUES (?, 3, ?, ?)").bind(
-			id,
-			NOW - 2 * MINUTE,
-			NOW - MINUTE,
-		),
-	];
-}
-
-test("an object copies its queue's rows from D1 once each base's old queue object stopped, and reads each base again", async () => {
-	const id = await seeded();
-	const other = await seeded();
-	await env.DB.batch([...queued(id, "main"), ...queued(other, "main")]);
-	// Two ungated bases, whose queue objects were last told a ruleset changed on one, which has a pass due.
-	await env.DB.batch(
-		["release", "stale"].map((base) =>
-			env.DB.prepare(
-				"INSERT INTO queues (repository_id, base, gated, error, updated_at, native) VALUES (?, ?, 0, NULL, ?, 0)",
-			).bind(id, base, NOW),
-		),
-	);
-	// The base's queue object from before the move holds a pass due, and the pass it is running writes D1 before the
-	// object can answer anything else.
-	const old = retired(env, id, "main");
-	for (const [stub, base] of [
-		[old, "main"],
-		[retired(env, id, "release"), "release"],
-	] as const)
-		await runInDurableObject(stub, async (_, state) => {
-			await state.storage.put("target", { repositoryId: id, base });
-			await state.storage.setAlarm(NOW + MINUTE);
-		});
-	const retire = Queue.prototype.retire;
-	vi.spyOn(Queue.prototype, "retire").mockImplementation(async function (this: Queue) {
-		await env.DB.prepare("UPDATE queue_entries SET state = 'landed', told = 4 WHERE repository_id = ? AND number = 1")
-			.bind(id)
-			.run();
-		await env.DB.prepare("UPDATE queue_candidates SET state = 'landed' WHERE repository_id = ?").bind(id).run();
-		return retire.call(this);
-	});
-	expect(await rows(id, "SELECT base, gated, native FROM queues ORDER BY base")).toEqual([
-		{ base: "main", gated: 1, native: 0 },
-		{ base: "release", gated: 0, native: 0 },
-		{ base: "stale", gated: 0, native: 0 },
-	]);
-	expect(await rows(id, "SELECT number, state, told FROM queue_entries")).toEqual([
-		{ number: 1, state: "landed", told: 4 },
-	]);
-	expect(await rows(id, "SELECT n, state FROM queue_candidates")).toEqual([{ n: 1, state: "landed" }]);
-	expect(await rows(id, "SELECT number, reason FROM queue_drops")).toEqual([{ number: 2, reason: "merge_conflict" }]);
-	expect(await rows(id, "SELECT number, from_at, to_at FROM own_stretches")).toEqual([
-		{ number: 3, from_at: NOW - 2 * MINUTE, to_at: NOW - MINUTE },
-	]);
-	expect(await rows(other, "SELECT repository_id FROM queue_entries")).toEqual([{ repository_id: other }]);
-	vi.mocked(Queue.prototype.retire).mockRestore();
-	// The old object keeps nothing, so its alarm never fires, and the base's queue reads GitHub again at once, as does
-	// each base whose old object had a pass due, but not an ungated one without.
-	await runInDurableObject(old, async (_, state) => {
-		expect(await state.storage.getAlarm()).toBeNull();
-		expect([...(await state.storage.list()).keys()]).toEqual([]);
-	});
-	await runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))), async (_, state) => {
-		expect(Object.fromEntries(await state.storage.list({ prefix: "due:queue:" }))).toEqual({
-			"due:queue:main": NOW,
-			"due:queue:release": NOW,
-		});
-		expect(await state.storage.getAlarm()).toBe(NOW);
-	});
-	// A row D1 gains later is not the object's.
-	await env.DB.prepare("UPDATE queue_entries SET state = 'dropped' WHERE repository_id = ?").bind(id).run();
-	expect(await rows(id, "SELECT state FROM queue_entries")).toEqual([{ state: "landed" }]);
-});
-
 test("an old queue object hands a poke or its alarm to its repository's object", async () => {
 	const id = await seeded();
 	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
 	const due = () => runInDurableObject(object, (_, state) => state.storage.get("due:queue:release"));
 	expect(await rows(id, "SELECT base FROM queues")).toEqual([]);
-	await retired(env, id, "release").poke({ repositoryId: id, base: "release" });
+	const old = env.QUEUE.get(env.QUEUE.idFromName(`${id}:release`));
+	await old.poke({ repositoryId: id, base: "release" });
 	expect(await due()).toBe(NOW);
 
 	await runInDurableObject(object, (_, state) => state.storage.delete("due:queue:release"));
-	const old = retired(env, id, "release");
-	await runInDurableObject(old, async (instance: Queue, state) => {
+	await runInDurableObject(old, async (instance, state) => {
 		await state.storage.put("target", { repositoryId: id, base: "release" });
 		await instance.alarm();
 		expect([...(await state.storage.list()).keys()]).toEqual([]);
@@ -485,6 +395,27 @@ test("an object made before the review views gained their calibration columns ga
 		// Opening again adds nothing twice.
 		store.open(state.storage);
 	});
+});
+
+test("a new repository opens its queue after D1 drops the old queue tables", async () => {
+	const id = await seeded();
+	await env.DB.batch(
+		["queues", "queue_entries", "queue_candidates", "queue_drops", "own_stretches"].map((table) =>
+			env.DB.prepare(`DROP TABLE ${table}`),
+		),
+	);
+	const db = fanout.index(env, id);
+	expect((await db.prepare("SELECT base FROM queues").all()).results).toEqual([]);
+	const [, marks] = await db.batch([
+		db
+			.prepare(
+				`INSERT INTO queue_drops (repository_id, base, number, head, reason, at)
+				VALUES (?, 'main', 1, 'h1', 'merge_conflict', ?)`,
+			)
+			.bind(id, NOW),
+		db.prepare("SELECT number FROM workflow_marks WHERE repository_id = ?").bind(id),
+	]);
+	expect(marks?.results).toContainEqual({ number: 1 });
 });
 
 test("an object made before a decision's key held whether it was asked rekeys it, keeping its rows and their ids", async () => {
