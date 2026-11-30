@@ -1,5 +1,6 @@
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
+import { SIZES, type Size } from "./doc";
 import { parser } from "./parse";
 
 // The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape, and that
@@ -141,6 +142,35 @@ export interface TimeSplit {
 	usage: SplitUsage[];
 }
 
+/** One harness running one model at one effort, as `quest`'s ranked lists name an entry. */
+export interface RoutedModel {
+	harness: string;
+	model: string;
+	effort: string;
+}
+
+/** Why `quest` passed over a ranked entry: its CLI is not installed, it is logged out, or it is at its usage limit. */
+export const PASSED_REASONS = ["missing", "logged-out", "limited"] as const;
+export type PassedReason = (typeof PASSED_REASONS)[number];
+
+/** A writer A/B arm: A runs the size's own first writer, B the alternative. */
+const ARMS = ["A", "B"] as const;
+export type Arm = (typeof ARMS)[number];
+
+/**
+ * What `quest` routed a session for: the quest size it ranked models by, for the record's role, the entry it ran, its
+ * writer A/B arm and that A/B's cohort, and each entry ranked above it that it passed over, in rank order, with why.
+ */
+export interface Routing {
+	size: Size;
+	picked: RoutedModel;
+	/** Null when the session runs no arm. */
+	arm: Arm | null;
+	/** The A/B cohort its arm belongs to, as `m-writer-effort`; null exactly when `arm` is. */
+	cohort: string | null;
+	passed: (RoutedModel & { reason: PassedReason })[];
+}
+
 /** One agent session, as `quest` sends it. */
 export interface SessionRecord {
 	/** `claude`, `codex`, `agy`, or `grok`, the CLI that ran the session. */
@@ -181,6 +211,8 @@ export interface SessionRecord {
 	shell: ShellGroup[] | null;
 	/** Where the rest of its time went; null until every step is classified, and for a session on another host. */
 	split: TimeSplit | null;
+	/** What `quest` routed it for; null for a session `quest` did not route, as one a person opened. */
+	routing: Routing | null;
 }
 
 /** The body of a record upload: sessions' records, and the breakages the uploading host knows of. */
@@ -224,6 +256,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		"gated",
 		"shell",
 		"split",
+		"routing",
 	];
 	exact(value, keys, "the record");
 	const pulls = Array.isArray(value.pulls) ? value.pulls : fail("pulls");
@@ -279,11 +312,50 @@ export function parseRecord(value: unknown): SessionRecord {
 		gated: gated?.map(parseGated) ?? null,
 		shell: shell?.map(parseGroup) ?? null,
 		split: value.split === null ? null : parseSplit(value.split),
+		routing: value.routing === null ? null : parseRouting(value.routing),
 	};
 	if (new Set(record.pulls).size !== record.pulls.length) fail("a PR listed twice");
 	if (record.split !== null && record.waits === null) fail("a split without the waits it leaves out");
 	if (Date.parse(record.end) < Date.parse(record.start)) fail("it ends before it starts");
 	return record;
+}
+
+/** One ranked entry's harness, model, and effort, its object holding only those and `extra`. */
+function routed(value: Record<string, unknown>, what: string, extra: string[]): RoutedModel {
+	exact(value, ["harness", "model", "effort", ...extra], what);
+	return {
+		harness: text(value.harness, `${what}'s harness`),
+		model: text(value.model, `${what}'s model`),
+		effort: text(value.effort, `${what}'s effort`),
+	};
+}
+
+/**
+ * A routing decision, failing on an entry passed over twice, the one it ran among those it passed over, or an arm
+ * without its cohort or a cohort without an arm.
+ */
+export function parseRouting(value: unknown): Routing {
+	if (!isObject(value)) return fail("the routing");
+	exact(value, ["size", "picked", "arm", "cohort", "passed"], "the routing");
+	if (!Array.isArray(value.passed)) return fail("the routing's passed entries");
+	const picked = isObject(value.picked) ? value.picked : fail("the routed entry");
+	const routing: Routing = {
+		size: oneOf(value.size, SIZES, "the routing's size"),
+		picked: routed(picked, "the routed entry", []),
+		arm: value.arm === null ? null : oneOf(value.arm, ARMS, "the routing's arm"),
+		cohort: maybe(value.cohort, "the routing's cohort"),
+		passed: value.passed.map((p: unknown) => {
+			if (!isObject(p)) return fail("a passed entry");
+			const reason = oneOf(p.reason, PASSED_REASONS, "a passed entry's reason");
+			return { ...routed(p, "a passed entry", ["reason"]), reason };
+		}),
+	};
+	if ((routing.arm === null) !== (routing.cohort === null)) fail("the routing's arm and cohort go together");
+	const key = (e: RoutedModel) => `${e.harness}\0${e.model}\0${e.effort}`;
+	const passed = new Set(routing.passed.map(key));
+	if (passed.size !== routing.passed.length) fail("the routing passes over an entry twice");
+	if (passed.has(key(routing.picked))) fail("the routing passes over the entry it ran");
+	return routing;
 }
 
 /** Program names as `commandName` keeps them, so no record carries a command's arguments. */
@@ -404,4 +476,44 @@ export function parseUpload(value: unknown): RecordUpload {
 	const ids = new Set(records.map((r) => `${r.harness}\0${r.session}`));
 	if (ids.size !== records.length) fail("the upload holds a session twice");
 	return { records, breakages };
+}
+
+// A heartbeat: what a host's sender posts each hour, so a host that stopped sending shows, which a missing record
+// alone cannot.
+
+/** One session a host saw end. */
+export interface EndedSession {
+	/** Its base repository as lowercase `owner/repo`. */
+	repository: string;
+	harness: string;
+	session: string;
+}
+
+/**
+ * A heartbeat's body: every session the host saw end since its last heartbeat, each sent once its record's upload was
+ * answered, so one the store never received is a record lost.
+ */
+export interface Heartbeat {
+	ended: EndedSession[];
+}
+
+const beat = parser("heartbeat");
+
+/** A heartbeat's body, failing whole on a malformed session or one named twice. */
+export function parseHeartbeat(value: unknown): Heartbeat {
+	if (!beat.isObject(value)) return beat.fail("not an object");
+	beat.exact(value, ["ended"], "the heartbeat");
+	if (!Array.isArray(value.ended)) return beat.fail("the ended sessions");
+	const ended = value.ended.map((e: unknown): EndedSession => {
+		if (!beat.isObject(e)) return beat.fail("an ended session");
+		beat.exact(e, ["repository", "harness", "session"], "an ended session");
+		return {
+			repository: beat.repository(e.repository, "an ended session's repository"),
+			harness: beat.text(e.harness, "an ended session's harness"),
+			session: beat.text(e.session, "an ended session's ID"),
+		};
+	});
+	if (new Set(ended.map((e) => `${e.harness}\0${e.session}`)).size !== ended.length)
+		beat.fail("a session named twice");
+	return { ended };
 }

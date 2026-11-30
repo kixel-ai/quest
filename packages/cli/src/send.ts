@@ -11,11 +11,14 @@ import { createHash, randomUUID } from "node:crypto";
 import {
 	type BreakageRecord,
 	type DecisionRecord,
+	type EndedSession,
 	type Finder,
 	type RecordUpload,
 	type Repository,
+	type Routing,
 	type SessionRecord,
 	parseDecisions,
+	parseHeartbeat,
 	parseUpload,
 } from "@kixel-ai/quest-core/core";
 import { type Untracked, untrackedSession } from "./advise";
@@ -36,6 +39,7 @@ import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
+import { readRouting, saveRouting } from "./routing";
 import { questRoot } from "./rules";
 import {
 	type Pins,
@@ -131,10 +135,11 @@ function transcriptStart(path: string): number | null {
 
 /**
  * A session to queue: a stop hook's input, as Claude Code and Codex send it, which names its transcript, or a session
- * `quest review` started, which knows its own first instant, epoch ms, and the PR, branch, and role it reviewed in.
+ * `quest review` started, which knows its own first instant, epoch ms, the PR, branch, and role it reviewed in, and,
+ * for a seat, what it was routed for.
  */
 export type Stopped = { harness: string; session: string; cwd: string } & (
-	{ transcript: string } | ({ start: number; untracked?: Untracked } & Reviewed)
+	{ transcript: string } | ({ start: number; untracked?: Untracked; routing?: Routing } & Reviewed)
 );
 
 /** What `queue` did, for the hook to say. */
@@ -188,6 +193,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		if (first === null) throw new Error(`${stopped.transcript} records no instant, so its session cannot be read`);
 		start = first;
 	}
+	if ("routing" in stopped && stopped.routing) saveRouting(env, stopped.harness, stopped.session, stopped.routing);
 	const dir = enqueue(env, {
 		harness: stopped.harness,
 		session: stopped.session,
@@ -313,8 +319,101 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
 		}
+		try {
+			for (const each of await heartbeat(deps))
+				log(`sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`);
+		} catch (error) {
+			log(error instanceof Error ? error.message : String(error));
+		}
 		await deps.sleep(deps.interval);
 	}
+}
+
+/** How often the sender tells each Kixel Quest it holds a token for that it still runs. */
+export const HEARTBEAT_INTERVAL = 3_600_000;
+
+/** A Kixel Quest's heartbeat state: when its last heartbeat was answered, and the sessions seen ending since. */
+interface Beat {
+	url: string;
+	last: number | null;
+	ended: EndedSession[];
+}
+
+const beatDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "heartbeat");
+const beatPath = (env: NodeJS.ProcessEnv, url: string) => join(beatDirectory(env), `${digest(url)}.json`);
+
+function readBeat(env: NodeJS.ProcessEnv, url: string): Beat {
+	try {
+		return JSON.parse(readFileSync(beatPath(env, url), "utf8")) as Beat;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { url, last: null, ended: [] };
+		throw error;
+	}
+}
+
+function writeBeat(env: NodeJS.ProcessEnv, beat: Beat): void {
+	mkdirSync(beatDirectory(env), { recursive: true, mode: 0o700 });
+	const path = beatPath(env, beat.url);
+	writeFileSync(`${path}.new`, JSON.stringify(beat));
+	renameSync(`${path}.new`, path);
+}
+
+const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
+
+/** Add `ended`, whose records `url` answered, to its next heartbeat, each session once. */
+function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): void {
+	if (ended.length === 0) return;
+	const beat = readBeat(env, url);
+	const seen = new Set(beat.ended.map(endedKey));
+	writeBeat(env, { ...beat, ended: [...beat.ended, ...ended.filter((e) => !seen.has(endedKey(e)))] });
+}
+
+/**
+ * Post a heartbeat to each Kixel Quest this host holds an unrefused token for, the one its environment names and every
+ * one a session was sent to, once an hour has passed since its last was answered: the sessions this host saw end since,
+ * so a session no record matches shows a record lost, and an hour with none shows the host still sending. A heartbeat
+ * that fails keeps its sessions for the next; a refused token is refused for records too.
+ */
+export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: string; ended: number }[]> {
+	const urls = new Set([kixelUrl(deps.env)]);
+	if (existsSync(beatDirectory(deps.env)))
+		for (const name of readdirSync(beatDirectory(deps.env)))
+			if (name.endsWith(".json"))
+				urls.add((JSON.parse(readFileSync(join(beatDirectory(deps.env), name), "utf8")) as Beat).url);
+	const sent: { endpoint: string; ended: number }[] = [];
+	const failures: string[] = [];
+	for (const url of urls) {
+		const token = tokenFor(url, deps.env);
+		if (token === null || existsSync(refusal(deps.env, url, token))) continue;
+		const beat = readBeat(deps.env, url);
+		if (beat.last !== null && deps.now() - beat.last < HEARTBEAT_INTERVAL) continue;
+		const endpoint = `${url}/heartbeats`;
+		const body = parseHeartbeat({ ended: beat.ended });
+		try {
+			const response = await deps.fetch(endpoint, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify(body),
+				redirect: "error",
+			});
+			if (response.status === 401 || response.status === 403) {
+				if (tokenFor(url, deps.env) === token) refuse(deps.env, url, token);
+				continue;
+			}
+			if (!response.ok)
+				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+		} catch (error) {
+			failures.push(error instanceof Error ? error.message : String(error));
+			continue;
+		}
+		// Sessions noted while it was posted wait for the next.
+		const named = new Set(body.ended.map(endedKey));
+		const now = readBeat(deps.env, url);
+		writeBeat(deps.env, { url, last: deps.now(), ended: now.ended.filter((e) => !named.has(endedKey(e))) });
+		sent.push({ endpoint, ended: body.ended.length });
+	}
+	if (failures.length > 0) throw new Error(`heartbeats were not sent: ${failures.join("; ")}`);
+	return sent;
 }
 
 /**
@@ -576,6 +675,7 @@ async function sendTo(
 				emit,
 				since,
 				pins,
+				routing: (harness, session) => readRouting(deps.env, harness, session),
 			});
 			const upload: RecordUpload = {
 				records: [...records.values()],
@@ -616,6 +716,18 @@ async function sendTo(
 			if (decisions.length > 0)
 				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
 			clearBackoff(deps.env, id);
+			// Each session the stop hook saw end, not a resend of one already named.
+			noteEnded(
+				deps.env,
+				url,
+				[...bySession(group).values()]
+					.filter((pending) => pending.read === undefined)
+					.map((pending) => ({
+						repository: key(repository),
+						harness: pending.harness,
+						session: pending.session,
+					})),
+			);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });

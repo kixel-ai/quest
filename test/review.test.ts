@@ -475,8 +475,27 @@ fakes("a reviewer's first turn that hit its usage limit after its session opened
 	const queued: { harness: string; session: string }[] = [];
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
 	// Sol's session spent tokens before the limit ended its turn, and Opus then answered in its place.
-	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
-	expect(queued.some((each) => each.harness === "claude")).toBe(true);
+	const sol = { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" };
+	expect(queued).toContainEqual(
+		expect.objectContaining({
+			harness: "codex",
+			session: "thread-1",
+			routing: { size: "M", picked: sol, arm: null, cohort: null, passed: [] },
+		}),
+	);
+	// Opus's session records the seat it took, and Sol's fall at its usage limit before it.
+	expect(queued).toContainEqual(
+		expect.objectContaining({
+			harness: "claude",
+			routing: {
+				size: "M",
+				picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+				arm: null,
+				cohort: null,
+				passed: [{ ...sol, reason: "limited" }],
+			},
+		}),
+	);
 });
 
 fakes("a seat cancelled by its sibling's usage limit queues no session but its own", async () => {

@@ -5,17 +5,27 @@ import { gunzipSync } from "node:zlib";
 
 import { expect, test } from "bun:test";
 
-import { REFERENCE_LINE, parseDecisions, parseUpload } from "../packages/core/src/core";
+import {
+	type Heartbeat,
+	REFERENCE_LINE,
+	type Routing,
+	parseDecisions,
+	parseHeartbeat,
+	parseUpload,
+} from "../packages/core/src/core";
 import { hook } from "../packages/cli/src/hooks";
 import {
+	HEARTBEAT_INTERVAL,
 	type Pending,
 	type SendDependencies,
+	heartbeat,
 	parseInstant,
 	queue,
 	reportIncident,
 	runSender,
 	sendPass,
 } from "../packages/cli/src/send";
+import { saveRouting } from "../packages/cli/src/routing";
 import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
@@ -123,6 +133,8 @@ function sender(
 	const asked: string[] = [];
 	const windows: Date[] = [];
 	const slept: number[] = [];
+	const beats: { token: string; body: Heartbeat }[] = [];
+	const beat = { status: 200 };
 	const clock = clockOf(env);
 	const json = (value: unknown) =>
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
@@ -203,6 +215,16 @@ function sender(
 				});
 				return new Response("", { status: transcriptStatus });
 			}
+			if (String(input) === `${URL_}/heartbeats`) {
+				expect([init?.method, init?.redirect]).toEqual(["POST", "error"]);
+				beats.push({
+					token: String((init?.headers as Record<string, string>).authorization),
+					body: parseHeartbeat(JSON.parse(String(init?.body))),
+				});
+				return beat.status === 200
+					? json({ ended: beats.at(-1)!.body.ended.length, refused: [] })
+					: new Response("", { status: beat.status });
+			}
 			expect(String(input)).toBe(ENDPOINT);
 			// A redirect fails the upload, never followed into a GET or off Kixel Quest with the token.
 			expect(init?.redirect).toBe("error");
@@ -218,7 +240,7 @@ function sender(
 				: new Response("", { status: answered });
 		}) as typeof fetch,
 	};
-	return { deps, uploads, transcripts, asked, windows, slept, clock };
+	return { deps, uploads, transcripts, asked, windows, slept, clock, beats, beat };
 }
 
 /** A merged PR older than any window, which later PRs name as a culprit. */
@@ -867,10 +889,12 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
 	expect(slept).toEqual([60_000, 60_000, 60_000]);
-	// The failed pass keeps the session; the next sends it, and the last finds the queue empty.
+	// The failed pass keeps the session; the next sends it, and the last finds the queue empty. A failed pass still
+	// beats, and the next beat waits an hour.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
 		expect.stringContaining("answered 500"),
+		`sent a heartbeat naming 0 ended sessions to ${URL_}/heartbeats`,
 		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
@@ -1732,4 +1756,67 @@ test("a decision post over Kixel Quest's size limit is split", async () => {
 	const sizes = posts.map((p) => JSON.stringify(p.body).length);
 	expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
 	expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
+});
+
+test("a session `quest` routed is sent with its routing, and one it did not route with none", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const routing: Routing = {
+		size: "M",
+		picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+		arm: "B",
+		cohort: "m-writer-effort",
+		passed: [{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh", reason: "logged-out" }],
+	};
+	saveRouting(env, "claude", "s1", routing);
+	const { deps, uploads } = sender(env, 200, [
+		session("s1", "quest/m0/a"),
+		session("sub", "quest/m0/a", { parent: "s1" }),
+	]);
+	await sendPass(deps);
+	const records = (uploads[0]!.body as { records: { session: string; routing: Routing | null }[] }).records;
+	expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: routing, sub: null });
+	// A routing the store would refuse fails where it is made, not at a later upload.
+	expect(() => saveRouting(env, "claude", "s2", { ...routing, cohort: null })).toThrow(
+		"the routing's arm and cohort go together",
+	);
+});
+
+test("the sender's hourly heartbeat names each session it saw end, once, and beats with none", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const { deps, beats, beat, clock } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
+	// Nothing ended yet still beats, so a quiet host shows it runs.
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 0 }]);
+	await sendPass(deps);
+	// Within the hour, the sessions wait for the next beat.
+	expect(await heartbeat(deps)).toEqual([]);
+	clock.now += HEARTBEAT_INTERVAL;
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
+	expect(beats.map((b) => b.body.ended)).toEqual([
+		[],
+		[{ repository: "acme/proj", harness: "claude", session: "s1" }],
+	]);
+	expect(beats[1]!.token).toBe("Bearer secret");
+
+	// A failed beat keeps its sessions for the next, which a session stopping twice joins once.
+	queue({ ...stopped(root), session: "s2" }, env);
+	queue({ ...stopped(root), session: "s2" }, env);
+	await sendPass(deps);
+	clock.now += HEARTBEAT_INTERVAL;
+	beat.status = 500;
+	await expect(heartbeat(deps)).rejects.toThrow(`${URL_}/heartbeats answered 500`);
+	beat.status = 200;
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
+	expect(beats.at(-1)!.body.ended).toEqual([{ repository: "acme/proj", harness: "claude", session: "s2" }]);
+
+	// A refused token sends no more heartbeats, or records.
+	clock.now += HEARTBEAT_INTERVAL;
+	beat.status = 401;
+	expect(await heartbeat(deps)).toEqual([]);
+	clock.now += HEARTBEAT_INTERVAL;
+	const sent = beats.length;
+	expect(await heartbeat(deps)).toEqual([]);
+	expect(beats).toHaveLength(sent);
 });

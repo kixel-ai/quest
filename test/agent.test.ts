@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../packages/cli/src/admission";
 import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../packages/cli/src/agent";
+import { readRouting } from "../packages/cli/src/routing";
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../packages/cli/src/program";
 import { type Output, main } from "../packages/cli/src/main";
 import { tempDir } from "./fixture";
@@ -956,3 +957,93 @@ posix("a Codex release failure is reported instead of a finished outcome", async
 	expect(existsSync(join(s.worktree, "cache", "tracked"))).toBe(true);
 	expect(s.worktrees.status().records[0]).toMatchObject({ phase: "active", runs: [] });
 });
+
+posix(
+	"a start's session keeps what it was routed for: the entries starts fell past and why, and its arm's cohort",
+	async () => {
+		const s = setup();
+		stubEnv("XDG_STATE_HOME", tempDir());
+		const entry = (model: string, effort: string) => [
+			"--harness",
+			"claude",
+			"--model",
+			model,
+			"--effort",
+			effort,
+			"--permission-mode",
+			"auto",
+		];
+		const session = (stdout: string) => /^session (\S+)$/m.exec(stdout)![1]!;
+		// The first entry's CLI is missing, so its start fails before any session.
+		const git = join(s.runtime, "..", "git-only");
+		mkdirSync(git);
+		symlinkSync(which("git", process.env)!, join(git, "git"));
+		const path = process.env.PATH;
+		stubEnv("PATH", git);
+		const missing = await turn(
+			"agent",
+			"start",
+			"--size",
+			"M",
+			...entry("claude-opus-5-5", "high"),
+			s.worktree,
+			"go",
+		);
+		expect(missing).toMatchObject({ code: 1, stderr: expect.stringContaining("claude is not installed") });
+		stubEnv("PATH", path);
+		// The next is logged out before any work.
+		stubEnv("FAKE_MODE", "logged-out");
+		const out = await turn(
+			"agent",
+			"start",
+			"--size",
+			"M",
+			...entry("claude-sonnet-5-5", "high"),
+			s.worktree,
+			"go",
+		);
+		expect(out.code).toBe(4);
+		// The third runs, and its session records both, in the order they fell.
+		stubEnv("FAKE_MODE", "");
+		const ran = await turn("agent", "start", "--size", "M", ...entry("claude-fable-5-2", "high"), s.worktree, "go");
+		expect(ran.code).toBe(0);
+		expect(readRouting(process.env, "claude", session(ran.stdout))).toEqual({
+			size: "M",
+			picked: { harness: "claude", model: "claude-fable-5-2", effort: "high" },
+			arm: null,
+			cohort: null,
+			passed: [
+				{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "missing" },
+				{ harness: "claude", model: "claude-sonnet-5-5", effort: "high", reason: "logged-out" },
+			],
+		});
+		// A start whose session ran settles them: an armed start after it passed over nothing, and keeps its cohort.
+		const armed = await turn(
+			"agent",
+			"start",
+			"--size",
+			"M",
+			"--arm",
+			"B",
+			"--cohort",
+			"m-writer-effort",
+			...entry("claude-opus-5-5", "medium"),
+			s.worktree,
+			"go",
+		);
+		expect(readRouting(process.env, "claude", session(armed.stdout))).toEqual({
+			size: "M",
+			picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+			arm: "B",
+			cohort: "m-writer-effort",
+			passed: [],
+		});
+		// A start without --size routes nothing, and an arm needs its cohort and size.
+		const plain = await turn("agent", "start", ...entry("claude-opus-5-5", "high"), s.worktree, "go");
+		expect(readRouting(process.env, "claude", session(plain.stdout))).toBeNull();
+		expect((await quest("agent", "start", "--arm", "A", ...launch("claude"), s.worktree, "go")).code).toBe(2);
+		expect(
+			(await quest("agent", "start", "--arm", "A", "--cohort", "x", ...launch("claude"), s.worktree, "go")).code,
+		).toBe(2);
+	},
+);

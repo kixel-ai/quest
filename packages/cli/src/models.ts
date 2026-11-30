@@ -209,7 +209,7 @@ export function questWriters(
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const explore = explores("writer", doc.path);
 	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
-	const at = decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
+	const at = rankedSize(doc);
 	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[at] }, explore) };
 	const arms = decision || ab.cohort === null ? undefined : ab.arms[sized];
 	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[at] };
@@ -231,4 +231,15 @@ export function writerAt(size: Size, model: string): Model | null {
 	});
 	listed.sort((a, b) => a.distance - b.distance || b.index - a.index);
 	return listed[0]?.entry ?? null;
+}
+
+/**
+ * The size whose writers rank quest `doc`'s: its own, or the next while a `Maintainer:` decision or prose wait leaves
+ * a decision to settle, as {@link questWriters} ranks them.
+ */
+export function rankedSize(doc: Doc): Size {
+	const sized = size(doc);
+	if (sized === null) throw new Error(`${doc.path} has no size`);
+	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
+	return decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
 }

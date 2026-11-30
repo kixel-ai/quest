@@ -185,6 +185,7 @@ describe("causes", () => {
 		expect(read("lost a frame (found by canary; incident https://alerts.example/1)")).toEqual({
 			number: 7,
 			found: "canary",
+			reviewer: null,
 			incident: "https://alerts.example/1",
 			replaces: null,
 		});
@@ -193,6 +194,7 @@ describe("causes", () => {
 		).toEqual({
 			number: 7,
 			found: "person",
+			reviewer: null,
 			incident: "x",
 			replaces: 9,
 		});
@@ -204,6 +206,7 @@ describe("causes", () => {
 		expect(read("lost a frame (found by queue; replaces #9; incident x)")).toEqual({
 			number: 7,
 			found: "queue",
+			reviewer: null,
 			incident: "x",
 			replaces: null,
 		});
@@ -212,7 +215,7 @@ describe("causes", () => {
 			`- ${link(7)} - a (replaces https://github.com/moq-dev/moq/pull/9)\n- ${link(7)} - b (replaces https://github.com/moq-dev/moq/pull/8; incident x)`,
 		);
 		expect(causeLines(two, repository).map((line) => line.replaces)).toEqual([9, 8]);
-		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, incident: "x" }]);
+		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, reviewer: null, incident: "x" }]);
 		// Another repository's PR replaces nothing here.
 		expect(read("lost a frame (replaces https://github.com/moq-dev/quest/pull/9)")).toMatchObject({
 			replaces: null,
@@ -227,11 +230,38 @@ describe("causes", () => {
 			`- ${link(7)} - lost a frame (incident a)\n- ${link(7)} - again (found by person; incident b)\n- ${link(7)} - plain\n- ${link(7)} - dup (incident a)\n- ${link(8)} - other`,
 		);
 		expect(culprits(lines, repository)).toEqual([
-			{ number: 7, found: null, incident: "a" },
-			{ number: 7, found: "person", incident: "b" },
-			{ number: 8, found: null, incident: null },
+			{ number: 7, found: null, reviewer: null, incident: "a" },
+			{ number: 7, found: "person", reviewer: null, incident: "b" },
+			{ number: 8, found: null, reviewer: null, incident: null },
 		]);
 		expect(causes(lines, repository)).toEqual([7, 8]);
+	});
+
+	test("keeps the reviewer a reviewer finder names, with or without an incident after it", () => {
+		const read = (line: string) => culprits(body(`- ${link(7)} - ${line}`), repository);
+		expect(read("lost a frame (found by reviewer Pullfrog)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: null },
+		]);
+		expect(read("lost a frame (found by reviewer Pullfrog; incident 123)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: "123" },
+		]);
+		expect(
+			read("lost a frame (found by the reviewer Claude Code; replaces https://github.com/moq-dev/moq/pull/9)"),
+		).toEqual([{ number: 7, found: "reviewer", reviewer: "Claude Code", incident: null }]);
+		// A bare reviewer names none, and another finder still reads as before.
+		expect(read("lost a frame (found by reviewer)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: null, incident: null },
+		]);
+		expect(read("lost a frame (found by person; incident 123)")).toEqual([
+			{ number: 7, found: "person", reviewer: null, incident: "123" },
+		]);
+		// Only a reviewer takes a name: another finder followed by words, or a name in its own parenthesis, reads as none.
+		expect(read("lost a frame (found by canary deploy; incident 123)")).toEqual([
+			{ number: 7, found: null, reviewer: null, incident: null },
+		]);
+		expect(read("lost a frame (found by reviewer (Pullfrog))")).toEqual([
+			{ number: 7, found: null, reviewer: null, incident: null },
+		]);
 	});
 });
 

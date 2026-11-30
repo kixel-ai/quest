@@ -1,5 +1,12 @@
 // Each session's record, as `quest usage` prints it and the stop hook sends it: its PRs, role, spend, and waits.
-import { type GatedRun, type Role, type SessionRecord, type SessionWait, branchQuest } from "@kixel-ai/quest-core/core";
+import {
+	type GatedRun,
+	type Role,
+	type Routing,
+	type SessionRecord,
+	type SessionWait,
+	branchQuest,
+} from "@kixel-ai/quest-core/core";
 import { type CallLine, sessionGroup, shellGroups } from "./calls";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
@@ -52,6 +59,8 @@ export interface RecordInput {
 	emit?: Set<Session>;
 	/** The window's start, epoch ms: a person's wait that ended before it, like a logged one, is left out. */
 	since: number;
+	/** What `quest` routed a session on this host for, or null; by default, none. */
+	routing?: (harness: string, session: string) => Routing | null;
 }
 
 const id = (harness: string, session: string) => `${harness}\0${session}`;
@@ -208,6 +217,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						? []
 						: null,
 			split: null,
+			routing: s.host === null && s.id !== null ? (input.routing?.(s.harness, s.id) ?? null) : null,
 		});
 	}
 	return records;

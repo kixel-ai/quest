@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, setSystemTime, test } from "bun:test";
 
 import { parse } from "../packages/core/src/core";
-import { questWriters } from "../packages/cli/src/models";
+import { WRITERS, questWriters, rankedSize } from "../packages/cli/src/models";
 import { Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -211,7 +211,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"arm":null,"cohort":null,"explore":false,"models":[${opusMedium},${solHigh}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","arm":null,"cohort":null,"explore":false,"models":[${opusMedium},${solHigh}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -368,6 +368,14 @@ test("unblocked explains the count on a terminal, including NO_COLOR", () => {
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain("other prerequisites may remain");
 	expect(result.stdout).toContain("1\tquest/m0/epic/one.md\n");
+});
+
+test("unblocked --json names the size whose writers rank a quest, one up while a decision is open", () => {
+	const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Waiting\n\n- Maintainer: pick.\n");
+	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0]).toMatchObject({ size: "M", models: WRITERS.M });
+	expect(
+		rankedSize(parse("quest/m0/x.md", "# [XL] X\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n")),
+	).toBe("XL");
 });
 
 test("unblocked returns an empty JSON array for an empty milestone", () => {

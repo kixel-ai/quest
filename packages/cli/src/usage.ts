@@ -15,6 +15,7 @@ import {
 	type Role,
 	ROLES,
 	type Seat,
+	type Routing,
 	type SessionRecord,
 	type Size,
 	SIZES,
@@ -900,11 +901,13 @@ export interface RecordSources {
 	since: number;
 	/** The sessions `quest review` started, whose branch and role stand over what is inferred. */
 	pins?: Pins;
+	/** What `quest` routed a session on this host for, or null. */
+	routing?: (harness: string, session: string) => Routing | null;
 }
 
 /** Each session's record, attributed to the PRs in the window, whose review records name their reviewers and classifier. */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins } = sources;
+	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing } = sources;
 	// Only the reviewer sessions are read, so no PR author can stop every session's record with a body this version
 	// cannot parse.
 	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
@@ -920,6 +923,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		calls,
 		emit,
 		since,
+		routing,
 	});
 }
 
