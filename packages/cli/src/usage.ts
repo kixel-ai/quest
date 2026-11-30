@@ -713,7 +713,7 @@ async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]):
 	return pulls.map((pull) => {
 		const versions = history.get(pull.number);
 		if (!versions?.length) return pull;
-		const merged = versions.findLast((version) => version.at <= pull.closed!);
+		const merged = versions.filter((version) => version.at <= pull.closed!).at(-1);
 		if (!merged) throw new Error(`cannot read ${pull.url}'s body as of its merge`);
 		return { ...pull, body: merged.body };
 	});
