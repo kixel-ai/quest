@@ -10,6 +10,7 @@ import {
 	renameSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -654,6 +655,11 @@ test("a run whose process died, its pid since reused, holds nothing", async () =
 	const waited = await quest("agent", "wait", s.worktree);
 	expect(waited.code).toBe(1);
 	expect(waited.stderr).toContain("exited without reporting");
+	// Where the host reports no start time, a runner whose heartbeat went stale holds nothing either.
+	writeFileSync(join(run, "runner"), JSON.stringify({ pid: process.pid }));
+	const stale = new Date(Date.now() - 10 * 60_000);
+	utimesSync(join(run, "runner"), stale, stale);
+	expect((await quest("agent", "wait", s.worktree)).stderr).toContain("exited without reporting");
 	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
 });
 
