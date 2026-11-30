@@ -1080,6 +1080,7 @@ async function oldestFirst(repo: Target, client: Api, reads: Map<string, Read>):
 export interface Discovery {
 	kind: "head";
 	sha: string;
+	/** A check suite's ID, or a rerun's workflow run ID; `branch` is the suite's head branch, null for a fork's. */
 	scope?: { kind: "suite" | "workflow"; id: number; branch?: string | null };
 }
 

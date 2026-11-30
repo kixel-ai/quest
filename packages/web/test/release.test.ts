@@ -335,6 +335,20 @@ test("a push rerun's suite leaves release checks alone after a rename beside an 
 	expect(latest(sha)).toMatchObject({ conclusion: "success" });
 });
 
+test("a rerun job from a fork's default-named branch leaves release checks alone", async () => {
+	const { sha } = await open(50, "release-plz-1");
+	const fork = "e".repeat(40);
+	repo().runs.push({ id: 720, sha: fork, branch: BASE, fork: "fork", attempt: 2, earlier: [[]], status: "completed" });
+	const before = releaseRuns(sha);
+	github.down = "/actions/runs/720";
+	await deliver("workflow_job", {
+		action: "completed",
+		workflow_job: { run_id: 720, run_attempt: 2, head_sha: fork, head_branch: BASE },
+	});
+	await alarm(REPO);
+	expect(releaseRuns(sha)).toEqual(before);
+});
+
 test("a scheduled completion already ingested by its suite cannot reopen a release hold", async () => {
 	const { sha } = await open(50, "release-plz-1");
 	await scheduled(701);

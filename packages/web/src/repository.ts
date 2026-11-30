@@ -3779,7 +3779,7 @@ export class Repository extends DurableObject<Env> {
 				const pending = async () => {
 					const marks = await this.ctx.storage.get<Marks>("marks");
 					return Boolean(
-						reads?.pendingRelease(info.id, info.defaultBranch, markedRuns(marks)) || reads?.holding().length,
+						reads?.pendingRelease(info.id, info.defaultBranch, markedRuns(marks)) || reads?.holding(info.id).length,
 					);
 				};
 				const releaseVersion = reads?.releaseVersion;
@@ -3830,7 +3830,7 @@ export class Repository extends DurableObject<Env> {
 					// A waiting head shows pending even after a failure, since the unread run may supersede it.
 					// Reported again when the attempts it names change. Kept as JSON with no `conclusion`, which a deploy before
 					// this one parses as a head that is not failing and reports pending again.
-					const held = reads?.holding() ?? [];
+					const held = reads?.holding(info.id) ?? [];
 					const state =
 						held.length === 0 ? PENDING : JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`) });
 					if (shown === state) continue;

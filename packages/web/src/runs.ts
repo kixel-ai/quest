@@ -179,11 +179,6 @@ export class Reads {
 		);
 	}
 
-	/** Whether the queue has any rows, including retries and parked attempts. */
-	pending(): boolean {
-		return this.#storage.sql.exec("SELECT 1 FROM run_reads LIMIT 1").toArray().length > 0;
-	}
-
 	/** Whether a marked or queued read can change a release check. */
 	pendingRelease(repository: number, defaultBranch: string, marked: Read[]): boolean {
 		for (const read of marked)
@@ -242,11 +237,11 @@ export class Reads {
 	#mayHold(repository: number, defaultBranch: string, read: Read, learned?: Known): boolean {
 		if (read.kind === "reconcile") return true;
 		if (read.kind === "head") {
+			// A rerun job's branch may be a fork's, which its payload cannot tell apart, so only an indexed nightly holds.
+			// A rerun whose first attempt was never read still holds through its own suite's read.
+			if (read.scope?.kind === "workflow") return this.#indexedSchedule(repository, { id: read.scope.id }) ?? false;
 			if (read.scope) {
-				const scheduled = this.#indexedSchedule(
-					repository,
-					read.scope.kind === "workflow" ? { id: read.scope.id } : { suite: read.scope.id, sha: read.sha },
-				);
+				const scheduled = this.#indexedSchedule(repository, { suite: read.scope.id, sha: read.sha });
 				if (scheduled !== undefined) return scheduled;
 			}
 			const branch = read.scope?.branch;
@@ -298,12 +293,18 @@ export class Reads {
 	}
 
 	/**
-	 * The attempts whose read was given up on the default branch as of then, which hold a release until read or cleared,
-	 * as the parked row a Worker from before this holds it by does, so one rule decides both.
+	 * The attempts given up as holding releases, as the parked row a Worker from before this holds them by, until read
+	 * or cleared, less any whose run is indexed as other than a default-branch nightly, which a Worker before the
+	 * trigger was kept gave up as holding for its branch alone.
 	 */
-	holding(): Unread[] {
+	holding(repository: number): Unread[] {
 		return this.#storage.sql
-			.exec<UnreadRow>(`${UNREAD} AND main = 1 ORDER BY given_up_at, run_id, attempt`)
+			.exec<UnreadRow>(
+				`${UNREAD} AND main = 1 AND coalesce((SELECT event = 'schedule' AND on_default = 1 FROM runs
+					WHERE repository_id = ? AND id = run_unread.run_id ORDER BY attempt LIMIT 1), 1)
+				ORDER BY given_up_at, run_id, attempt`,
+				repository,
+			)
 			.toArray()
 			.map(unread);
 	}

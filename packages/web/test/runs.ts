@@ -93,7 +93,10 @@ export async function enqueue(id: number, reads: Read[]): Promise<void> {
 
 /** Whether any read waits in repository `id`'s run-read queue, one waiting out a failure included. */
 export function pending(id: number): Promise<boolean> {
-	return runInDurableObject(repository(id), (_, state) => new Reads(state.storage).pending());
+	return runInDurableObject(
+		repository(id),
+		(_, state) => state.storage.sql.exec("SELECT 1 FROM run_reads LIMIT 1").toArray().length > 0,
+	);
 }
 
 /**

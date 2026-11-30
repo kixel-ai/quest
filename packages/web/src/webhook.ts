@@ -74,6 +74,10 @@ function optionalText(payload: unknown, path: string): string | null | undefined
 	return value;
 }
 
+/** Whether a `workflow_run` delivery is a scheduled run's completion, the only one read. */
+const scheduledCompletion = (payload: unknown) =>
+	text(payload, "action") === "completed" && text(payload, "workflow_run.event") === "schedule";
+
 /** A scoped read, with a commit-wide fallback that an older repository object can process. */
 function runChange(sha: string, read: Read) {
 	return { heads: [sha], runs: [read] };
@@ -159,6 +163,8 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 		return;
 	}
 	if (!REPOSITORY_EVENTS.includes(event)) return;
+	// Every run sends several of these, and only a scheduled completion is read, so the rest skip the repository lookup.
+	if (event === "workflow_run" && !scheduledCompletion(payload)) return;
 
 	const repositoryId = id(payload, "repository.id");
 	const installation = id(payload, "installation.id");
@@ -229,7 +235,6 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 						scope: {
 							kind: "workflow",
 							id: id(payload, "workflow_job.run_id"),
-							branch: optionalText(payload, "workflow_job.head_branch"),
 						},
 					}),
 				);
@@ -237,7 +242,6 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 			return;
 		case "workflow_run": {
 			// A scheduled completion must be discovered even when another suite at its SHA has already been read.
-			if (text(payload, "action") !== "completed" || text(payload, "workflow_run.event") !== "schedule") return;
 			await repository.changed(
 				runChange(text(payload, "workflow_run.head_sha"), {
 					kind: "run",
