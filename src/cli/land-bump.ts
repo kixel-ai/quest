@@ -38,7 +38,7 @@ interface Bump {
 	pr?: number;
 	/** The head the bump pushed. */
 	head?: string;
-	/** When the pass that pushed `head` started. */
+	/** When the push of `head` and its PR's creation or update finished. */
 	pushed?: number;
 	/** The pull request event the push raised: `opened` for a new PR, `synchronize` for an open one. */
 	event?: "opened" | "synchronize";
@@ -550,8 +550,9 @@ const IDENTITY = {
  * so the bump first waits for every check on its head to pass, and, with a gate launcher, for the
  * target's landed pre-push hook to pass on it, and then merges directly when the repository has no
  * auto-merge, as on a private repository on GitHub Free. Such a bump is settled only by a pass that
- * `started` at least {@link SETTLE_DELAY} after the pass that pushed it, so GitHub has time to register
- * the head's checks. Undefined when the gate finds the base moved past the head, which cannot land.
+ * `started` at least {@link SETTLE_DELAY} after its push and PR update finished, so GitHub has time
+ * to register the head's checks. Undefined when the gate path finds the base moved past the head,
+ * before or on landing, since such a head cannot land.
  */
 async function settle(
 	context: BumpContext,
