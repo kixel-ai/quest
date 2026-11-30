@@ -1,3 +1,5 @@
+import * as coverage from "./coverage";
+
 // A repository's own database: the SQLite of its `Repository` Durable Object, which holds its index rather than D1, so
 // one repository's load never reaches the rest of the site. Its statements read as D1's do, and keep each table's
 // `repository_id`, so a row read from it names its repository wherever its rows are merged with another's.
@@ -11,6 +13,8 @@ export interface Query {
 	params: Value[];
 	/** An exact indexed quest document read. Its SQL is an empty result on an older object. */
 	questDocument?: { commit: string; path: string };
+	/** A read of the index's coverage spans (src/coverage.ts). Its SQL is an empty result on an older object. */
+	coverage?: true;
 }
 
 /** What a statement returned: its rows, and how many it changed. */
@@ -1054,6 +1058,7 @@ export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
 	storage.sql.exec(RECORDS);
+	storage.sql.exec(coverage.SCHEMA);
 	keySurfaced(storage);
 	for (const [table, name, type] of ADDED)
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)

@@ -2,6 +2,7 @@ import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:tes
 import type { Class } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
+import * as coverage from "../src/coverage";
 import * as factory from "../src/factory";
 import * as fanout from "../src/fanout";
 import * as metrics from "../src/metrics";
@@ -158,6 +159,24 @@ async function run(id: number, startedAt: number, ms: number, pulls: number[], c
 	]);
 }
 
+/** Has the index of `repository` have read each source since `since` alone, or `spans` in place of it. */
+async function indexed(
+	repository: number,
+	since: number | null,
+	spans: Omit<coverage.Span, "source">[] = [],
+): Promise<void> {
+	const db = fanout.index(env, repository);
+	const all = [...(since === null ? [] : [{ since, until: null }]), ...spans];
+	await db.batch([
+		db.prepare("DELETE FROM coverage"),
+		...coverage.SOURCES.flatMap((source) =>
+			all.map((span) =>
+				db.prepare("INSERT INTO coverage (source, since, until) VALUES (?, ?, ?)").bind(source, span.since, span.until),
+			),
+		),
+	]);
+}
+
 /** Lists `docs/` as a class of change in the repository's risk file, as the index read it. */
 async function docsClass(repository: number, extra: Class[] = []): Promise<void> {
 	const classes = {
@@ -233,6 +252,8 @@ beforeEach(async () => {
 	for (const id of [INSTALLATION, INSTALLATION + 1])
 		await deliver("installation", { action: "created", installation: { id } });
 	for (const id of [EXAMPLE, OTHER]) await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))));
+	// Read from long before any period a test compares, unless a test says otherwise.
+	for (const id of [EXAMPLE, OTHER]) await indexed(id, NOW - 365 * DAY);
 	for (const login of ["alice", "bob"]) await new Browser().signIn(github, login);
 	await resetRaw();
 });
@@ -355,6 +376,96 @@ test("a first culprit with nothing merged the period before is flagged without a
 	expect(home).toContain("with none merged the week before to compare.");
 });
 
+test("a week the index read whole before a repository's first merged PR compares against zero", async () => {
+	// Read for a month, with nothing merged until yesterday.
+	await indexed(EXAMPLE, NOW - 30 * DAY);
+	await closed(EXAMPLE, 7, NOW - DAY);
+	const report = await factory.report(env, ALICE, WEEK, NOW);
+	expect(report.shipped.history).toBe(true);
+	expect(report.shipped.before.amount).toBe(0);
+	expect(report.guardrails.find((row) => row.label === "CI")?.before).toBe("none merged");
+	const html = main(await (await signedIn("alice")).page("/factory"));
+	expect(html).toMatch(/Merged PRs[\s\S]*▲ <\/span>new/);
+	expect(html).not.toContain(coverage.NO_HISTORY);
+});
+
+test("the index's history of a repository begins when it starts indexing it", async () => {
+	await indexed(EXAMPLE, null);
+	await deliver("installation", { action: "created", installation: { id: INSTALLATION } });
+	const { results } = await index().prepare(coverage.READ).all<coverage.Span>();
+	expect(results.sort((a, b) => a.source.localeCompare(b.source))).toEqual(
+		[...coverage.SOURCES].sort().map((source) => ({ source, since: NOW, until: null })),
+	);
+	// Tracked again, it keeps the span it opened.
+	vi.setSystemTime(NOW + DAY);
+	await deliver("installation", { action: "created", installation: { id: INSTALLATION } });
+	expect((await index().prepare(coverage.READ).all()).results).toHaveLength(coverage.SOURCES.length);
+	expect((await factory.report(env, ALICE, WEEK, NOW + DAY)).shipped.history).toBe(false);
+	expect((await factory.report(env, ALICE, WEEK, NOW + 14 * DAY)).shipped.history).toBe(true);
+});
+
+test("a period after a lone backfilled row, which the index never read, has no history to compare", async () => {
+	await docsClass(EXAMPLE);
+	// The index began reading three days ago; a session and a PR from ten days ago arrived as backfills.
+	await indexed(EXAMPLE, NOW - 3 * DAY);
+	await closed(EXAMPLE, 3, NOW - 10 * DAY, { paths: ["docs/old.md"] });
+	await upload([session("old", NOW - 10 * DAY, { pulls: [3] }), session("new", NOW - DAY, { pulls: [7] })]);
+	await closed(EXAMPLE, 7, NOW - DAY, { paths: ["docs/a.md"] });
+	await upload(
+		[],
+		[
+			{
+				repository: "moq-dev/example",
+				culprit: { number: 7, merged: iso(NOW - DAY), tier: "low", size: null, writers: [], reviewers: [] },
+				fix: 9,
+				incident: null,
+				found: "customer",
+				at: iso(NOW - 60 * 60 * 1000),
+			},
+		],
+	);
+	const report = await factory.report(env, ALICE, WEEK, NOW);
+	expect(report.shipped.history).toBe(false);
+	expect(report.shipped.culpritHistory).toBe(false);
+	expect(report.broke.history).toBe(false);
+	expect(report.cost.every((row) => !row.history)).toBe(true);
+	// The culprit's rate goes amber, not red, and names no rise.
+	const ci = report.guardrails.find((row) => row.label === "CI");
+	expect(ci).toMatchObject({ before: coverage.NO_HISTORY, tone: "warning" });
+	expect(report.tiers.find((row) => row.tier === "low")).toMatchObject({
+		before: coverage.NO_HISTORY,
+		tone: "warning",
+	});
+	const docs = report.classes.find((row) => row.name === "docs");
+	expect(docs).toMatchObject({ before: coverage.NO_HISTORY, flagged: false, first: false, tone: "warning" });
+	expect(await factory.flagged(env, ALICE, 7, NOW)).toEqual([]);
+	const pulse = await overview.pulse(env, ALICE, NOW);
+	expect(pulse.week.history).toEqual({ pulls: false, runs: false, posts: false });
+	// The day before is held whole.
+	expect(pulse.day.history).toEqual({ pulls: true, runs: true, posts: true });
+
+	const html = main(await (await signedIn("alice")).page("/factory"));
+	expect(html).toContain(coverage.NO_HISTORY);
+	expect(html).not.toMatch(/>(▲ |▼ )?<\/span>new</);
+	expect(html).not.toMatch(/[+−]\d+%|<1%/);
+	expect(html).not.toContain('id="anomalies"');
+	expect(html).not.toContain("before 0");
+	expect(html).not.toContain("before: none merged");
+
+	// A backfill recorded as read whole, up to where the index's own reading began, gives the week its history.
+	await indexed(EXAMPLE, NOW - 3 * DAY, [{ since: NOW - 20 * DAY, until: NOW - 3 * DAY }]);
+	const filled = await factory.report(env, ALICE, WEEK, NOW);
+	expect(filled.shipped.history).toBe(true);
+	expect(filled.classes.find((row) => row.name === "docs")).toMatchObject({ flagged: true, before: "0 of 1 (0%)" });
+	// One repository with no history leaves the period across both without it.
+	await indexed(OTHER, NOW - DAY);
+	expect((await factory.report(env, ALICE, WEEK, NOW)).shipped.history).toBe(false);
+	expect(
+		(await factory.report(env, ALICE, { days: 7, repository: { id: EXAMPLE, name: "moq-dev/example" } }, NOW)).shipped
+			.history,
+	).toBe(true);
+});
+
 test("a tapped PR counts toward the class its record names, where its paths fit the scope", async () => {
 	await docsClass(EXAMPLE, [{ name: "chore", scope: null, rule: "bumps" }]);
 	await closed(EXAMPLE, 1, NOW - DAY, { paths: ["docs/a.md"] });
@@ -464,7 +575,7 @@ test("a breakage shows under its culprit's tier and class, and a class whose cul
 test("the home page's numbers and flagged classes are the factory page's, for the day and the week", async () => {
 	// It writes closed PRs, breakages, and runs itself, after the repository's log began.
 	behindTheLog();
-	const seen = { flagged: 0, culprits: 0, incomplete: 0, broke: 0 };
+	const seen = { flagged: 0, culprits: 0, incomplete: 0, broke: 0, history: 0, none: 0 };
 	for (const seed of [3, 17, 42, 99]) {
 		for (const id of [EXAMPLE, OTHER])
 			await viewsOf(id).batch(
@@ -480,6 +591,8 @@ test("the home page's numbers and flagged classes are the factory page's, for th
 			);
 		const next = random(seed);
 		const int = (n: number) => Math.floor(next() * n);
+		// Each repository read from some time in the last three weeks, so some periods before have no history.
+		for (const id of [EXAMPLE, OTHER]) await indexed(id, NOW - int(21 * DAY));
 		await docsClass(EXAMPLE);
 		const at = () => NOW - 1 - int(15 * DAY);
 		for (let n = 1; n <= 40; n++) {
@@ -545,6 +658,10 @@ test("the home page's numbers and flagged classes are the factory page's, for th
 			expect(period.complete, why).toBe(!price?.now.value.startsWith("at least"));
 			expect(period.completeBefore, why).toBe(!price?.before.value.startsWith("at least"));
 			expect(price?.exact, why).toBe(period.complete && period.completeBefore);
+			expect(period.history.pulls, why).toBe(report.shipped.history);
+			expect(coverage.has(period.history, coverage.SOURCES), why).toBe(report.broke.history);
+			expect(period.history.posts, why).toBe(price?.history);
+			seen[report.shipped.history ? "history" : "none"] += 1;
 			const flagged = report.classes
 				.filter((c) => c.flagged)
 				.map(({ repository, name, rate, before, first }) => ({ repository, name, rate, before, first }));
