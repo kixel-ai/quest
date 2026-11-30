@@ -227,7 +227,7 @@ export async function bodyHistory(
 /** A session's answers, every one its transcript holds, whatever window the caller reports. */
 function readAnswers(harness: string, id: string, files: string[], repository: string): Answer[] {
 	// Only answers are kept, so the repository each turn names is the caller's.
-	const repositories = { name: () => repository, origin: () => null, names: () => true };
+	const repositories = { name: () => repository, origin: () => null, names: () => true, fetches: () => true };
 	return files.flatMap((path) => {
 		if (harness === "claude")
 			return readClaudeMessages(path, id, 0, repositories).filter((e): e is Answer => e.kind === "answer");
