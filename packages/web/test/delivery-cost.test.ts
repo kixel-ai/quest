@@ -345,3 +345,39 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 		]),
 	});
 });
+
+test("a check on a new head that races the pass reading it stays due", async () => {
+	const old = await github.commit(REPO, repo().commit, { "race.txt": "one\n" }, "race");
+	github.setPull(REPO, { number: 1, head: "race", sha: old });
+	await deliver("pull_request", { action: "opened", pull_request: { number: 1 } });
+	await settle();
+	const failing = () =>
+		index()
+			.prepare("SELECT json_array_length(checks, '$.failing') AS n FROM pulls WHERE number = 1")
+			.first<number>("n");
+	expect(await failing()).toBe(0);
+
+	// A check on the old head is pending when the push to the new one arrives, so one pass holds both marks.
+	await deliver("check_run", { action: "completed", check_run: { head_sha: old } });
+	const head = await github.commit(REPO, old, { "race.txt": "two\n" }, "race two");
+	github.setPull(REPO, { number: 1, sha: head });
+	await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
+	// Once the pass has read the new head's status, a check on it fails and arrives before the row points to that head.
+	let raced = false;
+	const fetch = github.fetch.bind(github);
+	github.fetch = async (input, init) => {
+		const response = await fetch(input, init);
+		if (!raced && String(init?.body).includes("$checks")) {
+			raced = true;
+			github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
+			await object().changed({ commit: head });
+		}
+		return response;
+	};
+	await settle();
+	expect(raced).toBe(true);
+	expect(await failing()).toBe(0);
+	// The follow-up read the write asked for brings the row up to date.
+	await settle();
+	expect(await failing()).toBe(1);
+});

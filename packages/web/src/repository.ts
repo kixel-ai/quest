@@ -460,6 +460,8 @@ export class Repository extends DurableObject<Env> {
 	 */
 	#moved = new Map<string, number>();
 	#checked = new Map<string, number>();
+	/** The marks version the read in progress began from, whose cleanup drops every mark no newer than it. */
+	#reading: number | null = null;
 	/**
 	 * The repository's log in the raw store, which the index's operations append its closed pull requests to, and the
 	 * batches of run reads its runs, each through a writer of its own: neither decides anything from the other's rows.
@@ -2252,9 +2254,14 @@ export class Repository extends DurableObject<Env> {
 			spend.webhookTriggers([
 				...new Set(Object.values(marks?.triggers ?? {}).flatMap((triggers) => Object.keys(triggers))),
 			]);
-			if (marks && !(await this.#read(info, marks, now))) {
-				await this.#releases(info, now);
-				return;
+			this.#reading = marks?.version ?? null;
+			try {
+				if (marks && !(await this.#read(info, marks, now))) {
+					await this.#releases(info, now);
+					return;
+				}
+			} finally {
+				this.#reading = null;
 			}
 			await this.#after(info, now);
 		}, "webhook");
@@ -2441,10 +2448,12 @@ export class Repository extends DurableObject<Env> {
 		const version = old.version + 1;
 		const triggers = { ...old.triggers };
 		for (const key of markKeys(marks)) {
-			// A newer delivery's mark already survives cleanup. Keep its version so we do not revive older marks
-			// for the same work item when the current pass finishes.
-			if (trigger === null && triggers[key] !== undefined) continue;
-			triggers[key] = { ...triggers[key], [trigger ?? "index"]: version };
+			const tags = triggers[key];
+			if (trigger !== null || tags === undefined) triggers[key] = { ...tags, [trigger ?? "index"]: version };
+			// A re-mark keeps the sources already pending. One newer than the read in progress survives its cleanup, so it
+			// keeps its version; the rest move to this one, or that cleanup drops the follow-up the re-mark asks for.
+			else if (Object.values(tags).every((at) => at <= (this.#reading ?? 0)))
+				triggers[key] = Object.fromEntries(Object.keys(tags).map((tag) => [tag, version]));
 		}
 		await this.ctx.storage.put("marks", {
 			version,
