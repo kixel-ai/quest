@@ -24,6 +24,7 @@ import {
 	reportIncident,
 	runSender,
 	sendPass,
+	writeFailure,
 } from "../packages/cli/src/send";
 import { saveRouting } from "../packages/cli/src/routing";
 import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
@@ -949,6 +950,13 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 	await sendPass(later.deps);
 	expect(later.uploads).toEqual([]);
 	expect(pending(env)).toEqual([]);
+	// The refusal is said at a stop even after another failure replaced the sender's notice of it, once.
+	writeFailure(env, "elsewhere answered 500");
+	expect(queue(stopped(root), env).notices).toEqual([
+		"quest: elsewhere answered 500",
+		expect.stringContaining(`${URL_} refused this host's token, so it sends no session records`),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
 test("the sender sends the breakages a merged fix in its window names, reading an older culprit", async () => {
@@ -1824,12 +1832,18 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	queue({ ...stopped(root), session: "s2" }, env);
 	const failing = sender(env, 500, [session("s2", "quest/m0/a")]);
 	await expect(sendPass(failing.deps)).rejects.toThrow("answered 500");
+	// A session stopping while its group backs off is named too, under the repository last found served.
+	queue({ ...stopped(root), session: "s3" }, env);
+	expect(await sendPass(failing.deps)).toEqual([]);
 	clock.now += HEARTBEAT_INTERVAL;
 	beat.status = 500;
 	await expect(heartbeat(deps)).rejects.toThrow(`${URL_}/heartbeats answered 500`);
 	beat.status = 200;
-	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
-	expect(beats.at(-1)!.body.ended).toEqual([{ repository: "acme/proj", harness: "claude", session: "s2" }]);
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 2 }]);
+	expect(beats.at(-1)!.body.ended).toEqual([
+		{ repository: "acme/proj", harness: "claude", session: "s2" },
+		{ repository: "acme/proj", harness: "claude", session: "s3" },
+	]);
 
 	// A refused token is said, as a refused upload is, and sends no more heartbeats, or records.
 	clock.now += HEARTBEAT_INTERVAL;

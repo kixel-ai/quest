@@ -175,7 +175,15 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 	const token = tokenFor(url, env);
 	if (token === null)
 		return said(`login:${url}`, `quest: ${notSignedIn(url)}, so it sends no session records until then.`);
-	if (existsSync(refusal(env, url, token))) return { notices, queued: false };
+	// Said here, once per refused token, since the sender's failure notice may be replaced before a stop reads it;
+	// marked said, not repeated, when that notice was just said.
+	if (existsSync(refusal(env, url, token))) {
+		const notice = `quest: ${url} refused this host's token, so it sends no session records until \`quest login\` signs in again.`;
+		if (failure?.includes(`${url} refused this host's token`))
+			once(env, `refused:${refusal(env, url, token)}`, notice);
+		else return said(`refused:${refusal(env, url, token)}`, notice);
+		return { notices, queued: false };
+	}
 	let start: number;
 	let reviewed: Reviewed | undefined;
 	let untracked: Untracked | undefined;
@@ -364,6 +372,34 @@ function writeBeat(env: NodeJS.ProcessEnv, beat: Beat): void {
 	renameSync(`${path}.new`, path);
 }
 
+/** Where the repository a group was last found served under is kept, so its stops are named while it backs off. */
+const servedPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "served", digest(id));
+
+function writeServed(env: NodeJS.ProcessEnv, id: string, repository: string): void {
+	mkdirSync(join(stateDirectory(env), "served"), { recursive: true, mode: 0o700 });
+	writeFileSync(servedPath(env, id), repository);
+}
+
+function readServed(env: NodeJS.ProcessEnv, id: string): string | null {
+	try {
+		return readFileSync(servedPath(env, id), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
+}
+
+/** Name `group`'s stops, in `repository`, for `url`'s next heartbeat; a resend's session was named before. */
+function noteGroup(env: NodeJS.ProcessEnv, url: string, group: { pending: Pending }[], repository: string): void {
+	noteEnded(
+		env,
+		url,
+		[...bySession(group).values()]
+			.filter((pending) => pending.read === undefined)
+			.map((pending) => ({ repository, harness: pending.harness, session: pending.session })),
+	);
+}
+
 const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
 
 /** Add `ended`, whose records go to `url`, to its next heartbeat, each session once. */
@@ -505,8 +541,14 @@ async function sendTo(
 		const id = groupId(q.pending);
 		groups.set(id, [...(groups.get(id) ?? []), q]);
 	}
-	// A group backing off sits the pass out, so it neither reruns token-max nor widens the others' window.
-	for (const id of [...groups.keys()]) if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) groups.delete(id);
+	// A group backing off sits the pass out, so it neither reruns token-max nor widens the others' window. Its stops
+	// are still named for the next heartbeat under the repository last found served for it.
+	for (const id of [...groups.keys()])
+		if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) {
+			const served = readServed(deps.env, id);
+			if (served !== null) noteGroup(deps.env, url, groups.get(id)!, served);
+			groups.delete(id);
+		}
 	const client = new GitHub(deps.github());
 	const failed = (id: string, origin: string, error: unknown) => {
 		const wait = backOff(deps, id);
@@ -548,20 +590,10 @@ async function sendTo(
 				: await baseRepository(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
 				bases.set(id, repository);
+				writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
-				// record, so a host whose records stop reaching the store still names what it saw end. A resend's
-				// session was named before.
-				noteEnded(
-					deps.env,
-					url,
-					[...bySession(group).values()]
-						.filter((pending) => pending.read === undefined)
-						.map((pending) => ({
-							repository: key(repository),
-							harness: pending.harness,
-							session: pending.session,
-						})),
-				);
+				// record, so a host whose records stop reaching the store still names what it saw end.
+				noteGroup(deps.env, url, group, key(repository));
 				continue;
 			}
 			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub

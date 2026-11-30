@@ -552,9 +552,13 @@ const passedPath = (deps: AgentDependencies, worktree: string) =>
 
 type Passed = Routing["passed"][number];
 
-/** The entries routed starts in `worktree` fell past, or none. */
-function passedOver(deps: AgentDependencies, worktree: string): Passed[] {
-	return load<Passed[]>(passedPath(deps, worktree)) ?? [];
+/**
+ * The entries routed starts of `size` in `worktree` fell past, or none: a start ranked for another size, as a quest
+ * dispatched again after a decision opened, follows another ranking, so it starts afresh.
+ */
+function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
+	const kept = load<{ size: Level; passed: Passed[] }>(passedPath(deps, worktree));
+	return kept?.size === size ? kept.passed : [];
 }
 
 /** Record that a routed start in `worktree` fell past its entry, for `reason`. */
@@ -563,12 +567,12 @@ function passOver(launch: Launch, worktree: string, deps: AgentDependencies, rea
 	const path = passedPath(deps, worktree);
 	const entry = { harness: launch.harness, model: launch.model, effort: launch.effort };
 	// An entry that falls again keeps its first place in the ranking's order, with its latest reason.
-	const fell = passedOver(deps, worktree);
+	const fell = passedOver(deps, worktree, launch.routing.size);
 	const at = fell.findIndex((each) => sameRouted(each, entry));
 	const kept =
 		at === -1 ? [...fell, { ...entry, reason }] : fell.map((each, i) => (i === at ? { ...entry, reason } : each));
 	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), { recursive: true, mode: 0o700 });
-	save(path, kept);
+	save(path, { size: launch.routing.size, passed: kept });
 }
 
 const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
@@ -580,7 +584,7 @@ const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
  */
 function routingOf(launch: Launch & { routing: Routed }, worktree: string, deps: AgentDependencies): Routing {
 	const picked = { harness: launch.harness, model: launch.model, effort: launch.effort };
-	const fell = passedOver(deps, worktree);
+	const fell = passedOver(deps, worktree, launch.routing.size);
 	const at = fell.findIndex((each) => sameRouted(each, picked));
 	return { ...launch.routing, picked, passed: at === -1 ? fell : fell.slice(0, at) };
 }

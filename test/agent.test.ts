@@ -1085,5 +1085,11 @@ posix(
 		const session = /^session (\S+)$/m.exec(limited.stdout)![1]!;
 		expect((await turn("agent", "resume", ...entry("b"), s.worktree, session, "continue")).code).toBe(0);
 		expect(routed((await start("e")).stdout)?.passed).toEqual([]);
+		// A start ranked for another size, as a quest dispatched again after a decision opened, starts afresh.
+		stubEnv("FAKE_MODE", "logged-out");
+		await start("f");
+		const larger = await turn("agent", "start", "--size", "L", ...entry("g"), s.worktree, "go");
+		expect(routed(larger.stdout)?.passed).toEqual([]);
+		expect(routed((await start("h")).stdout)?.passed).toEqual([]);
 	},
 );
