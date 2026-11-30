@@ -773,7 +773,9 @@ app.get("/factory/pulls", person, async (c) => {
 			shown.flatMap((l) => (l.pull === null ? [] : [l.pull])),
 		),
 	]);
-	const slugs = new Map(readable.flatMap((r) => (r.slug ? [[`${r.owner}/${r.name}`, r.slug] as const] : [])));
+	const slugs = new Map(
+		readable.flatMap((r) => (r.slug ? [[`${r.owner}/${r.name}`.toLowerCase(), r.slug] as const] : [])),
+	);
 	return c.html(
 		<Page c={c} title={found.title}>
 			<Pulls

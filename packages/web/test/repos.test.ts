@@ -291,6 +291,51 @@ test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and
 		expect(docs).toContain(text);
 });
 
+test("a PR brief keeps the findings a diff-identical head carries, links the current name, and labels body scores", async () => {
+	github.memberships.set("moq-dev/alice", "admin");
+	const repo = github.repos.get(REPO);
+	if (!repo) throw new Error("no fake repository");
+	const head = (73).toString(16).padStart(40, "a");
+	github.commits.set(head, { files: new Map(repo.files), parents: [repo.commit], message: "change" });
+	const record = `Done.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n${github.riskFileLine(REPO)}`;
+	github.setPull(REPO, {
+		number: 73,
+		body: `${record}- Reviewer: claude, m, high effort\n- Session: \`body\`, round 1\n- Score: 10/10, \`Claimed.\`\n`,
+	});
+	await installed();
+	const alice = new Browser();
+	await alice.signIn(github, "alice");
+	await attest(github, REPO, 73, { outcome: "findings open" });
+	await deliver("pull_request", { action: "edited", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	// A push that only rewords the commit keeps the review of the head before it, and the index's URL can be stale.
+	const reworded = "b".repeat(40);
+	await index()
+		.prepare(
+			`UPDATE pulls SET head_sha = ?1, url = 'https://github.com/moq-dev/old/pull/73',
+				review_record = json_object('state', 'diff-identical', 'head', ?2) WHERE number = 73`,
+		)
+		.bind(reworded, head)
+		.run();
+	const token = await issue(1, "brief", Date.now());
+	const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	const brief = await res.json<{ githubUrl: string; findings: unknown[]; reviews: unknown[] }>();
+	expect(brief.githubUrl).toBe("https://github.com/moq-dev/example/pull/73");
+	expect(brief.findings).toEqual([{ title: "Nit", severity: "low", path: "a", line: 1 }]);
+	expect(brief.reviews).toEqual([
+		{ reviewer: expect.stringContaining("gpt-6.1-sol"), rounds: 1, score: 9, claimed: false },
+		{ reviewer: "claude, m, high effort", rounds: 0, score: 10, claimed: true },
+	]);
+	await index()
+		.prepare("UPDATE pulls SET review_record = json_set(review_record, '$.state', 'stale') WHERE number = 73")
+		.run();
+	const stale = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	expect((await stale.json<{ findings: unknown[] }>()).findings).toEqual([]);
+	expect(
+		await (await alice.fetch("/example/73.md", { headers: { Authorization: `Bearer ${token}` } })).text(),
+	).toContain("10/10 · as the PR body's review record states");
+});
+
 test("onboarding refuses colliding and reserved slugs until an admin chooses an available one", async () => {
 	await installed();
 	const id = REPO + 1;

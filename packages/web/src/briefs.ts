@@ -7,7 +7,7 @@ import { installationClient } from "./installation";
 import * as records from "./records";
 import { repository } from "./repos";
 import { type LocalReview, localReviews } from "./review";
-import { type ShownRound, shownRounds, withPosted } from "./rounds";
+import { besidePosted, type ShownRound, shownRounds, withPosted } from "./rounds";
 import * as slugs from "./slugs";
 import * as spend from "./spend";
 import type { Holder, Query } from "./store";
@@ -65,7 +65,6 @@ export async function quest(
 
 interface PullRow {
 	title: string;
-	url: string;
 	state: "draft" | "open" | "closed" | "merged";
 	summary: string | null;
 	size: string | null;
@@ -74,12 +73,16 @@ interface PullRow {
 	posted: string;
 	head: string;
 	signals: string | null;
+	/** The head whose posted review counts for this one, where any does. */
+	reviewed: string | null;
 }
 
 interface Review {
 	reviewer: string;
 	rounds: number;
 	score: number | null;
+	/** From the PR body's review record, which its author can edit, rather than a writer's posted rounds. */
+	claimed: boolean;
 }
 
 interface Finding {
@@ -115,16 +118,19 @@ export interface Item {
 /** One issue or PR, using the PR index before charging a GitHub read to the viewer. */
 export async function item(env: Env, viewer: number, repo: Target, number: number): Promise<Item | null> {
 	const repository = `${repo.owner}/${repo.name}`;
+	const base = `${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 	const db = fanout.index(env, repo.id);
 	const pull = await db
 		.prepare(
-			`SELECT title, url, CASE WHEN draft THEN 'draft' ELSE 'open' END AS state, summary, size,
+			`SELECT title, CASE WHEN draft THEN 'draft' ELSE 'open' END AS state, summary, size,
 			json_extract(risk, '$.tier') AS tier, local_reviews AS reviews, ${shownRounds("p")} AS posted, head_sha AS head,
-			json_extract(status, '$.signals') AS signals
+			json_extract(status, '$.signals') AS signals,
+			CASE WHEN json_extract(review_record, '$.state') IN ('current', 'diff-identical')
+				THEN json_extract(review_record, '$.head') END AS reviewed
 			FROM pulls p WHERE repository_id = ?1 AND number = ?2
 		UNION ALL
-		SELECT title, url, CASE WHEN merged_at IS NULL THEN 'closed' ELSE 'merged' END,
-			summary, size, tier, reviewers, ${shownRounds("c")}, head_sha, NULL FROM closed_pulls c
+		SELECT title, CASE WHEN merged_at IS NULL THEN 'closed' ELSE 'merged' END,
+			summary, size, tier, reviewers, ${shownRounds("c")}, head_sha, NULL, NULL FROM closed_pulls c
 			WHERE repository_id = ?1 AND number = ?2
 		LIMIT 1`,
 		)
@@ -146,9 +152,10 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 					.then(({ results }) => results)
 			: [],
 	]);
+	// A head that only changed commit messages keeps the review, and so the open findings, of the head before it.
 	const unresolved = open
 		? posted.flatMap((round) =>
-				round.head === pull.head
+				round.head === pull.head || round.head === pull.reviewed
 					? round.findings
 							.filter((finding) => finding.outcome === "uncertain")
 							.map(({ title, severity, path, start }) => ({ title, severity, path, line: start }))
@@ -161,13 +168,17 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 		number,
 		repository,
 		title: pull.title,
-		githubUrl: pull.url,
+		// From the current name, since the indexed URL can name a repository that has since taken the old one.
+		githubUrl: `${GITHUB}/${base}/pull/${number}`,
 		state: pull.state,
 		head: pull.head,
 		size: pull.size,
 		risk: pull.tier,
 		summary: pull.summary,
-		reviews: reviewsOf(withPosted(pull.reviews === null ? [] : JSON.parse(pull.reviews), posted)),
+		reviews: [
+			...reviewsOf(withPosted([], posted), false),
+			...reviewsOf(besidePosted(pull.reviews === null ? [] : JSON.parse(pull.reviews), posted), true),
+		],
 		findings: unresolved,
 		signals: pull.signals === null ? [] : JSON.parse(pull.signals),
 		prompts: prompts.map((prompt) => ({ ...prompt, url: slugs.promptPath(repo.id, prompt.id) })),
@@ -175,8 +186,8 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 	};
 }
 
-function reviewsOf(reviews: LocalReview[]): Review[] {
-	return reviews.map((r) => ({ reviewer: r.seat, rounds: r.rounds ?? 0, score: r.score ?? null }));
+function reviewsOf(reviews: LocalReview[], claimed: boolean): Review[] {
+	return reviews.map((r) => ({ reviewer: r.seat, rounds: r.rounds ?? 0, score: r.score ?? null, claimed }));
 }
 
 interface GitHubItem {
@@ -226,7 +237,7 @@ async function fromGitHub(env: Env, viewer: number, repo: Target, number: number
 		size: null,
 		risk: null,
 		summary: pull ? brief(found.body).summary : found.body.slice(0, 1200) || null,
-		reviews: pull ? reviewsOf(localReviews(found.body)) : [],
+		reviews: pull ? reviewsOf(localReviews(found.body), true) : [],
 		findings: [],
 		signals: [],
 		prompts: [],

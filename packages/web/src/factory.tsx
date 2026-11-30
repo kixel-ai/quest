@@ -1872,10 +1872,10 @@ function PullLine(props: { line: Line; slugs: Map<string, string> }) {
 				className={l.broke.className}
 				reviewers
 				attributed={l.pull}
-				slug={props.slugs.get(l.broke.b.repository)}
+				slug={props.slugs.get(l.broke.b.repository.toLowerCase())}
 			/>
 		);
-	const slug = l.repository === null ? undefined : props.slugs.get(l.repository);
+	const slug = l.repository === null ? undefined : props.slugs.get(l.repository.toLowerCase());
 	const url = slug && l.number !== null ? itemPath(slug, l.number) : l.url;
 	const pull = l.pull;
 	const size = pull === null ? undefined : SIZES.find((s) => s === pull.size);

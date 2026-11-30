@@ -126,7 +126,7 @@ function itemBrief(item: briefs.Item, path: string): Brief {
 					currency: "USD",
 				}).format(item.cost.usd)}`;
 	const reviewLine = (r: (typeof item.reviews)[number]) =>
-		`${r.reviewer} · ${r.rounds} ${r.rounds === 1 ? "round" : "rounds"}${r.score === null ? "" : ` · ${r.score}/10`}`;
+		`${r.reviewer} · ${r.rounds} ${r.rounds === 1 ? "round" : "rounds"}${r.score === null ? "" : ` · ${r.score}/10`}${r.claimed ? " · as the PR body's review record states" : ""}`;
 	const findingLine = (f: (typeof item.findings)[number]) =>
 		[f.severity, f.title, f.path ? `${f.path}${f.line === null ? "" : `:${f.line}`}` : null]
 			.filter(Boolean)
