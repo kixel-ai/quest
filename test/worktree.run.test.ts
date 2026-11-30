@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { scope } from "../packages/cli/src/gate";
 import { Worktrees } from "../packages/cli/src/worktree";
-import { created, onTerminal, signalled, tempDir } from "./fixture";
+import { onTerminal, pipeReceipt, signalled, tempDir } from "./fixture";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -215,7 +215,7 @@ describe.if(process.platform === "linux")("supervised runs under systemd", () =>
 		const { dir, home } = await fixture();
 		const leaf = signalled(dir, ["SIGTERM"], 200);
 		const { stop, result } = gated(dir, home, leaf.script);
-		await created(leaf.ready);
+		await leaf.ready;
 		stop.abort("SIGTERM");
 		expect(await result).toBe(143);
 		expect(leaf.log()).toEqual(["SIGTERM"]);
@@ -226,14 +226,15 @@ describe.if(process.platform === "linux")("supervised runs under systemd", () =>
 	it("is killed with the gate's scope it runs in", async () => {
 		const { dir, home, worktrees, record } = await fixture();
 		const leaf = signalled(dir, ["SIGTERM"]);
+		const receipt = pipeReceipt(leaf.received);
 		const { stop, kill, result } = gated(dir, home, leaf.script);
-		await created(leaf.ready);
+		const pid = Number(await leaf.ready);
 		stop.abort("SIGTERM");
-		await created(leaf.received);
+		expect(await receipt).toBe("SIGTERM\n");
 		kill.abort();
 		expect(await result).toBe(143);
 		// The gate killed the supervisor with everything else in its scope, and systemd the run's own.
-		while (!stopped(leaf.pid())) await new Promise((resolve) => setTimeout(resolve, 25));
+		while (!stopped(pid)) await new Promise((resolve) => setTimeout(resolve, 25));
 		expect(await worktrees.stop(record.id)).toMatchObject({ phase: "released", runs: [] });
 	});
 });
