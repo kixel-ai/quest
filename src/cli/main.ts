@@ -575,14 +575,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
-				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, and models ranks the {harness, model, effort, advisor?} " +
+				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, and models ranks the {harness, model, effort} " +
 				"entries that write the quest: its size's list, or the next size's while a Maintainer: item other than an " +
 				"action under its ## Waiting leaves a decision open (quest models lists them). explore is true for the quarter of " +
 				"quests whose path, as sha256(\"writer:<path>\")'s first byte below 64, skips its size's first writer: models then " +
-				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While the writer A/B runs, arm is A or B for " +
+				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While a writer A/B runs, arm is A or B for " +
 				"a size that runs one, and null for a quest routed up for an open decision, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
-				"records the arm, cohort, and any advisor on its Implementer line.\n\n" +
+				"records the arm and cohort on its Implementer line.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
 				"branch whose tip is a merged PR's head holds nothing; a closed, unmerged PR's branch still does. A " +
@@ -1483,9 +1483,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
 				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, GROK_* (except GROK_HOME), XAI_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, " +
-				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's. " +
-				"--advisor turns on Claude Code's advisor tool with that model, setting CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1, " +
-				"without which Claude Code drops the tool silently on an account its rollout has not reached; it is refused for Codex.\n\n" +
+				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's.\n\n" +
 				"A queued turn first waits until the host can carry the agent, as agent admit describes, " +
 				"before claiming the worktree; stop ends it while it waits.\n\n" +
 				"Wait prints the turn's stderr (its last 64 KiB), then `session <id>`, " +
@@ -1499,10 +1497,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.addOption(new Option("--harness <name>", "Agent CLI to run").choices(HARNESSES).makeOptionMandatory())
 			.requiredOption("--model <model>", "Model the agent runs")
 			.requiredOption("--effort <level>", "Reasoning effort the agent runs at, never max", effortLevel)
-			.option(
-				"--advisor <model>",
-				"Model Claude Code's advisor tool consults, as quest models prints it; claude only",
-			)
 			.requiredOption(
 				"--permission-mode <mode>",
 				"Claude Code's --permission-mode, or Codex's sandbox mode; the agent cannot prompt",
@@ -1601,8 +1595,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			);
 		});
 
-	const entryText = (e: Model) =>
-		`${e.harness} ${e.model} ${e.effort}${e.advisor === undefined ? "" : ` advised by ${e.advisor}`}`;
+	const entryText = (e: Model) => `${e.harness} ${e.model} ${e.effort}`;
+	const activeArms = Object.entries(ARMS);
+	const armsText =
+		COHORT !== null && activeArms.length > 0
+			? ` While the writer A/B runs, cohort ${COHORT}, each armed size's quests split by a hash of their ` +
+				"path between arm A, the size's first entry, and arm B: " +
+				activeArms.map(([size, arms]) => `${size} B ${entryText(arms.B)}`).join("; ") +
+				"."
+			: " No writer A/B is running.";
 	program
 		.command("models")
 		.summary("Print the harnesses, models, and efforts that write work of a size, ranked")
@@ -1614,18 +1615,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--writer prints the one entry that runs that model on the work instead, for an iterate, which stays " +
 				"on its PR's writer: the size's own entry for the model, else its entry at the nearest size that " +
 				"lists it, the larger on a tie, so an XS iterate on an Opus PR runs Opus at S's effort. A model no " +
-				"list names is an error. While the writer A/B runs, cohort " +
-				COHORT +
-				", each armed size's quests split by a hash of their " +
-				"path between arm A, the size's first entry, and arm B: " +
-				Object.entries(ARMS)
-					.map(([size, arms]) => `${size} B ${entryText(arms.B)}`)
-					.join("; ") +
-				". An iterate on a PR whose first Implementer line names an arm runs the model, effort, and advisor that " +
+				"list names is an error." +
+				armsText +
+				" An iterate on a PR whose first Implementer line names an arm runs the model and effort that " +
 				"line records; --arm with --cohort prints that arm's entry at the PR's size instead, for the effort such a " +
-				"line leaves out, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated, " +
-				"then the advisor model for an entry that pairs one; --json prints an " +
-				"array of {harness, model, effort, advisor?} objects.",
+				"line leaves out, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
+				"--json prints an array of {harness, model, effort} objects.",
 		)
 		.addArgument(new Argument("<size>", "The work's size").choices(SIZES))
 		.option("--writer <model>", "Print only the entry that runs this model, the PR's first Implementer")
@@ -1644,11 +1639,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				if (options.writer !== undefined) throw new UsageError("give --writer or --arm, not both");
 				const arms = ARMS[size];
 				const earlier =
-					"an iterate on a PR an earlier arm wrote runs the model, effort, and advisor its Implementer line records";
-				if (options.cohort !== COHORT)
-					throw new UsageError(
-						`cohort ${options.cohort} has ended, the writer A/B runs ${COHORT}; ${earlier}`,
-					);
+					"an iterate on a PR an earlier arm wrote runs the model and effort its Implementer line records";
+				if (COHORT === null || options.cohort !== COHORT) {
+					const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
+					throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
+				}
 				if (!arms) throw new UsageError(`${size} runs no writer arms; ${earlier}`);
 				entries = [arms[options.arm]];
 			} else if (options.writer !== undefined) {
@@ -1657,9 +1652,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				entries = [entry];
 			}
 			if (options.json) print(JSON.stringify(entries));
-			else
-				for (const e of entries)
-					print([e.harness, e.model, e.effort, ...(e.advisor ? [e.advisor] : [])].join("\t"));
+			else for (const e of entries) print([e.harness, e.model, e.effort].join("\t"));
 		});
 
 	program

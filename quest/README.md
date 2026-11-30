@@ -61,7 +61,11 @@ runs (`gemini-4-neon` via `agy` → `gpt-6.2-astra` via
 `codex` → `claude-fable-5-2` via `claude`) for stuck agents, and
 the routine advisor A/B ([kixel-ai/quest#934](https://github.com/kixel-ai/quest/pull/934)) runs Claude `--advisor` writer
 A/B arms across `XS`–`XL` (rejected: `opencode` for Neon; T3-only advisor;
-skipping routine `--advisor` arms).
+skipping routine `--advisor` arms). Ended 2026-11-29 (maintainer): dropped the
+`advisor-2026-11` writer A/B and `quest agent --advisor` (unsupported by T3
+`delegate_task` and Claude native subagents, and worse on cost/hand-backs/review
+sessions across 169 PRs in six repos), preferring T3 `delegate_task` for
+background worktree workers.
 Amended 2026-11-27 (maintainer, `/quest-plan`): ✅ Replace the `0/1/2` flat
 risk-tier seating with one 7-rung `(size + risk)` reviewer ladder
 (`XS=1`…`XL=5`, `low=-1`, `medium=0`, `high=+1` → rungs `0`–`6`) so every

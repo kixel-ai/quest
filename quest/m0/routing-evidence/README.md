@@ -71,9 +71,16 @@ Readout, the agent's choices for the implementer to revisit:
   `.git/quest/review/`. Recommend each table change to the
   maintainer with its tally. The legacy writer A/B stopped drawing when the
   advisor trial began, so read only its frozen sample, the `arms` rows whose
-  `cohort` is `null`, and leave `ARMS`, `quest models --arm`, and the arm
-  notes alone: they now run the advisor trial, which
-  [Advisor trial readout](/quest/m0/advisor-readout.md) ends. The shadow reviewer
+  `cohort` is `null`. The advisor trial (`advisor-2026-11`) ended on
+  2026-11-29 (maintainer): across 169 PRs in `moq`, `moq.pro`, `quest`, `rind`,
+  `kixel.quest`, and `swole` (pricing unpriced advisor tokens at list price,
+  excluding coordinating sessions), XS ($1.40 vs $0.59/PR, 0.86 vs 0.70 review
+  sessions) and L ($37.50 vs $27.41/PR, 1.50 vs 1.25 review sessions) were
+  strictly worse with advisors, M raised hand-backs from 53% to 76% and cut
+  merges from 78% to 65% ($8.65 vs $12.09), S saved only $0.55/PR ($3.24 vs
+  $3.79, 0.88 vs 0.80 review sessions), and `--advisor` is unsupported by T3
+  `delegate_task` and Claude native subagents. `ARMS` is cleared until
+  [M writer effort](/quest/m0/m-writer-effort.md). The shadow reviewer
   stopped running on 2026-11-25 (maintainer, rejecting keeping L's shadow
   until its 116 first rounds), so read the shadow pairs gathered before
   then, and compare reviewer models and efforts from `quest usage`'s
@@ -194,8 +201,10 @@ three hosts' saved review rounds:
     cohort below).
     `quest advise` tracks read-only frontier advisor escalations separately
     under `role: "advising"`.
-  - The advisor trial's readout is its own quest,
-    [Advisor trial readout](/quest/m0/advisor-readout.md).
+  - Amended 2026-11-29 (maintainer): ended the `advisor-2026-11` writer trial
+    and deleted `quest agent --advisor` after checking the 6-repo stats above,
+    keeping `WRITERS` unchanged and preferring T3 `delegate_task` for
+    background worktree workers.
   - Cost metric? ✅ Mean spend per merged PR, every session's, plus the
     spend of later PRs that name it under `## Caused by`, with a bootstrap
     95% interval, the median reported beside it (rejected: the median
