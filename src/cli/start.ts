@@ -85,10 +85,10 @@ export async function startQuest(
 	}
 
 	let url: string | null = null;
-	if (up.hosting === null) {
-		deps.warn(`${remote} is not on GitHub or Kixel Quest, so the claim branch was pushed without a PR`);
+	if (up.github === null) {
+		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
-		url = await openDraft(root, up.hosting, remote, path, title, branch, sha);
+		url = await openDraft(root, up.github, remote, path, title, branch, sha);
 	}
 
 	let worktree: string | null;
@@ -260,8 +260,7 @@ async function openDraft(
 	sha: string,
 ): Promise<string> {
 	const { repository, head, defaultBranch } = hosting;
-	const link = hosting.link(path);
-	const body = link === null ? `Claims \`${path}\`.` : `Claims [${path}](${link}).`;
+	const body = `Claims [${path}](${hosting.link(path)}).`;
 	const writes = hosting.writes();
 	let created: OpenPull;
 	let forge: Awaited<ReturnType<Hosting["forge"]>>;
@@ -347,7 +346,7 @@ export async function releaseQuest(
 	}
 
 	const pulls: OpenPull[] = [];
-	const hosting = up.hosting;
+	const hosting = up.github;
 	if (hosting) {
 		const head = `${hosting.head.owner}/${hosting.head.repo}`.toLowerCase();
 		const open = (await (await hosting.forge()).pulls(hosting.repository)).value;
@@ -355,7 +354,7 @@ export async function releaseQuest(
 	}
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);
-	for (const pull of pulls) await hosting!.writes().close({ ...hosting!.repository, number: pull.number });
+	if (hosting) for (const pull of pulls) await hosting.writes().close({ ...hosting.repository, number: pull.number });
 	return { branch, closed: pulls.map((pull) => pull.url) };
 }
 

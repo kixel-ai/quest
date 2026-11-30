@@ -243,7 +243,7 @@ type Unattested = { skipped: string } | { refused: string };
 /**
  * The open PR from `branch` into the base `<remote>/<branch>` names, or why there is none: the one from the repository
  * the base's remote pushes to, else the only one from any repository whose head `HEAD` contains, as a maintainer's
- * checkout of a contributor's fork PR finds it. The list comes from the forge, and on GitHub the body from the PR itself.
+ * checkout of a contributor's fork PR finds it. The list comes from the forge, and the body from the PR itself.
  */
 async function openPull(
 	root: string,
@@ -258,8 +258,6 @@ async function openPull(
 			number: number;
 			/** The PR's base branch. */
 			base: string;
-			/** Whether Kixel Quest hosts the repository, rather than GitHub. */
-			hosted: boolean;
 			/** Whether the PR is the head fork's own, found there when its upstream has none. */
 			fork: boolean;
 			/** The PR's body as it is now. */
@@ -284,12 +282,12 @@ async function openPull(
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const { remote, branch: base } = parseBase(top, baseRef);
 	const up = await upstream(top, requireRemote(top, remote), deps);
-	const hosting = up.hosting;
-	if (hosting === null) return { skipped: `${remote} is not on GitHub or Kixel Quest` };
-	const { head } = hosting;
-	let repository = hosting.repository;
+	const github = up.github;
+	if (github === null) return { skipped: `${remote} is not on GitHub` };
+	const { head } = github;
+	let repository = github.repository;
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
-	const candidates = pullsFrom((await (await hosting.forge()).pulls(repository)).value, branch).filter(
+	const candidates = pullsFrom((await (await github.forge()).pulls(repository)).value, branch).filter(
 		(each) => each.base === base,
 	);
 	const own = candidates.find((each) => each.head?.toLowerCase() === name);
@@ -300,10 +298,9 @@ async function openPull(
 	// A fork that works on itself opens its PRs there, never upstream: with none upstream, the head repository's own
 	// PR from the branch into the same base takes the record, as `quest merge` on that fork reads it.
 	let fork = false;
-	const github = up.github;
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
-	const fetchesHead = github !== null && same(github.fetched, head);
-	if (pull === undefined && held.length === 0 && github !== null && !same(head, repository) && fetchesHead) {
+	const fetchesHead = same(github.fetched, head);
+	if (pull === undefined && held.length === 0 && !same(head, repository) && fetchesHead) {
 		pull = pullsFrom((await (await deps.forge(head)).pulls(head)).value, branch).find(
 			(each) => each.base === base && each.head?.toLowerCase() === name,
 		);
@@ -317,7 +314,7 @@ async function openPull(
 			skipped:
 				candidates.length === 0
 					? `no open PR from ${branch} into ${base}${
-							github === null || same(head, repository)
+							same(head, repository)
 								? ""
 								: fetchesHead
 									? ` in ${repository.owner}/${repository.repo} or ${head.owner}/${head.repo}`
@@ -332,20 +329,13 @@ async function openPull(
 		repository: `${repository.owner}/${repository.repo}`.toLowerCase(),
 		number: pull.number,
 		base,
-		hosted: github === null,
 		fork,
 		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
 		// GitHub the body comes fresh from the PR itself, on the person's token.
 		body: async () =>
-			github === null
-				? pull.body
-				: ((object(
-						await (
-							await github.client.request(`${repositoryPath(repository)}/pulls/${pull.number}`)
-						).json(),
-					).body as string | null) ?? ""),
+			(object(await (await github.client.request(`${repositoryPath(repository)}/pulls/${pull.number}`)).json())
+				.body as string | null) ?? "",
 		baseTip: async () => {
-			if (github === null) return null;
 			const response = await github.client.request(
 				`${repositoryPath(repository)}/branches/${encodeURIComponent(base)}`,
 				{ allow: [404] },
@@ -354,7 +344,6 @@ async function openPull(
 			return String(object(object(await response.json()).commit).sha);
 		},
 		mergeBase: async (sha) => {
-			if (github === null) return null;
 			const response = await github.client.request(
 				`${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}?per_page=1`,
 				{ allow: [404, 422] },
@@ -362,21 +351,10 @@ async function openPull(
 			if (!response.ok) return null;
 			return String(object(object(await response.json()).merge_base_commit).sha);
 		},
-		author: async () => {
-			if (github !== null) return pullAuthor(github.client, repository, pull.number);
-			// A repository Kixel Quest hosts is read through its status, which names the author once its server sends one.
-			const { author } = (await (await hosting.forge()).status({ ...repository, number: pull.number })).value;
-			if (author === null)
-				throw new Error(
-					`cannot tell whether the author of ${pull.url} can push: Kixel Quest's status names no author, so its server needs to send one`,
-				);
-			return { login: author.login, writer: author.access === "write", body: pull.body };
-		},
-		// The status goes on the person's own token, which the land gate counts only when it can push. Another forge
-		// has no commit statuses here, and counts only a writer's post.
+		author: () => pullAuthor(github.client, repository, pull.number),
+		// The status goes on the person's own token, which the land gate counts only when it can push.
 		attest: async ({ head: sha, from, state, description }) => {
-			if (up.github === null) return null;
-			const { client } = up.github;
+			const { client } = github;
 			const response = await client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
 				body: { state, context: REVIEW_CONTEXT, description, target_url: reviewTarget(repository, from, sha) },
 				allow: [403, 404, 422],
@@ -477,8 +455,6 @@ export async function requirePosting(
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull) return null;
 	const at = { repository: pull.repository, number: pull.number };
-	// A repository Kixel Quest hosts is one it serves.
-	if (pull.hosted) return at;
 	if (pull.fork) {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
 		// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.
@@ -491,7 +467,7 @@ export async function requirePosting(
 		return at;
 	}
 	const [owner, repo] = pull.repository.split("/") as [string, string];
-	if (!(await new KixelQuest(url, token, deps, false).serves({ owner, repo })))
+	if (!(await new KixelQuest(url, token, deps).serves({ owner, repo })))
 		throw new Error(
 			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
 		);
@@ -528,7 +504,7 @@ export async function recordRounds(
 	// is all the fork's land gate reads.
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const unposted =
-		pull.fork && !(await new KixelQuest(url, token, deps, false).serves({ owner, repo }))
+		pull.fork && !(await new KixelQuest(url, token, deps).serves({ owner, repo }))
 			? `${url} does not serve ${pull.repository}`
 			: null;
 	const outcome = runOutcome(reviewed);
@@ -577,7 +553,7 @@ export async function recordRounds(
 	// Kixel Quest refuses a whole upload naming a repository it does not serve, so an outcome kept for a PR there, as a
 	// fork's no longer served, is left out rather than failing this post and every later one, and kept for a post once
 	// that repository is served again.
-	const kixel = new KixelQuest(url, token, deps, false);
+	const kixel = new KixelQuest(url, token, deps);
 	const outcomes = reviewed.outcomes(at);
 	const unserved = new Set<string>();
 	for (const other of new Set(outcomes.map((each) => each.repository))) {

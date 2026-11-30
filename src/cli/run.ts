@@ -15,7 +15,7 @@ import {
 	pickTasks,
 } from "../core";
 import { git } from "./git";
-import { GROUP, cancelled, follow, interrupts, requested } from "./interrupt";
+import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, requireProgram } from "./program";
 import { reportProblem } from "./reports";
 import {
@@ -761,12 +761,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const signalAll = (signal: NodeJS.Signals) => {
 		for (const child of running.values()) {
 			if (!detached || child.pid === undefined) child.kill(signal);
-			else
-				try {
-					process.kill(-child.pid!, signal);
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-				}
+			else signalGroup(child.pid, signal);
 		}
 	};
 	// As a group owner, the first signal goes to every group and a second kills them. A nested gate leaves that kill

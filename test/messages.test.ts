@@ -30,7 +30,7 @@ const checkout = (dir: string, url: string, settings: Record<string, string> = {
 
 const lines = (...records: unknown[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
 /** Names a directory as itself and an origin URL as `quest messages` does. */
-const plain = { ...repositories({}), name: (dir: string) => dir };
+const plain = { ...repositories(), name: (dir: string) => dir };
 
 /** A Claude Code user turn. */
 const turn = (timestamp: string, content: unknown, extra: object = {}) => ({
@@ -734,7 +734,7 @@ describe("messages", () => {
 		// Only counts of the repositories left out, never their names.
 		expect(notes).toEqual([
 			`skipped 1 malformed line in session other (${join(home, ".claude", "projects", "p", "other.jsonl")})`,
-			"printed acme/proj's entries only, leaving out 2 other repositories', 2 of them directories no GitHub or Kixel Quest origin names",
+			"printed acme/proj's entries only, leaving out 2 other repositories', 2 of them directories no GitHub origin names",
 		]);
 		expect(mine.map((m) => m.kind === "message" && [m.repository, m.text])).toEqual([
 			["acme/proj", "from a worktree"],
@@ -797,7 +797,7 @@ describe("messages", () => {
 		writeFileSync(
 			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${moved}.jsonl`),
 			lines(
-				// The same owner/name on the other forge, which no rewrite of this checkout's origin gives, is another repository.
+				// The directory held a checkout on Kixel Quest, which names no repository, before it held this one.
 				codexMeta({ id: moved, cwd: other, git: { repository_url: "https://kixel.quest/acme/other" } }),
 				codexTurn("2026-11-06T11:40:00Z", [["hosted work", "user"]]),
 			),
@@ -823,13 +823,13 @@ describe("messages", () => {
 			["message", "codex", "acme/proj", "and test"],
 		]);
 		expect(notes).toEqual([
-			"printed acme/proj's entries only, leaving out 4 other repositories', 2 of them directories no GitHub or Kixel Quest origin names",
+			"printed acme/proj's entries only, leaving out 4 other repositories', 3 of them directories no GitHub origin names",
 		]);
 		const all = messages({ since: "2026-11-01", repository: null }, { env: {}, home });
 		expect(all.map((m) => m.kind === "message" && [m.repository, m.text]).filter(Boolean)).toEqual([
 			["acme/proj", "and test"],
 			["Acme/Old", "old work"],
-			["kixel.quest/acme/other", "hosted work"],
+			[other, "hosted work"],
 		]);
 		// A provider row SQLite cannot read, with no message of its own, maps no session and fails no read.
 		const broken = new DatabaseSync(state);
@@ -844,23 +844,25 @@ describe("messages", () => {
 		expect(messages({ since: "2026-11-01", repository: null }, { env: {}, home })).toHaveLength(6);
 	});
 
-	test("names each forge's repository from the configured origin of the physical directory", () => {
+	test("names each GitHub repository from the configured origin of the physical directory", () => {
 		const home = tempDir();
 		checkout(join(home, "hub"), "https://github.com/Acme/Proj.git");
+		// Kixel Quest hosts no repository, so a checkout on it is named by its directory.
 		checkout(join(home, "hosted"), "https://kixel.quest/acme/proj.git");
 		// A rewrite to a mirror leaves the configured origin naming the repository.
 		checkout(join(home, "mirrored"), "git@github.com:acme/proj.git", {
 			"url./srv/mirror/.insteadOf": "git@github.com:",
 		});
-		// A symlink in one proj to a directory of another is that other's.
-		mkdirSync(join(home, "hosted", "src"));
-		symlinkSync(join(home, "hosted", "src"), join(home, "hub", "link"));
-		const scope = repositories({});
-		expect(scope.name(join(home, "hub", "link"))).toBe("kixel.quest/acme/proj");
+		// A symlink in one checkout to a directory of another is that other's.
+		mkdirSync(join(home, "mirrored", "src"));
+		symlinkSync(join(home, "mirrored", "src"), join(home, "hub", "link"));
+		const scope = repositories();
+		expect(scope.name(join(home, "hub", "link"))).toBe("acme/proj");
 		expect(scope.name(join(home, "hub"))).toBe("Acme/Proj");
-		expect(scope.name(join(home, "hosted"))).toBe("kixel.quest/acme/proj");
+		// A forge but GitHub names no repository, so the directory stands for it.
+		expect(scope.name(join(home, "hosted"))).toBe(join(home, "hosted"));
 		expect(scope.name(join(home, "mirrored"))).toBe("acme/proj");
-		expect(scope.origin("https://kixel.quest/acme/proj")).toBe("kixel.quest/acme/proj");
+		expect(scope.origin("https://kixel.quest/acme/proj")).toBeNull();
 		expect(scope.origin("/srv/mirror/proj")).toBeNull();
 		const broken = join(home, "broken");
 		mkdirSync(broken);

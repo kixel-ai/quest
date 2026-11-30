@@ -97,10 +97,10 @@ export function stateDirectory(env: NodeJS.ProcessEnv): string {
 }
 
 /** The marker of a Kixel Quest that refused a token, which a new token clears. */
-const refusal = (env: NodeJS.ProcessEnv, url: string, token: string) =>
+export const refusal = (env: NodeJS.ProcessEnv, url: string, token: string) =>
 	join(stateDirectory(env), "refused", digest(`${url}\0${token}`));
 
-function refuse(env: NodeJS.ProcessEnv, url: string, token: string): void {
+export function refuse(env: NodeJS.ProcessEnv, url: string, token: string): void {
 	mkdirSync(join(stateDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 	writeFileSync(refusal(env, url, token), "");
 }
@@ -236,7 +236,7 @@ function unseenFailure(env: NodeJS.ProcessEnv): string | null {
 	return `quest: ${text.trim()}`;
 }
 
-function writeFailure(env: NodeJS.ProcessEnv, text: string): void {
+export function writeFailure(env: NodeJS.ProcessEnv, text: string): void {
 	const dir = stateDirectory(env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	writeFileSync(join(dir, "failure"), `${text}\n`);
@@ -404,19 +404,14 @@ async function sendTo(
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
-	const kixel = new KixelQuest(
-		url,
-		token,
-		{
-			env: deps.env,
-			fetch: deps.fetch,
-			now: deps.now,
-			sleep: async () => {},
-			github: deps.github,
-			remedy: "its records stay queued",
-		},
-		false,
-	);
+	const kixel = new KixelQuest(url, token, {
+		env: deps.env,
+		fetch: deps.fetch,
+		now: deps.now,
+		sleep: async () => {},
+		github: deps.github,
+		remedy: "its records stay queued",
+	});
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
 	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.

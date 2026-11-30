@@ -294,9 +294,7 @@ describe("quest mv", () => {
 		const out = await quest(tree, "mv", "quest/m0/epic", "quest/m0/feature");
 		expect(out.code).toBe(1);
 		expect(out.stdout).toBe("");
-		expect(out.stderr).toContain(
-			"quest: origin is not on GitHub or Kixel Quest, so only its branches were checked for claims\n",
-		);
+		expect(out.stderr).toContain("quest: origin is not on GitHub, so only its branches were checked for claims\n");
 		expect(out.stderr).toContain("quest: refusing to move claimed quests: quest/m0/epic/two;");
 		expect(existsSync(join(tree.path, "quest/m0/epic/two.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
