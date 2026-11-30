@@ -8,9 +8,28 @@ import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-import { type BreakageRecord, type Finder, type RecordUpload, type Repository, parseUpload } from "../core";
+import {
+	type BreakageRecord,
+	type DecisionRecord,
+	type Finder,
+	type RecordUpload,
+	type Repository,
+	type SessionRecord,
+	parseDecisions,
+	parseUpload,
+} from "../core";
 import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
+import {
+	type Asked,
+	type BodyVersion,
+	askedDecisions,
+	bodyHistory,
+	firstSent,
+	pruneFirstSent,
+	unsent,
+	sessionAnswers,
+} from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
 import { KixelQuest, Refused } from "./forge";
@@ -38,6 +57,7 @@ import {
 } from "./usage";
 import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
 import { sendTranscripts } from "./transcripts";
+import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
 
@@ -60,6 +80,8 @@ export interface Pending {
 	 * there, which the sender takes over what it infers from the session's checkout and the PR's `## Review` record.
 	 */
 	reviewed?: Reviewed;
+	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
+	rules?: string;
 	/** The tokens of a session token-max cannot read, as an agy advisor's, which the sender prices itself. */
 	untracked?: Untracked;
 	/**
@@ -175,6 +197,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		url,
 		root,
 		origin: repository,
+		rules: version,
 		prefix: run(["rev-parse", "--show-prefix"]).stdout.trim(),
 		...(reviewed && { reviewed }),
 		...(untracked && { untracked }),
@@ -245,6 +268,7 @@ export interface Sent {
 	repository: string;
 	records: number;
 	breakages: number;
+	decisions: number;
 	/** The endpoint refused the token, so the records were dropped. */
 	refused: boolean;
 }
@@ -287,7 +311,7 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 				log(
 					each.refused
 						? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
-						: `sent ${each.records} records and ${each.breakages} breakages of ${each.repository} to ${each.endpoint}`,
+						: `sent ${each.records} records, ${each.breakages} breakages, and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
 				);
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
@@ -398,7 +422,7 @@ async function sendTo(
 		notes.push(
 			`${url} refused this host's token (${status}), so it is sent no more session records until \`quest login\` signs in again`,
 		);
-		sent.push({ endpoint: `${url}/records`, repository, records, breakages, refused: true });
+		sent.push({ endpoint: `${url}/records`, repository, records, breakages, decisions: 0, refused: true });
 	};
 	const bases = new Map<string, Repository>();
 	for (const [id, group] of [...groups]) {
@@ -588,6 +612,16 @@ async function sendTo(
 				records: [...records.values()],
 				breakages: await fixBreakages({ client, repository, pulls }),
 			};
+			const decisions = await groupDecisions({
+				env: deps.env,
+				now: deps.now(),
+				repository,
+				client,
+				records,
+				pulls,
+				queued: bySession(group),
+				notes,
+			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
 			const response = await post(deps.fetch, endpoint, token, upload);
@@ -610,6 +644,8 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
+			if (decisions.length > 0)
+				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
 			for (const path of due.forget) rmSync(path, { force: true });
@@ -622,6 +658,7 @@ async function sendTo(
 				repository: key(repository),
 				records: upload.records.length,
 				breakages: upload.breakages.length,
+				decisions: decisions.length,
 				refused: false,
 			});
 		} catch (error) {
@@ -732,6 +769,141 @@ async function post(
 		// that settles records the endpoint never received.
 		redirect: "error",
 	});
+}
+
+/** What `groupDecisions` reads a group's decisions with. */
+interface GroupDecisions {
+	env: NodeJS.ProcessEnv;
+	now: number;
+	repository: Repository;
+	client: GitHub;
+	records: Map<Session, SessionRecord>;
+	pulls: Pull[];
+	/** The group's queued stops, by `harness\0session`, whose `rules` name the quest each session's hooks ran. */
+	queued: Map<string, Pending>;
+	notes: string[];
+}
+
+/**
+ * The decisions the sessions of `records` asked, each with what it was first sent with, and its PR's body as it stood
+ * at the answer, read from GitHub. A session whose transcript quest cannot read for them is sent without them and
+ * said, as one it cannot split is, so it never holds back its records. No question's words or option labels leave
+ * this host.
+ */
+async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
+	const { env, repository, records, pulls, queued, notes } = read;
+	const name = key(repository);
+	const dir = join(stateDirectory(env), "decisions");
+	pruneFirstSent(dir, read.now);
+	const sessions: { session: Session; record: SessionRecord; answers: Asked[]; rulesVersion: string }[] = [];
+	for (const [session, record] of records) {
+		try {
+			const answers = sessionAnswers(session, name);
+			if (!answers?.length) continue;
+			// A sub-agent stops without the hook, so its parent's stop names its rules.
+			const stop =
+				queued.get(`${session.harness}\0${session.id}`) ?? queued.get(`${session.harness}\0${session.parent}`);
+			sessions.push({ session, record, answers, rulesVersion: stop?.rules ?? "unknown" });
+		} catch (error) {
+			notes.push(
+				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+	if (sessions.length === 0) return [];
+	const build = (history: Map<number, BodyVersion[]>) =>
+		sessions.map((each) => askedDecisions({ repository: name, ...each, pulls, history }));
+	// Only a decision not yet kept needs its PR's body history, so a resend of a kept session reads none.
+	const numbers = build(new Map()).flatMap((decisions) =>
+		unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.number])),
+	);
+	// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
+	// does, with nothing sent yet to send again.
+	const history = numbers.length
+		? await bodyHistory(read.client, repository, numbers)
+		: new Map<number, BodyVersion[]>();
+	return build(history).flatMap((decisions) => firstSent(decisions, dir, true));
+}
+
+/** The most a decision post carries, under Kixel Quest's 1 MB limit on one. */
+const DECISION_BYTES = 900_000;
+
+/**
+ * POST `decisions` to `endpoint` with `token`, in posts under Kixel Quest's size limit, after checking its own
+ * `parseDecisions` takes them, and return what to say. A failure that may pass, 5xx or 429, throws, so the group's
+ * records and decisions are sent again after its backoff. Any other refusal drops them and is said once per
+ * repository, since decisions never hold back the records already stored or refuse the token those were taken with.
+ */
+async function sendDecisions(
+	deps: Pick<SendDependencies, "env" | "fetch">,
+	endpoint: string,
+	token: string,
+	repository: string,
+	decisions: DecisionRecord[],
+): Promise<string[]> {
+	try {
+		parseDecisions({ decisions });
+	} catch (error) {
+		throw new Error(`this quest built decisions its own parseDecisions refuses: ${(error as Error).message}`);
+	}
+	const posts: DecisionRecord[][] = [[]];
+	let size = 0;
+	for (const d of decisions) {
+		const bytes = Buffer.byteLength(JSON.stringify(d)) + 1;
+		if (size + bytes > DECISION_BYTES && posts.at(-1)!.length > 0) {
+			posts.push([]);
+			size = 0;
+		}
+		posts.at(-1)!.push(d);
+		size += bytes;
+	}
+	const said = (key: string, notice: string) => {
+		const text = once(deps.env, `${key}:${endpoint}:${repository}`, notice);
+		return text === null ? [] : [text];
+	};
+	const notes: string[] = [];
+	for (const post of posts) {
+		const response = await deps.fetch(endpoint, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ decisions: post }),
+			redirect: "error",
+		});
+		const text = await response.text();
+		const shown = text.slice(0, 500);
+		if (response.status >= 500 || response.status === 429)
+			throw new Error(`${endpoint} answered ${response.status}: ${shown}`);
+		// A refusal of one post is a refusal of them all, as of a token or a repository, so the rest are not sent.
+		if (!response.ok) {
+			notes.push(
+				...said(
+					"decisions-refused",
+					`${endpoint} refused ${repository}'s decisions (${response.status}): ${shown}`,
+				),
+			);
+			break;
+		}
+		let refused: unknown;
+		try {
+			refused = (JSON.parse(text) as { refused?: unknown }).refused;
+		} catch {}
+		if (!Array.isArray(refused) || !refused.every((each) => typeof each === "string")) {
+			notes.push(
+				...said("decisions-answer", `${endpoint} answered a decision post without its refused list: ${shown}`),
+			);
+			continue;
+		}
+		// Kixel Quest keeps only the decisions of people who can push to their repository, so a contributor's are left
+		// out every time.
+		if (refused.length > 0)
+			notes.push(
+				...said(
+					"decisions-left-out",
+					`${endpoint} left out ${refused.length} decisions of ${repository}: ${refused[0]}`,
+				),
+			);
+	}
+	return notes;
 }
 
 /** The longest a failing group waits between tries. */
