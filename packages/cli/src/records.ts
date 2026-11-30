@@ -9,7 +9,6 @@ import type { LoggedWait } from "./waits";
 /** The role the first quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
 const SKILL_ROLES: Record<string, Role> = {
 	"quest-plan": "planning",
-	"quest-brainstorm": "planning",
 	"quest-recurring": "planning",
 	"quest-import": "planning",
 	"quest-grill": "planning",

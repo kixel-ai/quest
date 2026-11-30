@@ -210,15 +210,11 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 });
 
 /** Brainstorming stays read-only until the user picks what to spike or send to /quest-plan. */
-test("brainstorm stays read-only, accepts a topic focus, and guides bold speed-first exploration", () => {
+test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and loads its guide sections", () => {
 	const brainstorm = skill("brainstorm")!;
 	expect(brainstorm.skills).toEqual([]);
-	expect(brainstorm.guide).toEqual(["Model"]);
+	expect(brainstorm.guide).toEqual(["Model", "Coordination", "Summaries", "Questions"]);
 	expect(brainstorm.body).toMatch(/Stay read-only/);
-	expect(brainstorm.body).toMatch(/speed and correctness, in that order/);
-	expect(brainstorm.body).toMatch(/development time is not an obstacle/i);
-	expect(brainstorm.body).toMatch(/state of the art in adjacent fields/i);
-	expect(brainstorm.body).toMatch(/delete the current approach/i);
-	expect(brainstorm.body).toMatch(/bold spikes/i);
+	expect(brainstorm.body).toMatch(/throwaway worktree with no PR or remote write/);
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });

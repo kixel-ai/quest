@@ -2681,7 +2681,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   [risk classifier](#risk-tiers) or an earlier PR's `## Review` record names it
   so, reviewing when it ran it as a reviewer, such a record names it so, or
   Codex marks it a review, advising when `quest advise` ran it, else the one the first quest skill it ran gives: planning
-  (`/quest-plan`, `/quest-brainstorm`, `/quest-recurring`, `/quest-import`,
+  (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
