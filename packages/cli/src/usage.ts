@@ -135,7 +135,8 @@ export interface PullRow {
 	fixedBy: number[];
 	/**
 	 * For each window, whether a merged or trusted open fix naming it under `## Caused by` opened within that many
-	 * days of its merge; null until it has been merged that long.
+	 * days of its merge; null until it has been merged that long, or while a fix whose merge-time attribution is
+	 * unavailable may decide it.
 	 */
 	escaped: Record<EscapeWindow, boolean | null>;
 	/** Each online reviewer's passes and findings, as GitHub shows them. */
@@ -221,7 +222,10 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** Merged PRs old enough to judge their 7-day escape, and how many escaped. */
 	judged: number;
 	escaped: number;
-	/** Spend in every role on the merged PRs with sessions, plus their share of each merged fix's spend. */
+	/**
+	 * Spend in every role on the merged PRs with sessions, plus their share of each merged fix's spend; incomplete
+	 * when a fix whose merge-time attribution is unavailable merged after one of them.
+	 */
 	mergedSpend: Pick<Spend, "pulls" | "cost" | "complete">;
 }
 
@@ -773,7 +777,9 @@ function mergedFixes(pulls: Pull[], repository: Repository) {
 
 /**
  * Each PR's escapes among `pulls`, the PRs updated since `since`, judged at `now`, epoch ms: none until it has been
- * merged a window's length, and none for a PR merged before `since`, whose fixes may predate the listing.
+ * merged a window's length, and none for a PR merged before `since`, whose fixes may predate the listing. A window
+ * no trusted fix settles stays unknown while a merged fix in `unread`, whose merge-time attribution is unavailable,
+ * could have opened it, directly or by replacing a closed fix that names the PR.
  */
 export async function escapes(
 	pulls: Pull[],
@@ -782,6 +788,7 @@ export async function escapes(
 	now: number,
 	trusted: (pull: Pull) => Promise<boolean>,
 	only?: ReadonlySet<number>,
+	unread: ReadonlySet<number> = new Set(),
 ): Promise<Map<number, PullRow["escaped"]>> {
 	const closed: { prior: Pull; lines: Line[] }[] = [];
 	const fixes = new Map<number, { fix: Pull; line: Line }[]>();
@@ -813,6 +820,20 @@ export async function escapes(
 			return explicit || matches.length ? [{ prior, explicit, lines: matches }] : [];
 		});
 	};
+	const unreadFixes = pulls.filter((each) => each.state === "merged" && unread.has(each.number));
+	// Unread claims could adopt the opening of any earlier closed fix naming the culprit.
+	const unsettled = (culprit: number, within: (at: number) => boolean) =>
+		unreadFixes.some(
+			(fix) =>
+				fix.number !== culprit &&
+				(within(fix.created) ||
+					closed.some(
+						({ prior, lines }) =>
+							prior.created < fix.created &&
+							within(prior.created) &&
+							lines.some((line) => line.number === culprit),
+					)),
+		);
 	const result = new Map<number, PullRow["escaped"]>();
 	for (const each of pulls) {
 		const merged = each.closed;
@@ -820,15 +841,11 @@ export async function escapes(
 		if (each.state === "merged" && merged !== null && merged >= since && (!only || only.has(each.number))) {
 			for (const days of ESCAPE_WINDOWS) {
 				const duration = days * DAY;
-				if (now - merged >= duration)
-					windows[days] =
-						windows[7] === true ||
-						(await hasEscape(
-							fixes.get(each.number) ?? [],
-							links,
-							(at) => at >= merged && at - merged <= duration,
-							trusted,
-						));
+				const within = (at: number) => at >= merged && at - merged <= duration;
+				if (now - merged < duration) continue;
+				const found =
+					windows[7] === true || (await hasEscape(fixes.get(each.number) ?? [], links, within, trusted));
+				windows[days] = found || (unsettled(each.number, within) ? null : false);
 			}
 		}
 		result.set(each.number, windows);
@@ -1390,6 +1407,8 @@ async function armRows(
 	all: Map<number, PullRow>,
 	fixCauses: Map<number, number[]>,
 	readCulprit: ReturnType<typeof culpritReader>,
+	mergedAt: Map<number, number>,
+	unreadFixes: number[],
 ): Promise<ArmRow[]> {
 	const rows = new Map<string, ArmRow>();
 	const seen = new Map<ArmRow, Set<string>>();
@@ -1440,6 +1459,9 @@ async function armRows(
 		if (each.state === "merged" && each.sessions.length) {
 			row.mergedSpend.pulls++;
 			addPullCost(row.mergedSpend, each, 1);
+			// An unread fix merged since could name it, so its share may be missing.
+			if (unreadFixes.some((fix) => fix !== each.number && mergedAt.get(fix)! >= mergedAt.get(each.number)!))
+				row.mergedSpend.complete = false;
 			for (const fix of each.fixedBy) {
 				let shares = fixShares.get(fix);
 				if (shares === undefined) {
@@ -1670,6 +1692,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		deps.github().now(),
 		trustedFixAuthors(client, repository),
 		only ?? undefined,
+		new Set(unreadFixes),
 	);
 	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!));
 	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
@@ -1787,7 +1810,18 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		spend: spendRows(rows),
 		accuracy: accuracyRows(rows),
 		reviewers: reviewerRows(rows),
-		arms: await armRows(rows, byNumber, fixCauses, readCulprit),
+		arms: await armRows(
+			rows,
+			byNumber,
+			fixCauses,
+			readCulprit,
+			new Map(
+				all.flatMap((each) =>
+					each.state === "merged" && each.closed !== null ? [[each.number, each.closed]] : [],
+				),
+			),
+			unreadFixes,
+		),
 		tiers: tierRows(rows),
 		classes: classRows(rows),
 		online: onlineRows(rows),
@@ -2092,7 +2126,7 @@ export function usageLines(report: Usage): string[] {
 	if (report.unreadFixes.length)
 		lines.push(
 			"",
-			`Merge-time attribution unavailable for ${report.unreadFixes.map((n) => `#${n}`).join(", ")}. Their claims are omitted above.`,
+			`Merge-time attribution unavailable for ${report.unreadFixes.map((n) => `#${n}`).join(", ")}. Their claims are omitted above, escapes they could decide are unknown, and arm costs incl. fixes merged before them are lower bounds.`,
 		);
 	const u = report.unattributed;
 	if (u) lines.push("", `Unattributed: ${u.sessions} sessions on no PR here, any repository or agent: ${tokens(u)}`);

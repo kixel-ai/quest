@@ -343,6 +343,25 @@ describe("escapes", async () => {
 		const replacement = pull(3, "merged", 10, 11, fix(1, " (replaces https://github.com/acme/proj/pull/2)"));
 		expect(await judged([closedEarly, replacement], 30, forbidden)).toEqual({ 7: true, 28: true });
 	});
+
+	test("leaves a window unknown when an unread fix could have opened it, unless a trusted fix settles it", async () => {
+		const unread = (pulls: Pull[], numbers: number[], now = 30) =>
+			escapes([culprit, ...pulls], repository, day(-10), day(now), trusted, undefined, new Set(numbers)).then(
+				(result) => result.get(1),
+			);
+		const redacted = (created: number) => pull(9, "merged", created, created + 1);
+		expect(await unread([redacted(5)], [9])).toEqual({ 7: null, 28: null });
+		expect(await unread([redacted(10)], [9])).toEqual({ 7: false, 28: null });
+		// Opened before the culprit merged, it can open no window of its own.
+		expect(await unread([redacted(-1)], [9])).toEqual({ 7: false, 28: false });
+		// An earlier closed fix naming the culprit inside the window could be what it replaced.
+		expect(await unread([pull(2, "closed", 3, 4, fix(1)), redacted(20)], [9])).toEqual({ 7: null, 28: null });
+		expect(await unread([pull(2, "closed", 3, 4), redacted(20)], [9])).toEqual({ 7: false, 28: null });
+		// A trusted fix still establishes the escape.
+		expect(await unread([pull(3, "merged", 2, 3, fix(1)), redacted(5)], [9])).toEqual({ 7: true, 28: true });
+		// The culprit's own unread body decides nothing about it.
+		expect(await unread([], [1])).toEqual({ 7: false, 28: false });
+	});
 });
 
 describe("PR records", () => {
@@ -1850,6 +1869,32 @@ describe("usage", () => {
 		expect(narrowed.pulls.map((pull) => pull.number)).toEqual([40]);
 		expect(narrowed.arms).toEqual([report.arms[0]!]);
 		expect(requests.filter((path) => path.includes("/collaborators/"))).toEqual([]);
+
+		// A redacted fix opened inside #40's window: #40's escape is unknown and every earlier arm cost a lower bound.
+		const hidden = setup({
+			pulls: [
+				armed(40, "A", 7),
+				armed(41, "B", 7),
+				pr(48, "fix/redacted", cause(41), at(9), { merged_at: at(19), closed_at: at(19), updated_at: at(20) }),
+			],
+			sessions: [spent(40, "high", 8), spent(41, "medium", 5)],
+			edits: {
+				48: [
+					{ editedAt: at(20), diff: cause(41) },
+					{ editedAt: at(9), deletedAt: at(20), diff: null },
+				],
+			},
+		});
+		const hiddenBase = hidden.deps(hidden.sessions);
+		const redacted = await usage(hidden.root, options, {
+			...hiddenBase,
+			github: () => ({ ...hiddenBase.github(), now: () => Date.parse(at(20)) }),
+		});
+		expect(redacted.unreadFixes).toEqual([48]);
+		expect(redacted.arms).toMatchObject([
+			{ arm: "A", escaped: 0, judged: 0, mergedSpend: { pulls: 1, cost: 8, complete: false } },
+			{ arm: "B", escaped: 0, judged: 0, mergedSpend: { pulls: 1, cost: 5, complete: false } },
+		]);
 	});
 
 	test("reports a redacted merge-time revision as unavailable without using older or newer claims", async () => {
