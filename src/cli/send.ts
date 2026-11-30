@@ -823,16 +823,27 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 		unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.number])),
 	);
 	let history = new Map<number, BodyVersion[]>();
+	let failed = false;
 	try {
 		if (numbers.length) history = await bodyHistory(read.client, repository, numbers);
 	} catch (error) {
-		// The records are already stored, so a failed read never sends them again: their PRs' bodies are read as they
-		// stand, which a later handback or `quest ready` may have changed since the answer.
+		// The records are already stored, so a failed read never sends them again. Their unkept decisions on a PR are
+		// left out rather than kept with a load the body may no longer show, and a later resend reads them afresh.
+		failed = true;
 		notes.push(
-			`${name}'s decisions were sent with their PRs' current bodies, since GitHub's body history failed: ${error instanceof Error ? error.message : String(error)}`,
+			`${name}'s decisions on PRs not sent before were left out, since GitHub's body history failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
-	return build(history).flatMap((decisions) => firstSent(decisions, dir, true));
+	return build(history).flatMap((decisions) => {
+		const unread = new Set(
+			failed ? unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.index])) : [],
+		);
+		return firstSent(
+			decisions.filter((d) => !unread.has(d.index)),
+			dir,
+			true,
+		);
+	});
 }
 
 /** The most a decision post carries, under Kixel Quest's 1 MB limit on one. */

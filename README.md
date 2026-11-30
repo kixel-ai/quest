@@ -2883,8 +2883,8 @@ version of the `quest` whose stop hook queued the session, `unknown` for a stop 
 These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
 rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
 the category, and the recommended and picked labels are left empty. A pass reads GitHub's body history only for
-decisions not yet kept, and when that read fails, it sends them with their PRs' current bodies and says so, so the
-stored records are never sent again. A forked Codex session
+decisions not yet kept; when that read fails, it leaves those decisions on PRs out and says so, never sending the
+stored records again, and a later resend of their session reads them afresh. A forked Codex session
 leaves out the answers it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
 as a failed upload does, sending records and decisions again. Any other refusal, a token refusal included, or a
 transcript quest cannot read for decisions, drops them and is said once, without holding back the records or

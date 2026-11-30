@@ -1683,7 +1683,7 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toEqual([]);
 });
 
-test("a failed read of the PRs' body history never sends the records again", async () => {
+test("a failed read of the PRs' body history leaves out the unkept decisions, never sending the records again", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -1700,11 +1700,9 @@ test("a failed read of the PRs' body history never sends the records again", asy
 		};
 	};
 	const posts = decisionsAnswer(deps, [{ refused: [] }]);
-	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 0, refused: false })]);
 	expect(uploads).toHaveLength(1);
-	expect(posts[0]!.body).toEqual({
-		decisions: [expect.objectContaining({ number: 7, load: expect.objectContaining({ waiting: 0 }) })],
-	});
+	expect(posts).toEqual([]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env).notices.join("\n")).toContain("GitHub's body history failed");
 });
