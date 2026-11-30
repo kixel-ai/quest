@@ -50,9 +50,11 @@ import {
 	type Launch,
 	admitAgent,
 	processDependencies,
-	runAgent,
+	runTurn,
+	startAgent,
 	stopAgent,
 	stopAll,
+	waitAgent,
 } from "./agent";
 import type { ForgeWrites, Hold, Repository } from "../core";
 import { GitHubWrites } from "./writes";
@@ -1495,8 +1497,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.enablePositionalOptions()
 		.summary("Start, resume, and stop headless agents on the logged-in account")
 		.description(
-			"Run one headless agent turn per call in the foreground, on the agent CLI's own login, so a spawn " +
+			"Run one headless agent turn per start or resume, on the agent CLI's own login, so a spawn " +
 				"starts any harness's agent with one legible command.\n\n" +
+				"The turn runs in a detached quest process, so it outlives the command that started it, as when a " +
+				"harness ends a long background command. Start and resume return once the agent runs, printing " +
+				"`session <id>` and a line naming the agent wait that reports its outcome; a turn that ends before " +
+				"its session is known, as on a refused launch, is reported by start or resume itself. A new start " +
+				"or resume refuses while the worktree's last turn still runs.\n\n" +
 				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
 				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude runs directly in the given checkout.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
@@ -1508,8 +1515,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"without which Claude Code drops the tool silently on an account its rollout has not reached; it is refused for Codex.\n\n" +
 				"Start and resume first wait until the host can carry the agent, as agent admit describes, " +
 				"before claiming the worktree.\n\n" +
-				"Prints `session <id>` as soon as the id is known, then `outcome finished|failed|limited|logged-out|stopped`, " +
-				"a blank line, and the agent's final reply. Exits 0 when the agent finished, 3 when its account hit a " +
+				"Wait prints `session <id>`, then `outcome finished|failed|limited|logged-out|stopped`, " +
+				"a blank line, and the agent's final reply, after the turn's stderr. Exits 0 when the agent finished, 3 when its account hit a " +
 				"usage limit or ran out of credit, 4 when the CLI is logged out (after printing its login command), 2 for " +
 				"invalid arguments, 128 plus the signal number when interrupted, and 1 otherwise.",
 		);
@@ -1528,9 +1535,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			);
 	type LaunchOptions = Omit<Launch, "worktree">;
 	const launch = (worktree: string, prompt: string, session: string | undefined, options: LaunchOptions) => {
-		pending = runAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
+		pending = startAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
 	};
-	const agentDependencies = () => processDependencies({ stdout: out.stdout, stderr: out.stderr });
+	const agentDependencies = () => processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry);
 	const agentFailure = (error: unknown) => {
 		if (error instanceof AgentInputError) {
 			out.stderr(`error: ${error.message}\n`);
@@ -1561,6 +1568,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		launch(worktree, message, session, options),
 	);
 	agent
+		.command("wait")
+		.summary("Wait for the agent turn last started in a worktree and report its outcome")
+		.description(
+			"Wait until the agent turn last started or resumed in a worktree ends, then print its output and exit " +
+				"as the turn did, as agent --help describes. Ending the wait, as a harness ends a long background " +
+				"command, leaves the agent running; wait again to collect it. Waiting again after it ended reports " +
+				"the same turn, until the next start or resume in the worktree replaces it.",
+		)
+		.argument("<worktree>", "Checkout the agent works in")
+		.action((worktree: string) => {
+			pending = waitAgent(worktree, agentDependencies()).catch(agentFailure);
+		});
+	// Started by start and resume in a process of their own, never by hand.
+	agent
+		.command("run", { hidden: true })
+		.argument("<run>", "Run directory start or resume wrote")
+		.action((run: string) => {
+			pending = runTurn(run, agentDependencies());
+		});
+	agent
 		.command("admit")
 		.summary("Wait until the host can carry one more agent")
 		.description(
@@ -1582,7 +1609,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("stop")
 		.summary("Stop the agent in a worktree, or end the spawn with --all")
 		.description(
-			"Stop the agent running in a worktree and wait until its start or resume has reported. With --all, " +
+			"Stop the agent running in a worktree and wait until its turn has reported, which agent wait then prints. With --all, " +
 				"end the spawn: stop every agent in this repository's worktrees and delete their records.",
 		)
 		.argument("[worktree]", "Checkout whose agent to stop")

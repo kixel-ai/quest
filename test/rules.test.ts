@@ -358,7 +358,9 @@ test("quest agent turns stay owned by the harness", () => {
 	expect(bash("(quest agent start worker prompt)\necho done &")).toEqual([RULES.agentWait]);
 	expect(bash("echo ready & bash -c 'quest agent start worker prompt'")).toEqual([RULES.agentWait]);
 	expect(bash("quest agent start worker $'Don\\'t merge yet' &")).toEqual([RULES.agentWait]);
+	expect(bash("quest agent wait worker > .tmp/worker.log &")).toEqual([RULES.agentWait]);
 	expect(bash("quest agent start worker prompt")).toEqual([]);
+	expect(bash("quest agent wait worker")).toEqual([]);
 	expect(bash("quest agent start worker $'Don\\'t merge & publish'")).toEqual([]);
 	expect(bash("quest agent start worker 'one & two' &> .tmp/worker.log && echo done")).toEqual([]);
 	expect(bash("quest agent start worker one\\&two 2>&1 |& tee .tmp/worker.log")).toEqual([]);
