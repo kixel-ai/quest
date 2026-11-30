@@ -1,6 +1,6 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -26,6 +26,7 @@ import { init } from "../src/cli/setup";
 import { CONTEXT } from "../src/cli/skills";
 import { contextPacks } from "../src/cli/context";
 import { readCalls } from "../src/cli/calls";
+import { logDirectory } from "../src/cli/waits";
 import { tempDir } from "./fixture";
 
 const ours = { type: "command", command: HOOK_COMMAND };
@@ -480,6 +481,14 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 	expect(JSON.parse(edit("src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
 	});
+	expect(edit("src/main.rs")).toBe("");
+	// A session ID of `..` claims inside the state directory and a reset never removes its parent.
+	expect(JSON.parse(edit("src/lib.rs", { session_id: ".." }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
+	});
+	hook({ hook_event_name: "SessionStart", cwd, session_id: "..", source: "startup" }, deps);
+	expect(edit("src/lib.rs", { session_id: ".." })).not.toBe("");
+	expect(existsSync(logDirectory("context", deps.env))).toBe(true);
 	expect(edit("src/main.rs")).toBe("");
 	// A Read in a session whose Edit already loaded the pack injects nothing.
 	expect(read("s-packs", "src/other.rs")).toBe("");

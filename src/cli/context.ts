@@ -1,6 +1,7 @@
 // On-demand context packs (`quest context <pack>`) and lazy once-per-session
 // injection from `quest hook` so language and PR rules pay no startup token tax.
 
+import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 
@@ -116,10 +117,13 @@ export function packsForToolCall(tool: string, input: Record<string, unknown>): 
 /** Days of per-session pack injection state retained before cleanup. */
 const KEEP_MS = 7 * 86_400_000;
 
-/** Safe directory for one session (or subagent) under the context state directory, holding a marker file per injected pack. */
+/** Directory for one session (or subagent) under the context state directory, named by a hash so no ID can escape it; it holds a marker file per injected pack. */
 function stateDirectory(session: string, agent: string | null, env: NodeJS.ProcessEnv): string {
-	const raw = agent ? `${session}__${agent}` : session;
-	return join(logDirectory("context", env), raw.replace(/[^A-Za-z0-9._-]/g, "_"));
+	const hash = createHash("sha256")
+		.update(`${session}\0${agent ?? ""}`)
+		.digest("hex")
+		.slice(0, 32);
+	return join(logDirectory("context", env), `s-${hash}`);
 }
 
 /** Clear recorded pack injections for a session, e.g. on startup, clear, or compact. */
