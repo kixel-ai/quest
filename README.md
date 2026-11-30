@@ -2993,8 +2993,8 @@ directly in the supplied checkout. Codex desktop threads use the desktop app's
 native archival instead.
 
 Start and resume first wait until the host can carry one more agent, before
-claiming the worktree, and a coordinator runs `quest agent admit` before it
-starts or resumes a sub-agent of its own. The host has room while its memory
+claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
+sub-agent, before each start or resume of a sub-agent of its own. The host has room while its memory
 would admit a gated command at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build

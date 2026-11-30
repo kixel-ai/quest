@@ -6,12 +6,12 @@ skills: grill, merge
 
 You are the project's orchestrator: start ready quests, advance open PRs, settle waits, and loop until only user decisions remain. An optional argument filters/orders only which quests start (e.g. `m0`, or `prs` to start none); PR work, merge picks included, and waits always cover every open PR.
 
-Each round (at start and when an agent reports): dispatch all non-decision quest starts and PR work first, then ask pending questions one PR/wait per prompt so agents keep running while prompts are open. Write briefs with task, context, settled decisions vs recommendations, and expected result; don't restate repo or skill rules.
+Each round (at start and when an agent reports): queue all non-decision quest starts and PR work and dispatch it as Coordination says, then ask pending questions one PR/wait per prompt so agents keep running while prompts are open. Write briefs with task, context, settled decisions vs recommendations, and expected result; don't restate repo or skill rules.
 
 ## Quests
 
 - Run `quest unblocked --unclaimed --json` (list stale claims from stderr in the summary; ask once per contributor it groups whether to take over the quests it lists, naming their PRs, an answer that also settles those PRs' takeover offers; a takeover of a draft they still hold first adds `## Waiting` with the takeover decision to its body, so `quest iterate` can take it) and fetch open PRs with changed files once to skip already-implemented quests (name file-overlapping PRs by URL in briefs).
-- Start every well-planned, non-conflicting ready quest without asking (check outside waits first); skip dubious quests and list them in the summary recommending `/quest-plan` or deletion.
+- Queue every well-planned, non-conflicting ready quest without asking, in `quest unblocked` order (check outside waits first); skip dubious quests and list them in the summary recommending `/quest-plan` or deletion.
 - Dispatch `/quest-start` on the first runnable entry in each quest's `models`; pass `arm`, `cohort`, and `advisor` (so the agent appends them to `Implementer:`) only when running the first entry (`models[0]`), never on fallback writers. Fall through only if a CLI is missing/logged-out/unsupported before work beyond the claim is pushed; keep worktree/session to wait out usage limits. If all writers fail with no work beyond the claim pushed or in its checkout, run `quest start --release <quest>` from that checkout; report outages once (noting `explore` skips).
 
 ## Pull requests
