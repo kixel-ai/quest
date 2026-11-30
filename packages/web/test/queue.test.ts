@@ -9,8 +9,8 @@ import { repository as object } from "../src/repos";
 import * as store from "../src/store";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakePull } from "./fake-github";
-import { emptyTables, expectRebuilt, resetRaw } from "./raw";
-import { drainQueues, elapse, passQueues } from "./runs";
+import { emptyTables, expectRebuilt, resetRaw, stored, viewsOf } from "./raw";
+import { alarm, drainQueues, elapse, passQueues } from "./runs";
 
 const REPO = 300;
 /** The repository's index, in its object. */
@@ -489,6 +489,32 @@ test("a landed PR GitHub does not mark merged is closed, unless pushed to while 
 	await drain();
 	expect(pull(1)).toMatchObject({ state: "closed", merged: false });
 	expect(pull(2)).toMatchObject({ state: "open", sha: newer });
+});
+
+test("a fix the queue lands but GitHub leaves unmerged has its Caused by lines read, once", async () => {
+	const body =
+		"Fix.\n\n## Caused by\n\n- [moq-dev/app#9](https://github.com/moq-dev/app/pull/9) - broke it (found by check)\n";
+	await open(1, "src/one.txt", { body });
+	await pick(1);
+	github.marksMerged = false;
+	const tested = candidate() as string;
+	github.setChecks(REPO, tested, [{ name: "ci", conclusion: "success" }]);
+	await deliver("check_run", { action: "completed", check_run: { head_sha: tested } });
+	await passQueues(REPO, 5);
+	expect(pull(1).sha).toBe(tested);
+	vi.setSystemTime(Date.now() + 2 * 60_000);
+	await poke();
+	await drain();
+	expect(pull(1)).toMatchObject({ state: "closed", merged: false });
+	// Its head moved to the landed commit, which the read of its close matches to the queue's landing.
+	await deliver("pull_request", { action: "closed", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	const rows = () => viewsOf(REPO).prepare("SELECT key, sender, found FROM breakages").all();
+	expect((await rows()).results).toEqual([{ key: "pull:9:1", sender: 0, found: "check" }]);
+	const posts = (await stored("log/posts/")).size;
+	await deliver("pull_request", { action: "edited", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	expect((await stored("log/posts/")).size).toBe(posts);
 });
 
 test("a check the base starts to require while a candidate tests holds the landing until the candidate passes it", async () => {

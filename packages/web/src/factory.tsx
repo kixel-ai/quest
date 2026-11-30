@@ -585,13 +585,17 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 		.all<{ id: number; name: string }>();
 	const ids = new Set(results.map((row) => row.id));
 	const names = new Set(results.map((row) => row.name));
+	const lower = new Set(results.map((row) => row.name.toLowerCase()));
 	const repository = (key: string | null) => (key ?? "").split("#")[0] ?? "";
 	return [read.mine, read.before].every(
 		(f) =>
 			[...f.repositories, ...f.pulls].every((t) => t.key === null || names.has(repository(t.key))) &&
 			[...f.lifetime.keys(), ...f.reviewing.keys()].every((key) => key === "" || names.has(repository(key))) &&
 			f.closed.every((p) => ids.has(p.repositoryId)) &&
-			f.broke.every((b) => names.has(b.repository)) &&
+			f.broke.every(
+				(b) =>
+					names.has(b.repository) && [b.fixRepository, b.replacesRepository].every((n) => n === null || lower.has(n)),
+			) &&
 			f.online.every((w) => ids.has(w.repositoryId)) &&
 			read.lists.every((l) => ids.has(l.repositoryId)) &&
 			[...read.open.keys()].every((key) => ids.has(Number(key.split(" ")[0]))),
@@ -623,7 +627,7 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 4;
+const KEPT_SHAPE = 5;
 
 /**
  * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.

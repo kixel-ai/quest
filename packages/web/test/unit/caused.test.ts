@@ -130,9 +130,10 @@ test("a merged fix's breakages: one per culprit and incident, across repositorie
 			incident: "INC-1",
 			found: "canary",
 			at: fix.created,
-			// A replaced fix is the fix's own repository's, so one elsewhere is none, and what a line does not say is left
-			// out.
+			// What a line does not say is left out.
 			fixRepository: "acme/app",
+			replaces: 2,
+			replacesRepository: "acme/lib",
 		},
 		{
 			repository: "acme/app",

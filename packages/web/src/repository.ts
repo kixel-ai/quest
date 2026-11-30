@@ -2435,17 +2435,26 @@ export class Repository extends DurableObject<Env> {
 	 * them again rather than never, and a later edit of its description changes none of what it records.
 	 */
 	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
-		const [known, landed] = await this.#db.batch([
-			this.#db.prepare("SELECT 1 FROM closed_pulls WHERE repository_id = ? AND number = ?").bind(info.id, pull.number),
+		// The queue's landing of a head, which it may have moved to the landed commit since, as for one GitHub leaves
+		// unmerged; and whether the closed row read before was already this landing's, not an earlier close since reopened.
+		const [landed, known] = await this.#db.batch<{ landed: number }>([
 			this.#db
 				.prepare(
-					`SELECT 1 FROM queue_entries WHERE repository_id = ? AND number = ? AND base = ? AND head = ?
-					AND state = 'landed'`,
+					`SELECT 1 AS landed FROM queue_entries WHERE repository_id = ?1 AND number = ?2 AND base = ?3
+					AND state = 'landed' AND ?4 IN (head, commit_sha)`,
 				)
 				.bind(info.id, pull.number, pull.base.ref, pull.head.sha),
+			this.#db
+				.prepare(
+					`SELECT 1 AS landed FROM closed_pulls c WHERE c.repository_id = ?1 AND c.number = ?2
+					AND (c.merged_at IS NOT NULL OR EXISTS (SELECT 1 FROM queue_entries q WHERE q.repository_id = c.repository_id
+						AND q.number = c.number AND q.base = c.base AND q.state = 'landed' AND c.head_sha IN (q.head, q.commit_sha)))`,
+				)
+				.bind(info.id, pull.number),
 		]);
+		const lands = pull.merged_at !== null || (landed?.results.length ?? 0) > 0;
 		const named =
-			(known?.results.length ?? 0) === 0 && (pull.merged_at !== null || (landed?.results.length ?? 0) > 0)
+			lands && (known?.results.length ?? 0) === 0
 				? await indexFix(
 						this.env,
 						{

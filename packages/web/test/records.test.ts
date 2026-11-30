@@ -692,6 +692,7 @@ test("an incident stays open until its culprit is known, and the fix that closes
 			reviewer: null,
 			severity: null,
 			replaces: null,
+			replacesRepository: null,
 			at: NOW,
 			run: null,
 			// The index never saw the culprit close, so the fix's report of it stands in.
@@ -718,7 +719,7 @@ test("an incident stays open until its culprit is known, and the fix that closes
 	expect(JSON.parse(kept?.culprit_record ?? "")).toEqual(culprit);
 });
 
-test("a fix merged by hand records its lines from the index once, across repositories of its installation", async () => {
+test("a fix merged by hand records its lines from the index once, across repositories, shown to who reads both", async () => {
 	const alice = await issue(ALICE, "host", NOW);
 	await merge(3);
 	// An alert a host reported against the other repository, which the fix's line closes.
@@ -731,27 +732,23 @@ test("a fix merged by hand records its lines from the index once, across reposit
 		at: at(-5),
 	};
 	expect((await send(alice, { records: [], breakages: [alert] })).status).toBe(200);
-	const lines = (...more: string[]) =>
-		[
-			"Fix.",
-			"",
-			"## Caused by",
-			"",
+	const lines = (...items: string[]) => ["Fix.", "", "## Caused by", "", ...items, ""].join("\n");
+	await merge(
+		6,
+		lines(
 			"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by reviewer Pullfrog; severity high; replaces https://github.com/moq-dev/example/pull/5)",
 			"- [moq-dev/other#7](https://github.com/moq-dev/other/pull/7) - wrong order (found by person; incident alert 1)",
 			"- [moq-dev/unknown#1](https://github.com/moq-dev/unknown/pull/1) - not indexed here (found by check)",
 			"- [moq-dev/example#0](https://github.com/moq-dev/example/pull/0) - no such PR (found by check)",
-			...more,
-			"",
-		].join("\n");
-	// The other repository is under another installation, whose readers may not read this one: its line is left out.
-	await merge(6, lines());
-	expect((await records.breakages(env, ALICE)).map((b) => [b.repository, b.culprit, b.fix])).toEqual([
-		["moq-dev/example", 3, 6],
-		["moq-dev/other", null, null],
-	]);
-	await env.DB.prepare("UPDATE repositories SET installation_id = ? WHERE id = ?").bind(INSTALLATION, OTHER).run();
-	await merge(8, lines());
+		),
+	);
+	// It redoes a fix in the other repository, which Bob cannot read.
+	await merge(
+		8,
+		lines(
+			"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - again (found by check; replaces https://github.com/moq-dev/other/pull/4)",
+		),
+	);
 	const found = (await records.breakages(env, ALICE)).sort(
 		(a, b) => (a.incident ? 1 : 0) - (b.incident ? 1 : 0) || (b.fix ?? 0) - (a.fix ?? 0),
 	);
@@ -766,14 +763,18 @@ test("a fix merged by hand records its lines from the index once, across reposit
 			b.reviewer,
 			b.severity,
 			b.replaces,
+			b.replacesRepository,
 		]),
 	).toEqual([
-		["moq-dev/example", 3, null, 8, null, "reviewer", "Pullfrog", "high", 5],
-		["moq-dev/example", 3, null, 6, null, "reviewer", "Pullfrog", "high", 5],
+		["moq-dev/example", 3, null, 8, null, "check", null, null, 4, "moq-dev/other"],
+		["moq-dev/example", 3, null, 6, null, "reviewer", "Pullfrog", "high", 5, null],
 		// The alert keeps when it fired; the fix's line closes it, naming its culprit and how it was found.
-		["moq-dev/other", 7, "moq-dev/example", 8, "alert 1", "person", null, null, null],
+		["moq-dev/other", 7, "moq-dev/example", 6, "alert 1", "person", null, null, null, null],
 	]);
 	expect(found[2]?.at).toBe(Date.parse(at(-5)));
+	expect((await records.breakages(env, BOB)).map((b) => [b.repository, b.culprit, b.fix])).toEqual([
+		["moq-dev/example", 3, 6],
+	]);
 	expect(await sql("SELECT key, sender FROM breakages ORDER BY key")).toEqual([
 		{ key: "pull:3:6", sender: records.INDEX_SENDER },
 		{ key: "pull:3:8", sender: records.INDEX_SENDER },
@@ -808,7 +809,7 @@ test("a fix merged by hand records its lines from the index once, across reposit
 	await sweep();
 	const after = await records.breakages(env, ALICE);
 	expect(after.find((b) => b.fix === 6)).toMatchObject({ found: "reviewer", reviewer: "Pullfrog", severity: "high" });
-	expect(after.find((b) => b.incident === "alert 1")).toMatchObject({ culprit: 7, fix: 8, at: Date.parse(at(-9)) });
+	expect(after.find((b) => b.incident === "alert 1")).toMatchObject({ culprit: 7, fix: 6, at: Date.parse(at(-9)) });
 	const [kept] = await sql<{ culprit_record: string; sender: number }>(
 		"SELECT culprit_record, sender FROM breakages WHERE key = 'pull:3:6'",
 	);

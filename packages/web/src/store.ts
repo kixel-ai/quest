@@ -952,11 +952,13 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
 	// What a fix's `## Caused by` line says past its finder: the fix's repository when it is not the culprit's, the
-	// reviewer a `reviewer` finder names, how far the regression reached, and the closed fix it redoes.
+	// reviewer a `reviewer` finder names, how far the regression reached, and the closed fix it redoes, with its repository
+	// when it is not the fix's.
 	["breakages", "fix_repository", "TEXT"],
 	["breakages", "reviewer", "TEXT"],
 	["breakages", "severity", "TEXT"],
 	["breakages", "replaces", "INTEGER"],
+	["breakages", "replaces_repository", "TEXT"],
 	// Why the queue would refuse its description's `## Caused by` lines now, empty when it would not, and null for a row
 	// not read since the column was added.
 	["pulls", "caused_by", "TEXT"],

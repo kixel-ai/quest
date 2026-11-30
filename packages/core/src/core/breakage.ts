@@ -57,8 +57,10 @@ export interface BreakageRecord {
 	reviewer?: string | null;
 	/** How far the regression reached, as the line says; null or absent when it does not. */
 	severity?: Severity | null;
-	/** The earlier fix, closed unmerged in the fix's repository, that this one redoes; null or absent for none. */
+	/** The earlier fix, closed unmerged, that this one redoes; null or absent for none. */
 	replaces?: number | null;
+	/** The repository of the fix it replaces as lowercase `owner/repo` when it is not the fix's; null or absent when it is. */
+	replacesRepository?: string | null;
 }
 
 const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository } = parser("breakage record");
@@ -104,6 +106,7 @@ export function parseBreakage(value: unknown): BreakageRecord {
 			"reviewer",
 			"severity",
 			"replaces",
+			"replacesRepository",
 		],
 		"the breakage",
 	);
@@ -126,12 +129,21 @@ export function parseBreakage(value: unknown): BreakageRecord {
 		record.severity = value.severity === null ? null : oneOf(value.severity, SEVERITIES, "its severity");
 	if (value.replaces !== undefined)
 		record.replaces = value.replaces === null ? null : pull(value.replaces, "the fix it replaces");
+	if (value.replacesRepository !== undefined)
+		record.replacesRepository =
+			value.replacesRepository === null
+				? null
+				: repository(value.replacesRepository, "the repository of the fix it replaces");
 	const elsewhere = record.fixRepository ?? null;
 	if (record.fix === null && record.incident === null) fail("it names neither a fix nor an incident");
 	if (record.fix !== null && record.culprit === null) fail("a fix names no culprit");
 	if (elsewhere !== null && record.fix === null) fail("a fix's repository names no fix");
 	if (elsewhere === record.repository) fail("the fix's repository is the culprit's");
 	if (record.fix !== null && elsewhere === null && record.fix === record.culprit?.number) fail("a PR fixes itself");
+	const replacing = record.replacesRepository ?? null;
+	if (replacing !== null && (record.replaces ?? null) === null) fail("a replaced fix's repository names no fix");
+	if (replacing !== null && replacing === (elsewhere ?? record.repository))
+		fail("the replaced fix's repository is the fix's");
 	const reviewer = record.reviewer ?? null;
 	if (reviewer !== null && /[\r\n]/.test(reviewer)) fail("the reviewer spans lines");
 	if (reviewer !== null && record.found !== "reviewer") fail("a reviewer names no reviewer finder");

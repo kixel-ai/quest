@@ -243,6 +243,7 @@ describe("parseBreakage", () => {
 				fixRepository: "acme/app",
 			}),
 			breakage({ fixRepository: null, reviewer: null, severity: null, replaces: null }),
+			breakage({ replaces: 4, replacesRepository: "acme/app" }),
 		])
 			expect(parseBreakage(JSON.parse(JSON.stringify(sent)))).toEqual(sent);
 	});
@@ -264,6 +265,12 @@ describe("parseBreakage", () => {
 		["an unknown severity", breakage({ severity: "huge" as never }), "its severity"],
 		["a reviewer under another finder", breakage({ found: "check", reviewer: "Pullfrog" }), "no reviewer finder"],
 		["a fix repository that is the culprit's", breakage({ fixRepository: "acme/proj" }), "is the culprit's"],
+		["a replaced fix's repository with no fix", breakage({ replacesRepository: "acme/app" }), "names no fix"],
+		[
+			"a replaced fix's repository that is the fix's",
+			breakage({ replaces: 4, replacesRepository: "acme/proj" }),
+			"is the fix's",
+		],
 		["a fix repository with no fix", breakage({ fix: null, incident: "i1", fixRepository: "acme/app" }), "no fix"],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseBreakage(value)).toThrow(message);
