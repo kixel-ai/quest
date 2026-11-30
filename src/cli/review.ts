@@ -805,7 +805,12 @@ export async function savedLanded(
 		if (error instanceof ReviewInputError) return false;
 		throw error;
 	}
-	return landedFor(state?.floor, pull, state !== undefined && descends(root, state.floor.head, head), merged);
+	// As `savedRounds` finds them: any round on the head's history.
+	const carries =
+		state !== undefined &&
+		(descends(root, state.floor.head, head) ||
+			state.sessions.some((session) => session.rounds.some((round) => descends(root, round.head, head))));
+	return landedFor(state?.floor, pull, carries, merged);
 }
 
 /**

@@ -145,10 +145,16 @@ async function staleLocal(root: string, up: Upstream, base: string, branch: stri
 function restart(root: string, branch: string, tip: string, sha: string): void {
 	const ref = `refs/heads/${branch}`;
 	const holder = checkedOut(root).get(ref);
-	// A two-way merge keeps staged and unstaged changes, and fails rather than lose a conflicting one.
-	if (holder !== undefined) git(holder, ["read-tree", "-m", "-u", tip, sha]);
-	// Fails when a session moved the branch since the lookup, which verified only this tip.
+	// First, so a session that moved the branch since the lookup, which verified only this tip, fails before any file changes.
 	git(root, ["update-ref", ref, sha, tip]);
+	if (holder === undefined) return;
+	try {
+		// A two-way merge keeps staged and unstaged changes, and fails rather than lose a conflicting one.
+		git(holder, ["read-tree", "-m", "-u", tip, sha]);
+	} catch (error) {
+		git(root, ["update-ref", ref, tip, sha]);
+		throw error;
+	}
 }
 
 /**
@@ -210,8 +216,7 @@ async function place(
 	warn: (message: string) => void,
 ): Promise<string | null> {
 	if (head(root) !== `refs/heads/${trunk}`) {
-		checkout(root, branch, sha, warn);
-		return null;
+		return checkout(root, branch, sha, warn);
 	}
 	const worktrees = new Worktrees();
 	const held = checkedOut(root).get(`refs/heads/${branch}`);
@@ -239,8 +244,11 @@ async function place(
 	if (succeeds(path, ["rev-parse", "--verify", "--quiet", ref])) {
 		// The branch is checked out nowhere, so this worktree can take it; its tip is not moved.
 		const switched = succeeds(path, ["switch", "--quiet", branch]);
+		const restarted = git(path, ["rev-parse", ref]) === sha;
+		// A worktree left off the claim's branch is no place to work.
+		if (!switched && restarted) throw new Error(`could not switch ${path} to ${branch}`);
 		// A stale branch the claim already restarted holds nothing to resume.
-		if (!switched || git(path, ["rev-parse", ref]) !== sha)
+		if (!restarted)
 			warn(
 				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
 					`${switched ? `it is checked out in ${path}; ` : `switch ${path} to it, `}` +
@@ -276,10 +284,21 @@ function checkedOut(root: string): Map<string, string> {
 /**
  * Put the checkout on the claim, so work lands on the quest's branch. The claim
  * changes no files, so this carries uncommitted changes along. Whatever cannot
- * be done safely is left as a warning saying what to run.
+ * be done safely is left as a warning saying what to run. Returns the other worktree
+ * that has the branch checked out, where the work goes instead, or `null`.
  */
-function checkout(root: string, branch: string, sha: string, warn: (message: string) => void): void {
+function checkout(root: string, branch: string, sha: string, warn: (message: string) => void): string | null {
 	const ref = `refs/heads/${branch}`;
+	const other = head(root) === ref ? undefined : checkedOut(root).get(ref);
+	if (other !== undefined) {
+		if (git(other, ["rev-parse", "HEAD"]) !== sha) {
+			warn(
+				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
+					`it is checked out in ${other}; merge the claim commit ${sha} into it, and resume that work before pushing`,
+			);
+		}
+		return other;
+	}
 	if (head(root) === ref) {
 		// Already on the quest's branch, as after `git worktree add -b`: catch it up to the claim.
 		if (!succeeds(root, ["merge", "--ff-only", "--quiet", sha])) {
@@ -298,6 +317,7 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 			warn(`created ${branch} but could not switch to it; run git switch ${branch}`);
 		}
 	}
+	return null;
 }
 
 /** Open the draft PR, then keep it only if it is the earliest open PR on the branch. */

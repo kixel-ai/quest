@@ -598,6 +598,39 @@ describe("start on GitHub", () => {
 		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
 	});
 
+	test("a remainder from another branch returns the worktree that has the stale branch", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const elsewhere = join(tempDir(), "mine");
+		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
+		git(elsewhere, "commit", "-q", "--allow-empty", "-m", "earlier");
+		git(work, "switch", "-q", "-c", "other");
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(realpathSync.native(started.worktree!)).toBe(realpathSync.native(elsewhere));
+		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(started.sha);
+	});
+
+	test("a restart that would overwrite a local edit leaves the branch at its tip", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const elsewhere = join(tempDir(), "mine");
+		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
+		const file = git(elsewhere, "ls-files").split("\n")[0];
+		writeFileSync(join(elsewhere, file), "earlier\n");
+		git(elsewhere, "commit", "-q", "-am", "earlier");
+		const tipBefore = git(elsewhere, "rev-parse", "HEAD");
+		writeFileSync(join(elsewhere, file), "edited\n");
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, tipBefore, true);
+		await expect(start(work, github)).rejects.toThrow();
+		expect(git(work, "rev-parse", BRANCH)).toBe(tipBefore);
+		expect(readFileSync(join(elsewhere, file), "utf8")).toBe("edited\n");
+	});
+
 	test("a local branch the base already holds restarts at the claim with no warning", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });

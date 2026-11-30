@@ -480,6 +480,27 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	expect(asked).toEqual([]);
 });
 
+fakes("an advisor's lookup of a merged PR follows any round's head, not only the last", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const pull = { repository: "acme/widget", number: 7 };
+	const run = () =>
+		review({ root: s.repo, size: "S" }, { env: process.env, queue: () => {}, posting: async () => pull });
+	await run();
+	const first = git(s.repo, "rev-parse", "HEAD");
+	write(s.repo, "src/lib.ts", "export const x = 8;\n");
+	git(s.repo, "commit", "-qam", "second");
+	await run();
+	// A new PR on the branch's name that descends from the first reviewed head only.
+	git(s.repo, "reset", "-q", "--hard", first);
+	write(s.repo, "src/lib.ts", "export const x = 9;\n");
+	git(s.repo, "commit", "-qam", "remainder");
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const common = join(s.repo, ".git");
+	expect(await savedLanded(s.repo, common, "feature", head, { ...pull, number: 9 }, async () => true)).toBe(true);
+});
+
 fakes(
 	"before its PR opens, a branch keeps its level, and a later PR once the base holds its head starts over",
 	async () => {
