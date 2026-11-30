@@ -56,7 +56,7 @@ jobs:
       # The gate tasks in quest.toml that the group changes since the base affects, run in parallel; a task that
       # already passed on the same files here is not run again.
       - name: Check and test
-        run: nix develop --command just gate --base "$BASE"
+        run: nix develop --command just gate --base "$BASE" --fail-fast
       - name: Check Nix package
         run: nix flake check
 

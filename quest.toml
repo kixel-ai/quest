@@ -38,11 +38,10 @@ tier = "gate"
 paths = ["src/", "tsconfig.json"]
 run = "bun run tsc -p src/github"
 
-# This checkout's quest tree and the example's, checked with this checkout's CLI, so any change to what the CLI reads or
-# plants, such as a skill stub, runs it.
+# This checkout's quest tree and the example's, checked with this checkout's CLI. `quest check` also reads root files,
+# such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
 [tasks.quest-check]
 tier = "gate"
-paths = ["quest/", "examples/", "src/", "assets/", ".claude/", ".agents/", "AGENTS.md"]
 run = """
 bun run --silent quest check
 bun run --silent quest --root examples/export check
