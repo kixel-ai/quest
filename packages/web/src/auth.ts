@@ -289,6 +289,17 @@ export async function reread(
 	repositories: number[] = [],
 	review?: ReviewCheck,
 ): Promise<boolean> {
+	// A step about some repositories needs only their owners read, so another account's backoff holds nothing up.
+	let owners: number[] = [];
+	if (repositories.length > 0) {
+		const { results } = await env.DB.prepare(
+			`SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
+			WHERE r.id IN (SELECT value FROM json_each(?)) AND r.id > 0`,
+		)
+			.bind(JSON.stringify(repositories))
+			.all<{ account_id: number }>();
+		owners = results.map((row) => row.account_id);
+	}
 	if (review) {
 		if (review.result === undefined) {
 			// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
@@ -300,20 +311,7 @@ export async function reread(
 			}
 			if (review.result === undefined) throw new Unknown();
 		}
-	} else {
-		// A step about some repositories needs only their owners read, so another account's backoff holds nothing up.
-		let owners: number[] | undefined;
-		if (repositories.length > 0) {
-			const { results } = await env.DB.prepare(
-				`SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
-				WHERE r.id IN (SELECT value FROM json_each(?)) AND r.id > 0`,
-			)
-				.bind(JSON.stringify(repositories))
-				.all<{ account_id: number }>();
-			owners = results.map((row) => row.account_id);
-		}
-		await refresh(env, githubId, after, now, owners);
-	}
+	} else await refresh(env, githubId, after, now, repositories.length > 0 ? owners : undefined);
 	const refreshed = review?.result;
 	const at = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
 		.bind(githubId)
@@ -331,15 +329,17 @@ export async function reread(
 		return true;
 	}
 	// An account GitHub could not answer for holds the step up only if it is one the step depends on: it stands when each
-	// account that owns one of `repositories` was confirmed since `after`, whatever another account's read did.
+	// account that owns one of `repositories` answered since `after`, member or not, whatever another account's read did.
+	// The review's own answers count too, since an older Tokens object records none in `membership_reads`.
 	const { results: unconfirmed } = await env.DB.prepare(
-		`SELECT a.account_id FROM (SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
-			WHERE r.id IN (SELECT value FROM json_each(?1)) AND r.id > 0) a
-		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.account_id
+		`SELECT a.value AS account_id FROM json_each(?1) a
+		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.value
 			AND m.checked_at > ?3)
-		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.account_id)`,
+		AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?2 AND r.account_id = a.value
+			AND r.read_at > ?3 AND r.retry_at IS NULL)
+		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.value)`,
 	)
-		.bind(JSON.stringify(repositories), githubId, after, JSON.stringify(refreshed?.answered ?? []))
+		.bind(JSON.stringify(owners), githubId, after, JSON.stringify(refreshed?.answered ?? []))
 		.all<{ account_id: number | null }>();
 	const waits = refreshed?.refused.filter(({ accountId }) => unconfirmed.some((row) => row.account_id === accountId));
 	if (waits?.length) throw new Unknown(Math.max(...waits.map(({ retryAfter }) => retryAfter)));

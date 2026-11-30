@@ -118,18 +118,18 @@ export class Tokens extends DurableObject<Env> {
 				WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
 					AND (?4 IS NULL OR a.github_id IN (SELECT value FROM json_each(?4)))
 					AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?1 AND r.account_id = a.github_id
-						AND (r.read_at > ?2 OR r.retry_at > ?3))) AS due,
-				EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?1 AND r.retry_at > ?3) AS waiting
+						AND ((r.read_at > ?2 AND r.retry_at IS NULL) OR r.retry_at > ?3))) AS due,
+				EXISTS (SELECT 1 FROM accounts a JOIN installations i ON i.account_id = a.github_id) AS installed
 			FROM people p WHERE p.github_id = ?1`,
 		)
 			.bind(githubId, after, now, accounts === undefined ? null : JSON.stringify(accounts))
-			.first<{ members_at: number | null; due: string; waiting: number }>();
+			.first<{ members_at: number | null; due: string; installed: number }>();
 		if (state === null) return null;
 		if (accounts === undefined && state.members_at !== null && state.members_at > after) return null;
 		const due = JSON.parse(state.due) as number[];
 		// A failed account is not asked again until its retry, whoever asks meanwhile. With none installed, a whole read
-		// asks nothing but still makes the membership current.
-		if (due.length === 0 && (accounts !== undefined || state.waiting)) return null;
+		// asks GitHub nothing but still makes the membership current.
+		if (due.length === 0 && (accounts !== undefined || state.installed)) return null;
 		try {
 			return await this.#members(githubId, now, review, due);
 		} catch (err) {
@@ -165,21 +165,20 @@ export class Tokens extends DurableObject<Env> {
 				.first<{ login: string }>();
 			if (!person) throw new Error(`person ${githubId} never signed in`);
 			read = await members.lookup(this.env, { id: githubId, ...person }, now, review, only);
+			await this.env.DB.batch([
+				...members.record(this.env, githubId, read, now, now + ACCESS_RETRY),
+				...(read.failed.length > 0 ? [expire(this.env, githubId, now)] : []),
+			]);
 		} catch (err) {
 			await this.env.DB.batch(lapse(this.env, githubId, now, only));
 			throw err;
 		}
-		// Store the answers the uploader's budget could still pay for without starting an ordinary read's backoff.
+		// The uploader's budget refused these, which starts no backoff: the upload is told when to retry instead.
 		const refused = read.failed.flatMap(({ accountId, error }) =>
 			error instanceof Refused ? [{ accountId, retryAfter: error.retryAfter }] : [],
 		);
-		const retryAt = refused.length === 0 ? now + ACCESS_RETRY : null;
-		await this.env.DB.batch([
-			...members.record(this.env, githubId, read, now, retryAt),
-			...(read.failed.length > 0 ? [expire(this.env, githubId, now)] : []),
-		]);
 		if ((await held()) !== before) await notify(this.env, [githubId]);
-		if (read.failed.length > 0 && retryAt !== null)
+		if (read.failed.length > 0 && refused.length === 0)
 			throw new AggregateError(
 				read.failed.map((f) => f.error),
 				`GitHub could not say about ${read.failed.length} allowed account(s)`,

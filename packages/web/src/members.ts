@@ -50,7 +50,9 @@ export async function lookup(
 		// another account may bear it now.
 		const named = async (): Promise<string> => {
 			let last: unknown = null;
-			for (const account of all) {
+			// The installations being asked first, so one this read skips cannot hold it up.
+			const asking = (a: (typeof all)[number]) => (only === undefined || only.includes(a.github_id) ? 0 : 1);
+			for (const account of all.toSorted((a, b) => asking(a) - asking(b))) {
 				if (account.installation === null || account.github_id === user.id) continue;
 				try {
 					const api = await installationClient(env, account.installation, now);
@@ -112,19 +114,13 @@ export async function lookup(
 /**
  * The statements recording what a read found: each account it answered for is made exactly what it said, confirmed now,
  * and an account it could not read, or did not ask, keeps its row and when it was confirmed. An account that failed waits
- * until `retryAt` before it is asked again, and stays in doubt until one answers; a null `retryAt` leaves its backoff
- * untouched. The membership is current, `members_at`, once every installed account's last answer stands, as of the oldest
- * of them. An account no longer allowed holds no one.
+ * until `retryAt` before it is asked again, and stays in doubt until one answers; one a quota refused keeps its backoff,
+ * since the refusal says when to retry. The membership is current, `members_at`, once every installed account's last
+ * answer stands, as of the oldest of them. An account no longer allowed holds no one.
  */
-export function record(
-	env: Env,
-	githubId: number,
-	read: Read,
-	now: number,
-	retryAt: number | null,
-): D1PreparedStatement[] {
+export function record(env: Env, githubId: number, read: Read, now: number, retryAt: number): D1PreparedStatement[] {
 	const answered = JSON.stringify(read.answered);
-	const failed = JSON.stringify(read.failed.map((f) => f.accountId));
+	const failed = JSON.stringify(read.failed.flatMap((f) => (f.error instanceof Refused ? [] : [f.accountId])));
 	return [
 		env.DB.prepare(
 			`DELETE FROM org_memberships WHERE github_id = ?1 AND (account_id IN (SELECT value FROM json_each(?2))
@@ -149,12 +145,13 @@ export function record(
 		).bind(githubId, answered, now),
 		env.DB.prepare(
 			`INSERT INTO membership_reads (github_id, account_id, read_at, retry_at)
-			SELECT ?1, value, NULL, ?3 FROM json_each(?2) WHERE ?3 IS NOT NULL AND value IN (SELECT github_id FROM accounts)
+			SELECT ?1, value, NULL, ?3 FROM json_each(?2) WHERE value IN (SELECT github_id FROM accounts)
 			ON CONFLICT (github_id, account_id) DO UPDATE SET retry_at = ?3`,
 		).bind(githubId, failed, retryAt),
 		env.DB.prepare(
 			`UPDATE people SET login = coalesce(?2, login),
-				members_at = CASE WHEN NOT EXISTS (${unsettled}) THEN coalesce((${oldest}), ?3) ELSE members_at END
+				members_at = CASE WHEN NOT EXISTS (${unsettled}) THEN max(coalesce((${oldest}), ?3), coalesce(members_at, 0))
+					ELSE members_at END
 			WHERE github_id = ?1`,
 		).bind(githubId, read.login, now),
 		...legacy(env, githubId),
@@ -173,19 +170,21 @@ const oldest = `SELECT MIN(r.read_at) FROM membership_reads r WHERE r.github_id 
 
 /**
  * The statement keeping the person-wide `members_retry_at` and `members_answered` that a Worker one deploy back reads,
- * from `membership_reads`: the latest pending retry, and the installed accounts not in doubt, tagged with it.
+ * from `membership_reads`: the latest pending retry of an installed account, and the accounts whose last answer stands,
+ * tagged with it.
  */
 export function legacy(env: Env, githubId: number): D1PreparedStatement[] {
+	const failing = `FROM membership_reads r WHERE r.github_id = ?1 AND r.retry_at IS NOT NULL
+		AND r.account_id IN (SELECT github_id FROM accounts)
+		AND EXISTS (SELECT 1 FROM installations i WHERE i.account_id = r.account_id)`;
 	return [
 		env.DB.prepare(
 			`UPDATE people SET
-				members_retry_at = (SELECT MAX(r.retry_at) FROM membership_reads r WHERE r.github_id = ?1
-					AND r.account_id IN (SELECT github_id FROM accounts)),
+				members_retry_at = (SELECT MAX(r.retry_at) ${failing}),
 				members_answered = (SELECT json_object('retry', MAX(r.retry_at), 'accounts', json((
-						SELECT json_group_array(a.github_id) FROM accounts a WHERE NOT EXISTS (SELECT 1 FROM membership_reads d
-							WHERE d.github_id = ?1 AND d.account_id = a.github_id AND d.retry_at IS NOT NULL))))
-					FROM membership_reads r WHERE r.github_id = ?1 AND r.account_id IN (SELECT github_id FROM accounts)
-					HAVING MAX(r.retry_at) IS NOT NULL)
+						SELECT json_group_array(s.account_id) FROM membership_reads s WHERE s.github_id = ?1
+							AND s.read_at IS NOT NULL AND s.retry_at IS NULL)))
+					${failing} HAVING MAX(r.retry_at) IS NOT NULL)
 			WHERE github_id = ?1`,
 		).bind(githubId),
 	];

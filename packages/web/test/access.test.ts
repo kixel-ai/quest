@@ -577,7 +577,8 @@ test("an account GitHub cannot read backs off alone, so a step about another acc
 	github.memberships.set("moq-dev/other", "none");
 	const retry = later + auth.ACCESS_RETRY + 1;
 	vi.setSystemTime(retry);
-	expect(await auth.reread(env, IDS.other, retry - 1, retry, [CLOSED])).toBe(false);
+	// A step about moq-dev's stands on its answer that they are not a member, as a transcript read's does.
+	expect(await auth.reread(env, IDS.other, retry - 1, retry, [CLOSED])).toBe(true);
 	expect(asked()).toEqual([moq + 1, kixel + 2]);
 	expect(await auth.reread(env, IDS.other, soon, retry)).toBe(true);
 	expect(asked()).toEqual([moq + 1, kixel + 2]);
@@ -587,6 +588,22 @@ test("an account GitHub cannot read backs off alone, so a step about another acc
 		.bind(IDS.other)
 		.first();
 	expect(person).toEqual({ members_at: soon + 1, members_retry_at: null, members_answered: null });
+});
+
+test("an account that failed since its last answer is asked again once its retry passes, however recent that answer", async () => {
+	const asked = () => github.asked.get("moq-dev/other") ?? 0;
+	const start = NOW + auth.ACCESS_AGE + 1;
+	expect(await auth.reread(env, IDS.other, start - 1, start, [CLOSED])).toBe(true);
+	github.memberships.set("moq-dev/other", "down");
+	expect(await auth.reread(env, IDS.other, start, start + 1, [CLOSED])).toBe(false);
+	const failed = asked();
+	github.memberships.set("moq-dev/other", "none");
+	// Its answer at `start` is newer than this step needs, but the failure since leaves it unsettled.
+	const retry = start + 1 + auth.ACCESS_RETRY;
+	expect(await auth.reread(env, IDS.other, start - 1, retry - 1, [CLOSED])).toBe(false);
+	expect(asked()).toBe(failed);
+	expect(await auth.reread(env, IDS.other, start - 1, retry, [CLOSED])).toBe(true);
+	expect(asked()).toBe(failed + 1);
 });
 
 test("an account GitHub cannot read lists as it stands while the person's membership of it is on record", async () => {
