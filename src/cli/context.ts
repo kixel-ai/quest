@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 
+import nix from "../../assets/context/nix.md";
 import pr from "../../assets/context/pr.md";
 import review from "../../assets/REVIEW.md";
 import rust from "../../assets/context/rust.md";
@@ -25,6 +26,7 @@ export interface ContextPack {
 
 /** Every context pack Quest ships, sorted by name. */
 export const CONTEXT_PACKS: readonly ContextPack[] = [
+	{ name: "nix", description: "Nix dev shells and installing tools", body: nix },
 	{ name: "pr", description: "Pull request hygiene, review records, and culprit attribution", body: pr },
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
 	{ name: "rust", description: "Rust crate conventions, async polls, semver, and testing", body: rust },
@@ -52,6 +54,8 @@ export function contextPacks(names: readonly string[]): string {
 const RUST_EXTS = new Set([".rs"]);
 const TS_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".svelte", ".js", ".jsx", ".mjs", ".cjs"]);
 const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
+const NIX_EXTS = new Set([".nix", ".just"]);
+const JUSTFILES = new Set(["justfile", ".justfile"]);
 
 /** The context packs relevant to a file path being read, created, or edited. */
 function packsForPath(path: string, found: Set<string>): void {
@@ -60,6 +64,7 @@ function packsForPath(path: string, found: Set<string>): void {
 	if (RUST_EXTS.has(ext) || base === "Cargo.toml") found.add("rust");
 	if (TS_EXTS.has(ext) || base === "package.json" || base === "tsconfig.json") found.add("ts");
 	if (UNIFFI_PATH.test(path)) found.add("uniffi");
+	if (NIX_EXTS.has(ext) || JUSTFILES.has(base.toLowerCase())) found.add("nix");
 }
 
 /** File paths targeted by Codex's `apply_patch` command text. */
@@ -72,19 +77,24 @@ function patchPaths(patch: string): string[] {
 	return paths;
 }
 
-/** Whether a shell command interacts with pull requests (`gh pr`, `quest pr|ready|merge|review|start|iterate|status`). */
-function touchesPr(command: string): boolean {
-	for (const argv of shellCommands(command)) {
+/**
+ * The context packs a shell command triggers: `pr` for pull request commands (`gh pr`,
+ * `quest pr|ready|merge|review|start|iterate|status`) and `nix` for `nix` (wrapping or not), `nix-*`, or `just`.
+ */
+function packsForCommand(command: string, found: Set<string>): void {
+	const wrappers = new Set<string>();
+	for (const argv of shellCommands(command, wrappers)) {
 		const [cmd, ...args] = argv;
 		const name = basename(cmd!);
-		if (name === "gh" && args[0] === "pr") return true;
+		if (name === "gh" && args[0] === "pr") found.add("pr");
 		if (
 			name === "quest" &&
 			["pr", "ready", "merge", "review", "start", "iterate", "status"].includes(questCommand(args)[0] ?? "")
 		)
-			return true;
+			found.add("pr");
+		if (name === "nix" || name.startsWith("nix-") || name === "just") found.add("nix");
 	}
-	return false;
+	if (wrappers.has("nix")) found.add("nix");
 }
 
 /** The context pack names triggered by a `PreToolUse` tool call, in canonical order. */
@@ -107,7 +117,7 @@ export function packsForToolCall(tool: string, input: Record<string, unknown>): 
 		}
 		case "Bash": {
 			const command = text("command");
-			if (command !== undefined && touchesPr(command)) found.add("pr");
+			if (command !== undefined) packsForCommand(command, found);
 			break;
 		}
 	}
