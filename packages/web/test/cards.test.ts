@@ -2332,16 +2332,30 @@ async function review(runs: unknown[], outcomes: unknown[] = [], githubId = 1): 
 	await settle();
 }
 
-/** Sets Alice's review allowance on one installation to its hourly limit. */
-async function exhaustReviewBudget(installationId: number, hour: number): Promise<void> {
+/** Sets how much of Alice's 50-point hourly review allowance one installation has used. */
+async function spendReviewBudget(installationId: number, hour: number, points = 50): Promise<void> {
 	const gate = env.INSTALLATION.get(env.INSTALLATION.idFromName(String(installationId)));
 	await runInDurableObject(gate, (_, state) => {
 		state.storage.sql.exec(
 			`INSERT OR REPLACE INTO gate_spend (github_id, resource, hour, points, review_points)
-			VALUES (1, 'core', ?, 50, 50)`,
+			VALUES (1, 'core', ?, ?, ?)`,
 			hour,
+			points,
+			points,
 		);
 	});
+}
+
+/** Another allowed account, with no repositories indexed yet. */
+async function otherInstallation(): Promise<number> {
+	const other = INSTALLATION + 1;
+	github.installations.set(other, { account: "kixel-ai", repositories: new Set(), suspended: false });
+	await env.DB.prepare(
+		"INSERT INTO installations (id, account, account_id, updated_at) VALUES (?, 'kixel-ai', 355263551, 0)",
+	)
+		.bind(other)
+		.run();
+	return other;
 }
 
 describe("posted review rounds", () => {
@@ -2402,7 +2416,7 @@ describe("posted review rounds", () => {
 			vi.setSystemTime(Date.now() + elapsed);
 			const now = Date.now();
 			const hour = Math.floor(now / 3_600_000);
-			await exhaustReviewBudget(INSTALLATION, hour);
+			await spendReviewBudget(INSTALLATION, hour);
 			const listings = github.listings.get("alice");
 			const token = await issue(1, "budget host", now);
 			const response = await SELF.fetch("https://kixel.quest/reviews", {
@@ -2424,20 +2438,50 @@ describe("posted review rounds", () => {
 		async (elapsed) => {
 			const base = repo().commit;
 			const head = await open(1, undefined, { body: () => plain(), attested: false });
-			const other = INSTALLATION + 1;
-			github.installations.set(other, { account: "kixel-ai", repositories: new Set(), suspended: false });
-			await env.DB.prepare(
-				"INSERT INTO installations (id, account, account_id, updated_at) VALUES (?, 'kixel-ai', 355263551, 0)",
-			)
-				.bind(other)
-				.run();
+			const other = await otherInstallation();
 			vi.setSystemTime(Date.now() + elapsed);
-			await exhaustReviewBudget(other, Math.floor(Date.now() / 3_600_000));
+			const hour = Math.floor(Date.now() / 3_600_000);
+			await spendReviewBudget(other, hour);
+			// Leave just enough for the login, membership, and push checks, once each.
+			await spendReviewBudget(INSTALLATION, hour, 47);
 			await review([posted(head, base)]);
 			expect(await cards()).toEqual({ 1: head });
 			expect(await env.DB.prepare("SELECT members_retry_at FROM people WHERE github_id = 1").first()).toEqual({
 				members_retry_at: null,
 			});
+		},
+	);
+
+	test.each([false, true])(
+		"a refused owner returns its delay without a cached membership (expired=%s)",
+		async (expired) => {
+			const other = await otherInstallation();
+			if (expired) {
+				await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
+			}
+			const known = REPO + 1;
+			await env.DB.prepare(
+				`INSERT INTO repositories (id, installation_id, owner, name, default_branch) VALUES (?, ?, 'kixel-ai', 'elsewhere', 'main')`,
+			)
+				.bind(known, other)
+				.run();
+			vi.setSystemTime(Date.now() + (expired ? auth.MEMBERSHIP_GRACE : auth.ACCESS_AGE) + 60_000);
+			const now = Date.now();
+			const hour = Math.floor(now / 3_600_000);
+			await spendReviewBudget(other, hour);
+			const token = await issue(1, "owner budget host", now);
+			for (const repository of ["kixel-ai/elsewhere", "kixel-ai/unknown"]) {
+				const response = await SELF.fetch("https://kixel.quest/reviews", {
+					method: "POST",
+					headers: { Authorization: `Bearer ${token}` },
+					body: JSON.stringify({ runs: [{ ...posted(repo().commit, repo().commit), repository }], outcomes: [] }),
+				});
+				expect(response.status).toBe(503);
+				expect(Number(response.headers.get("Retry-After"))).toBe((hour + 1) * 3600 - Math.floor(now / 1000));
+			}
+			expect(
+				await env.DB.prepare("SELECT 1 FROM org_memberships WHERE github_id = 1 AND account_id = 355263551").first(),
+			).toBeNull();
 		},
 	);
 

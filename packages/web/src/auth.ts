@@ -21,6 +21,11 @@ export const ACCESS_RETRY = 60 * 1000;
  */
 export const MEMBERSHIP_GRACE = 6 * 60 * 60 * 1000;
 
+/** The membership result one review upload shares between bearer and repository authorization. */
+export interface ReviewCheck {
+	result?: ReviewMembership | null;
+}
+
 /** The stored App, with its OAuth credentials opened. */
 export interface App extends github.Client {
 	seedHash: string | null;
@@ -237,10 +242,10 @@ export async function current(
 	githubId: number,
 	membersAt: number | null,
 	now: number,
-	review?: true,
+	review?: ReviewCheck,
 ): Promise<boolean> {
 	if (membersAt !== null && membersAt > now - ACCESS_AGE) return false;
-	await reread(env, githubId, now - ACCESS_AGE, now, [], review);
+	await reread(env, githubId, review ? now - 1 : now - ACCESS_AGE, now, [], review);
 	return true;
 }
 
@@ -256,20 +261,19 @@ export async function reread(
 	after: number,
 	now: number,
 	repositories: number[] = [],
-	review?: true,
+	review?: ReviewCheck,
 ): Promise<boolean> {
-	let refreshed: ReviewMembership | null = null;
 	if (review) {
-		// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
-		const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "reviewMembership">> = tokens(env, githubId);
-		let result: ReviewMembership | null | undefined;
-		try {
-			result = await reader.reviewMembership?.(githubId, after, now);
-		} catch {
-			throw new Unknown();
+		if (review.result === undefined) {
+			// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
+			const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "reviewMembership">> = tokens(env, githubId);
+			try {
+				review.result = await reader.reviewMembership?.(githubId, after, now);
+			} catch {
+				throw new Unknown();
+			}
+			if (review.result === undefined) throw new Unknown();
 		}
-		if (result === undefined) throw new Unknown();
-		refreshed = result;
 	} else {
 		try {
 			await tokens(env, githubId).fresh(githubId, after, now);
@@ -278,6 +282,7 @@ export async function reread(
 			await env.DB.batch(lapse(env, githubId, now));
 		}
 	}
+	const refreshed = review?.result;
 	const at = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
 		.bind(githubId)
 		.first<number | null>("members_at");

@@ -1,6 +1,6 @@
 import type { Role } from "@kixel-ai/quest-core/core";
 import { Access, ELIGIBLE, holds } from "./access";
-import { ACCESS_AGE, current, Unknown } from "./auth";
+import { ACCESS_AGE, current, type ReviewCheck, Unknown } from "./auth";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
 import * as decisionRecords from "./decision-records";
@@ -99,7 +99,7 @@ export async function bearer(
 	env: Env,
 	authorization: string | undefined,
 	now: number,
-	review?: true,
+	review?: ReviewCheck,
 ): Promise<Bearer | null> {
 	const token = /^Bearer ([A-Za-z0-9_-]+)$/.exec(authorization ?? "")?.[1];
 	if (token === undefined) return null;

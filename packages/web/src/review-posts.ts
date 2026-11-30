@@ -1,6 +1,6 @@
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
-import { ACCESS_RETRY, reread, Unknown } from "./auth";
+import { ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
 import type { Api } from "./github";
 import { installationClient } from "./installation";
 import * as raw from "./raw";
@@ -9,6 +9,7 @@ import { repository } from "./repos";
 import { type Context, findingId, KIND, outcomeRound, POST, roundId } from "./rounds";
 import { charged, Refused } from "./spend";
 import type { Query } from "./store";
+import type { ReviewMembership } from "./tokens";
 
 // `POST /reviews`: what `quest review` posts of each run and each finding's outcome, appended to the `posts` stream
 // as sent once it is accepted; `rounds` derives its rows.
@@ -26,7 +27,8 @@ export type Outcome =
  * repository makes its runs governing, and that answer is kept with the post.
  */
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
-	const held = await bearer(env, authorization, now, true);
+	const membership: ReviewCheck = {};
+	const held = await bearer(env, authorization, now, membership);
 	if (held === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	const sender = held.githubId;
 	let upload: ReviewUpload;
@@ -50,12 +52,13 @@ export async function store(env: Env, authorization: string | undefined, body: s
 				now - 1,
 				now,
 				governing.map((row) => row.id),
-				true,
+				membership,
 			))
 		)
 			throw new Unknown();
 		found = await readable(env, sender, names);
 	}
+	await retryForOwners(env, names, membership.result?.refused ?? []);
 	const ids = new Map(found.map((row) => [row.name, row.id]));
 	const unread = names.filter((name) => !ids.has(name));
 	if (unread.length > 0)
@@ -111,6 +114,23 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	}
 	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)] });
 	return done;
+}
+
+/** An owner with an unanswered membership makes the upload retry regardless of which repository name it used. */
+async function retryForOwners(env: Env, names: string[], refused: ReviewMembership["refused"]): Promise<void> {
+	if (refused.length === 0) return;
+	const owners = names.map((name) => name.split("/", 1)[0]);
+	const retryAfter = await env.DB.prepare(
+		`WITH owners AS (SELECT value FROM json_each(?1))
+		SELECT max(json_extract(f.value, '$.retryAfter')) AS delay
+		FROM json_each(?2) f JOIN accounts a ON a.github_id = json_extract(f.value, '$.accountId')
+		WHERE lower(a.login) IN owners OR EXISTS (
+			SELECT 1 FROM installations i WHERE i.account_id = a.github_id AND lower(i.account) IN owners
+		)`,
+	)
+		.bind(JSON.stringify(owners), JSON.stringify(refused))
+		.first<number | null>("delay");
+	if (retryAfter !== null) throw new Unknown(retryAfter);
 }
 
 /** The review's target repositories where the uploader can push, read fresh from their installations. */
