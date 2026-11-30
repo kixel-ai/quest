@@ -600,9 +600,9 @@ describe("worktrees", () => {
 		mkdirSync(lock);
 		writeFileSync(join(lock, "live.json"), JSON.stringify(currentOwner()));
 		expect(() => worktrees.status()).toThrow(`locked by process ${process.pid}`);
-		// Another host's process cannot be checked, so it is assumed to be live.
+		// Another host's process cannot be checked, so its lock fails at once instead of waiting forever.
 		writeFileSync(join(lock, "live.json"), JSON.stringify({ ...deadOwner(), host: "elsewhere" }));
-		expect(() => worktrees.status()).toThrow("on elsewhere");
+		expect(() => worktrees.status()).toThrow(`on another host (elsewhere); remove ${lock}`);
 		writeFileSync(join(lock, "live.json"), JSON.stringify(deadOwner()));
 		expect(worktrees.status().records).toEqual([]);
 		expect(existsSync(lock)).toBe(false);
