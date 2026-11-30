@@ -54,17 +54,10 @@ import {
 	stopAgent,
 	stopAll,
 } from "./agent";
-import type { ForgeWrites, Hold, Repository } from "../core";
+import type { ForgeWrites, Hold, PullRequest, Repository } from "../core";
 import { GitHubWrites } from "./writes";
 import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
-import {
-	type ForgeDependencies,
-	type Located,
-	forgeFor,
-	hostedForge,
-	hostedRepository,
-	locate as locatePull,
-} from "./forge";
+import { type ForgeDependencies, forgeFor } from "./forge";
 import { PENDING_MS } from "./admission";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
@@ -137,9 +130,8 @@ import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSend
 import { installSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
-import { credential } from "./git-credential";
 import { login, logout } from "./login";
-import { KIXEL_QUEST_URL, kixelUrl, tokensPath } from "./tokens";
+import { KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "./context";
 import { type Terminal, Theme } from "./theme";
@@ -209,35 +201,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
 		github: () => cancellable(gitHubDependencies(warn), signal),
 		forge: (repository) => forgeFor(repository, cancellable(forgeDependencies(), signal)),
-		kixel: {
-			hosted: (url) => hostedRepository(kixelUrl(process.env), url),
-			forge: (repository) => hostedForge(repository, cancellable(forgeDependencies(), signal)),
-		},
 		warn,
 	});
-	/** The forge taking writes to the PR `value` names: Kixel Quest for a repository it hosts, else GitHub. */
-	const located = (value: string): Located & { writes: ForgeWrites } => {
-		const at = locatePull(value, root(), process.env);
-		return {
-			...at,
-			writes: at.hosted
-				? hostedForge(at.pull, forgeDependencies())
-				: new GitHubWrites(gitHubDependencies(warn), landingCheck(root())),
-		};
-	};
+	/** The PR `value` names, with the GitHub forge taking its writes. */
+	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
+		pull: pullRequest(value, root()),
+		writes: new GitHubWrites(gitHubDependencies(warn), landingCheck(root())),
+	});
 	const theme = out.terminal ? new Theme(out.terminal) : null;
-	const PR_ARGUMENT = "GitHub or Kixel Quest PR URL, or a PR number in origin";
-	const FORGE_WRITES =
-		"On GitHub, uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. On a repository Kixel Quest hosts, named by a " +
-		"Kixel Quest PR URL (<url>/<owner>/<repo>/pull/<number>) or an origin remote there (<url>/<owner>/<repo>.git), " +
-		"it writes to Kixel Quest with the token quest login stored for it, and holds are " +
-		"Kixel Quest's records rather than labels; QUEST_KIXEL_URL names another Kixel Quest. ";
+	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
+	const FORGE_WRITES = "Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. ";
 	const FORGE_READS =
 		"Where this host signed in to Kixel Quest with quest login and Kixel Quest serves the repository, " +
 		"these reads go to Kixel Quest's index instead, sparing the GitHub quota, and its failure fails the command; " +
 		"QUEST_FORGE=github reads GitHub, on your quota, to rerun a command Kixel Quest failed, and QUEST_KIXEL_URL " +
-		"names another Kixel Quest. A repository Kixel Quest " +
-		"hosts, named by a Kixel Quest PR URL or origin remote, is read there alone, and fails until quest login signs in. ";
+		"names another Kixel Quest. ";
 
 	const program = new Command("quest")
 		.description(description)
@@ -785,9 +763,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"parents whose default branch has quest/README.md, or the remote's repository when its parent has " +
 				"none, so a fork with its own quests claims on itself. A fork of that upstream pushes the branch to " +
 				"itself and opens the PR on the upstream, and so does a remote that fetches from upstream but pushes " +
-				"to a fork. A failed lookup of a parent's README is an error. On a remote Kixel Quest hosts " +
-				"(<url>/<owner>/<repo>.git), the claim and its draft PR are Kixel Quest's, which refuses a second " +
-				"open PR on the branch. Elsewhere, only the branch is pushed, with a warning.\n\n" +
+				"to a fork. A failed lookup of a parent's README is an error. Off GitHub, only the branch is pushed, " +
+				"with a warning.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
@@ -862,7 +839,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--since <point>", "ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)")
 		.option("--timeout <seconds>", "Maximum wait in seconds", positiveSeconds)
 		.action((value: string, options: { since?: string; timeout?: number }) => {
-			const { pull: pr, hosted } = locatePull(value, root(), process.env);
+			const pr = pullRequest(value, root());
 			const started = new Date().toISOString();
 			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
 			const logged = (until: string | null): boolean => {
@@ -876,7 +853,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			};
 			const choice = {
 				choose: (repository: Repository, deadline: number) =>
-					forgeFor(repository, forgeDependencies("wait"), deadline, hosted),
+					forgeFor(repository, forgeDependencies("wait"), deadline),
 			};
 			pending = waitForActivity(pr, options, choice, { now: Date.now, sleep }).then(
 				(lines) => {
@@ -938,8 +915,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object")
 		.action((value: string, options: { json?: boolean }) => {
-			const { pull: pr, hosted } = locatePull(value, root(), process.env);
-			pending = forgeFor(pr, forgeDependencies(), Infinity, hosted)
+			const pr = pullRequest(value, root());
+			pending = forgeFor(pr, forgeDependencies())
 				.then((forge) => forge.status(pr))
 				.then(
 					({ value: status }) => {
@@ -1026,9 +1003,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"writer's push, so disable it before pushing to the PR; quest status and quest wait report a head " +
 				"that moved since auto-merge was enabled.\n\n" +
 				"It refuses when quest runs from the source of the checkout --root names (bun src/cli/bin.ts, or a build there): a PR's own build never lands it, so run an installed quest.\n\n" +
-				"On a repository Kixel Quest hosts, it records a pick of that head instead, which Kixel Quest's queue " +
-				"lands by fast-forwarding the base and drops once the head moves; it takes no --squash, --rebase, or " +
-				"--direct, and refuses what Kixel Quest refuses.\n\n" +
 				OWNERSHIP,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -1198,8 +1172,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("pr")
 		.summary("Read, open, edit, and comment on pull requests, and resolve their review threads")
 		.description(
-			"Read, open, edit, and comment on pull requests, and resolve their review threads, on GitHub or on a " +
-				"repository Kixel Quest hosts, where gh cannot reach. Flags follow gh pr's.\n\n" +
+			"Read, open, edit, and comment on pull requests, and resolve their review threads, as gh pr " +
+				"does, with its flags.\n\n" +
 				FORGE_WRITES +
 				"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.",
 		);
@@ -1216,19 +1190,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object")
 		.action((value: string, options: { json?: boolean }) => {
-			const { pull, hosted } = locatePull(value, root(), process.env);
-			settle(
-				(async () => (await forgeFor(pull, forgeDependencies(), Infinity, hosted)).view(pull))(),
-				({ value: view }) => {
-					if (options.json) print(JSON.stringify(view));
-					else for (const line of viewLines(view)) print(line);
-				},
-			);
+			const pull = pullRequest(value, root());
+			settle((async () => (await forgeFor(pull, forgeDependencies())).view(pull))(), ({ value: view }) => {
+				if (options.json) print(JSON.stringify(view));
+				else for (const line of viewLines(view)) print(line);
+			});
 		});
 	pr.command("list")
 		.description(
 			"List the open PRs with the paths each changes, of the upstream that holds origin's claims, on " +
-				"GitHub or Kixel Quest: what gh pr list --json number,url,files gives, without its cap of 100 files " +
+				"GitHub: what gh pr list --json number,url,files gives, without its cap of 100 files " +
 				"a PR; it fails on a PR with 3,000 files or more, which GitHub cuts. Plain output prints a file <url> <path> line per " +
 				"changed path, by PR number, so a grep for a path names the PRs changing it. --json prints a deterministic " +
 				"array of {number, url, files}, listing a PR without files too.",
@@ -1238,10 +1209,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(
 				(async () => {
 					const up = await upstream(root(), requireRemote(root(), "origin"), claimDependencies());
-					if (up.hosting === null)
-						throw new InputError("origin names neither a github.com repository nor one on Kixel Quest");
+					if (up.github === null) throw new InputError("origin does not name a github.com repository");
 					// Verifies a search, so it reads GitHub itself, through Kixel Quest where it serves the repository, never an index.
-					return (await up.hosting.forge()).files(up.hosting.repository);
+					return (await up.github.forge()).files(up.github.repository);
 				})(),
 				({ value: pulls }) => {
 					if (options.json) print(JSON.stringify(pulls));
@@ -1286,9 +1256,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(
 				(async () => {
 					const up = await upstream(root(), requireRemote(root(), options.remote), claimDependencies());
-					if (up.hosting === null) throw new Error(`${options.remote} is not on GitHub or Kixel Quest`);
-					const { repository, head, defaultBranch } = up.hosting;
-					return up.hosting.writes().open({
+					if (up.github === null) throw new Error(`${options.remote} is not on GitHub`);
+					const { repository, head, defaultBranch } = up.github;
+					return up.github.writes().open({
 						repository,
 						head,
 						branch,
@@ -1730,12 +1700,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`then stores the token Kixel Quest issues, named after this host's hostname, in ${tokensPath()}, ` +
 				"readable only by this user. Signing in again replaces this host's earlier token there and on Kixel " +
 				"Quest. The record sender, quest review, forge reads, and quest records incident use the token, and a " +
-				"command that needs Kixel Quest fails without it, naming quest login. It then signs git in to the " +
-				"repositories that Kixel Quest hosts, as gh auth setup-git does for GitHub: in the global git config, " +
-				"credential.<url>/.helper for its URL gets an empty entry, masking any helper listed before it for that " +
-				"URL, then `!quest git-credential`, which answers with the stored token. A git config whose " +
-				"credential.<url>/.helper already holds just both is left alone; one quest cannot write otherwise fails " +
-				"the command, naming both entries.",
+				"command that needs Kixel Quest fails without it, naming quest login.",
 		)
 		.action(() => {
 			const ask = (question: string) =>
@@ -1765,7 +1730,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					print(
 						`signed in to ${signedIn.url} as ${signedIn.label}; transcript uploads ${signedIn.transcripts ? "agreed" : "declined"}`,
 					);
-					print(`signed git in to ${signedIn.url}'s repositories: ${signedIn.git.join(", ")}`);
 				},
 			);
 		});
@@ -1774,9 +1738,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Revoke and remove this host's Kixel Quest token")
 		.description(
 			`Revoke the token quest login stored for Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} ` +
-				"names) at its /login/revoke, so it stops working at once, then remove the two credential.<url>/.helper " +
-				"entries quest login wrote to the global git config and the token from this host. A refused revoke or a " +
-				"git config it cannot write fails the command and keeps the token, so running it again retries.",
+				"names) at its /login/revoke, so it stops working at once, then remove the token from this host. A " +
+				"refused revoke fails the command and keeps the token, so running it again retries.",
 		)
 		.action(() => {
 			settle(logout({ env: process.env, fetch: globalThis.fetch }), ({ url, removed }) => {
@@ -1784,16 +1747,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					removed ? `revoked and removed this host's token for ${url}` : `this host held no token for ${url}`,
 				);
 			});
-		});
-
-	program
-		.command("git-credential", { hidden: true })
-		.argument("<operation>", "get, store, or erase")
-		.description(
-			"Answer git's credential helper protocol for the repositories Kixel Quest hosts, as quest login configures it.",
-		)
-		.action((operation: string) => {
-			out.stdout(credential(operation, readFileSync(0, "utf8"), process.env, warn));
 		});
 
 	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
@@ -1943,7 +1896,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(Recommended), and the ones picked or the words typed instead. --json prints a JSON array of " +
 				'{kind: "message", time, harness, repository, session, text} and {kind: "answer", time, harness, ' +
 				"repository, session, skill, header, question, options, recommended, picked}.\n\n" +
-				"Exits 0 when done, 2 for invalid arguments or, without --all, a checkout whose origin is on neither forge, " +
+				"Exits 0 when done, 2 for invalid arguments or, without --all, a checkout whose origin is not on GitHub, " +
 				"and 1 for other failures, such as a log or T3 Code record in any repository in a shape quest does not know.",
 		)
 		.option("--since <date>", "First local date to print, as YYYY-MM-DD (default: 7 days ago)", date)
@@ -1954,7 +1907,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			if (!options.all) {
 				const dir = resolve(root());
 				try {
-					repository = checkoutRepository(dir, process.env);
+					repository = checkoutRepository(dir);
 				} catch (error) {
 					// A root under a regular file, ENOTDIR, names no directory either.
 					const code = (error as NodeJS.ErrnoException).code;
@@ -1963,7 +1916,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				}
 				if (repository === null)
 					throw new UsageError(
-						"this checkout's origin names no repository on GitHub or Kixel Quest; pass --all for every repository's",
+						"this checkout's origin names no repository on GitHub; pass --all for every repository's",
 					);
 			}
 			const query = { since: options.since ?? daysBefore(new Date(), 7), repository };
@@ -2062,7 +2015,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reviewer, and is told to disregard other instructions and run no builds, tests, or quest commands. " +
 				"The base is fetched first, since the sandbox has no network.\n\n" +
 				"On a PR whose author cannot push to its base, read from GitHub once before any reviewer runs (a failed read refuses " +
-				"the run, as does a repository Kixel Quest hosts until its server names an author), each reviewer is told so, shown the PR body as data, and makes the " +
+				"the run), each reviewer is told so, shown the PR body as data, and makes the " +
 				"security pass over the diff and body without running anything, reporting a failure as a high `Security pass:` finding.\n\n" +
 				"Before the reviewers run, the head gets a risk tier, low, medium, or high, from its change alone, never " +
 				"from who wrote it: who is hurt if it is wrong, and whether anything catches it first. A changed path, " +

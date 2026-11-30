@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { GitHubDependencies } from "../github/client";
 import { InputError, type PullRequest, type Repository } from "../core";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { diskResponseCache, responseCacheDirectory } from "./response-cache";
 
 /** Accept a GitHub PR URL, or a number in the origin repository. */
@@ -107,24 +107,17 @@ export function remoteRepository(remote: Remote, push = false): { url: string; r
 	return { url, repository: githubRepository(url) };
 }
 
-/** The forge a remote names: Kixel Quest's repository, or GitHub's with the URL that names it. */
-export type RemoteHost =
-	{ forge: "kixel"; repository: Repository } | { forge: "github"; url: string; repository: Repository };
-
 /**
- * The forge `remote`'s fetch URL names, asking `kixel` and then GitHub of its configured URL before the one
- * `insteadOf` rewrites make, so a rewrite to the other forge's mirror never moves its writes there; null for neither.
+ * The github.com repository the checkout at `root`'s `origin` names, or null when it names none or git cannot read `root`.
  */
-export function remoteHost(remote: Remote, kixel: ((url: string) => Repository | null) | null): RemoteHost | null {
-	return urlHost(remote.configured.fetch, kixel) ?? urlHost(remote.used().fetch, kixel);
-}
-
-/** The forge and repository one URL names, Kixel Quest's as `kixel` reads it, or null for neither. */
-export function urlHost(url: string, kixel: ((url: string) => Repository | null) | null): RemoteHost | null {
-	const hosted = kixel?.(url) ?? null;
-	if (hosted !== null) return { forge: "kixel", repository: hosted };
-	const repository = githubRepository(url);
-	return repository === null ? null : { forge: "github", url, repository };
+export function originRepository(root: string): Repository | null {
+	try {
+		const origin = readRemote(root, "origin");
+		return origin === null ? null : remoteRepository(origin).repository;
+	} catch (error) {
+		if (error instanceof GitError) return null;
+		throw error;
+	}
 }
 
 /**

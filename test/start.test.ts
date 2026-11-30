@@ -750,62 +750,29 @@ describe("start on GitHub", () => {
 	});
 });
 
-describe("start on Kixel Quest", () => {
+describe("start on a remote at Kixel Quest", () => {
 	const REMOTE = `${KIXEL}/example/project.git`;
 
-	/** A clone whose origin is on the fake Kixel Quest, reaching a bare repository, with GitHub out of reach. */
-	function hosted(): { bare: string; work: string; kixel: FakeKixelQuest } {
-		const kixel = new FakeKixelQuest();
-		for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
-		stubEnv("GH_TOKEN", "");
-		stubEnv("GITHUB_TOKEN", "");
-		stubGlobal("fetch", kixel.fetch);
-		const bare = upstream();
-		return { bare, work: clone(REMOTE, { [REMOTE]: bare }), kixel };
-	}
-	afterEach(() => {
-		unstubAllEnvs();
-		unstubAllGlobals();
-	});
-
-	test("claims with a draft PR there, refuses a second claim, and releases it", async () => {
-		const { bare, work, kixel } = hosted();
-		const first = await cli("--root", work, "start", ONE);
-		expect(first).toEqual({ code: 0, stdout: `${kixel.url(1)}\n${worktreeOf(work)}\n`, stderr: "" });
-		expect(tip(bare)).toBe(git(work, "rev-parse", BRANCH));
-		const [pull] = kixel.pulls;
-		expect(pull).toMatchObject({ branch: BRANCH, base: "main", draft: true, title: "One" });
-		expect(pull!.body).toBe(`Claims \`${ONE}\`.`);
-
-		const second = await cli("--root", work, "start", ONE);
-		expect(second.code).toBe(3);
-		expect(second.stderr).toContain(`quest: ${ONE} is held by ${kixel.url(1)} (draft, last active`);
-
-		const released = await cli("--root", work, "start", "--release", ONE);
-		expect(released).toEqual({
-			code: 0,
-			stdout: `deleted ${BRANCH}\nclosed ${kixel.url(1)}\n`,
-			stderr: "",
+	// Kixel Quest hosts no repository, so its URL is any other forge's: only the branch is pushed, and Kixel Quest is never asked.
+	test("pushes the claim branch without a PR", async () => {
+		const asked: string[] = [];
+		stubGlobal("fetch", async (input: string | URL | Request) => {
+			asked.push(String(input));
+			throw new Error("asked the network");
 		});
-		expect([tip(bare), pull!.state]).toEqual(["", "closed"]);
-	});
-
-	test("a refused open takes the claim branch back", async () => {
-		const { bare, work, kixel } = hosted();
-		// Kixel Quest refuses an open PR that another claim took in the moment since the held check.
-		kixel.fail = { status: 409, error: "someone claimed it first", call: "open" };
-		const out = await cli("--root", work, "start", ONE);
-		expect(out).toEqual({ code: 3, stdout: "", stderr: "quest: someone claimed it first\n" });
-		expect(tip(bare)).toBe("");
-	});
-
-	test("pr create opens a PR from a pushed branch onto the default branch", async () => {
-		const { work, kixel } = hosted();
-		git(work, "switch", "-q", "-c", "quest-plan/forge");
-		git(work, "push", "-q", "origin", "refs/heads/quest-plan/forge:refs/heads/quest-plan/forge");
-		const out = await cli("--root", work, "pr", "create", "--title", "Plan", "--body", "Why.", "--draft");
-		expect(out).toEqual({ code: 0, stdout: `${kixel.url(1)}\n`, stderr: "" });
-		expect(kixel.pulls[0]).toMatchObject({ branch: "quest-plan/forge", base: "main", title: "Plan", body: "Why." });
+		try {
+			const bare = upstream();
+			const work = clone(REMOTE, { [REMOTE]: bare });
+			expect(await cli("--root", work, "start", ONE)).toEqual({
+				code: 0,
+				stdout: `${BRANCH}\n${worktreeOf(work)}\n`,
+				stderr: "quest: origin is not on GitHub, so the claim branch was pushed without a PR\n",
+			});
+			expect(tip(bare)).toBe(git(work, "rev-parse", BRANCH));
+			expect(asked).toEqual([]);
+		} finally {
+			unstubAllGlobals();
+		}
 	});
 });
 
@@ -936,7 +903,7 @@ describe("start on another forge", () => {
 		expect(first).toEqual({
 			code: 0,
 			stdout: `${BRANCH}\n${worktreeOf(work)}\n`,
-			stderr: "quest: origin is not on GitHub or Kixel Quest, so the claim branch was pushed without a PR\n",
+			stderr: "quest: origin is not on GitHub, so the claim branch was pushed without a PR\n",
 		});
 		expect(tip(bare)).not.toBe("");
 
@@ -1015,7 +982,7 @@ describe("start on another forge", () => {
 			code: 0,
 			stdout: "0\tquest/m0/epic/three.md\n",
 			stderr:
-				"quest: origin is not on GitHub or Kixel Quest, so only its branches were checked for claims\n" +
+				"quest: origin is not on GitHub, so only its branches were checked for claims\n" +
 				`quest: skipped ${ONE}: held by branch ${BRANCH}, with no open PR\n`,
 		});
 		expect((await cli("--root", work, "unblocked", "--unclaimed", "--remote", "nope")).stderr).toBe(
@@ -1037,7 +1004,7 @@ describe("start on another forge", () => {
 		expect(await cli("--root", behind, "unblocked", "--unclaimed")).toEqual({
 			code: 0,
 			stdout: "0\tquest/m0/epic/two.md\n",
-			stderr: "quest: origin is not on GitHub or Kixel Quest, so only its branches were checked for claims\n",
+			stderr: "quest: origin is not on GitHub, so only its branches were checked for claims\n",
 		});
 		const finished = await cli("--root", behind, "start", ONE);
 		expect(finished.code).toBe(3);
@@ -1105,7 +1072,7 @@ test("openDrafts skips drafts with a warning when GitHub cannot be read", async 
 	expect(await openDrafts(work, "nope", offline)).toEqual([]);
 	expect(warnings).toEqual([
 		"draft PRs were skipped: set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login",
-		"origin is not on GitHub or Kixel Quest, so draft PRs were skipped",
+		"origin is not on GitHub, so draft PRs were skipped",
 		"no nope remote, so draft PRs were skipped",
 	]);
 });

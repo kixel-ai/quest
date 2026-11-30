@@ -1,16 +1,12 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
-import { hostedForge } from "../src/cli/forge";
-import { HELPER, credential, helperKey } from "../src/cli/git-credential";
 import { type LoginDependencies, TRANSCRIPTS_QUESTION, login, logout } from "../src/cli/login";
-import { kixelPath, kixelUrl, tokenFor, tokensPath } from "../src/cli/tokens";
+import { kixelUrl, tokenFor, tokensPath } from "../src/cli/tokens";
 import { tempDir } from "./fixture";
-import { FakeLogin, KIXEL, REPOSITORY, writeTokens } from "./kixel-fakes";
+import { FakeLogin, KIXEL, writeTokens } from "./kixel-fakes";
 
 /** A host about to sign in to the fake, answering `answer` to the transcripts question, approved after `pending` polls. */
 function host(server: FakeLogin, answer: string | null = "n", env: NodeJS.ProcessEnv = user(), pending = 2) {
@@ -38,14 +34,12 @@ function host(server: FakeLogin, answer: string | null = "n", env: NodeJS.Proces
 /** Logs `env`'s user out against `server`, which holds its token's revocation. */
 const signOut = (env: NodeJS.ProcessEnv, server = new FakeLogin()) => logout({ env, fetch: server.fetch });
 
-/** A user signing in to the fake, with a global git config of their own and none of the caller's environment. */
+/** A user signing in to the fake, with none of the caller's environment. */
 const user = (): NodeJS.ProcessEnv => {
 	const home = tempDir();
 	return {
 		PATH: process.env.PATH,
 		XDG_CONFIG_HOME: join(home, ".config"),
-		GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
-		GIT_CONFIG_NOSYSTEM: "1",
 		QUEST_KIXEL_URL: KIXEL,
 	};
 };
@@ -57,7 +51,6 @@ test("an approved code stores a token named after the host", async () => {
 		url: KIXEL,
 		label: "workstation",
 		transcripts: false,
-		git: [`${helperKey(KIXEL)} = ""`, `${helperKey(KIXEL)} = ${HELPER}`],
 	});
 	expect(asked).toEqual([TRANSCRIPTS_QUESTION]);
 	expect(server.labels).toEqual(["workstation"]);
@@ -144,10 +137,6 @@ test("logout revokes the token, then removes it, after which a command needing K
 	expect(await signOut(env)).toEqual({ url: KIXEL, removed: true });
 	expect(tokenFor(KIXEL, env)).toBeNull();
 	expect(tokenFor("https://kixel.quest", env)).toBe("theirs");
-	const deps = { env, fetch, now: () => 0, sleep: async () => {}, github: () => ({}) as never, warn: () => {} };
-	expect(() => hostedForge(REPOSITORY, deps)).toThrow(
-		`Kixel Quest hosts example/project, but this host is not signed in to ${KIXEL}; run \`quest login\``,
-	);
 	expect(await signOut(env)).toEqual({ url: KIXEL, removed: false });
 	expect((await signOut({ ...env, QUEST_KIXEL_URL: "https://kixel.quest" })).removed).toBe(true);
 	expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({});
@@ -163,16 +152,14 @@ test("logout revokes the host's token at Kixel Quest, and a host holding none re
 	expect(server.revoked).toEqual(["issued-1"]);
 });
 
-test("a refused revoke fails logout, keeping the token and git's sign-in, and running it again retries", async () => {
+test("a refused revoke fails logout, keeping the token, and running it again retries", async () => {
 	const env = user();
 	const server = new FakeLogin();
 	await login(host(server, "n", env).deps);
-	const config = readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8");
 	const before = readFileSync(tokensPath(env), "utf8");
 	server.refuseRevoke = 503;
 	await expect(signOut(env, server)).rejects.toThrow(`${KIXEL}/login/revoke answered HTTP 503: server_error`);
 	expect(readFileSync(tokensPath(env), "utf8")).toBe(before);
-	expect(readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8")).toBe(config);
 	expect(server.revoked).toEqual([]);
 	// An unreachable Kixel Quest fails the same way.
 	const unreachable = (async () => {
@@ -199,7 +186,6 @@ test("a sign-in saved while logout revokes survives it, and running logout again
 	}) as typeof fetch;
 	await expect(logout({ env, fetch: racing })).rejects.toThrow(`signed in to ${KIXEL} again while logging out`);
 	expect(tokenFor(KIXEL, env)).toBe("replacement");
-	expect(readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8")).toContain(HELPER);
 	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true });
 	expect(server.revoked).toEqual(["issued-1", "replacement"]);
 });
@@ -235,122 +221,8 @@ test("a malformed sign-ins file fails, naming it", () => {
 	}
 });
 
-const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
-const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
-
-/** What `git credential fill` answers for `url` as `env`'s user, with this checkout's quest on PATH. */
-function fill(env: NodeJS.ProcessEnv, url: string) {
-	const tools = tempDir();
-	writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
-	chmodSync(join(tools, "quest"), 0o755);
-	const { protocol, host } = new URL(url);
-	return spawnSync("git", ["credential", "fill"], {
-		encoding: "utf8",
-		input: `protocol=${protocol.slice(0, -1)}\nhost=${host}\n\n`,
-		env: { ...env, PATH: `${tools}${delimiter}${env.PATH}`, GIT_TERMINAL_PROMPT: "0" },
-	});
-}
-
-describe.skipIf(process.platform === "win32")("git's sign-in", () => {
-	test("login answers git for its Kixel Quest alone, and logout leaves the config as before", async () => {
-		const env = user();
-		// The person's own helpers, global and for this URL, which the empty entry masks without deleting.
-		const before = `[credential]\n\thelper = cache\n[credential "${KIXEL}"]\n\thelper = osxkeychain\n[user]\n\tname = Someone\n`;
-		writeFileSync(env.GIT_CONFIG_GLOBAL!, before);
-		await login(host(new FakeLogin(), "n", env).deps);
-		const answered = fill(env, `${KIXEL}/example/project.git`);
-		expect(answered.stdout, answered.stderr).toBe(
-			"protocol=http\nhost=localhost:8787\nusername=quest\npassword=issued-1\n",
-		);
-		// Quest's helper is configured for this URL alone, so another host is not answered.
-		expect(fill(env, "https://example.com/other.git").stdout).not.toContain("password=");
-		// Signing in again adds no entries, and the helper reads the token on every call.
-		await login(host(new FakeLogin(), "n", env).deps);
-		expect(readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8").match(/helper = !quest/g)).toHaveLength(1);
-		writeTokens(env, { [KIXEL]: "rotated" });
-		expect(fill(env, KIXEL).stdout).toContain("password=rotated\n");
-		expect((await signOut(env)).removed).toBe(true);
-		expect(readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8")).toBe(before);
-		const signedOut = fill(env, KIXEL);
-		expect(signedOut.stdout).not.toContain("password=");
-		expect((await signOut(env)).removed).toBe(false);
-	});
-
-	test("a git config quest cannot write fails login, naming the entries, and one declaring them already passes", async () => {
-		const env = user();
-		const entries = `${helperKey(KIXEL)} = "", ${helperKey(KIXEL)} = ${HELPER}`;
-		const home = dirname(env.GIT_CONFIG_GLOBAL!);
-		env.GIT_CONFIG_GLOBAL = join(home, "missing", ".gitconfig");
-		await expect(login(host(new FakeLogin(), "n", env).deps)).rejects.toThrow(
-			`could not write git's global credential entries for ${KIXEL} (${entries})`,
-		);
-		// Logout finds none of quest's entries, so it writes nothing and removes the token.
-		expect((await signOut(env)).removed).toBe(true);
-		// A read-only config declaring the entries, as home-manager links into place.
-		const declared = join(home, "declared");
-		mkdirSync(declared);
-		env.GIT_CONFIG_GLOBAL = join(declared, ".gitconfig");
-		writeFileSync(env.GIT_CONFIG_GLOBAL, `[credential "${KIXEL}/"]\n\thelper =\n\thelper = ${HELPER}\n`);
-		chmodSync(declared, 0o555);
-		try {
-			await login(host(new FakeLogin(), "n", env).deps);
-			expect(fill(env, KIXEL).stdout).toContain("password=issued-1\n");
-			await expect(signOut(env)).rejects.toThrow(
-				`could not remove git's global credential entries for ${KIXEL} (${entries})`,
-			);
-			expect(tokenFor(KIXEL, env)).toBe("issued-1");
-		} finally {
-			chmodSync(declared, 0o755);
-		}
-	});
-
-	test("login and logout leave every helper the person listed for the URL where it was", async () => {
-		const env = user();
-		// An empty reset, an escaped multi-line helper, and URL sections on either side of a global one.
-		const before =
-			`[credential "${KIXEL}"]\n\thelper = \n\thelper = "!f() { echo; }\\nf"\n` +
-			`[credential]\n\thelper = store\n[credential "${KIXEL}"]\n\thelper = cache\n`;
-		writeFileSync(env.GIT_CONFIG_GLOBAL!, before);
-		expect((await signOut(env)).removed).toBe(false);
-		expect(readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8")).toBe(before);
-		await login(host(new FakeLogin(), "n", env).deps);
-		await login(host(new FakeLogin(), "n", env).deps);
-		expect(readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8")).toBe(
-			`${before}[credential "${KIXEL}/"]\n\thelper = \n\thelper = ${HELPER}\n`,
-		);
-		expect(fill(env, KIXEL).stdout).toContain("password=issued-1\n");
-		expect((await signOut(env)).removed).toBe(true);
-		expect(readFileSync(env.GIT_CONFIG_GLOBAL!, "utf8")).toBe(before);
-	});
-});
-
-test("the helper answers only get, and without a token tells git to stop, naming quest login", () => {
-	const env = user();
-	writeTokens(env, { [KIXEL]: "mine" });
-	const warned: string[] = [];
-	const request = "protocol=http\nhost=localhost:8787\npath=example/project.git\n\n";
-	expect(credential("get", request, env, (line) => warned.push(line))).toBe("username=quest\npassword=mine\n");
-	expect(credential("store", `${request}username=quest\npassword=mine\n`, env, () => {})).toBe("");
-	expect(credential("erase", request, env, () => {})).toBe("");
-	const written = "protocol=http\nhost=LOCALHOST:8787\n\n";
-	expect(credential("get", written, env, () => {})).toBe("username=quest\npassword=mine\n");
-	writeTokens(env, { "https://kixel.quest": "theirs", [KIXEL]: "mine" });
-	expect(credential("get", "protocol=https\nhost=kixel.quest:443\n", env, () => {})).toBe(
-		"username=quest\npassword=theirs\n",
-	);
-	writeTokens(env, { [KIXEL]: "mine" });
-	expect(credential("get", "protocol=https\nhost=kixel.quest\n", env, (line) => warned.push(line))).toBe("quit=1\n");
-	expect(warned).toEqual(["this host is not signed in to https://kixel.quest; run `quest login`"]);
-	writeTokens(env, { [KIXEL]: "two\nlines" });
-	expect(credential("get", request, env, (line) => warned.push(line))).toBe("quit=1\n");
-	expect(warned.at(-1)).toBe(`the token this host holds for ${KIXEL} is not one line; run \`quest login\``);
-});
-
-test("a Kixel Quest URL is its origin, as git names it", () => {
+test("a Kixel Quest URL is its origin", () => {
 	expect(kixelUrl({ QUEST_KIXEL_URL: "https://Kixel.Quest:443/" })).toBe("https://kixel.quest");
 	expect(kixelUrl({ QUEST_KIXEL_URL: "http://localhost:8787" })).toBe(KIXEL);
 	expect(() => kixelUrl({ QUEST_KIXEL_URL: "https://kixel.quest/prefix" })).toThrow("is not an origin");
-	expect(kixelPath("https://Kixel.Quest:443/o/r/pull/1?x#y", "https://kixel.quest")).toBe("o/r/pull/1?x#y");
-	expect(kixelPath("https://kixel.quest.example/o/r", "https://kixel.quest")).toBeNull();
-	expect(kixelPath("o/r", "https://kixel.quest")).toBeNull();
 });

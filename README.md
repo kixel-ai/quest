@@ -693,7 +693,6 @@ Upload this host's agent transcripts with its session records? A transcript hold
 Open https://kixel.quest/login, sign in with GitHub, and enter the code BCDF-GHJK.
 Waiting for its approval; the code expires in 10 minutes.
 signed in to https://kixel.quest as workstation; transcript uploads declined
-signed git in to https://kixel.quest's repositories: credential.https://kixel.quest/.helper = "", credential.https://kixel.quest/.helper = !quest git-credential
 ```
 
 Kixel Quest issues the host a token named after its hostname, which `quest`
@@ -709,25 +708,9 @@ Signing in again and answering no stops uploads, and so does Kixel Quest
 answering 403, as after turning transcripts off on its Tokens page, until the
 next `quest login`.
 Signing in again replaces the host's token.
-`quest login` also signs git in to the repositories Kixel Quest hosts, as
-`gh auth setup-git` does for GitHub: it writes two `credential.<url>/.helper`
-entries to the global git config for that Kixel Quest's URL alone, an empty one
-that masks any helper listed before it for that URL, such as `osxkeychain`,
-without deleting it, then `!quest git-credential`. That hidden command answers
-git with user `quest` and the token in `login.json`, read on every call, so
-signing in again rotates it; without a token it names `quest login` and git
-fails. Git finds `quest` on `PATH`, so an upgrade keeps working. A helper
-listed after quest's, such as a global `credential.helper` defined later in the
-file, still runs and may store the token. A global git config quest cannot
-write, such as one home-manager manages, fails the command naming both entries,
-to declare there instead; one that already holds just them is left alone.
-Git matches `<url>/` to the same remotes as `<url>`, but as a key of quest's
-own, so a helper the person lists under `<url>` is never moved or removed.
 `quest logout` revokes the token at Kixel Quest, so it stops working at once,
-then removes those two entries, failing on a config it cannot write while they
-are there, then the token from the host; a refused revoke fails it and keeps the
-token and the entries, so running it again retries. `QUEST_KIXEL_URL` must be a bare origin,
-since git's credential requests name only the protocol and host. A
+then removes it from the host; a refused revoke fails it and keeps the token,
+so running it again retries. `QUEST_KIXEL_URL` must be a bare origin. A
 `records.json` beside it, where earlier versions read a pasted token, is moved
 into `login.json` on the first read, uploading no transcripts.
 
@@ -752,7 +735,7 @@ person's own token, so they are made in their name.
 Its read API lives under `/forge`, with the token as a bearer token:
 `GET /forge` answers `{"login", "repositories"}`, the person the token names
 and the lowercase `owner/repo` of each repository served to them, and
-`POST /forge/<read>` takes one of `status`, `pulls`, `updated` (a hosted repository's recently updated PRs, which only Kixel Quest answers), `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
+`POST /forge/<read>` takes one of `status`, `pulls`, `updated` (a repository's recently updated PRs, which only Kixel Quest answers), `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
 answers `{"value", "asOf"}`, the read's value and the time of the newest
 webhook behind it. Kixel Quest and a repository's pinned `quest` may each be
 newer than the other, so a client ignores answer fields it does not know and
@@ -767,26 +750,11 @@ status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
 `{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it.
 
-### Work on a repository Kixel Quest hosts
+### Work on pull requests with `quest pr`
 
-A repository can move off GitHub with Kixel Quest as its whole forge. Its
-remote is then a Kixel Quest URL, `https://kixel.quest/<owner>/<repo>.git`,
-and its PRs are `https://kixel.quest/<owner>/<repo>/pull/<number>`; that alone
-tells `quest` the repository lives there, so every read and write goes to
-Kixel Quest, with the token `quest login` stored for it, and never to GitHub;
-without one, they fail naming `quest login`. Git's own `clone`, `fetch`, and
-`push` there use the same token through the credential helper `quest login`
-configures.
-`QUEST_FORGE=github` cannot reach such a repository, and a failure there names
-no override. `quest start` claims with a draft PR there, `quest iterate`,
-`ready`, and `release` take and give back holds that Kixel Quest records rather
-than labels, and `quest merge --land <sha>` records a pick of that head, which
-Kixel Quest's queue lands by fast-forwarding the base and drops once the head
-moves, so it takes no `--squash`, `--rebase`, or `--direct`. `quest review`
-records its rounds in the PR body there too.
-
-Where `gh` cannot reach, `quest pr` reads, opens, edits, and comments on PRs
-and resolves review threads, with `gh pr`'s flags; it works on GitHub too.
+`quest pr` reads, opens, edits, and comments on PRs and resolves review
+threads, with `gh pr`'s flags. It takes a GitHub PR URL or a PR number in
+`origin`, which must be on GitHub, and writes to GitHub as `gh` does.
 `quest pr view` prints a PR's body, comments, reviews, and every review thread
 with its comments, read from the forge itself rather than an index:
 
@@ -806,13 +774,7 @@ changes, so a search for a path names the PRs changing it, and `--json` prints
 at 100. It fails on a PR of 3,000 files or more, GitHub's REST limit, rather
 than print a possibly incomplete list.
 
-Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`. The
-writes are `POST /forge/<write>`, beside the reads: `open`, `close`,
-`edit`, `comment`, `resolve`, `hold`, `ready`, `release`, and `pick`, each
-answering `{"value", "asOf"}` with `asOf` null. A 409 with `{"error"}` refuses
-the write as things stand, such as a PR another session holds, a second open
-PR on a claimed quest branch, or a pick of a head that moved, and `quest`
-reports it as a refusal; a 400 refuses a malformed argument as a usage error.
+Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types and
 parsers, and the CLI's `GitHubWrites` makes the same writes to GitHub.
 
@@ -909,9 +871,7 @@ GitHub keeps auto-merge across a writer's push, so disable it before pushing
 to the PR; `quest status` and `quest wait` report a head that moved since.
 The commands accept the same PR argument and authentication as
 `quest wait`, and exit 0 when done, 3 when refused, 2 for invalid arguments,
-and 1 for other failures. On a repository
-[Kixel Quest hosts](#work-on-a-repository-kixel-quest-hosts), they write there
-instead.
+and 1 for other failures.
 
 This repository lands through GitHub's merge queue. Its required `Queue` check
 passes a merge group only when the group's build, `just check` and `just test`
@@ -2077,7 +2037,7 @@ names it on an `explored` line. A branch with no PR yet draws none.
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push, as for a repository Kixel Quest hosts until its server sends the `author` line; a PR's own build,
+reviewer runs when the forge cannot say whether the author can push; a PR's own build,
 which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model
@@ -2934,8 +2894,7 @@ $ quest messages --since 2026-11-10
 ```
 
 Each message shows its time, harness, repository (the checkout's `origin` on
-GitHub as `owner/name`, or on Kixel Quest as `<host>/owner/name`, compared
-without case, else its
+GitHub as `owner/name`, compared without case, else its
 directory; a removed worktree under a checkout's `.worktrees/` or
 `.claude/worktrees/` takes that checkout's, one T3 Code removed takes its
 project's; a Codex session takes the origin Codex recorded unless that is
@@ -3330,13 +3289,6 @@ as the reason:
   workspace whose `.config/nextest.toml` kills hung tests with
   `terminate-after`, since plain `cargo test` skips it, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- in a checkout whose origin is on [Kixel Quest](#work-on-a-repository-kixel-quest-hosts),
-  a `gh pr` or `gh api` call aimed at that repository, which `gh` cannot reach:
-  one naming no repository, through `--repo`, `GH_REPO`, a PR URL, or an
-  endpoint's `repos/<owner>/<repo>`, or naming that one by its owner and name
-  or on Kixel Quest; a URL or host elsewhere, such as github.com, names
-  another repository. The reason names the `quest` command to run, such as
-  `quest pr view`;
 - a question dialog, Claude Code's `AskUserQuestion` or Codex's
   `request_user_input`, with a question of two or more options none of which
   ends with `(Recommended)`.
