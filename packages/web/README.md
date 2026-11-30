@@ -11,7 +11,7 @@ which `gh api repos/OWNER/REPO --jq .id` prints. Administrators can change or
 release an unused reservation before the repository acquires it. See the Worker's
 `/llms.txt` for the short URL patterns, formats, and CLI commands.
 
-Each host's `quest` sends its agent sessions' records to `/records` with the token `quest login` keeps, for the benchmark the factory reports. A record's host is the label of the token that sent it, which `quest login` sets to the machine's name, and a session `quest` started carries its routing decision: the quest size, the model it ran with its A/B arm, and each ranked model it passed over and why. Each host also posts to `/heartbeats` every hour the sessions it saw end since its last, once their records' uploads were answered, so the factory page flags a host whose heartbeat went quiet or that names a session no record matches. `POST /login/revoke` with `{"token": "..."}` revokes that token, answering 200 whether or not it was still issued, as RFC 7009 does, so a retried logout succeeds; the token is its own authorization. Members of a repository's account post its sessions and breakages; a 200 names what it left out in `refused`, and an upload of breakages alone, none of them taken, is a 409. Membership is read from GitHub (`GET /orgs/{org}/memberships/{login}`, which needs the App's `Members: read` permission) when someone signs in and again once it is 15 minutes old; while GitHub cannot say, what was last read stands for 6 hours, then ends, and a token whose holder has no membership on record and no recent read is answered 503 with `Retry-After`, never 401, so `quest` asks again. `/quota` takes a host's samples of its person's GitHub token, REST and GraphQL, as `GET /rate_limit` (which costs no quota) reports them (`{"host", "at", "samples": [{"resource", "limit", "used", "reset"}]}`, `at` the epoch seconds it sampled, within the last week): one row a person, host, resource, and hour of `at`, from any member of an allowed account. Admins see them on the factory page beside each installation's own, against their limits. The CLI samples and uploads them during its scheduled quota check.
+Each host's `quest` sends its agent sessions' records to `/records` with the token `quest login` keeps, for the benchmark the factory reports. A record's host is the label of the token that sent it, which `quest login` sets to the machine's name, and a session `quest` started carries its routing decision: the quest size, the model it ran with its A/B arm, and each ranked model it passed over and why. Each host also posts to `/heartbeats` every hour the sessions it saw end since its last, once their records' uploads were answered, so the factory page flags a host whose heartbeat went quiet or that names a session no record matches. `POST /login/revoke` with `{"token": "..."}` revokes that token, answering 200 whether or not it was still issued, as RFC 7009 does, so a retried logout succeeds; the token is its own authorization. Members of a repository's account post its sessions and breakages; a 200 names what it left out in `refused`, and an upload of breakages alone, none of them taken, is a 409. Membership is read from GitHub (`GET /orgs/{org}/memberships/{login}`, which needs the App's `Members: read` permission) when someone signs in and again once it is 15 minutes old; while GitHub cannot say, what was last read stands for 6 hours, then ends, and a token whose holder has no membership on record and no recent read is answered 503 with `Retry-After`, never 401, so `quest` asks again. `/quota` takes a host's samples of its person's GitHub token, REST and GraphQL, as `GET /rate_limit` (which costs no quota) reports them (`{"host", "at", "samples": [{"resource", "limit", "used", "reset"}]}`, `at` the epoch seconds it sampled, within the last week): one row a person, host, resource, and hour of `at`, from any member of an allowed account. Admins see them on the factory page beside each installation's own, against their limits. The CLI samples and uploads them during its scheduled quota check. The same bearer token authorizes `PUT /quota` with `{"host", "at", "samples": [], "requests"}`. The optional `requests` field is a whole number from 0 through 4,294,967,295 and refers to the UTC clock hour before `at`. A positive count can include `partial: true` when coverage started partway through that hour. The Worker stores it once per person, the host named on the sign-in token, and hour. The factory displays it even when GitHub failed to report account headroom.
 
 `POST /reviews` stores review telemetry from organization members. To let a run govern unattended merges, the Worker checks the sender's push access to that repository through GitHub when the upload arrives. When GitHub cannot confirm access, the upload returns 503 with `Retry-After`.
 
@@ -78,7 +78,9 @@ CI writes with its GitHub Actions OIDC token, minted with `id-token: write` for 
 
 The B2 keys (`NIX_B2_{PUBLIC_RELEASE,PUBLIC_CI,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and both caches' secret keys (`NIX_SIGNING_KEY_{PUBLIC,PRIVATE}`) are Worker secrets, which a deploy requires.
 
-From the workspace root, `nix develop` provides the tools. Run `just install`, then `just web-check` to typecheck, lint, and run the tests [affected by the branch](scripts/route.ts). `just web-check --all` runs the full Worker suite, and `just test` runs both the CLI and Worker suites. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
+From the workspace root, `nix develop` provides the tools. Run `just install`, then `just check` to typecheck, lint, compare Durable Object RPC across versions, and run the Worker suites affected by the branch. Use `just check --all` to select every check or `just check <base>` to select checks against a different base. To select every check and compare RPC against another ref locally, use `QUEST_LAND_BASE=<ref> just check --all`. The gate tasks in [quest.toml](../../quest.toml) reuse passing results for identical inputs and regenerate the Worker assets and types as needed.
+
+`just test` covers the CLI and Worker suites. The Worker gate runs the Node unit tests in `test/unit/`, the integration suite, and the runtime contract tests in `test/workers/` as separate tasks. The integration and contract suites currently both use workerd. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
 
 ## mbx cache
 
@@ -112,9 +114,9 @@ The Worker mints each key with `MBX_B2_KEY{_ID,}` (`mbx-public-mint`), a Worker 
 
 ## Production deployment
 
-Run `just deploy` from the workspace root only on the authorized deployment
-runner. The production GitHub Actions environment supplies
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
+Run `just deploy` from the workspace root only through the deploy workflow,
+which runs on a fresh GitHub-hosted runner. The production GitHub Actions
+environment supplies `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
 `CLOUDFLARE_D1_DATABASE_ID`, and `CLOUDFLARE_RAW_BUCKET`. Deployment reuses
 the existing Worker, D1 database, and R2 bucket. The checked-in Wrangler
 config supplies local resource placeholders.
@@ -137,7 +139,7 @@ Worker and applying D1 migrations.
 2. Install the locked dependencies and generate Worker types in both
    checkouts. Run `bun scripts/assets.ts` and
    `node node_modules/wrangler/bin/wrangler.js types --strict-vars=false` in
-   the old Worker directory. Run `just web-check --no-tests` from the public
+   the old Worker directory. Run `just check --all` from the public
    workspace root. Compare the generated Durable
    Object bindings and the implementations and public method signatures of
    their exported classes, accounting for workspace import paths and

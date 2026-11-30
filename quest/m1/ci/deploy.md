@@ -9,7 +9,7 @@ When a repository's protected release ref advances (the `release` branch its `qu
 - Standardized post-deploy smoke verification (failing the deploy loudly if the live smoke check fails) and automatic filing of a `quest/m0/` quest on deploy failure.
 - Public repositories' releases and deploys, and npm OIDC trusted publishing anywhere, stay on GitHub-hosted runners in protected environments, with Kixel Quest triggering and tracking them the same way.
 
-This replaces repo-specific deploy runners such as `kixel-quest-deploy` and automates currently manual deploys (`hang.live`, `moq.dev`, on GitHub's runners as public repositories).
+This automates currently manual deploys (`hang.live`, `moq.dev`, on GitHub's runners as public repositories).
 
 ## Plan
 

@@ -25,9 +25,9 @@ const sample = (resource: string, used: number, extra: Partial<Record<string, un
 });
 
 /** Posts an upload as `quest`'s sender does, sampled now unless it says when. */
-const send = (token: string, upload: Record<string, unknown>) =>
+const send = (token: string, upload: Record<string, unknown>, method = "POST") =>
 	SELF.fetch(`${ORIGIN}/quota`, {
-		method: "POST",
+		method,
 		body: JSON.stringify({ at: Date.now() / 1000, ...upload }),
 		headers: { Authorization: `Bearer ${token}` },
 	});
@@ -53,6 +53,7 @@ beforeEach(async () => {
 	await env.DB.batch(
 		[
 			"github_samples",
+			"github_request_counts",
 			"github_windows",
 			"github_graphql_windows",
 			"github_spend",
@@ -165,6 +166,7 @@ test("an upload that is malformed, or sent with a token never issued, stores not
 	await refused({ host: "fedora\nlaptop", samples: [sample("core", 1)] });
 	await refused({ host: "x".repeat(101), samples: [sample("core", 1)] });
 	await refused({ host: "fedora", samples: [sample("core", 1)], extra: 1 });
+	expect((await send(token, { host: "fedora", samples: [], requests: -1 }, "PUT")).status).toBe(400);
 	// When it was sampled: present, whole, in the last week, and not ahead of the clock; a window resets within an hour of it.
 	await refused({ host: "fedora", at: undefined, samples: [sample("core", 1)] });
 	await refused({ host: "fedora", at: "now", samples: [sample("core", 1)] });
@@ -185,6 +187,56 @@ test("an upload that is malformed, or sent with a token never issued, stores not
 		headers: { Authorization: `Bearer ${token}` },
 	});
 	expect(huge.status).toBe(413);
+});
+
+test("the factory shows two hosts' request counts beside shared headroom and accepts an older sender", async () => {
+	const fedora = await issue(BOB, "fedora", NOW);
+	const laptop = await issue(BOB, "laptop", NOW);
+	const old = await issue(BOB, "older-cli", NOW);
+	const accountSample = { samples: [sample("core", 120), sample("graphql", 35)] };
+	for (const [token, host] of [
+		[fedora, "fedora"],
+		[laptop, "laptop"],
+		[old, "older-cli"],
+	] as const) {
+		expect((await send(token, { host, ...accountSample })).status).toBe(200);
+	}
+	for (const [token, host, count, at, partial] of [
+		[fedora, "fedora", 87, NOW],
+		[laptop, "laptop", 0, NOW],
+		[fedora, "claimed-name", 12, NOW],
+		[fedora, "fedora", 99, NOW, true],
+		[fedora, "fedora", 31, NOW - HOUR, true],
+	] as const) {
+		expect((await send(token, { host, at: at / 1000, samples: [], requests: count, partial }, "PUT")).status).toBe(200);
+	}
+	const quotas = await quota.series(env, NOW, 1);
+	expect(quotas.series.filter((s) => s.resource === "core").map((s) => [s.subject, s.latest.used])).toEqual([
+		["bob on fedora", 120],
+		["bob on laptop", 120],
+		["bob on older-cli", 120],
+	]);
+	expect(quotas.requests).toEqual([
+		{
+			subject: "bob on fedora",
+			points: [
+				{ at: NOW - HOUR, requests: 87, partial: false },
+				{ at: NOW - 2 * HOUR, requests: 31, partial: true },
+			],
+		},
+		{ subject: "bob on laptop", points: [{ at: NOW - HOUR, requests: 0, partial: false }] },
+	]);
+	const admin = new Browser();
+	await admin.signIn(github, "alice");
+	const front = main(await admin.page("/factory"));
+	expect(front).toMatch(/<td>bob on fedora<\/td><td>[^<]+<\/td><td>87<\/td>/);
+	expect(front).toMatch(/<td>bob on laptop<\/td><td>[^<]+<\/td><td>0<\/td>/);
+	expect(front).toContain("bob on older-cli");
+	const details = main(await admin.page("/factory/quota?resource=requests"));
+	expect(details).toMatch(/<td>bob on fedora<\/td><td>[^<]+<\/td><td>31 \(partial hour\)<\/td>/);
+	expect(details).not.toContain("bob on older-cli");
+	await spend.prune(env, NOW + spend.RETENTION);
+	expect((await env.DB.prepare("SELECT 1 FROM github_request_counts").all()).results).toEqual([]);
 });
 
 test("the series are every installation's and every host's, with their limits, and only an admin's factory page draws them", async () => {
