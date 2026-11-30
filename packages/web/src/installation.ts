@@ -87,42 +87,55 @@ export async function appClient(app: Credentials, now: number): Promise<Api> {
 	return new Api(await jwt(app, now));
 }
 
-/** A client acting as an installation, minting its token when the cached one is near expiry. */
+/** A client acting as an installation, minting its token when the cached one is near expiry or forgotten. */
 export async function installationClient(env: Env, installationId: number, now: number): Promise<Api> {
 	const row = await env.DB.prepare("SELECT token, token_expires_at FROM installations WHERE id = ?")
 		.bind(installationId)
-		.first<{ token: string | null; token_expires_at: number | null }>();
+		.first<Cached>();
 	if (!row) throw new Error(`installation ${installationId} is not stored`);
 	if (row.token && row.token_expires_at && row.token_expires_at > now + TOKEN_MARGIN) {
 		return new Api(await unseal(env, `installation:${installationId}:token`, row.token), installationId);
 	}
 	const app = await credentials(env);
 	if (!app) throw new Error("no GitHub App");
-	return mint(env, app, installationId, now);
+	return mint(env, app, installationId, now, row);
+}
+
+/** An installation's cached token as D1 holds it; `forget` leaves no token and the negated time it forgot one. */
+interface Cached {
+	token: string | null;
+	token_expires_at: number | null;
 }
 
 /**
  * Drops the installation's cached token, so its next client mints one. A token reaches the repositories the
  * installation had when it was minted, so listing them after a change needs a new one; a token is otherwise kept until
- * it nears expiry, since GitHub's ETags differ per token and a new one pays again for every conditional read.
+ * it nears expiry, since GitHub's ETags differ per token and a new one pays again for every conditional read. It
+ * records when it forgot, as a negative expiry, so a mint begun before it never caches its older token after it.
  */
 export async function forget(env: Env, installationId: number): Promise<void> {
-	await env.DB.prepare("UPDATE installations SET token = NULL, token_expires_at = NULL WHERE id = ?")
-		.bind(installationId)
+	await env.DB.prepare("UPDATE installations SET token = NULL, token_expires_at = ? WHERE id = ?")
+		.bind(-Date.now(), installationId)
 		.run();
 }
 
-/** A client on a new installation token, which replaces the cached one. */
-async function mint(env: Env, app: Credentials, installationId: number, now: number): Promise<Api> {
+/**
+ * A client on a new installation token, cached only while D1 still holds `seen`, the token it replaces: a mint begun
+ * before a `forget` or another mint leaves theirs, and its own token, which still works, serves only this client.
+ */
+async function mint(env: Env, app: Credentials, installationId: number, now: number, seen: Cached): Promise<Api> {
 	const minted = await (await appClient(app, now)).post<{ token: string; expires_at: string }>(
 		`/app/installations/${installationId}/access_tokens`,
 	);
-	// Two mints racing both get valid tokens, so the last write winning is harmless.
-	await env.DB.prepare("UPDATE installations SET token = ?, token_expires_at = ? WHERE id = ?")
+	await env.DB.prepare(
+		"UPDATE installations SET token = ?, token_expires_at = ? WHERE id = ? AND token IS ? AND token_expires_at IS ?",
+	)
 		.bind(
 			await seal(env, `installation:${installationId}:token`, minted.token),
 			Date.parse(minted.expires_at),
 			installationId,
+			seen.token,
+			seen.token_expires_at,
 		)
 		.run();
 	return new Api(minted.token, installationId);

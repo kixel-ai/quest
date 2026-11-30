@@ -2227,6 +2227,12 @@ export class FakeGitHub {
 		return [...this.#access.values(), ...this.#refresh.values()].some((t) => t.userId === userId);
 	}
 
+	/** Every token minted for the installation stops working, as when one is revoked before it expires. */
+	revokeInstallation(installationId: number) {
+		for (const [token, t] of this.#installationTokens)
+			if (t.installationId === installationId) this.#installationTokens.delete(token);
+	}
+
 	/** Every token the person holds stops working, as when they revoke the App in their settings. */
 	revokeUser(userId: number) {
 		for (const map of [this.#access, this.#refresh]) {
