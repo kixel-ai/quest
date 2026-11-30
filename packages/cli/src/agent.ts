@@ -792,17 +792,29 @@ export async function stopAll(root: string, deps: AgentDependencies): Promise<vo
  */
 async function waitersRead(dir: string): Promise<void> {
 	const deadline = Date.now() + STOP_GRACE_MS;
-	const followed = (run: string) =>
-		entries(run).some((name) => {
-			if (!(name.startsWith(WAITER) && name.endsWith(".json"))) return false;
-			const waiter = load<Runner>(join(run, name));
+	const following = (path: string) => {
+		try {
+			const waiter = load<Runner>(path);
 			return (
 				waiter !== undefined &&
 				alive(waiter.pid) &&
 				(waiter.start === undefined || processStart(waiter.pid) === waiter.start)
 			);
-		});
-	while ([...runs(dir), ...runs(dir, undefined, true)].some(followed) && Date.now() < deadline) await sleep(POLL_MS);
+		} catch (error) {
+			// Windows can fail a read of a file its wait is removing; one gone since has finished.
+			if (existsSync(path)) throw error;
+			return false;
+		}
+	};
+	// A launch may retire a run between the listing and the check, carrying its waiters along, so both names count.
+	const followed = (run: string) =>
+		[run, `${run}${RETIRED}`].some((path) =>
+			entries(path).some(
+				(name) => name.startsWith(WAITER) && name.endsWith(".json") && following(join(path, name)),
+			),
+		);
+	const listed = () => [...runs(dir), ...runs(dir, undefined, true).map((run) => run.slice(0, -RETIRED.length))];
+	while (listed().some(followed) && Date.now() < deadline) await sleep(POLL_MS);
 }
 
 /** The names in `dir`, or none once it is gone. */
@@ -1125,7 +1137,14 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 	try {
 		return await follow();
 	} finally {
-		for (const run of [found, `${found}${RETIRED}`]) rmSync(join(run, waiter), { force: true });
+		for (const run of [found, `${found}${RETIRED}`]) {
+			try {
+				rmSync(join(run, waiter), { force: true });
+			} catch (error) {
+				// Windows refuses to remove a file `stop --all` is reading; it then sees this process gone instead.
+				if (!["EPERM", "EBUSY", "EFAULT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+			}
+		}
 	}
 	async function follow(): Promise<number> {
 		for (;;) {
