@@ -10,7 +10,7 @@ import { type LocalReview, localReviews } from "./review";
 import { type ShownRound, shownRounds, withPosted } from "./rounds";
 import * as slugs from "./slugs";
 import * as spend from "./spend";
-import type { Query } from "./store";
+import type { Holder, Query } from "./store";
 
 export interface Target extends fanout.Repository {
 	slug: string;
@@ -49,8 +49,9 @@ export async function quest(
 } | null> {
 	const commit = repo.commit_sha;
 	if (commit === null) return null;
+	const holder: Holder = repository(env, repo.id);
 	const query: Query = { sql: "SELECT NULL AS text WHERE 0", params: [], questDocument: { commit, path } };
-	const [cached] = await repository(env, repo.id).sql([query]);
+	const [cached] = await holder.sql([query]);
 	const indexed = cached?.results[0];
 	if (indexed) return typeof indexed.text === "string" ? { commit, text: indexed.text } : null;
 	const answer = await onGitHub<{
