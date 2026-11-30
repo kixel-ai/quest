@@ -903,10 +903,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
-				"signal line per finding or decision that holds the head from landing (see the README); and last, " +
+				"signal line per finding or decision that holds the head from landing (see the README); and " +
 				"for an open PR, a duplicate line per quest it adds that another open PR also adds, at the same path or under the same title " +
 				"compared without its size, case, or spacing, giving the quest's path, the other PR's URL, and the other quest's path last. " +
-				"When Kixel Quest publishes a repository slug, plain output also prints a short-url line. " +
+				"When Kixel Quest publishes a repository slug, a short-url line appears at the end. " +
 				"A missing value prints as -. --json prints the same PR facts as one deterministic object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				FORGE_READS.replace("these reads", "the read") +
@@ -1186,11 +1186,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	pr.command("view")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads with their comments, resolved ones " +
-				"included. Plain output prints url, state, draft, author, and title lines; then each post after a -- " +
+				"included. Plain output prints url, state, draft, author, and title lines, followed by a short-url line when " +
+				"Kixel Quest publishes a repository slug. Each post comes after a -- " +
 				"line, as a header line and its text: the body under a body line, each comment " +
 				"(comment <author> <time> <url>) and review (review <state> <reviewer> <time> <url>) by time, and each " +
 				"review thread (thread <id> current|outdated resolved|unresolved <path>:<line>) followed by its " +
-				"comments. When Kixel Quest publishes a repository slug, plain output also prints a short-url line. " +
+				"comments. " +
 				"--json prints the PR facts as one deterministic object. It reads GitHub itself, through Kixel " +
 				"Quest where it serves the repository, never its index, so a comment shows once GitHub's webhook for it arrives.",
 		)

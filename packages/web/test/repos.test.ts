@@ -325,6 +325,25 @@ test("onboarding refuses colliding and reserved slugs until an admin chooses an 
 	expect(await slug()).toBe("other-example");
 });
 
+test("onboarding takes a free default slug when a renamed namesake keeps a different slug", async () => {
+	await installed();
+	await github.createRepo(REPO, "moq-dev", "runner", TREE);
+	await repos.installation(env, INSTALLATION).refresh(INSTALLATION, Date.now());
+
+	const id = REPO + 1;
+	const install = INSTALLATION + 1;
+	await github.createRepo(id, "kixel-ai", "Runner", TREE);
+	github.installations.set(install, { account: "kixel-ai", repositories: new Set([id]), suspended: false });
+	await repos.installation(env, install).refresh(install, Date.now());
+
+	const rows = await env.DB.prepare("SELECT id, name, slug FROM repositories ORDER BY id").all();
+	expect(rows.results).toEqual([
+		{ id: REPO, name: "runner", slug: "example" },
+		{ id, name: "Runner", slug: "runner" },
+	]);
+	expect(await repos.blockedSlugs(env)).toEqual([]);
+});
+
 afterEach(async () => {
 	try {
 		await expectRebuilt();
