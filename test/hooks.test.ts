@@ -530,8 +530,23 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		expect(read(session_id, file)).toBe("");
 		expect(edit(file, { session_id })).toBe("");
 	}
-	// A Read of a file no pack covers injects nothing.
+	// A Read of a file no pack covers injects nothing, including reading AGENTS.md/SKILL.md (prompting fires on writes).
 	expect(read("s-read-md", "README.md")).toBe("");
+	expect(read("s-read-agents", "AGENTS.md")).toBe("");
+	expect(read("s-read-skill", ".claude/skills/foo/SKILL.md")).toBe("");
+	// Editing or writing instruction or skill files injects the prompting pack once.
+	for (const [session_id, file] of [
+		["s-edit-agents", "sub/AGENTS.md"],
+		["s-edit-review", "REVIEW.md"],
+		["s-edit-skill", "skills/foo/SKILL.md"],
+		["s-edit-rule", ".claude/rules/custom.md"],
+		["s-edit-asset-skill", "assets/skills/run.md"],
+	] as const) {
+		expect(JSON.parse(edit(file, { session_id }))).toEqual({
+			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
+		});
+		expect(edit(file, { session_id })).toBe("");
+	}
 	// A UniFFI Rust edit injects only the unseen uniffi pack.
 	expect(JSON.parse(edit("rs/moq-ffi/src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["uniffi"]) },
