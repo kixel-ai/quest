@@ -12,6 +12,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import worker from "../src/index";
+import { forget, installationClient } from "../src/installation";
 import * as repos from "../src/repos";
 import * as store from "../src/store";
 import { Browser } from "./browser";
@@ -1132,6 +1133,59 @@ test("a repository added after the cached token was minted is indexed", async ()
 				.first<{ n: number }>()
 		)?.n,
 	).toBe(1);
+});
+
+test("a repository created in an installation on all repositories is indexed from its repository delivery", async () => {
+	await installed();
+	// Such an installation reaches every repository on the account, and GitHub sends only a `repository` delivery.
+	await github.createRepo(REPO + 1, "moq-dev", "second", { "quest/README.md": "# Second\n\n## Goal\n\nMore.\n" });
+	github.installations.get(INSTALLATION)?.repositories.add(REPO + 1);
+	const second = { id: REPO + 1, name: "second", owner: { login: "moq-dev" }, private: false };
+	expect((await deliver("repository", { action: "created", installation, repository: second })).status).toBe(200);
+	await settle(REPO + 1);
+	expect(
+		await env.DB.prepare("SELECT name FROM repositories WHERE id = ?")
+			.bind(REPO + 1)
+			.first<{ name: string }>(),
+	).toEqual({ name: "second" });
+});
+
+test("the sweep keeps its token, and replaces one GitHub refuses", async () => {
+	await installed();
+	const mints = () => github.log.filter((r) => r.path.endsWith("/access_tokens")).length;
+	const before = mints();
+	await sweep();
+	expect(mints()).toBe(before);
+
+	github.revokeInstallation(INSTALLATION);
+	await sweep();
+	expect(mints()).toBe(before + 1);
+	expect(await rows("quests")).toBe(7);
+});
+
+test("a token minted before the installation's token was forgotten is not cached after it", async () => {
+	await installed();
+	// The cached token nears expiry, so the next client mints; the webhook forgets the token while that mint runs.
+	await env.DB.prepare("UPDATE installations SET token_expires_at = 0 WHERE id = ?").bind(INSTALLATION).run();
+	const original = github.fetch.bind(github);
+	let forgot = false;
+	const spy = vi.spyOn(github, "fetch").mockImplementation(async (input, init) => {
+		const res = await original(input, init);
+		if (!forgot && new URL(new Request(input, init).url).pathname.endsWith("/access_tokens")) {
+			forgot = true;
+			await forget(env, INSTALLATION);
+		}
+		return res;
+	});
+	try {
+		await installationClient(env, INSTALLATION, Date.now());
+	} finally {
+		spy.mockRestore();
+	}
+	expect(forgot).toBe(true);
+	expect(
+		await env.DB.prepare("SELECT token FROM installations WHERE id = ?").bind(INSTALLATION).first<{ token: null }>(),
+	).toEqual({ token: null });
 });
 
 test("a tree that replaces more files than storage deletes at once is indexed", async () => {
