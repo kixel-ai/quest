@@ -1,4 +1,4 @@
-# [S] Flaky `quest agent stop --all` test
+# [S] Flaky agent stop --all test
 
 ## Goal
 
