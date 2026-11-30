@@ -19,7 +19,22 @@ Baseline measured 2026-11-28 on Linux:
 - `just check` (~3.9s sequential): `prettier --check .` 3,001ms; 3× `tsc` 412ms; `shellcheck` 199ms; `quest check` + examples 224ms; `zizmor`/`actionlint`/`nixfmt`/`shfmt` 77ms.
 - `just test` (~38.7s sequential): `bun run test` (vitest, 64 files) 28,255ms (`test/review.test.ts` 27.3s, `test/land.test.ts` 23.8s, `test/gate.test.ts` 9.3s, all other 61 files <= 6.0s); `lifecycle-check.sh dist/quest.js` 4,305ms; `bun run compile` 1,048ms; `lifecycle-check.sh dist/quest` 4,156ms; shell script tests 964ms.
 
-Both children have landed. Measured 2026-11-29 on a busy Linux host (load 9-18): `just check` or `just test` after a `quest/`-only edit takes 0.1-3s and a second run hits the task cache on every task, but a full uncached `just gate --all --no-cache` took 76s wall (`test` 76s, `lifecycle-bin` 61s, both gated behind the host's load; `test` alone took 32s on a quieter run). This epic completes once a measurement on an idle host confirms the ~6-10s full uncached target, or the remaining time is split or cut.
+Both children have landed. Measured 2026-11-29 on Linux, 32 cores, with no idle host to be had: `nixos` (the merge-queue runner, where these ran) stayed at load 10-43, `fedora` and `desktop` at 15-38, and `mini` (15 cores) at 44, so each figure below carries the 1-minute load average before the run.
+
+- Cached: `just check` or `just test` after a `quest/`-only edit takes 0.1-3s and a second run hits the task cache on every task. The ~1-3s goal is met.
+- Full uncached `just gate --all --no-cache`, 11 tasks in parallel: 61s wall at load 17.6 (`test` 55s, `lifecycle-js` 61s, `lifecycle-bin` 52s, `shell-tests` 50s; each includes its wait in `quest gate`'s CPU queue), 2m40 user + 2m31 sys.
+- `bun run test` alone: 32s wall at load 13.8 (2m14 user + 2m25 sys, 2055 tests, 79 files), 35-71s at load 10-17 on other runs. Its sys time is high (a single `test/review.test.ts` run measures 6s user + 9s sys and 3.5k `execve`s, under strace); the cause is unprofiled.
+- Per file at load 14-25 with 32 workers: `test/review-forks.test.ts` 32s, `test/review-rounds.test.ts` 22s, `test/land-fixer.test.ts` 17s, `test/review.test.ts` 15s, `test/gate.test.ts` 13s, then 20 files at 10-13s.
+- Compiled lifecycle alone: 32s wall at load 40 (8s CPU); the bundle's lifecycle alone: 7s wall at load 24 (9s CPU).
+
+The suite costs ~270 CPU-seconds, so the 6-10s target needs 27-45 fully idle cores plus perfect balance: no host here is ever that idle, so it can be neither confirmed nor refuted. Ignoring queueing, the slowest test files are the floor (`test/review-forks.test.ts`, `test/review-rounds.test.ts`).
+
+## Waiting
+
+- Maintainer: the full uncached run cannot be measured on an idle host (every host stays at 15-44 load), and ~270 CPU-seconds of tests cannot finish in 6-10s on 32 cores. How should this epic complete?
+  - Cut the full-uncached target to the measured 30-60s and delete the epic (Recommended) - the cached path (0.1-3s), the ~1-3s goal that every edit hits, is met, and a 6-10s uncached run is unmeasurable on shared hosts.
+  - Split a new quest to cut the suite's CPU (the spawn-heavy `test/review-forks.test.ts`, `test/review-rounds.test.ts`, and `test/land-fixer.test.ts` fixtures) - it keeps the 6-10s target but trades test changes for a speedup the merge queue rarely needs, since it caches per task.
+  - Keep the epic open until a quiet window (such as `nixos` when no queue is running) allows a re-measure - it costs a blocked epic with no change in the work.
 
 ## Related
 
