@@ -37,6 +37,8 @@ import * as records from "./records";
 import * as repos from "./repos";
 import * as reviewPosts from "./review-posts";
 import { browsing, Metrics, Series } from "./series";
+import * as shortLinks from "./short-links";
+import { numberOf } from "./slugs";
 import * as spend from "./spend";
 import * as timing from "./timing";
 import * as transcripts from "./transcripts";
@@ -96,9 +98,9 @@ app.post(
 	},
 );
 
-// `quest`'s record sender's hourly sample of its person's GitHub token's REST and GraphQL limits on one host, with a token
-// from `quest login`. It is a few hundred bytes.
-app.post(
+// The sender's GitHub account headroom and hourly Quest request count, with a token from `quest login`.
+app.on(
+	["POST", "PUT"],
 	"/quota",
 	bodyLimit({ maxSize: 4 * 1024, onError: (c) => c.json({ error: "Over 4 KB: send one sample a resource." }, 413) }),
 	async (c) => {
@@ -680,11 +682,11 @@ app.get("/factory/quota", person, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const days = factory.parseSpan(c.req.query("days"));
 	const page = pageOf(c.req.query("page"));
-	const resource = QUOTA_RESOURCES.find((r) => r === c.req.query("resource"));
+	const requested = c.req.query("resource");
+	const resource = requested === "requests" ? requested : QUOTA_RESOURCES.find((r) => r === requested);
 	if (visitor(c).admin !== true || days === null || page === null || resource === undefined) return c.notFound();
 	const quotas = await quota.series(c.env, Date.now(), days);
-	if (page > 0 && page * quota.SHOWN >= quotas.series.filter((s) => s.resource === resource).length)
-		return c.notFound();
+	if (page > 0 && page >= quota.quotaPages(quotas, resource)) return c.notFound();
 	return c.html(
 		<Page c={c} title="GitHub quota">
 			<quota.QuotaPage {...quotas} resource={resource} page={page} />
@@ -764,9 +766,15 @@ app.get("/factory/pulls", person, async (c) => {
 		: (await factory.kept(c.env, { origin: new URL(c.req.url).origin, person: me, scope, now: at })).sets.get(set);
 	if (!found || (page > 0 && page * factory.PULLS >= found.lines.length)) return c.notFound();
 	const shown = found.lines.slice(page * factory.PULLS, (page + 1) * factory.PULLS);
-	await records.attribute(
-		c.env,
-		shown.flatMap((l) => (l.pull === null ? [] : [l.pull])),
+	const [readable] = await Promise.all([
+		fanout.repositories(c.env, me, Access.read, scope.repository?.id ?? null),
+		records.attribute(
+			c.env,
+			shown.flatMap((l) => (l.pull === null ? [] : [l.pull])),
+		),
+	]);
+	const slugs = new Map(
+		readable.flatMap((r) => (r.slug ? [[`${r.owner}/${r.name}`.toLowerCase(), r.slug] as const] : [])),
 	);
 	return c.html(
 		<Page c={c} title={found.title}>
@@ -774,6 +782,7 @@ app.get("/factory/pulls", person, async (c) => {
 				set={found}
 				id={set}
 				page={page}
+				slugs={slugs}
 				at={{ days: scope.days, until: at, repository: scope.repository?.name ?? null }}
 			/>
 		</Page>,
@@ -1212,6 +1221,42 @@ app.post("/pending/:id/allow", admin, async (c) => {
 	return c.redirect("/people");
 });
 
+// A repository's share of the webhook index's REST spend, for an admin measuring a rollout.
+app.get("/repos/:id/webhook-spend", async (c) => {
+	const now = Date.now();
+	const holder = await records.bearer(c.env, c.req.header("Authorization"), now);
+	if (!holder) return c.json({ error: "Not a token." }, 401);
+	const admin = await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND admin = 1")
+		.bind(holder.githubId)
+		.first();
+	if (!admin) return c.notFound();
+
+	const id = Number(c.req.param("id"));
+	const from = Number(c.req.query("from"));
+	const to = Number(c.req.query("to"));
+	if (
+		![id, from, to].every(Number.isSafeInteger) ||
+		id <= 0 ||
+		from <= 0 ||
+		from >= to ||
+		to - from > spend.RETENTION / 1000
+	)
+		return c.json({ error: "Use a repository ID and a window of up to seven days in epoch seconds." }, 400);
+
+	const repo = await c.env.DB.prepare("SELECT id, owner, name FROM repositories WHERE id = ?").bind(id).first();
+	if (!repo) return c.notFound();
+	const { results } = await fanout
+		.index(c.env, id)
+		.prepare(
+			`SELECT installation_id, trigger, route, SUM(requests) AS paid, SUM(free) AS free
+			FROM github_webhook_routes WHERE reset > ?1 AND reset <= ?2
+			GROUP BY installation_id, trigger, route ORDER BY paid DESC, trigger, route`,
+		)
+		.bind(from, to)
+		.all();
+	return c.json({ repository: repo, routes: results }, 200, { "Cache-Control": "no-store" });
+});
+
 // Which repositories are indexed is the App's installation, chosen on GitHub: its user token cannot reach a private
 // repository before the App does, so the app cannot add one itself.
 app.get("/repos", admin, async (c) => {
@@ -1226,7 +1271,12 @@ app.get("/repos", admin, async (c) => {
 		if (!(err instanceof github.GitHubError)) throw err;
 	}
 	const now = Date.now();
-	const [indexed, spent, asked] = await Promise.all([repos.list(c.env), spend.spent(c.env, now), spend.asked(c.env)]);
+	const [indexed, blocked, spent, asked] = await Promise.all([
+		repos.list(c.env),
+		repos.blockedSlugs(c.env),
+		spend.spent(c.env, now),
+		spend.asked(c.env),
+	]);
 	const failing = indexed.filter((r) => r.error).length;
 	const utc = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 	return c.html(
@@ -1246,6 +1296,28 @@ app.get("/repos", admin, async (c) => {
 					</>
 				)}
 			</p>
+			<form method="post" action="/repos/slug" class="mt-4 flex flex-wrap gap-2">
+				<label>
+					GitHub repository ID <input name="id" inputmode="numeric" required />
+				</label>
+				<label>
+					Short slug <input name="slug" required />
+				</label>
+				<button type="submit">Reserve slug</button>
+				<button type="submit" name="release" value="1" formnovalidate>
+					Release unused reservation
+				</button>
+			</form>
+			<p class="meta">Reserve a slug for a repository whose name collides. The next installation refresh applies it.</p>
+			{blocked.length > 0 && (
+				<ul class="items">
+					{blocked.map((r) => (
+						<li>
+							{r.owner}/{r.name} (ID {r.id}) needs an available short slug.
+						</li>
+					))}
+				</ul>
+			)}
 			<Tiles>
 				<Tile value={indexed.length} label="indexed" />
 				<Tile value={failing} label="failing to read" tone="danger" />
@@ -1258,6 +1330,7 @@ app.get("/repos", admin, async (c) => {
 							<strong>
 								{r.owner}/{r.name}
 							</strong>
+							{r.slug && <span class="text-muted">/{r.slug}</span>}
 							{r.error ? (
 								<Badge tone="danger">failing</Badge>
 							) : r.indexedAt === null ? (
@@ -1366,7 +1439,7 @@ app.get("/inbox", timing.timed, person, async (c) => {
 		only = repo.id;
 	}
 	const now = Date.now();
-	const [waiting, deferred, answered, recorded, returned, problems, ready, skipped, merging, mine] = await Promise.all([
+	const [waiting, deferred, answered, recorded, returned, problems, ready, skipped, mine] = await Promise.all([
 		timing.part("waiting", () => inbox.list(c.env, me.githubId, "waiting", { now, only })),
 		timing.part("deferred", () => inbox.list(c.env, me.githubId, "deferred", { now, only })),
 		timing.part("answered", () => inbox.list(c.env, me.githubId, "answered", { now, only })),
@@ -1375,7 +1448,6 @@ app.get("/inbox", timing.timed, person, async (c) => {
 		timing.part("problems", () => inbox.problems(c.env, me.githubId)),
 		timing.part("ready", () => cards.list(c.env, me.githubId, "waiting", { only })),
 		timing.part("skipped", () => cards.list(c.env, me.githubId, "skipped", { only })),
-		timing.part("merging", () => cards.merging(c.env, me.githubId, { now, only })),
 		// The repositories a one-repository page can switch to, named from D1 without reading their objects.
 		only === null ? [] : timing.part("switch", () => fanout.repositories(c.env, me.githubId, Access.maintain)),
 	]);
@@ -1387,13 +1459,12 @@ app.get("/inbox", timing.timed, person, async (c) => {
 		returned,
 		ready,
 		skipped,
-		merging,
 		problems: problems.filter((p) => query.repo === null || p.repository === query.repo),
 		unread: mine.filter((r) => r.id !== only).map((r) => `${r.owner}/${r.name}`),
 	};
 	return c.html(
 		<Page c={c} live>
-			<Inbox data={data} query={query} now={now} />
+			<Inbox data={data} query={query} />
 		</Page>,
 	);
 });
@@ -1739,7 +1810,7 @@ function failed(c: Ctx, what: string, err: unknown): Response {
 	return c.text(`${what}: ${err instanceof Error ? err.message : String(err)}`, 502);
 }
 
-// Merge: records the follow-ups' answers, then picks the pull request at the head the card showed, as the person.
+// Merge: lands or picks the card as the person, or pushes its follow-up answers for a second tap on an ungated base.
 app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", person, async (c) => {
 	const at = tapped(c);
 	if (!at) return c.notFound();
@@ -1782,17 +1853,6 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/skip", person, async (
 	const person = c.get("person").githubId;
 	const done = await repos.repository(c.env, at.repositoryId).skip(at.number, person, head, Date.now());
 	return done ? c.redirect(returnTo(c)) : c.text(MOVED, 409);
-});
-
-// Cancel: stops the Merge tap its page showed still waiting to merge, so its card comes back.
-app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/cancel", person, async (c) => {
-	const at = tapped(c);
-	if (!at) return c.notFound();
-	const id = Number((await readForm(c)).get("id"));
-	if (!Number.isSafeInteger(id)) return c.text("Not a merge waiting.", 400);
-	if (!(await repos.repository(c.env, at.repositoryId).cancel(at.number, id, c.get("person").githubId, Date.now())))
-		return c.text("That merge is no longer waiting.", 409);
-	return c.redirect(returnTo(c));
 });
 
 app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/lift", person, async (c) => {
@@ -1865,6 +1925,20 @@ app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/dismiss", person, async (c) => {
 	if (!gone) return c.text("That answer is no longer in your inbox.", 404);
 	return c.redirect(returnTo(c));
 });
+
+app.post("/repos/slug", admin, async (c) => {
+	const form = await readForm(c);
+	const id = numberOf(String(form.get("id") ?? ""));
+	if (id === null) return c.text("Enter a numeric GitHub repository ID.", 400);
+	if (form.get("release") === "1")
+		return (await repos.releaseSlug(c.env, id))
+			? c.redirect("/repos", 303)
+			: c.text("That repository has no unused reservation.", 400);
+	const error = await repos.chooseSlug(c.env, id, String(form.get("slug") ?? ""));
+	return error ? c.text(error, 400) : c.redirect("/repos", 303);
+});
+
+shortLinks.register(app, signedIn);
 
 app.onError((err, c) => {
 	if (err instanceof HTTPException) return err.getResponse();

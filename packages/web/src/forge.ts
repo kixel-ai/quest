@@ -59,7 +59,9 @@ interface ClosedEntry extends raw.Entry {
 		own: { from_at: number | null; to_at: number | null; picked_at: string | null }[];
 		/** The queue entry that landed it, and whose tap picked it. */
 		landed: { source: string; picked_by: string | null; tapped_by: number | null } | null;
-		/** Each merge intent a tap left on it, absent from entries logged before intents existed. */
+		/** The direct merge confirmed for this head, when a tap landed it. */
+		direct?: { github_id: number; at: number };
+		/** Historical stretches from when Merge taps could wait. */
 		intents?: { head: string; github_id: number; state: string; created_at: number; ended_at: number | null }[];
 		/**
 		 * The tier, reason, and class of the writer's posted run its open row counted as it closed, null when that row
@@ -120,16 +122,24 @@ interface ReopenedEntry extends raw.Entry {
 function recorded(repositoryId: number): raw.Table[] {
 	const where = { sql: "repository_id = ?", bind: [repositoryId] };
 	return [
-		...["closed_pulls", "runs", "run_pulls", "review_runs", "quest_days"].map((name) => ({ name, where })),
+		...["closed_pulls", "runs", "run_pulls", "review_runs", "quest_days"].map((name) => ({
+			name,
+			where,
+			gone: true as const,
+		})),
 		// Shared with the rounds `quest review` posts, so only the rows of GitHub's reads are this stream's.
 		...["review_rounds", "review_findings"].map((name) => ({
 			name,
 			where: { sql: `repository_id = ? AND origin = '${FORGE}'`, bind: [repositoryId] },
+			gone: true as const,
 		})),
 	];
 }
 
-/** The tables of a repository's log from what its runs measured. */
+/**
+ * The tables of a repository's log from what its runs measured. D1 no longer holds them, so a log begun now seeds none;
+ * an older log's seeds of them, from when it did, still derive.
+ */
 function measurements(repositoryId: number): raw.Table[] {
 	const where = { sql: "repository_id = ?", bind: [repositoryId] };
 	return [
@@ -137,12 +147,12 @@ function measurements(repositoryId: number): raw.Table[] {
 		{
 			name: "metric_points",
 			where: { sql: "series_id IN (SELECT id FROM metric_series WHERE repository_id = ?)", bind: [repositoryId] },
-			late: true as const,
+			fresh: true as const,
 		},
 		...["metric_series", "metric_runs", "test_results", "test_passes"].map((name) => ({
 			name,
 			where,
-			late: true as const,
+			fresh: true as const,
 		})),
 	];
 }
@@ -328,13 +338,13 @@ function landing(events: IssueEvent[], createdAt: number): { ready: number; pick
  * submitted reviews, its time picked or queued, the class of change it merged on its own under or the person whose
  * Merge tap made the pick the queue landed or merged it, and what it reverts. The control plane's own PRs, and those
  * merging on their own, are queued without a pick, so their time is the stretches the queue kept as they left it, and
- * the one they are still in; a tap's merge intents count from the tap to when each ended. A later read never lowers the
+ * the one they are still in. A direct tap records its pick time without adding queue time. A later read never lowers the
  * time first recorded, nor forgets the class, the tap, or a posted run's tier and class, as a queue entry a prune or a repository's removal deleted can
  * no longer be read. It also keeps when it was marked ready for review and first picked, which time its phases. What it
  * read is appended to the repository's log, and its row is derived by the time this resolves.
  */
 export async function closed(db: Db, { repo, client, log }: Reader, pull: ClosedPull): Promise<void> {
-	const [reviews, events, files, threads, own, queued, intents, open] = await Promise.all([
+	const [reviews, events, files, threads, own, queued, direct, intents, open] = await Promise.all([
 		client.all<online.Review>(`${path(repo)}/pulls/${pull.number}/reviews?per_page=100`),
 		client.all<IssueEvent>(`${path(repo)}/issues/${pull.number}/events?per_page=100`),
 		client.all<RestFile>(`${path(repo)}/pulls/${pull.number}/files?per_page=100`),
@@ -356,13 +366,21 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 			)
 			.bind(repo.id, pull.number, pull.base.ref, pull.head.sha, pull.merge_commit_sha)
 			.first<{ source: string; picked_by: string | null; head: string; picked_at: string }>(),
+		pull.merged_at === null
+			? null
+			: db
+					.prepare("SELECT github_id, at FROM card_merges WHERE repository_id = ? AND number = ? AND head = ?")
+					.bind(repo.id, pull.number, pull.head.sha)
+					.first<{ github_id: number; at: number }>(),
+		// Keep completed stretches even when the old Worker never logged this close. A retired waiting row has
+		// no recorded end, and its PR may close long after the Worker stopped acting on it.
 		db
 			.prepare(
-				`SELECT head, github_id, state, created_at, ended_at FROM merge_intents WHERE repository_id = ? AND number = ?
-				ORDER BY created_at, id`,
+				`SELECT head, github_id, state, created_at, ended_at FROM merge_intents
+				WHERE repository_id = ? AND number = ? AND ended_at IS NOT NULL ORDER BY created_at, id`,
 			)
 			.bind(repo.id, pull.number)
-			.all<{ head: string; github_id: number; state: string; created_at: number; ended_at: number | null }>(),
+			.all<NonNullable<ClosedEntry["context"]["intents"]>[number]>(),
 		// The review its open row counted, which its closed row keeps when a writer's posted run was it.
 		db
 			.prepare(
@@ -395,7 +413,8 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 			repository: { owner: repo.owner, name: repo.name },
 			own: own.results,
 			landed,
-			intents: intents.results,
+			...(direct === null ? {} : { direct }),
+			...(intents.results.length === 0 ? {} : { intents: intents.results }),
 			...(open === null
 				? {}
 				: {
@@ -413,7 +432,7 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 /** The statement that records a closed PR from its entry. */
 function closedStatement(env: Env, shadow: string, repositoryId: number, entry: ClosedEntry): D1PreparedStatement {
 	const { pull, reviews, events, files } = entry.body;
-	const { own, landed, intents = [], posted } = entry.context;
+	const { own, landed, direct, intents = [], posted } = entry.context;
 	const repo: Target = { id: repositoryId, ...entry.context.repository };
 	const body = pull.body ?? "";
 	// A tap merged it itself only when GitHub took its merge of the head that merged, which only that head can.
@@ -492,9 +511,13 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 		summaryLine(body),
 		paths && JSON.stringify(paths),
 		JSON.stringify(localReviews(body)),
-		pull.merged_at === null ? null : landed?.source === "pick" ? landed.tapped_by : (merged?.github_id ?? null),
+		pull.merged_at === null
+			? null
+			: landed?.source === "pick"
+				? landed.tapped_by
+				: (direct?.github_id ?? merged?.github_id ?? null),
 		phases.ready,
-		phases.picked,
+		direct === undefined ? phases.picked : Math.min(phases.picked ?? direct.at, direct.at),
 		posted?.class === undefined ? (risk?.class ?? null) : posted.class,
 		pull.user?.id ?? null,
 		posted === undefined ? null : posted === null ? 0 : 1,

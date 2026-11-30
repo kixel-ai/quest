@@ -261,10 +261,10 @@ test("the stuck lists say what each waits on, why it was dropped, and how long e
 	const waiting = await alice.page("/list?kind=quest&state=waiting");
 	expect(waiting).toContain("Maintainer: pick a name");
 	expect(waiting).toContain("moq-dev/moq: release 1.0");
-	expect(waiting).toContain('href="https://github.com/moq-dev/example/blob/main/quest/m0/asks.md"');
+	expect(waiting).toContain('href="/example/q/m0/asks"');
 	const handed = await alice.page("/list?kind=pull&state=waiting");
 	expect(handed).toContain("Maintainer: merge now or later?");
-	expect(handed).toContain('href="https://github.com/moq-dev/example/pull/2"');
+	expect(handed).toContain('href="/example/2"');
 
 	const dropped = await alice.page("/list?kind=dropped");
 	expect(dropped).toContain("dropped: failed checks");
@@ -273,11 +273,7 @@ test("the stuck lists say what each waits on, why it was dropped, and how long e
 	// The branch-only claim shows no activity, so it leads; then each draft by when it was last active.
 	const quiet = main(await alice.page("/list?kind=quiet"));
 	const links = [...quiet.matchAll(/<li><div[^>]*><a href="([^"]+)"/g)].map((m) => m[1]);
-	expect(links).toEqual([
-		"https://github.com/moq-dev/example/tree/quest/m0/blocked",
-		"https://github.com/moq-dev/example/pull/1",
-		"https://github.com/kixel-ai/other/pull/1",
-	]);
+	expect(links).toEqual(["https://github.com/moq-dev/example/tree/quest/m0/blocked", "/example/1", "/other/1"]);
 	expect(quiet).toContain("last active 0m ago");
 });
 
@@ -290,8 +286,8 @@ test("pages read each repository's index from its object, and one that fails fai
 	expect(count(home, "quest", "ready", "moq-dev/example")).toBe(1);
 	expect(count(home, "quest", "ready", "kixel-ai/other")).toBe(1);
 	const drafts = main(await alice.page("/list?kind=pull&state=draft"));
-	expect(drafts).toContain('href="https://github.com/moq-dev/example/pull/1"');
-	expect(drafts).toContain('href="https://github.com/kixel-ai/other/pull/1"');
+	expect(drafts).toContain('href="/example/1"');
+	expect(drafts).toContain('href="/other/1"');
 
 	// One repository's object failing its read fails each page that fans out to it.
 	await runInDurableObject(object(OTHER), (_, state) => state.storage.sql.exec("ALTER TABLE pulls RENAME TO gone"));

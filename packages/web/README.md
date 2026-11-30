@@ -3,13 +3,21 @@
 Our software factory, served at [kixel.quest](https://kixel.quest): only members of our organizations (`kixelated`, `kixel-ai`, `moq-dev`) sign in, a signed-out visitor is sent to sign in, and each member sees the repositories of the accounts they belong to.
 It starts ready [quests](../../README.md) on our own machines, takes each pull request to merged through its own queue, and puts every decision that needs a person in one inbox.
 
-Each host's `quest` sends its agent sessions' records to `/records` with the token `quest login` keeps, for the benchmark the factory reports. A record's host is the label of the token that sent it, which `quest login` sets to the machine's name, and a session `quest` started carries its routing decision: the quest size, the model it ran with its A/B arm, and each ranked model it passed over and why. Each host also posts to `/heartbeats` every hour the sessions it saw end since its last, once their records' uploads were answered, so the factory page flags a host whose heartbeat went quiet or that names a session no record matches. `POST /login/revoke` with `{"token": "..."}` revokes that token, answering 200 whether or not it was still issued, as RFC 7009 does, so a retried logout succeeds; the token is its own authorization. Members of a repository's account post its sessions and breakages; a 200 names what it left out in `refused`, and an upload of breakages alone, none of them taken, is a 409. Membership is read from GitHub (`GET /orgs/{org}/memberships/{login}`, which needs the App's `Members: read` permission) when someone signs in and again once it is 15 minutes old; while GitHub cannot say, what was last read stands for 6 hours, then ends, and a token whose holder has no membership on record and no recent read is answered 503 with `Retry-After`, never 401, so `quest` asks again. `/quota` takes a host's samples of its person's GitHub token, REST and GraphQL, as `GET /rate_limit` (which costs no quota) reports them (`{"host", "at", "samples": [{"resource", "limit", "used", "reset"}]}`, `at` the epoch seconds it sampled, within the last week): one row a person, host, resource, and hour of `at`, from any member of an allowed account. Admins see them on the factory page beside each installation's own, against their limits. The CLI samples and uploads them during its scheduled quota check.
+A repository's short slug defaults to its lowercase GitHub name and stays tied
+to the same GitHub repository ID through renames and removal. If the name is
+reserved or already in use, reserve a different slug in **Repositories** before
+the next installation refresh. The form takes GitHub's numeric repository ID,
+which `gh api repos/OWNER/REPO --jq .id` prints. Administrators can change or
+release an unused reservation before the repository acquires it. See the Worker's
+`/llms.txt` for the short URL patterns, formats, and CLI commands.
+
+Each host's `quest` sends its agent sessions' records to `/records` with the token `quest login` keeps, for the benchmark the factory reports. A record's host is the label of the token that sent it, which `quest login` sets to the machine's name, and a session `quest` started carries its routing decision: the quest size, the model it ran with its A/B arm, and each ranked model it passed over and why. Each host also posts to `/heartbeats` every hour the sessions it saw end since its last, once their records' uploads were answered, so the factory page flags a host whose heartbeat went quiet or that names a session no record matches. `POST /login/revoke` with `{"token": "..."}` revokes that token, answering 200 whether or not it was still issued, as RFC 7009 does, so a retried logout succeeds; the token is its own authorization. Members of a repository's account post its sessions and breakages; a 200 names what it left out in `refused`, and an upload of breakages alone, none of them taken, is a 409. Membership is read from GitHub (`GET /orgs/{org}/memberships/{login}`, which needs the App's `Members: read` permission) when someone signs in and again once it is 15 minutes old; while GitHub cannot say, what was last read stands for 6 hours, then ends, and a token whose holder has no membership on record and no recent read is answered 503 with `Retry-After`, never 401, so `quest` asks again. `/quota` takes a host's samples of its person's GitHub token, REST and GraphQL, as `GET /rate_limit` (which costs no quota) reports them (`{"host", "at", "samples": [{"resource", "limit", "used", "reset"}]}`, `at` the epoch seconds it sampled, within the last week): one row a person, host, resource, and hour of `at`, from any member of an allowed account. Admins see them on the factory page beside each installation's own, against their limits. The CLI samples and uploads them during its scheduled quota check. The same bearer token authorizes `PUT /quota` with `{"host", "at", "samples": [], "requests"}`. The optional `requests` field is a whole number from 0 through 4,294,967,295 and refers to the UTC clock hour before `at`. A positive count can include `partial: true` when coverage started partway through that hour. The Worker stores it once per person, the host named on the sign-in token, and hour. The factory displays it even when GitHub failed to report account headroom.
 
 `POST /reviews` stores review telemetry from organization members. To let a run govern unattended merges, the Worker checks the sender's push access to that repository through GitHub when the upload arrives. When GitHub cannot confirm access, the upload returns 503 with `Retry-After`.
 
 A person who answers yes when `quest login` asks to store their transcripts (`"transcripts": true` beside the label it posts to `/login/device`) agrees for every host of theirs: any of their hosts may then upload each session's transcript, gzipped as the harness wrote it, after its record, with `PUT /transcripts/<harness>/<session>` and a `Content-Length`, since it streams into R2. Kixel Quest keeps it in the raw store, under `transcripts/<person>/`, once it is one whole gzip stream of up to Cloudflare's 100 MB request limit, and answers 403 to a person who has not agreed and 404 until the session's record from them is stored. `GET` on the same path serves it, gzipped, to its sender and, while they agree, to the maintainers of the repository its record names, as GitHub's organization roles read within the last minute (an organization's owners maintain); each maintainer's read is logged first and listed on the sender's Tokens page, where turning transcripts off deletes every one they sent and refuses the next upload.
 
-`/decisions` takes `quest`'s decision records (`{"decisions": [...]}`, `quest/core`'s `DecisionRecord`: who decided under which A/B arm, the category, whether the maintainer saw it and how they answered, the maintainer's load, and the rulings on any refuted findings) from members of the repository's account. A 200 names in `refused` each decision it left out, for a key another person sent, and logs none of them, since these records weigh on relaxing merge gates; a malformed decision refuses the whole post with a 400, and so does a repository not indexed here or unreadable to its sender with a 404, so post one repository's decisions at a time. A resend by its sender under the same repository, actor harness, session, and index replaces the decision and its disputes, so each counts once as later events settle its outcome. The rows are `decision_records` and `decision_record_disputes` in each repository's object, apart from the inbox's decisions.
+`/decisions` takes `quest`'s decision records (`{"decisions": [...]}`, `quest/core`'s `DecisionRecord`: who decided under which A/B arm, the category, whether the maintainer saw it and how they answered, the maintainer's load, and the rulings on any refuted findings) from members of the repository's account. A 200 names in `refused` each decision it left out, for a key another person sent, and logs none of them, since these records weigh on relaxing merge gates; a malformed decision refuses the whole post with a 400, and so does a repository not indexed here or unreadable to its sender with a 404, so post one repository's decisions at a time. A resend by its sender under the same repository, actor harness, session, surfacing, and index replaces the decision and its disputes, so each counts once, and a session's asked and unasked decisions number apart. A post may leave out `outcome` and `disputes`, which nothing produces. The rows are `decision_records` and `decision_record_disputes` in each repository's object, apart from the inbox's decisions.
 
 A repository reports measurements by uploading an artifact named `kixel-metrics`, or `kixel-metrics-<suffix>` for one per job, holding a `metrics.json` at its root, or the report directory `quest run --report <dir>` writes, uploaded as is. Kixel Quest reads it when the run attempt finishes, and [`/factory/metrics`](https://kixel.quest/factory/metrics) lists each series by folder of its name, searchable, beside what went unread and what regressed. The file declares each measure's unit and lists samples, each in the [Bencher Metric Format](https://bencher.dev/docs/reference/bencher-metric-format/) and, when it measured another commit than the run's, such as a paired comparison's base, naming that commit:
 
@@ -41,7 +49,7 @@ A repository gates its releases on scheduled CI by listing, in its `RISK.md`, th
 
 Kixel Quest then reports the check on every open PR's head. A release PR fails it when the newest scheduled run to reach a result for any active workflow on the default branch failed. The check links those runs. Rerunning an older run or cancelling a newer one leaves that failure intact. Disabled workflows and workflows whose default-branch file no longer schedules a run stop holding releases. A release PR waits while a run read is queued, including after a previous failure. If a default-branch run read is given up, the check names it until the attempt is read or cleared. Every other PR, and every queue candidate, passes at once.
 
-Every upload to `/records`, every read of a closed PR or an Actions run from GitHub, and every `kixel-metrics` archive a finished run attempt uploaded, as GitHub served it, is appended to the raw store before anything derives from it, and answered only once it is there: an R2 bucket holding one JSON object per upload or read, as it arrived (an upload less any record it left out, and none for an upload it left wholly out), in a log per stream (`log/posts/`, and `log/repository/<id>/`) whose keys sort in the order accepted. Nothing in a log is rewritten or deleted. The tables those fill are views of it: sessions, breakages, closed PRs, and runs in D1, and metrics and test results in each repository's `Repository` object. The views are written only by replaying a log past the cursor their database keeps beside them (`raw_cursors`). So an entry kept whose rows D1 then refused is derived by the next upload, the repository's next operation, or the sweep, and D1 restored from an older copy catches up by itself; an upload or read whose rows D1 would refuse is refused before it is appended, and an entry a replay still cannot derive is skipped and named in `raw_skipped`, which no later upload or sweep tries again; a rebuild does. `just rebuild`, with an admin's token, the one `quest login` keeps in `~/.config/quest/login.json` for that origin (select the same origin for `quest login` with `QUEST_KIXEL_URL`, and pass that origin explicitly to the recipe as `just rebuild <origin>`), in `KIXEL_TOKEN`, replays each whole log into shadow tables and swaps their rows in at once, so pages show the old rows until the new are whole, and keep them if the swap would lose an entry they hold (to mean the loss, name the entry in `raw_skipped` under its stream), as after a change to what a column derives or the loss of D1.
+Every upload to `/records`, every read of a closed PR or an Actions run from GitHub, and every `kixel-metrics` archive a finished run attempt uploaded, as GitHub served it, is appended to the raw store before anything derives from it, and answered only once it is there: an R2 bucket holding one JSON object per upload or read, as it arrived (an upload less any record it left out, and none for an upload it left wholly out), in a log per stream (`log/posts/`, and `log/repository/<id>/`) whose keys sort in the order accepted. Nothing in a log is rewritten or deleted. The tables those fill are views of it: sessions, breakages, closed PRs, runs, metrics, and test results in each repository's `Repository` object, and heartbeats and whose each session is in D1. The views are written only by replaying a log past the cursor their database keeps beside them (`raw_cursors`). So an entry kept whose rows D1 then refused is derived by the next upload, the repository's next operation, or the sweep, and D1 restored from an older copy catches up by itself; an upload or read whose rows D1 would refuse is refused before it is appended, and an entry a replay still cannot derive is skipped and named in `raw_skipped`, which no later upload or sweep tries again; a rebuild does. `just rebuild`, with an admin's token, the one `quest login` keeps in `~/.config/quest/login.json` for that origin (select the same origin for `quest login` with `QUEST_KIXEL_URL`, and pass that origin explicitly to the recipe as `just rebuild <origin>`), in `KIXEL_TOKEN`, replays each whole log into shadow tables and swaps their rows in at once, so pages show the old rows until the new are whole, and keep them if the swap would lose an entry they hold (to mean the loss, name the entry in `raw_skipped` under its stream), as after a change to what a column derives or the loss of D1.
 
 The sweep indexes post keys in D1 for the repositories they name and for any repository a session leaves. Each repository replays the keys it needs through the index's cursor, advancing its own cursor across the gaps. It reads the log directly past the index or from the first entry the index skipped. D1 still replays the whole log for its shared views.
 
@@ -74,7 +82,9 @@ CI writes with its GitHub Actions OIDC token, minted with `id-token: write` for 
 
 The B2 keys (`NIX_B2_{PUBLIC_RELEASE,PUBLIC_CI,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and both caches' secret keys (`NIX_SIGNING_KEY_{PUBLIC,PRIVATE}`) are Worker secrets, which a deploy requires.
 
-From the workspace root, `nix develop` provides the tools. Run `just install`, then `just web-check` to typecheck, lint, and run the tests [affected by the branch](scripts/route.ts). `just web-check --all` runs the full Worker suite, and `just test` runs both the CLI and Worker suites. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
+From the workspace root, `nix develop` provides the tools. Run `just install`, then `just check` to typecheck, lint, compare Durable Object RPC across versions, and run the Worker suites affected by the branch. Use `just check --all` to select every check or `just check <base>` to select checks against a different base. To select every check and compare RPC against another ref locally, use `QUEST_LAND_BASE=<ref> just check --all`. The gate tasks in [quest.toml](../../quest.toml) reuse passing results for identical inputs and regenerate the Worker assets and types as needed.
+
+`just test` covers the CLI and Worker suites. The Worker gate runs the Node unit tests in `test/unit/`, the integration suite, and the runtime contract tests in `test/workers/` as separate tasks. The integration and contract suites currently both use workerd. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
 
 ## mbx cache
 
@@ -108,9 +118,9 @@ The Worker mints each key with `MBX_B2_KEY{_ID,}` (`mbx-public-mint`), a Worker 
 
 ## Production deployment
 
-Run `just deploy` from the workspace root only on the authorized deployment
-runner. The production GitHub Actions environment supplies
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
+Run `just deploy` from the workspace root only through the deploy workflow,
+which runs on a fresh GitHub-hosted runner. The production GitHub Actions
+environment supplies `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
 `CLOUDFLARE_D1_DATABASE_ID`, and `CLOUDFLARE_RAW_BUCKET`. Deployment reuses
 the existing Worker, D1 database, and R2 bucket. The checked-in Wrangler
 config supplies local resource placeholders.
@@ -128,12 +138,12 @@ Worker and applying D1 migrations.
 1. Keep `QUEST_DEPLOY_ENABLED` unset and pause the previous deploy workflow.
    Verify the current production Worker serves one version. Read its version
    ID and commit tag in Cloudflare and check out that exact commit in the
-   previous checkout. Check out the first Worker commit on public `main`
-   separately. Keep the previous checkout and its Git history private.
+   previous checkout. Separately check out the tip of public `main` that you
+   intend to deploy. Keep the previous checkout and its Git history private.
 2. Install the locked dependencies and generate Worker types in both
    checkouts. Run `bun scripts/assets.ts` and
    `node node_modules/wrangler/bin/wrangler.js types --strict-vars=false` in
-   the old Worker directory. Run `just web-check --no-tests` from the public
+   the old Worker directory. Run `just check --all` from the public
    workspace root. Compare the generated Durable
    Object bindings and the implementations and public method signatures of
    their exported classes, accounting for workspace import paths and
@@ -147,18 +157,30 @@ Worker and applying D1 migrations.
    ```
 
    A skew finding or incompatible surface blocks the handoff. Repeat the
-   verification if production changes before dispatch.
+   verification if production or the tip of `main` changes before dispatch.
+
+   In the serving checkout's `src/tokens.ts`, trace `Tokens.fresh` through
+   the membership reader to the `org_memberships` update. An older access
+   refresh has the same RPC signature. If the serving class lacks
+   `reviewMembership`, keep the optional binding and the catch that turns an
+   RPC rejection into a retryable 503 for the review uploader.
 3. Set `DEPLOY_BASELINE_VERSION` and `DEPLOY_BASELINE_COMMIT` in the public
    repository's protected `production` environment to the verified Cloudflare
    version ID and full public commit SHA. Dispatch `deploy.yml` on `main`.
-   The deploy waits for other unknown live versions and checks live public
-   commits before applying migrations.
+   Only manual runs can use those variables. If the serving version has no
+   public commit tag, the deploy requires its version ID and the checked-out
+   commit to match the verified pair. The deploy waits for other unknown live
+   versions and checks live public commits before applying migrations.
 4. Verify the successful run names the uploaded version in the smoke checks
    on both hostnames. Verify the Worker version has the public commit tag,
    the expected domains, cron, and bindings, and that a signed-in operator
    can open the factory. Clear the baseline environment variables and set
    the repository variable `QUEST_DEPLOY_ENABLED=true` for subsequent pushes.
 
-After the first deploy, rerun `quest review` on any open PR whose existing
-review still needs to govern unattended merges. Earlier reviews remain in
-telemetry.
+5. Before rerunning reviews, verify that every live version serves
+   `Tokens.reviewMembership`. For a version without the RPC, wait until it
+   has stopped serving for at least an hour and Durable Object analytics
+   show no invocations for that version in the last 15 minutes. These are
+   the live-version checks in [the deploy script](scripts/deploy.ts). Then
+   rerun `quest review` on any open PR whose existing review still needs to
+   govern unattended merges. Earlier reviews remain in telemetry.

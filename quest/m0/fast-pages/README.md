@@ -2,7 +2,7 @@
 
 ## Goal
 
-`/`, `/inbox`, `/factory`, and `/queue` answer in tens of milliseconds (~20-50ms) instead of today's 2.9s-7.1s, while keeping D1 strictly global (preserving [d1-exit](/quest/m0/d1-exit/README.md)) and preserving every page's distilled operator data and drill-downs.
+`/`, `/inbox`, `/factory`, and `/queue` answer in tens of milliseconds (~20-50ms), down from the measured [production baseline](https://github.com/kixel-ai/quest/pull/1077), while keeping D1 strictly global (preserving [d1-exit](/quest/m0/d1-exit/README.md)) and preserving every page's distilled operator data and drill-downs.
 
 Non-goals: moving per-repository event/index tables back into D1, changing background GitHub sync cadence, signed-out public edge caching (dropped in internal only), or replacing server-rendered HTML with a client SPA.
 
@@ -15,11 +15,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan`), amended 2026-11-29 after droppin
 - ✅ Keep lightweight navigation that preserves the `/live` WebSocket across tab switches and eliminates the `onopen` double-fetch (signed-out public edge caching dropped 2026-11-29 with public access; rejected: server TTFB only with full MPA reloads).
 - ✅ Milestone `m0`: multi-second production page loads slow every daily triage and merge session today.
 
-This epic's own work, once every child lands: measure `/`, `/inbox`, `/factory`, and `/queue` on production (desktop and phone) using [page timing](/quest/m0/page-timing.md)'s `Server-Timing` header, compare against the baseline recorded there, and record the before/after numbers in the finishing PR.
-
-## Required
-
-- [Record where the slow pages' time goes on production](/quest/m0/page-timing.md) - records the production `Server-Timing` baseline before the cuts land
+This epic's own work, once every child lands: measure `/`, `/inbox`, `/factory`, and `/queue` on production (desktop and phone) using the `Server-Timing` header, compare against the production baseline, and record the before/after numbers in the finishing PR.
 
 ## Related
 
