@@ -1063,13 +1063,14 @@ export const group: Owner = (command, env, cancel) =>
 			} catch (error) {
 				const code = (error as NodeJS.ErrnoException).code;
 				if (code === "ESRCH") return;
-				// macOS refuses a group of only zombies with EPERM, where Linux signals them.
+				// macOS can return EPERM while the last members are exiting (E),
+				// before ps reports them as zombies (Z).
 				if (code !== "EPERM" || process.platform !== "darwin") throw error;
 				const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
 				if (ps.status !== 0) throw error;
 				const live = ps.stdout.split("\n").some((line) => {
 					const [pgid, stat] = line.trim().split(/\s+/);
-					return Number(pgid) === child.pid && !stat!.startsWith("Z");
+					return Number(pgid) === child.pid && !stat?.startsWith("Z") && !stat?.includes("E");
 				});
 				if (live) throw error;
 			}

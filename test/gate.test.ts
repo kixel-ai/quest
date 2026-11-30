@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -51,7 +51,7 @@ import { forwards, foregroundStat, statProcess } from "../src/cli/interrupt";
 import { argumentBoundary, main } from "../src/cli/main";
 import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../src/cli/supervise";
 import { readWaits } from "../src/cli/waits";
-import { created, onTerminal, run, signalled, tempDir } from "./fixture";
+import { created, onTerminal, onTestEnd, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const GiB = 2 ** 30;
@@ -1220,11 +1220,20 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 	test("a second signal kills a phase still cleaning up", async () => {
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGTERM"]);
+		// Bun can miss a file created while it restarts its macOS directory watcher.
+		// The leaf and reader rendezvous on the pipe regardless of which opens it first.
+		execFileSync("mkfifo", [leaf.received]);
+		const reader = spawn("cat", [leaf.received], { stdio: ["ignore", "ignore", "inherit"] });
+		const receipt = once(reader, "exit");
+		onTestEnd(async () => {
+			reader.kill();
+			await receipt;
+		});
 		const { stop, kill, cancel } = cancellation();
 		const result = run(phase(dir, leaf.script), process.env, cancel);
 		await created(leaf.ready);
 		stop.abort("SIGTERM");
-		await created(leaf.received);
+		expect(await receipt).toEqual([0, null]);
 		kill.abort();
 		// Signalled, whether Just exited on the first signal or the second killed it.
 		expect(await result).toBeGreaterThan(128);
