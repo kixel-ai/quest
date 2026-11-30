@@ -18,7 +18,7 @@ Decided 2026-11-24 (maintainer, `/quest-run` on the earlier change): ✅ a sugge
 
 Decided 2026-11-25 (maintainer, `/quest-run`): ✅ classes are to go: a low head by a write-access author lands on its tier alone, with `RISK.md`'s low section naming the paths a low change may touch, so this quest is retargeted (rejected: deleting it and #133; leaving it as is).
 A suggestion becomes a path pattern to add to that low-path list, with the same evidence: the taps it would have saved, the covered PRs' tiers, and their culprits. The `## Automatic` class line, its name, and its rule go, and so does the 2026-11-24 decision above where it conflicts.
-Revisit the recommendations below against that format once kixel-ai/quest defines it, as Waiting tracks.
+Revisit the recommendations below against that format once [low paths](/quest/m0/low-paths.md) lands, which this quest requires (planned here since the Worker moved into kixel-ai/quest in #1057).
 
 Agent's recommendations, for the implementer to revisit:
 
@@ -33,10 +33,10 @@ Validation: on production data, the suggestions for moq-dev/moq match a hand cou
 
 Tests: with seeded merged PRs, a group of tapped low PRs is suggested with its count; a covered PR that was high, linked a follow-up, or is covered by an existing class, even one a tap landed, saves no tap; a tapped PR touching `RISK.md` or `.github/` saves none, whatever its other paths; a culprit shows on its group; a narrower duplicate of a broader candidate is dropped; and the PR a suggestion opens adds exactly its line under `## Automatic`, creating the section or the file when absent.
 
+## Required
+
+- [Low paths](/quest/m0/low-paths.md) - the `## Low` list a suggestion adds a pattern to, replacing `## Automatic` classes
+
 ## Related
 
 - [Complete loop](/quest/m1/complete.md) - leaves merges to cards, unless a class merges on its own
-
-## Waiting
-
-- kixel-ai/quest: a release whose `RISK.md` parser reads a low section's path list and lands a low head on its tier alone within it, replacing `## Automatic` classes. This run's follow-up plans it there with `/quest-plan`. Check that kixel-ai/quest's README "Risk tiers" table no longer names `## Automatic` and that a release since then exists.
