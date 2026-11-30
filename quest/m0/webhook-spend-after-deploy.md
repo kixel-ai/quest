@@ -6,6 +6,8 @@ Confirm that a busy Kixel Quest installation keeps REST quota available for `/fo
 
 ## Plan
 
+Decided 2026-11-30 (maintainer, /quest-run): ✅ keep this follow-up (rejected: dropping it in favor of the existing factory spend charts).
+
 Use completed resets in the UTC day ending 2026-11-30 18:00 UTC for the baseline. In that day the kixel-ai installation spent 32,856 REST requests under `webhook`, including 3,856 for check runs, 3,312 for combined statuses, 3,810 for paginated comparisons, 2,309 for nonrecursive trees, and 1,864 for blobs. It reached 5,000 in six hours. Its busiest single reset was 2026-11-30 06:59:03 UTC, with 2,799 webhook requests and 5,000 total. The moq-dev installation spent 23,807 under `webhook`, with 2,225 in its busiest reset and 4,618 as its largest total.
 
 In that same day, `reconcile` spent 31,140 on kixel-ai, including 5,607 for check runs and 5,557 for combined statuses, and 25,023 on moq-dev. Keep those comparisons with the after measurement, since D1 retains the raw route counts for seven days.
