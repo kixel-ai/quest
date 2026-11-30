@@ -1016,7 +1016,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await settle();
 	expect(await sql("SELECT id, attempt, runner_ms, conclusion FROM runs")).toEqual([
@@ -1044,7 +1044,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(903) },
+		check_suite: github.suite(github.runSha(903)),
 	});
 	await settle();
 	expect(await sql("SELECT number FROM run_pulls WHERE id = 903")).toEqual([]);
@@ -1119,7 +1119,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: "3".repeat(40) },
+		check_suite: github.suite("3".repeat(40)),
 	});
 	await settle();
 	expect(await sql("SELECT id, attempt, runner_ms FROM runs WHERE id = 902")).toEqual([
@@ -1402,7 +1402,7 @@ async function suiteDone(id: number): Promise<void> {
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(id) },
+		check_suite: github.suite(github.runSha(id)),
 	});
 	await settle();
 }
@@ -1473,7 +1473,7 @@ test("a run first seen at a rerun has its earlier attempts read, each charged to
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: "d".repeat(40) },
+		check_suite: github.suite("d".repeat(40)),
 	});
 	await settle();
 	expect(await sql("SELECT attempt, runner_ms FROM runs WHERE id = 911 ORDER BY attempt")).toEqual([
@@ -1753,7 +1753,7 @@ test("one command rebuilds every dropped view to the same rows and the same fact
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await settle();
 	await send(alice, { records: [session("s1", { pulls: [3] }), session("s2", { pulls: [2, 3] })], breakages: [] });

@@ -989,7 +989,7 @@ function reserve(parent: string, worktree: string): () => void {
 	const lock = join(parent, `.${digest(worktree)}.lock`);
 	let token: string;
 	try {
-		token = acquire(lock);
+		token = acquire(lock, "agent launch");
 	} catch (error) {
 		if (error instanceof Busy) throw new Error(`an agent is already starting in ${worktree}`);
 		throw error;

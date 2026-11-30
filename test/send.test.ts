@@ -21,6 +21,7 @@ import type { Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
 import { login } from "../packages/cli/src/login";
+import { setupTelemetry } from "../packages/cli/src/telemetry-config";
 
 /** The Kixel Quest the tests' users hold a token for, as `QUEST_KIXEL_URL` names it, and where it takes records. */
 const URL_ = "https://kixel.example";
@@ -126,7 +127,7 @@ function sender(
 	const clock = clockOf(env);
 	const json = (value: unknown) =>
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
-	const github = async (input: string | URL | Request) => {
+	const github = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
 		// A transferred repository: GitHub redirects its former name to the current one.
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
@@ -140,7 +141,16 @@ function sender(
 				fork: false,
 			});
 		// No PR body was ever edited, so each reads as it stands.
-		if (url.pathname === "/graphql") return json({ data: { repository: {} } });
+		if (url.pathname === "/graphql") {
+			const { query } = JSON.parse(String(init?.body)) as { query: string };
+			const unedited = (number: number) => ({
+				body: (pulls as { number: number; body?: string }[]).find((pull) => pull.number === number)?.body ?? "",
+				lastEditedAt: null,
+				userContentEdits: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+			});
+			const nodes = [...query.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, unedited(Number(m[1]))]);
+			return json({ data: { repository: Object.fromEntries(nodes) } });
+		}
 		if (url.pathname === "/repos/acme/other/pulls") return json([]);
 		if (url.pathname === "/repos/acme/proj/pulls/3") return json(CULPRIT);
 		if (url.pathname === "/repos/acme/proj/pulls")
@@ -333,6 +343,26 @@ test("an opted-out session's transcript is not uploaded", async () => {
 	expect(transcripts).toEqual([]);
 });
 
+test("setup can stop the remaining transcript uploads during a sender pass", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] }),
+		session("sub", "quest/m0/a", { parent: "s1", files: [transcriptFile("sub\n")] }),
+	];
+	const { deps, uploads, transcripts } = sender(env, 200, sessions);
+	const fetch = deps.fetch;
+	deps.fetch = (async (...args: Parameters<typeof fetch>) => {
+		const result = await fetch(...args);
+		if (args[1]?.method === "PUT") await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		return result;
+	}) as typeof fetch;
+	queue(stopped(checkout()), env);
+	await sendPass(deps);
+	expect(uploads).toHaveLength(1);
+	expect(transcripts).toHaveLength(1);
+});
+
 test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-in, records still sent", async () => {
 	const env = home();
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);
@@ -345,6 +375,9 @@ test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-i
 	]);
 	expect(refused.transcripts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
+	const notices: string[] = [];
+	await setupTelemetry({ transcripts: true }, { env, say: (line) => notices.push(line) });
+	expect(notices).toContain(`To enable transcript uploads for ${URL_}, run \`quest login --transcripts\`.`);
 	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("uploads none until `quest login`")]);
 	await sendPass(refused.deps);
 	expect(refused.uploads).toHaveLength(2);
@@ -927,20 +960,49 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 	expect(pending(env)).toEqual([]);
 });
 
-test("the sender sends the breakages a merged fix in its window names, reading an older culprit", async () => {
+test("the sender uses a fix's merge-time attribution, reading an older culprit", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
+	const body =
+		"## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n";
 	const fix = {
 		...CULPRIT,
 		number: 8,
 		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
 		merged_at: "2026-11-06T10:50:00Z",
 		created_at: "2026-11-06T10:20:00Z",
-		updated_at: "2026-11-06T10:50:00Z",
+		updated_at: "2026-11-06T11:00:00Z",
 		closed_at: "2026-11-06T10:50:00Z",
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n",
+		body: body.replaceAll(/(?:#|pull\/)3/g, (match) => match.replace("3", "7")),
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
+	const github = deps.github;
+	deps.github = () => {
+		const base = github();
+		return {
+			...base,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				if (new URL(String(input)).pathname !== "/graphql") return base.fetch(input, init);
+				return Response.json({
+					data: {
+						repository: {
+							p8: {
+								body: fix.body,
+								lastEditedAt: fix.updated_at,
+								userContentEdits: {
+									nodes: [
+										{ editedAt: fix.updated_at, diff: fix.body },
+										{ editedAt: fix.created_at, diff: body },
+									],
+									pageInfo: { hasNextPage: false, endCursor: null },
+								},
+							},
+						},
+					},
+				});
+			}) as typeof fetch,
+		};
+	};
 	expect(await sendPass(deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, decisions: 0, refused: false },
 	]);

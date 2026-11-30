@@ -71,6 +71,7 @@ test("held reads both sources' quest branches through GitHub when the caller pas
 				{
 					label: "example:quest/m0/landed",
 					head: { sha: "b".repeat(40) },
+					base: { ref: "main" },
 					merged_at: "2026-10-20T00:00:00Z",
 					html_url: "https://github.com/example/project/pull/3",
 				},

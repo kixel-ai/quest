@@ -81,8 +81,8 @@ Readout, the agent's choices for the implementer to revisit:
   strictly worse with advisors, M raised hand-backs from 53% to 76% and cut
   merges from 78% to 65% ($8.65 vs $12.09), S saved only $0.55/PR ($3.24 vs
   $3.79, 0.88 vs 0.80 review sessions), and `--advisor` is unsupported by T3
-  `delegate_task` and Claude native subagents. `ARMS` is cleared until
-  [M writer effort](/quest/m0/m-writer-effort.md). The shadow reviewer
+  `delegate_task` and Claude native subagents. The next cohort splits M
+  between Opus high and medium for the [M writer readout](/quest/m0/m-writer-effort-readout.md). The shadow reviewer
   stopped running on 2026-11-25 (maintainer, rejecting keeping L's shadow
   until its 116 first rounds), so read the shadow pairs gathered before
   then, and compare reviewer models and efforts from `quest usage`'s
@@ -300,7 +300,7 @@ replaced 6.1 11-24, and the review prompt changed 11-25.
     its extra seat buys (rejected: a size-only ladder now; keeping it with
     no test).
   - New arms? ✅ The second-seat ablation, now, and
-    [M writer effort](/quest/m0/m-writer-effort.md) after the advisor
+    [M writer effort](/quest/m0/m-writer-effort-readout.md) after the advisor
     readout (rejected: S on Opus low against medium; plan-time splitting at
     L and XL; escalating at review round 5, which #882's round-3 stop
     already covers).
@@ -360,4 +360,4 @@ Baseline from the 2026-11-11 audit, at API list price:
 - [Model check](/quest/m1/model-check.md) - retunes the tables each
   milestone from these tallies
 - [Second-seat ablation](/quest/m0/second-seat-ablation.md) (parked 2026-11-28 while raising the review bar),
-  [M writer effort](/quest/m0/m-writer-effort.md), and [Level-escalation A/B](/quest/m0/rung-escalation-ab.md) - the active and parked experiments from the 2026-11-28 audits
+  [M writer effort readout](/quest/m0/m-writer-effort-readout.md), and [Level-escalation A/B](/quest/m0/rung-escalation-ab.md) - the active and parked experiments from the 2026-11-28 audits

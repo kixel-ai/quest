@@ -95,6 +95,8 @@ export const EVENTS = [
 	"repository",
 	"status",
 	"workflow_job",
+	// Scheduled attempts are read from this delivery. Existing Apps need this subscription enabled in their settings.
+	"workflow_run",
 ];
 
 /** The permissions and events the whole plan needs, so the App is approved once. */
