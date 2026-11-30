@@ -16,10 +16,16 @@ Decided 2026-11-30 (maintainer, on the review of
 follow-up rather than fix it in that PR, which covers the common path where the
 queue's squash leaves `merged_at` set (all eight latest landings did).
 
-- Read the queue's `quest land: landed` comment on a closed unmerged PR, and
-  check that a writer on the base posted it (an author check, as the land
-  watcher does), beside `merged_at`.
+- Read the queue's `quest land: landed <commit>` comment on a closed unmerged
+  PR beside `merged_at`. The queue posts it through its GitHub App, so verify
+  that App's identity explicitly; `canPush` in `packages/core/src/github/signals.ts`
+  rejects bots and would reject the genuine comment.
+- Bind the marker to the head that landed: the queue posts it before checking
+  whether the author pushed again (`packages/web/src/queue.ts`), so add the
+  tested head to the marker and count the PR as landed only when its head is
+  that SHA or the landed commit, and the commit is reachable from the base.
 - Share one helper between `quest start`'s closed-PR lookup and the saved-PR
   check in `quest review`/`quest advise`, so the three agree on "landed".
-- Test with a closed unmerged PR carrying the landing comment from a writer
-  and the same comment from someone else (not landed).
+- Test with a closed unmerged PR carrying the App's landing comment at the
+  landed head (landed), the same comment from someone else (not landed), and
+  the App's comment with a head pushed after it (not landed).
