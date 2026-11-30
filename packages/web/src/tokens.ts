@@ -99,9 +99,14 @@ export class Tokens extends DurableObject<Env> {
 		});
 	}
 
-	/** Charges a review uploader for the refresh, returning any quota delays to that upload. */
-	reviewMembership(githubId: number, after: number, now: number): Promise<ReviewMembership | null> {
-		return this.#serial(() => this.#fresh(githubId, after, now, undefined, true));
+	/** Charges a review uploader for the refresh, as {@link fresh} reads, returning any quota delays to that upload. */
+	reviewMembership(
+		githubId: number,
+		after: number,
+		now: number,
+		accounts?: readonly number[],
+	): Promise<ReviewMembership | null> {
+		return this.#serial(() => this.#fresh(githubId, after, now, accounts, true));
 	}
 
 	async #fresh(

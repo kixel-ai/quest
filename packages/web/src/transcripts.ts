@@ -152,15 +152,23 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 			.first<{ sender: number; repository_id: number; agreed: number | null }>();
 	const row = await record();
 	if (row?.sender !== reader) {
-		// Read whether or not the session exists, so the answer does not tell which sessions do.
-		// Judged by the account of the session's repository once there is one, so another account's outage holds nothing up.
-		if (!(await reread(env, reader, now - READ_AGE, now, row ? [row.repository_id] : []))) throw new Unknown();
-		// Only a sender who still agrees shares with maintainers, so what a failed turning off left is theirs alone.
+		// A maintainer is judged by the account of the session's repository alone, so another account's outage holds
+		// nothing up. Only a sender who still agrees shares with maintainers, so what a failed turning off left is theirs.
 		const id = row?.agreed != null ? row.repository_id : null;
-		const maintains = await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)
-			.bind(reader, id)
-			.all();
-		if (maintains.results.length === 0) return none;
+		const maintains =
+			id !== null &&
+			(await reread(env, reader, now - READ_AGE, now, [id])) &&
+			(
+				await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)
+					.bind(reader, id)
+					.all()
+			).results.length > 0;
+		// Anyone else is answered as for a session that does not exist, on a whole read, so the answer does not tell
+		// which sessions do.
+		if (!maintains) {
+			if (!(await reread(env, reader, now - READ_AGE, now))) throw new Unknown();
+			return none;
+		}
 	}
 	if (row === null) return none;
 	const object = await env.RAW.get(

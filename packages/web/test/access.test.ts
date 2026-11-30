@@ -606,6 +606,43 @@ test("an account that failed since its last answer is asked again once its retry
 	expect(asked()).toBe(failed + 1);
 });
 
+test("a transcript read by a nonmaintainer answers as for a missing session, whichever account is down", async () => {
+	await env.DB.batch([
+		env.DB.prepare(
+			"INSERT INTO session_owners (harness, session, sender, repository_id) VALUES ('claude', 'held', ?, ?)",
+		).bind(IDS.member, CLOSED),
+		env.DB.prepare("UPDATE people SET transcripts_at = ? WHERE github_id = ?").bind(NOW, IDS.member),
+	]);
+	github.memberships.set("kixel-ai/other", "down");
+	const later = NOW + auth.ACCESS_AGE + 1;
+	vi.setSystemTime(later);
+	const read = (session: string) =>
+		transcripts.read(env, { authorization: `Bearer ${token("other")}`, harness: "claude", session }, Date.now());
+	// moq-dev answers that they are not its member, but the outage elsewhere is what a missing session meets too.
+	await expect(read("missing")).rejects.toBeInstanceOf(auth.Unknown);
+	await expect(read("held")).rejects.toBeInstanceOf(auth.Unknown);
+	github.memberships.delete("kixel-ai/other");
+	vi.setSystemTime(later + auth.ACCESS_RETRY + 1);
+	expect((await read("missing")).status).toBe(404);
+	expect((await read("held")).status).toBe(404);
+});
+
+test("a partial read an older Tokens object recorded settles what it answered for /forge", async () => {
+	const doubted = async () =>
+		(await auth.doubted(env, IDS.other).all<{ account_id: number }>()).results.map((r) => r.account_id);
+	await env.DB.batch(auth.lapse(env, IDS.other, NOW));
+	expect((await doubted()).sort()).toEqual([MOQ_DEV].sort());
+	// The older object answered for moq-dev on a later retry and wrote only the person-wide columns.
+	const retry = NOW + 2 * auth.ACCESS_RETRY;
+	await env.DB.prepare("UPDATE people SET members_retry_at = ?1, members_answered = ?2 WHERE github_id = ?3")
+		.bind(retry, JSON.stringify({ retry, accounts: [MOQ_DEV] }), IDS.other)
+		.run();
+	expect(await doubted()).toEqual([]);
+	// One that is not this Worker's latest retry says nothing.
+	await env.DB.batch(auth.lapse(env, IDS.other, retry));
+	expect(await doubted()).toEqual([MOQ_DEV]);
+});
+
 test("an account GitHub cannot read lists as it stands while the person's membership of it is on record", async () => {
 	github.memberships.set("kixel-ai/other", "down");
 	const later = NOW + auth.ACCESS_AGE + 1;

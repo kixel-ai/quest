@@ -253,6 +253,10 @@ export async function current(
 	return true;
 }
 
+/** The accounts owning the indexed repositories among the JSON array of ids `?1`. */
+const OWNERS = `SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
+	WHERE r.id IN (SELECT value FROM json_each(?1)) AND r.id > 0`;
+
 /**
  * Reads the person's membership in `accounts`, or in every installed account, unless a read since `after` already did or
  * the account is backing off a failed read. A failure is recorded, never thrown.
@@ -292,20 +296,28 @@ export async function reread(
 	// A step about some repositories needs only their owners read, so another account's backoff holds nothing up.
 	let owners: number[] = [];
 	if (repositories.length > 0) {
-		const { results } = await env.DB.prepare(
-			`SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
-			WHERE r.id IN (SELECT value FROM json_each(?)) AND r.id > 0`,
-		)
-			.bind(JSON.stringify(repositories))
-			.all<{ account_id: number }>();
+		const { results } = await env.DB.prepare(OWNERS).bind(JSON.stringify(repositories)).all<{ account_id: number }>();
 		owners = results.map((row) => row.account_id);
 	}
 	if (review) {
 		if (review.result === undefined) {
 			// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
-			const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "reviewMembership">> = tokens(env, githubId);
+			// One without `accounts` reads every account, as it did.
+			const reader: Pick<Tokens, "fresh"> & {
+				reviewMembership?(
+					githubId: number,
+					after: number,
+					now: number,
+					accounts?: readonly number[],
+				): Promise<ReviewMembership | null>;
+			} = tokens(env, githubId);
 			try {
-				review.result = await reader.reviewMembership?.(githubId, after, now);
+				review.result = await reader.reviewMembership?.(
+					githubId,
+					after,
+					now,
+					repositories.length > 0 ? owners : undefined,
+				);
 			} catch {
 				throw new Unknown();
 			}
@@ -331,15 +343,16 @@ export async function reread(
 	// An account GitHub could not answer for holds the step up only if it is one the step depends on: it stands when each
 	// account that owns one of `repositories` answered since `after`, member or not, whatever another account's read did.
 	// The review's own answers count too, since an older Tokens object records none in `membership_reads`.
+	// The owners are found again, so a repository that moved to another account meanwhile is judged by its new one.
 	const { results: unconfirmed } = await env.DB.prepare(
-		`SELECT a.value AS account_id FROM json_each(?1) a
-		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.value
+		`SELECT a.account_id FROM (${OWNERS}) a
+		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.account_id
 			AND m.checked_at > ?3)
-		AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?2 AND r.account_id = a.value
+		AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?2 AND r.account_id = a.account_id
 			AND r.read_at > ?3 AND r.retry_at IS NULL)
-		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.value)`,
+		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.account_id)`,
 	)
-		.bind(JSON.stringify(owners), githubId, after, JSON.stringify(refreshed?.answered ?? []))
+		.bind(JSON.stringify(repositories), githubId, after, JSON.stringify(refreshed?.answered ?? []))
 		.all<{ account_id: number | null }>();
 	const waits = refreshed?.refused.filter(({ accountId }) => unconfirmed.some((row) => row.account_id === accountId));
 	if (waits?.length) throw new Unknown(Math.max(...waits.map(({ retryAfter }) => retryAfter)));
@@ -356,7 +369,14 @@ export function doubted(env: Env, githubId: number): D1PreparedStatement {
 		WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
 			AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?1 AND r.account_id = a.github_id
 				AND r.read_at IS NOT NULL AND r.retry_at IS NULL)
-			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?1 AND m.account_id = a.github_id)`,
+			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?1 AND m.account_id = a.github_id)
+			-- An older Tokens object records a partial read only in the person-wide columns, which this Worker keeps
+			-- listing no account whose own retry is the latest.
+			AND NOT EXISTS (SELECT 1 FROM people p WHERE p.github_id = ?1
+				AND json_extract(p.members_answered, '$.retry') IS p.members_retry_at
+				AND a.github_id IN (SELECT value FROM json_each(p.members_answered, '$.accounts'))
+				AND p.members_retry_at > coalesce((SELECT r.retry_at FROM membership_reads r
+					WHERE r.github_id = ?1 AND r.account_id = a.github_id), 0))`,
 	).bind(githubId);
 }
 

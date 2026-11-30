@@ -136,7 +136,9 @@ export function record(env: Env, githubId: number, read: Read, now: number, retr
 			).bind(githubId, m.accountId, m.role, now),
 		),
 		env.DB.prepare(
-			`DELETE FROM membership_reads WHERE github_id = ? AND account_id NOT IN (SELECT github_id FROM accounts)`,
+			// An account that lost its installation is asked afresh once it has one again.
+			`DELETE FROM membership_reads WHERE github_id = ? AND (account_id NOT IN (SELECT github_id FROM accounts)
+				OR NOT EXISTS (SELECT 1 FROM installations i WHERE i.account_id = membership_reads.account_id))`,
 		).bind(githubId),
 		env.DB.prepare(
 			`INSERT INTO membership_reads (github_id, account_id, read_at, retry_at)
