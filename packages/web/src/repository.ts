@@ -899,8 +899,6 @@ export class Repository extends DurableObject<Env> {
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
 	async forge(read: reads.Fallthrough): Promise<reads.Served> {
-		// A status counts the review posts here, so only it waits on the views.
-		if (read.call === "status") await this.#ready();
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);
@@ -2756,9 +2754,11 @@ export class Repository extends DurableObject<Env> {
 			{ number: pull.number, base: pull.base.ref },
 			status,
 		);
-		status = head.status;
+		// Cards and the queue weigh the review that posted runs count; the status the index serves keeps what GitHub
+		// attests, as `quest status` reads it there.
+		const counted = head.status;
 		// The tier of the review that counts.
-		const risk = status.risk !== null && "tier" in status.risk ? status.risk : null;
+		const risk = counted.risk !== null && "tier" in counted.risk ? counted.risk : null;
 		const followUps = pull.draft ? null : await this.#followUps(info, client, pull, body);
 		const held = pull.labels.some((label) => isHoldLabel(label.name));
 		const fork = pull.head.repo?.id !== info.id;
@@ -2804,8 +2804,8 @@ export class Repository extends DurableObject<Env> {
 				// With where it came from, so a card says whether its author's body states it, and when it was given, which a
 				// drop for a review taken away is weighed against.
 				json(
-					status.reviewRecord && {
-						...status.reviewRecord,
+					counted.reviewRecord && {
+						...counted.reviewRecord,
 						source: head.source,
 						at: head.at,
 						pushVerified: true,
