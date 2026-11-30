@@ -2,6 +2,7 @@ import { applyD1Migrations, env, runDurableObjectAlarm, runInDurableObject, SELF
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
+import { forget } from "../src/installation";
 import { RETRY } from "../src/repository";
 import { BATCH, GIVE_UP, gaveUp, Reads } from "../src/runs";
 import * as store from "../src/store";
@@ -74,7 +75,7 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		["deliveries", "repositories", "installations", "runs", "judged_runs", "run_pulls", "app"].map((t) =>
+		["deliveries", "repositories", "installations", "judged_runs", "app"].map((t) =>
 			env.DB.prepare(`DELETE FROM ${t}`),
 		),
 	);
@@ -312,7 +313,7 @@ test("a run whose repository's old name another repository took keeps what was r
 	await github.createRepo(REPO + 1, "moq-dev", "example", TREE);
 	github.installations.get(INSTALLATION)?.repositories.add(REPO + 1);
 	// A token minted since reaches both.
-	await env.DB.prepare("UPDATE installations SET token_expires_at = 0").run();
+	await forget(env, INSTALLATION);
 	await enqueue(REPO, [{ kind: "run", id: 6100, attempt: 1 }]);
 	await runDurableObjectAlarm(repository(REPO));
 	expect(await viewsOf(REPO).prepare("SELECT id FROM runs WHERE id = 6100").first()).toEqual({ id: 6100 });

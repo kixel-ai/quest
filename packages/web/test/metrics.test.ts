@@ -139,8 +139,6 @@ beforeEach(async () => {
 			"installations",
 			"sessions",
 			"tokens",
-			"runs",
-			"run_pulls",
 			// The rows from before the move a test writes itself, which a fresh log's seed would carry into the next.
 			"metric_series",
 			"metric_points",
@@ -174,7 +172,6 @@ beforeEach(async () => {
 	alice = new Browser();
 	await alice.signIn(github, "alice");
 	// The setup's own daily quest counts, so each test's log holds only the reads it makes.
-	await env.DB.prepare("DELETE FROM quest_days").run();
 	await resetRaw();
 });
 
