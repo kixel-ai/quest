@@ -37,6 +37,8 @@ import * as records from "./records";
 import * as repos from "./repos";
 import * as reviewPosts from "./review-posts";
 import { browsing, Metrics, Series } from "./series";
+import * as shortLinks from "./short-links";
+import { numberOf } from "./slugs";
 import * as spend from "./spend";
 import * as timing from "./timing";
 import * as transcripts from "./transcripts";
@@ -764,9 +766,15 @@ app.get("/factory/pulls", person, async (c) => {
 		: (await factory.kept(c.env, { origin: new URL(c.req.url).origin, person: me, scope, now: at })).sets.get(set);
 	if (!found || (page > 0 && page * factory.PULLS >= found.lines.length)) return c.notFound();
 	const shown = found.lines.slice(page * factory.PULLS, (page + 1) * factory.PULLS);
-	await records.attribute(
-		c.env,
-		shown.flatMap((l) => (l.pull === null ? [] : [l.pull])),
+	const [readable] = await Promise.all([
+		fanout.repositories(c.env, me, Access.read, scope.repository?.id ?? null),
+		records.attribute(
+			c.env,
+			shown.flatMap((l) => (l.pull === null ? [] : [l.pull])),
+		),
+	]);
+	const slugs = new Map(
+		readable.flatMap((r) => (r.slug ? [[`${r.owner}/${r.name}`.toLowerCase(), r.slug] as const] : [])),
 	);
 	return c.html(
 		<Page c={c} title={found.title}>
@@ -774,6 +782,7 @@ app.get("/factory/pulls", person, async (c) => {
 				set={found}
 				id={set}
 				page={page}
+				slugs={slugs}
 				at={{ days: scope.days, until: at, repository: scope.repository?.name ?? null }}
 			/>
 		</Page>,
@@ -1226,7 +1235,12 @@ app.get("/repos", admin, async (c) => {
 		if (!(err instanceof github.GitHubError)) throw err;
 	}
 	const now = Date.now();
-	const [indexed, spent, asked] = await Promise.all([repos.list(c.env), spend.spent(c.env, now), spend.asked(c.env)]);
+	const [indexed, blocked, spent, asked] = await Promise.all([
+		repos.list(c.env),
+		repos.blockedSlugs(c.env),
+		spend.spent(c.env, now),
+		spend.asked(c.env),
+	]);
 	const failing = indexed.filter((r) => r.error).length;
 	const utc = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 	return c.html(
@@ -1246,6 +1260,28 @@ app.get("/repos", admin, async (c) => {
 					</>
 				)}
 			</p>
+			<form method="post" action="/repos/slug" class="mt-4 flex flex-wrap gap-2">
+				<label>
+					GitHub repository ID <input name="id" inputmode="numeric" required />
+				</label>
+				<label>
+					Short slug <input name="slug" required />
+				</label>
+				<button type="submit">Reserve slug</button>
+				<button type="submit" name="release" value="1" formnovalidate>
+					Release unused reservation
+				</button>
+			</form>
+			<p class="meta">Reserve a slug for a repository whose name collides. The next installation refresh applies it.</p>
+			{blocked.length > 0 && (
+				<ul class="items">
+					{blocked.map((r) => (
+						<li>
+							{r.owner}/{r.name} (ID {r.id}) needs an available short slug.
+						</li>
+					))}
+				</ul>
+			)}
 			<Tiles>
 				<Tile value={indexed.length} label="indexed" />
 				<Tile value={failing} label="failing to read" tone="danger" />
@@ -1258,6 +1294,7 @@ app.get("/repos", admin, async (c) => {
 							<strong>
 								{r.owner}/{r.name}
 							</strong>
+							{r.slug && <span class="text-muted">/{r.slug}</span>}
 							{r.error ? (
 								<Badge tone="danger">failing</Badge>
 							) : r.indexedAt === null ? (
@@ -1852,6 +1889,20 @@ app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/dismiss", person, async (c) => {
 	if (!gone) return c.text("That answer is no longer in your inbox.", 404);
 	return c.redirect(returnTo(c));
 });
+
+app.post("/repos/slug", admin, async (c) => {
+	const form = await readForm(c);
+	const id = numberOf(String(form.get("id") ?? ""));
+	if (id === null) return c.text("Enter a numeric GitHub repository ID.", 400);
+	if (form.get("release") === "1")
+		return (await repos.releaseSlug(c.env, id))
+			? c.redirect("/repos", 303)
+			: c.text("That repository has no unused reservation.", 400);
+	const error = await repos.chooseSlug(c.env, id, String(form.get("slug") ?? ""));
+	return error ? c.text(error, 400) : c.redirect("/repos", 303);
+});
+
+shortLinks.register(app, signedIn);
 
 app.onError((err, c) => {
 	if (err instanceof HTTPException) return err.getResponse();

@@ -9,6 +9,8 @@ export type Value = string | number | null | ArrayBuffer;
 export interface Query {
 	sql: string;
 	params: Value[];
+	/** An exact indexed quest document read. Its SQL is an empty result on an older object. */
+	questDocument?: { commit: string; path: string };
 }
 
 /** What a statement returned: its rows, and how many it changed. */
@@ -196,6 +198,8 @@ CREATE TABLE IF NOT EXISTS pulls (
 	size TEXT,
 	local_reviews TEXT NOT NULL DEFAULT '[]',
 	author_id INTEGER,
+	-- The head of the posted run that applies to this one, with findings open or not, as \`rounds.counted\` finds it.
+	review_head TEXT,
 	PRIMARY KEY (repository_id, number)
 );
 CREATE INDEX IF NOT EXISTS pulls_head ON pulls (repository_id, head_sha);
@@ -938,10 +942,11 @@ CREATE TABLE IF NOT EXISTS run_unread (
 `;
 
 /**
- * Columns the record views gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
+ * Columns the record views and the index gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
  * is added where its table lacks it, so an object made before and one made after hold the same tables.
  */
-const ADDED: [table: (typeof RECORD_TABLES)[number], name: string, type: string][] = [
+const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, type: string][] = [
+	["pulls", "review_head", "TEXT"],
 	// A writer flag from a review recorded before GitHub push access was checked cannot govern a merge.
 	["review_records", "push_verified", "INTEGER NOT NULL DEFAULT 0"],
 	// What a posted run holds past the columns beside it, exactly as parsed, as JSON: its rounds and calibration fields

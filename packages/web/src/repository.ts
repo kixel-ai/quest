@@ -58,6 +58,7 @@ import {
 import * as rounds from "./rounds";
 import { type Read, Reads, type Unread } from "./runs";
 import { Shared } from "./shared";
+import * as slugs from "./slugs";
 import * as spend from "./spend";
 import * as store from "./store";
 import * as treeRows from "./tree";
@@ -540,6 +541,18 @@ export class Repository extends DurableObject<Env> {
 
 	/** Runs statements on the repository's index for a reader or writer outside this object, a batch in one transaction. */
 	async sql(queries: store.Query[]): Promise<store.Result[]> {
+		const [query] = queries;
+		if (queries.length === 1 && query?.questDocument !== undefined) {
+			const { commit, path } = query.questDocument;
+			const tree = await this.ctx.storage.get<Tree>("tree");
+			const results: { text: string | null }[] = [];
+			if (tree?.commit === commit) {
+				const file = tree.files.find((file) => file.path === path);
+				const text = file ? await this.ctx.storage.get<string>(`blob:${file.sha}`) : null;
+				if (text !== undefined) results.push({ text });
+			}
+			return [{ results, meta: { changes: 0, last_row_id: 0 } }];
+		}
 		await this.#catchUp();
 		// Only a read of the views waits on them, so the index answers while the raw store is down.
 		if (queries.some((query) => VIEWING.test(query.sql))) await this.#ready();
@@ -752,15 +765,49 @@ export class Repository extends DurableObject<Env> {
 			const old = await this.ctx.storage.get<Info>("info");
 			const before = await viewers(this.env, info.id);
 			// A move to another installation changes which account's members read it, so its row is replaced in place.
-			const known = await this.env.DB.prepare("SELECT 1 FROM repositories WHERE id = ?").bind(info.id).first();
-			const written = await this.env.DB.prepare(
-				`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private)
-				VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-				ON CONFLICT (id) DO UPDATE SET installation_id = ?2, owner = ?3, name = ?4, default_branch = ?5, private = ?6
-				WHERE (installation_id, owner, name, default_branch, private) IS NOT (?2, ?3, ?4, ?5, ?6)`,
-			)
-				.bind(info.id, info.installationId, info.owner, info.name, info.defaultBranch, info.private ? 1 : 0)
-				.run();
+			const known = await this.env.DB.prepare("SELECT slug FROM repositories WHERE id = ?")
+				.bind(info.id)
+				.first<{ slug: string | null }>();
+			const [written, assigned] = await this.env.DB.batch([
+				this.env.DB.prepare(
+					`WITH chosen(slug) AS (SELECT coalesce(
+					(SELECT slug FROM repositories WHERE id = ?1),
+					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
+					(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories
+						WHERE id > 0 AND id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
+				available(slug) AS (SELECT slug FROM chosen
+					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
+					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))
+				INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, slug)
+				SELECT ?1, ?2, ?3, ?4, ?5, ?6, (SELECT slug FROM available)
+				WHERE (SELECT slug FROM available) IS NOT NULL OR EXISTS (SELECT 1 FROM repositories WHERE id = ?1)
+				ON CONFLICT (id) DO UPDATE SET installation_id = ?2, owner = ?3, name = ?4, default_branch = ?5,
+					private = ?6, slug = excluded.slug
+				WHERE (installation_id, owner, name, default_branch, private, repositories.slug)
+					IS NOT (?2, ?3, ?4, ?5, ?6, excluded.slug)`,
+				).bind(
+					info.id,
+					info.installationId,
+					info.owner,
+					info.name,
+					info.defaultBranch,
+					info.private ? 1 : 0,
+					slugs.normalize(info.name),
+				),
+				this.env.DB.prepare("SELECT slug FROM repositories WHERE id = ?").bind(info.id),
+				this.env.DB.prepare(
+					`INSERT INTO repository_slug_choices (repository_id, slug, assigned)
+					SELECT id, slug, 1 FROM repositories WHERE id = ? AND slug IS NOT NULL
+					ON CONFLICT (repository_id) DO UPDATE SET assigned = 1 WHERE assigned = 0`,
+				).bind(info.id),
+				this.env.DB.prepare("DELETE FROM repository_slug_blocks WHERE repository_id = ?").bind(info.id),
+				this.env.DB.prepare(
+					`INSERT INTO repository_slug_blocks (repository_id, installation_id, owner, name)
+					SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM repositories WHERE id = ?1 AND slug IS NOT NULL)`,
+				).bind(info.id, info.installationId, info.owner, info.name),
+			]);
+			// A new repository with no available slug stays off the index. A previous Worker's row still updates access.
+			if (!assigned?.results.length) return;
 			// Indexed anew, D1 having held no row for it: whatever this object still keeps is from a removal that never
 			// reached it, and D1's references would have dropped it with the row, so it starts over as a removal would have
 			// left it.
@@ -768,7 +815,7 @@ export class Repository extends DurableObject<Env> {
 			if (anew) await this.#clear(true);
 			// Stored only once its row is, so a failed write is tracked again in full.
 			await this.ctx.storage.put("info", info);
-			if (written.meta.changes > 0) {
+			if (written && written.meta.changes > 0) {
 				this.#changed = true;
 				await notify(this.env, before);
 			}
@@ -2581,14 +2628,14 @@ export class Repository extends DurableObject<Env> {
 				`INSERT INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, quest, draft, held,
 				handed_back, waits, updated_at, reviews, review_record, checks, auto_merge, merge_queue, landing_stopped, fork,
 				risk, signals, summary, review, follow_ups, status, status_at, marked_at, open_pull, merges, size,
-				local_reviews, author_id)
+				local_reviews, author_id, review_head)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
+				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
 			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34, base = ?6,
 				head_ref = ?7, head_sha = ?8, quest = ?9, draft = ?10, held = ?11, handed_back = ?12, waits = ?13, updated_at = ?14,
 				reviews = ?15, review_record = ?16, checks = ?17, auto_merge = ?18, merge_queue = ?19, landing_stopped = ?20,
 				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25, follow_ups = ?26,
-				status = ?27, status_at = ?28, open_pull = ?30, size = ?32, local_reviews = ?33,
+				status = ?27, status_at = ?28, open_pull = ?30, size = ?32, local_reviews = ?33, review_head = ?35,
 				merges = CASE WHEN head_sha = ?8 AND json_extract(merges, '$.class') = json_extract(?31, '$.class')
 					THEN json_set(?31, '$.at', json_extract(merges, '$.at')) ELSE ?31 END`,
 			)
@@ -2640,6 +2687,7 @@ export class Repository extends DurableObject<Env> {
 				recordedSize(body),
 				JSON.stringify(localReviews(body)),
 				pull.user?.id ?? null,
+				head.reviewed,
 			);
 		await this.#db.batch([
 			open,

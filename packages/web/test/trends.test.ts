@@ -518,12 +518,12 @@ test("a milestone whose last quest finished counts zero, and its states open onl
 	await alice.signIn(github, "alice");
 	const list = async (milestone: string) =>
 		main(await alice.page(`/list?kind=quest&state=ready&repo=moq-dev%2Fexample&milestone=${milestone}`));
-	expect(await list("m0")).toContain("quest/m0/ready.md");
-	expect(await list("m0")).not.toContain("quest/m1/later.md");
-	expect(await list("m1")).toContain("quest/m1/later.md");
+	expect(await list("m0")).toContain('href="/example/q/m0/ready"');
+	expect(await list("m0")).not.toContain('href="/example/q/m1/later"');
+	expect(await list("m1")).toContain('href="/example/q/m1/later"');
 	// A milestone is matched as written, so a name GLOB would read as a pattern matches no other.
-	expect(await list("m%3F")).not.toContain("quest/m0/ready.md");
-	expect(await list("m%5B0%5D")).not.toContain("quest/m0/ready.md");
+	expect(await list("m%3F")).not.toContain('href="/example/q/m0/ready"');
+	expect(await list("m%5B0%5D")).not.toContain('href="/example/q/m0/ready"');
 	expect((await alice.fetch("/list?kind=quest&state=ready&milestone=m0%2Fx")).status).toBe(404);
 
 	// m1's one quest merged since today began, which leaves its README with nothing to wait on. A future `## Scheduled`

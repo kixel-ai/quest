@@ -14,9 +14,11 @@ import * as fanout from "../src/fanout";
 import worker from "../src/index";
 import { forget, installationClient } from "../src/installation";
 import * as repos from "../src/repos";
+import { SCHEMA } from "../src/reread.gen";
 import * as store from "../src/store";
 import { Browser } from "./browser";
 import { FakeGitHub } from "./fake-github";
+import { issue } from "./issue";
 import { expectRebuilt, resetRaw } from "./raw";
 import { attest } from "./review";
 import { alarm, drainQueues } from "./runs";
@@ -141,6 +143,8 @@ beforeEach(async () => {
 		...[
 			"deliveries",
 			"repositories",
+			"repository_slug_blocks",
+			"repository_slug_choices",
 			"installations",
 			"pending_installations",
 			"sessions",
@@ -173,6 +177,241 @@ beforeEach(async () => {
 	// Only a draft hands back, so this one's leftover section counts for nothing.
 	github.setPull(REPO, { number: 3, labels: ["quest:active"], body: "## Waiting\n\n- Maintainer: stale\n" });
 	await resetRaw();
+});
+
+test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and prompt", async () => {
+	github.memberships.set("moq-dev/alice", "admin");
+	github.users.set("bob", 2);
+	github.memberships.set("moq-dev/bob", "member");
+	github.setPull(REPO, { number: 69, title: "Add the feature", body: "## Summary\n\nUseful change." });
+	github.issues.set(`${REPO}/70`, { title: "An issue", body: "Its description.", state: "OPEN" });
+	github.issues.set(`${REPO}/71`, {
+		title: "Transferred",
+		body: "Private issue.",
+		state: "OPEN",
+		repositoryId: REPO + 1,
+	});
+	await installed();
+	const signal = {
+		kind: "finding",
+		url: "https://github.com/moq-dev/example/pull/69#discussion_r1",
+		author: "reviewer",
+		text: "Resolve the missing check.",
+	};
+	await index()
+		.prepare("UPDATE pulls SET status = json_set(status, '$.signals', json(?)) WHERE number = 69")
+		.bind(JSON.stringify([signal]))
+		.run();
+	// This PR is only on GitHub, so the short link needs its prose summary from the fallback.
+	github.setPull(REPO, { number: 72, body: "A short summary.\n\n## Test plan\n\nCheck it." });
+	const alice = new Browser();
+	await alice.signIn(github, "alice");
+	const token = await issue(1, "test", Date.now());
+	const auth = { Authorization: `Bearer ${token}` };
+
+	for (const [url, headers] of [
+		["/example/69", { Accept: "text/markdown" }],
+		["/example/69.md", { Accept: "application/json" }],
+		["/example/69", auth],
+		["/example/69", { ...auth, Accept: "text/*" }],
+	] as const) {
+		const res = await alice.fetch(url, { headers });
+		expect(res.status).toBe(200);
+		expect(res.headers.get("Content-Type")).toContain("text/markdown");
+		expect(res.headers.get("Vary")).toContain("Authorization");
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		const markdown = await res.text();
+		expect(markdown).toContain("Add the feature");
+		expect(markdown).toContain("Resolve the missing check.");
+		expect(markdown).toContain("## Agent Instructions");
+		expect(markdown).toContain("quest status https://github.com/moq-dev/example/pull/69");
+		expect(markdown).toContain("quest pr view https://github.com/moq-dev/example/pull/69");
+		expect(markdown).toContain("quest merge https://github.com/moq-dev/example/pull/69 --land");
+	}
+	const html = await alice.page("/EXAMPLE/69");
+	expect(html).toContain('<link rel="alternate" type="text/markdown" href="/example/69.md"');
+	expect(html).toContain("Open on GitHub");
+	expect(html).toContain("Resolve the missing check.");
+	const json = await alice.fetch("/example/69.json", { headers: auth });
+	expect(await json.json()).toMatchObject({
+		kind: "pull",
+		number: 69,
+		state: "open",
+		url: "/example/69",
+		githubUrl: "https://github.com/moq-dev/example/pull/69",
+		signals: [signal],
+		agentInstructions: { heading: "## Agent Instructions" },
+	});
+	const issueJson = await alice.fetch("/example/70", { headers: { ...auth, Accept: "application/json" } });
+	expect(await issueJson.json()).toMatchObject({
+		kind: "issue",
+		title: "An issue",
+		githubUrl: "https://github.com/moq-dev/example/issues/70",
+	});
+	expect((await alice.fetch("/example/71.json", { headers: auth })).status).toBe(404);
+	const unindexed = await alice.fetch("/example/72.json", { headers: auth });
+	expect(await unindexed.json()).toMatchObject({ kind: "pull", summary: "A short summary." });
+
+	const queries = () => github.log.filter((call) => call.path === "/graphql").length;
+	const before = queries();
+	const quest = await alice.fetch("/example/q/m0/ready.json", { headers: auth });
+	expect(await quest.json()).toMatchObject({
+		kind: "quest",
+		path: "quest/m0/ready.md",
+		text: TREE["quest/m0/ready.md"],
+	});
+	expect(queries()).toBe(before);
+	expect(await alice.page("/example/q/m0/ready")).toContain("Start me.");
+	expect((await alice.fetch("/example/q/m0%2Fready.json", { headers: auth })).status).toBe(404);
+	const signIn = await new Browser().fetch("/example/q/m0/build%2Ejson?from=list");
+	expect(signIn.headers.get("Location")).toBe(
+		`/sign-in?back=${encodeURIComponent("/example/q/m0/build%2Ejson?from=list")}`,
+	);
+	expect(await alice.page("/example/q/m0/%72eady")).toContain('name="back" value="/example/q/m0/%72eady"');
+
+	const id = await index()
+		.prepare("SELECT id FROM prompts WHERE quest = ?")
+		.bind("quest/m0/asks.md")
+		.first<number>("id");
+	const prompt = `/p/${REPO}-${id}`;
+	const promptJson = await alice.fetch(`${prompt}.json`, { headers: auth });
+	expect(await promptJson.json()).toMatchObject({ kind: "prompt", message: "pick a name", waiting: true });
+	expect(await alice.page(prompt)).toContain(`action="/inbox/${REPO}/${id}"`);
+	const bob = new Browser();
+	await bob.signIn(github, "bob");
+	expect((await bob.fetch(`${prompt}.json`)).status).toBe(404);
+	expect((await new Browser().fetch("/example/69.json")).status).toBe(401);
+	expect((await alice.fetch("/example/69.json", { headers: { Authorization: "Bearer invalid" } })).status).toBe(401);
+	const docs = await new Browser().page("/llms.txt");
+	for (const text of [
+		"/<repo>/<number>",
+		"/<repo>/q/<quest-path>",
+		"/p/<id>",
+		"/llms.txt",
+		"Authorization: Bearer <quest-token>",
+	])
+		expect(docs).toContain(text);
+});
+
+test("a PR brief keeps the findings a diff-identical head carries, links the current name, and labels body scores", async () => {
+	github.memberships.set("moq-dev/alice", "admin");
+	const repo = github.repos.get(REPO);
+	if (!repo) throw new Error("no fake repository");
+	const head = (73).toString(16).padStart(40, "a");
+	github.commits.set(head, { files: new Map(repo.files), parents: [repo.commit], message: "change" });
+	const record = `Done.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n${github.riskFileLine(REPO)}`;
+	github.setPull(REPO, {
+		number: 73,
+		body: `${record}- Reviewer: claude, m, high effort\n- Session: \`body\`, round 1\n- Score: 10/10, \`Claimed.\`\n`,
+	});
+	await installed();
+	const alice = new Browser();
+	await alice.signIn(github, "alice");
+	await attest(github, REPO, 73, { outcome: "findings open" });
+	await deliver("pull_request", { action: "edited", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	// A push that only rewords the commit keeps the review, findings open, of the head before it.
+	const reworded = "b".repeat(40);
+	github.commits.set(reworded, { files: new Map(repo.files), parents: [repo.commit], message: "reworded" });
+	github.diffs.set(head, "same diff\n");
+	github.diffs.set(reworded, "same diff\n");
+	github.setPull(REPO, { number: 73, sha: reworded });
+	await deliver("pull_request", { action: "synchronize", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	expect(await status(73)).toMatchObject({ head: reworded, reviewRecord: null });
+	// The index's URL can name a repository that has since taken the old name.
+	await index().prepare("UPDATE pulls SET url = 'https://github.com/moq-dev/old/pull/73' WHERE number = 73").run();
+	const token = await issue(1, "brief", Date.now());
+	const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	const brief = await res.json<{ githubUrl: string; findings: unknown[]; reviews: unknown[] }>();
+	expect(brief.githubUrl).toBe("https://github.com/moq-dev/example/pull/73");
+	expect(brief.findings).toEqual([{ title: "Nit", severity: "low", path: "a", line: 1 }]);
+	expect(brief.reviews).toEqual([
+		{ reviewer: expect.stringContaining("gpt-6.1-sol"), rounds: 1, score: 9, claimed: false },
+		{ reviewer: "claude, m, high effort", rounds: 0, score: 10, claimed: true },
+	]);
+	// A row indexed before `review_head` was lacks it until its object's first sweep after the deploy.
+	const findings = async () => {
+		const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+		return (await res.json<{ findings: unknown[] }>()).findings;
+	};
+	await object().sweep(Date.now());
+	await index().prepare("UPDATE pulls SET review_head = NULL WHERE number = 73").run();
+	await runInDurableObject(object(), (_, state) => state.storage.put("schema", SCHEMA.replace(" review-head", "")));
+	expect(await findings()).toEqual([]);
+	await object().sweep(Date.now());
+	expect(await findings()).toEqual([{ title: "Nit", severity: "low", path: "a", line: 1 }]);
+	// A push that changes the diff leaves the earlier run's findings judging other code.
+	const changed = "c".repeat(40);
+	github.commits.set(changed, { files: new Map(repo.files), parents: [reworded], message: "changed" });
+	github.diffs.set(changed, "another diff\n");
+	github.setPull(REPO, { number: 73, sha: changed });
+	await deliver("pull_request", { action: "synchronize", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	expect(await status(73)).toMatchObject({ head: changed });
+	const stale = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	expect((await stale.json<{ findings: unknown[] }>()).findings).toEqual([]);
+	expect(
+		await (await alice.fetch("/example/73.md", { headers: { Authorization: `Bearer ${token}` } })).text(),
+	).toContain("10/10 · as the PR body's review record states");
+	// An object still running the code from before `review_head`, mid-deploy, lacks the column.
+	await runInDurableObject(object(), (_, state) => state.storage.sql.exec("ALTER TABLE pulls DROP COLUMN review_head"));
+	const old = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	expect(old.status).toBe(200);
+	expect((await old.json<{ findings: unknown[] }>()).findings).toEqual([]);
+});
+
+test("onboarding refuses colliding and reserved slugs until an admin chooses an available one", async () => {
+	await installed();
+	const id = REPO + 1;
+	const install = INSTALLATION + 1;
+	const stranger = { id: install };
+	await github.createRepo(id, "kixel-ai", "EXAMPLE", TREE);
+	github.installations.set(install, { account: "kixel-ai", repositories: new Set([id]), suspended: false });
+	const refresh = () => repos.installation(env, install).refresh(install, Date.now());
+	const slug = () => env.DB.prepare("SELECT slug FROM repositories WHERE id = ?").bind(id).first<string>("slug");
+	await refresh();
+	expect(await repos.blockedSlugs(env)).toEqual([{ id, owner: "kixel-ai", name: "EXAMPLE" }]);
+	expect(await slug()).toBeNull();
+
+	await github.createRepo(id, "kixel-ai", "FORGE", TREE);
+	await refresh();
+	expect(await repos.blockedSlugs(env)).toEqual([{ id, owner: "kixel-ai", name: "FORGE" }]);
+	expect(await slug()).toBeNull();
+	expect(await repos.chooseSlug(env, id, "Forge")).toMatch(/unreserved/);
+	expect(await repos.chooseSlug(env, id, "eXample")).toMatch(/already assigned/);
+	expect(await repos.chooseSlug(env, id, "temporary")).toBeNull();
+	expect(await repos.releaseSlug(env, id)).toBe(true);
+	expect(await repos.chooseSlug(env, id, "Other-Example")).toBeNull();
+	expect((await deliver("installation", { action: "created", installation: stranger })).status).toBe(200);
+	expect(await slug()).toBe("other-example");
+	expect(await repos.blockedSlugs(env)).toEqual([]);
+	expect(await repos.chooseSlug(env, id, "different")).toMatch(/already has a slug/);
+	await object(id).remove(id, install);
+	expect(await repos.releaseSlug(env, id)).toBe(false);
+	expect(await repos.chooseSlug(env, id, "different")).toMatch(/already has a slug/);
+	expect(await repos.chooseSlug(env, id + 1, "other-example")).toMatch(/already assigned/);
+	await refresh();
+	expect(await slug()).toBe("other-example");
+});
+
+test("onboarding takes a free default slug when a renamed namesake keeps a different slug", async () => {
+	await installed();
+	await github.createRepo(REPO, "moq-dev", "runner", TREE);
+	await repos.installation(env, INSTALLATION).refresh(INSTALLATION, Date.now());
+
+	const id = REPO + 1;
+	const install = INSTALLATION + 1;
+	await github.createRepo(id, "kixel-ai", "Runner", TREE);
+	github.installations.set(install, { account: "kixel-ai", repositories: new Set([id]), suspended: false });
+	await repos.installation(env, install).refresh(install, Date.now());
+
+	const rows = await env.DB.prepare("SELECT id, name, slug FROM repositories ORDER BY id").all();
+	expect(rows.results).toEqual([
+		{ id: REPO, name: "runner", slug: "example" },
+		{ id, name: "Runner", slug: "runner" },
+	]);
+	expect(await repos.blockedSlugs(env)).toEqual([]);
 });
 
 afterEach(async () => {

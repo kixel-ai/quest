@@ -430,7 +430,12 @@ test("a breakage shows under its culprit's tier and class, and a class whose cul
 	expect(await (await signedIn("bob")).page("/factory")).toContain("Its breakage rose; a maintainer can return it");
 	// Its drill-down lists it as the page does, finder, class, and fix included.
 	const list = await (await signedIn("alice")).page(`/factory/pulls?days=7&until=${NOW}&set=${report.broke.count.set}`);
-	for (const shown of ["found by a customer</span>", "class docs</span>", "23h 0m after it merged", '/pull/9">#9</a>'])
+	for (const shown of [
+		"found by a customer</span>",
+		"class docs</span>",
+		"23h 0m after it merged",
+		'href="/example/9">#9</a>',
+	])
 		expect(list).toContain(shown);
 	// Its culprit's reviewers and their scores show in the drill-down only, as the page keeps lists short.
 	expect(list).toMatch(/>9\/10</);

@@ -11,12 +11,12 @@ Non-goals: Web Push (PWA) browser notifications (covered by [Web Push](/quest/m1
 Decided 2026-11-30 (maintainer, `/quest-plan`, see [alerts epic](/quest/m0/alerts/README.md)):
 
 - ✅ Forward alerts to Discord first for visibility until [Web Push](/quest/m1/web-push.md) owns notifications in `m1`. While `m0` has no triage agents, all new/reopened alert severities forward to Discord so nothing goes silent; once [alert triage](/quest/m1/alert-triage.md) lands, routine non-critical alerts wait on triage escalation per the severity-gated policy.
-- ✅ Serve agent-usable short links at `/a/<id>` alongside `/<repo>/<number>` and `/p/<id>` ([short links](/quest/m0/short-links.md)) so even in `m0` an operator passes one short URL instead of copy-pasting Discord blocks.
+- ✅ Serve agent-usable short links at `/a/<id>` alongside `/<repo>/<number>` and `/p/<id>` ([short-link handlers](/packages/web/src/short-links.tsx)) so even in `m0` an operator passes one short URL instead of copy-pasting Discord blocks.
 
 Implementation notes:
 
 - **Short link `/a/<id>`:**
-  - Reserve `a` and `alerts` in the top-level route namespace ([short links](/quest/m0/short-links.md)) and document `/a/<id>` in `/llms.txt`.
+  - The [short-link slug table](/packages/web/src/slugs.ts) reserves `a` and `alerts`. Document `/a/<id>` in `/llms.txt` when adding the route.
   - Route `GET /a/<id>` via `alert_routes` in D1 to the owning `Repository` DO.
   - HTML view: repo, source, env, severity badge, status (`open` / `triaging` / `linked` / `resolved` / `muted`), hit count, first/last seen, linked PR/quest/prompt, collapsible recent log samples, and optimistic Resolve / Reopen / Mute buttons (matching [operator inbox flow](/quest/m0/operator-inbox-flow.md)'s JSON-first UX and logging every state transition to R2).
   - Markdown/JSON view (`Accept: text/markdown`, `Accept: application/json`, `.md`/`.json`, or `Authorization: Bearer <quest-token>`): concise structured alert summary, bounded recent log samples, source URL, and `## Agent Instructions` spelling out the exact `## Caused by` syntax below.
@@ -39,7 +39,6 @@ Tests: `GET /a/<id>` returns HTML for browsers and structured Markdown (with exa
 ## Required
 
 - [Structured alert ingestion, scoped keys, and deduplication](/quest/m0/alerts/ingest.md) - Repository DO alert store, R2 lifecycle log, and ingest keys
-- [Short repo-slug URLs with agent Markdown/JSON and inline instructions](/quest/m0/short-links.md) - shared short-link negotiation, `/llms.txt`, and reserved route table
 - [Decision-first home page and optimistic quest-run triage deck](/quest/m0/operator-inbox-flow.md) - `/` pulse strip and optimistic JSON card patterns
 
 ## Related
