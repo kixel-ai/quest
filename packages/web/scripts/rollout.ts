@@ -99,8 +99,8 @@ export async function next(
 		return found;
 	};
 	const bad = await blocking(target);
-	// Nothing lies between production and target to deploy first.
-	if (bad.length === 0 || after?.length === 0) return { deploy: target, wait: [] };
+	if (bad.length === 0) return { deploy: target, wait: [] };
+	if (target === current) return { deploy: undefined, wait: bad };
 	if (!after)
 		throw new Error(
 			`${target} skews with ${bad.join(", ")}, and production was rolled back to ${current}, behind a live version`,

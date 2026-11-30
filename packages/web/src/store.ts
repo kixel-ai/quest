@@ -734,9 +734,11 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	-- What its disputes name it by, since a session's name is as long as its sender made it and each dispute would repeat it.
 	id INTEGER PRIMARY KEY,
 	repository_id INTEGER NOT NULL,
-	-- The deciding session, as its actor's harness names it, and the decision's place in it from 1.
+	-- The deciding session, as its actor's harness names it, and the decision's place in it from 1, asked and unasked
+	-- decisions numbering apart.
 	harness TEXT NOT NULL,
 	session TEXT NOT NULL,
+	surfaced INTEGER NOT NULL,
 	idx INTEGER NOT NULL,
 	-- The PR it concerns; null for a decision made before one existed.
 	number INTEGER,
@@ -749,10 +751,9 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	arm TEXT,
 	cohort TEXT,
 	category TEXT NOT NULL,
-	surfaced INTEGER NOT NULL,
 	recommended TEXT,
 	picked TEXT,
-	-- How the maintainer answered, and what became of the work afterwards; null until either is observed.
+	-- How the maintainer answered, null until observed; and what became of the work afterwards, which nothing sets.
 	answer TEXT,
 	outcome TEXT,
 	-- The maintainer's load when it was decided: the prompts the PR had put to them, its open \`## Waiting\` items, and how
@@ -764,7 +765,7 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	sender INTEGER NOT NULL,
 	-- When it was accepted, epoch ms.
 	received_at INTEGER NOT NULL,
-	UNIQUE (repository_id, harness, session, idx)
+	UNIQUE (repository_id, harness, session, surfaced, idx)
 );
 CREATE INDEX IF NOT EXISTS decision_records_pull ON decision_records (repository_id, number);
 -- The ruling on each finding a \`review-dispute\` decision settled, and whom it sided with, by the reviewer's seat and the writer's.
@@ -998,12 +999,42 @@ const RUN_READS_ADDED = [
 	["known", "TEXT"],
 ] as const;
 
+/**
+ * Rebuilds `decision_records` made before its key held `surfaced`, keeping its rows and their ids, which disputes name
+ * them by: SQLite changes no constraint in place. The Worker a deploy back then can no longer write a decision here.
+ */
+function keySurfaced(storage: DurableObjectStorage): void {
+	const declared = storage.sql
+		.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision_records'")
+		.one().sql;
+	if (declared.includes("UNIQUE (repository_id, harness, session, surfaced, idx)")) return;
+	const columns = storage.sql
+		.exec<{ name: string }>("SELECT name FROM pragma_table_info('decision_records')")
+		.toArray()
+		.map((c) => c.name)
+		.join(", ");
+	storage.transactionSync(() => {
+		storage.sql.exec("ALTER TABLE decision_records RENAME TO decision_records_unkeyed");
+		// Its indexes moved with it under their names, which RECORDS would otherwise find taken.
+		const indexes = storage.sql
+			.exec<{ name: string }>(
+				"SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'decision_records_unkeyed' AND sql IS NOT NULL",
+			)
+			.toArray();
+		for (const { name } of indexes) storage.sql.exec(`DROP INDEX ${name}`);
+		storage.sql.exec(RECORDS);
+		storage.sql.exec(`INSERT INTO decision_records (${columns}) SELECT ${columns} FROM decision_records_unkeyed`);
+		storage.sql.exec("DROP TABLE decision_records_unkeyed");
+	});
+}
+
 /** Creates the object's tables where missing; true when the index still has rows to copy from D1. */
 export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(SCHEMA);
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
 	storage.sql.exec(RECORDS);
+	keySurfaced(storage);
 	for (const [table, name, type] of ADDED)
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)
 			storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
