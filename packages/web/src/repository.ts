@@ -810,23 +810,6 @@ export class Repository extends DurableObject<Env> {
 		});
 	}
 
-	// The previous deploy can still call these while its hosted requests drain.
-	settled(): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	erase(): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	closedHosted(_closing: unknown): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	reconcile(_now: number): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
 	/** Starts indexing the repository, or records its new name, default branch, or visibility. */
 	track(info: Info): Promise<void> {
 		return this.#serial(async () => {
