@@ -203,18 +203,9 @@ beforeEach(async () => {
 			"sessions",
 			"tokens",
 			"record_tokens",
-			"session_records",
 			"session_owners",
-			"session_pulls",
-			"session_models",
-			"session_times",
-			"breakages",
-			"closed_pulls",
-			"runs",
-			"run_pulls",
 			"people",
 			"app",
-			"quest_days",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
 	);
 	await auth.storeApp(

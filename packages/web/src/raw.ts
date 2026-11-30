@@ -34,6 +34,11 @@ export interface Table {
 	late?: true;
 	/** Whether every row of it derives from the log, none predating it, so no seed copies its rows. */
 	fresh?: true;
+	/**
+	 * Whether D1 dropped its rows from before the log, which only a seed written before then holds: a log begun since
+	 * has none to copy, and seeding one begun before that lacks the seed fails.
+	 */
+	gone?: true;
 }
 
 /** A statement on a stream's views, as D1 and a repository object's database (src/store.ts) both prepare one. */
@@ -293,10 +298,22 @@ export async function seed(env: Env, stream: Stream): Promise<void> {
 	const have = await log.tables(legacy);
 	const missing = logged(stream).filter((table) => !have.includes(table.name));
 	if (missing.length === 0) return;
+	// A log with any object in it began before D1 dropped a table it lacks the seed of, and lost its rows for good.
+	const begun =
+		missing.some((table) => table.gone) &&
+		(await env.RAW.list({ prefix: prefix(stream), limit: 1 })).objects.length > 0;
 	// The rows from before the log are D1's, wherever the views are now.
-	const has = await columns(env.DB, logged(stream));
+	const has = await columns(
+		env.DB,
+		logged(stream).filter((table) => !table.gone),
+	);
 	for (const table of missing) {
 		if (table.fresh) continue;
+		if (table.gone) {
+			if (begun)
+				throw new Error(`the raw store's ${stream.name} log lacks the seed of ${table.name}, which D1 dropped`);
+			continue;
+		}
 		const where = { sql: table.where?.sql ?? "true", bind: table.where?.bind ?? [] };
 		const bytes = [...(has.get(table.name) ?? [])]
 			.map((column) => `coalesce(length(cast("${column}" AS BLOB)), 0)`)

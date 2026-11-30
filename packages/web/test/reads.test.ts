@@ -132,9 +132,6 @@ beforeEach(async () => {
 			"app",
 			"github_windows",
 			"github_spend",
-			"review_records",
-			"review_rounds",
-			"review_findings",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
 	);
 	await auth.storeApp(

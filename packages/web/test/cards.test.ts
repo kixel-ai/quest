@@ -193,20 +193,9 @@ beforeEach(async () => {
 	});
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		[
-			"closed_pulls",
-			"breakages",
-			"review_records",
-			"review_rounds",
-			"review_findings",
-			"deliveries",
-			"repositories",
-			"installations",
-			"sessions",
-			"tokens",
-			"people",
-			"app",
-		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+		["deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
+		),
 	);
 	await auth.storeApp(
 		env,

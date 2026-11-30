@@ -3,7 +3,6 @@ import {
 	createExecutionContext,
 	createScheduledController,
 	env,
-	runInDurableObject,
 	SELF,
 	waitOnExecutionContext,
 } from "cloudflare:test";
@@ -210,22 +209,10 @@ beforeEach(async () => {
 			"sessions",
 			"tokens",
 			"record_tokens",
-			"session_records",
 			"session_owners",
-			"session_pulls",
-			"session_models",
-			"session_times",
-			"breakages",
-			"closed_pulls",
-			"runs",
 			"judged_runs",
-			"run_pulls",
 			"own_stretches",
 			"queue_drops",
-			"workflow_versions",
-			"workflow_series",
-			"workflow_points",
-			"workflow_marks",
 			"people",
 			"app",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
@@ -253,7 +240,6 @@ beforeEach(async () => {
 	await new Browser().signIn(github, "alice");
 	// What the setup itself marked is derived, so each test sees only its own.
 	await sweep();
-	await env.DB.batch(["workflow_points", "workflow_series"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
 	await resetRaw();
 });
 
@@ -301,7 +287,11 @@ test("a quest PR's phases, timed by the index as it happened, sum to its lead ti
 		)
 		.bind(EXAMPLE, "d".repeat(40), NOW + 52 * MIN)
 		.run();
-	await env.DB.prepare("INSERT INTO workflow_marks (repository_id, number) VALUES (?, 1)").bind(EXAMPLE).run();
+	await fanout
+		.index(env, EXAMPLE)
+		.prepare("INSERT INTO workflow_marks (repository_id, number) VALUES (?, 1)")
+		.bind(EXAMPLE)
+		.run();
 	await upload([
 		session("build", {
 			start: at(12),
@@ -620,29 +610,6 @@ test("each sweep snapshots the open PRs and m0's quests by age, replacing the da
 	await sweep();
 	expect(await hours()).toMatchObject({ "ship/open-pulls/count/": 0 });
 	expect(Object.keys(await hours()).filter((key) => key.startsWith("ship/open-pull-age"))).toEqual([]);
-});
-
-test("the views' first derivation copies the daily snapshots from D1, which no log holds, and keeps today's own", async () => {
-	const day = (offset: number) => new Date(NOW + offset * 24 * 60 * MIN).toISOString().slice(0, 10);
-	// As D1 held them before the move: two days' snapshots, today's among them, and a merged PR's point, which derives.
-	await env.DB.batch([
-		env.DB.prepare(
-			`INSERT INTO workflow_series (id, repository_id, axis, measure, unit, grouping) VALUES
-			(1, ?1, 'ship', 'open-pulls', 'count', ''), (2, ?1, 'ship', 'lead', 'ms', '')`,
-		).bind(EXAMPLE),
-		env.DB.prepare(
-			`INSERT INTO workflow_points (series_id, repository_id, subject, pull, at, value) VALUES
-			(1, ?1, ?2, NULL, ?3, 7), (1, ?1, ?4, NULL, ?5, 9), (2, ?1, '#3', 3, ?3, 60000)`,
-		).bind(EXAMPLE, day(-1), NOW - 24 * 60 * MIN, day(0), NOW),
-	]);
-	// As at the first read after the deploy that moved the series here.
-	await runInDurableObject(object(), (_, state) => state.storage.delete("raw:derived"));
-	await sweep();
-	const all = await points();
-	expect(all.get(`${day(-1)} ship/open-pulls/count/`)).toBe(7);
-	// Today's is the sweep's own, of nothing open, not D1's.
-	expect(all.get(`${day(0)} ship/open-pulls/count/`)).toBe(0);
-	expect([...all.keys()].filter((key) => key.startsWith("#3 "))).toEqual([]);
 });
 
 test("a quest's history keeps when it was seen and first ready past its deletion, and a returning path starts anew", async () => {
