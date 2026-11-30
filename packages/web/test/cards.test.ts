@@ -343,7 +343,7 @@ test("a card shows its size, risk, reviews, follow-ups, and context in sections,
 	expect(header).toMatch(
 		/>L<\/span>[\s\S]*>Medium risk<\/span>[\s\S]*>Reviews: worth a look<\/span>[\s\S]*>1 follow-up</,
 	);
-	expect(card).toContain(`<a href="https://github.com/moq-dev/example/pull/1">#1 PR 1</a>`);
+	expect(card).toContain(`<a href="/example/1">#1 PR 1</a>`);
 	expect(card).toContain(head.slice(0, 7));
 	// Its risk reason, its reviewers' tallies, and GitHub's reviews, each in its section.
 	expect(card).toContain(">touches the queue</p>");

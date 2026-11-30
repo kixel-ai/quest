@@ -4,6 +4,7 @@ import { type Api, EVENTS, GitHubError, type RepositoryInfo } from "./github";
 import { appClient, credentials, forget, installationClient } from "./installation";
 import { notify } from "./live";
 import type { Info } from "./repository";
+import * as slugs from "./slugs";
 import * as spend from "./spend";
 import { FAILURE } from "./visible";
 
@@ -157,6 +158,16 @@ export class Installation extends DurableObject<Env> {
 			await forget(this.env, installationId, client.token);
 			reached = await listing(await installationClient(this.env, installationId, now));
 		}
+		const ids = new Set(reached.map((repo) => repo.id));
+		for (const id of await this.#indexed(installationId))
+			if (!ids.has(id)) await repository(this.env, id).remove(id, installationId);
+		await db
+			.prepare(
+				`DELETE FROM repository_slug_blocks WHERE installation_id = ?1
+				AND repository_id NOT IN (SELECT value FROM json_each(?2))`,
+			)
+			.bind(installationId, JSON.stringify([...ids]))
+			.run();
 		for (const repo of reached) {
 			const info = {
 				id: repo.id,
@@ -169,9 +180,6 @@ export class Installation extends DurableObject<Env> {
 			} satisfies Info;
 			await repository(this.env, repo.id).track(info);
 		}
-		const ids = new Set(reached.map((repo) => repo.id));
-		for (const id of await this.#indexed(installationId))
-			if (!ids.has(id)) await repository(this.env, id).remove(id, installationId);
 		return true;
 	}
 
@@ -200,6 +208,7 @@ export interface Indexed {
 	id: number;
 	owner: string;
 	name: string;
+	slug: string | null;
 	indexedAt: number | null;
 	error: string | null;
 }
@@ -207,11 +216,12 @@ export interface Indexed {
 /** Every GitHub repository the App indexes, by name. */
 export async function list(env: Env): Promise<Indexed[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, owner, name, indexed_at, ${FAILURE} AS error FROM repositories r WHERE r.id > 0 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE`,
+		`SELECT id, owner, name, slug, indexed_at, ${FAILURE} AS error FROM repositories r WHERE r.id > 0 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE`,
 	).all<{
 		id: number;
 		owner: string;
 		name: string;
+		slug: string | null;
 		indexed_at: number | null;
 		error: string | null;
 	}>();
@@ -219,9 +229,42 @@ export async function list(env: Env): Promise<Indexed[]> {
 		id: r.id,
 		owner: r.owner,
 		name: r.name,
+		slug: r.slug,
 		indexedAt: r.indexed_at,
 		error: r.error,
 	}));
+}
+
+/** The GitHub repositories an installation reached but could not give a short slug. */
+export async function blockedSlugs(env: Env): Promise<{ id: number; owner: string; name: string }[]> {
+	const { results } = await env.DB.prepare(
+		"SELECT repository_id AS id, owner, name FROM repository_slug_blocks ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE",
+	).all<{ id: number; owner: string; name: string }>();
+	return results;
+}
+
+/** Chooses an explicit slug for a GitHub repository before its next installation refresh. */
+export async function chooseSlug(env: Env, id: number, value: string): Promise<string | null> {
+	const slug = slugs.normalize(value);
+	if (slug === null) return "Use an unreserved slug containing letters, digits, dots, hyphens, or underscores.";
+	const chosen = await env.DB.prepare(
+		`INSERT INTO repository_slug_choices (repository_id, slug)
+		SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM repositories WHERE id = ?1 AND slug IS NOT NULL)
+			AND NOT EXISTS (SELECT 1 FROM repositories WHERE slug = ?2)
+			AND NOT EXISTS (SELECT 1 FROM repository_slug_choices WHERE slug = ?2 AND repository_id <> ?1)
+		ON CONFLICT (repository_id) DO UPDATE SET slug = excluded.slug WHERE assigned = 0`,
+	)
+		.bind(id, slug)
+		.run();
+	return chosen.meta.changes === 1 ? null : "That slug is already assigned, or the repository already has a slug.";
+}
+
+/** An unused reservation can be released. An assigned slug remains attached to its repository ID. */
+export async function releaseSlug(env: Env, id: number): Promise<boolean> {
+	const removed = await env.DB.prepare("DELETE FROM repository_slug_choices WHERE repository_id = ? AND assigned = 0")
+		.bind(id)
+		.run();
+	return removed.meta.changes === 1;
 }
 
 /** An account on the allow-list, whose installations are indexed. */

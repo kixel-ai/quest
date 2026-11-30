@@ -2,7 +2,7 @@
 import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core/core";
 
 /** Stable plain lines: a record type, then space-separated fields, with any free text last. */
-export function statusLines(status: Status): string[] {
+export function statusLines(status: Status, shortUrl?: string): string[] {
 	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
@@ -58,6 +58,7 @@ export function statusLines(status: Status): string[] {
 				]
 			: []),
 		...status.duplicates.map((d) => `duplicate ${d.path} ${d.url} ${d.other}`),
+		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 	];
 }
 
@@ -65,7 +66,7 @@ export function statusLines(status: Status): string[] {
  * A PR's title, body, and discussion as plain text: `field value` lines, then the body, then each comment and review
  * by time and each review thread with its comments, every post after a `--` line and a header line.
  */
-export function viewLines(view: PullView): string[] {
+export function viewLines(view: PullView, shortUrl?: string): string[] {
 	const post = (header: string, body: string) => ["--", header, ...(body === "" ? [] : [body])];
 	const comment = (c: Comment) => post(`comment ${c.author} ${c.createdAt} ${c.url}`, c.body);
 	const dated = [
@@ -81,6 +82,7 @@ export function viewLines(view: PullView): string[] {
 		`draft ${view.draft}`,
 		`author ${view.author}`,
 		`title ${view.title}`,
+		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 		...post("body", view.body),
 		...dated.flatMap((item) => item.lines),
 		...view.threads.flatMap((t) => [

@@ -237,6 +237,7 @@ export class FakeGitHub {
 	pem = "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n";
 	readonly installations = new Map<number, FakeInstallation>();
 	readonly repos = new Map<number, FakeRepo>();
+	readonly issues = new Map<string, { title: string; body: string; state: "OPEN" | "CLOSED"; repositoryId?: number }>();
 
 	/** The commit run `id` ran on, which its check suite finishing names. */
 	runSha(id: number): string {
@@ -1147,6 +1148,32 @@ export class FakeGitHub {
 				(r) => r.owner === variables.owner && r.name === (variables.repo ?? variables.name),
 			);
 			if (!token || !r || !token.repositories.has(r.id)) return c.json({ data: { repository: null } });
+			if (query.includes("query ShortQuest(")) {
+				const [commit, path] = String(variables.expression).split(/:(.*)/s);
+				const text = this.commits.get(commit ?? "")?.files.get(path ?? "");
+				return c.json({
+					data: { repository: { databaseId: r.id, object: text === undefined ? null : { text, isTruncated: false } } },
+				});
+			}
+			if (query.includes("query ShortItem(")) {
+				const number = Number(variables.number);
+				const pull = r.pulls.get(number);
+				const issue = this.issues.get(`${r.id}/${number}`);
+				const item = pull
+					? {
+							__typename: "PullRequest",
+							title: pull.title,
+							body: pull.body ?? "",
+							state: pull.state === "open" ? "OPEN" : pull.merged ? "MERGED" : "CLOSED",
+							isDraft: pull.draft,
+							headRefOid: pull.sha,
+							repository: { databaseId: r.id },
+						}
+					: issue
+						? { ...issue, __typename: "Issue", repository: { databaseId: issue.repositoryId ?? r.id } }
+						: null;
+				return c.json({ data: { repository: { issueOrPullRequest: item } } });
+			}
 			if (query.includes("query QueueRepository(")) return c.json({ data: { repository: { id: `R_${r.id}` } } });
 			// Quest's signal reader asks for many PRs at once, by alias.
 			const aliased = [...query.matchAll(/p(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
