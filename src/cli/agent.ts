@@ -39,6 +39,7 @@ import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
 import { questScope } from "./supervise";
+import { MARKER } from "./tracked";
 import { Worktrees, save } from "./worktree";
 
 export const HARNESSES = ["claude", "codex"] as const;
@@ -872,7 +873,10 @@ const shellWord = (value: string) => (/^[\w./:@%+=-]+$/.test(value) ? value : `'
 export const runner = {
 	/** Whether a quest gate or worktree run holds this process: it ends every process in its scope with its command. */
 	enclosed: (env: NodeJS.ProcessEnv) =>
-		env.QUEST_GATE_ADMITTED === "1" || (process.platform === "linux" && questScope() !== undefined),
+		env.QUEST_GATE_ADMITTED === "1" ||
+		// macOS tracks a worktree run's processes by the variable they inherit, Linux by its scope.
+		Boolean(env[MARKER]) ||
+		(process.platform === "linux" && questScope() !== undefined),
 	/** Start `quest agent run <run>` in a process of its own, returning its pid. */
 	detach(run: string, deps: AgentDependencies): number {
 		const [script = "", executable = process.execPath] = deps.entry ?? [process.argv[1] ?? "", process.execPath];
@@ -963,18 +967,27 @@ export async function runTurn(run: string, deps: AgentDependencies): Promise<num
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 	const ignore = () => {};
 	for (const name of signals) process.on(name, ignore);
-	let code: number;
 	try {
-		code = await runAgent(turn.launch, turn.prompt, turn.session, recorded);
-	} catch (error) {
-		const input = error instanceof AgentInputError;
-		recorded.stderr(`${input ? "error" : "quest"}: ${error instanceof Error ? error.message : String(error)}\n`);
-		code = input ? 2 : 1;
+		let code: number;
+		try {
+			code = await runAgent(turn.launch, turn.prompt, turn.session, recorded);
+		} catch (error) {
+			const input = error instanceof AgentInputError;
+			recorded.stderr(
+				`${input ? "error" : "quest"}: ${error instanceof Error ? error.message : String(error)}\n`,
+			);
+			code = input ? 2 : 1;
+		}
+		// A stop that ended the turn while queued for admission reports it as one that ended its agent does.
+		if (recorded.cancelled!() && !read(join(run, "out")).includes("outcome ")) {
+			recorded.stdout("outcome stopped\n");
+			code = EXIT.stopped;
+		}
+		save(join(run, "exit"), code);
+		return code;
 	} finally {
 		for (const name of signals) process.off(name, ignore);
 	}
-	save(join(run, "exit"), code);
-	return code;
 }
 
 /** The newest of `runs` by when each was started; a start that raced another can leave two. */
@@ -997,15 +1010,33 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 	}
 	const found = newest(runs(spawnDirectory(deps.base, path), path));
 	if (found === undefined) throw new Error(`no agent has run in ${path}`);
+	// A file of the turn, wherever it is: a newer launch may retire it at any point.
+	const file = (name: string) => {
+		const at = [found, `${found}${RETIRED}`]
+			.map((run) => join(run, name))
+			.find((candidate) => existsSync(candidate));
+		if (at === undefined && !existsSync(found) && !existsSync(`${found}${RETIRED}`))
+			throw new Error("the turn's record was deleted, as by `quest agent stop --all`");
+		return at;
+	};
+	const exit = () => {
+		const at = file("exit");
+		return at === undefined ? undefined : load<number>(at);
+	};
+	// Its runner is checked against its start time once; polling then reads only whether the pid lives.
+	const runnerAt = file("runner");
+	const runner = runnerAt === undefined ? undefined : load<Runner>(runnerAt);
+	const live = runner !== undefined && lives(runner);
 	for (;;) {
-		const run = [found, `${found}${RETIRED}`].find((candidate) => existsSync(candidate));
-		if (run === undefined) throw new Error("the turn's record was deleted, as by `quest agent stop --all`");
-		const state = runState(run);
-		if (state !== "running") {
-			deps.stderr(stderrTail(join(run, "err")));
-			if (state === "lost") throw new Error("the agent's run exited without reporting");
-			deps.stdout(read(join(run, "out")));
-			return state.code;
+		const code = exit();
+		if (code !== undefined || !live || !alive(runner.pid)) {
+			const ended = code ?? exit();
+			const err = file("err");
+			deps.stderr(err === undefined ? "" : stderrTail(err));
+			if (ended === undefined) throw new Error("the agent's run exited without reporting");
+			const out = file("out");
+			deps.stdout(out === undefined ? "" : read(out));
+			return ended;
 		}
 		await sleep(POLL_MS);
 	}

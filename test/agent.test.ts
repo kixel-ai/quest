@@ -614,8 +614,6 @@ test("stop ends a turn still queued for admission, and wait reports it stopped",
 				signal.addEventListener("abort", () => reject(signal.reason));
 			}),
 	);
-	// The runner here is this process, so the stop's signal reaches it; one test ignoring it stands in for
-	// the detached process's own handler, as admission still sees it.
 	const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(started.code).toBe(0);
 	const waiting = quest("agent", "wait", s.worktree);
@@ -624,8 +622,10 @@ test("stop ends a turn still queued for admission, and wait reports it stopped",
 		stdout: `stopped ${realpathSync(s.worktree)} before it started\n`,
 		stderr: "",
 	});
+	// Reported as a stopped agent is, not as an interrupt.
 	const waited = await waiting;
-	expect(waited.code).toBe(143);
+	expect(waited.code).toBe(1);
+	expect(waited.stdout).toBe("outcome stopped\n");
 	expect(s.calls()).toEqual([]);
 });
 
