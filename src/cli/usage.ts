@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
 	breakageKey,
 	type BreakageRecord,
+	type DecisionRecord,
 	handedBack,
 	questBranch,
 	type RecordedRisk,
@@ -26,8 +27,16 @@ import {
 	WAIT_KINDS,
 } from "../core";
 import { savedAdvice } from "./advise";
-import { type DecisionRow, askedDecisions, decisionRows, firstSent } from "./decisions";
-import { version } from "./version";
+import {
+	type Asked,
+	type BodyVersion,
+	type DecisionRow,
+	askedDecisions,
+	bodyHistory,
+	decisionRows,
+	firstSent,
+	sessionAnswers,
+} from "./decisions";
 import type { Arm } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
@@ -1424,6 +1433,60 @@ function order(
 	return 0;
 }
 
+/** What `reportedDecisions` reads. */
+interface DecisionReport {
+	client: GitHub;
+	repository: Repository;
+	pulls: Pull[];
+	since: number;
+	records: Map<Session, SessionRecord>;
+	/** The PRs a narrowed report keeps decisions on, or null for every decision. */
+	only: Set<number> | null;
+	/** Where the sessions whose decisions cannot be read are listed. */
+	unread: Usage["unreadDecisions"];
+}
+
+/**
+ * The decisions this host's sessions of `records` asked since the window opened, each as the sender first sent it
+ * where it has, else with its PR's body at the answer and an `unknown` rules version, since the quest a past session
+ * ran is not known here.
+ */
+async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
+	const { client, repository, pulls, since, records, only, unread } = report;
+	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
+	for (const [session, record] of records) {
+		if (session.host !== null) continue;
+		if (session.skippedLines > 0 && session.id !== null) {
+			unread.push({
+				harness: session.harness,
+				session: session.id,
+				error: `token-max could not read ${session.skippedLines} of its lines`,
+			});
+			continue;
+		}
+		try {
+			const answers = sessionAnswers(session, key(repository));
+			if (answers?.length) asked.push({ session, record, answers });
+		} catch (error) {
+			unread.push({
+				harness: session.harness,
+				session: session.id,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+	const build = (history: Map<number, BodyVersion[]>) =>
+		asked.map((each) =>
+			askedDecisions({ repository: key(repository), ...each, pulls, history, rulesVersion: "unknown" }),
+		);
+	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
+	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
+	const kept = join(stateDirectory(process.env), "decisions");
+	return build(history)
+		.flatMap((list) => firstSent(list, kept, false))
+		.filter((d) => Date.parse(d.at) >= since && (only === null || (d.number !== null && only.has(d.number))));
+}
+
 /** The usage report for the GitHub repository of the checkout at `root`'s `origin`. */
 export async function usage(root: string, options: UsageOptions, deps: UsageDependencies): Promise<Usage> {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
@@ -1500,29 +1563,17 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						emit: new Set(planned),
 						since,
 					});
-		const firstSentDir = join(stateDirectory(process.env), "decisions");
 		decisions = decisionRows(
-			[...attributed, ...planned].flatMap((session) => {
-				const record = records.get(session) ?? unplaced.get(session);
-				if (!record) return [];
-				try {
-					const asked = askedDecisions({
-						repository: key(repository),
-						session,
-						record,
-						pulls: all,
-						rulesVersion: version,
-					});
-					// As the sender first sent them, where it has.
-					return firstSent(asked, firstSentDir, false).filter((d) => Date.parse(d.at) >= since);
-				} catch (error) {
-					unreadDecisions.push({
-						harness: session.harness,
-						session: session.id,
-						error: error instanceof Error ? error.message : String(error),
-					});
-					return [];
-				}
+			await reportedDecisions({
+				client,
+				repository,
+				pulls: all,
+				since,
+				// A session's earlier decisions may concern a PR it no longer works on, so a narrowed report reads every
+				// session on a PR, keeping only the decisions on the PRs it reports.
+				records: new Map([...records, ...unplaced]),
+				only: narrowed ? new Set(byNumber.keys()) : null,
+				unread: unreadDecisions,
 			}),
 		);
 		if (!narrowed) {

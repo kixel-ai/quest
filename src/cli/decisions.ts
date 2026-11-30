@@ -10,6 +10,7 @@ import {
 	type DecisionAnswer,
 	type DecisionCategory,
 	type DecisionRecord,
+	type Repository,
 	type Role,
 	type SessionRecord,
 	handBackWaits,
@@ -17,18 +18,56 @@ import {
 import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
 import { recorded, sameModel } from "./models-record";
 import { RECOMMENDED } from "./rules";
+import { type GitHubReader, type ObjectValue, object } from "../github/client";
 import { transcriptFacts } from "./transcript";
 import type { Pull, Session } from "./usage";
 
-/** What `askedDecisions` reads one session's decisions from. */
+/** One answer a session's transcript holds, and when its question was asked, epoch ms, where the transcript says. */
+export interface Asked {
+	answer: Answer;
+	asked: number | null;
+}
+
+/**
+ * Each question the local session asked and a person answered, in the order its transcript holds them, or null for
+ * a session whose answers cannot be indexed stably: one read on another host, whose transcript token-max could not
+ * read whole, or with none. A transcript deleted since token-max listed it has none; one in a shape quest does not
+ * know throws, for the caller to say.
+ */
+export function sessionAnswers(session: Session, repository: string): Asked[] | null {
+	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
+		return null;
+	try {
+		const answers = readAnswers(session.harness, session.id, session.files, repository);
+		if (answers.length === 0) return [];
+		// A blocking question ends when its answer comes back, so an answer's instant finds when it was asked.
+		const started = new Map<number, number>();
+		for (const q of transcriptFacts(session.harness, session.files).questions) started.set(q.end, q.start);
+		return answers.map((answer) => ({ answer, asked: started.get(Date.parse(answer.time)) ?? null }));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+/** A PR body as one edit left it, and when, epoch ms. */
+export interface BodyVersion {
+	at: number;
+	body: string;
+}
+
+/** What `askedDecisions` builds one session's decisions from. */
 export interface DecisionSources {
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
 	session: Session;
 	record: SessionRecord;
-	/** The repository's PRs, for the `## Models` and `## Waiting` of the one the session worked on. */
+	answers: Asked[];
+	/** The repository's PRs, for the branch each answer came on and the body its PR had then. */
 	pulls: Pull[];
-	/** The rules the session ran under, as `quest` names its own version. */
+	/** Each PR's bodies, oldest first, as `bodyHistory` reads them; a PR without any reads as its current body. */
+	history: Map<number, BodyVersion[]>;
+	/** The rules the session ran under, as the `quest` its stop hook ran names its version, or `unknown`. */
 	rulesVersion: string;
 }
 
@@ -38,41 +77,48 @@ const WRITING: readonly Role[] = ["implementing", "iterating"];
 /** The option the Questions guide adds to every dialog, which asks for an explanation rather than deciding. */
 const EXPLAIN = /^explain it first\b/i;
 
-/** A typed answer the Questions guide reads as taking every recommendation. */
-const DEFERS =
-	/^\s*(whatever|what(ever)?\s+you)\s+(you\s+)?recommend(ed)?\b|^\s*(go\s+with\s+)?(your|the)\s+recommendations?\b/i;
+/** Typed answers the Questions guide reads as taking every recommendation, once case and punctuation are dropped. */
+const DEFERS = new Set([
+	"whatever you recommend",
+	"whatever you recommended",
+	"whatever you think",
+	"your recommendation",
+	"your recommendations",
+	"go with your recommendation",
+	"go with your recommendations",
+	"go with the recommendation",
+	"go with the recommendations",
+	"as recommended",
+	"recommended",
+]);
+
+const defers = (text: string) =>
+	DEFERS.has(
+		text
+			.toLowerCase()
+			.replace(/[^a-z ]+/g, " ")
+			.replace(/\s+/g, " ")
+			.trim(),
+	);
 
 /**
- * Each question the local session `sources.session` asked and a person answered, in the order its transcript holds
- * them, indexed from 1 so a resend replaces each in place. A session read on another host, or whose transcript
- * token-max could not read whole, has none, since a later resend could index it differently. A transcript in a shape
- * quest does not know throws, for the caller to say. The PR, its `## Waiting` depth, and the writer's arm are read as
- * they stand now; `firstSent` keeps what a decision was first sent with.
+ * The session's decisions, one per answer in `sources.answers`, indexed from 1 so a resend replaces each in place.
+ * Each names the PR its session's branch headed when the person answered, else the session's one PR where the
+ * session ran on no branch then, as a detached reviewer does, and none on a branch that headed no PR yet. Its
+ * `## Waiting` depth and the writer's arm come from that PR's body as it stood then, and its prompts count the
+ * session's answers on that PR up to it.
  */
 export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
-	const { repository, session, record, pulls, rulesVersion } = sources;
-	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
-		return [];
-	let answers: Answer[];
-	// A blocking question ends when its answer comes back, so an answer's instant finds when it was asked.
-	const asked = new Map<number, number>();
-	try {
-		answers = readAnswers(session.harness, session.id, session.files, repository);
-		if (answers.length === 0) return [];
-		for (const q of transcriptFacts(session.harness, session.files).questions) asked.set(q.end, q.start);
-	} catch (error) {
-		// A transcript deleted since token-max listed it has nothing left to read.
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	const number = record.pulls.length === 1 ? record.pulls[0]! : null;
-	const pull = number === null ? undefined : pulls.find((each) => each.number === number);
+	const { repository, session, record, answers, pulls, history, rulesVersion } = sources;
+	if (session.id === null) return [];
 	const { model, effort } = mainModel(session);
-	const writer = WRITING.includes(record.role) && pull ? armOf(pull.body, model) : null;
-	const waiting = pull ? handBackWaits(pull.body).length : 0;
-	return answers.map((a, i) => {
+	const prompts = new Map<number | null, number>();
+	return answers.map(({ answer: a, asked }, i) => {
 		const end = Date.parse(a.time);
-		const start = asked.get(end);
+		const number = pullAt(session, record, pulls, end);
+		const body = number === null ? null : bodyAt(number, pulls, history, end);
+		const writer = WRITING.includes(record.role) && body !== null ? armOf(body, model) : null;
+		prompts.set(number, (prompts.get(number) ?? 0) + 1);
 		const recommended = a.recommended.map(label);
 		const picked = pickedOptions(a);
 		return {
@@ -97,11 +143,86 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 			picked: picked.every((p) => isOption(a, p)) ? picked.map(label).join(", ") || null : null,
 			answer: answerOf(a, picked),
 			outcome: null,
-			load: { prompts: i + 1, waiting, answerMs: start === undefined ? null : end - start },
+			load: {
+				prompts: prompts.get(number)!,
+				waiting: body === null ? 0 : handBackWaits(body).length,
+				answerMs: asked === null ? null : end - asked,
+			},
 			disputes: [],
 			rulesVersion,
 		};
 	});
+}
+
+/** The branch the session last began naming at or before `at`, epoch ms, or null where it named none by then. */
+function branchAt(session: Session, at: number): string | null {
+	const begun = session.branches.filter((b) => b.first <= at).sort((x, y) => y.first - x.first);
+	return begun[0]?.name ?? null;
+}
+
+/** The PR an answer at `at` concerns, as `askedDecisions` says. */
+function pullAt(session: Session, record: SessionRecord, pulls: Pull[], at: number): number | null {
+	const branch = branchAt(session, at);
+	const detached = branch === null || branch === "HEAD";
+	if (!detached) {
+		const heads = pulls.filter((p) => p.branch === branch && p.created <= at).sort((x, y) => y.created - x.created);
+		return heads[0]?.number ?? null;
+	}
+	const only = record.pulls.length === 1 ? pulls.find((p) => p.number === record.pulls[0]) : undefined;
+	return only && only.created <= at ? only.number : null;
+}
+
+/** PR `number`'s body as it stood at `at`, from its edits where read, else as it stands now. */
+function bodyAt(number: number, pulls: Pull[], history: Map<number, BodyVersion[]>, at: number): string | null {
+	const versions = history.get(number) ?? [];
+	if (versions.length > 0) return (versions.filter((v) => v.at <= at).at(-1) ?? versions[0]!).body;
+	return pulls.find((p) => p.number === number)?.body ?? null;
+}
+
+/** The PRs read per query, and the body edits read of each, the newest. */
+const HISTORY_BATCH = 20;
+const HISTORY_EDITS = 100;
+
+/**
+ * Each of PRs `numbers`' bodies as its edits left them, oldest first; a PR never edited has none, its body being the
+ * one it opened with. Only a PR's newest 100 edits are read, so an answer older than all of them reads the oldest.
+ */
+export async function bodyHistory(
+	client: GitHubReader,
+	repository: Repository,
+	numbers: number[],
+): Promise<Map<number, BodyVersion[]>> {
+	const found = new Map<number, BodyVersion[]>();
+	const unique = [...new Set(numbers)];
+	for (let start = 0; start < unique.length; start += HISTORY_BATCH) {
+		const batch = unique.slice(start, start + HISTORY_BATCH);
+		const data = await client.graphql(
+			`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${batch
+				.map(
+					(n) =>
+						`p${n}: pullRequest(number: ${n}) { userContentEdits(first: ${HISTORY_EDITS}) { nodes { editedAt diff } } }`,
+				)
+				.join(" ")} } }`,
+			{ owner: repository.owner, name: repository.repo },
+		);
+		const pulls = object(data.repository);
+		for (const n of batch) {
+			const pull = pulls[`p${n}`];
+			if (pull === null || pull === undefined) continue;
+			const nodes = (object(object(pull).userContentEdits).nodes ?? []) as ObjectValue[];
+			found.set(
+				n,
+				nodes
+					.flatMap((edit) => {
+						const at = Date.parse(String(edit.editedAt));
+						// An edit whose text GitHub no longer keeps, as after its author deleted it, says nothing.
+						return typeof edit.diff === "string" && !Number.isNaN(at) ? [{ at, body: edit.diff }] : [];
+					})
+					.sort((x, y) => x.at - y.at),
+			);
+		}
+	}
+	return found;
 }
 
 /** A session's answers, every one its transcript holds, whatever window the caller reports. */
@@ -169,9 +290,8 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 
 /**
  * `decisions`, one session's, with the PR, load, arm, and rules each was first sent with, from `dir`, so a resend after
- * the PR's `## Waiting` cleared or the session moved on, or after an upgrade, rewrites none of them. With `keep`, those
- * not yet kept are kept as they stand now, the first send after their answer. Prompts count the session's questions
- * on the decision's own PR.
+ * an upgrade, or once the PR's newest edits no longer reach back to the answer, rewrites none of them. With `keep`,
+ * those not yet kept are kept as they stand now.
  */
 export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolean): DecisionRecord[] {
 	const first = decisions[0];
@@ -183,15 +303,13 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 	} catch {
 		// None kept yet, or a file left unreadable, which only loses what an earlier send knew.
 	}
-	const asked = new Map<number | null, number>();
 	let added = false;
 	const out = decisions.map((d) => {
 		let was = kept[d.index];
 		if (!was) {
-			const prompts = (asked.get(d.number) ?? 0) + 1;
 			was = {
 				number: d.number,
-				prompts,
+				prompts: d.load.prompts,
 				waiting: d.load.waiting,
 				arm: d.actor.arm,
 				cohort: d.actor.cohort,
@@ -200,7 +318,6 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 			kept[d.index] = was;
 			added = true;
 		}
-		asked.set(was.number, Math.max(asked.get(was.number) ?? 0, was.prompts));
 		return {
 			...d,
 			number: was.number,
@@ -263,7 +380,7 @@ function pickedOptions(a: Answer): string[] {
  */
 function answerOf(a: Answer, picked: string[]): DecisionAnswer | null {
 	if (a.recommended.length === 0 || picked.some((p) => EXPLAIN.test(p))) return null;
-	if (picked.length === 1 && !isOption(a, picked[0]!) && DEFERS.test(picked[0]!)) return "agreed";
+	if (picked.length === 1 && !isOption(a, picked[0]!) && defers(picked[0]!)) return "agreed";
 	if (!picked.every((p) => isOption(a, p))) return "override";
 	const chosen = new Set(picked.map(label));
 	const recommended = new Set(a.recommended.map(label));
@@ -284,17 +401,21 @@ function title(a: Answer): string {
 	return text.length > TITLE ? `${text.slice(0, TITLE - 1)}…` : text || "(no question text)";
 }
 
+/** The skills whose dialogs offer to accept a review's open findings, as the review checkpoint does. */
+const REVIEWING = ["quest-review", "quest-iterate", "quest-advice"];
+
 /**
- * What a question was about: a merge pick offers `/quest-merge`, an acceptance offers `Accept` or names `--accept`,
- * and a planning skill's questions are its plan, whatever words they use. Of the rest, a follow-up names one, and
+ * What a question was about: a merge pick offers `/quest-merge`, a planning skill's questions are its plan whatever
+ * words they use, and an acceptance names `--accept` or, in a review skill's dialog, offers `Accept`. Of the rest, a follow-up names one, and
  * others go by the words of their header, else count as scope.
  */
 function category(a: Answer): DecisionCategory {
 	const words = [a.header ?? "", a.question, ...a.options].join("\n");
 	if (/\/quest-merge\b/.test(words)) return "merge-pick";
-	if (/--accept\b/.test(words) || a.options.some((option) => /^accept\b/i.test(label(option))))
-		return "review-accept";
 	if (a.skill === "quest-plan" || a.skill === "quest-import") return "plan";
+	const reviewing = a.skill !== null && REVIEWING.includes(a.skill);
+	if (/--accept\b/.test(words) || (reviewing && a.options.some((option) => /^accept\b/i.test(label(option)))))
+		return "review-accept";
 	if (/\bfollow-?ups?\b/i.test(words)) return "follow-up";
 	const header = a.header ?? "";
 	if (/\b(api|wire|breaking)\b/i.test(header)) return "public-api";

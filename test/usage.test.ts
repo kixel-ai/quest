@@ -1137,7 +1137,8 @@ describe("usage", () => {
 		const report = await usage(root, { since: "2026-11-05" }, deps(local));
 		expect(report.decisions).toEqual([
 			{
-				rulesVersion: "dev",
+				// No send kept the quest the session ran, so its rules are unknown here.
+				rulesVersion: "unknown",
 				category: "scope",
 				role: "implementing",
 				harness: "claude",
@@ -1156,8 +1157,11 @@ describe("usage", () => {
 			},
 		]);
 		expect(usageLines(report).join("\n")).toMatch(
-			/dev\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m/,
+			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m/,
 		);
+		// Narrowed, each decision counts on the PR it was answered on.
+		expect((await usage(root, { since: "2026-11-05", pr: 10 }, deps(local))).decisions).toHaveLength(1);
+		expect((await usage(root, { since: "2026-11-05", pr: 11 }, deps(local))).decisions).toEqual([]);
 	});
 
 	test("reports a planning session's decisions before its PR opens, and the sessions it cannot read", async () => {
@@ -1205,16 +1209,27 @@ describe("usage", () => {
 		const broken = join(tempDir(), `${CLAUDE}.jsonl`);
 		writeFileSync(broken, '{"type":"user","human"\n');
 		const local = sessions.map((s) =>
-			s.id === PLANNER ? { ...s, files: [planned] } : s.id === CLAUDE ? { ...s, files: [broken] } : s,
+			s.id === PLANNER
+				? { ...s, files: [planned] }
+				: s.id === CLAUDE
+					? { ...s, files: [broken] }
+					: s.id === ITERATE && s.host === null
+						? { ...s, skippedLines: 3 }
+						: s,
 		);
 		const report = await usage(root, { since: "2026-11-05" }, deps(local));
 		expect(report.decisions.map((d) => [d.category, d.role, d.asked, d.pulls, d.agreed])).toEqual([
 			["plan", "planning", 1, 0, 1],
 		]);
-		expect(report.unreadDecisions).toEqual([
-			{ harness: "claude", session: CLAUDE, error: expect.stringContaining("not JSON") },
-		]);
-		expect(usageLines(report).join("\n")).toContain("Decisions unread: 1 sessions' transcripts");
+		expect(report.unreadDecisions).toEqual(
+			expect.arrayContaining([
+				{ harness: "claude", session: CLAUDE, error: expect.stringContaining("not JSON") },
+				{ harness: "codex", session: ITERATE, error: "token-max could not read 3 of its lines" },
+			]),
+		);
+		expect(usageLines(report).join("\n")).toContain(
+			`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts`,
+		);
 		// Narrowed to a PR, a session on no PR is not reported.
 		const narrowed = await usage(root, { since: "2026-11-05", pr: 10 }, deps(local));
 		expect(narrowed.decisions).toEqual([]);

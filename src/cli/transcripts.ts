@@ -44,6 +44,19 @@ export interface TranscriptUploads {
 const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
 /**
+ * Whether the person signed in to `url` with `token` agreed to upload transcripts, and Kixel Quest has not refused
+ * them since, as after they turned it off on its Tokens page.
+ */
+export function transcriptsAgreed(env: NodeJS.ProcessEnv, url: string, token: string, state: string): boolean {
+	const login = loginFor(url, env);
+	return (
+		login?.token === token &&
+		login.transcripts &&
+		!existsSync(join(state, "transcripts-refused", digest(`${url}\0${token}`)))
+	);
+}
+
+/**
  * Upload each of `sessions`' transcripts not yet sent as they stand, when the person signed in with `token` agreed,
  * returning notes for the stop hook. A 403, which Kixel Quest answers only to a person who has not agreed, as after
  * turning it off on its Tokens page, stops this token's uploads; signing in again issues a new one. A failure that
@@ -52,11 +65,9 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
  */
 export async function sendTranscripts(uploads: TranscriptUploads): Promise<string[]> {
 	const { env, url, token, state } = uploads;
-	const login = loginFor(url, env);
 	// A sign-in during the pass answered again, and its own token's pass will send them.
-	if (login?.token !== token || !login.transcripts) return [];
+	if (!transcriptsAgreed(env, url, token, state)) return [];
 	const refused = join(state, "transcripts-refused", digest(`${url}\0${token}`));
-	if (existsSync(refused)) return [];
 	const refusedRecords = refusedOf(await uploads.acknowledged.json(), url);
 	const notes: string[] = [];
 	// One sender runs per user, so a compression file left here is a crashed pass's.

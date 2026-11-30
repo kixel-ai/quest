@@ -139,6 +139,8 @@ function sender(
 				ssh_url: `git@github.com:acme/${named}.git`,
 				fork: false,
 			});
+		// No PR body was ever edited, so each reads as it stands.
+		if (url.pathname === "/graphql") return json({ data: { repository: {} } });
 		if (url.pathname === "/repos/acme/other/pulls") return json([]);
 		if (url.pathname === "/repos/acme/proj/pulls/3") return json(CULPRIT);
 		if (url.pathname === "/repos/acme/proj/pulls")
@@ -1602,12 +1604,12 @@ function askedTranscript(): string {
 		[
 			{
 				type: "assistant",
-				timestamp: "2026-11-06T10:05:00Z",
+				timestamp: "2026-11-06T10:15:00Z",
 				message: { content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions } }] },
 			},
 			{
 				type: "user",
-				timestamp: "2026-11-06T10:06:00Z",
+				timestamp: "2026-11-06T10:16:00Z",
 				cwd: "/w",
 				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }] },
 				toolUseResult: { questions, answers: { "Which store?": "R2 (Recommended)" } },
@@ -1619,7 +1621,7 @@ function askedTranscript(): string {
 }
 
 /** `deps` with Kixel Quest's `POST /decisions` answering each status of `answers` in turn, the last one repeating. */
-function decisionsAnswer(deps: SendDependencies, answers: (number | { refused: string[] })[]) {
+function decisionsAnswer(deps: SendDependencies, answers: (number | "malformed" | { refused: string[] })[]) {
 	const posts: { token: string; body: unknown }[] = [];
 	const fetch = deps.fetch;
 	deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -1630,6 +1632,7 @@ function decisionsAnswer(deps: SendDependencies, answers: (number | { refused: s
 			body: parseDecisions(JSON.parse(String(init?.body))),
 		});
 		const answer = answers[Math.min(posts.length - 1, answers.length - 1)]!;
+		if (answer === "malformed") return new Response("{}", { status: 200 });
 		return typeof answer === "number"
 			? new Response("", { status: answer })
 			: new Response(JSON.stringify({ decisions: 1, refused: answer.refused }), { status: 200 });
@@ -1671,6 +1674,8 @@ test("the sender posts each session's asked decisions after its records, retryin
 					picked: "R2",
 					answer: "agreed",
 					load: { prompts: 1, waiting: 0, answerMs: 60_000 },
+					// The quest that queued the stop names the rules.
+					rulesVersion: "dev",
 				}),
 			],
 		},
@@ -1688,6 +1693,26 @@ test("a host that did not agree to upload transcripts sends no question words or
 		decisions: [
 			expect.objectContaining({ title: "scope question", recommended: null, picked: null, answer: "agreed" }),
 		],
+	});
+});
+
+test("once Kixel Quest refuses this person's transcripts, decisions go without their words too", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	queue(stopped(checkout()), env);
+	const { deps } = sender(
+		env,
+		200,
+		[session("s1", "quest/m0/a", { files: [askedTranscript()] })],
+		undefined,
+		[],
+		["acme/proj"],
+		403,
+	);
+	const posts = decisionsAnswer(deps, [{ refused: [] }]);
+	await sendPass(deps);
+	expect(posts[0]!.body).toEqual({
+		decisions: [expect.objectContaining({ title: "scope question", recommended: null, picked: null })],
 	});
 });
 
@@ -1753,7 +1778,8 @@ test("a decision post over Kixel Quest's size limit is split", async () => {
 			.join("\n") + "\n",
 	);
 	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
-	const posts = decisionsAnswer(deps, [{ refused: [] }]);
+	// A malformed answer to one post is said, and the rest are still sent.
+	const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
 	await sendPass(deps);
 	expect(posts.length).toBeGreaterThan(1);
 	const sizes = posts.map((p) => JSON.stringify(p.body).length);

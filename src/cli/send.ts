@@ -20,7 +20,16 @@ import {
 } from "../core";
 import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
-import { askedDecisions, firstSent, pruneFirstSent, withoutText } from "./decisions";
+import {
+	type Asked,
+	type BodyVersion,
+	askedDecisions,
+	bodyHistory,
+	firstSent,
+	pruneFirstSent,
+	sessionAnswers,
+	withoutText,
+} from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
 import { KixelQuest, Refused } from "./forge";
@@ -46,8 +55,8 @@ import {
 	unheaded,
 	updatedPulls,
 } from "./usage";
-import { kixelUrl, loginFor, notSignedIn, requireToken, tokenFor } from "./tokens";
-import { sendTranscripts } from "./transcripts";
+import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
+import { sendTranscripts, transcriptsAgreed } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
@@ -71,6 +80,8 @@ export interface Pending {
 	 * there, which the sender takes over what it infers from the session's checkout and the PR's `## Review` record.
 	 */
 	reviewed?: Reviewed;
+	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
+	rules?: string;
 	/** The tokens of a session token-max cannot read, as an agy advisor's, which the sender prices itself. */
 	untracked?: Untracked;
 	/**
@@ -186,6 +197,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		url,
 		root,
 		origin: repository,
+		rules: version,
 		prefix: run(["rev-parse", "--show-prefix"]).stdout.trim(),
 		...(reviewed && { reviewed }),
 		...(untracked && { untracked }),
@@ -627,7 +639,18 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
-			const decisions = groupDecisions(deps.env, deps.now(), url, key(repository), records, pulls, notes);
+			const decisions = await groupDecisions({
+				env: deps.env,
+				now: deps.now(),
+				url,
+				token,
+				repository,
+				client,
+				records,
+				pulls,
+				queued: bySession(group),
+				notes,
+			});
 			if (decisions.length > 0)
 				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
 			clearBackoff(deps.env, id);
@@ -755,38 +778,58 @@ async function post(
 	});
 }
 
+/** What `groupDecisions` reads a group's decisions with. */
+interface GroupDecisions {
+	env: NodeJS.ProcessEnv;
+	now: number;
+	url: string;
+	token: string;
+	repository: Repository;
+	client: GitHub;
+	records: Map<Session, SessionRecord>;
+	pulls: Pull[];
+	/** The group's queued stops, by `harness\0session`, whose `rules` name the quest each session's hooks ran. */
+	queued: Map<string, Pending>;
+	notes: string[];
+}
+
 /**
- * The decisions the sessions of `records` asked, each with what it was first sent with. The rules a session ran under
- * are read as this sender's, since one install runs both. A session whose transcript quest cannot read for them is
- * sent without them and said, as one it cannot split is, so it never holds back its records. Their words stay on this
- * host unless its person agreed to upload transcripts.
+ * The decisions the sessions of `records` asked, each with what it was first sent with, and its PR's body as it stood
+ * at the answer, read from GitHub. A session whose transcript quest cannot read for them is sent without them and
+ * said, as one it cannot split is, so it never holds back its records. Their words stay on this host unless its
+ * person agreed to upload transcripts and Kixel Quest still takes them.
  */
-function groupDecisions(
-	env: NodeJS.ProcessEnv,
-	now: number,
-	url: string,
-	repository: string,
-	records: Map<Session, SessionRecord>,
-	pulls: Pull[],
-	notes: string[],
-): DecisionRecord[] {
-	const shared = loginFor(url, env)?.transcripts === true;
+async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
+	const { env, url, token, repository, records, pulls, queued, notes } = read;
+	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
-	pruneFirstSent(dir, now);
-	return [...records].flatMap(([session, record]) => {
+	pruneFirstSent(dir, read.now);
+	const sessions: { session: Session; record: SessionRecord; answers: Asked[]; rulesVersion: string }[] = [];
+	for (const [session, record] of records) {
 		try {
-			const asked = firstSent(
-				askedDecisions({ repository, session, record, pulls, rulesVersion: version }),
-				dir,
-				true,
-			);
-			return shared ? asked : withoutText(asked);
+			const answers = sessionAnswers(session, name);
+			if (!answers?.length) continue;
+			// A sub-agent stops without the hook, so its parent's stop names its rules.
+			const stop =
+				queued.get(`${session.harness}\0${session.id}`) ?? queued.get(`${session.harness}\0${session.parent}`);
+			sessions.push({ session, record, answers, rulesVersion: stop?.rules ?? "unknown" });
 		} catch (error) {
 			notes.push(
 				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
 			);
-			return [];
 		}
+	}
+	if (sessions.length === 0) return [];
+	const build = (history: Map<number, BodyVersion[]>) =>
+		sessions.map((each) => askedDecisions({ repository: name, ...each, pulls, history }));
+	const numbers = build(new Map()).flatMap((decisions) =>
+		decisions.flatMap((d) => (d.number === null ? [] : [d.number])),
+	);
+	const history = numbers.length ? await bodyHistory(read.client, repository, numbers) : new Map();
+	const shared = transcriptsAgreed(env, url, token, stateDirectory(env));
+	return build(history).flatMap((decisions) => {
+		const kept = firstSent(decisions, dir, true);
+		return shared ? kept : withoutText(kept);
 	});
 }
 
@@ -834,20 +877,30 @@ async function sendDecisions(
 			body: JSON.stringify({ decisions: post }),
 			redirect: "error",
 		});
-		const text = (await response.text()).slice(0, 500);
+		const text = await response.text();
+		const shown = text.slice(0, 500);
 		if (response.status >= 500 || response.status === 429)
-			throw new Error(`${endpoint} answered ${response.status}: ${text}`);
-		if (!response.ok)
-			return said(
-				"decisions-refused",
-				`${endpoint} refused ${repository}'s decisions (${response.status}): ${text}`,
+			throw new Error(`${endpoint} answered ${response.status}: ${shown}`);
+		// A refusal of one post is a refusal of them all, as of a token or a repository, so the rest are not sent.
+		if (!response.ok) {
+			notes.push(
+				...said(
+					"decisions-refused",
+					`${endpoint} refused ${repository}'s decisions (${response.status}): ${shown}`,
+				),
 			);
+			break;
+		}
 		let refused: unknown;
 		try {
 			refused = (JSON.parse(text) as { refused?: unknown }).refused;
 		} catch {}
-		if (!Array.isArray(refused) || !refused.every((each) => typeof each === "string"))
-			return said("decisions-answer", `${endpoint} answered a decision post without its refused list: ${text}`);
+		if (!Array.isArray(refused) || !refused.every((each) => typeof each === "string")) {
+			notes.push(
+				...said("decisions-answer", `${endpoint} answered a decision post without its refused list: ${shown}`),
+			);
+			continue;
+		}
 		// Kixel Quest keeps only the decisions of people who can push to their repository, so a contributor's are left
 		// out every time.
 		if (refused.length > 0)
