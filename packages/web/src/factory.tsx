@@ -17,6 +17,7 @@ import {
 	type Writer,
 } from "./records";
 import { covering, returning, titleType } from "./risk";
+import { gaveUp, type Unread } from "./runs";
 import { WAIT_KINDS } from "./schema";
 import { itemPath } from "./slugs";
 import * as timing from "./timing";
@@ -1363,8 +1364,98 @@ function ReturnPrompt(props: { at: At; row: ClassRow; maintains: boolean }) {
 	);
 }
 
+/** A run attempt whose read was given up, in a repository the person can read. */
+export interface GivenUp extends Unread {
+	repositoryId: number;
+	repository: string;
+}
+
+/**
+ * Every run attempt given up reading and not cleared, in the repositories the person can read (`only` alone when
+ * given), newest first. Read live rather than kept with the report, so a Retry or Clear shows at once.
+ */
+export async function givenUp(env: Env, person: number, only: number | null): Promise<GivenUp[]> {
+	const repos = await fanout.repositories(env, person, Access.read, only);
+	const parts = await fanout.each(env, repos, async (db, repo) =>
+		(await gaveUp(db)).map((u) => ({ ...u, repositoryId: repo.id, repository: `${repo.owner}/${repo.name}` })),
+	);
+	return parts.flat().sort((a, b) => b.at - a.at || b.run - a.run || b.attempt - a.attempt);
+}
+
+/** The given-up run attempts, each with its error and what it holds, and Retry and Clear for a maintainer. */
+function Unreads(props: { unread: GivenUp[]; maintains: ReadonlySet<number>; at: At }) {
+	if (props.unread.length === 0) return null;
+	const held = props.unread.filter((u) => u.main).length;
+	const back = (
+		<>
+			<input type="hidden" name="days" value={String(props.at.days)} />
+			{props.at.repository !== null && <input type="hidden" name="scope" value={props.at.repository} />}
+		</>
+	);
+	return (
+		<details id="unread" open={held > 0} class="mt-8">
+			<summary class="cursor-pointer">
+				<h3 class="my-0 inline">
+					Unread runs{" "}
+					<span class="font-normal text-muted">
+						{props.unread.length} given up{held > 0 && `, ${held} holding releases`}
+					</span>
+				</h3>
+			</summary>
+			<p class="meta">
+				GitHub failed to answer for these run attempts for a day. One on the default branch holds release heads until a
+				read of it succeeds. Retry reads it again, holding what it held meanwhile. Clear dismisses it as GitHub last
+				reported it: a later change GitHub reports reads it again, and another day of failures lists it again.
+			</p>
+			<ul class="items">
+				{props.unread.map((u) => {
+					const attempt = `run ${u.run} attempt ${u.attempt}`;
+					const fields = (
+						<>
+							<input type="hidden" name="repo" value={String(u.repositoryId)} />
+							<input type="hidden" name="run" value={String(u.run)} />
+							<input type="hidden" name="attempt" value={String(u.attempt)} />
+							{back}
+						</>
+					);
+					return (
+						<li>
+							<div class="mb-1 flex flex-wrap items-center gap-1.5">
+								{u.main ? <Badge tone="danger">holds releases</Badge> : <Badge tone="neutral">holds nothing</Badge>}
+								<span>
+									{u.repository} · {u.workflow || "a workflow"} on {u.branch || "the default branch"} ·{" "}
+									<a href={`${GITHUB}/${u.repository}/actions/runs/${u.run}/attempts/${u.attempt}`}>{attempt}</a>
+								</span>
+							</div>
+							<div class="meta truncate" title={u.error}>
+								{u.error}
+							</div>
+							{props.maintains.has(u.repositoryId) && (
+								<div class="mt-1 flex flex-wrap gap-2">
+									<form method="post" action="/factory/runs/retry">
+										{fields}
+										<button type="submit">Retry</button>
+									</form>
+									<form
+										method="post"
+										action="/factory/runs/clear"
+										data-confirm={`Clear ${u.repository}'s ${attempt}? ${u.main ? "It stops holding releases, and " : ""}it is unlisted until GitHub reports it changed.`}
+									>
+										{fields}
+										<button type="submit">Clear {attempt}</button>
+									</form>
+								</div>
+							)}
+						</li>
+					);
+				})}
+			</ul>
+		</details>
+	);
+}
+
 /** What the page flags above its tables, each linking where it is shown; nothing when all is quiet. */
-function Anomalies(props: { report: Report; metrics: Glance[] }) {
+function Anomalies(props: { report: Report; metrics: Glance[]; unread: GivenUp[] }) {
 	const r = props.report;
 	const flagged = r.classes.filter((c) => c.flagged);
 	const culprits = { now: r.shipped.culprits, before: r.shipped.culpritsBefore };
@@ -1373,6 +1464,7 @@ function Anomalies(props: { report: Report; metrics: Glance[] }) {
 		culprits.now.amount > 0 &&
 		culprits.now.amount / merged.now > (merged.before === 0 ? 0 : culprits.before.amount / merged.before);
 	const unread = props.metrics.reduce((n, g) => n + g.unread, 0);
+	const holding = props.unread.filter((u) => u.main).length;
 	const items: Child[] = [
 		...flagged.map((c) => (
 			<li>
@@ -1403,6 +1495,12 @@ function Anomalies(props: { report: Report; metrics: Glance[] }) {
 			<li>
 				{unread} metrics workflow{unread === 1 ? "'s" : "s'"} latest run on the default branch went unread:{" "}
 				<a href={metricsHref({ repository: r.repository })}>see the metrics</a>.
+			</li>
+		),
+		holding > 0 && (
+			<li>
+				{holding} run attempt{holding === 1 ? "" : "s"} on the default branch went unread for a day and{" "}
+				{holding === 1 ? "holds" : "hold"} releases: <a href="#unread">retry or clear them</a>.
 			</li>
 		),
 	].filter((item) => item !== false);
@@ -1444,6 +1542,8 @@ export function Factory(props: {
 	maintains: ReadonlySet<number>;
 	repositories: string[];
 	metrics: Glance[];
+	/** The run attempts given up reading, in the page's scope. */
+	unread: GivenUp[];
 	/** The trends section, drawn between what needs a look and what broke. */
 	trends: Child;
 	/** The GitHub quota section, drawn after them; absent for anyone it is not for. */
@@ -1531,7 +1631,8 @@ export function Factory(props: {
 				{kpi(axis("wall"), "Session wall time")}
 			</Tiles>
 
-			<Anomalies report={r} metrics={metrics} />
+			<Anomalies report={r} metrics={metrics} unread={props.unread} />
+			<Unreads unread={props.unread} maintains={maintains} at={at} />
 
 			{props.trends}
 			{props.quota}
