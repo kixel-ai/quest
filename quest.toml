@@ -3,23 +3,18 @@
 # and a task that passed for the same files takes no time the next run.
 
 [repo]
-# What every task reads without a path of its own: the dev shell (flake and its lock), the dependencies, and the
+# What every task reads without a path of its own: the dev shell (flake, its lock, and the Nix it imports), the dependencies, and the
 # runtime's config. A change to this manifest runs every task too.
-invalidate_all = ["flake.nix", "flake.lock", "package.json", "bun.lock", "bunfig.toml"]
+invalidate_all = ["flake.nix", "flake.lock", "nix/", "package.json", "bun.lock", "bunfig.toml"]
 
-# In the Nix shell, treefmt covers Prettier, shfmt, and nixfmt, whose settings flake.nix holds. `just` sets
-# QUEST_NO_NIX when it runs without Nix, where the formatters are the contributor's own.
+# Read-only checks, never treefmt, whose Prettier writes: a task must not rewrite the files the tasks beside it read.
 [tasks.format]
 tier = "gate"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 run = """
-if [[ -z "${QUEST_NO_NIX:-}" ]]; then
-	treefmt --fail-on-change
-else
-	bun run prettier --cache --check .
-	shfmt -d scripts/*.sh
-	nixfmt --check flake.nix nix/*.nix
-fi
+bun run prettier --cache --check .
+shfmt -d scripts/*.sh
+nixfmt --check flake.nix nix/*.nix
 """
 
 [tasks.tsc]
@@ -69,10 +64,11 @@ bash scripts/installer.test.sh
 bash scripts/release-plan.test.sh
 """
 
-# test/rules.test.ts reads docs/context.md; the rest of the suite runs the CLI from src/ and assets/.
+# test/rules.test.ts reads docs/context.md and test/skills.test.ts the installed skill stubs; the rest of the suite runs the CLI
+# from src/ and assets/.
 [tasks.test]
 tier = "gate"
-paths = ["src/", "test/", "assets/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
+paths = ["src/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 run = "bun run test"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.

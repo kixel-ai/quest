@@ -17,20 +17,24 @@ _run pattern *args:
     quest() { bun run --silent quest "$@"; }
     # `quest run` gates each task through the `quest` on PATH, which must be this checkout's, not the dev shell's pinned one.
     mkdir -p .tmp/shim
-    printf '#!/bin/sh\nexec bun %s/src/cli/bin.ts "$@"\n' "$PWD" >.tmp/shim/quest
-    chmod +x .tmp/shim/quest
+    # Written aside and renamed, so a run beside this one never executes a half-written shim.
+    printf '#!/bin/sh\nexec bun "%s/src/cli/bin.ts" "$@"\n' "$PWD" >.tmp/shim/quest.$$
+    chmod +x .tmp/shim/quest.$$
+    mv -f .tmp/shim/quest.$$ .tmp/shim/quest
     export PATH=$PWD/.tmp/shim:$PATH
     extra=()
     if ! command -v nix >/dev/null && [[ -z "${QUEST_DEV_SHELL:-}" ]]; then
-        export QUEST_DEV_SHELL=$PWD QUEST_NO_NIX=1
+        export QUEST_DEV_SHELL=$PWD
         extra=(--no-cache)
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected task.
     picked=$(quest run --tier gate --query {{args}})
+    # Assigned first too, since a failed jq inside a process substitution would read as no task.
+    names=$(jq -r '.include[].task | select(test("{{pattern}}"))' <<<"$picked")
     only=()
-    while read -r task; do only+=(--only "$task"); done < <(jq -r '.include[].task | select(test("{{pattern}}"))' <<<"$picked")
+    while read -r task; do [[ -z $task ]] || only+=(--only "$task"); done <<<"$names"
     if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} task is affected"; exit 0; fi
-    quest run --tier gate "${only[@]}" "${extra[@]}" {{args}}
+    quest run --tier gate "${only[@]}" ${extra[@]+"${extra[@]}"} {{args}}
 
 # Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.
 gate *args:
