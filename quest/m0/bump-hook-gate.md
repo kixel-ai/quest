@@ -1,4 +1,4 @@
-# [S] Land a bump on an ungated base through its landed pre-push gate
+# [M] Land a bump on an ungated base through its landed pre-push gate
 
 ## Goal
 
@@ -15,13 +15,19 @@ Decided 2026-11-29 (maintainer, `/quest-plan` from [kixel-ai/kixel.quest#230](ht
 Agent recommendations, for the implementer:
 
 - Run the gate as the hook file from the base's default branch, never from the bump head, so the bump's own commit cannot change what checks it. The bump only edits version files, so this checks the same code a human push would.
-- Run it the way the host already builds the bump's Nix inputs (`hostTools`): no GitHub token and no write credentials in its environment, through `quest gate`.
+- Run it against the bump checkout in a credential-free runner under a separate UID, through `quest gate`. A filtered environment is not enough: `nix develop` and `just ci` run repository code, and the watcher's own UID can read the GitHub App key that systemd's `LoadCredential` gives the service. The host side is in Waiting.
+- Invoke it as Git does: pass the remote name and URL as arguments, and the bump's branch-update record (`<local ref> <local sha> <remote ref> <remote sha>`) on stdin. The landed hooks in kixel-ai/kixel.quest and kixel-ai/crabx exit 0 without running `just ci` on empty stdin, so a bare call would pass an untested bump. Cover this with a hook fixture that exits 0 on empty input.
+- Never settle a bump in the same pass that pushed or updated its head. Use the gate in place of pull-request checks only when no default-branch workflow has a `pull_request` trigger matching the bump's branch. kixel-ai/kixel.quest's interim `quest-bump` trigger in `check.yml` is one such workflow. Where one matches, keep waiting until its run reports, as today, so a passing gate cannot land the bump before a workflow GitHub has not yet registered fails.
 - If the base is ungated and the default branch has no `.githooks/pre-push`, keep today's wait on pull-request checks. If the head also reports no checks and no workflow runs, comment once that nothing gates this bump and stop, rather than wait forever.
 - If pull-request checks or workflows do report, keep requiring them as today, in addition to the gate.
 - Once kixel.quest folds into kixel-ai/quest ([kixel-ai/kixel.quest's monorepo merge](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m0/monorepo-merge.md)), kixel.quest stops being a bump target. moq-dev/moq and the other targets still need this.
 - When kixel.quest's own queue is live, remove kixel.quest#230's `quest-bump` exception from its `check.yml`. kixel.quest's `self-queue` quest already records that.
 
-Tests: on an ungated fake target whose head reports nothing, a passing gate lands the bump and a failing gate comments and marks it failed. The gate runs the default branch's hook and not the head's. A target with no hook and no checks gets the one "nothing gates this bump" comment. A gated target's path is unchanged.
+Tests: on an ungated fake target whose head reports nothing, a passing gate lands the bump and a failing gate comments and marks it failed. The gate runs the default branch's hook and not the head's, and gets the branch-update record on stdin. A hook fixture that exits 0 on empty stdin still runs its check. The runner's environment and UID cannot read the App key. A bump is never settled in the pass that pushed it. A target whose default branch has a matching `pull_request` workflow keeps waiting for that run. A target with no hook and no checks gets the one "nothing gates this bump" comment. A gated target's path is unchanged.
+
+## Waiting
+
+- kixel-ai/dotfiles: give the bump watcher's host a credential-free runner UID that can run a target's `nix develop` and `just ci` on a checkout but cannot read the watcher's `LoadCredential` App key; to plan there with `/quest-plan`. Check: the watcher's NixOS module defines that user, and the `quest land watch` service can run a command as it.
 
 ## Related
 
