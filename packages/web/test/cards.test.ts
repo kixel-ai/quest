@@ -2332,6 +2332,18 @@ async function review(runs: unknown[], outcomes: unknown[] = [], githubId = 1): 
 	await settle();
 }
 
+/** Sets Alice's review allowance on one installation to its hourly limit. */
+async function exhaustReviewBudget(installationId: number, hour: number): Promise<void> {
+	const gate = env.INSTALLATION.get(env.INSTALLATION.idFromName(String(installationId)));
+	await runInDurableObject(gate, (_, state) => {
+		state.storage.sql.exec(
+			`INSERT OR REPLACE INTO gate_spend (github_id, resource, hour, points, review_points)
+			VALUES (1, 'core', ?, 50, 50)`,
+			hour,
+		);
+	});
+}
+
 describe("posted review rounds", () => {
 	test("a review upload waits for its repository to confirm it can store verification", async () => {
 		const base = repo().commit;
@@ -2363,8 +2375,8 @@ describe("posted review rounds", () => {
 	test("reviews wait for the membership object to support charging the uploader", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
-		const refresh = vi.spyOn(Tokens.prototype, "freshReview");
-		refresh.mockRejectedValueOnce(new TypeError('The RPC receiver does not implement "freshReview".'));
+		const refresh = vi.spyOn(Tokens.prototype, "reviewMembership");
+		refresh.mockRejectedValueOnce(new TypeError('The RPC receiver does not implement "reviewMembership".'));
 		const listings = github.listings.get("alice");
 		const runs = [posted(head, base)];
 		const token = await issue(1, "rollout host", Date.now());
@@ -2390,14 +2402,7 @@ describe("posted review rounds", () => {
 			vi.setSystemTime(Date.now() + elapsed);
 			const now = Date.now();
 			const hour = Math.floor(now / 3_600_000);
-			const gate = env.INSTALLATION.get(env.INSTALLATION.idFromName(String(INSTALLATION)));
-			await runInDurableObject(gate, (_, state) => {
-				state.storage.sql.exec(
-					`INSERT OR REPLACE INTO gate_spend (github_id, resource, hour, points, review_points)
-				VALUES (1, 'core', ?, 50, 50)`,
-					hour,
-				);
-			});
+			await exhaustReviewBudget(INSTALLATION, hour);
 			const listings = github.listings.get("alice");
 			const token = await issue(1, "budget host", now);
 			const response = await SELF.fetch("https://kixel.quest/reviews", {
@@ -2411,6 +2416,28 @@ describe("posted review rounds", () => {
 			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
 			expect(await auth.reread(env, 1, now - 1, now)).toBe(true);
 			expect(github.listings.get("alice")).toBe((listings ?? 0) + 1);
+		},
+	);
+
+	test.each([60_000, auth.ACCESS_AGE + 60_000])(
+		"a review can govern when an unrelated installation refuses its membership lookup (%i ms)",
+		async (elapsed) => {
+			const base = repo().commit;
+			const head = await open(1, undefined, { body: () => plain(), attested: false });
+			const other = INSTALLATION + 1;
+			github.installations.set(other, { account: "kixel-ai", repositories: new Set(), suspended: false });
+			await env.DB.prepare(
+				"INSERT INTO installations (id, account, account_id, updated_at) VALUES (?, 'kixel-ai', 355263551, 0)",
+			)
+				.bind(other)
+				.run();
+			vi.setSystemTime(Date.now() + elapsed);
+			await exhaustReviewBudget(other, Math.floor(Date.now() / 3_600_000));
+			await review([posted(head, base)]);
+			expect(await cards()).toEqual({ 1: head });
+			expect(await env.DB.prepare("SELECT members_retry_at FROM people WHERE github_id = 1").first()).toEqual({
+				members_retry_at: null,
+			});
 		},
 	);
 

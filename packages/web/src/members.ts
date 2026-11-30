@@ -102,9 +102,15 @@ export async function lookup(env: Env, user: { id: number; login: string }, now:
  * The statements recording what a read found: each account it answered for is made exactly what it said, confirmed now,
  * and an account it could not read keeps its row and when it was confirmed. Only once every account answered is the read
  * current; otherwise the next attempt waits until `retryAt`, and the accounts it did read are kept, tagged with `retryAt`, to
- * say which stand in doubt meanwhile. An account no longer allowed holds no one.
+ * say which stand in doubt meanwhile. A null `retryAt` keeps that backoff untouched. An account no longer allowed holds no one.
  */
-export function record(env: Env, githubId: number, read: Read, now: number, retryAt: number): D1PreparedStatement[] {
+export function record(
+	env: Env,
+	githubId: number,
+	read: Read,
+	now: number,
+	retryAt: number | null,
+): D1PreparedStatement[] {
 	const failed = JSON.stringify(read.failed.map((f) => f.accountId));
 	return [
 		env.DB.prepare(
@@ -122,8 +128,8 @@ export function record(env: Env, githubId: number, read: Read, now: number, retr
 		env.DB.prepare(
 			`UPDATE people SET login = coalesce(?2, login),
 				members_at = CASE WHEN ?3 = 0 THEN ?4 ELSE members_at END,
-				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE ?5 END,
-				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE ?6 END
+				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
+				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?6, members_answered) END
 			WHERE github_id = ?1`,
 		).bind(
 			githubId,
@@ -131,7 +137,7 @@ export function record(env: Env, githubId: number, read: Read, now: number, retr
 			read.failed.length,
 			now,
 			retryAt,
-			JSON.stringify({ retry: retryAt, accounts: read.answered }),
+			retryAt === null ? null : JSON.stringify({ retry: retryAt, accounts: read.answered }),
 		),
 	];
 }
