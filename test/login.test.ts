@@ -185,21 +185,22 @@ test("a decline made while a device code is pending stops login before it collec
 	expect(loginFor(KIXEL, env)).toMatchObject({ token: "active", transcripts: false });
 });
 
-test("a decline racing the token's collection keeps local uploads disabled on the new token", async () => {
+test("a decline during a token collection waits for it, then applies to the new token", async () => {
 	const env = user();
 	saveLogin(KIXEL, { token: null, transcripts: true }, env);
 	const server = new FakeLogin();
-	const { deps, said } = host(server, null, env);
+	const { deps } = host(server, null, env);
 	deps.sleep = async () => server.approve();
+	let decline: Promise<void> | undefined;
 	deps.fetch = async (input, init) => {
 		if (new URL(String(input)).pathname === "/login/token")
-			await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+			decline = setupTelemetry({ transcripts: false }, { env, say: () => {} });
 		return server.fetch(input, init);
 	};
-	expect((await login(deps)).transcripts).toBe(false);
-	expect(server.transcripts).toEqual([true]);
+	expect((await login(deps)).transcripts).toBe(true);
+	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: true });
+	await decline;
 	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
-	expect(said.at(-1)).toContain("after a decline during login");
 });
 
 test("a sign-ins lock held from another host fails login before it asks or requests a code", async () => {

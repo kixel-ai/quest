@@ -917,8 +917,8 @@ function TranscriptSetting(props: { setting: transcripts.Setting; date: (at: num
 			<p>
 				{since === null ? (
 					<>
-						Off. <code>quest setup</code> or <code>quest login</code> sets whether to store each of your sessions' full
-						transcripts here; opting in on any host turns it on.
+						Off. <code>quest login --transcripts</code> asks to store each of your sessions' full transcripts here;
+						opting in on any host turns it on.
 					</>
 				) : (
 					<>

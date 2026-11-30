@@ -80,22 +80,44 @@ export function updateLogin(
 	return waiting(() => changeLogin(url, env, update));
 }
 
-function changeLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
-	const path = tokensPath(env);
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	const lock = `${path}.lock`;
-	const owner = acquire(lock, "sign-ins file");
+/** Hold the sign-ins lock across `action`, which changes origins through `change` without taking it again. */
+export async function holdingLogins<T>(
+	env: NodeJS.ProcessEnv,
+	action: (change: (url: string, update: (current: Login | null) => Login | null) => void) => Promise<T>,
+): Promise<T> {
+	const lock = loginLock(env);
+	const owner = await waiting(() => acquire(lock, "sign-ins file"));
 	try {
-		const logins = readLogins(env);
-		const current = Object.hasOwn(logins, url) ? logins[url]! : null;
-		const next = update(current);
-		if (next === current) return;
-		if (next === null) delete logins[url];
-		else logins[url] = next;
-		writeObject(path, logins);
+		return await action((url, update) => applyLogin(url, env, update));
 	} finally {
 		unlock(lock, owner);
 	}
+}
+
+function changeLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
+	const lock = loginLock(env);
+	const owner = acquire(lock, "sign-ins file");
+	try {
+		applyLogin(url, env, update);
+	} finally {
+		unlock(lock, owner);
+	}
+}
+
+function loginLock(env: NodeJS.ProcessEnv): string {
+	const path = tokensPath(env);
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	return `${path}.lock`;
+}
+
+function applyLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
+	const logins = readLogins(env);
+	const current = Object.hasOwn(logins, url) ? logins[url]! : null;
+	const next = update(current);
+	if (next === current) return;
+	if (next === null) delete logins[url];
+	else logins[url] = next;
+	writeObject(tokensPath(env), logins);
 }
 
 function readLogins(env: NodeJS.ProcessEnv): Record<string, Login> {

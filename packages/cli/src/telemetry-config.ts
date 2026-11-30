@@ -65,13 +65,25 @@ export async function setupTelemetry(
 	},
 ): Promise<void> {
 	const { env, ask, say } = deps;
-	// Explicit choices, declines above all, take effect before any prompt and before the other store can fail.
-	if (options.hostMetrics !== undefined) setHostMetrics(options.hostMetrics, env);
-	if (options.transcripts === false) await setTranscripts(kixelUrl(env), false, deps);
+	const url = kixelUrl(env);
+	// Explicit choices take effect before any prompt, each attempted even if the other fails, so a decline in one
+	// store never waits on the other.
+	const failures: string[] = [];
+	const attempt = async (step: () => unknown) => {
+		try {
+			await step();
+		} catch (error) {
+			failures.push(error instanceof Error ? error.message : String(error));
+		}
+	};
+	const { hostMetrics, transcripts } = options;
+	if (transcripts !== undefined) await attempt(() => setTranscripts(url, transcripts, deps));
+	if (hostMetrics !== undefined) await attempt(() => setHostMetrics(hostMetrics, env));
+	if (failures.length > 0) throw new Error(failures.join("; "));
 	// Otherwise take the sign-ins lock once up front, so one held from another host fails before any prompt.
-	else await updateLogin(kixelUrl(env), env, (current) => current);
+	if (transcripts === undefined) await updateLogin(url, env, (current) => current);
 	const unresolved: string[] = [];
-	if (options.hostMetrics === undefined) {
+	if (hostMetrics === undefined) {
 		const savedHost = readConfig(env).telemetry?.hostMetrics;
 		if (savedHost === undefined || options.reconfigure) {
 			const answer = await ask?.(
@@ -83,17 +95,12 @@ export async function setupTelemetry(
 			else if (savedHost === undefined) unresolved.push("host metrics");
 		}
 	}
-	if (options.transcripts !== false) {
-		const url = kixelUrl(env);
-		if (options.transcripts === true) {
-			await setTranscripts(url, true, deps);
-		} else {
-			const saved = loginFor(url, env);
-			if (saved === null || options.reconfigure) {
-				const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
-				if (answer != null) await setTranscripts(url, answeredYes(answer), deps);
-				else if (saved === null) unresolved.push("transcript uploads");
-			}
+	if (transcripts === undefined) {
+		const saved = loginFor(url, env);
+		if (saved === null || options.reconfigure) {
+			const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
+			if (answer != null) await setTranscripts(url, answeredYes(answer), deps);
+			else if (saved === null) unresolved.push("transcript uploads");
 		}
 	}
 	if (unresolved.length > 0)

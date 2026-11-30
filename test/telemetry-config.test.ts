@@ -173,6 +173,15 @@ test("explicit opt-outs take effect despite a malformed settings file or another
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 });
 
+test("a transcript decline takes effect even when the host-metrics change fails", () => {
+	const env = user();
+	saveLogin(origin, { token: "active", transcripts: true }, env);
+	writeFileSync(configPath(env), "not json");
+	const result = setup(env, "--host-metrics", "--no-transcripts");
+	expect(result.code).toBe(1);
+	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
+});
+
 test("explicit transcript opt-out takes effect before the host-metrics prompt", async () => {
 	const env = user();
 	saveLogin(origin, { token: "active", transcripts: true }, env);
