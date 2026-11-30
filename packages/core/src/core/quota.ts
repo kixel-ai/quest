@@ -1,7 +1,6 @@
 import { parser } from "./parse";
 
-// A quota post, `POST /quota` on Kixel Quest: one host's sample of its person's own GitHub token's limits, as
-// `GET /rate_limit` reports them. Kixel Quest imports this shape and parser, so sender and store agree.
+// A quota post pairs GitHub account limits from `GET /rate_limit` with a host's own Quest request count.
 
 const HOUR = 60 * 60;
 
@@ -11,6 +10,9 @@ export type QuotaResource = (typeof QUOTA_RESOURCES)[number];
 
 /** How old a sample may be, in ms: the sender drops older ones, and Kixel Quest refuses them. */
 export const QUOTA_AGE = 7 * 24 * HOUR * 1000;
+
+/** Upper bound of the unsigned 32-bit request count. */
+export const QUOTA_REQUEST_LIMIT = 2 ** 32 - 1;
 
 /** How far, in seconds, the host's clock may disagree with the server's. */
 const SKEW = 5 * 60;
@@ -32,6 +34,10 @@ export interface QuotaUpload {
 	host: string;
 	at: number;
 	samples: QuotaSample[];
+	/** Direct GitHub API attempts Quest recorded in the preceding UTC clock hour. */
+	requests?: number;
+	/** Present when the host started counting partway through that hour. */
+	partial?: true;
 }
 
 const quota = parser("quota upload");
@@ -43,12 +49,22 @@ const quota = parser("quota upload");
 export function parseQuota(value: unknown, now: number): QuotaUpload {
 	const { fail, isObject, exact } = quota;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["host", "at", "samples"], "the upload");
+	exact(value, ["host", "at", "samples", "requests", "partial"], "the upload");
+	const requests = value.requests;
+	if (
+		requests !== undefined &&
+		(typeof requests !== "number" || !Number.isInteger(requests) || requests < 0 || requests > QUOTA_REQUEST_LIMIT)
+	)
+		return fail(`requests is not a whole number from 0 to ${QUOTA_REQUEST_LIMIT}`);
+	const partial = value.partial;
+	if (partial !== undefined && (partial !== true || requests === undefined || requests === 0))
+		return fail("partial requires a positive request count");
 	const host = typeof value.host === "string" ? value.host.trim() : "";
 	if (host === "" || host.length > HOST_LIMIT || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(host))
 		fail(`host is not one line of at most ${HOST_LIMIT} characters`);
-	if (!Array.isArray(value.samples) || value.samples.length === 0 || value.samples.length > QUOTA_RESOURCES.length)
-		fail(`samples is not one to ${QUOTA_RESOURCES.length} samples`);
+	if (!Array.isArray(value.samples) || value.samples.length > QUOTA_RESOURCES.length)
+		fail(`samples is not an array of at most ${QUOTA_RESOURCES.length} samples`);
+	if ((value.samples as unknown[]).length === 0 && requests === undefined) fail("upload has no samples or requests");
 	const at = value.at;
 	if (typeof at !== "number" || !Number.isSafeInteger(at) || at < (now - QUOTA_AGE) / 1000 || at > now / 1000 + SKEW)
 		fail("at is not a time in the last week");
@@ -69,5 +85,11 @@ export function parseQuota(value: unknown, now: number): QuotaUpload {
 		return { resource, limit, used, reset };
 	});
 	if (new Set(samples.map((s) => s.resource)).size !== samples.length) fail("a resource is sampled twice");
-	return { host, at: sampled, samples };
+	return {
+		host,
+		at: sampled,
+		samples,
+		...(requests === undefined ? {} : { requests }),
+		...(partial === undefined ? {} : { partial }),
+	};
 }

@@ -96,9 +96,9 @@ app.post(
 	},
 );
 
-// `quest`'s record sender's hourly sample of its person's GitHub token's REST and GraphQL limits on one host, with a token
-// from `quest login`. It is a few hundred bytes.
-app.post(
+// The sender's GitHub account headroom and hourly Quest request count, with a token from `quest login`.
+app.on(
+	["POST", "PUT"],
 	"/quota",
 	bodyLimit({ maxSize: 4 * 1024, onError: (c) => c.json({ error: "Over 4 KB: send one sample a resource." }, 413) }),
 	async (c) => {
@@ -680,11 +680,11 @@ app.get("/factory/quota", person, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const days = factory.parseSpan(c.req.query("days"));
 	const page = pageOf(c.req.query("page"));
-	const resource = QUOTA_RESOURCES.find((r) => r === c.req.query("resource"));
+	const requested = c.req.query("resource");
+	const resource = requested === "requests" ? requested : QUOTA_RESOURCES.find((r) => r === requested);
 	if (visitor(c).admin !== true || days === null || page === null || resource === undefined) return c.notFound();
 	const quotas = await quota.series(c.env, Date.now(), days);
-	if (page > 0 && page * quota.SHOWN >= quotas.series.filter((s) => s.resource === resource).length)
-		return c.notFound();
+	if (page > 0 && page >= quota.quotaPages(quotas, resource)) return c.notFound();
 	return c.html(
 		<Page c={c} title="GitHub quota">
 			<quota.QuotaPage {...quotas} resource={resource} page={page} />
