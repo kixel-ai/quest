@@ -13,6 +13,7 @@ import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import worker from "../src/index";
 import * as repos from "../src/repos";
+import { SCHEMA } from "../src/reread.gen";
 import * as store from "../src/store";
 import { Browser } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -328,6 +329,17 @@ test("a PR brief keeps the findings a diff-identical head carries, links the cur
 		{ reviewer: expect.stringContaining("gpt-6.1-sol"), rounds: 1, score: 9, claimed: false },
 		{ reviewer: "claude, m, high effort", rounds: 0, score: 10, claimed: true },
 	]);
+	// A row indexed before `review_head` was lacks it until its object's first sweep after the deploy.
+	const findings = async () => {
+		const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+		return (await res.json<{ findings: unknown[] }>()).findings;
+	};
+	await object().sweep(Date.now());
+	await index().prepare("UPDATE pulls SET review_head = NULL WHERE number = 73").run();
+	await runInDurableObject(object(), (_, state) => state.storage.put("schema", SCHEMA.replace(" review-head", "")));
+	expect(await findings()).toEqual([]);
+	await object().sweep(Date.now());
+	expect(await findings()).toEqual([{ title: "Nit", severity: "low", path: "a", line: 1 }]);
 	// A push that changes the diff leaves the earlier run's findings judging other code.
 	const changed = "c".repeat(40);
 	github.commits.set(changed, { files: new Map(repo.files), parents: [reworded], message: "changed" });
@@ -341,6 +353,11 @@ test("a PR brief keeps the findings a diff-identical head carries, links the cur
 	expect(
 		await (await alice.fetch("/example/73.md", { headers: { Authorization: `Bearer ${token}` } })).text(),
 	).toContain("10/10 · as the PR body's review record states");
+	// An object still running the code from before `review_head`, mid-deploy, lacks the column.
+	await runInDurableObject(object(), (_, state) => state.storage.sql.exec("ALTER TABLE pulls DROP COLUMN review_head"));
+	const old = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	expect(old.status).toBe(200);
+	expect((await old.json<{ findings: unknown[] }>()).findings).toEqual([]);
 });
 
 test("onboarding refuses colliding and reserved slugs until an admin chooses an available one", async () => {

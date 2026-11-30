@@ -120,11 +120,15 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 	const repository = `${repo.owner}/${repo.name}`;
 	const base = `${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 	const db = fanout.index(env, repo.id);
+	// An object still running the code from before `review_head` lacks the column until it updates, mid-deploy.
+	const indexed = await db
+		.prepare("SELECT 1 AS present FROM pragma_table_info('pulls') WHERE name = 'review_head'")
+		.first<{ present: number }>();
 	const pull = await db
 		.prepare(
 			`SELECT title, CASE WHEN draft THEN 'draft' ELSE 'open' END AS state, summary, size,
 			json_extract(risk, '$.tier') AS tier, local_reviews AS reviews, ${shownRounds("p")} AS posted, head_sha AS head,
-			json_extract(status, '$.signals') AS signals, review_head AS reviewed
+			json_extract(status, '$.signals') AS signals, ${indexed ? "review_head" : "NULL"} AS reviewed
 			FROM pulls p WHERE repository_id = ?1 AND number = ?2
 		UNION ALL
 		SELECT title, CASE WHEN merged_at IS NULL THEN 'closed' ELSE 'merged' END,
