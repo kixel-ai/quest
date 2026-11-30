@@ -217,6 +217,11 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** The sessions on its PRs in every role, and their spend. */
 	sessions: number;
 	spend: Tokens;
+	/** Merged PRs old enough to judge their 7-day escape, and how many escaped. */
+	judged: number;
+	escaped: number;
+	/** Spend in every role on the merged PRs with sessions, plus their share of each merged fix's spend. */
+	mergedSpend: Pick<Spend, "pulls" | "cost" | "complete">;
 }
 
 /**
@@ -650,15 +655,18 @@ function escapeOpenings(pulls: Pull[], repository: Repository): Map<number, numb
 	return openings;
 }
 
-/** Each PR's record, without its sessions yet, its escapes judged at `now` over PRs updated since `since`, epoch ms. */
-function pullRows(pulls: Pull[], repository: Repository, since: number, now: number): PullRow[] {
+/** PR records without their sessions, their escapes as of `now`, and how many culprits each merged fix names. */
+function pullRows(pulls: Pull[], repository: Repository, since: number, now: number) {
 	const fixedBy = new Map<number, number[]>();
+	const fixShares = new Map<number, number>();
 	// A fix counts once it lands: an open or abandoned one, such as a closed duplicate, fixed nothing.
-	for (const each of pulls.filter((pull) => pull.state === "merged"))
-		for (const cause of causes(each.body, repository))
-			if (cause !== each.number) fixedBy.set(cause, [...(fixedBy.get(cause) ?? []), each.number]);
+	for (const each of pulls.filter((pull) => pull.state === "merged")) {
+		const named = causes(each.body, repository).filter((cause) => cause !== each.number);
+		if (named.length) fixShares.set(each.number, named.length);
+		for (const cause of named) fixedBy.set(cause, [...(fixedBy.get(cause) ?? []), each.number]);
+	}
 	const escaped = escapes(pulls, repository, since, now);
-	return pulls.map((each) => pullRow(each, fixedBy, escaped.get(each.number)!));
+	return { rows: pulls.map((each) => pullRow(each, fixedBy, escaped.get(each.number)!)), fixShares };
 }
 
 /**
@@ -1235,7 +1243,7 @@ function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
  * advisor's included, an effort of `unknown` matching any; a writer off its arm, such as a fallback that names none or an iterate on another model, effort, or
  * advisor, leaves its PR in neither.
  */
-function armRows(pulls: PullRow[]): ArmRow[] {
+function armRows(pulls: PullRow[], all: Map<number, PullRow>, fixShares: Map<number, number>): ArmRow[] {
 	const rows = new Map<string, ArmRow>();
 	const seen = new Map<ArmRow, Set<string>>();
 	const latest = tallied(pulls, (each) => each.implementers.length > 0);
@@ -1270,11 +1278,22 @@ function armRows(pulls: PullRow[]): ArmRow[] {
 				...noOutcomes(),
 				sessions: 0,
 				spend: zero(),
+				judged: 0,
+				escaped: 0,
+				mergedSpend: { pulls: 0, cost: 0, complete: true },
 			};
 			rows.set(id, row);
 		}
 		outcome(row, each, latest);
 		sessionsOn(row, seen, each);
+		const escaped = each.escaped[7];
+		if (escaped !== null) row.judged++;
+		if (escaped) row.escaped++;
+		if (each.state === "merged" && each.sessions.length) {
+			row.mergedSpend.pulls++;
+			addPullCost(row.mergedSpend, each, 1);
+			for (const fix of each.fixedBy) addPullCost(row.mergedSpend, all.get(fix)!, fixShares.get(fix)!);
+		}
 	}
 	return [...rows.values()].sort((a, b) =>
 		order(
@@ -1282,6 +1301,12 @@ function armRows(pulls: PullRow[]): ArmRow[] {
 			[b.size, b.cohort, b.arm, b.harness, b.model, b.effort, b.advisor],
 		),
 	);
+}
+
+/** Add a PR's cost, divided among the culprits when it is a shared fix. Missing sessions leave a lower bound. */
+function addPullCost(to: ArmRow["mergedSpend"], pull: PullRow, shares: number) {
+	to.complete &&= pull.sessions.length > 0 && pull.sessions.every((session) => session.complete);
+	for (const session of pull.sessions) for (const spent of shareOf(session)) to.cost += spent.cost / shares;
 }
 
 /** Add `each`'s sessions and their spend to an arm's `row`, each session once over the arm's PRs. */
@@ -1473,15 +1498,15 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const branch = options.quest === undefined ? undefined : questBranch(options.quest);
 	// Caused-by links come from every PR in the window, even when the report narrows to one.
 	const all = await updatedPulls(client, repository, since);
-	const pulls = all.filter(
+	const narrowed = options.pr !== undefined || branch !== undefined;
+	const { rows: allRows, fixShares } = pullRows(all, repository, since, deps.github().now());
+	const rows = allRows.filter(
 		(each) =>
 			(options.pr === undefined || each.number === options.pr) &&
 			(branch === undefined || each.branch === branch),
 	);
-	const narrowed = options.pr !== undefined || branch !== undefined;
-	const allRows = pullRows(all, repository, since, deps.github().now());
-	const rows = allRows.filter((row) => pulls.some((each) => each.number === row.number));
-	const byNumber = new Map(rows.map((row) => [row.number, row]));
+	const byNumber = new Map(allRows.map((row) => [row.number, row]));
+	const only = narrowed ? new Set(rows.map((row) => row.number)) : null;
 	const read = deps.sessions(new Date(since), options.ssh ?? []);
 	const exported = read === null ? null : await currentNames(currentNamer(client), read);
 	const { kept, dropped } = fold(exported ?? []);
@@ -1515,7 +1540,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				if (each.session === null) anonymous.set(each, JSON.stringify([session.host, session.files]));
 				row.sessions.push(each);
 			}
-			if (on.length) attributed.push(session);
+			if (on.some((row) => only === null || only.has(row.number))) attributed.push(session);
 			else if (!record?.pulls.length) left.push(session);
 		}
 		const reported = narrowed ? attributed : [...attributed, ...left];
@@ -1547,7 +1572,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				// A session's earlier decisions may concern a PR it no longer works on, so a narrowed report reads every
 				// session on a PR, keeping only the decisions on the PRs it reports.
 				records: new Map([...records, ...unplaced]),
-				only: narrowed ? new Set(byNumber.keys()) : null,
+				only,
 				unread: unreadDecisions,
 			}),
 			// `pullRows` keeps `all`'s order, so each row is its PR's.
@@ -1583,7 +1608,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		client,
 		repository,
 		pulls: all,
-		only: narrowed ? new Set(rows.map((row) => row.number)) : undefined,
+		only: only ?? undefined,
 	});
 	return {
 		repository: key(repository),
@@ -1593,7 +1618,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		spend: spendRows(rows),
 		accuracy: accuracyRows(rows),
 		reviewers: reviewerRows(rows),
-		arms: armRows(rows),
+		arms: armRows(rows, byNumber, fixShares),
 		tiers: tierRows(rows),
 		classes: classRows(rows),
 		online: onlineRows(rows),
@@ -1629,6 +1654,10 @@ const per = (s: Spend, what: string) =>
 		? `~$${(s.cost / s.pulls).toFixed(2)}${s.complete ? "" : " or more"} per ${what} over ${s.pulls}${s.split ? `, ~$${s.split.toFixed(2)} of it split with other seats` : ""}`
 		: `no ${what} priced`;
 const percent = (part: number, whole: number) => (whole ? `${Math.round((100 * part) / whole)}%` : "-");
+const armCost = ({ merged, mergedSpend: { pulls, cost, complete } }: ArmRow) =>
+	pulls
+		? `~$${(cost / pulls).toFixed(2)}${complete ? "" : " or more"} per merged PR incl. fixes over ${pulls}/${merged} with spend`
+		: "no merged PR spend";
 const answers = (r: Omit<OnlineReview, "reviewer" | "finalHead">) =>
 	`${r.findings} finding${r.findings === 1 ? "" : "s"}: ${r.accepted} accepted, ${r.declined} declined, ${r.unclassified} unclassified, ${r.unanswered} unanswered`;
 
@@ -1804,7 +1833,7 @@ export function usageLines(report: Usage): string[] {
 					a.harness,
 					a.model,
 					advised(a),
-					`${a.pulls} PRs, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.fixes} later fixes; ${a.sessions} sessions, ${tokens(a.spend)}`,
+					`${a.pulls} PRs, ${a.merged} merged, ${a.handedBack} handed back, ${a.reviewed} reviewed: rounds ${mean(a.tally.rounds, a.reviewed)}, ${findingsText({ ...a.tally, first: null })}, ${firsts(a.firstRounds)}; ${a.fixes} later fixes; ${a.sessions} sessions, ${tokens(a.spend)}; 7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}); ${armCost(a)}`,
 				]),
 			),
 		);

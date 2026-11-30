@@ -1966,7 +1966,9 @@ each quest to the writer that ran, as it does every other.
 While a writer A/B runs, each armed size's quests that do not explore split
 50/50 by path hash between arm A (the table's first writer) and arm B;
 `quest unblocked --json` names `arm` and `cohort`, putting the arm's entry
-first in `models`. No writer A/B is running, so `arm` and `cohort` are `null`.
+first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
+Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
+`cohort` are `null`.
 
 A `/quest-iterate` stays on the PR's writer, the model its `## Models`
 record's first `Implementer:` line names, so the other model can always
@@ -2597,6 +2599,12 @@ counts as unreviewed. An `Implementer:` line's own size, as
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
 each of its `Implementer:` lines names the same arm, cohort, harness, model,
 effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`.
+Each arm shows its 7-day escapes over the merged PRs old enough to judge.
+Mean cost per merged PR covers those with attributed sessions, across all
+roles, and adds observed spend on their merged fixes. A fix's spend is divided
+evenly among its named culprits. The row shows session coverage, and marks the
+mean as a lower bound when a counted PR's transcript is incomplete or a merged
+fix has missing or incomplete session spend.
 Each implementer also carries its
 writing sessions' cost on the merged PRs they were found on, so cost per merged
 PR divides by those PRs, not the ones no host reported: a PR's spend on a

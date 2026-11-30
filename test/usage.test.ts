@@ -1685,8 +1685,89 @@ describe("usage", () => {
 		);
 		expect(text).toContain("Writer A/B by size, cohort, and arm:\n");
 		expect(text).toContain(
-			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n",
+			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00;",
 		);
+	});
+
+	test("reads the M writer cohort's 7-day escapes and mean merged cost including fixes", async () => {
+		const at = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
+		const writer = (arm: "A" | "B") => ({
+			harness: "Claude Code",
+			model: "claude-opus-5-5",
+			effort: arm === "A" ? "high" : "medium",
+		});
+		const armed = (number: number, arm: "A" | "B", day: number) => {
+			const { harness, model, effort } = writer(arm);
+			const note = `arm ${arm}, cohort m-writer-effort`;
+			const body = [
+				"## Models",
+				"",
+				"- Size: M",
+				`- Implementer: ${harness}, ${model}, ${effort} effort (${note})`,
+				`- Implementer: ${harness}, ${model}, ${effort} effort (iterate, XS, ${note})`,
+				"",
+				"## Review",
+				"",
+				"Rewritten by `quest review` after each round.",
+				"",
+				"- Reviewer: Codex, gpt-6.2-sol, high effort",
+				"- Score: 8/10, `Ok.`",
+				"- Rounds: 1; first round 1 (medium 1); findings 1 (medium 1): fixed 1, refuted 0, open 0",
+			].join("\n");
+			return pr(number, `quest/m0/arm-${number}`, body, at(6), { merged_at: at(day), closed_at: at(day) });
+		};
+		const cause = (...numbers: number[]) =>
+			`## Caused by\n\n${numbers.map((n) => `- [acme/proj#${n}](https://github.com/acme/proj/pull/${n}) - regression\n`).join("")}`;
+		const spent = (number: number, effort: string, cost: number) =>
+			exported(`00000000-aaaa-bbbb-cccc-0000000000${number}`, "claude-opus-5-5", effort, cost, {
+				branches: [{ name: `quest/m0/arm-${number}`, first: at(6), last: at(6) }],
+				cwd: `/arm-${number}`,
+			});
+		const { root, deps, sessions } = setup({
+			pulls: [
+				armed(40, "A", 7),
+				armed(41, "B", 7),
+				armed(42, "B", 18),
+				armed(43, "B", 7),
+				// A shared fix opened too late to be a 7-day escape. Only its share is charged to #40.
+				pr(44, "quest/m0/arm-44", cause(40, 10), at(15), { merged_at: at(16), closed_at: at(16) }),
+				// This fix counts as an escape while still open. It has no merged fix cost yet.
+				pr(45, "fix/open", cause(41), at(12), { state: "open", merged_at: null, closed_at: null }),
+				// A later merged fix with no session coverage leaves #41's cost a lower bound.
+				pr(46, "fix/unpriced", cause(41), at(14), { merged_at: at(16), closed_at: at(16) }),
+			],
+			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6)],
+		});
+		const base = deps(sessions);
+		const atReadout = { ...base, github: () => ({ ...base.github(), now: () => Date.parse(at(20)) }) };
+		const options = { since: "2026-11-05" };
+		const report = await usage(root, options, atReadout);
+		expect(report.arms).toMatchObject([
+			{
+				arm: "A",
+				cohort: "m-writer-effort",
+				effort: "high",
+				escaped: 0,
+				judged: 1,
+				firstRounds: { pulls: 1 },
+				mergedSpend: { pulls: 1, cost: 11, complete: true },
+			},
+			{
+				arm: "B",
+				cohort: "m-writer-effort",
+				effort: "medium",
+				escaped: 1,
+				judged: 2,
+				firstRounds: { pulls: 3 },
+				mergedSpend: { pulls: 2, cost: 8, complete: false },
+			},
+		]);
+		const output = usageLines(report).join("\n");
+		expect(output).toContain("7-day escapes 1/2 (50%)");
+		expect(output).toContain("~$4.00 or more per merged PR incl. fixes over 2/3 with spend");
+		const narrowed = await usage(root, { ...options, pr: 40 }, atReadout);
+		expect(narrowed.pulls.map((pull) => pull.number)).toEqual([40]);
+		expect(narrowed.arms).toEqual([report.arms[0]!]);
 	});
 
 	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {

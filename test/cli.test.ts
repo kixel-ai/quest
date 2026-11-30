@@ -298,12 +298,17 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 		expect(unknown.stderr).toContain(`no write list names ${model}`);
 	}
 	expect(tree.run("models", "XXL").code).toBe(2);
-	const arm = (size: string, name: string, cohort = "advisor-2026-11") =>
+	const arm = (size: string, name: string, cohort = "m-writer-effort") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
-	// No writer A/B is running, so any cohort is refused as ended.
+	expect(arm("M", "A").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("M", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
+	expect(arm("M", "B", "advisor-2026-11")).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("cohort advisor-2026-11 has ended"),
+	});
 	expect(arm("S", "B")).toMatchObject({
 		code: 2,
-		stderr: expect.stringContaining("cohort advisor-2026-11 has ended, no writer A/B is running"),
+		stderr: expect.stringContaining("S runs no writer arms"),
 	});
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
@@ -318,7 +323,7 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 	});
 });
 
-test("unblocked leaves arm and cohort null when no writer A/B runs, while keeping the 25% writer skip", () => {
+test("unblocked leaves unarmed sizes out of a running cohort, while keeping the 25% writer skip", () => {
 	const tree = Tree.baseline();
 	for (let n = 0; n < 40; n++) tree.write(`quest/m0/epic/q${n}.md`, `# [S] Q${n}\n\n## Goal\n\nWork.\n`);
 	const items = JSON.parse(tree.run("unblocked", "--json").stdout) as {
@@ -331,36 +336,32 @@ test("unblocked leaves arm and cohort null when no writer A/B runs, while keepin
 	expect(items.filter((q) => q.explore)).toHaveLength(11);
 });
 
-test("questWriters splits an armed size deterministically across a running cohort", () => {
-	const ab = {
-		cohort: "test-cohort",
-		arms: {
-			M: {
-				A: { harness: "claude" as const, model: "claude-opus-5-5", effort: "high" },
-				B: { harness: "claude" as const, model: "claude-opus-5-5", effort: "medium" },
-			},
-		},
-	};
-	const draw = (path: string, body = "# [M] Q\n\n## Goal\n\nWork.\n") => questWriters(parse(path, body), ab);
+test("unblocked splits M quests deterministically between Opus high and medium", () => {
+	const tree = Tree.baseline().remove("quest/m0/epic/one.md").remove("quest/m0/epic/two.md");
+	for (let n = 0; n < 40; n++) tree.write(`quest/m0/epic/q${n}.md`, `# [M] Q${n}\n\n## Goal\n\nWork.\n`);
+	const draw = () => tree.run("unblocked", "--json");
+	const first = draw();
+	expect(first.code).toBe(0);
+	expect(draw()).toEqual(first);
 	const counts: Record<string, number> = {};
-	for (let n = 0; n < 40; n++) {
-		const path = `quest/m0/epic/q${n}.md`;
-		const first = draw(path);
-		expect(draw(path)).toEqual(first);
-		const key = String(first.arm);
+	for (const each of JSON.parse(first.stdout)) {
+		const key = String(each.arm);
 		counts[key] = (counts[key] ?? 0) + 1;
-		if (first.arm === "B") {
-			expect(first.cohort).toBe("test-cohort");
-			expect(first.models[0]).toEqual(ab.arms.M.B);
-		}
+		if (each.arm === null) expect(each).toMatchObject({ explore: true, cohort: null });
+		else expect(each).toMatchObject({ explore: false, cohort: "m-writer-effort" });
+		expect(each.models[0]).toEqual(
+			each.arm === null
+				? { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" }
+				: { harness: "claude", model: "claude-opus-5-5", effort: each.arm === "A" ? "high" : "medium" },
+		);
 	}
 	expect(counts).toEqual({ A: 16, B: 13, null: 11 });
 	// An open maintainer decision leaves the arm and routes one size up.
-	const decided = draw(
+	const decided = parse(
 		"quest/m0/epic/one.md",
 		"# [M] One\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n",
 	);
-	expect(decided).toMatchObject({ arm: null, cohort: null });
+	expect(questWriters(decided)).toMatchObject({ arm: null, cohort: null });
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {

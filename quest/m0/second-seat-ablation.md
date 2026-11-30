@@ -37,5 +37,5 @@ Tests: the draw is stable across heads and tier changes; an arm-B head on level 
 
 ## Related
 
-- [M writer effort](/quest/m0/m-writer-effort.md) - the writer A/B decided on the same metric
+- [M writer effort readout](/quest/m0/m-writer-effort-readout.md) - the writer A/B decided on the same metric
 - [Routing evidence](/quest/m0/routing-evidence/README.md) - the audit readout behind this

@@ -1,0 +1,24 @@
+# [S] Read out M's Opus writer-effort trial
+
+## Goal
+
+Use the `m-writer-effort` cohort's 7-day escapes to choose M's default Opus effort and end the draw. Report first-round findings and mean cost per merged PR, including later fixes, beside the escape rates.
+
+## Plan
+
+- Run `quest usage --json --since <date>` from the start of cohort enrollment for every repository that enrolled quests, including all hosts with session spend. Pool `arms` rows for `m-writer-effort`, M, arm A (high) and B (medium). Sum `escaped` and `judged`, the first-round finding counts and their PR counts, and `mergedSpend.cost` and `mergedSpend.pulls` before taking rates and means. Report the two denominators for escapes and cost and call out missing or incomplete session spend.
+- Read out at about 685 `judged` PRs per arm, the planned sample for detecting a rise from 10% to 15%. Show the uncertainty on the difference in escape rates. Recommend medium if the data rule out a rise of 5 percentage points and it saves money. Recommend high if the data show an unacceptable rise or remain inconclusive.
+- Take the effort choice to the maintainer with the readout, then remove the cohort and set M's first writer to the selected effort. Keep historical records readable.
+
+## Waiting
+
+- Writer cohort: Wait until both arms reach about 685 merged PRs with a full 7-day escape window. Check `judged` in the pooled usage readout.
+
+## Required
+
+- [Usage reads posted reviews](/quest/m0/telemetry/usage-reviews.md) - first-round findings for the cohort's local reviews
+
+## Related
+
+- [Routing evidence](/quest/m0/routing-evidence/README.md) - the audit and agreed primary metric
+- [Implementer cutover](/quest/m0/telemetry/implementer-cutover.md) - preserve enrolled PRs across writer-record formats
