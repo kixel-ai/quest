@@ -1848,7 +1848,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`(https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), with the token quest login stored for it, as {"records": [], "breakages": [...]}. ` +
 				"Without --pr the incident is open, its culprit unknown; report the same ID again with --pr to close it on " +
 				"its culprit, whose tier, size, writers, and local reviewers are read from its PR body, or name it on the " +
-				"culprit's ## Caused by line of the fix, as (incident <id>), whose record then replaces it. It posts at once " +
+				"culprit's ## Caused by line of the fix at merge, as (incident <id>), whose record then replaces it; for a fix already merged, use --pr. It posts at once " +
 				"and retries nothing, for a deploy or alert to call.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 when Kixel Quest took it, 2 for invalid arguments, and 1 for other failures, refusal included.",
 		)

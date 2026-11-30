@@ -235,7 +235,7 @@ describe("causes", () => {
 	});
 });
 
-describe("escapes", async () => {
+describe("escapes", () => {
 	const repository = { owner: "acme", repo: "proj" };
 	const day = (n: number) => Date.parse("2026-11-01T00:00:00Z") + n * 86_400_000;
 	const fix = (culprit: number, tail = "") =>
@@ -354,9 +354,9 @@ describe("escapes", async () => {
 		expect(await unread([redacted(10)], [9])).toEqual({ 7: false, 28: null });
 		// Opened before the culprit merged, it can open no window of its own.
 		expect(await unread([redacted(-1)], [9])).toEqual({ 7: false, 28: false });
-		// An earlier closed fix naming the culprit inside the window could be what it replaced.
-		expect(await unread([pull(2, "closed", 3, 4, fix(1)), redacted(20)], [9])).toEqual({ 7: null, 28: null });
-		expect(await unread([pull(2, "closed", 3, 4), redacted(20)], [9])).toEqual({ 7: false, 28: null });
+		// An earlier closed PR inside the window could be what it replaced, whatever that PR names.
+		expect(await unread([pull(2, "closed", 3, 4), redacted(20)], [9])).toEqual({ 7: null, 28: null });
+		expect(await unread([pull(2, "closed", 21, 22), redacted(20)], [9])).toEqual({ 7: false, 28: null });
 		// A trusted fix still establishes the escape.
 		expect(await unread([pull(3, "merged", 2, 3, fix(1)), redacted(5)], [9])).toEqual({ 7: true, 28: true });
 		// The culprit's own unread body decides nothing about it.
@@ -988,7 +988,15 @@ describe("usage", () => {
 		const editPage = (number: number, after: boolean) => {
 			const edits =
 				more.edits?.[number] ??
-				(number === 10 ? [{ diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n" }, { diff: null }] : []);
+				(number === 10
+					? [
+							{
+								editedAt: "2026-11-06T12:00:00Z",
+								diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n",
+							},
+							{ editedAt: "2026-11-06T10:00:00Z", diff: null },
+						]
+					: []);
 			// #10 was handed back before `quest ready` dropped its `## Waiting` section.
 			return !after && edits.length > 100
 				? { pageInfo: { hasNextPage: true, endCursor: `edits-${number}` }, nodes: edits.slice(0, 100) }
@@ -1904,6 +1912,8 @@ describe("usage", () => {
 			pulls: [
 				pr(42, "fix/redacted", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
 				pr(43, "fix/unedited", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
+				// Edited in the second it merged, so the edit may follow the merge.
+				pr(44, "fix/tied", cause, "2026-11-06T00:00:00Z"),
 			],
 			edits: {
 				42: [
@@ -1911,14 +1921,15 @@ describe("usage", () => {
 					{ editedAt: "2026-11-06T17:00:00Z", deletedAt: editedAt, diff: null },
 					{ editedAt: "2026-11-06T00:00:00Z", diff: cause },
 				],
+				44: [{ editedAt: "2026-11-07T00:00:00Z", diff: cause }],
 			},
 		});
 		const report = await usage(root, { since: "2026-11-05", pr: 10 }, deps(null));
-		expect(report.unreadFixes).toEqual([42]);
+		expect(report.unreadFixes).toEqual([42, 44]);
 		expect(report.pulls[0]?.fixedBy).toContain(43);
 		expect(report.pulls[0]?.fixedBy).not.toContain(42);
 		expect(report.breakages.some((item) => item.fix === 42)).toBe(false);
-		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42.");
+		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42, #44.");
 	});
 
 	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {

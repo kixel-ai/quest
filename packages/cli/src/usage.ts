@@ -695,7 +695,8 @@ function trustedFixAuthors(client: GitHub, repository: Repository) {
 export async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) {
 	const bodies = new Map<number, string | null>();
 	let pending = pulls.flatMap(({ number, state, closed, updated }) =>
-		state === "merged" && closed !== null && (updated ?? closed) > closed
+		// Timestamps are whole seconds, so an update in the merge's second may still follow it.
+		state === "merged" && closed !== null && (updated ?? closed) >= closed
 			? [{ number, closed, after: null as string | null }]
 			: [],
 	);
@@ -729,9 +730,15 @@ export async function fixBodies(client: GitHub, repository: Repository, pulls: P
 				// Edits are newest first. A redacted revision still supersedes any older one.
 				const merged = nodes.find((edit) => edit === null || Date.parse(String(edit.editedAt)) <= item.closed);
 				if (merged !== undefined) {
+					// An edit in the merge's own second cannot be ordered against it.
 					bodies.set(
 						item.number,
-						merged && !merged.deletedAt && typeof merged.diff === "string" ? merged.diff : null,
+						merged &&
+							!merged.deletedAt &&
+							typeof merged.diff === "string" &&
+							Date.parse(String(merged.editedAt)) < item.closed
+							? merged.diff
+							: null,
 					);
 					continue;
 				}
@@ -779,7 +786,7 @@ function mergedFixes(pulls: Pull[], repository: Repository) {
  * Each PR's escapes among `pulls`, the PRs updated since `since`, judged at `now`, epoch ms: none until it has been
  * merged a window's length, and none for a PR merged before `since`, whose fixes may predate the listing. A window
  * no trusted fix settles stays unknown while a merged fix in `unread`, whose merge-time attribution is unavailable,
- * could have opened it, directly or by replacing a closed fix that names the PR.
+ * could have opened it, directly or by replacing an earlier closed PR.
  */
 export async function escapes(
 	pulls: Pull[],
@@ -821,18 +828,13 @@ export async function escapes(
 		});
 	};
 	const unreadFixes = pulls.filter((each) => each.state === "merged" && unread.has(each.number));
-	// Unread claims could adopt the opening of any earlier closed fix naming the culprit.
+	// Unread claims could adopt the opening of any earlier closed PR through an explicit `replaces`, whatever it names.
 	const unsettled = (culprit: number, within: (at: number) => boolean) =>
 		unreadFixes.some(
 			(fix) =>
 				fix.number !== culprit &&
 				(within(fix.created) ||
-					closed.some(
-						({ prior, lines }) =>
-							prior.created < fix.created &&
-							within(prior.created) &&
-							lines.some((line) => line.number === culprit),
-					)),
+					closed.some(({ prior }) => prior.created < fix.created && within(prior.created))),
 		);
 	const result = new Map<number, PullRow["escaped"]>();
 	for (const each of pulls) {
@@ -2086,7 +2088,7 @@ export function usageLines(report: Usage): string[] {
 	if (report.decisions.length)
 		lines.push(
 			"",
-			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago that a fix opened within 7 days names under ## Caused by:",
+			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago with a known result that a fix opened within 7 days names under ## Caused by:",
 			...table(
 				report.decisions.map((d) => [
 					" ",
