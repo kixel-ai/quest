@@ -20,7 +20,7 @@ CREATE TABLE repository_slug_blocks (
 UPDATE repositories AS r SET slug = lower(r.name)
 WHERE r.id > 0
 	AND r.name <> '' AND r.name NOT GLOB '*[^A-Za-z0-9._-]*'
-	AND lower(r.name) NOT IN ('.', '..', 'accounts', 'api', 'assets', 'decisions', 'factory', 'favicon.svg',
+	AND lower(r.name) NOT IN ('.', '..', 'a', 'accounts', 'alerts', 'api', 'assets', 'decisions', 'factory', 'favicon.svg',
 		'forge', 'github', 'heartbeats', 'inbox', 'list', 'live', 'llms.txt', 'llms.txt.json', 'llms.txt.md', 'login', 'mbx', 'ops', 'p',
 		'pending', 'people', 'queue', 'quota', 'rebuild', 'records', 'repos', 'reviews', 'setup',
 		'sign-in', 'sign-out', 'stats', 'theme', 'tokens', 'transcripts')

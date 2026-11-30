@@ -23,7 +23,7 @@ import {
 	type Tone,
 } from "./kit";
 import { Markdown, plainText, source } from "./markdown";
-import { CardLine, MergeCard, MergingItem, reviewsOutcome } from "./merge-card";
+import { CardLine, MergeCard, reviewsOutcome } from "./merge-card";
 
 // `/inbox`: a tab per queue and one for history, filters, then one item at a time or a page of rows. Each part that
 // changes on its own is a live region, and the focused item's region is named for it, so a new item arriving reshapes
@@ -33,7 +33,6 @@ import { CardLine, MergeCard, MergingItem, reviewsOutcome } from "./merge-card";
 export interface Data {
 	waiting: inbox.Prompt[];
 	ready: cards.Card[];
-	merging: cards.Merging[];
 	skipped: cards.Card[];
 	deferred: inbox.Prompt[];
 	returned: inbox.Prompt[];
@@ -719,8 +718,8 @@ function Filters(props: { items: Item[]; unread: string[]; query: Query }) {
  * The inbox: its problems in one folded banner, a tab per queue counting what it holds under the filters, then the
  * tab's items one at a time or a page of rows, or a part of the history.
  */
-export function Inbox(props: { data: Data; query: Query; now: number }) {
-	const { data, now } = props;
+export function Inbox(props: { data: Data; query: Query }) {
+	const { data } = props;
 	const keep = (item: Item) => triage.matches(item, props.query);
 	const all = triage.partition(data.ready, data.waiting);
 	const queues = Object.fromEntries(inbox.QUEUES.map((q) => [q, all[q].filter(keep)] as const)) as Record<
@@ -728,7 +727,7 @@ export function Inbox(props: { data: Data; query: Query; now: number }) {
 		Item[]
 	>;
 	const counts = Object.fromEntries(inbox.QUEUES.map((q) => [q, queues[q].length])) as Record<Queue, number>;
-	const merging = data.merging.filter((m) => props.query.repo === null || m.repository === props.query.repo);
+
 	const tab = props.query.tab ?? triage.opening(queues, props.query.item);
 	const query: Query = { ...props.query, tab };
 	const tabs: Choice[] = triage.TABS.map((t) => ({
@@ -778,21 +777,6 @@ export function Inbox(props: { data: Data; query: Query; now: number }) {
 			) : (
 				<>
 					<p class="meta my-2">{ABOUT[tab]}</p>
-					{/* Its own region, there even while empty, so a merge GitHub finishes leaves the list as it goes. */}
-					{tab === "merge" && (
-						<Live id="inbox-merging">
-							{merging.length > 0 && (
-								<>
-									<h3>Merging</h3>
-									<ul class="items">
-										{merging.map((m) => (
-											<MergingItem merging={m} now={now} />
-										))}
-									</ul>
-								</>
-							)}
-						</Live>
-					)}
 					{query.take ? (
 						<TakeEvery taking={taking} cancel={href({ ...query, take: false })} />
 					) : (

@@ -278,6 +278,15 @@ CREATE TABLE IF NOT EXISTS taps (
 	at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS taps_pull ON taps (repository_id, number);
+-- A direct merge confirmed by GitHub, kept so closing reads can record its tap in the raw log.
+CREATE TABLE IF NOT EXISTS card_merges (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	head TEXT NOT NULL,
+	github_id INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	PRIMARY KEY (repository_id, number)
+);
 CREATE TABLE IF NOT EXISTS own_pulls (
 	repository_id INTEGER NOT NULL,
 	number INTEGER NOT NULL,
@@ -287,6 +296,7 @@ CREATE TABLE IF NOT EXISTS own_pulls (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, number)
 );
+-- The previous Worker's inbox still queries this table during a mixed-version deploy.
 CREATE TABLE IF NOT EXISTS merge_intents (
 	-- Never reused, so a Cancel a page kept open names no later intent.
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -294,7 +304,7 @@ CREATE TABLE IF NOT EXISTS merge_intents (
 	number INTEGER NOT NULL,
 	head TEXT NOT NULL,
 	base TEXT NOT NULL,
-	-- What its tap consented to, as \`cards.consent\` writes it, so a change since stops it rather than merging past it.
+	-- The card and review the previous Worker recorded for the tap.
 	consent TEXT NOT NULL,
 	github_id INTEGER NOT NULL,
 	created_at INTEGER NOT NULL,
@@ -1180,6 +1190,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	for (let i = 0; i < keys.length; i += 128) await storage.delete(keys.slice(i, i + 128));
 	const kept = new Set<string>([
 		...TABLES,
+		"card_merges",
 		"index_moved",
 		...QUEUE_TABLES,
 		"queue_moved",

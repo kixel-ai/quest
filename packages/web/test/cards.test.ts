@@ -257,21 +257,6 @@ async function edited(number: number): Promise<void> {
 	await settle();
 }
 
-/** The merge intents, oldest first: each tap's head, how it stands, and why. */
-async function intents() {
-	return (await index().prepare("SELECT number, head, state, reason FROM merge_intents ORDER BY id").all()).results;
-}
-
-/** Runs the repository's alarm now, as when a merge intent falls due with no read of its pull request first. */
-async function alarm(): Promise<void> {
-	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
-	await runInDurableObject(object, async (_, state) => {
-		await state.storage.put("due:index", Date.now());
-		await state.storage.setAlarm(Date.now());
-	});
-	await read(REPO);
-}
-
 test("every reviewed, green, ready pull request gets a card, whatever queue its base has", async () => {
 	const ready = await open(1);
 	await open(2, undefined, { pull: { draft: true } });
@@ -325,7 +310,7 @@ test("every reviewed, green, ready pull request gets a card, whatever queue its 
 	expect(await cards()).toEqual({ 1: ready });
 	const plain = section(await pageOf(1), 1);
 	expect(plain).not.toContain("Queue error");
-	expect(plain).toContain("As last read, no queue gates main, so Merge merges this head directly");
+	expect(plain).toContain("Merge requires GitHub to be ready to merge this head now.");
 });
 
 test("a card shows its size, risk, reviews, follow-ups, and context in sections, with its Markdown made safe", async () => {
@@ -427,7 +412,6 @@ test("Merge picks the head on the card as the person, and the queue takes it", a
 	await settle();
 	expect(await entry(1)).toMatchObject({ head, source: "pick", picked_by: "alice" });
 	expect(await taps()).toEqual([{ number: 1, action: "merge", github_id: 1 }]);
-	expect(await intents()).toEqual([]);
 
 	// The PR it lands records the tap whose pick landed it.
 	await ci();
@@ -461,10 +445,11 @@ test("Merge into a base the gate does not hold merges the head at once, and neve
 	expect(github.merges).toEqual([`alice #1 ${head} SQUASH`]);
 	expect(pull(1)).toMatchObject({ merged: true, mergedBy: "alice", autoMerge: null });
 	expect(await cards()).toEqual({});
-	expect(await intents()).toEqual([{ number: 1, head, state: "merged", reason: null }]);
 	// The PR it merged records the tap that merged it, picked when it was tapped.
-	const closed = await viewsOf(REPO).prepare("SELECT tapped_by, picked_at FROM closed_pulls WHERE number = 1").first();
-	expect(closed).toEqual({ tapped_by: 1, picked_at: tapped });
+	const closed = await viewsOf(REPO)
+		.prepare("SELECT tapped_by, picked_at, queued_ms FROM closed_pulls WHERE number = 1")
+		.first();
+	expect(closed).toEqual({ tapped_by: 1, picked_at: tapped, queued_ms: 0 });
 });
 
 test("Merge lands by a method the base's rules allow, and leaves a base in GitHub's own merge queue to GitHub", async () => {
@@ -482,7 +467,6 @@ test("Merge lands by a method the base's rules allow, and leaves a base in GitHu
 	expect(await refused.text()).toContain("main uses GitHub's own merge queue, which a tap does not drive");
 	expect(github.merges).toEqual([`alice #1 ${merged} MERGE`]);
 	expect(pull(2)).toMatchObject({ merged: false, autoMerge: null, queued: null });
-	expect(await intents()).toEqual([{ number: 1, head: merged, state: "merged", reason: null }]);
 	// The refusal has its queue read the base again, so its cards go though no webhook came.
 	await settle();
 	expect(await cards()).toEqual({});
@@ -536,11 +520,10 @@ test("a direct Merge reads the pull request again first, so a hold or signal sin
 	expect(res.status).toBe(409);
 	expect(await res.text()).toContain("its card changed since it was shown");
 	expect(github.merges).toEqual([]);
-	expect(await intents()).toEqual([]);
 	expect(await cards()).toEqual({});
 });
 
-test("a hold marked after the fresh read stops a tap's or an intent's merge just before it is sent", async () => {
+test("a hold marked after the fresh read stops a tap's merge just before it is sent", async () => {
 	repo().required = ["ci"];
 	/** Marks the pull request as a hold's webhook does, once the merge path asks GitHub whether it can merge. */
 	const markOnPick = async (query: string) => {
@@ -556,21 +539,6 @@ test("a hold marked after the fresh read stops a tap's or an intent's merge just
 	expect(res.status).toBe(409);
 	expect(await res.text()).toContain("its card changed since it was shown");
 	expect(github.merges).toEqual([]);
-
-	await edited(1);
-	github.setPull(REPO, { number: 1, mergeState: "BLOCKED" });
-	await edited(1);
-	await merge(1, { head });
-	expect(await intents()).toMatchObject([{ state: "waiting" }]);
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
-	github.beforeGraphql = markOnPick;
-	await edited(1);
-	expect(github.merges).toEqual([]);
-	expect(await intents()).toMatchObject([{ state: "waiting", reason: "a change since its read is still to be read" }]);
-	// The read the mark asks for finds no hold, and the intent lands.
-	vi.setSystemTime(Date.now() + 60_000);
-	await edited(1);
-	expect(github.merges).toEqual([`alice #1 ${head} SQUASH`]);
 });
 
 test("a hold's webhook whose row write has yet to land stops a tap's merge too", async () => {
@@ -601,64 +569,45 @@ test("Merge pins auto-merge wherever the gate holds the base, even one Kixel Que
 	expect(pull(1)).toMatchObject({ pinned: broken, merged: false });
 	expect(github.picks).toEqual([`alice #1 ${broken}`]);
 	expect(github.merges).toEqual([]);
-	expect(await intents()).toEqual([]);
 	const tap = await index().prepare("SELECT picked_at FROM taps WHERE number = 1").first<{ picked_at: string }>();
 	expect(tap?.picked_at).toBe(pull(1).autoMerge);
 });
 
-test("a Merge GitHub cannot land yet waits as a merge intent, and lands the head tapped once GitHub allows", async () => {
+test("a Merge refuses immediately until an explicit tap can land the head", async () => {
 	repo().required = ["ci"];
-	const head = await open(1, undefined, { pull: { mergeState: "BLOCKED" } });
-	const tapped = Date.now();
-	expect((await merge(1, { head })).status).toBe(302);
+	const head = await open(1);
+	for (const [mergeState, reviewDecision, why] of [
+		["BLOCKED", null, "GitHub is waiting on a check or rule its base requires"],
+		["UNKNOWN", null, "GitHub is still working out whether it can merge"],
+		["CLEAN", "CHANGES_REQUESTED", "a reviewer requested changes"],
+		["CLEAN", "REVIEW_REQUIRED", "it lacks an approval its base requires"],
+	] as const) {
+		github.setPull(REPO, { number: 1, mergeState, reviewDecision });
+		const refused = await merge(1, { head });
+		expect(refused.status).toBe(409);
+		expect(await refused.text()).toContain(why);
+		expect(await cards()).toEqual({ 1: head });
+	}
 	expect(github.merges).toEqual([]);
 	expect(github.picks).toEqual([]);
-	expect(await cards()).toEqual({});
-	expect(await intents()).toEqual([
-		{ number: 1, head, state: "waiting", reason: "GitHub is waiting on a check or rule its base requires" },
-	]);
-	const page = await alice.page("/inbox?tab=merge");
-	expect(page).toContain("<h3>Merging</h3>");
-	expect(page).toContain(
-		"Waiting since alice&#39;s tap 0m ago: GitHub is waiting on a check or rule its base requires",
-	);
+	expect(await taps()).toEqual([]);
+	expect(await index().prepare("SELECT id FROM merge_intents").first()).toBeNull();
 
-	// A read that finds it still blocked asks again and waits on, counting the read it made itself as asked.
+	// An intent saved by an older Worker no longer hides the card or causes a merge.
+	await index()
+		.prepare(
+			"INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, tried_at) VALUES (?, 1, ?, 'main', '', 1, ?, 'waiting', 0)",
+		)
+		.bind(REPO, head, Date.now())
+		.run();
+	github.setPull(REPO, { number: 1, reviewDecision: "APPROVED" });
 	await edited(1);
+	await sweepQueues();
+	expect(await cards()).toEqual({ 1: head });
 	expect(github.merges).toEqual([]);
-	const asked = await index()
-		.prepare("SELECT i.tried_at >= u.status_at AS asked FROM merge_intents i JOIN pulls u ON u.number = i.number")
-		.first();
-	expect(asked).toEqual({ asked: 1 });
-	// An approval its base requires but lacks waits too, though GitHub would let an admin merge past it.
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN", reviewDecision: "REVIEW_REQUIRED" });
-	await edited(1);
-	expect(github.merges).toEqual([]);
-	expect(await intents()).toMatchObject([{ state: "waiting", reason: "it lacks an approval its base requires" }]);
-	// So does a hold the index has yet to hear of, as its pull request is read again first.
-	github.setPull(REPO, { number: 1, reviewDecision: "APPROVED", labels: [ACTIVE_LABEL] });
-	await index().prepare("UPDATE merge_intents SET due_at = ?").bind(Date.now()).run();
-	await alarm();
-	expect(github.merges).toEqual([]);
-	expect(await intents()).toMatchObject([{ state: "waiting", reason: expect.stringContaining("holds") }]);
-
-	vi.setSystemTime(Date.now() + 60_000);
-	github.setPull(REPO, { number: 1, labels: [] });
-	await edited(1);
+	expect(await alice.page("/inbox?tab=merge")).not.toContain("inbox-merging");
+	expect((await merge(1, { head })).status).toBe(302);
 	expect(github.merges).toEqual([`alice #1 ${head} SQUASH`]);
-	expect(pull(1)).toMatchObject({ merged: true, mergedBy: "alice" });
-	expect(await intents()).toEqual([{ number: 1, head, state: "merged", reason: null }]);
-	expect(await alice.page("/inbox?tab=merge")).not.toContain("<h3>Merging</h3>");
-	// It counts as picked from the tap, and as merged by it.
-	const closed = await viewsOf(REPO)
-		.prepare("SELECT tapped_by, picked_at, queued_ms FROM closed_pulls WHERE number = 1")
-		.first<{
-			tapped_by: number;
-			picked_at: number;
-			queued_ms: number;
-		}>();
-	expect(closed).toMatchObject({ tapped_by: 1, picked_at: tapped });
-	expect(closed?.queued_ms).toBeGreaterThanOrEqual(60_000);
 });
 
 test("Merge into a base named with a slash lands there, only once its head holds that base's tip", async () => {
@@ -674,7 +623,7 @@ test("Merge into a base named with a slash lands there, only once its head holds
 	expect(refused.status).toBe(409);
 	expect(await refused.text()).toContain("release/2026 moved past its head");
 	expect(github.merges).toEqual([]);
-	// So is one GitHub calls behind or conflicting, which only a push mends, rather than left waiting as an intent.
+	// GitHub also reports when the head is behind or conflicting.
 	for (const [mergeState, says] of [
 		["BEHIND", "release/2026 moved past its head"],
 		["DIRTY", "it conflicts with release/2026"],
@@ -684,7 +633,6 @@ test("Merge into a base named with a slash lands there, only once its head holds
 		expect(stuck.status).toBe(409);
 		expect(await stuck.text()).toContain(says);
 	}
-	expect(await intents()).toEqual([]);
 	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
 	const head = await github.commit(REPO, release, { "widget-1.txt": "widget\n" });
 	github.setChecks(REPO, head, [{ name: "ci", conclusion: "success" }]);
@@ -716,7 +664,6 @@ test("a base in GitHub's own queue by classic protection alone keeps its cards, 
 	expect(await refused.text()).toContain("main uses GitHub's own merge queue");
 	expect(pull(1).sha).toBe(head);
 	expect(github.merges).toEqual([]);
-	expect(await intents()).toEqual([]);
 });
 
 test("Merge leaves a gated base in GitHub's own queue by classic protection alone, and a pick no method serves keeps an older request", async () => {
@@ -773,218 +720,105 @@ test("a low-risk pull request whose class no gated queue lands keeps its card", 
 	expect(await cards()).toEqual({ 1: head });
 });
 
-test("a merge intent stops once its tapper no longer maintains", async () => {
+test("a direct merge GitHub took though its answer was lost counts as the tap that landed it", async () => {
 	repo().required = ["ci"];
-	const head = await open(1, undefined, { pull: { mergeState: "BLOCKED" } });
-	await merge(1, { head });
-	// The deployment's admin flag decides nothing here.
-	await env.DB.prepare("UPDATE people SET admin = 0 WHERE login = 'alice'").run();
-	await edited(1);
-	expect(await intents()).toMatchObject([{ state: "waiting" }]);
-	// GitHub no longer lists her as an owner once the pass reads her membership, as it does when hers is old.
-	await env.DB.prepare("UPDATE people SET members_at = ? WHERE login = 'alice'")
-		.bind(Date.now() - auth.ACCESS_AGE - 1)
-		.run();
-	repo().maintainers.delete("alice");
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
-	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).sweep(Date.now());
-	expect(github.merges).toEqual([]);
-	expect(await intents()).toMatchObject([{ state: "gone", reason: "alice no longer maintains moq-dev/example" }]);
-});
-
-test("a merge intent waits for a tapper who signed out everywhere", async () => {
-	repo().required = ["ci"];
-	// Bob's run reviews it, so blocking alice hides no post.
-	github.users.set("bob", 3);
-	repo().readers.add("bob");
-	repo().writers = new Set(["alice", "bob"]);
-	await new Browser().signIn(github, "bob");
-	const head = await open(1, undefined, { pull: { mergeState: "BLOCKED" }, attested: { githubId: 3 } });
-	await merge(1, { head });
-	// Signed out everywhere, with her access due a listing that has no token to list with.
-	await env.DB.prepare("DELETE FROM tokens WHERE github_id = 1").run();
-	await env.DB.prepare("UPDATE people SET members_at = ? WHERE github_id = 1")
-		.bind(Date.now() - auth.ACCESS_AGE - 1)
-		.run();
-	await edited(1);
-	expect(await intents()).toMatchObject([
-		{ state: "waiting", reason: "alice must sign in to kixel.quest again for it to merge" },
-	]);
-	// Nothing about her pull request changes once she signs in, so nothing is due before then.
-	expect(await index().prepare("SELECT due_at FROM merge_intents").first("due_at")).toBeNull();
-});
-
-test("a merge intent whose pull request was retargeted ends", async () => {
-	repo().required = ["ci"];
-	const head = await open(1, undefined, { pull: { mergeState: "BLOCKED" } });
-	await merge(1, { head });
-	repo().branches.set("next", repo().commit);
-	github.setPull(REPO, { number: 1, base: "next" });
-	await edited(1);
-	expect(await intents()).toMatchObject([{ state: "gone", reason: "its base moved to next" }]);
-});
-
-test("a merge intent reads its tapper's access again once it is old, as their own request would", async () => {
-	repo().required = ["ci"];
-	const head = await open(1, undefined, { pull: { mergeState: "BLOCKED" } });
-	await merge(1, { head });
-	// GitHub dropped alice to push, which only a new read of her access learns.
-	repo().maintainers.delete("alice");
-	await env.DB.prepare("UPDATE people SET members_at = ? WHERE github_id = 1")
-		.bind(Date.now() - auth.ACCESS_AGE - 1)
-		.run();
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
-	await edited(1);
-	expect(github.merges).toEqual([]);
-	expect(await intents()).toMatchObject([{ state: "gone", reason: "alice no longer maintains moq-dev/example" }]);
-});
-
-test("a merge intent for a contributor's PR lands while its tapper may merge", async () => {
-	repo().required = ["ci"];
-	// Mallory cannot push here; Carol, who can, posts its review.
-	repo().writers = new Set(["alice", "carol"]);
-	github.users.set("mallory", 2);
-	const head = await open(1, undefined, { pull: { user: "mallory", mergeState: "BLOCKED" } });
-	await merge(1, { head });
-	// A tapper GitHub will not let merge here meets that on every retry, so the intent stops.
-	repo().writers = new Set(["mallory", "carol"]);
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
-	// Within the time her access is trusted, so only GitHub's refusal stops it.
-	await env.DB.prepare("UPDATE people SET members_at = ? WHERE github_id = 1").bind(Date.now()).run();
-	await index().prepare("UPDATE merge_intents SET due_at = ?").bind(Date.now()).run();
-	await alarm();
-	expect(github.merges).toEqual([`alice #1 ${head} SQUASH`]);
-	expect(await intents()).toMatchObject([
-		{ state: "gone", reason: "GitHub refused the merge: alice cannot merge into moq-dev/example" },
-	]);
-});
-
-test("a merge GitHub took though its answer was lost counts as the tap's, and one its tapper made by hand does not", async () => {
-	repo().required = ["ci"];
-	const first = await open(1, undefined, { pull: { mergeState: "BLOCKED" } });
-	const second = await open(2, undefined, { pull: { mergeState: "BLOCKED" } });
-	await merge(1, { head: first });
-	await merge(2, { head: second });
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
+	const head = await open(1);
 	github.loseMerge = "alice";
-	await edited(1);
-	expect(pull(1).merged).toBe(true);
-	expect((await intents())[0]).toMatchObject({ state: "merged" });
-	// The tapper merging the head it waits at on GitHub, with no merge of the tap's sent, is their own merge.
-	github.setPull(REPO, { number: 2, state: "closed", merged: true, mergedBy: "alice" });
-	await edited(1);
+	expect((await merge(1, { head })).status).toBe(302);
+	expect(pull(1)).toMatchObject({ merged: true, mergedBy: "alice" });
+
+	// Another person merged it while the response was lost.
+	const other = await open(2);
+	github.loseMerge = "bob";
+	const refused = await merge(2, { head: other });
+	expect(refused.status).toBe(409);
+	expect(await refused.text()).toContain("it is merged");
 	await edited(2);
-	expect(await intents()).toEqual([
-		{ number: 1, head: first, state: "merged", reason: null },
-		{ number: 2, head: second, state: "gone", reason: "it closed" },
-	]);
 	const closed = await viewsOf(REPO).prepare("SELECT number, tapped_by FROM closed_pulls ORDER BY number").all();
 	expect(closed.results).toEqual([
 		{ number: 1, tapped_by: 1 },
 		{ number: 2, tapped_by: null },
 	]);
-
-	// Nor is a merge someone else's beat it to, though its own answer was lost.
-	github.users.set("bob", 2);
-	const third = await open(3, undefined, { pull: { mergeState: "BLOCKED" } });
-	await merge(3, { head: third });
-	github.setPull(REPO, { number: 3, mergeState: "CLEAN" });
-	github.loseMerge = "bob";
-	await edited(3);
-	expect((await intents())[2]).toMatchObject({ number: 3, state: "gone", reason: "it is merged" });
 });
 
-test("a merge intent goes once its head or base moves, so a push or retarget after the tap never lands", async () => {
+test("GitHub refusing the merge mutation reports the reason and waits for a new tap", async () => {
 	repo().required = ["ci"];
-	const head = await open(1, undefined, { pull: { mergeState: "BLOCKED" } });
-	await merge(1, { head });
-	const pushed = await push(1, { "more.txt": "more\n" });
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
-	await edited(1);
-	expect(github.merges).toEqual([]);
-	expect(pull(1).merged).toBe(false);
-	expect(await intents()).toEqual([{ number: 1, head, state: "gone", reason: `its head moved to ${pushed}` }]);
-	// Its card comes back at the new head, for a tap of its own, and the inbox says why the tap stopped.
-	expect(await cards()).toEqual({ 1: pushed });
-	const page = await alice.page("/inbox?tab=merge");
-	expect(page).toMatch(/>Stopped<\/span>[\s\S]*Stopped waiting on alice&#39;s tap 0m ago: its head moved to/);
-	expect(page.slice(page.indexOf("<h3>Merging</h3>"), page.indexOf("<h3>Merging</h3>") + 2000)).not.toContain(
-		">Cancel</button>",
-	);
-	vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000 + 1);
-	expect(await alice.page("/inbox?tab=merge")).not.toContain("<h3>Merging</h3>");
-
-	// A push the index has not read yet goes too, as the intent reads its pull request before it merges.
-	github.setPull(REPO, { number: 1, mergeState: "BLOCKED" });
-	await merge(1, { head: pushed });
-	expect((await intents()).at(-1)).toMatchObject({ head: pushed, state: "waiting" });
-	expect(await alice.page("/inbox?tab=merge")).not.toContain(">Stopped</span>");
-	const unseen = await github.commit(REPO, pushed, { "late.txt": "late\n" });
-	github.setPull(REPO, { number: 1, sha: unseen, mergeState: "CLEAN" });
-	await index().prepare("UPDATE merge_intents SET due_at = ?").bind(Date.now()).run();
-	await alarm();
-	expect(github.merges).toEqual([]);
-	expect(pull(1).merged).toBe(false);
-	expect((await intents()).at(-1)).toMatchObject({ state: "gone", reason: `its head moved to ${unseen}` });
-
-	// So does one whose pull request now merges somewhere else.
-	github.setChecks(REPO, unseen, [{ name: "ci", conclusion: "success" }]);
-	github.setPull(REPO, { number: 1, body: body(unseen), mergeState: "BLOCKED" });
-	await attest(github, REPO, 1);
-	await edited(1);
-	await merge(1, { head: unseen });
-	repo().branches.set("release", repo().commit);
-	github.setPull(REPO, { number: 1, base: "release", mergeState: "CLEAN" });
-	await edited(1);
-	expect(github.merges).toEqual([]);
-	expect((await intents()).at(-1)).toMatchObject({ state: "gone", reason: "its base moved to release" });
-});
-
-test("a merge intent asks again soon while GitHub works out whether it can merge, and says why GitHub refused", async () => {
-	repo().required = ["ci"];
-	const head = await open(1, undefined, { pull: { mergeState: "UNKNOWN" } });
-	await merge(1, { head });
-	expect(await intents()).toEqual([
-		{ number: 1, head, state: "waiting", reason: "GitHub is still working out whether it can merge" },
-	]);
-	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
-	const due = await index().prepare("SELECT due_at FROM merge_intents").first<{ due_at: number }>();
-	// An alarm another change brings forward leaves the retry set.
-	await runInDurableObject(object, (_, state) => state.storage.setAlarm(Date.now()));
-	await read(REPO);
-	const alarmAt = await runInDurableObject(object, (_, state) => state.storage.getAlarm());
-	expect(github.merges).toEqual([]);
-	expect(await index().prepare("SELECT due_at FROM merge_intents").first()).toEqual(due);
-	expect(alarmAt).toBe(due?.due_at);
-	// Still unknown when asked again, it waits for the next read or the sweep rather than asking every minute.
-	vi.setSystemTime(Date.now() + 61_000);
-	await read(REPO);
-	expect(await index().prepare("SELECT due_at FROM merge_intents").first()).toEqual({ due_at: null });
-	github.setPull(REPO, { number: 1, mergeState: "CLEAN" });
+	const head = await open(1);
 	github.mergeRefusal = "Base branch was modified. Review and try the merge again.";
+	const refused = await merge(1, { head });
+	expect(refused.status).toBe(409);
+	expect(await refused.text()).toContain("GitHub refused the merge: Base branch was modified.");
 	await edited(1);
-	expect(github.merges).toEqual([`alice #1 ${head} SQUASH`]);
-	expect(await intents()).toEqual([
-		{
-			number: 1,
-			head,
-			state: "waiting",
-			reason: "GitHub refused the merge: Base branch was modified. Review and try the merge again.",
-		},
-	]);
-	// The sweep asks again though nothing was read since.
-	await object.sweep(Date.now());
-	expect(github.merges).toEqual([`alice #1 ${head} SQUASH`, `alice #1 ${head} SQUASH`]);
+	await sweepQueues();
+	expect(pull(1).merged).toBe(false);
+	expect(await cards()).toEqual({ 1: head });
+	expect(await taps()).toEqual([]);
+	expect((await merge(1, { head })).status).toBe(302);
 	expect(pull(1).merged).toBe(true);
-	expect(await intents()).toMatchObject([{ state: "merged" }]);
 });
 
-test("answers recorded outside a queue wait for their commit's checks, and land that commit once they pass", async () => {
+test.each(["merged", "gone"] as const)("a legacy %s intent keeps its time and attribution at close", async (state) => {
+	repo().required = ["ci"];
+	const head = await open(1);
+	const started = Date.now();
+	const elapsed = 60_000;
+	vi.setSystemTime(started + elapsed);
+	await index()
+		.prepare(
+			`INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, tried_at, ended_at)
+			VALUES (?, 1, ?, 'main', '', 1, ?, ?, ?, ?)`,
+		)
+		.bind(REPO, head, started, state, Date.now(), Date.now())
+		.run();
+	if (state === "merged") {
+		// The previous Worker confirmed the merge, but never completed the closing read.
+		github.setPull(REPO, { number: 1, state: "closed", merged: true, mergedBy: "alice" });
+		await edited(1);
+	} else {
+		expect((await merge(1, { head })).status).toBe(302);
+	}
+	const closed = await viewsOf(REPO)
+		.prepare("SELECT tapped_by, picked_at, queued_ms FROM closed_pulls WHERE number = 1")
+		.first();
+	expect(closed).toEqual({ tapped_by: 1, picked_at: started, queued_ms: elapsed });
+});
+
+test.each([
+	["BEHIND", null, "main moved past its head"],
+	["CLEAN", null, "main moved past its head"],
+	["DIRTY", null, "it conflicts with main"],
+	["BLOCKED", "REVIEW_REQUIRED", "it lacks an approval its base requires"],
+] as const)(
+	"%s on an ungated base refuses a tap before it pushes follow-up answers",
+	async (mergeState, reviewDecision, why) => {
+		repo().required = ["ci"];
+		const head = await open(
+			1,
+			{ "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` },
+			{
+				followUps: ["- [Owner](/quest/m0/owner.md) - asks"],
+				pull: { mergeState, reviewDecision },
+			},
+		);
+		// GitHub reports CLEAN when its rules permit a head that lacks the new base tip.
+		if (mergeState === "CLEAN") {
+			repo().commit = await github.commit(REPO, repo().commit, { "base.txt": "advanced\n" });
+		}
+		const refused = await merge(1, { "text.0.0": "Yes", head });
+		expect(refused.status).toBe(409);
+		expect(await refused.text()).toContain(why);
+		expect(pull(1).sha).toBe(head);
+		expect(await index().prepare("SELECT head FROM card_answers").first()).toBeNull();
+		expect(github.merges).toEqual([]);
+	},
+);
+
+test("answers recorded outside a queue return for a second tap once their commit passes", async () => {
 	repo().required = ["ci"];
 	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
 	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
 	const shown = await shownOf(1);
-	// GitHub fails every read of it after the push, so the index still shows the old head.
+	// The read after the push fails. The marked reread can still recover the answered head.
 	github.beforeUpdateRefs = {
 		branch: "quest/m0/widget-1",
 		run: () => {
@@ -995,130 +829,27 @@ test("answers recorded outside a queue wait for their commit's checks, and land 
 	const pushed = pull(1).sha;
 	expect(github.commits.get(pushed)?.parents).toEqual([head]);
 	expect(github.merges).toEqual([]);
-	expect(await intents()).toEqual([
-		{
-			number: 1,
-			head: pushed,
-			state: "waiting",
-			reason: "its checks have yet to run on the commit recording its follow-ups' answers",
-		},
-	]);
-	// Until a read works, the index holds the head the tap saw, which cannot speak for the intent's.
-	expect(await cards()).toEqual({ 1: head });
-	await settle();
-	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).sweep(Date.now());
-	expect(await intents()).toMatchObject([{ head: pushed, state: "waiting" }]);
+	expect(github.picks).toEqual([]);
+	const tap = { number: 1, action: "merge", github_id: 1 };
+	expect(await taps()).toEqual([tap]);
+	expect(await index().prepare("SELECT head FROM card_merges").first()).toBeNull();
+	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "failure" }]);
 	github.down = null;
 	await settle();
 	expect(await cards()).toEqual({});
-	expect(await intents()).toMatchObject([{ head: pushed, state: "waiting" }]);
-
-	// A failing check leaves it waiting.
-	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "failure" }]);
-	await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-	await settle();
-	expect(github.merges).toEqual([]);
-	expect(await intents()).toMatchObject([{ state: "waiting", reason: expect.stringContaining("checks") }]);
 
 	vi.setSystemTime(Date.now() + 60_000);
 	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
 	await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
 	await settle();
-	expect(github.merges).toEqual([`alice #1 ${pushed} SQUASH`]);
-	expect(await intents()).toMatchObject([{ state: "merged" }]);
-});
-
-test("a merge intent whose follow-ups changed at the same head stops, so no tap's consent is merged past", async () => {
-	repo().required = ["ci"];
-	const files = { "quest/m0/owner.md": `${OWNER}- Maintainer: a new question\n` };
-	const head = await open(1, files, { followUps: ["- [Owner](/quest/m0/owner.md) - asks"] });
-	const shown = await shownOf(1);
-	expect((await merge(1, { "text.0.0": "Yes", head, shown })).status).toBe(302);
-	const pushed = pull(1).sha;
-	// A link added after the answers, then the checks pass.
-	github.setPull(REPO, {
-		number: 1,
-		body: body(head, ["- [Owner](/quest/m0/owner.md) - asks", "- [Example](/quest/README.md) - linked later"]),
-	});
-	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "success" }]);
-	await deliver("check_run", { action: "completed", check_run: { head_sha: pushed } });
-	await settle();
-	expect(github.merges).toEqual([]);
-	expect(await intents()).toMatchObject([
-		{
-			head: pushed,
-			state: "gone",
-			reason: expect.stringContaining("quest/README.md, added after the answers recorded"),
-		},
-	]);
-	expect(await cards()).toEqual({ 1: pushed });
-});
-
-test("Cancel stops the merge intent its page showed, and its card comes back", async () => {
-	repo().required = ["ci"];
-	const head = await open(1, undefined, { pull: { mergeState: "BLOCKED" } });
-	await merge(1, { head });
-	expect(await cards()).toEqual({});
-	const shown = /name="id" value="(\d+)"/.exec(await alice.page("/inbox?tab=merge"))?.[1] as string;
-	expect((await alice.post(`/inbox/pulls/${REPO}/1/cancel`, { id: "999" })).status).toBe(409);
-	// Someone who does not maintain the repository neither sees it nor cancels it, even inside its object.
-	const repository = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
-	expect(await repository.cancel(1, Number(shown), 999, Date.now())).toBe(false);
-	await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("member").run();
-	expect(await alice.page("/inbox?tab=merge")).not.toContain("<h3>Merging</h3>");
-	expect((await alice.post(`/inbox/pulls/${REPO}/1/cancel`, { id: shown })).status).toBe(404);
-	await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("admin").run();
-	expect(await alice.page("/inbox?tab=merge")).toContain("<h3>Merging</h3>");
-	expect((await alice.post(`/inbox/pulls/${REPO}/1/cancel`, { id: shown })).status).toBe(302);
-	expect(await intents()).toEqual([{ number: 1, head, state: "gone", reason: "cancelled" }]);
-	expect(await cards()).toEqual({ 1: head });
-	// Whoever cancelled it knows why it stopped.
-	expect(await alice.page("/inbox?tab=merge")).not.toContain("<h3>Merging</h3>");
-
-	// Once its base requires the gate, an intent goes, so a tap pins instead.
-	await merge(1, { head });
-	expect((await intents()).at(-1)).toMatchObject({ state: "waiting" });
-	// A page still showing the earlier intent cancels nothing, though the new one waits at the same head.
-	expect((await alice.post(`/inbox/pulls/${REPO}/1/cancel`, { id: shown })).status).toBe(409);
-	expect((await intents()).at(-1)).toMatchObject({ state: "waiting" });
-	repo().required = ["quest land", "ci"];
-	await edited(1);
-	expect((await intents()).at(-1)).toMatchObject({
-		state: "gone",
-		reason: "main came to require the queue's gate; tap Merge again to pin it",
-	});
-	expect(github.merges).toEqual([]);
-	expect(await cards()).toEqual({ 1: head });
-
-	// So does one whose base came to use GitHub's own merge queue, though the base's card rule hides its card.
-	repo().required = ["ci"];
-	await deliver("repository_ruleset", { action: "edited" });
-	await settle();
-	await merge(1, { head });
-	expect((await intents()).at(-1)).toMatchObject({ state: "waiting" });
-	repo().mergeQueue = true;
-	await deliver("repository_ruleset", { action: "edited" });
-	await settle();
-	await edited(1);
-	expect((await intents()).at(-1)).toMatchObject({
-		state: "gone",
-		reason: "main uses GitHub's own merge queue, which a tap does not drive; queue it on GitHub",
-	});
-	expect(github.merges).toEqual([]);
-
-	// And one classic protection put in GitHub's queue, which no ruleset shows: GitHub's live flag refuses its merge.
-	repo().mergeQueue = false;
 	await sweepQueues();
-	await settle();
-	await merge(1, { head });
-	expect((await intents()).at(-1)).toMatchObject({ state: "waiting" });
-	repo().classicQueue = true;
-	await edited(1);
-	expect((await intents()).at(-1)).toMatchObject({
-		state: "gone",
-		reason: "main uses GitHub's own merge queue, which a tap does not drive; queue it on GitHub",
-	});
 	expect(github.merges).toEqual([]);
+	expect(await cards()).toEqual({ 1: pushed });
+	expect(await pageOf(1)).toContain("answers are recorded at this head");
+	expect((await merge(1, { head, shown })).status).toBe(409);
+	expect((await merge(1, { head: pushed })).status).toBe(302);
+	expect(github.merges).toEqual([`alice #1 ${pushed} SQUASH`]);
+	expect(await taps()).toEqual([tap, tap]);
 });
 
 test("a Merge tap whose pick was dropped and made again outside the inbox did not land its PR", async () => {

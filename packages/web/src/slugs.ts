@@ -1,6 +1,8 @@
 // Keep the route names reserved in the short-link backfill too.
 const RESERVED = new Set([
+	"a",
 	"accounts",
+	"alerts",
 	"api",
 	"assets",
 	"decisions",
