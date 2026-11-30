@@ -113,6 +113,24 @@ A public repository the App is installed on, under an allowed account, gets `rea
 
 The Worker mints each key with `MBX_B2_KEY{_ID,}` (`mbx-public-mint`), a Worker secret that a deploy requires. B2 allows `writeKeys` only on an account-wide key, so it could mint a key for any bucket in the account.
 
+## Task result cache
+
+`quest run` skips a task or crate whose inputs a trusted run already passed, on any host, through `POST /tasks/lookup` and `POST /tasks/upload` ([`src/tasks.ts`](src/tasks.ts), shapes and limits in `@kixel-ai/quest-core`'s `task-cache.ts`). Two private B2 buckets in `us-east-005` hold the passes, one per visibility, and nothing reads across them: a public repository's passes live only in `tasks-public` and a private one's only in `tasks-private`. A lifecycle rule hides an object 30 days after its upload, as in `nix-public-ci`. Each pass is stored at `<repository id>/<os>/<arch>/<task>/<crate or ->/<digest>.json`, so one repository's writer never answers another's lookups, whatever digest it names.
+
+- `/tasks/lookup` takes `{"repository": "<owner/repo, lowercase>", "os": "linux" | "darwin", "arch": "x86_64" | "aarch64", "units": [{"task", "crate": "<name>" | null, "digest": "<hex SHA-256>"}, ...]}`, at most 256 units and 256 KiB, and answers `{"results": [<pass> | null, ...]}` in the order asked. A pass is `{"task", "crate", "seconds", "reports": [{"name": "junit.xml" | "metrics.json", "base64"}]}`, as `quest run` records it on disk.
+- `/tasks/upload` takes `{"repository", "os", "arch", "digest", "result": <pass>}`, at most 16 MiB, stores it (replacing any pass under the same key), and answers `{"stored": true}`.
+
+Who may do what, by `Authorization`:
+
+- A GitHub Actions OIDC token, minted for the audience `kixel.quest`, reads its own repository's passes, and records them only from a protected `main`, `nightly`, or `release` run started by `push` or `schedule`. Any other run, such as a pull request's, a merge-queue candidate's, or a `workflow_dispatch` (whose inputs no review covered), only reads.
+- The merge queue's outer runner, with `Bearer <runner token>`, reads and records any repository's passes. It holds the token outside every candidate's sandbox and records only the exit-0 outcomes it verified and watched itself. The Worker holds only the token's hex SHA-256 (`TASKS_RUNNER_TOKEN_SHA256`).
+- A `quest login` token reads the passes of any repository its holder can read here, and never records one (`403`).
+- No credential reads a public repository's passes. A private repository the caller may not read answers `404`, as one Kixel Quest does not know does.
+
+A credential that does not check out is `401`, never read as none. A B2 outage is a `503` with `Retry-After`, never a miss, so a caller fails loud or retries instead of quietly running everything.
+
+The B2 keys (`TASKS_B2_{PUBLIC,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and `TASKS_RUNNER_TOKEN_SHA256` are Worker secrets, which a deploy requires.
+
 ## Production deployment
 
 Run `just deploy` from the workspace root only through the deploy workflow,

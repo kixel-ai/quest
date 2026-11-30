@@ -216,6 +216,25 @@ export {
 	parseReviews,
 } from "./reviews";
 export {
+	TASK_ARCHES,
+	TASK_LOOKUP_LIMIT,
+	TASK_OSES,
+	TASK_REPORTS,
+	TASK_UPLOAD_LIMIT,
+	type TaskArch,
+	type TaskLookup,
+	type TaskLookupAnswer,
+	type TaskOs,
+	type TaskResult,
+	type TaskScope,
+	type TaskUnit,
+	type TaskUpload,
+	parseTaskLookup,
+	parseTaskLookupAnswer,
+	parseTaskResult,
+	parseTaskUpload,
+} from "./task-cache";
+export {
 	QUOTA_AGE,
 	QUOTA_REQUEST_LIMIT,
 	QUOTA_RESOURCES,

@@ -20,7 +20,7 @@ Implementation notes:
 
 - Coalesce `nightly` per repository on the default branch in the Repository DO: if a newer `main` commit arrives while one nightly run is active, replace any queued pending commit rather than running every intermediate commit. Emit failures into the [alert hub](/quest/m0/alerts/README.md) under `namespace = 'nightly'` (`source = 'runner'`, `fingerprint = ref`, skipping duplicate `ci` ingestion for Kixel Quest-dispatched runs per [ci-runs](/quest/m0/alerts/ci-runs.md)), and auto-resolve open nightly alerts when a subsequent run on that ref passes.
 - When `release` queue builds a `main -> release` candidate, honor the merge method (`merge` commit for `main -> release` so `release` preserves `main`'s history and the next release PR diffs only new commits, matching `host configuration/bin/repo-settings`'s `RELEASE_BRANCH_RULESET`).
-- Reuse the task cache ([task-cache](/quest/m0/task-cache.md)) when available so a `main -> release` PR whose head already passed nightly skips every unchanged task.
+- Reuse the task cache ([Share task results across hosts](/quest/m0/ci/task-cache-remote.md)) when available so a `main -> release` PR whose head already passed nightly skips every unchanged task.
 
 Tests: against a fake Worker and fake GitHub, verify multiple pushes to `main` coalesce into at most one active plus one pending nightly run; a failing nightly run fires the failure alert and blocks a subsequent `main -> release` PR via `kixel.quest release`; a public repository's nightly is dispatched to its GitHub workflow and never leased to a host; a clean `main -> release` PR runs both native Linux tasks and dispatched macOS/Windows tasks, waits for all to pass, and lands as a merge commit onto `release`; a dropped `release` candidate triggers the fixer.
 
@@ -31,6 +31,6 @@ Tests: against a fake Worker and fake GitHub, verify multiple pushes to `main` c
 
 ## Related
 
-- [Content-addressed task cache](/quest/m0/task-cache.md) - lets an on-demand release gate skip tasks already passed on the same nightly commit
+- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - lets an on-demand release gate skip tasks already passed on the same nightly commit
 - [Reviews and platform runs over the Kixel mesh](/quest/m2/capabilities.md) - long-term replacement for GitHub Actions macOS and Windows legs
 - [Automated alert and nightly triage agents](/quest/m1/alert-triage.md) - investigates and fixes or escalates coalesced nightly failures

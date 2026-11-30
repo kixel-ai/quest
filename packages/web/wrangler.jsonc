@@ -27,6 +27,8 @@
 	// NIX_B2_*: a Backblaze B2 application key per Nix cache bucket and access, scoped to that bucket (src/nix.ts).
 	// NIX_SIGNING_KEY_*: each Nix cache's Ed25519 secret key (`nix key generate-secret`), which only the Worker holds.
 	// MBX_B2_KEY*: a B2 application key with only `writeKeys`, which mints each job's mbx-public key (src/mbx.ts).
+	// TASKS_B2_*: a B2 application key per task result bucket and access, scoped to that bucket (src/tasks.ts).
+	// TASKS_RUNNER_TOKEN_SHA256: the hex SHA-256 of the token the merge queue's outer runner records passes with.
 	"secrets": {
 		"required": [
 			"TOKEN_KEY",
@@ -46,7 +48,16 @@
 			"NIX_SIGNING_KEY_PUBLIC",
 			"NIX_SIGNING_KEY_PRIVATE",
 			"MBX_B2_KEY_ID",
-			"MBX_B2_KEY"
+			"MBX_B2_KEY",
+			"TASKS_B2_PUBLIC_READ_KEY_ID",
+			"TASKS_B2_PUBLIC_READ_KEY",
+			"TASKS_B2_PRIVATE_READ_KEY_ID",
+			"TASKS_B2_PRIVATE_READ_KEY",
+			"TASKS_B2_PUBLIC_WRITE_KEY_ID",
+			"TASKS_B2_PUBLIC_WRITE_KEY",
+			"TASKS_B2_PRIVATE_WRITE_KEY_ID",
+			"TASKS_B2_PRIVATE_WRITE_KEY",
+			"TASKS_RUNNER_TOKEN_SHA256"
 		]
 	},
 	"durable_objects": {

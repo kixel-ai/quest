@@ -15,12 +15,12 @@ Decided 2026-11-27 (maintainer, `/quest-run`): the m0 client half landed first w
 
 Amended 2026-11-28 (maintainer, `/quest-plan`, aligned with the earlier change):
 
-- ✅ **Pull from `m1` into `m0/ci/`** ahead of `kixel.quest`'s `m1/ci/runner.md`, pointing at `kixel.quest`'s `quest/m0/task-cache.md` endpoints so cross-host CI and local dev caching pay off in `m0` (rejected: leaving remote task caching in `m1` behind `m1/ci/runner.md`).
+- ✅ **Pull from `m1` into `m0/ci/`** ahead of `kixel.quest`'s `m1/ci/runner.md`, pointing at `kixel.quest`'s task-cache endpoints so cross-host CI and local dev caching pay off in `m0` (rejected: leaving remote task caching in `m1` behind `m1/ci/runner.md`).
 - ✅ **Two-phase `m0` auth and upload contract:** `quest run` directly handles protected GitHub Actions OIDC writes (`ACTIONS_ID_TOKEN_REQUEST_*`, audience `kixel.quest`, on `main`/`nightly`/`release`) and `quest login` bearer / anonymous read-only lookups. For merge-queue candidates, the outer trusted runner (running reviewed/installed `quest`, never the candidate's checkout build, with host-side runner and sandbox provisioning planned in `host configuration`'s quest tree per `AGENTS.md`) runs any candidate-controlled resolution (`nix develop`, `cargo metadata`) inside a credential-free sandbox, independently verifies each task's identity and `input_digest` against the immutable candidate commit, performs authenticated remote lookups from the outer credential-holding process (including for private repositories, so the sandbox stays completely credential-free), starts each uncached task individually in a credential-free sandbox with an immutable view of its verified inputs and separate handoff for prerequisite outputs written by `after` tasks (skipping publication whenever the runner cannot establish that the verified digest covers what the task actually read, such as when an earlier task could mutate a tracked input), observes each task's exit status directly (never trusting a candidate `quest run` to self-report task passes), collects declared JUnit and metrics reports as bounded regular files confined to the candidate workspace under sandbox privileges (never opening candidate-named report paths or escaping symlinks with outer-runner privileges) and passes their bytes to the outer runner for existing `quest run` report validation, and uploads only directly observed, report-valid exit-0 outcomes with its scoped queue-runner token (rejected: OIDC writes + `quest login` reads only in `m0` deferring queue-candidate uploads; having `quest run` itself hold the runner token and spawn its own Linux sandbox).
 
 Implementation notes:
 
-- Per the [telemetry epic](/quest/m0/telemetry/README.md)'s wire-contract order, land the lookup/upload request and response shapes in `quest/core` alongside `kixel.quest`'s `quest/m0/task-cache.md` before sending them here.
+- The lookup and upload shapes live in `@kixel-ai/quest-core` (`packages/core/src/core/task-cache.ts`: `TaskLookup`, `TaskUpload`, `parseTaskLookupAnswer`, and their limits), and `packages/web/README.md` ("Task result cache") documents the endpoints and who may call them. Batch lookups at `TASK_LOOKUP_LIMIT` units, and send the runner token as `Authorization: Bearer <token>`.
 - Send the m0 digest unchanged: it covers the dev shell's derivation, run script, environment, the caller's keyed variables (the only ones a cached task sees), report paths, OS and CPU, the tasks run first, and Git blob ids under paths from the repository root, so two checkouts of the same content on the same toolchain agree.
 - **Cache opt-outs, writer isolation, and failure policy:**
   - Keep `--no-cache` and `cache = false` bypassing both the local and remote caches.
@@ -34,7 +34,7 @@ Tests: against a mocked Kixel Quest, a protected OIDC run uploads a miss's pass 
 
 ## Waiting
 
-- Worker rollout: the task-result lookup and upload endpoints its `quest/m0/task-cache.md` plans (authenticating protected GitHub Actions OIDC writes, outer scoped queue-runner tokens, and `quest login` / anonymous read-only hits); check that quest file is gone and the endpoints are documented.
+- Worker rollout: a deploy of `kixel.quest` that serves `POST /tasks/lookup` and `POST /tasks/upload`; check that `curl -s -X POST https://kixel.quest/tasks/lookup -d '{}'` answers a JSON `400`, not a `404`.
 
 ## Related
 
