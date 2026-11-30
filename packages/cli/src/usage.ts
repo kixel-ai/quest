@@ -786,7 +786,7 @@ function mergedFixes(pulls: Pull[], repository: Repository) {
  * Each PR's escapes among `pulls`, the PRs updated since `since`, judged at `now`, epoch ms: none until it has been
  * merged a window's length, and none for a PR merged before `since`, whose fixes may predate the listing. A window
  * no trusted fix settles stays unknown while a merged fix in `unread`, whose merge-time attribution is unavailable,
- * could have opened it, directly or by replacing an earlier closed PR.
+ * could have opened it, directly or by replacing a closed PR that existed when it merged.
  */
 export async function escapes(
 	pulls: Pull[],
@@ -828,13 +828,14 @@ export async function escapes(
 		});
 	};
 	const unreadFixes = pulls.filter((each) => each.state === "merged" && unread.has(each.number));
-	// Unread claims could adopt the opening of any earlier closed PR through an explicit `replaces`, whatever it names.
+	// Unread claims could adopt, through an explicit `replaces`, the opening of any closed PR that existed when the fix
+	// merged, whatever it names.
 	const unsettled = (culprit: number, within: (at: number) => boolean) =>
 		unreadFixes.some(
 			(fix) =>
 				fix.number !== culprit &&
 				(within(fix.created) ||
-					closed.some(({ prior }) => prior.created < fix.created && within(prior.created))),
+					closed.some(({ prior }) => prior.created < fix.closed! && within(prior.created))),
 		);
 	const result = new Map<number, PullRow["escaped"]>();
 	for (const each of pulls) {
@@ -1401,7 +1402,7 @@ function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
 /**
  * The writer A/B's rollup: each sized PR whose every Implementer line names the same arm, cohort, writer, and advisor
  * counts in it, under the cohort, size, and writer its first line names, with every session's spend on it, the
- * advisor's included, an effort of `unknown` matching any; a writer off its arm, such as a fallback that names none or an iterate on another model, effort, or
+ * advisor's included, an effort of `unknown` matching any but making the row's effort `unknown`; a writer off its arm, such as a fallback that names none or an iterate on another model, effort, or
  * advisor, leaves its PR in neither.
  */
 async function armRows(
@@ -1419,7 +1420,9 @@ async function armRows(
 	for (const each of pulls) {
 		const first = each.implementers[0];
 		if (!first?.arm || each.size === null || each.unread.length > 0) continue;
-		const { harness, model, effort, advisor, arm, cohort } = first;
+		const { harness, model, advisor, arm, cohort } = first;
+		// A line that did not report its effort leaves the PR's treatment unverified.
+		const effort = each.implementers.some((other) => other.effort === "unknown") ? "unknown" : first.effort;
 		const efforts = new Set(each.implementers.map((other) => other.effort).filter((e) => e !== "unknown"));
 		if (
 			efforts.size > 1 ||

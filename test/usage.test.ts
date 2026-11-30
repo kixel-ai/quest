@@ -357,6 +357,8 @@ describe("escapes", () => {
 		// An earlier closed PR inside the window could be what it replaced, whatever that PR names.
 		expect(await unread([pull(2, "closed", 3, 4), redacted(20)], [9])).toEqual({ 7: null, 28: null });
 		expect(await unread([pull(2, "closed", 21, 22), redacted(20)], [9])).toEqual({ 7: false, 28: null });
+		// A PR opened before the culprit merged can replace one opened while it was open.
+		expect(await unread([pull(2, "closed", 3, 4), pull(9, "merged", -1, 10)], [9])).toEqual({ 7: null, 28: null });
 		// A trusted fix still establishes the escape.
 		expect(await unread([pull(3, "merged", 2, 3, fix(1)), redacted(5)], [9])).toEqual({ 7: true, 28: true });
 		// The culprit's own unread body decides nothing about it.
@@ -1703,6 +1705,14 @@ describe("usage", () => {
 					`- Implementer: Claude Code, claude-sonnet-5-5, high effort (iterate, M, ${advisedB})`,
 					`- Implementer: Claude Code, claude-sonnet-5-5, medium effort (iterate, M, ${advisedB})`,
 				),
+				// An iterate that reported no effort leaves the treatment unverified, so it counts apart.
+				armed(
+					31,
+					"quest/m0/unverified",
+					"- Size: M",
+					"- Implementer: Claude Code, claude-opus-5-5, medium effort (arm A)",
+					"- Implementer: Claude Code, claude-opus-5-5 (iterate, M, arm A)",
+				),
 			],
 			sessions: [
 				// The advised writer's session, whose advisor's tokens token-max reports under Opus.
@@ -1751,6 +1761,7 @@ describe("usage", () => {
 			]),
 		).toEqual([
 			["M", null, "A", "claude-opus-5-5", "medium", null, 1, 1, 2, 0, 0],
+			["M", null, "A", "claude-opus-5-5", "unknown", null, 1, 1, 2, 0, 0],
 			["M", null, "B", "claude-opus-5-5", "high", null, 2, 2, 4, 4, 9],
 			["M", "advisor-2026-11", "A", "claude-opus-5-5", "high", null, 1, 1, 2, 0, 0],
 			// The advisor's spend counts in its arm's.
