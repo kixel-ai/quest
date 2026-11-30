@@ -341,7 +341,7 @@ async function refreshAll(env: Env, ids: number[], now: number): Promise<void> {
  * repository's own sweep reads only what changed. Every one is attempted even when another fails, and any failure
  * fails the sweep.
  */
-export async function sweep(env: Env, now: number): Promise<void> {
+export async function sweep(env: Env, now: number, indexed?: Promise<void>): Promise<void> {
 	await env.DB.prepare("DELETE FROM deliveries WHERE received_at < ?")
 		.bind(now - DELIVERY_RETENTION)
 		.run();
@@ -375,6 +375,7 @@ export async function sweep(env: Env, now: number): Promise<void> {
 	).all<{ id: number }>();
 	const ids = new Set([...listed.items.map((i) => i.id), ...results.map((row) => row.id)]);
 	await settle([...ids].map((id) => installation(env, id).refresh(id, now)));
+	await indexed;
 	await settle((await list(env)).map((repo) => repository(env, repo.id).sweep(now)));
 	if (failures.length > 0) throw new AggregateError(failures, `the sweep failed for ${failures.length} of its reads`);
 }

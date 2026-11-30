@@ -1917,12 +1917,20 @@ export default {
 	},
 	async scheduled(_controller, env, ctx) {
 		// The posts log is replayed for an upload whose derive failed after it was appended.
+		const now = Date.now();
+		const indexed = alert.checked(records.indexPosts(env));
+		// Let GitHub reconciliation run even when indexing fails. The objects can use any committed progress.
+		const postsIndexed = indexed.catch(() => undefined);
+		const sweeps = [
+			indexed,
+			alert.checked(records.replayPosts(env)),
+			alert.checked(repos.sweep(env, now, postsIndexed)),
+		];
 		ctx.waitUntil(
-			Promise.all(
-				[repos.sweep(env, Date.now()), records.replayPosts(env), records.indexNamed(env)].map((sweep) =>
-					alert.checked<unknown>(sweep),
-				), // each, since the runtime logs only the first to fail
-			),
+			Promise.allSettled(sweeps).then((results) => {
+				const failed = results.find((result) => result.status === "rejected");
+				if (failed) throw failed.reason;
+			}),
 		);
 	},
 } satisfies ExportedHandler<Env>;

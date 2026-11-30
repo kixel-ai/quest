@@ -40,7 +40,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, POSTS, posted } from "./records";
+import { type Checked, indexedThrough, POSTS, posted } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -550,13 +550,13 @@ export class Repository extends DurableObject<Env> {
 	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it
 	 * whole, and copies the daily snapshots of the workflow series, which are in no log, from D1, where they were before.
 	 */
-	async #ready(): Promise<void> {
+	async #ready(postsThrough?: string): Promise<void> {
 		if ((await this.ctx.storage.get<boolean>(DERIVED)) === true) return;
 		this.#deriving ??= (async () => {
 			const id = this.#id();
 			await workflow.copySnapshots(this.env, this.ctx.storage, id);
 			await this.#log(id).rebuild();
-			await this.#posts(() => this.#replayPosts());
+			await this.#posts(() => this.#replayPosts(postsThrough));
 			await this.ctx.storage.put(DERIVED, true);
 		})().finally(() => {
 			this.#deriving = null;
@@ -619,13 +619,18 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/** Runs `op` after every operation before it, charging its GitHub requests to `caller`. */
-	#serial<T>(op: () => Promise<T>, caller: Exclude<spend.Caller, "forge"> = "action", derived = true): Promise<T> {
+	#serial<T>(
+		op: () => Promise<T>,
+		caller: Exclude<spend.Caller, "forge"> = "action",
+		derived = true,
+		postsThrough?: string,
+	): Promise<T> {
 		const told = async () => {
 			this.#forget();
 			try {
 				await this.#catchUp();
 				// Unless `op` drops them, the views here hold the logs before it reads them.
-				if (derived) await this.#ready();
+				if (derived) await this.#ready(postsThrough);
 				const info = await this.ctx.storage.get<Info>("info");
 				await this.#catchUpMetrics(info);
 				// Before any op reads a row: the views hold every read the log does, even one whose rows a failed op or a
@@ -701,8 +706,8 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/** Derives the posts log into the views here, and tells whoever can read the repository when it derived an entry a page shows. */
-	async #replayPosts(): Promise<raw.Replayed> {
-		const done = await raw.replay(this.env, this.#postsStream());
+	async #replayPosts(through?: string): Promise<raw.Replayed> {
+		const done = await raw.replay(this.env, this.#postsStream(), through);
 		if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
 		return done;
 	}
@@ -997,30 +1002,36 @@ export class Repository extends DurableObject<Env> {
 	 * derives the workflow series from what is stored.
 	 */
 	async sweep(now: number): Promise<void> {
-		await this.#serial(async () => {
-			const info = await this.ctx.storage.get<Info>("info");
-			if (!info) return;
-			for (const base of await queues.swept(this.#db, info.id)) await this.#poke(base);
-			try {
-				// Wherever the cursor stands: the first copies the rows from before the raw store into the log, so they
-				// survive losing D1 even if nothing is read first, and D1 restored from an older copy is brought forward.
-				await this.#log(info.id).replay();
-				// What a post left owed, its append kept and its derivation here failed; failing, it fails the sweep once the
-				// reconcile it holds back nothing of has run.
-				const posts = await this.#posts(() => this.#replayPosts()).then(
-					() => null,
-					(err: unknown) => err,
-				);
-				await this.#reconcile(info, now);
-				if (posts !== null) throw posts;
-			} finally {
+		const postsThrough = await indexedThrough(this.env);
+		await this.#serial(
+			async () => {
+				const info = await this.ctx.storage.get<Info>("info");
+				if (!info) return;
+				for (const base of await queues.swept(this.#db, info.id)) await this.#poke(base);
 				try {
-					await workflow.derive(this.env, this.#db, info.id, now);
-				} catch (err) {
-					console.error(`${info.owner}/${info.name} workflow series:`, err);
+					// Wherever the cursor stands: the first copies the rows from before the raw store into the log, so they
+					// survive losing D1 even if nothing is read first, and D1 restored from an older copy is brought forward.
+					await this.#log(info.id).replay();
+					// What a post left owed, its append kept and its derivation here failed; failing, it fails the sweep once the
+					// reconcile it holds back nothing of has run.
+					const posts = await this.#posts(() => this.#replayPosts(postsThrough)).then(
+						() => null,
+						(err: unknown) => err,
+					);
+					await this.#reconcile(info, now);
+					if (posts !== null) throw posts;
+				} finally {
+					try {
+						await workflow.derive(this.env, this.#db, info.id, now);
+					} catch (err) {
+						console.error(`${info.owner}/${info.name} workflow series:`, err);
+					}
 				}
-			}
-		}, "reconcile");
+			},
+			"reconcile",
+			true,
+			postsThrough,
+		);
 		await this.#readScores(now);
 	}
 

@@ -88,7 +88,8 @@ export async function resetRaw(): Promise<void> {
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM raw_cursors"),
 		env.DB.prepare("DELETE FROM raw_skipped"),
-		env.DB.prepare("DELETE FROM posts_named"),
+		env.DB.prepare("DELETE FROM posts_by_repository"),
+		env.DB.prepare("DELETE FROM posts_index_owners"),
 	]);
 	// Each repository's views of the logs, what was judged of its measurements, and its writers' notes of where they
 	// stood, which derive again once read.
