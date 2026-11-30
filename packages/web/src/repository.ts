@@ -663,9 +663,9 @@ export class Repository extends DurableObject<Env> {
 	 * work done in their name after they left, which would otherwise keep a membership GitHub dropped.
 	 */
 	async #readAccess(person: number, now: number): Promise<void> {
-		const at = await this.env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
+		const at = await this.env.DB.prepare(`SELECT ${auth.READ_AT} AS read_at FROM people p WHERE github_id = ?`)
 			.bind(person)
-			.first<number | null>("members_at");
+			.first<number | null>("read_at");
 		await auth.current(this.env, person, at, now);
 	}
 

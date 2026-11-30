@@ -47,12 +47,14 @@ export async function viewers(env: Env, repositoryId: number): Promise<number[] 
 }
 
 /**
- * Everyone who can read a repository: the members of the account its installation is on.
+ * Everyone who can read a repository: the members of the account its installation is on, and the outside collaborators
+ * invited to it, whose grants page lists it.
  */
 export async function readersOf(env: Env, repositoryId: number): Promise<number[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT m.github_id FROM repositories r JOIN installations i ON i.id = r.installation_id
-			JOIN org_memberships m ON m.account_id = i.account_id WHERE r.id = ?1`,
+			JOIN org_memberships m ON m.account_id = i.account_id WHERE r.id = ?1
+		UNION SELECT github_id FROM repo_grants WHERE repository_id = ?1`,
 	)
 		.bind(repositoryId)
 		.all<{ github_id: number }>();

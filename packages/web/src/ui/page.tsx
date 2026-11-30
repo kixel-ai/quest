@@ -36,6 +36,7 @@ const ROUTES = [
 
 /** The account menu's routes, which the menu's button shows as current. */
 const ACCOUNT = [
+	{ href: "/grants", label: "Invited repositories", admin: false },
 	{ href: "/tokens", label: "Tokens", admin: false },
 	{ href: "/people", label: "People", admin: true },
 	{ href: "/repos", label: "Repositories", admin: true },
@@ -54,9 +55,11 @@ export async function Page(props: { c: Ctx; children: Child; live?: boolean; tit
 	const { c } = props;
 	const person = c.var.person as Person | undefined;
 	const path = c.req.path;
-	const routes = props.bare
-		? []
-		: ROUTES.filter((r) => r.for === "anyone" || (person && (r.for === "person" || person.maintains.size > 0)));
+	// An outside collaborator sees none of the member pages, so their header links none.
+	const routes =
+		props.bare || (person && !person.member)
+			? []
+			: ROUTES.filter((r) => r.for === "anyone" || (person && (r.for === "person" || person.maintains.size > 0)));
 	const route = routes.find((r) => r.owns.some((prefix) => owns(path, prefix)));
 	const account = person && ACCOUNT.find((r) => owns(path, r.href));
 	const title = props.title ?? route?.label ?? account?.label;

@@ -342,7 +342,11 @@ test("a person's samples older than spend is kept are forgotten", async () => {
 test("only a member of an allowed account sends samples", async () => {
 	const carol = await issue(CAROL, "laptop", NOW);
 	expect((await send(carol, { host: "fedora", samples: [sample("core", 1)] })).status).toBe(200);
-	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(CAROL).run();
+	// As a read that found they left and were invited nowhere records it.
+	await env.DB.batch([
+		env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(CAROL),
+		env.DB.prepare("INSERT OR REPLACE INTO account_reads SELECT ?1, github_id, ?2 FROM accounts").bind(CAROL, NOW),
+	]);
 	await env.DB.prepare("DELETE FROM github_samples").run();
 	expect((await send(carol, { host: "fedora", samples: [sample("core", 1)] })).status).toBe(401);
 	expect(await rows()).toEqual([]);

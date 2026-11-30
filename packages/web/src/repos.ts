@@ -304,10 +304,13 @@ export async function allowPending(env: Env, installationId: number, now: number
 
 /** Takes an account off the allow-list, then drops what its installations indexed, leaving them pending. */
 export async function disallow(env: Env, githubId: number, now: number): Promise<void> {
-	// Its members' rows go with it, so someone in no other allowed account is signed out at once.
+	// Its members' rows and its collaborators' grants go with it, so someone in no other allowed account is signed out at
+	// once.
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM accounts WHERE github_id = ?").bind(githubId),
 		env.DB.prepare("DELETE FROM org_memberships WHERE account_id = ?").bind(githubId),
+		env.DB.prepare("DELETE FROM repo_grants WHERE account_id = ?").bind(githubId),
+		env.DB.prepare("DELETE FROM account_reads WHERE account_id = ?").bind(githubId),
 	]);
 	// A refresh records an installation as indexed only while its account is allowed, so one this misses is recorded
 	// after the removal finds the account gone. A row not refreshed since the account was recorded on it may be any

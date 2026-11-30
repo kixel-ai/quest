@@ -1,5 +1,4 @@
 import { type DecisionRecord, parseDecisions } from "@kixel-ai/quest-core/core";
-import { Access } from "./access";
 import { chunks } from "./chunks";
 import * as raw from "./raw";
 import { bearer, check, derived, POSTS, readable } from "./records";
@@ -146,8 +145,9 @@ function claimed(decisions: DecisionRecord[], ids: Map<string, number>, sender: 
 /**
  * Stores a decision post sent with `authorization`: a malformed decision, a repository the sender cannot read here, or a
  * decision sent twice refuses all of it, and while what the sender may do is unknown, it is asked again later. These
- * records weigh on relaxing merge gates, so a decision in a repository the sender cannot push to, public or not, or under
- * a key another person sent, is left out and named in `refused`, never appended. What is left is appended as sent, less
+ * records weigh on relaxing merge gates, so only the people who work in a repository, its account's members and the
+ * outside collaborators it invited, post there, and a decision under a key another person sent is left out and named in
+ * `refused`, never appended. What is left is appended as sent, less
  * what was left out, and answered only once it is durable there; a post with nothing left appends nothing.
  */
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
@@ -167,8 +167,9 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const unread = names.filter((name) => !ids.has(name));
 	if (unread.length > 0)
 		return { status: 404, error: `Not indexed here, or not readable by its sender: ${unread.join(", ")}.` };
-	const writers = new Set(found.filter((row) => row.level >= Access.write).map((row) => row.id));
-	let kept = decisions.map((d) => writers.has(ids.get(d.repository) as number));
+	// Anyone who works in a repository, an outside collaborator invited to it included, posts their own decisions there.
+	const all = decisions.map(() => true);
+	let kept = all;
 	/** The entry holding the decisions `keep` marks, as sent. */
 	const entry = (keep: boolean[]): raw.Entry => {
 		const sent = JSON.parse(body) as { decisions: unknown[] };
@@ -182,19 +183,12 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			body: keep.includes(false) ? JSON.stringify({ decisions: sent.decisions.filter((_, i) => keep[i]) }) : body,
 		};
 	};
-	const pushed = kept;
 	// Whose each decision is, is judged in each repository's object against views that hold every post before this one,
 	// and the append lands only if none came between, so the log never holds a post that replaces another person's.
-	const touched = [...new Set([...ids.values()].filter((id) => writers.has(id)))];
-	const asked = [
-		claimed(
-			decisions.filter((_, i) => pushed[i]),
-			ids,
-			sender,
-		),
-	];
-	for (let appended: string | null = null; appended === null && kept.includes(true); ) {
-		const checked = await check(env, entry(pushed), touched, asked);
+	const touched = [...new Set(ids.values())];
+	const asked = [claimed(decisions, ids, sender)];
+	for (let appended: string | null = null; appended === null; ) {
+		const checked = await check(env, entry(all), touched, asked);
 		if (checked === null) continue;
 		if (checked.refusal !== null)
 			return { status: 400, error: `The database would refuse its rows: ${checked.refusal}` };
@@ -203,21 +197,13 @@ export async function store(env: Env, authorization: string | undefined, body: s
 				(row) => JSON.stringify([row.repository_id, row.harness, row.session, row.idx]),
 			),
 		);
-		kept = decisions.map(
-			(d, i) => pushed[i] === true && !theirs.has(JSON.stringify(place(ids.get(d.repository) as number, d))),
-		);
+		kept = decisions.map((d) => !theirs.has(JSON.stringify(place(ids.get(d.repository) as number, d))));
 		if (!kept.includes(true)) break;
 		appended = await raw.append(env, POSTS, entry(kept), checked.key);
 		if (appended !== null) await derived(env, touched);
 	}
 	const refused = decisions.flatMap((d, i) =>
-		kept[i]
-			? []
-			: [
-					pushed[i]
-						? `decision ${named(d)}: another person sent it, so only they replace it`
-						: `decision ${named(d)}: only people who can push to ${d.repository} post its decisions`,
-				],
+		kept[i] ? [] : [`decision ${named(d)}: another person sent it, so only they replace it`],
 	);
 	return { status: 200, decisions: kept.filter(Boolean).length, refused };
 }

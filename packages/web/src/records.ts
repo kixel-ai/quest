@@ -1,6 +1,6 @@
 import type { Role } from "@kixel-ai/quest-core/core";
-import { Access, ELIGIBLE, holds } from "./access";
-import { ACCESS_AGE, current, type ReviewCheck, Unknown } from "./auth";
+import { Access, ADMITTED, granted, holds } from "./access";
+import { ACCESS_AGE, current, READ_AT, type ReviewCheck, reread, Unknown, unsettled } from "./auth";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
 import * as decisionRecords from "./decision-records";
@@ -23,7 +23,6 @@ import {
 	WAIT_KINDS,
 } from "./schema";
 import { type Db, people, type Query, type Value } from "./store";
-import { VISIBLE } from "./visible";
 
 // The benchmark's record store: each agent session's record and each breakage as `quest` uploads them, beside what the
 // index reads from GitHub of each closed PR and Actions run. Each upload is appended to the raw store as sent before
@@ -105,20 +104,40 @@ export async function bearer(
 	if (token === undefined) return null;
 	const row = await env.DB.prepare(
 		`UPDATE record_tokens SET used_at = ?1 WHERE hash = ?2
-		RETURNING id, github_id, label, (SELECT members_at FROM people p WHERE p.github_id = record_tokens.github_id) AS members_at`,
+		RETURNING id, github_id, label, (SELECT ${READ_AT} FROM people p WHERE p.github_id = record_tokens.github_id) AS read_at`,
 	)
 		.bind(now, await sha256(token))
-		.first<{ id: number; github_id: number; label: string; members_at: number | null }>();
+		.first<{ id: number; github_id: number; label: string; read_at: number | null }>();
 	if (!row) return null;
-	await current(env, row.github_id, row.members_at, now, review);
-	const state = await env.DB.prepare(
-		`SELECT ${ELIGIBLE} AS eligible, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at`,
-	)
-		.bind(row.github_id)
-		.first<{ eligible: number; members_at: number | null }>();
-	if (state?.eligible === 1) return { githubId: row.github_id, tokenId: row.id, label: row.label };
-	// No row, and the last read in full is not recent: nothing says they belong to none.
-	if (state?.members_at == null || state.members_at <= now - ACCESS_AGE) throw new Unknown();
+	await current(env, row.github_id, row.read_at, now, review);
+	const held = { githubId: row.github_id, tokenId: row.id, label: row.label };
+	const admitted = await env.DB.prepare(`SELECT ${ADMITTED} AS admitted`).bind(row.github_id).first<number>("admitted");
+	if (admitted === 1) return held;
+	// No row says they belong anywhere, which counts only once every account answered recently: their memberships all
+	// at once, and their grants under each account they are not a member of. Read in one batch, so a concurrent read
+	// cannot land between the two.
+	const settle = async () => {
+		const [state, unsure] = await env.DB.batch([
+			env.DB.prepare(
+				`SELECT ${ADMITTED} AS admitted, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at`,
+			).bind(row.github_id),
+			unsettled(env, row.github_id, now - ACCESS_AGE),
+		]);
+		const found = state?.results[0] as { admitted: number; members_at: number | null } | undefined;
+		return {
+			admitted: found?.admitted === 1,
+			settled: found?.members_at != null && found.members_at > now - ACCESS_AGE && (unsure?.results.length ?? 0) === 0,
+		};
+	};
+	let state = await settle();
+	// An account whose grants were not listed recently, as for someone just admitted or just leaving one, is read now, at most
+	// once per retry while GitHub cannot answer.
+	if (!state.admitted && !state.settled) {
+		await reread(env, row.github_id, now - 1, now, [], Access.read, review);
+		state = await settle();
+	}
+	if (state.admitted) return held;
+	if (!state.settled) throw new Unknown();
 	return null;
 }
 
@@ -401,9 +420,8 @@ function leaving(env: Env, shadow: string, records: SessionRecord[], sender: num
 
 /**
  * Stores an upload sent with `authorization`. Its sender must be able to read each repository it names, a malformed
- * record refuses all of it, and so does a session another person sent. Of the rest, it leaves out a session or breakage
- * in a repository the sender cannot push to, and a breakage under a key another person sent that the sender does not
- * maintain. What is left is appended to the raw store as sent, less what was left out, so nobody keeps there what they may not post, and
+ * record refuses all of it, and so does a session another person sent. Of the rest, it leaves out a breakage in a
+ * repository the sender cannot push to, and one under a key another person sent that the sender does not maintain. What is left is appended to the raw store as sent, less what was left out, so nobody keeps there what they may not post, and
  * answered only once it is durable there; a failed append fails the upload. Its rows then derive from the log: a resent session replaces its earlier copy, as does a breakage
  * under its key, an incident keeping when it was first found, and who found it, what broke it, and what fixed it when
  * the new copy names none. A derive that fails is retried by the next upload or sweep, since the log already holds the
@@ -428,13 +446,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		return { status: 404, error: `Not indexed here, or not readable by its sender: ${unread.join(", ")}.` };
 	const level = (repository: string) => held.get(ids.get(repository) ?? 0)?.level ?? 0;
 	const refused: string[] = [];
-	const records = upload.records.map((r) => {
-		if (level(r.repository) >= Access.write) return true;
-		refused.push(
-			`session ${r.harness} ${r.session}: only people who can push to ${r.repository} post its sessions, for now`,
-		);
-		return false;
-	});
+	// Anyone who can read a repository posts their own sessions there; only a breakage blames anyone else's work.
 	const pushed = upload.breakages.map((b) => {
 		if (level(b.repository) >= Access.write) return true;
 		refused.push(
@@ -443,11 +455,10 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		return false;
 	});
 	const maintains = [...held].filter(([, h]) => h.level >= Access.maintain).map(([id]) => id);
-	const kept = upload.records.filter((_, i) => records[i]);
-	/** The entry holding the upload's kept records and the breakages `keep` marks: as sent, less what was left out. */
+	/** The entry holding the upload's records and the breakages `keep` marks: as sent, less what was left out. */
 	const entry = (keep: boolean[]): raw.Entry => {
 		const sent = JSON.parse(body) as { records: unknown[]; breakages: unknown[] };
-		const whole = !records.includes(false) && !keep.includes(false);
+		const whole = !keep.includes(false);
 		const context: UploadContext = { sender, host: token.label, repositories: Object.fromEntries(ids) };
 		// Only a breakage can replace another person's row.
 		if (keep.includes(true)) context.maintains = maintains;
@@ -458,7 +469,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			body: whole
 				? body
 				: JSON.stringify({
-						records: sent.records.filter((_, i) => records[i]),
+						records: sent.records,
 						breakages: sent.breakages.filter((_, i) => keep[i]),
 					}),
 		};
@@ -478,12 +489,15 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			maintains,
 		),
 	];
-	for (let appended: string | null = null; appended === null && (kept.length > 0 || breakages.includes(true)); ) {
+	for (
+		let appended: string | null = null;
+		appended === null && (upload.records.length > 0 || breakages.includes(true));
+	) {
 		// Each turn but the first follows another upload's append, so the loop ends when they do. The log keeps an entry
 		// for good, so it takes none that would not derive: a row no column holds, or one the database refuses for what
 		// it holds. Asked first, since a session too large to bind fails the check of whose it is as well; leaving out
 		// another person's breakage below only takes rows away.
-		const checked = await check(env, entry(pushed), named, asked, [othersSessions(kept, sender)]);
+		const checked = await check(env, entry(pushed), named, asked, [othersSessions(upload.records, sender)]);
 		if (checked === null) continue;
 		if (checked.refusal !== null)
 			return { status: 400, error: `The database would refuse its rows: ${checked.refusal}` };
@@ -499,7 +513,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			(b, i) => pushed[i] === true && breakageKeys([b], ids).every(([id, k]) => !others.has(`${id} ${k}`)),
 		);
 		// Nothing left to keep or derive.
-		if (kept.length === 0 && !breakages.includes(true)) break;
+		if (upload.records.length === 0 && !breakages.includes(true)) break;
 		appended = await raw.append(env, POSTS, entry(breakages), checked.key);
 		if (appended !== null) await derived(env, named);
 	}
@@ -514,7 +528,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	// sessions queued.
 	if (upload.records.length === 0 && upload.breakages.length > 0 && !breakages.includes(true))
 		return { status: 409, error: `None of its breakages was taken: ${refused.join("; ")}` };
-	return { status: 200, records: kept.length, breakages: breakages.filter(Boolean).length, refused };
+	return { status: 200, records: upload.records.length, breakages: breakages.filter(Boolean).length, refused };
 }
 
 /** What one repository's object answers when asked to check a post against its views of the posts log. */
@@ -608,14 +622,16 @@ export interface Found {
 
 /**
  * The named repositories, as lowercase `owner/repo`, that are indexed and the person can read, each by the row its name
- * resolves to, with what the person may do there, as {@link holds} decides it.
+ * resolves to, with what the person may do there, as {@link granted} decides it: an outside collaborator posts their own
+ * records on the repositories they were invited to.
  */
 export async function readable(env: Env, githubId: number, names: string[]): Promise<Found[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT r.id, r.installation_id AS installationId, lower(r.owner || '/' || r.name) AS name,
 		CASE WHEN ${holds(Access.maintain)} THEN ${Access.maintain}
-			WHEN ${holds(Access.write)} THEN ${Access.write} ELSE ${Access.read} END AS level
-		FROM repositories r WHERE lower(r.owner || '/' || r.name) IN (SELECT value FROM json_each(?2)) AND ${VISIBLE}`,
+			WHEN ${granted(Access.write)} THEN ${Access.write} ELSE ${Access.read} END AS level
+		FROM repositories r WHERE lower(r.owner || '/' || r.name) IN (SELECT value FROM json_each(?2))
+			AND ${granted(Access.read)}`,
 	)
 		.bind(githubId, JSON.stringify(names))
 		.all<Found>();

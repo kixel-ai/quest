@@ -1,4 +1,3 @@
-import { Access } from "./access";
 import { chunks } from "./chunks";
 import * as raw from "./raw";
 import { bearer, POSTS, readable, replayPosts } from "./records";
@@ -25,7 +24,7 @@ export type Outcome = { status: 200; ended: number; refused: string[] } | { stat
 
 /**
  * Stores a heartbeat sent with `authorization`. A malformed one is refused whole. A session in a repository the sender
- * cannot read here, or cannot push to, is left out, since its record would be too, and the beat is still kept.
+ * cannot read here is left out, since its record would be too, and the beat is still kept.
  */
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
 	const held = await bearer(env, authorization, now);
@@ -38,17 +37,15 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	}
 	const names = [...new Set(ended.map((e) => e.repository))];
 	const found = names.length === 0 ? [] : await readable(env, held.githubId, names);
-	const pushes = new Map(found.filter((row) => row.level >= Access.write).map((row) => [row.name, row.id]));
-	const reads = new Set(found.map((row) => row.name));
-	const kept = ended.filter((e) => pushes.has(e.repository));
+	// Anyone who can read a repository, an outside collaborator on it included, ends their own sessions there.
+	const reads = new Map(found.map((row) => [row.name, row.id]));
+	const kept = ended.filter((e) => reads.has(e.repository));
 	const refused = ended
-		.filter((e) => !pushes.has(e.repository))
-		.map((e) =>
-			reads.has(e.repository)
-				? `session ${e.harness} ${e.session}: only people who can push to ${e.repository} post its sessions, for now`
-				: `session ${e.harness} ${e.session}: ${e.repository} is not indexed here, or not readable by its sender`,
+		.filter((e) => !reads.has(e.repository))
+		.map(
+			(e) => `session ${e.harness} ${e.session}: ${e.repository} is not indexed here, or not readable by its sender`,
 		);
-	const context: Context = { sender: held.githubId, host: held.label, repositories: Object.fromEntries(pushes) };
+	const context: Context = { sender: held.githubId, host: held.label, repositories: Object.fromEntries(reads) };
 	const entry: raw.Entry = {
 		kind: KIND,
 		at: now,

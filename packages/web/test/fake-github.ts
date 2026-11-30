@@ -281,6 +281,12 @@ export class FakeGitHub {
 	/** How many of the next lookups of a user by id fail, as an installation that cannot read them does. */
 	nameFailures = 0;
 	readonly memberships = new Map<string, "admin" | "member" | "pending" | "none" | "down">();
+	/** Each outside collaborator's role on each repository they were invited to, by login, then repository id. */
+	readonly collaborators = new Map<string, Map<number, "read" | "triage" | "write" | "maintain" | "admin">>();
+	/** Whether listing a user's repositories in an installation fails, as when GitHub has an outage. */
+	grantsDown = false;
+	/** The installations, by id, where listing a user's repositories alone fails. */
+	readonly grantsDownIn = new Set<number>();
 	/** Commit statuses by commit, newest first, each from the app with that slug. */
 	readonly statuses = new Map<string, { context: string; state: string; app: string }[]>();
 	/**
@@ -416,6 +422,47 @@ export class FakeGitHub {
 			const id = this.apps.get(c.req.param("slug"));
 			return id === undefined ? c.json({ message: "Not Found" }, 404) : c.json({ id, slug: c.req.param("slug") });
 		});
+		// Before `/user/:id`, which would take `installations` for an id. The App's installations where the user, with their own token, was invited to a repository.
+		this.app.get("/user/installations", (c) => {
+			const userId = this.#viewer(c.req.header("Authorization"));
+			if (userId === null) return c.json({ message: "Bad credentials" }, 401);
+			if (this.grantsDown) return c.json({ message: "Server Error" }, 502);
+			const invited = this.collaborators.get(this.#login(userId)) ?? new Map();
+			const reached = [...this.installations]
+				.filter(([, i]) => [...i.repositories].some((id) => invited.has(id)))
+				.map(([id, i]) => ({
+					id,
+					account: { id: this.organizations.get(i.account) ?? this.users.get(i.account), login: i.account },
+				}));
+			return c.json({ total_count: reached.length, installations: this.#page(c, reached) });
+		});
+
+		// The installation's repositories the user was invited to, with what their role lets them do; an installation
+		// they reach none of is a 404.
+		this.app.get("/user/installations/:id/repositories", (c) => {
+			const userId = this.#viewer(c.req.header("Authorization"));
+			if (userId === null) return c.json({ message: "Bad credentials" }, 401);
+			if (this.grantsDown || this.grantsDownIn.has(Number(c.req.param("id"))))
+				return c.json({ message: "Server Error" }, 502);
+			const invited = this.collaborators.get(this.#login(userId)) ?? new Map();
+			const reached = [...(this.installations.get(Number(c.req.param("id")))?.repositories ?? [])].filter((id) =>
+				invited.has(id),
+			);
+			if (reached.length === 0) return c.json({ message: "Not Found" }, 404);
+			const page = this.#page(
+				c,
+				reached.map((id) => {
+					const role = invited.get(id);
+					const admin = role === "admin";
+					const maintain = admin || role === "maintain";
+					const push = maintain || role === "write";
+					const triage = push || role === "triage";
+					return { ...this.#info(id), permissions: { admin, maintain, push, triage, pull: true } };
+				}),
+			);
+			return c.json({ total_count: reached.length, repositories: page });
+		});
+
 		// A user by id, as an installation reads one: the login they bear now, whatever they bore when they signed in.
 		this.app.get("/user/:id", (c) => {
 			if (this.#token(c.req.header("Authorization")) === null) return c.json({ message: "Bad credentials" }, 401);

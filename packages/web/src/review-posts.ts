@@ -52,6 +52,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 				now - 1,
 				now,
 				governing.map((row) => row.id),
+				Access.write,
 				membership,
 			))
 		)

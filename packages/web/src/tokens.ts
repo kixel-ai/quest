@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { ACCESS_RETRY, type App, lapse, loadApp, type SignedIn } from "./auth";
+import { ACCESS_RETRY, type App, lapse, loadApp, READ_AT, type SignedIn } from "./auth";
 import { seal, sha256, unseal } from "./crypto";
 import * as github from "./github";
 import { notify } from "./live";
@@ -24,7 +24,7 @@ export interface ReviewMembership {
 
 /**
  * One person's GitHub token, named by their GitHub id.
- * It is the only writer of their `tokens` and `org_memberships` rows, and runs one operation at a time, so a refresh never races
+ * It is the only writer of their `tokens`, `org_memberships`, and `repo_grants` rows, and runs one operation at a time, so a refresh never races
  * another refresh, a new sign-in, or a sign-out. Methods return null where the person must sign in again,
  * since an error's class does not survive RPC.
  */
@@ -105,10 +105,12 @@ export class Tokens extends DurableObject<Env> {
 
 	async #fresh(githubId: number, after: number, now: number, review?: true): Promise<ReviewMembership | null> {
 		// Requests that found it stale together queue here; the first one's read serves the rest.
-		const state = await this.env.DB.prepare("SELECT members_at, members_retry_at FROM people WHERE github_id = ?")
+		const state = await this.env.DB.prepare(
+			`SELECT ${READ_AT} AS read_at, members_retry_at FROM people p WHERE github_id = ?`,
+		)
 			.bind(githubId)
-			.first<{ members_at: number | null; members_retry_at: number | null }>();
-		if (state?.members_at != null && state.members_at > after) return null;
+			.first<{ read_at: number | null; members_retry_at: number | null }>();
+		if (state?.read_at != null && state.read_at > after) return null;
 		// A failed read is not asked again until its retry, whoever asks meanwhile.
 		if (state?.members_retry_at != null && state.members_retry_at > now) return null;
 		try {
@@ -133,7 +135,8 @@ export class Tokens extends DurableObject<Env> {
 	async #members(githubId: number, now: number, review?: true): Promise<ReviewMembership> {
 		const held = () =>
 			this.env.DB.prepare(
-				"SELECT json_group_array(json_array(account_id, role)) AS held FROM org_memberships WHERE github_id = ?",
+				`SELECT json_array((SELECT json_group_array(json_array(account_id, role)) FROM org_memberships WHERE github_id = ?1),
+					(SELECT json_group_array(json_array(repository_id, level)) FROM repo_grants WHERE github_id = ?1)) AS held`,
 			)
 				.bind(githubId)
 				.first<string>("held");
@@ -144,22 +147,28 @@ export class Tokens extends DurableObject<Env> {
 				.bind(githubId)
 				.first<{ login: string }>();
 			if (!person) throw new Error(`person ${githubId} never signed in`);
-			const read = await members.lookup(this.env, { id: githubId, ...person }, now, review);
+			const read = await members.lookup(
+				this.env,
+				{ id: githubId, ...person },
+				now,
+				() => this.#token(githubId, now),
+				review,
+			);
 			// Store the answers the uploader's budget could still pay for without starting an ordinary read's backoff.
 			const refused = read.failed.flatMap(({ accountId, error }) =>
 				error instanceof Refused ? [{ accountId, retryAfter: error.retryAfter }] : [],
 			);
 			const retryAt = refused.length === 0 ? now + ACCESS_RETRY : null;
-			await this.env.DB.batch([
-				...members.record(this.env, githubId, read, now, retryAt),
-				...(read.failed.length > 0 ? lapse(this.env, githubId, now, retryAt !== null) : []),
-			]);
-			if (read.failed.length > 0 && retryAt !== null)
+			await this.env.DB.batch(members.record(this.env, githubId, read, now, retryAt));
+			const failures = [...read.failed, ...read.grantsFailed];
+			if (failures.length > 0 && retryAt !== null)
 				throw new AggregateError(
-					read.failed.map((f) => f.error),
-					`GitHub could not say about ${read.failed.length} allowed account(s)`,
+					failures.map((f) => f.error),
+					`GitHub could not say about ${failures.length} allowed account(s)`,
 				);
-			refreshed = { answered: read.answered, refused };
+			// An account whose grants could not be listed is not answered for: a grant there may be stale.
+			const unlisted = new Set(read.grantsFailed.map((f) => f.accountId));
+			refreshed = { answered: read.answered.filter((id) => !unlisted.has(id)), refused };
 		} catch (err) {
 			await this.env.DB.batch(lapse(this.env, githubId, now));
 			throw err;

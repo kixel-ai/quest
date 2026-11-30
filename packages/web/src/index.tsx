@@ -8,7 +8,7 @@ import { HTTPException } from "hono/http-exception";
 import type { Child } from "hono/jsx";
 import { matchedRoutes } from "hono/route";
 import { streamText } from "hono/streaming";
-import { Access } from "./access";
+import { Access, ELIGIBLE } from "./access";
 import * as alert from "./alert";
 import * as auth from "./auth";
 import * as cards from "./cards";
@@ -20,6 +20,8 @@ import * as factory from "./factory";
 import { Factory, Pulls } from "./factory";
 import * as fanout from "./fanout";
 import * as github from "./github";
+import * as grants from "./grants";
+import { PATH as GRANTS, Grants } from "./grants";
 import * as heartbeats from "./heartbeats";
 import * as inbox from "./inbox";
 import { appClient, credentials } from "./installation";
@@ -217,7 +219,8 @@ app.get("/transcripts/:harness/:session", async (c) => {
 app.post("/rebuild", async (c) => {
 	const holder = await records.bearer(c.env, c.req.header("Authorization"), Date.now());
 	if (!holder) return c.json({ error: "Not a token." }, 401);
-	const admin = await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND admin = 1")
+	// Running this deployment is a member's alone, whatever an outside collaborator's row says.
+	const admin = await c.env.DB.prepare(`SELECT 1 FROM people WHERE github_id = ?1 AND admin = 1 AND ${ELIGIBLE}`)
 		.bind(holder.githubId)
 		.first();
 	if (!admin) return c.json({ error: "Only an admin's token rebuilds." }, 403);
@@ -361,6 +364,7 @@ function Welcome(props: { children: Child }) {
 app.get("/", timing.timed, async (c) => {
 	c.header(VERSION_HEADER, c.env.VERSION.id);
 	const person = await signedIn(c);
+	if (person && !person.member) return c.redirect(GRANTS);
 	if (person) {
 		// What a person reads, which a later reader of the same browser must not.
 		c.header("Cache-Control", "no-store");
@@ -493,14 +497,19 @@ app.get("/sign-in/callback", async (c) => {
 	const seedCookie = getCookie(c, SEED, "host");
 	if (seedCookie && (await auth.seed(c.env, seedCookie, user, now)))
 		deleteCookie(c, SEED, { prefix: "host", secure: true });
-	// Only members of the allowed accounts sign in, checked before anything is stored for anyone else.
-	const read = await members.lookup(c.env, user, now);
-	if (read.found.length === 0) {
+	// Only members of the allowed accounts, and the outside collaborators their repositories invite, sign in, checked
+	// before anything is stored for anyone else.
+	const read = await members.lookup(c.env, user, now, async () => grant.accessToken);
+	if (read.found.length === 0 && read.grants.length === 0) {
+		// Someone who signed in before keeps nothing GitHub just said they lost, such as their last membership, at once,
+		// while what it could not say stands as last read.
+		if (await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ?").bind(user.id).first())
+			await c.env.DB.batch(members.record(c.env, user.id, read, now, now + auth.ACCESS_RETRY));
 		// Told apart from a refusal, which is final: a read GitHub could not answer is asked again.
-		if (read.failed.length > 0) {
+		if (read.failed.length + read.grantsFailed.length > 0) {
 			console.error(
 				"sign-in could not read memberships:",
-				read.failed.map((f) => f.error),
+				[...read.failed, ...read.grantsFailed].map((f) => f.error),
 			);
 			return c.text(new auth.Unknown().message, 503, { "Retry-After": String(auth.ACCESS_RETRY / 1000) });
 		}
@@ -523,14 +532,17 @@ app.get("/sign-in/callback", async (c) => {
 	return c.redirect(back === undefined ? "/" : onSite(c, back));
 });
 
-/** The page for a GitHub account in none of the allowed accounts, offering no sign-in back to where they came from. */
+/**
+ * The page for a GitHub account in none of the allowed accounts and invited to none of their repositories, offering no
+ * sign-in back to where they came from.
+ */
 function outsider(c: Ctx) {
 	return c.html(
 		<Page c={c} title="Not a member" bare>
 			<Callout tone="danger" title="Not a member">
 				<p>
-					This site is for members of our organizations. The GitHub account that signed in belongs to none of them, or
-					GitHub could not confirm it.
+					This site is for members of our organizations and the collaborators their repositories invite. The GitHub
+					account that signed in is neither, or GitHub could not confirm it.
 				</p>
 			</Callout>
 		</Page>,
@@ -557,18 +569,33 @@ app.post("/theme", async (c) => {
 	return c.redirect(onSite(c, String(form.get("back") ?? "/")), 303);
 });
 
-// Signed-in routes; anyone else is sent to sign in, and back to the page they asked for.
-const person = createMiddleware<{ Bindings: Env; Variables: Vars }>(async (c, next) => {
-	if (!(await signedIn(c))) {
-		// A form's post cannot be replayed after signing in, so it goes home instead.
-		if (c.req.method !== "GET") return c.redirect("/");
-		const url = new URL(c.req.url);
-		return c.redirect(`/sign-in?back=${encodeURIComponent(url.pathname + url.search)}`);
-	}
+/**
+ * Signed-in routes for anyone this site serves, an outside collaborator included; anyone else is sent to sign in, and
+ * back to the page they asked for. Only the few routes a collaborator needs use this; every other uses `person`.
+ */
+const admitted = createMiddleware<{ Bindings: Env; Variables: Vars }>(async (c, next) => {
+	if (!(await signedIn(c))) return toSignIn(c);
 	// What only a signed-in person sees, which a later user of the same browser must not find in its history.
 	c.header("Cache-Control", "no-store");
 	await next();
 });
+
+/** Signed-in routes for members of an allowed account; an outside collaborator is sent to their grants instead. */
+const person = createMiddleware<{ Bindings: Env; Variables: Vars }>(async (c, next) => {
+	const who = await signedIn(c);
+	if (!who) return toSignIn(c);
+	if (!who.member) return c.req.method === "GET" ? c.redirect(GRANTS) : c.notFound();
+	c.header("Cache-Control", "no-store");
+	await next();
+});
+
+/** Sends someone signed out to sign in, and back to the page they asked for. */
+function toSignIn(c: Ctx) {
+	// A form's post cannot be replayed after signing in, so it goes home instead.
+	if (c.req.method !== "GET") return c.redirect("/");
+	const url = new URL(c.req.url);
+	return c.redirect(`/sign-in?back=${encodeURIComponent(url.pathname + url.search)}`);
+}
 
 /** Who a page behind `person` is for. */
 function visitor(c: Ctx): auth.Person {
@@ -811,15 +838,29 @@ app.post("/factory/classes", person, async (c) => {
 	return c.redirect(`${back}#class-${row.repositoryId}-${encodeURIComponent(name)}`);
 });
 
+// An outside collaborator's home: the repositories they were invited to, and nothing else of this site.
+// A member invited to another account's repository finds it here too, since their member pages never show it.
+app.get(GRANTS, admitted, async (c) => {
+	const me = c.get("person");
+	const repo = c.req.query("repo");
+	const before = Number(c.req.query("before"));
+	const from = repo !== undefined && Number.isSafeInteger(before) && before > 0 ? { repository: repo, before } : null;
+	return c.html(
+		<Page c={c} live>
+			<Grants granted={await grants.list(c.env, me.githubId, from)} paged={from !== null} />
+		</Page>,
+	);
+});
+
 // An open page's socket, told when anything the person can see changes.
-app.get("/live", person, async (c) => {
+app.get("/live", admitted, async (c) => {
 	if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") return c.text("Expected a WebSocket.", 426);
 	// Cookies ride along on a cross-site WebSocket too, and CSRF protection covers only forms.
 	if (c.req.header("Origin") !== new URL(c.req.url).origin) return c.text("Cross-origin socket.", 403);
 	return live.connect(c.env, c.get("person").githubId, c.req.raw);
 });
 
-app.post("/sign-out/everywhere", person, async (c) => {
+app.post("/sign-out/everywhere", admitted, async (c) => {
 	const me = c.get("person").githubId;
 	// Sessions, hosts' tokens and approvals end in one batch, so no host approval lands after the approvals go and a
 	// failure leaves the session to retry from. GitHub is asked last, since revoking there can fail: its token then acts
@@ -850,7 +891,7 @@ function Pairing(props: { origin: string }) {
 }
 
 // The tokens a person's hosts use to send session records. Signing out everywhere revokes each one.
-app.get("/tokens", person, async (c) => {
+app.get("/tokens", admitted, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const me = c.get("person");
 	const reads = c.req.query("reads");
@@ -868,9 +909,9 @@ app.get("/tokens", person, async (c) => {
 			</p>
 			<Pairing origin={new URL(c.req.url).origin} />
 			<p class="meta">
-				In a repository you can push to, <code>quest</code> also reads pull request, claim, and wait state here with a
-				token, from the index where it can and from GitHub on the App's rate limit where not, so it draws nothing on
-				yours. Anywhere else it reads GitHub as you.
+				In a repository you work in, as a member of its organization or a collaborator it invited, <code>quest</code>{" "}
+				also reads pull request, claim, and wait state here with a token, from the index where it can and from GitHub on
+				the App's rate limit where not, so it draws nothing on yours. Anywhere else it reads GitHub as you.
 			</p>
 			<Tiles>
 				<Tile value={held.length} label={held.length === 1 ? "token" : "tokens"} />
@@ -962,12 +1003,12 @@ function TranscriptSetting(props: { setting: transcripts.Setting; date: (at: num
 	);
 }
 
-app.post("/tokens/transcripts/off", person, async (c) => {
+app.post("/tokens/transcripts/off", admitted, async (c) => {
 	await transcripts.turnOff(c.env, c.get("person").githubId, Date.now());
 	return c.redirect("/tokens");
 });
 
-app.post("/tokens/:id{[0-9]+}/revoke", person, async (c) => {
+app.post("/tokens/:id{[0-9]+}/revoke", admitted, async (c) => {
 	await records.revoke(c.env, c.get("person").githubId, Number(c.req.param("id")));
 	return c.redirect("/tokens");
 });
@@ -979,8 +1020,8 @@ function LoginForm(props: { code: string; error?: string }) {
 			<h2>Approve a host</h2>
 			<p>
 				Approve only a code your own <code>quest login</code> shows right now. The host it runs on then acts here as you
-				until you revoke it on <a href="/tokens">Tokens</a>: it posts its sessions, and in each repository you can push
-				to, private ones included, it reads through Kixel Quest. If you agreed there to store your transcripts, it also
+				until you revoke it on <a href="/tokens">Tokens</a>: it posts its sessions, and in each repository you work in,
+				private ones included, it reads through Kixel Quest. If you agreed there to store your transcripts, it also
 				uploads each session's full transcript; turn that off on <a href="/tokens">Tokens</a>.
 			</p>
 			{props.error && (
@@ -1018,7 +1059,7 @@ app.get("/login", async (c) => {
 	);
 });
 
-app.post("/login", person, async (c) => {
+app.post("/login", admitted, async (c) => {
 	const code = (await readForm(c)).get("code");
 	c.header("Cache-Control", "no-store");
 	const session = getCookie(c, SESSION, "host") ?? "";
@@ -1055,8 +1096,9 @@ app.get("/people", admin, async (c) => {
 			<h2>People</h2>
 			<p>
 				Only members of the allowed accounts below sign in, and each sees the repositories of the accounts they belong
-				to. The inbox, queue, and merge cards of a repository are its account's owners'; this deployment's admins also
-				manage the pages below.
+				to, beside the outside collaborators those accounts' repositories invite, whose <code>quest</code> works on
+				those repositories alone. The inbox, queue, and merge cards of a repository are its account's owners'; this
+				deployment's admins also manage the pages below.
 			</p>
 			<Tiles>
 				<Tile value={people.total} label={people.total === 1 ? "person signed in" : "people signed in"} />
@@ -1065,8 +1107,9 @@ app.get("/people", admin, async (c) => {
 			<p class="meta">Admins: {people.admins.join(", ")}</p>
 			<h2 class="mt-10">Accounts</h2>
 			<p>
-				Only members of these users and organizations sign in, and only the App's installations on them are indexed.
-				Removing one drops everything its installations indexed and signs out its members.
+				Only members of these users and organizations, and the outside collaborators their repositories invite, sign in,
+				and only the App's installations on them are indexed. Removing one drops everything its installations indexed
+				and signs out its members and collaborators.
 			</p>
 			<ul class="items">
 				{accounts.map((a) => (

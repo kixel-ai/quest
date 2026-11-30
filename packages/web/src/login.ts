@@ -1,4 +1,5 @@
-import { current } from "./auth";
+import { admits } from "./access";
+import { current, READ_AT } from "./auth";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import { parseLabel, revokeHash } from "./records";
 
@@ -118,7 +119,7 @@ export interface Approver {
  * Approves `code` for the person, replacing any code they approved before, until it is collected or expires. False when
  * it is not a code, another person approved the same one, or the session approving it ended meanwhile, as signing out
  * everywhere does, so it cannot be outrun by an approval already under way. Collecting it issues a token only while the
- * approver still belongs to an allowed account.
+ * approver still belongs to an allowed account or holds a grant on one of its repositories.
  */
 export async function approve(env: Env, approver: Approver, typed: unknown, now: number): Promise<boolean> {
 	const code = parseCode(typed);
@@ -163,26 +164,26 @@ export async function collect(env: Env, body: string, now: number): Promise<Coll
 		.bind(sealed.code, now)
 		.first<{ pending: number }>();
 	if (pending?.pending !== 0) return { status: 400, body: { error: "authorization_pending" } };
-	// The approver may have left every allowed account since approving: read again if stale, and keep their host's
-	// token as it was unless they still belong, so a lapse cannot sign a machine out.
+	// The approver may have left every allowed account, or lost their last grant, since approving: read again if stale,
+	// and keep their host's token as it was unless they still belong, so a lapse cannot sign a machine out.
 	const who = await env.DB.prepare(
-		`SELECT l.github_id, p.members_at FROM logins l JOIN people p ON p.github_id = l.github_id
+		`SELECT l.github_id, ${READ_AT} AS read_at FROM logins l JOIN people p ON p.github_id = l.github_id
 		WHERE l.user_code = ? AND l.expires_at > ?`,
 	)
 		.bind(sealed.code, now)
-		.first<{ github_id: number; members_at: number | null }>();
+		.first<{ github_id: number; read_at: number | null }>();
 	if (who === null) return { status: 400, body: { error: "authorization_pending" } };
-	await current(env, who.github_id, who.members_at, now);
+	await current(env, who.github_id, who.read_at, now);
 	const token = randomToken();
 	// One transaction: two machines asking with the same code at once issue one token.
 	const [, issued] = await env.DB.batch([
 		env.DB.prepare(
 			`DELETE FROM record_tokens WHERE github_id = ${approver} AND label = ?3
-			AND EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${approver})`,
+			AND ${admits(approver)}`,
 		).bind(sealed.code, now, sealed.label),
 		env.DB.prepare(
 			`INSERT INTO record_tokens (hash, github_id, label, created_at) SELECT ?4, ${approver}, ?3, ?2
-			WHERE ${approver} IS NOT NULL AND EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${approver})`,
+			WHERE ${approver} IS NOT NULL AND ${admits(approver)}`,
 		).bind(sealed.code, now, sealed.label, await sha256(token)),
 		// Kept when they had agreed already, so an upload under way still lands, and refused for a code sealed before they
 		// last turned it off, so an answer given before that cannot undo it.

@@ -5,6 +5,7 @@ import {
 	type QuotaResource,
 	type QuotaUpload,
 } from "@kixel-ai/quest-core/core";
+import { ELIGIBLE } from "./access";
 import { bearer } from "./records";
 import { RETENTION } from "./spend";
 import { Pager, Table } from "./ui/kit";
@@ -17,8 +18,11 @@ const HOUR = 60 * 60 * 1000;
 // A host keeps samples as old as quest/core accepts, so the Worker must keep them at least that long.
 if (RETENTION < QUOTA_AGE) throw new Error("spend.RETENTION is shorter than quest/core's QUOTA_AGE");
 
-/** What became of an upload: a 401 for a token never issued here, a 400 for a body that is refused as a whole. */
-export type Outcome = { status: 200; samples: number } | { status: 400 | 401; error: string };
+/**
+ * What became of an upload: a 401 for a token never issued here, a 403 for an outside collaborator's, and a 400 for a
+ * body that is refused as a whole.
+ */
+export type Outcome = { status: 200; samples: number } | { status: 400 | 401 | 403; error: string };
 
 /**
  * Stores the samples a host sent with its person's `authorization`: one row a person, host, resource, and clock hour of
@@ -28,6 +32,9 @@ export type Outcome = { status: 200; samples: number } | { status: 400 | 401; er
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
 	const sender = await bearer(env, authorization, now);
 	if (sender === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
+	// The factory's charts are members' hosts alone, never an outside collaborator's.
+	const member = await env.DB.prepare(`SELECT ${ELIGIBLE} AS member`).bind(sender.githubId).first<number>("member");
+	if (member !== 1) return { status: 403, error: "Only members of our organizations send quota samples." };
 	let upload: QuotaUpload;
 	try {
 		upload = parseQuota(JSON.parse(body), now);

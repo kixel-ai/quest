@@ -16,11 +16,11 @@ import {
 	type WatchPoll,
 } from "@kixel-ai/quest-core/core";
 import { GitHubDeadline, GitHubForge, type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-core/github";
-import { Access, holds } from "./access";
-import { doubted, reread, Unknown } from "./auth";
+import { Access, granted, holds } from "./access";
+import { doubted, MEMBERSHIP_GRACE, reread, SignedOut, Unknown, unsettled, userToken } from "./auth";
 import { base64url, fromBase64, sha256 } from "./crypto";
 import * as fanout from "./fanout";
-import type { Api } from "./github";
+import { Api } from "./github";
 import { installationClient } from "./installation";
 import { attributeWriters, type Bearer, bearer, type Written } from "./records";
 import * as repos from "./repos";
@@ -56,7 +56,7 @@ export type Source = "index" | "github";
 
 /**
  * What became of a request. A 401 is a token never issued here or since revoked, a 404 a repository not indexed here or
- * that its person cannot push to (or, for one a read reaches past it, read), a 429 a read refused by its person's
+ * that its person cannot read here (as a member, or an outside collaborator invited to it), a 429 a read refused by its person's
  * budget or the installation's reserve (except a watch from a cursor or point, which answers a later poll instead).
  */
 export type Outcome =
@@ -73,9 +73,9 @@ export function isRead(call: string): call is Read {
 }
 
 /**
- * `GET /forge`: the person `authorization`'s token names, and every GitHub repository here they can push to, the only
- * ones whose reads come here: a read draws on the App's GitHub limit, which only the people who work in a repository
- * spend, so anyone else's `quest` reads GitHub on their own. `quest` also posts only to what
+ * `GET /forge`: the person `authorization`'s token names, and every GitHub repository here they work in, as a member of
+ * its account or an outside collaborator invited to it, the only ones whose reads come here: a read draws on the App's
+ * GitHub limit, which only the people who work in a repository spend, so anyone else's `quest` reads GitHub on their own. `quest` also posts only to what
  * this names, and drops what it does not.
  */
 export async function info(
@@ -85,24 +85,30 @@ export async function info(
 ): Promise<{ status: 200; info: ForgeInfo } | { status: 401; error: string }> {
 	const asker = await bearer(env, authorization, now);
 	if (asker === null) return { status: 401, error: REFUSED };
-	const person = await env.DB.prepare("SELECT login, members_retry_at FROM people WHERE github_id = ?")
-		.bind(asker.githubId)
-		.first<{ login: string; members_retry_at: number | null }>();
+	const [found, unsure] = await env.DB.batch([
+		env.DB.prepare("SELECT login, members_retry_at FROM people WHERE github_id = ?").bind(asker.githubId),
+		unsettled(env, asker.githubId, now - MEMBERSHIP_GRACE),
+	]);
+	const person = (found?.results[0] ?? null) as { login: string; members_retry_at: number | null } | null;
 	// A token outlives no person: blocking one deletes their tokens.
 	if (person === null) return { status: 401, error: REFUSED };
 	const login = person.login;
 	// A listing missing an account GitHub could not confirm yet would have `quest` drop that account's queued records
-	// as unserved, so it is asked again once that account answers. One still on record lists as it stands. Both are
-	// read in one batch, so a row a concurrent read removes is never missing from the listing alone.
-	if (person.members_retry_at !== null) await reread(env, asker.githubId, now - 1, now);
-	const [doubt, listing] = await env.DB.batch([
+	// as unserved, so it is asked again once that account answers. One still on record lists as it stands. So does an
+	// account they are not a member of whose grants were not listed since MEMBERSHIP_GRACE, as by a Tokens object from
+	// before grants, when the rows that stood for them have lapsed. All are read in one batch, so a row a concurrent read
+	// removes is never missing from the listing alone.
+	if (person.members_retry_at !== null || (unsure?.results.length ?? 0) > 0)
+		await reread(env, asker.githubId, now - 1, now);
+	const [doubt, unlisted, listing] = await env.DB.batch([
 		doubted(env, asker.githubId),
+		unsettled(env, asker.githubId, now - MEMBERSHIP_GRACE),
 		env.DB.prepare(
-			`SELECT lower(r.owner || '/' || r.name) AS name FROM repositories r WHERE ${holds(Access.write)}
+			`SELECT lower(r.owner || '/' || r.name) AS name FROM repositories r WHERE ${granted(Access.read)}
 			ORDER BY name`,
 		).bind(asker.githubId),
 	]);
-	if ((doubt?.results.length ?? 0) > 0) throw new Unknown();
+	if ((doubt?.results.length ?? 0) > 0 || (unlisted?.results.length ?? 0) > 0) throw new Unknown();
 	const writable = (listing?.results ?? []) as { name: string }[];
 	return { status: 200, info: { login, repositories: writable.map((row) => row.name) } };
 }
@@ -122,26 +128,30 @@ export async function readable(env: Env, githubId: number, repository: Repositor
 /** A repository a read reaches: by name, or by GitHub id as a pagination link names one. */
 type Reached = Repository | { id: number };
 
-/**
- * `repository`'s row under any installation here, and whether the asker can read it and push to it; null when none
- * indexes it.
- */
-async function lookup(
-	env: Env,
-	githubId: number,
-	repository: Reached,
-): Promise<(Indexed & { visible: number; writable: number; private: number }) | null> {
+/** What {@link lookup} finds of a repository: its row, and what the asker may do there. */
+type Looked = Indexed & {
+	/** A member of its account reads it. */
+	visible: number;
+	/** A member of its account acts there, and spends its installation's limit. */
+	writable: number;
+	/** The asker's `quest` reads it here: a member, or an outside collaborator invited to it. */
+	served: number;
+	private: number;
+};
+
+/** `repository`'s row under any installation here, and what the asker may do there; null when none indexes it. */
+async function lookup(env: Env, githubId: number, repository: Reached): Promise<Looked | null> {
 	const [where, ...keys] =
 		"id" in repository
 			? ["r.id = ?2", repository.id]
 			: ["lower(r.owner) = lower(?2) AND lower(r.name) = lower(?3)", repository.owner, repository.repo];
 	return env.DB.prepare(
 		`SELECT r.id, r.installation_id AS installationId, r.private, ${VISIBLE} AS visible,
-			${holds(Access.write)} AS writable
+			${holds(Access.write)} AS writable, ${granted(Access.read)} AS served
 		FROM repositories r WHERE ${where} AND r.id > 0`,
 	)
 		.bind(githubId, ...keys)
-		.first<Indexed & { visible: number; writable: number; private: number }>();
+		.first<Looked>();
 }
 
 /**
@@ -152,7 +162,7 @@ const LISTING = 10 * 60 * 1000;
 
 /**
  * `POST /forge/<call>`: answers one read for `asker`, the person its token names (null for none), of a repository they
- * can push to, from the index, or else from GitHub through the repository's object, which shares what it reads among
+ * work in, as `GET /forge` lists them, from the index, or else from GitHub through the repository's object, which shares what it reads among
  * people.
  */
 export async function read(
@@ -171,10 +181,10 @@ export async function read(
 	}
 	const named = repository(call, request);
 	const target = await lookup(env, asker.githubId, named);
-	if (!target?.writable)
+	if (!target?.served)
 		return {
 			status: 404,
-			error: `Not indexed here, or its sender cannot push to it: ${named.owner}/${named.repo}. Read it from GitHub.`,
+			error: `Not indexed here, or its sender cannot read it here: ${named.owner}/${named.repo}. Read it from GitHub.`,
 		};
 
 	const indexed =
@@ -225,8 +235,8 @@ export interface Fallthrough {
 /**
  * Answers `read` from GitHub on the installation token through `shared`, charging its requests to the asker. Any other
  * repository the read reaches, such as a claim read's or a pull request's head fork, `guard` admits only as the person
- * could read it, and reads on the person's own token only where it is private under another installation they do not
- * push to. An answer any part of which was served from memory is as old as that part.
+ * could read it: on another installation's token only for a member of its account, and on the person's own token for
+ * an outside collaborator's repository under another installation. An answer any part of which was served from memory is as old as that part.
  */
 export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthrough): Promise<Outcome> {
 	const { call, request, target, now } = read;
@@ -355,9 +365,19 @@ function guard(
 	const decide = async (reached: Reached, path: string): Promise<Api | null | false> => {
 		const row = await lookup(env, reading.asker, reached);
 		if (row !== null) {
-			if (row.visible && row.installationId === target.installationId) return null;
+			if (row.served && row.installationId === target.installationId) return null;
 			// Another installation's limit is spent only for a member of its account, who may read and act there.
 			if (row.writable) return installationClient(env, row.installationId, now);
+			// An outside collaborator's other repository, as a fork they were also invited to, is read as GitHub answers
+			// them, on their own token and limit.
+			if (row.served) {
+				try {
+					return new Api(await userToken(env, reading.asker, now));
+				} catch (err) {
+					if (err instanceof SignedOut) return false;
+					throw err;
+				}
+			}
 			return false;
 		}
 		// Not yet indexed, it may still be the installation's own and private, so only a public one is read. Whether it

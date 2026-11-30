@@ -1,10 +1,13 @@
 import { ADMIN } from "./access";
-import { GitHubError } from "./github";
+import { expire } from "./auth";
+import { Api, GitHubError } from "./github";
 import { installationClient } from "./installation";
 import { charged, Refused } from "./spend";
 
 // Who belongs to an allowed account, as GitHub's organization memberships say, read with the account's installation
-// (which needs the App's `Members: read` permission, so a private member shows too).
+// (which needs the App's `Members: read` permission, so a private member shows too), and which repositories under an
+// account they are not a member of they were invited to as outside collaborators, read with their own token so it spends
+// their limit and works the same for a personal account, which has no members.
 
 /** A person's role in one allowed account, by its GitHub id. */
 export interface Membership {
@@ -12,11 +15,33 @@ export interface Membership {
 	role: "member" | typeof ADMIN;
 }
 
+/**
+ * An outside collaborator's access to one repository, by its GitHub id, under the allowed account GitHub listed it under:
+ * 1 to read, 2 to write.
+ */
+export interface Grant {
+	repositoryId: number;
+	accountId: number;
+	level: 1 | 2;
+}
+
 /** What reading a person's memberships found: each account GitHub answered for on its own, and each it could not. */
 export interface Read {
 	/** The accounts the person belongs to, with their role. */
 	found: Membership[];
-	/** The accounts GitHub could not say, as a refused `Members: read` permission cannot, by id. */
+	/** The repositories they were invited to under the allowed accounts they do not belong to, indexed or not. */
+	grants: Grant[];
+	/**
+	 * The accounts whose grants GitHub could not list, by id, whose rows stand meanwhile. Apart from `failed`, so a
+	 * membership GitHub did answer for, a removal included, takes effect whatever the person's own token did.
+	 */
+	grantsFailed: { accountId: number; error: unknown }[];
+	/**
+	 * The allowed accounts they are not a member of whose grants were listed in full, none included, by id: each that is
+	 * not in `found` or `grantsFailed`.
+	 */
+	grantsListed: number[];
+	/** The accounts GitHub could not say about membership, as a refused `Members: read` permission cannot, by id. */
 	failed: { accountId: number; error: unknown }[];
 	/** Every account with an installation that answered, member or not, by id. */
 	answered: number[];
@@ -27,9 +52,93 @@ export interface Read {
 /**
  * The person's membership in each allowed account: an organization's active members and owners, and the person whose
  * own account it is, as its owner. Each account is settled on its own, so one that cannot be read leaves the others'
- * answers standing. Empty for no one this site serves.
+ * answers standing. With the person's GitHub `token`, also their grants under each allowed account they are not a
+ * member of; with none, as for someone whose sign-in here lapsed, they hold none. Empty for no one this site serves.
  */
-export async function lookup(env: Env, user: { id: number; login: string }, now: number, review?: true): Promise<Read> {
+export async function lookup(
+	env: Env,
+	user: { id: number; login: string },
+	now: number,
+	token: () => Promise<string | null>,
+	review?: true,
+): Promise<Read> {
+	const read = await memberships(env, user, now, review);
+	await grants(env, read, token);
+	return read;
+}
+
+/** Fills in {@link lookup}'s grants, under each allowed account `read` did not find the person a member of. */
+async function grants(env: Env, read: Read, token: () => Promise<string | null>): Promise<void> {
+	const { results } = await env.DB.prepare(
+		"SELECT github_id FROM accounts WHERE github_id NOT IN (SELECT value FROM json_each(?1))",
+	)
+		.bind(JSON.stringify(read.found.map((m) => m.accountId)))
+		.all<{ github_id: number }>();
+	const wanted = new Set(results.map((row) => row.github_id));
+	await list(read, wanted, token);
+	const failed = new Set(read.grantsFailed.map((f) => f.accountId));
+	read.grantsListed = [...wanted].filter((id) => !failed.has(id));
+}
+
+/**
+ * Lists the person's grants in each of the App's installations GitHub says they reach on a `wanted` account, every
+ * repository it lists there, as GitHub says it.
+ */
+async function list(read: Read, wanted: Set<number>, token: () => Promise<string | null>): Promise<void> {
+	if (wanted.size === 0) return;
+	const failed = (accountId: number, error: unknown) => read.grantsFailed.push({ accountId, error });
+	let api: Api;
+	let reached: { id: number; account: { id: number } }[];
+	try {
+		const held = await token();
+		if (held === null) return;
+		api = new Api(held);
+		// Only the installations they reach, so a person costs one request plus one per installation they can see.
+		const listed = await api.all<{ id: number; account: { id: number } }>(
+			"/user/installations?per_page=100",
+			"installations",
+		);
+		reached = listed.items.filter((i) => wanted.has(i.account.id));
+	} catch (err) {
+		// GitHub refusing a token that has not expired means the person revoked the App, so they hold nothing here until
+		// they sign in again; anything else leaves every grant unknown.
+		if (err instanceof GitHubError && err.status === 401) return;
+		for (const accountId of wanted) failed(accountId, err);
+		return;
+	}
+	await Promise.all(
+		reached.map(async (installation) => {
+			try {
+				const path = `/user/installations/${installation.id}/repositories?per_page=100`;
+				const listed = (await api.all<{ id: number; permissions?: Permissions }>(path, "repositories")).items;
+				for (const repo of listed)
+					read.grants.push({
+						repositoryId: repo.id,
+						accountId: installation.account.id,
+						level: level(repo.permissions),
+					});
+			} catch (err) {
+				// A 404 is an installation they reach nothing in; anything else leaves their grants there unknown.
+				if (!(err instanceof GitHubError && err.status === 404)) failed(installation.account.id, err);
+			}
+		}),
+	);
+}
+
+/** What GitHub says a person may do in a repository it lists to them. */
+interface Permissions {
+	admin?: boolean;
+	maintain?: boolean;
+	push?: boolean;
+}
+
+/** A collaborator's level: write for GitHub's write, maintain, and admin roles, read for read and triage. */
+function level(permissions: Permissions | undefined): 1 | 2 {
+	return permissions?.push || permissions?.maintain || permissions?.admin ? 2 : 1;
+}
+
+/** {@link lookup}'s memberships alone, read with each account's installation. */
+async function memberships(env: Env, user: { id: number; login: string }, now: number, review?: true): Promise<Read> {
 	const { results } = await env.DB.prepare(
 		`SELECT a.github_id, a.login, (SELECT MIN(i.id) FROM installations i WHERE i.account_id = a.github_id) AS installation
 		FROM accounts a`,
@@ -94,15 +203,18 @@ export async function lookup(env: Env, user: { id: number; login: string }, now:
 				if (result.value !== null) found.push(result.value);
 			}
 		}
-		return { found, failed, answered, login };
+		return { found, grants: [], grantsFailed: [], grantsListed: [], failed, answered, login };
 	});
 }
 
 /**
  * The statements recording what a read found: each account it answered for is made exactly what it said, confirmed now,
  * and an account it could not read keeps its row and when it was confirmed. Only once every account answered is the read
- * current; otherwise the next attempt waits until `retryAt`, and the accounts it did read are kept, tagged with `retryAt`, to
- * say which stand in doubt meanwhile. A null `retryAt` keeps that backoff untouched. An account no longer allowed holds no one.
+ * current; otherwise the next attempt waits until `retryAt`, the accounts it did read are kept, tagged with `retryAt`, to
+ * say which stand in doubt meanwhile, and whatever GitHub last confirmed more than `MEMBERSHIP_GRACE` ago ends. A null
+ * `retryAt` keeps that backoff untouched. An account no longer allowed holds no one. Grants follow the same rule, by the
+ * account GitHub listed them under, each account's listing stamped on its own, so neither read's failure holds back what
+ * the other said.
  */
 export function record(
 	env: Env,
@@ -112,6 +224,7 @@ export function record(
 	retryAt: number | null,
 ): D1PreparedStatement[] {
 	const failed = JSON.stringify(read.failed.map((f) => f.accountId));
+	const grantsFailed = JSON.stringify(read.grantsFailed.map((f) => f.accountId));
 	return [
 		env.DB.prepare(
 			`DELETE FROM org_memberships WHERE github_id = ?1 AND (account_id NOT IN (SELECT value FROM json_each(?2))
@@ -125,11 +238,36 @@ export function record(
 				ON CONFLICT (github_id, account_id) DO UPDATE SET role = ?3, checked_at = ?4`,
 			).bind(githubId, m.accountId, m.role, now),
 		),
+		// Grants under an account whose grants it could not list stand, as its memberships do, and so does when they were
+		// last listed there; the rest are made what it found. An account they belong to now is listed no more, so it
+		// loses its stamp, and one they just left has none until its grants are listed. Only under an account still
+		// allowed, so a read that raced its removal restores nothing.
+		env.DB.prepare(
+			"DELETE FROM repo_grants WHERE github_id = ?1 AND account_id NOT IN (SELECT value FROM json_each(?2))",
+		).bind(githubId, grantsFailed),
+		...read.grants.map((g) =>
+			env.DB.prepare(
+				`INSERT INTO repo_grants (github_id, repository_id, account_id, level, checked_at)
+				SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM accounts WHERE github_id = ?3)
+				ON CONFLICT (github_id, repository_id) DO UPDATE SET account_id = ?3, level = ?4, checked_at = ?5`,
+			).bind(githubId, g.repositoryId, g.accountId, g.level, now),
+		),
+		env.DB.prepare(
+			"DELETE FROM account_reads WHERE github_id = ?1 AND account_id NOT IN (SELECT value FROM json_each(?2))",
+		).bind(githubId, grantsFailed),
+		...read.grantsListed.map((accountId) =>
+			env.DB.prepare(
+				`INSERT INTO account_reads (github_id, account_id, grants_at) SELECT ?1, ?2, ?3
+				WHERE EXISTS (SELECT 1 FROM accounts WHERE github_id = ?2)
+				ON CONFLICT (github_id, account_id) DO UPDATE SET grants_at = ?3`,
+			).bind(githubId, accountId, now),
+		),
 		env.DB.prepare(
 			`UPDATE people SET login = coalesce(?2, login),
 				members_at = CASE WHEN ?3 = 0 THEN ?4 ELSE members_at END,
-				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
-				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?6, members_answered) END
+				grants_at = CASE WHEN ?7 = 0 THEN ?4 ELSE grants_at END,
+				members_retry_at = CASE WHEN ?3 + ?7 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
+				members_answered = CASE WHEN ?3 + ?7 = 0 THEN NULL ELSE coalesce(?6, members_answered) END
 			WHERE github_id = ?1`,
 		).bind(
 			githubId,
@@ -138,6 +276,8 @@ export function record(
 			now,
 			retryAt,
 			retryAt === null ? null : JSON.stringify({ retry: retryAt, accounts: read.answered }),
+			read.grantsFailed.length,
 		),
+		...(read.failed.length + read.grantsFailed.length > 0 ? expire(env, githubId, now) : []),
 	];
 }

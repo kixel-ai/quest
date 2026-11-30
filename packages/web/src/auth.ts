@@ -1,4 +1,4 @@
-import { Access, ELIGIBLE, holds } from "./access";
+import { Access, ADMITTED, ELIGIBLE, holds } from "./access";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import type * as github from "./github";
 import type { ReviewMembership, Tokens } from "./tokens";
@@ -26,6 +26,14 @@ export interface ReviewCheck {
 	result?: ReviewMembership | null;
 }
 
+/**
+ * When what person `p` may do was last read in full, membership and grants alike, epoch ms; null until both have been.
+ * `members_at` alone is not enough: a Worker or Tokens object from before grants advances it without reading them. When
+ * to read again, never whether a listing is whole, which each account says on its own ({@link unsettled}).
+ */
+export const READ_AT =
+	"(CASE WHEN p.members_at IS NULL OR p.grants_at IS NULL THEN NULL ELSE min(p.members_at, p.grants_at) END)";
+
 /** The stored App, with its OAuth credentials opened. */
 export interface App extends github.Client {
 	seedHash: string | null;
@@ -37,6 +45,11 @@ export interface Person {
 	login: string;
 	/** Runs this deployment: its People and Repositories pages. */
 	admin: boolean;
+	/**
+	 * Belongs to an allowed account, which every page asks but the few an outside collaborator, admitted on their grants
+	 * alone, also gets.
+	 */
+	member: boolean;
 	/** The repositories of the accounts they own, whose inbox, queue, and merge cards are theirs. */
 	maintains: ReadonlySet<number>;
 }
@@ -118,22 +131,24 @@ export async function people(env: Env): Promise<{ total: number; admins: string[
 }
 
 /**
- * The person with this GitHub id, with the repositories they maintain as last read; null for one never signed in or in
- * no allowed account.
+ * The person with this GitHub id, with the repositories they maintain as last read; null for one never signed in, or in
+ * no allowed account and invited to no repository here.
  */
 export async function person(env: Env, githubId: number): Promise<Person | null> {
 	const row = await env.DB.prepare(
-		`SELECT github_id, login, admin, (SELECT json_group_array(r.id) FROM repositories r
+		`SELECT github_id, login, admin, ${ELIGIBLE} AS member, (SELECT json_group_array(r.id) FROM repositories r
 			WHERE ${holds(Access.maintain)}) AS maintains
-		FROM people WHERE github_id = ?1 AND ${ELIGIBLE}`,
+		FROM people WHERE github_id = ?1 AND ${ADMITTED}`,
 	)
 		.bind(githubId)
-		.first<{ github_id: number; login: string; admin: number; maintains: string }>();
+		.first<{ github_id: number; login: string; admin: number; member: number; maintains: string }>();
 	return (
 		row && {
 			githubId: row.github_id,
 			login: row.login,
-			admin: row.admin === 1,
+			// Running this deployment is a member's alone.
+			admin: row.admin === 1 && row.member === 1,
+			member: row.member === 1,
 			maintains: new Set(JSON.parse(row.maintains) as number[]),
 		}
 	);
@@ -193,22 +208,22 @@ export async function startSession(env: Env, githubId: number, now: number): Pro
 
 /**
  * The person a session cookie belongs to, while they still hold a token that can be refreshed, with their membership
- * read again first when it is stale; null once they belong to no allowed account.
+ * read again first when it is stale; null once they belong to no allowed account and hold no grant.
  */
 export async function sessionPerson(env: Env, cookie: string, now: number): Promise<Person | null> {
 	const find = async () =>
 		env.DB.prepare(
-			`SELECT p.github_id, p.members_at FROM sessions s
+			`SELECT p.github_id, ${READ_AT} AS read_at FROM sessions s
 			JOIN people p ON p.github_id = s.github_id
 			JOIN tokens t ON t.github_id = s.github_id
 			WHERE s.id_hash = ?1 AND s.created_at > ?2 - ?3 AND (t.refresh_expires_at IS NULL OR t.refresh_expires_at > ?2)`,
 		)
 			.bind(await sha256(cookie), now, SESSION_AGE)
-			.first<{ github_id: number; members_at: number | null }>();
+			.first<{ github_id: number; read_at: number | null }>();
 	const row = await find();
 	if (!row) return null;
 	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile.
-	if ((await current(env, row.github_id, row.members_at, now)) && !(await find())) return null;
+	if ((await current(env, row.github_id, row.read_at, now)) && !(await find())) return null;
 	return person(env, row.github_id);
 }
 
@@ -233,19 +248,19 @@ export function readable(env: Env, githubId: number, now: number): Promise<void>
 }
 
 /**
- * Reads the person's membership again when `membersAt`, when it was last read in full, is older than {@link ACCESS_AGE}.
- * A failed read is tried again after {@link ACCESS_RETRY}, so a GitHub outage costs one attempt per person a minute,
- * never one per request. True when it tried.
+ * Reads the person's membership and grants again when `readAt`, when both were last read in full ({@link READ_AT}), is
+ * older than {@link ACCESS_AGE}. A failed read is tried again after {@link ACCESS_RETRY}, so a GitHub outage costs one
+ * attempt per person a minute, never one per request. True when it tried.
  */
 export async function current(
 	env: Env,
 	githubId: number,
-	membersAt: number | null,
+	readAt: number | null,
 	now: number,
 	review?: ReviewCheck,
 ): Promise<boolean> {
-	if (membersAt !== null && membersAt > now - ACCESS_AGE) return false;
-	await reread(env, githubId, review ? now - 1 : now - ACCESS_AGE, now, [], review);
+	if (readAt !== null && readAt > now - ACCESS_AGE) return false;
+	await reread(env, githubId, review ? now - 1 : now - ACCESS_AGE, now, [], Access.read, review);
 	return true;
 }
 
@@ -253,7 +268,9 @@ export async function current(
  * Reads the person's membership again unless a read since `after` already did, for a step that must not act on one up to
  * {@link ACCESS_AGE} old. A failed read keeps what was last read until {@link MEMBERSHIP_GRACE} passes. True when the
  * membership now stands on a read since `after`, so a step that needs one can refuse on false. Given the
- * `repositories` the step is about, a read of just their accounts since `after` is enough.
+ * `repositories` the step is about, it is enough that each has, since `after`, its account's membership confirmed or,
+ * below `level` maintain, the person's grant of at least `level` on it: a step that writes never stands on a fresh read
+ * grant beside a stale membership, nor one that maintains on any grant.
  */
 export async function reread(
 	env: Env,
@@ -261,6 +278,7 @@ export async function reread(
 	after: number,
 	now: number,
 	repositories: number[] = [],
+	level: Access = Access.read,
 	review?: ReviewCheck,
 ): Promise<boolean> {
 	if (review) {
@@ -283,15 +301,18 @@ export async function reread(
 		}
 	}
 	const refreshed = review?.result;
-	const at = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
+	const at = await env.DB.prepare(`SELECT ${READ_AT} AS read_at FROM people p WHERE github_id = ?`)
 		.bind(githubId)
-		.first<number | null>("members_at");
+		.first<number | null>("read_at");
 	if (at !== null && at > after) return true;
 	if (repositories.length === 0) {
 		if (!refreshed?.refused.length) return false;
-		// A bearer needs one confirmed membership, regardless of which other accounts could be read.
+		// A bearer needs one confirmed membership or grant, regardless of which other accounts could be read.
 		const eligible = await env.DB.prepare(
-			"SELECT 1 FROM org_memberships WHERE github_id = ? AND checked_at > ? LIMIT 1",
+			`SELECT 1 FROM org_memberships WHERE github_id = ?1 AND checked_at > ?2
+			UNION ALL SELECT 1 FROM repo_grants g JOIN repositories r ON r.id = g.repository_id
+				WHERE g.github_id = ?1 AND g.checked_at > ?2
+			LIMIT 1`,
 		)
 			.bind(githubId, after)
 			.first();
@@ -299,15 +320,18 @@ export async function reread(
 		return true;
 	}
 	// An account GitHub could not answer for holds the step up only if it is one the step depends on: it stands when each
-	// account that owns one of `repositories` was confirmed since `after`, whatever another account's read did.
+	// of `repositories` has its account's membership, or below `level` maintain the person's grant of at least `level` on
+	// it, confirmed since `after`, whatever another account's read did.
 	const { results: unconfirmed } = await env.DB.prepare(
-		`SELECT a.account_id FROM (SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
-			WHERE r.id IN (SELECT value FROM json_each(?1)) AND r.id > 0) a
-		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.account_id
-			AND m.checked_at > ?3)
-		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.account_id)`,
+		`SELECT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
+		WHERE r.id IN (SELECT value FROM json_each(?1)) AND r.id > 0
+			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = i.account_id
+				AND m.checked_at > ?3)
+			AND NOT EXISTS (SELECT 1 FROM repo_grants g WHERE g.github_id = ?2 AND g.repository_id = r.id
+				AND g.checked_at > ?3 AND g.level >= ?4 AND ?4 < ${Access.maintain})
+			AND NOT EXISTS (SELECT 1 FROM json_each(?5) answered WHERE answered.value = i.account_id)`,
 	)
-		.bind(JSON.stringify(repositories), githubId, after, JSON.stringify(refreshed?.answered ?? []))
+		.bind(JSON.stringify(repositories), githubId, after, level, JSON.stringify(refreshed?.answered ?? []))
 		.all<{ account_id: number | null }>();
 	const waits = refreshed?.refused.filter(({ accountId }) => unconfirmed.some((row) => row.account_id === accountId));
 	if (waits?.length) throw new Unknown(Math.max(...waits.map(({ retryAfter }) => retryAfter)));
@@ -332,15 +356,28 @@ export function doubted(env: Env, githubId: number): D1PreparedStatement {
 }
 
 /**
- * The statements recording that a read of the person's membership failed, ending a membership GitHub last confirmed
- * more than {@link MEMBERSHIP_GRACE} ago. An ordinary failure waits {@link ACCESS_RETRY} before the next read.
+ * The statement finding whether an installed allowed account may have granted the person a repository no row says: one
+ * they hold no membership row in whose grants were not listed in full since `since`. A row when so. The same accounts
+ * `lookup` in src/members.ts lists grants under, so an account it never lists is never unsettled.
+ */
+export function unsettled(env: Env, githubId: number, since: number): D1PreparedStatement {
+	return env.DB.prepare(
+		`SELECT 1 FROM accounts a
+		WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id AND i.id > 0)
+			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?1 AND m.account_id = a.github_id)
+			AND NOT EXISTS (SELECT 1 FROM account_reads r WHERE r.github_id = ?1 AND r.account_id = a.github_id
+				AND r.grants_at > ?2)
+		LIMIT 1`,
+	).bind(githubId, since);
+}
+
+/**
+ * The statements recording that a read of the person's membership failed, ending what GitHub last confirmed more than
+ * {@link MEMBERSHIP_GRACE} ago, as {@link expire} says. An ordinary failure waits {@link ACCESS_RETRY} before the next read.
  */
 export function lapse(env: Env, githubId: number, now: number, backoff = true): D1PreparedStatement[] {
 	return [
-		env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND checked_at <= ?").bind(
-			githubId,
-			now - MEMBERSHIP_GRACE,
-		),
+		...expire(env, githubId, now),
 		...(backoff
 			? [
 					env.DB.prepare("UPDATE people SET members_retry_at = ? WHERE github_id = ?").bind(
@@ -349,6 +386,20 @@ export function lapse(env: Env, githubId: number, now: number, backoff = true): 
 					),
 				]
 			: []),
+	];
+}
+
+/** The statements ending the person's memberships and grants GitHub last confirmed more than {@link MEMBERSHIP_GRACE} ago. */
+export function expire(env: Env, githubId: number, now: number): D1PreparedStatement[] {
+	return [
+		env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND checked_at <= ?").bind(
+			githubId,
+			now - MEMBERSHIP_GRACE,
+		),
+		env.DB.prepare("DELETE FROM repo_grants WHERE github_id = ? AND checked_at <= ?").bind(
+			githubId,
+			now - MEMBERSHIP_GRACE,
+		),
 	];
 }
 

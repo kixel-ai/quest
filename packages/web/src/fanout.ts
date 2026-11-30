@@ -43,10 +43,10 @@ export async function repositories(
 /**
  * Each repository's part, read from its index in parallel, in `list`'s order; any one failing fails the whole.
  */
-export async function each<T>(
+export async function each<T, R extends Repository = Repository>(
 	env: Env,
-	list: Repository[],
-	read: (db: Db, repo: Repository) => Promise<T>,
+	list: R[],
+	read: (db: Db, repo: R) => Promise<T>,
 ): Promise<T[]> {
 	const parts = await Promise.all(list.map((repo) => timing.measured(() => read(index(env, repo.id), repo))));
 	for (const [i, repo] of list.entries()) timing.repository(`${repo.owner}/${repo.name}`, parts[i]?.ms ?? 0);

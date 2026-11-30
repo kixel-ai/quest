@@ -198,7 +198,7 @@ beforeAll(async () => {
 		),
 		...[MEMBER, OUTSIDER].map((id) =>
 			env.DB.prepare(
-				"INSERT INTO people (github_id, login, added_at, members_at, members_retry_at) VALUES (?1, ?2, 0, ?3, 0)",
+				"INSERT INTO people (github_id, login, added_at, members_at, grants_at, members_retry_at) VALUES (?1, ?2, 0, ?3, ?3, 0)",
 			).bind(id, `person${id}`, NOW),
 		),
 		// The member belongs to moq-dev, which holds the private repository; the outsider only to kixel-ai, which holds none.
@@ -438,7 +438,7 @@ describe("reads", () => {
 		const [id, token] = [3, "former-member-token"];
 		await env.DB.batch([
 			env.DB.prepare(
-				"INSERT INTO people (github_id, login, added_at, members_at, members_retry_at) VALUES (?1, 'person3', 0, ?2, 0)",
+				"INSERT INTO people (github_id, login, added_at, members_at, grants_at, members_retry_at) VALUES (?1, 'person3', 0, ?2, ?2, 0)",
 			).bind(id, NOW),
 			env.DB.prepare(
 				"INSERT INTO org_memberships (github_id, account_id, role, checked_at) VALUES (?, ?, 'member', ?)",
@@ -450,7 +450,11 @@ describe("reads", () => {
 		]);
 		const ask = () => SELF.fetch(`${CACHE}/private/nix-cache-info`, { headers: { Authorization: basic(token) } });
 		expect((await ask()).status).toBe(200);
-		await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(id).run();
+		// As a read that found they left and were invited nowhere records it.
+		await env.DB.batch([
+			env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(id),
+			env.DB.prepare("INSERT OR REPLACE INTO account_reads SELECT ?1, github_id, ?2 FROM accounts").bind(id, NOW),
+		]);
 		expect((await ask()).status).toBe(401);
 	});
 });

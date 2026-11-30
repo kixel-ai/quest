@@ -21,7 +21,7 @@ Decided 2026-11-29 (maintainer, `/quest-plan` operator audit after dropping the 
 
 Design and safety notes:
 
-- **Strict org authorization for both installation and OAuth requests:** require a valid org-scoped `quest login` bearer token (internal only) and resolve and authorize every target repository (including GraphQL node-ID queries via known repo/node mapping or pre-resolution) against the caller's verified org memberships BEFORE proxying reads or writes with either credential. Refuse or bypass the proxy cleanly when target scope cannot be established, so an operator with outside-collaborator access to another org's repo never reaches it through the proxy.
+- **Strict org authorization for both installation and OAuth requests:** require a valid `quest login` bearer token (a member's, or an outside collaborator's, whose grants `repo_grants` holds) and resolve and authorize every target repository (including GraphQL node-ID queries via known repo/node mapping or pre-resolution) against the caller's verified org memberships or repository grants BEFORE proxying reads or writes with either credential. Refuse or bypass the proxy cleanly when target scope cannot be established, so an operator with outside-collaborator access to another org's repo never reaches it through the proxy.
 - **Credential-scoped caching and viewer-independent allowlist:**
   - Use the installation token ONLY for an explicit allowlist of viewer-independent reads while `src/spend.ts` shows reserve headroom (falling back cleanly to the caller's OAuth token when low, aligning with `kixel-ai/quest`'s `forge-spent-reads`).
   - Always send viewer-dependent reads (`gh repo view --json viewerPermission`, `GET /rate_limit`, `/user*`, user-scoped GraphQL) on the caller's own credential.

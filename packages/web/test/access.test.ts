@@ -1,6 +1,9 @@
 import { applyD1Migrations, env, SELF } from "cloudflare:test";
+import { REVIEW_MARK } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { Access } from "../src/access";
 import * as auth from "../src/auth";
+import { seal } from "../src/crypto";
 import * as login from "../src/login";
 import * as members from "../src/members";
 import { disallow } from "../src/repos";
@@ -10,11 +13,14 @@ import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { issue } from "./issue";
 import { expectRebuilt, resetRaw, viewsOf } from "./raw";
+import { reviewRun } from "./review-run";
 import { elapse } from "./runs";
 
 // Who may read, post, and spend the App's quota, checked against a model of the rules written apart from the code:
-// members of an allowed account read and act on its repositories, its owners maintain them, and everyone else, signed
-// in or not, gets nothing, through every surface a person or their `quest` reaches.
+// members of an allowed account read and act on its repositories, its owners maintain them, an outside collaborator's
+// `quest` reads and posts their own records on the repositories they were invited to and nothing else, writing only
+// where GitHub lets them push, and everyone else, signed in or not, gets nothing, through every surface a person or
+// their `quest` reaches.
 
 const KIXEL_AI = 355263551;
 const MOQ_DEV = 248218914;
@@ -31,18 +37,55 @@ const NAMES: Record<number, string> = {
 
 /**
  * The people: `owner` owns moq-dev, `member` belongs to it, `other` belongs to kixel-ai alone, and `outsider` belongs to
- * neither, though they run this deployment.
+ * neither, though they run this deployment. The outside collaborators belong to neither: `reader` was invited to read
+ * moq-dev/open and to triage kixel-ai/internal, and `writer` to write moq-dev/closed and to administer kixel-ai/internal.
+ * `mixed` belongs to moq-dev and was invited to write kixel-ai/internal.
  */
-const ROLES = ["owner", "member", "other", "outsider"] as const;
+const ROLES = ["owner", "member", "other", "outsider", "reader", "writer", "mixed"] as const;
 type Role = (typeof ROLES)[number];
-const IDS: Record<Role | "stranger", number> = { owner: 1, member: 2, other: 3, outsider: 4, stranger: 6 };
+const IDS: Record<Role | "stranger", number> = {
+	owner: 1,
+	member: 2,
+	other: 3,
+	outsider: 4,
+	stranger: 6,
+	reader: 7,
+	writer: 8,
+	mixed: 9,
+};
+/** Each outside collaborator's GitHub role on the repositories they were invited to. */
+const INVITED: Partial<Record<Role, Map<number, "read" | "triage" | "write" | "maintain" | "admin">>> = {
+	reader: new Map([
+		[OPEN, "read"],
+		[INTERNAL, "triage"],
+	]),
+	writer: new Map([
+		[CLOSED, "write"],
+		[INTERNAL, "admin"],
+	]),
+	mixed: new Map([[INTERNAL, "write"]]),
+};
+/** Who belongs to an allowed account, so sees member pages at all. */
+const MEMBERS: readonly (Role | "signed-out")[] = ["owner", "member", "other", "mixed"];
 
-/** The rules: which repositories each person reads and acts on, and which they maintain. */
+/**
+ * The rules: which repositories each person reads on this site's pages, which their `quest` reads and posts their own
+ * records on, where they write (breakages, and reviews that count), and which they maintain. A grant never reaches a
+ * page, and never maintains.
+ */
 function may(role: Role | "signed-out", repository: number) {
 	const org = repository === INTERNAL ? "kixel-ai" : "moq-dev";
-	const read =
-		((role === "owner" || role === "member") && org === "moq-dev") || (role === "other" && org === "kixel-ai");
-	return { read, write: read, maintain: role === "owner" && org === "moq-dev" };
+	const member =
+		((role === "owner" || role === "member" || role === "mixed") && org === "moq-dev") ||
+		(role === "other" && org === "kixel-ai");
+	const invited = role === "signed-out" ? undefined : INVITED[role]?.get(repository);
+	const pushes = invited === "write" || invited === "maintain" || invited === "admin";
+	return {
+		read: member,
+		served: member || invited !== undefined,
+		write: member || pushes,
+		maintain: role === "owner" && org === "moq-dev",
+	};
 }
 
 const TREE = {
@@ -83,6 +126,9 @@ function post(path: string, body: unknown, token?: string): Promise<Response> {
 		headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
 	});
 }
+
+/** No GitHub token to read grants with, for a lookup of memberships alone. */
+const NONE = async () => null;
 
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 
@@ -164,6 +210,8 @@ beforeEach(async () => {
 			"sessions",
 			"tokens",
 			"org_memberships",
+			"repo_grants",
+			"account_reads",
 			"record_tokens",
 			"session_records",
 			"session_owners",
@@ -205,9 +253,11 @@ beforeEach(async () => {
 		["owner", "moq-dev", "admin"],
 		["member", "moq-dev", "member"],
 		["other", "kixel-ai", "member"],
+		["mixed", "moq-dev", "member"],
 	] as const)
 		github.memberships.set(`${org}/${who}`, role);
-	for (const who of ["owner", "member", "other", "outsider", "stranger"])
+	for (const [who, invited] of Object.entries(INVITED)) github.collaborators.set(who, new Map(invited));
+	for (const who of [...ROLES, "stranger"])
 		for (const org of ["moq-dev", "kixel-ai"])
 			if (!github.memberships.has(`${org}/${who}`)) github.memberships.set(`${org}/${who}`, "none");
 	github.installations.set(30, { account: "moq-dev", repositories: new Set([OPEN, CLOSED]), suspended: false });
@@ -221,7 +271,10 @@ beforeEach(async () => {
 		const browser = new Browser();
 		// An outsider is refused at sign-in, so only their row, as one from before this site was internal, is made.
 		if (role === "outsider") await auth.join(env, { id: IDS.outsider, login: role }, NOW);
-		else expect((await browser.signIn(github, role)).headers.get("Location")).toBe("/");
+		else {
+			const res = await browser.signIn(github, role);
+			expect(res.headers.get("Location"), `${role}: ${res.status} ${await res.clone().text()}`).toBe("/");
+		}
 		browsers.set(role, browser);
 		tokens.set(role, await issue(IDS[role], "host", NOW));
 	}
@@ -247,29 +300,45 @@ describe.each([OPEN, CLOSED, INTERNAL])("repository %s", (repository) => {
 	const name = NAMES[repository] ?? "";
 
 	test.each(["signed-out", ...ROLES] as const)("%s reads its pages as their accounts allow", async (role) => {
-		const { read, maintain } = may(role, repository);
+		const { read, served, maintain } = may(role, repository);
 		const visitor = browser(role);
-		// Signed out, and signed in as someone who belongs to no allowed account, are sent to sign in.
+		const member = MEMBERS.includes(role);
+		const collaborator = role === "reader" || role === "writer";
+		// Signed out, and signed in as someone who belongs to no allowed account, are sent to sign in; an outside
+		// collaborator is sent to their own repositories.
 		const list = await visitor.fetch(`/list?kind=quest&state=waiting&repo=${name}`);
-		expect(list.status).toBe(read ? 200 : role === "member" || role === "owner" || role === "other" ? 404 : 302);
-		if (read) expect((await visitor.page("/")).includes(name)).toBe(true);
+		expect(list.status).toBe(read ? 200 : member ? 404 : 302);
+		if (collaborator) expect(list.headers.get("Location")).toBe("/grants");
+		if (member) expect((await visitor.page("/")).includes(name)).toBe(read);
 		// The inbox, its prompts, and the queue are an owner's.
 		const inbox = await visitor.fetch(`/inbox?repo=${name}`);
-		expect(inbox.status).toBe(role === "signed-out" || role === "outsider" ? 302 : maintain ? 200 : 404);
+		expect(inbox.status).toBe(member ? (maintain ? 200 : 404) : 302);
 		if (maintain) expect(await inbox.text()).toContain("pick a name");
+		// Anyone's own page lists what they were invited to, a member's too, as their member pages never do.
+		const grants = await visitor.fetch("/grants");
+		if (collaborator || member) {
+			expect(grants.status).toBe(200);
+			expect((await grants.text()).includes(name)).toBe(served && !read);
+		} else expect(grants.status).toBe(302);
 	});
 
-	test.each(ROLES)("%s's quest spends the App's quota only where their account is", async (role) => {
-		const { write } = may(role, repository);
+	test.each(ROLES)("%s's quest spends the App's quota only where they work", async (role) => {
+		const { served, read } = may(role, repository);
 		const info = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token(role)}` } });
 		if (role === "outsider") return expect(info.status).toBe(401);
 		expect(info.status).toBe(200);
-		expect(((await info.json()) as { repositories: string[] }).repositories.includes(name)).toBe(write);
+		expect(((await info.json()) as { repositories: string[] }).repositories.includes(name)).toBe(served);
 		const [owner, repo] = name.split("/");
 		const status = await post("/forge/status", { pull: { owner, repo, number: 1 } }, token(role));
-		expect(status.status, await status.clone().text()).toBe(write ? 200 : 404);
+		expect(status.status, await status.clone().text()).toBe(served ? 200 : 404);
+		// A review finds its pull request through the same reads.
+		const pulls = await post("/forge/pulls", { repository: { owner, repo } }, token(role));
+		expect(pulls.status, await pulls.clone().text()).toBe(served ? 200 : 404);
+		// Who wrote a pull request, with what each session cost, is a member's to read.
+		const writers = await post("/forge/writers", { pull: { owner, repo, number: 1 } }, token(role));
+		expect(writers.status).toBe(read ? 200 : 404);
 		// A refusal reads as one for a repository not indexed at all, so it tells no one a private one exists.
-		if (!write) {
+		if (!served) {
 			const missing = { owner: "moq-dev", repo: "missing", number: 1 };
 			const unread = await post("/forge/status", { pull: missing }, token(role));
 			const blank = async (res: Response, named: string) => (await res.text()).replace(named, "?");
@@ -277,8 +346,8 @@ describe.each([OPEN, CLOSED, INTERNAL])("repository %s", (repository) => {
 		}
 	});
 
-	test.each(ROLES)("%s posts sessions and breakages only into their accounts' repositories", async (role) => {
-		const { write } = may(role, repository);
+	test.each(ROLES)("%s posts their own sessions where they work, and breakages only where they push", async (role) => {
+		const { served, write } = may(role, repository);
 		const id = `${role}-${repository}`;
 		const sent = await post(
 			"/records",
@@ -286,16 +355,29 @@ describe.each([OPEN, CLOSED, INTERNAL])("repository %s", (repository) => {
 			token(role),
 		);
 		if (role === "outsider") return expect(sent.status).toBe(401);
-		expect(sent.status).toBe(write ? 200 : 404);
-		if (write) expect(await sent.json()).toMatchObject({ records: 1, breakages: 1, refused: [] });
+		expect(sent.status).toBe(served ? 200 : 404);
+		if (served)
+			expect(await sent.json()).toMatchObject({
+				records: 1,
+				breakages: write ? 1 : 0,
+				refused: write ? [] : [expect.any(String)],
+			});
+		const beat = await post(
+			"/heartbeats",
+			{ ended: [{ harness: "claude", session: `${id}-own`, repository: name }] },
+			token(role),
+		);
+		expect(beat.status).toBe(200);
+		expect(await beat.json()).toMatchObject({ ended: served ? 1 : 0 });
 	});
 });
 
 test("a pre-cutover session and token of someone in no allowed account serve nothing, and a member's are read again", async () => {
 	const stranger = new Browser();
 	await auth.join(env, { id: IDS.stranger, login: "stranger" }, NOW);
-	await env.DB.prepare("INSERT INTO tokens (github_id, access_token, updated_at) VALUES (?, 'x', ?)")
-		.bind(IDS.stranger, NOW)
+	// One GitHub has since revoked, as nothing here can read their invitations with.
+	await env.DB.prepare("INSERT INTO tokens (github_id, access_token, updated_at) VALUES (?, ?, ?)")
+		.bind(IDS.stranger, await seal(env, `token:${IDS.stranger}:access`, "ghu_revoked"), NOW)
 		.run();
 	const session = await auth.startSession(env, IDS.stranger, NOW);
 	const held = await issue(IDS.stranger, "host", NOW);
@@ -413,7 +495,11 @@ test("a `quest login` code collected after its approver lapsed keeps the host's 
 	const approver = { githubId: IDS.member, session: await auth.startSession(env, IDS.member, NOW) };
 	const device = await login.start(env, JSON.stringify({ label: "host", transcripts: true }), ORIGIN, NOW);
 	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
-	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
+	// As a read that found they left and were invited nowhere records it.
+	await env.DB.batch([
+		env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member),
+		env.DB.prepare("INSERT OR REPLACE INTO account_reads SELECT ?1, github_id, ?2 FROM accounts").bind(IDS.member, NOW),
+	]);
 	const body = JSON.stringify({ device_code: device?.device_code });
 	expect((await login.collect(env, body, NOW + 1)).status).toBe(400);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
@@ -463,17 +549,17 @@ test("a transcript read for someone else, or a run posted by a writer, needs a m
 
 test("a person's membership is each allowed account's, with owners as admins", async () => {
 	const user = { id: IDS.owner, login: "owner" };
-	expect((await members.lookup(env, user, NOW)).found).toEqual([{ accountId: MOQ_DEV, role: "admin" }]);
-	expect((await members.lookup(env, { id: IDS.other, login: "other" }, NOW)).found).toEqual([
+	expect((await members.lookup(env, user, NOW, NONE)).found).toEqual([{ accountId: MOQ_DEV, role: "admin" }]);
+	expect((await members.lookup(env, { id: IDS.other, login: "other" }, NOW, NONE)).found).toEqual([
 		{ accountId: KIXEL_AI, role: "member" },
 	]);
-	const outsider = await members.lookup(env, { id: IDS.outsider, login: "outsider" }, NOW);
+	const outsider = await members.lookup(env, { id: IDS.outsider, login: "outsider" }, NOW, NONE);
 	expect([outsider.found, outsider.failed]).toEqual([[], []]);
 });
 
 test("one account GitHub cannot read leaves the person's other memberships standing", async () => {
 	github.memberships.set("moq-dev/other", "down");
-	const read = await members.lookup(env, { id: IDS.other, login: "other" }, NOW);
+	const read = await members.lookup(env, { id: IDS.other, login: "other" }, NOW, NONE);
 	expect(read.found).toEqual([{ accountId: KIXEL_AI, role: "member" }]);
 	expect(read.failed.map((f) => f.accountId)).toEqual([MOQ_DEV]);
 	// A row it holds for the account it could not read stays, with the time it was confirmed.
@@ -505,7 +591,7 @@ test("a person who renamed is read by their id, and a membership of another acco
 	github.users.set("member-renamed", IDS.member);
 	github.memberships.set("moq-dev/member-renamed", "member");
 	github.memberships.set("kixel-ai/member-renamed", "none");
-	const read = await members.lookup(env, { id: IDS.member, login: "member" }, NOW);
+	const read = await members.lookup(env, { id: IDS.member, login: "member" }, NOW, NONE);
 	expect(read.login).toBe("member-renamed");
 	expect(read.found).toEqual([{ accountId: MOQ_DEV, role: "member" }]);
 	// Someone else now bears the old login.
@@ -513,7 +599,7 @@ test("a person who renamed is read by their id, and a membership of another acco
 	github.memberships.set("moq-dev/member", "member");
 	github.memberships.set("moq-dev/member-renamed", "none");
 	github.memberships.set("kixel-ai/member", "none");
-	expect((await members.lookup(env, { id: IDS.member, login: "member" }, NOW)).found).toEqual([]);
+	expect((await members.lookup(env, { id: IDS.member, login: "member" }, NOW, NONE)).found).toEqual([]);
 });
 
 test("what an upload leaves out never reaches the raw store, and a session sent by one person is never replaced by another", async () => {
@@ -579,9 +665,404 @@ test("an account GitHub cannot read lists as it stands while the person's member
 
 test("one installation that cannot mint a token does not stop another from naming the person", async () => {
 	github.nameFailures = 1;
-	const read = await members.lookup(env, { id: IDS.other, login: "other" }, NOW);
+	const read = await members.lookup(env, { id: IDS.other, login: "other" }, NOW, NONE);
 	expect(github.nameFailures).toBe(0);
 	expect(read.login).toBe("other");
 	expect(read.found).toEqual([{ accountId: KIXEL_AI, role: "member" }]);
 	expect(read.failed).toEqual([]);
+});
+
+describe("outside collaborators", () => {
+	test("land on their own repositories and see no member page, nor the links to one", async () => {
+		const reader = browser("reader");
+		const home = await reader.fetch("/");
+		expect(home.status).toBe(302);
+		expect(home.headers.get("Location")).toBe("/grants");
+		for (const path of [
+			"/factory",
+			"/factory/pulls",
+			"/factory/metrics",
+			"/queue",
+			"/inbox",
+			"/list?kind=quest&state=ready",
+		]) {
+			const res = await reader.fetch(path);
+			expect(res.status, path).toBe(302);
+			expect(res.headers.get("Location"), path).toBe("/grants");
+		}
+		expect((await reader.post("/factory/classes", { class: "docs" })).status).toBe(404);
+		const page = await reader.page("/grants");
+		expect(page).not.toContain('href="/factory"');
+		expect(page).not.toContain('href="/inbox"');
+		expect(page).toContain("moq-dev/open");
+		expect(page).not.toContain("moq-dev/closed");
+		// Their own sign-ins are theirs to manage.
+		expect((await reader.fetch("/tokens")).status).toBe(200);
+		// A member invited nowhere has none.
+		expect(await browser("member").page("/grants")).toContain("None right now.");
+	});
+
+	test("approve their own hosts' `quest login`", async () => {
+		const reader = browser("reader");
+		expect((await reader.fetch("/login")).status).toBe(200);
+		const device = await login.start(env, JSON.stringify({ label: "laptop" }), ORIGIN, NOW);
+		const approved = await reader.post("/login", { code: device?.user_code ?? "" });
+		expect(approved.status).toBe(200);
+		const collected = await login.collect(env, JSON.stringify({ device_code: device?.device_code }), NOW + 1);
+		expect(collected.status).toBe(200);
+		const issued = (collected.body as { access_token: string }).access_token;
+		expect((await ask("moq-dev/open", issued)).status).toBe(200);
+	});
+
+	test("count toward merging only where GitHub lets them push", async () => {
+		const body = (sha: string) =>
+			`Fixes it.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${sha}\n- Class: \`docs\`\n`;
+		for (const id of [OPEN, CLOSED]) {
+			const head = await github.commit(id, github.repos.get(id)?.commit ?? null, { "fix.txt": "fixed\n" });
+			github.setPull(id, { number: 1, sha: head, body: body(head) });
+		}
+		const posted = async (role: Role, id: number) => {
+			const res = await post("/reviews", { runs: [reviewRun(github, id, 1)], outcomes: [] }, token(role));
+			expect(res.status, await res.clone().text()).toBe(200);
+			return viewsOf(id)
+				.prepare("SELECT writer FROM review_records WHERE sender = ?")
+				.bind(IDS[role])
+				.first<number>("writer");
+		};
+		expect(await posted("reader", OPEN)).toBe(0);
+		expect(await posted("writer", CLOSED)).toBe(1);
+	});
+
+	test("read a second repository they were invited to under another installation on their own token", async () => {
+		const held = (role: Role, upstream: string, fork: string) => {
+			const [owner, repo] = upstream.split("/");
+			const [forkOwner, forkRepo] = fork.split("/");
+			return post(
+				"/forge/held",
+				{
+					sources: {
+						upstream: { repository: { owner, repo } },
+						fork: { repository: { owner: forkOwner, repo: forkRepo } },
+					},
+					branches: ["quest/m0/asks"],
+				},
+				token(role),
+			);
+		};
+		const before = github.log.length;
+		const read = await held("writer", "moq-dev/closed", "kixel-ai/internal");
+		expect(read.status, await read.clone().text()).toBe(200);
+		const reached = github.log.slice(before).filter((call) => call.path.startsWith("/repos/kixel-ai/internal"));
+		expect(reached.length).toBeGreaterThan(0);
+		expect(reached.every((call) => call.by === "person")).toBe(true);
+		// One they were not invited to stays refused, under the same installation as their upstream or not.
+		expect((await held("reader", "moq-dev/open", "moq-dev/closed")).status).toBe(404);
+	});
+
+	test("never read the private Nix cache on a grant alone", async () => {
+		const res = await SELF.fetch("https://nix.kixel.quest/private/nix-cache-info", {
+			headers: { Authorization: `Basic ${btoa(`quest:${token("writer")}`)}` },
+		});
+		expect(res.status).toBe(403);
+	});
+
+	test("lose a repository once GitHub drops their invitation and it is read again", async () => {
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(200);
+		github.collaborators.get("reader")?.delete(OPEN);
+		vi.setSystemTime(NOW + auth.ACCESS_AGE - 1);
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(200);
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(404);
+		expect((await ask("kixel-ai/internal", token("reader"))).status).toBe(200);
+		// With none left, they are no one this site serves.
+		github.collaborators.delete("reader");
+		vi.setSystemTime(NOW + 2 * auth.ACCESS_AGE + 2);
+		expect((await ask("kixel-ai/internal", token("reader"))).status).toBe(401);
+		expect((await browser("reader").fetch("/grants")).headers.get("Location")).toMatch(/^\/sign-in/);
+	});
+
+	test("keep their grants for a bounded time while GitHub cannot list them", async () => {
+		github.grantsDown = true;
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(200);
+		// `quest` asks this first, so the listing stands as last read too.
+		const listing = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("reader")}` } });
+		expect(listing.status).toBe(200);
+		expect(((await listing.json()) as { repositories: string[] }).repositories).toEqual([
+			"kixel-ai/internal",
+			"moq-dev/open",
+		]);
+		vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + 1);
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(503);
+		github.grantsDown = false;
+		vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + auth.ACCESS_RETRY + 2);
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(200);
+	});
+
+	test("a member invited to another account's repository sees none of it on member pages", async () => {
+		const mixed = browser("mixed");
+		for (const path of ["/", "/factory"]) expect(await mixed.page(path), path).not.toContain("kixel-ai/internal");
+		// Their `quest` still works there, as the grant's.
+		expect((await ask("kixel-ai/internal", token("mixed"))).status).toBe(200);
+	});
+
+	test("an account taken off the allow-list takes its collaborators' grants with it", async () => {
+		try {
+			await disallow(env, MOQ_DEV, NOW);
+			expect((await ask("moq-dev/closed", token("writer"))).status).toBe(404);
+			expect((await ask("kixel-ai/internal", token("writer"))).status).toBe(200);
+		} finally {
+			await env.DB.prepare("INSERT OR IGNORE INTO accounts (github_id, login, added_at) VALUES (?, 'moq-dev', 0)")
+				.bind(MOQ_DEV)
+				.run();
+		}
+	});
+
+	test("a membership GitHub drops ends though their grants cannot be listed, and a member's listing never waits on grants", async () => {
+		github.grantsDown = true;
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+		// Only the grants failed: the member's listing stands on their membership.
+		const listing = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("member")}` } });
+		expect(listing.status).toBe(200);
+		github.memberships.set("moq-dev/member", "none");
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + auth.ACCESS_RETRY + 2);
+		expect((await ask("moq-dev/closed", token("member"))).status).not.toBe(200);
+		expect((await browser("member").fetch("/list?kind=quest&state=waiting&repo=moq-dev/closed")).status).toBe(302);
+	});
+
+	test("a step that writes or maintains never stands on a fresh read grant beside a stale membership", async () => {
+		github.memberships.set("kixel-ai/reader", "down");
+		const later = NOW + auth.ACCESS_AGE + 1;
+		vi.setSystemTime(later);
+		expect(await auth.reread(env, IDS.reader, later - 1, later, [INTERNAL])).toBe(true);
+		expect(await auth.reread(env, IDS.reader, later - 1, later, [INTERNAL], Access.write)).toBe(false);
+		expect(await auth.reread(env, IDS.writer, later - 1, later, [INTERNAL], Access.write)).toBe(true);
+		expect(await auth.reread(env, IDS.reader, later - 1, later, [INTERNAL], Access.maintain)).toBe(false);
+	});
+
+	test("never rebuild the views, whatever their row says", async () => {
+		await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = ?").bind(IDS.writer).run();
+		expect((await post("/rebuild", {}, token("writer"))).status).toBe(403);
+	});
+
+	test("post their own decisions where they work", async () => {
+		const decision = {
+			repository: "moq-dev/open",
+			number: 1,
+			session: "reader-s",
+			index: 1,
+			at: at(0),
+			title: "Ship it",
+			actor: {
+				role: "implementing",
+				harness: "claude",
+				model: "claude-opus-5-5",
+				effort: "high",
+				arm: "B",
+				cohort: "c1",
+			},
+			category: "plan",
+			surfaced: true,
+			recommended: "Ship",
+			picked: "Ship",
+			answer: "agreed",
+			outcome: null,
+			load: { prompts: 1, waiting: 0, answerMs: 1000 },
+			disputes: [],
+			rulesVersion: "rules-1",
+		};
+		const res = await post("/decisions", { decisions: [decision] }, token("reader"));
+		expect(res.status, await res.clone().text()).toBe(200);
+		expect(await res.json()).toMatchObject({ decisions: 1, refused: [] });
+		const elsewhere = await post(
+			"/decisions",
+			{ decisions: [{ ...decision, repository: "moq-dev/closed" }] },
+			token("reader"),
+		);
+		expect(elsewhere.status).toBe(404);
+	});
+
+	test("a listing whose grants were never read in full, or not within the grace, is asked again rather than served short", async () => {
+		const listing = () => SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("mixed")}` } });
+		// As a Tokens object from before grants leaves them.
+		await env.DB.prepare("DELETE FROM account_reads WHERE github_id = ?").bind(IDS.mixed).run();
+		github.grantsDown = true;
+		expect((await listing()).status).toBe(503);
+		github.grantsDown = false;
+		vi.setSystemTime(NOW + auth.ACCESS_RETRY + 1);
+		expect((await listing()).status).toBe(200);
+		// GitHub cannot list them for longer than the grace: the grant lapsed, so the listing would lack it.
+		github.grantsDown = true;
+		vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + auth.ACCESS_RETRY + 2);
+		expect((await listing()).status).toBe(503);
+	});
+
+	test("a sign-in GitHub half answers still takes away the membership it said ended", async () => {
+		github.memberships.set("moq-dev/member", "none");
+		github.grantsDown = true;
+		const res = await new Browser().signIn(github, "member");
+		expect(res.status).toBe(503);
+		expect(
+			await env.DB.prepare("SELECT 1 FROM org_memberships WHERE github_id = ?").bind(IDS.member).first(),
+		).toBeNull();
+	});
+
+	test("page through a repository's open pull requests on this site", async () => {
+		const views = viewsOf(OPEN);
+		await views.batch(
+			Array.from({ length: 60 }, (_, i) =>
+				views
+					.prepare(
+						`INSERT OR REPLACE INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, draft, held,
+							handed_back, waits, updated_at) VALUES (?, ?, ?, ?, 'member', 'main', 'b', 'x', 0, 0, 0, '[]', '')`,
+					)
+					.bind(OPEN, 100 + i, `Change ${100 + i}`, `https://github.com/moq-dev/open/pull/${100 + i}`),
+			),
+		);
+		const first = await browser("reader").page("/grants");
+		expect(first).toContain("Change 159");
+		expect(first).not.toContain("Change 109");
+		const older = /href="(\/grants\?repo=moq-dev%2Fopen&amp;before=\d+)"/.exec(first)?.[1];
+		expect(older).toBeDefined();
+		const next = await browser("reader").page((older ?? "").replaceAll("&amp;", "&"));
+		expect(next).toContain("Change 109");
+		expect(next).not.toContain("Change 159");
+		expect(next).not.toContain("kixel-ai/internal");
+		// Past the oldest, it says so rather than that none are open.
+		expect(await browser("reader").page("/grants?repo=moq-dev%2Fopen&before=1")).toContain(
+			"No older open pull requests.",
+		);
+		// Another person's repository is no page of theirs.
+		expect(await browser("reader").page("/grants?repo=moq-dev%2Fclosed&before=999")).not.toContain("moq-dev/closed");
+	});
+
+	test("a sign-in GitHub half answers lapses grants past the grace at once", async () => {
+		github.grantsDown = true;
+		vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + 1);
+		expect((await new Browser().signIn(github, "reader")).status).toBe(503);
+		expect(await env.DB.prepare("SELECT 1 FROM repo_grants WHERE github_id = ?").bind(IDS.reader).first()).toBeNull();
+		expect((await ask("moq-dev/open", token("reader"))).status).not.toBe(200);
+	});
+
+	test("someone who just left an account is never listed short of the grants it was never read for", async () => {
+		// mixed leaves moq-dev, where they hold no invitation, while GitHub cannot list their grants.
+		github.memberships.set("moq-dev/mixed", "none");
+		github.grantsDown = true;
+		expect((await new Browser().signIn(github, "mixed")).status).toBe(503);
+		const listing = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("mixed")}` } });
+		expect(listing.status).toBe(503);
+		github.grantsDown = false;
+		vi.setSystemTime(NOW + auth.ACCESS_RETRY + 1);
+		const whole = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("mixed")}` } });
+		expect(whole.status).toBe(200);
+		expect(((await whole.json()) as { repositories: string[] }).repositories).toEqual(["kixel-ai/internal"]);
+	});
+	test("a member whose own account and grants GitHub cannot read just now is still listed within the grace", async () => {
+		github.memberships.set("moq-dev/member", "down");
+		github.grantsDown = true;
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+		const listing = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("member")}` } });
+		expect(listing.status).toBe(200);
+		expect(((await listing.json()) as { repositories: string[] }).repositories).toEqual([
+			"moq-dev/closed",
+			"moq-dev/open",
+		]);
+	});
+
+	test("two reads that each list another account's grants together make a listing whole", async () => {
+		// mixed leaves moq-dev, where they were since invited to read moq-dev/open.
+		github.memberships.set("moq-dev/mixed", "none");
+		github.collaborators.get("mixed")?.set(OPEN, "read");
+		const listing = () => SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("mixed")}` } });
+		github.grantsDownIn.add(30);
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+		expect((await listing()).status).toBe(503);
+		github.grantsDownIn.clear();
+		github.grantsDownIn.add(31);
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + auth.ACCESS_RETRY + 2);
+		const whole = await listing();
+		expect(whole.status).toBe(200);
+		expect(((await whole.json()) as { repositories: string[] }).repositories).toEqual([
+			"kixel-ai/internal",
+			"moq-dev/open",
+		]);
+	});
+
+	test("a sign-in that succeeds on a membership still lapses another account's grants past the grace", async () => {
+		github.grantsDown = true;
+		vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + 1);
+		expect((await new Browser().signIn(github, "mixed")).headers.get("Location")).toBe("/");
+		expect(await env.DB.prepare("SELECT 1 FROM repo_grants WHERE github_id = ?").bind(IDS.mixed).first()).toBeNull();
+	});
+	test("a returning collaborator whose last invitation ended is refused at sign-in, and their hosts with them", async () => {
+		github.collaborators.delete("reader");
+		expect((await new Browser().signIn(github, "reader")).status).toBe(403);
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(401);
+	});
+
+	test("never send quota samples into the factory's charts", async () => {
+		const upload = {
+			host: "laptop",
+			at: NOW / 1000,
+			samples: [{ resource: "core", limit: 5000, used: 1, reset: NOW / 1000 + 1800 }],
+		};
+		expect((await post("/quota", upload, token("reader"))).status).toBe(403);
+		expect((await post("/quota", upload, token("member"))).status).toBe(200);
+	});
+
+	test("a granted repository dropped and indexed again is served at once, with no GitHub read", async () => {
+		const listing = async () => {
+			const res = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("reader")}` } });
+			expect(res.status).toBe(200);
+			return ((await res.json()) as { repositories: string[] }).repositories;
+		};
+		await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(OPEN))).remove(OPEN, 30);
+		expect(await listing()).toEqual(["kixel-ai/internal"]);
+		await deliver("installation", { action: "created", installation: { id: 30 } });
+		await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(OPEN))));
+		const before = github.log.length;
+		expect(await listing()).toEqual(["kixel-ai/internal", "moq-dev/open"]);
+		expect(github.log.slice(before).filter((call) => call.path.startsWith("/user/installations"))).toEqual([]);
+	});
+
+	test("a reinstall under a new installation keeps serving the grant", async () => {
+		github.installations.delete(30);
+		github.installations.set(33, { account: "moq-dev", repositories: new Set([OPEN, CLOSED]), suspended: false });
+		await deliver("installation", { action: "created", installation: { id: 33 } });
+		for (const id of [OPEN, CLOSED]) await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))));
+		await deliver("installation", { action: "deleted", installation: { id: 30 } });
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(200);
+		expect((await ask("moq-dev/closed", token("writer"))).status).toBe(200);
+	});
+
+	test("a refresh while a granted repository is not indexed still serves it once it is", async () => {
+		await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(OPEN))).remove(OPEN, 30);
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+		expect((await ask("kixel-ai/internal", token("reader"))).status).toBe(200);
+		expect(
+			await env.DB.prepare("SELECT 1 FROM repo_grants WHERE github_id = ? AND repository_id = ?")
+				.bind(IDS.reader, OPEN)
+				.first(),
+		).not.toBeNull();
+		await deliver("installation", { action: "created", installation: { id: 30 } });
+		await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(OPEN))));
+		expect((await ask("moq-dev/open", token("reader"))).status).toBe(200);
+	});
+
+	test("a repository added to an installation after a listing is served from the next refresh", async () => {
+		const added = 303;
+		await github.createRepo(added, "moq-dev", "added", TREE);
+		github.setPull(added, { number: 1, user: "member" });
+		github.collaborators.get("reader")?.set(added, "read");
+		github.installations.get(30)?.repositories.add(added);
+		await deliver("installation", { action: "created", installation: { id: 30 } });
+		await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(added))));
+		try {
+			expect((await ask("moq-dev/added", token("reader"))).status).toBe(404);
+			vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+			expect((await ask("moq-dev/added", token("reader"))).status).toBe(200);
+		} finally {
+			await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(added))).remove(added, 30);
+		}
+	});
 });
