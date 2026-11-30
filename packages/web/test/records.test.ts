@@ -2486,8 +2486,7 @@ test.each([
 test("indexed rebuild matches full replay, including a move from a seeded session and an unfinished index", async () => {
 	const alice = await issue(ALICE, "host", NOW);
 	expect((await send(alice, { records: [session("seeded")], breakages: [] })).status).toBe(200);
-	await intoD1(EXAMPLE);
-	await resetRaw();
+	await intoSeeds(EXAMPLE);
 
 	const other = (id: string) => session(id, { repository: "moq-dev/other" });
 	const named = await owedPost(session("example"), EXAMPLE);

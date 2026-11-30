@@ -374,7 +374,7 @@ test("a quest PR's phases, timed by the index as it happened, sum to its lead ti
 	expect(await of("#1")).toEqual({});
 });
 
-test("the sweep's replay refreshes the workflow totals when owed posts arrive after reconciliation", async () => {
+test("replay refreshes the workflow totals when owed posts arrive after reconciliation", async () => {
 	await closed(1, { size: "M" });
 	await sweep();
 	await raw.append(env, records.POSTS, {
@@ -386,10 +386,10 @@ test("the sweep's replay refreshes the workflow totals when owed posts arrive af
 	await object().sweep(NOW);
 	expect((await of("#1"))["cost/by-size/usd/size:M"]).toBeUndefined();
 	await records.indexPosts(env);
-	// An upload's replay leaves the series to the sweep, so it never waits behind a reconcile.
+	// The replay leaves the series to their own task, so an upload never waits behind a reconcile.
 	await object().replayPosts();
 	expect((await of("#1"))["cost/by-size/usd/size:M"]).toBeUndefined();
-	await object().replayPosts(true);
+	await elapse(object());
 	expect(await of("#1")).toMatchObject({ "cost/by-size/usd/size:M": 2, "cost/by-size/tokens/size:M": 1000 });
 });
 

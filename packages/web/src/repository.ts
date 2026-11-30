@@ -283,10 +283,10 @@ export const RETRY = 60 * 1000;
 
 /**
  * The work the object's one alarm runs, each at its own time: the index's reads and what follows them, a batch of the
- * run reads waiting, what follows a batch that read any, and each base's queue pass. Each keeps when it is next due
- * under {@link DUE} and its name.
+ * run reads waiting, what follows a batch that read any, the workflow series posts marked, and each base's queue pass.
+ * Each keeps when it is next due under {@link DUE} and its name.
  */
-type Task = "index" | "runs" | "ran" | `queue:${string}`;
+type Task = "index" | "runs" | "ran" | "workflow" | `queue:${string}`;
 
 /** The storage key prefix under which each {@link Task} keeps when it is next due. */
 const DUE = "due:";
@@ -331,6 +331,11 @@ const BURST = 10 * 1000;
  * jobs sends deliveries as each starts and ends for as long as it runs.
  */
 const PROGRESS = 30 * 1000;
+
+/**
+ * How long the workflow series wait after a replay of posts marked them, so a burst of uploads derives them once.
+ */
+const REFRESH = 60 * 1000;
 
 /**
  * How long after a person's last answer in a repository its answers wait to travel in one pull request: one sitting.
@@ -758,23 +763,17 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Derives the posts log into the views here, as after a post naming the repository was appended. The sweep passes
-	 * `refresh` to derive the series its reconcile may have derived before owed posts arrived; an upload does not, so
-	 * it never waits behind a reconcile. A Worker a deploy back passes nothing.
+	 * Derives the posts log into the views here, as after a post naming the repository was appended. The series the
+	 * posts marked derive in their own task, since a reconcile may have derived them before owed posts arrived, and an
+	 * upload waiting on this never waits behind a reconcile.
 	 */
-	async replayPosts(refresh = false): Promise<{ key: string }> {
+	async replayPosts(): Promise<{ key: string }> {
 		const { key } = await this.#posts(() => this.#replayPosts());
-		if (!refresh) return { key };
-		const id = this.#id();
 		const marked = await this.#db
 			.prepare("SELECT 1 FROM workflow_marks WHERE repository_id = ? LIMIT 1")
-			.bind(id)
+			.bind(this.#id())
 			.first();
-		if (marked !== null) {
-			await this.#ordered(async () => {
-				if (await this.ctx.storage.get<Info>("info")) await this.#workflow(id);
-			});
-		}
+		if (marked !== null) await this.#schedule("workflow", Date.now() + REFRESH);
 		return { key };
 	}
 
@@ -1913,6 +1912,11 @@ export class Repository extends DurableObject<Env> {
 				return this.#runsBatch();
 			case "ran":
 				return this.#ran();
+			case "workflow":
+				return this.#ordered(async () => {
+					const info = await this.ctx.storage.get<Info>("info");
+					if (info) await this.#workflow(info.id);
+				});
 			default:
 				return this.#pass(task.slice("queue:".length));
 		}

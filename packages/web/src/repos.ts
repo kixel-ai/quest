@@ -434,7 +434,7 @@ export async function sweep(env: Env, now: number, indexed?: Promise<void>): Pro
 	);
 	// Owed posts use the index once it settles, without holding up GitHub reconciliation for existing repositories.
 	await indexed;
-	await Promise.all([reconcile, settle(repositories.map(({ id }) => repository(env, id).replayPosts(true)))]);
+	await Promise.all([reconcile, settle(repositories.map(({ id }) => repository(env, id).replayPosts()))]);
 	if (failures.length > 0) throw new AggregateError(failures, `the sweep failed for ${failures.length} of its reads`);
 }
 
