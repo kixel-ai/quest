@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { type AdmissionDependencies, PENDING_MS, admissionMode, admit } from "../src/cli/admission";
-import { type Admission, type Host, RECENT_MS, SETTLE_MS, fileHost, processStart } from "../src/cli/gate";
+import { type AdmissionDependencies, PENDING_MS, admissionMode, admit } from "../packages/cli/src/admission";
+import { type Admission, type Host, RECENT_MS, SETTLE_MS, fileHost, processStart } from "../packages/cli/src/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;

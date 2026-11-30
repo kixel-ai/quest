@@ -4,10 +4,10 @@ import { execFileSync } from "node:child_process";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../src/core";
-import { type Output, main } from "../src/cli/main";
-import type { GitHub } from "../src/github/client";
-import { openPullFiles } from "../src/github/files";
+import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import { type Output, main } from "../packages/cli/src/main";
+import type { GitHub } from "../packages/core/src/github/client";
+import { openPullFiles } from "../packages/core/src/github/files";
 import { tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";

@@ -6,9 +6,9 @@ import { join } from "node:path";
 
 import { beforeEach, expect, test } from "bun:test";
 
-import { CHECKED_CONTEXT, RULES, USER_ASKED, broken } from "../src/cli/rules";
-import { CONTEXT } from "../src/cli/skills";
-import { parse } from "../src/cli/shell";
+import { CHECKED_CONTEXT, RULES, USER_ASKED, broken } from "../packages/cli/src/rules";
+import { CONTEXT } from "../packages/cli/src/skills";
+import { parse } from "../packages/cli/src/shell";
 import { tempDir } from "./fixture";
 
 const DASH = String.fromCharCode(0x2014);

@@ -3,18 +3,18 @@
 import { createHash } from "node:crypto";
 import { describe, expect, mock, test } from "bun:test";
 
-import type { GitHubDependencies, ObjectValue } from "../src/github/client";
-import { finish, land, release, take } from "../src/cli/hold";
-import { withoutHandBack } from "../src/core";
-import { reviewTarget } from "../src/github/review-trust";
+import type { GitHubDependencies, ObjectValue } from "../packages/core/src/github/client";
+import { finish, land, release, take } from "../packages/cli/src/hold";
+import { withoutHandBack } from "../packages/core/src/core";
+import { reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
-import { type Output, main } from "../src/cli/main";
-import { Refusal } from "../src/core";
-import * as landedModule from "../src/cli/landed";
+import { type Output, main } from "../packages/cli/src/main";
+import { Refusal } from "../packages/core/src/core";
+import * as landedModule from "../packages/cli/src/landed";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 // `quest merge` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
-mock.module("../src/cli/landed", () => ({
+mock.module("../packages/cli/src/landed", () => ({
 	...landedModule,
 	landingCheck: () => async () => [],
 }));

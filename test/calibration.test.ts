@@ -14,7 +14,7 @@ import {
 	parseAudits,
 	parseDecisions,
 	parseReviews,
-} from "../src/core";
+} from "../packages/core/src/core";
 
 const A = "a".repeat(40);
 

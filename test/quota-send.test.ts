@@ -3,9 +3,9 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { QUOTA_AGE, parseQuota } from "../src/core";
-import { type QuotaDependencies, quotaPass } from "../src/cli/quota";
-import { stateDirectory } from "../src/cli/send";
+import { QUOTA_AGE, parseQuota } from "../packages/core/src/core";
+import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
+import { stateDirectory } from "../packages/cli/src/send";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";

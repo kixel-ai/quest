@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { authenticatedRead, gitAuthentication } from "../src/cli/land-git";
+import { authenticatedRead, gitAuthentication } from "../packages/cli/src/land-git";
 import {
 	carriedBy,
 	REQUEUE_LIMIT,
@@ -15,11 +15,11 @@ import {
 	type Round,
 	stopReason,
 	stopRule,
-} from "../src/cli/land-fixer";
-import { apply, parseResolution, pushCommand, resolutionSection } from "../src/cli/land-apply";
-import { QUEUE_CHECK, queueBranch } from "../src/cli/land-queue";
-import { readRemoval } from "../src/cli/land-watch";
-import type {} from "../src/cli/land-watch-fix";
+} from "../packages/cli/src/land-fixer";
+import { apply, parseResolution, pushCommand, resolutionSection } from "../packages/cli/src/land-apply";
+import { QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import { readRemoval } from "../packages/cli/src/land-watch";
+import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";

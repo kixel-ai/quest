@@ -6,8 +6,8 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { scope } from "../src/cli/gate";
-import { Worktrees } from "../src/cli/worktree";
+import { scope } from "../packages/cli/src/gate";
+import { Worktrees } from "../packages/cli/src/worktree";
 import { onTerminal, pipeReceipt, signalled, tempDir } from "./fixture";
 
 const root = resolve(import.meta.dirname, "..");
@@ -36,7 +36,7 @@ function supervise(home: string, script: string, args: string[] = [], env: NodeJ
 		"bun",
 		[
 			`--config=${join(root, "bunfig.toml")}`,
-			join(root, "src/cli/bin.ts"),
+			join(root, "packages/cli/src/bin.ts"),
 			"worktree",
 			"run",
 			"work",
@@ -182,7 +182,7 @@ describe.if(process.platform === "linux")("supervised runs under systemd", () =>
 			console.log("ready");
 			setTimeout(() => console.log("interrupts=" + interrupts), 1000);`,
 		);
-		const command = ["bun", `--config=${join(root, "bunfig.toml")}`, join(root, "src/cli/bin.ts")];
+		const command = ["bun", `--config=${join(root, "bunfig.toml")}`, join(root, "packages/cli/src/bin.ts")];
 		const result = await onTerminal([...command, "worktree", "run", "work", "--", "bun", child], "\x03", {
 			...process.env,
 			QUEST_WORKTREE_HOME: home,
@@ -198,7 +198,7 @@ describe.if(process.platform === "linux")("supervised runs under systemd", () =>
 	 */
 	function gated(dir: string, home: string, leaf: string) {
 		const justfile = join(dir, "justfile");
-		const run = [process.execPath, `--config=${join(root, "bunfig.toml")}`, join(root, "src/cli/bin.ts")];
+		const run = [process.execPath, `--config=${join(root, "bunfig.toml")}`, join(root, "packages/cli/src/bin.ts")];
 		const recipe = [...run, "worktree", "run", "work", "--", process.execPath, leaf];
 		writeFileSync(justfile, `run:\n    ${recipe.map((word) => JSON.stringify(word)).join(" ")}\n`);
 		const stop = new AbortController();

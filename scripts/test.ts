@@ -34,7 +34,7 @@ const args = live
 			"--timeout",
 			String(5 * 60_000),
 			"--path-ignore-patterns",
-			"test/live/**",
+			"{test/live,packages/web}/**",
 			...given,
 		];
 

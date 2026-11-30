@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "bun:test";
 
-import { check, parse, render, resolveLists } from "../src/core";
-import { DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../src/cli/resolve";
-import { heal, init, uninstall } from "../src/cli/setup";
+import { check, parse, render, resolveLists } from "../packages/core/src/core";
+import { DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
+import { heal, init, uninstall } from "../packages/cli/src/setup";
 import { run, tempDir } from "./fixture";
 
 /** Merge three versions with the driver; the merged text and how many conflicts remain. */
@@ -268,7 +268,7 @@ describe("resolve", () => {
 	});
 });
 
-const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
+const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
 function git(dir: string, ...args: string[]): string {

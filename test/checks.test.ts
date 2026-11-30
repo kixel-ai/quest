@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 
-import { checksState, contextOutcome, currentContexts, latestContexts, type WorkflowRun } from "../src/github/checks";
+import {
+	checksState,
+	contextOutcome,
+	currentContexts,
+	latestContexts,
+	type WorkflowRun,
+} from "../packages/core/src/github/checks";
 
 const ACTIONS = 15368;
 const run = (name: string, databaseId: number, conclusion: string | null, app = ACTIONS) => ({

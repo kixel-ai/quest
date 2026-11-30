@@ -4,13 +4,13 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { implementer } from "../src/cli/models-record";
-import { fixes } from "../src/cli/land-fixer";
-import type { Risk, Round, Tally } from "../src/cli/review";
-import { classifierSessions, parseReview, reviewSessions } from "../src/cli/review-record";
+import { implementer } from "../packages/cli/src/models-record";
+import { fixes } from "../packages/cli/src/land-fixer";
+import type { Risk, Round, Tally } from "../packages/cli/src/review";
+import { classifierSessions, parseReview, reviewSessions } from "../packages/cli/src/review-record";
 import { reviewRecord } from "./review-body";
-import { causeLines, culprits } from "../src/cli/breakage";
-import { wilson } from "../src/cli/decisions";
+import { causeLines, culprits } from "../packages/cli/src/breakage";
+import { wilson } from "../packages/cli/src/decisions";
 import {
 	type Pull,
 	type Session,
@@ -21,9 +21,8 @@ import {
 	share,
 	usage,
 	usageLines,
-} from "../src/cli/usage";
-import type { LoggedWait } from "../src/cli/waits";
-import { SPLIT_CATEGORIES, type TimeSplit } from "../src/core";
+} from "../packages/cli/src/usage";
+import type { LoggedWait } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
@@ -1044,7 +1043,6 @@ describe("usage", () => {
 			},
 			waits: () => waits,
 			calls: () => [],
-			split: () => null,
 		});
 		return { root, deps, sessions, calls, requests };
 	}
@@ -1239,37 +1237,6 @@ describe("usage", () => {
 		// Narrowed to a PR, a session on no PR is not reported.
 		const narrowed = await usage(root, { since: "2026-11-05", pr: 10 }, deps(local));
 		expect(narrowed.decisions).toEqual([]);
-	});
-
-	test("sums each local session's time split per PR and per role, with its notes and check", async () => {
-		const { root, deps, sessions } = setup();
-		const minutes = (n: number) => ({ ms: n * 60_000, tokens: n });
-		const categories = Object.fromEntries(SPLIT_CATEGORIES.map((c) => [c, minutes(0)])) as TimeSplit["categories"];
-		const split: TimeSplit = {
-			categories: { ...categories, writing: minutes(30), testing: minutes(10), idle: minutes(60) },
-			notes: ["a merge conflict was resolved twice"],
-			check: { ms: 600_000, disagreed: 60_000 },
-			usage: [
-				{ harness: "claude", model: "claude-haiku-5-5", effort: "low", input: 2000, cached: 500, output: 30 },
-			],
-		};
-		const report = await usage(
-			root,
-			{ since: "2026-11-05" },
-			{
-				...deps(sessions),
-				split: (session) => (session.id === CLAUDE ? split : null),
-			},
-		);
-		const row = report.splits.find((r) => r.sessions > 0)!;
-		expect(row.categories.writing.ms).toBe(1_800_000);
-		expect([row.checked, row.disagreed, row.notes]).toEqual([600_000, 60_000, 1]);
-		const text = usageLines(report).join("\n");
-		expect(text).toContain("time: writing 30m (75%), testing 10m (25%), idle 60m");
-		expect(text).toContain("went wrong (");
-		expect(text).toContain(
-			"checked 10m, 10% labeled differently; labeling took claude-haiku-5-5 low in 2.0k (500 cached), out 30",
-		);
 	});
 
 	test("ties each session to its PR and role, and rolls up spend and accuracy", async () => {

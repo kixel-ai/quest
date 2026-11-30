@@ -2,7 +2,7 @@
 
 Quest presents itself as an original quest log for your repository and your
 agents. This page is the source of truth for that presentation: the status
-markers, size colours, and mark. The CLI (`src/cli/theme.ts`) keeps a small
+markers, size colours, and mark. The CLI (`packages/cli/src/theme.ts`) keeps a small
 table that cites it.
 
 The theme is presentation only. Quest files, `quest check`, `quest guide`, and

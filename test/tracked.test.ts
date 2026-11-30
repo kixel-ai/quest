@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type Held, type Proc, adopt, parse } from "../src/cli/tracked";
+import { type Held, type Proc, adopt, parse } from "../packages/cli/src/tracked";
 
 const proc = (pid: number, ppid: number, pgid: number, extra: Partial<Proc> = {}): Proc => ({
 	pid,

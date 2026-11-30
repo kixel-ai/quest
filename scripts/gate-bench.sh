@@ -54,7 +54,7 @@ overhead() {
     done
     # Every caller shares one ledger, so time admission itself against a fresh one per run.
     # shellcheck disable=SC2016 # Bun expands it.
-    mapfile -t admit < <(BENCH_GATE="$root/src/cli/gate.ts" BENCH_WORK="$work" BENCH_RUNS="$runs" bun --eval '
+    mapfile -t admit < <(BENCH_GATE="$root/packages/cli/src/gate.ts" BENCH_WORK="$work" BENCH_RUNS="$runs" bun --eval '
         const { admit, fileHost, hostLimits } = await import(process.env.BENCH_GATE);
         for (let i = 0; i < Number(process.env.BENCH_RUNS); i++) {
             const start = performance.now();

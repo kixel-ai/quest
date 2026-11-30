@@ -33,9 +33,9 @@ if (process.env.QUEST_LIVE !== "1")
 		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
 	);
 
-import { type HarnessName, agentDirectory, privateDirectory, strippedEnvironment } from "../../src/cli/agent";
-import { advise } from "../../src/cli/advise";
-import { DEFAULT_SIZE, REVIEWS, reviewLevel } from "../../src/cli/models";
+import { type HarnessName, agentDirectory, privateDirectory, strippedEnvironment } from "../../packages/cli/src/agent";
+import { advise } from "../../packages/cli/src/advise";
+import { DEFAULT_SIZE, REVIEWS, reviewLevel } from "../../packages/cli/src/models";
 import {
 	ReviewerUnavailableError,
 	agyTurn,
@@ -44,7 +44,7 @@ import {
 	review,
 	reviewerEnvironment,
 	schema,
-} from "../../src/cli/review";
+} from "../../packages/cli/src/review";
 
 /** The model a sizeless review runs on `harness`. */
 const modelOf = (harness: HarnessName) =>

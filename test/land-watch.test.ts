@@ -8,14 +8,14 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { GitHub, type GitHubDependencies } from "../src/github/client";
-import { readRemote } from "../src/cli/land";
-import { parseResolution } from "../src/cli/land-apply";
-import { CHECK_LOG } from "../src/cli/land-checks";
-import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../src/cli/land-fixer";
-import { privateRepository } from "../src/cli/land-daemon";
-import { jobsSection, readRemoval, SETTLE, watchPass, watchPermissions } from "../src/cli/land-watch";
-import { clip, endPick, type FixContext, HELD, refuseContributor } from "../src/cli/land-watch-fix";
+import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
+import { readRemote } from "../packages/cli/src/land";
+import { parseResolution } from "../packages/cli/src/land-apply";
+import { CHECK_LOG } from "../packages/cli/src/land-checks";
+import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
+import { privateRepository } from "../packages/cli/src/land-daemon";
+import { jobsSection, readRemoval, SETTLE, watchPass, watchPermissions } from "../packages/cli/src/land-watch";
+import { clip, endPick, type FixContext, HELD, refuseContributor } from "../packages/cli/src/land-watch-fix";
 import {
 	type FlakyTest,
 	flakyName,
@@ -24,8 +24,8 @@ import {
 	readFlaky,
 	saveFlaky,
 	writeKnownFlaky,
-} from "../src/cli/land-watch-flaky";
-import { FLAKY_INPUT, type KnownFlaky } from "../src/cli/land-fix";
+} from "../packages/cli/src/land-watch-flaky";
+import { FLAKY_INPUT, type KnownFlaky } from "../packages/cli/src/land-fix";
 import { configure, GIT_SETTINGS, initRepository, tempDir } from "./fixture";
 import { checkFixers, track } from "./fixers";
 
@@ -1181,7 +1181,7 @@ test("a round is told the most recently seen flaky tests not yet disabled, withi
 	expect(known.some((item) => item.failure === "just test: flaky_0")).toBe(false);
 });
 
-const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
+const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 const PATH = process.env.PATH;
 

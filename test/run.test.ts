@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
-import { main } from "../src/cli/main";
-import { REFERENCE_LINE } from "../src/core";
-import { reportProblem } from "../src/cli/reports";
-import { type RunOptions, manifestProblems, nativeOs, run } from "../src/cli/run";
+import { main } from "../packages/cli/src/main";
+import { REFERENCE_LINE } from "../packages/core/src/core";
+import { reportProblem } from "../packages/cli/src/reports";
+import { type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
 import { initRepository, tempDir } from "./fixture";
 
 // The stubs are shell scripts.
@@ -79,7 +79,7 @@ function stubs(): { bin: string; log: string } {
 /** A PATH directory whose `quest` runs this checkout's CLI, for the real gate. */
 function realQuest(): string {
 	const bin = tempDir();
-	const entry = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
+	const entry = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 	const config = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 	writeFileSync(
 		join(bin, "quest"),

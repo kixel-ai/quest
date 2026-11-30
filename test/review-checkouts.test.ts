@@ -3,8 +3,8 @@ import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { REFERENCE_LINE } from "../src/core";
-import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../src/cli/review";
+import { REFERENCE_LINE } from "../packages/core/src/core";
+import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
 import { FINDING, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";

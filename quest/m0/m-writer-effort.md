@@ -18,7 +18,7 @@ Why: from 2026-11-09 to 11-21, M PRs written on Opus medium escaped within 7 day
 
 Agent's choices, for the implementer to revisit:
 
-- Reuse the `ARMS` machinery, moving the cohort onto each size's entry if multiple cohorts ever overlap, since `COHORT` in `src/cli/models.ts` is one constant for every size.
+- Reuse the `ARMS` machinery, moving the cohort onto each size's entry if multiple cohorts ever overlap, since `COHORT` in `packages/cli/src/models.ts` is one constant for every size.
 - Read each PR's arm and effort from wherever the writer is recorded when it enrolls: its `Implementer:` lines today, or the session records Kixel Quest's `writers` read answers once [Implementer cutover](/quest/m0/telemetry/implementer-cutover.md) lands. If the cutover lands mid-trial, check that every enrolled PR still reaches the readout under its arm before counting it.
 - Sample: the trial asks whether the cheaper Opus medium escapes more, and detecting a rise from 10% to 15% needs about 685 PRs per arm, about five weeks at the audit's rate of about 265 merged M PRs a week across the eight repositories, longer when only armed quests count, and about a third longer again since the writer ladder's 25% skip ([kixel-ai/quest#1012](https://github.com/kixel-ai/quest/pull/1012)) takes skipped quests out of the arms.
 

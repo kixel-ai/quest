@@ -1,8 +1,8 @@
 // The PR body's `## Review` record as `quest review` wrote it before it posted rounds to Kixel Quest, which `quest usage`
 // still reads from merged PRs' bodies; tests build those bodies with it.
-import { PATHS, REVIEW_MARK, codeSpan, riskFileId } from "../src/core";
-import { type Reviewed, type Risk, SEVERITIES, type Tally, located, sameSeat } from "../src/cli/review";
-import { type Counts, HARNESSES, findingsText, passed } from "../src/cli/review-record";
+import { PATHS, REVIEW_MARK, codeSpan, riskFileId } from "../packages/core/src/core";
+import { type Reviewed, type Risk, SEVERITIES, type Tally, located, sameSeat } from "../packages/cli/src/review";
+import { type Counts, HARNESSES, findingsText, passed } from "../packages/cli/src/review-record";
 
 /**
  * Model text as one inline code span, so a mention, issue reference, or Markdown in it renders as text.

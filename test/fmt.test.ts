@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { fmt } from "../src/cli/fmt";
-import { nativeOs } from "../src/cli/run";
-import { argumentBoundary } from "../src/cli/main";
+import { fmt } from "../packages/cli/src/fmt";
+import { nativeOs } from "../packages/cli/src/run";
+import { argumentBoundary } from "../packages/cli/src/main";
 import { initRepository, tempDir } from "./fixture";
 
 // The stubs are shell scripts.

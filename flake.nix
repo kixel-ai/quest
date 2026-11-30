@@ -91,6 +91,7 @@
               "*.mjs"
               "*.json"
             ];
+            excludes = [ "packages/web/**" ];
           };
         };
       perSystem =
@@ -122,6 +123,7 @@
             [
               # Installs dependencies, runs every script and tool, and compiles the release binaries.
               bun
+              nodejs_24
               just
               jq
               git

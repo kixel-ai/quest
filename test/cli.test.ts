@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { parse } from "../src/core";
-import { questWriters } from "../src/cli/models";
+import { parse } from "../packages/core/src/core";
+import { questWriters } from "../packages/cli/src/models";
 import { Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {

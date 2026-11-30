@@ -13,7 +13,7 @@ import {
 	readCodexMessages,
 	readT3Messages,
 	repositories,
-} from "../src/cli/messages";
+} from "../packages/cli/src/messages";
 import { configure, initRepository, run, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 

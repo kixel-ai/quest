@@ -11,7 +11,7 @@ import { basename } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { collect } from "../src/cli/tree";
+import { collect } from "../packages/cli/src/tree";
 import { EPIC_README, M0_README, ONE, TWO, Tree } from "./fixture";
 
 const tree = Tree.baseline;
@@ -501,8 +501,7 @@ describe("Required", () => {
 			.rejects("Required cycle:");
 	});
 
-	// moq-dev/moq.pro#1170: a customer-gate sentence that happens to link an
-	// epic mid-sentence reads as context but IS a dependency edge.
+	// A sentence mentioning an epic mid-line may look like context and still add a dependency.
 	test("a link mid-sentence", () => {
 		tree()
 			.append(

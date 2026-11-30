@@ -5,7 +5,7 @@
 Bun no longer throws `EFAULT` from `rmSync(file, { force: true })` on Windows
 when two processes remove the same file at once (Node throws `EPERM`). Once a
 Bun release fixes it and Quest's pin includes that release, `remove()` in
-`src/cli/gate.ts` stops tolerating `EFAULT`, and this quest is deleted.
+`packages/cli/src/gate.ts` stops tolerating `EFAULT`, and this quest is deleted.
 
 ## Plan
 

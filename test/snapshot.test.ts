@@ -4,8 +4,8 @@ import { basename, dirname, join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { checkout, snapshot } from "../src/cli/tree";
-import { check, formatFinding } from "../src/core";
+import { checkout, snapshot } from "../packages/cli/src/tree";
+import { check, formatFinding } from "../packages/core/src/core";
 import { GIT_SETTINGS, Tree, configure, initRepository, run, tempDir, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 

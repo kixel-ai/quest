@@ -17,12 +17,12 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../src/cli/supervise";
-import { GitHub, mergedHolds } from "../src/github/client";
-import { REFERENCE_LINE } from "../src/core";
-import { main } from "../src/cli/main";
-import { Worktrees, canonical, derivedDefaults, diskUsage } from "../src/cli/worktree";
-import { claudeHook } from "../src/cli/worktree-hook";
+import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../packages/cli/src/supervise";
+import { GitHub, mergedHolds } from "../packages/core/src/github/client";
+import { REFERENCE_LINE } from "../packages/core/src/core";
+import { main } from "../packages/cli/src/main";
+import { Worktrees, canonical, derivedDefaults, diskUsage } from "../packages/cli/src/worktree";
+import { claudeHook } from "../packages/cli/src/worktree-hook";
 import { initRepository, run, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -614,7 +614,7 @@ describe("worktrees", () => {
 	it("records simultaneous creators from separate processes", async () => {
 		const { root, repo, home } = fixture();
 		const second = repository(join(root, "second"));
-		const module = new URL("../src/cli/worktree.ts", import.meta.url).href;
+		const module = new URL("../packages/cli/src/worktree.ts", import.meta.url).href;
 		const create = (repository: string, name: string) =>
 			new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
 				const source = `import { Worktrees } from ${JSON.stringify(module)}; await new Worktrees(${JSON.stringify(home)}).create(${JSON.stringify(repository)}, ${JSON.stringify(name)}, 10_000_000);`;
@@ -1277,7 +1277,12 @@ describe("Claude Code hooks", () => {
 		const cli = (input: string) =>
 			spawnSync(
 				"bun",
-				[`--config=${join(source, "bunfig.toml")}`, join(source, "src/cli/bin.ts"), "worktree", "hook"],
+				[
+					`--config=${join(source, "bunfig.toml")}`,
+					join(source, "packages/cli/src/bin.ts"),
+					"worktree",
+					"hook",
+				],
 				{
 					input,
 					encoding: "utf8",

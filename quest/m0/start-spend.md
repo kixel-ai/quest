@@ -8,7 +8,7 @@ Non-goals: the writer's model and effort (owned by [Routing evidence](/quest/m0/
 
 ## Plan
 
-Decided 2026-11-22 (maintainer, `/quest-run`, on [kixel-ai/quest#803](https://github.com/kixel-ai/quest/pull/803)'s closing re-measure of the token waste epic): keep a follow-up on `quest-start` spend (rejected: close the epic with no follow-up). The auto-compact window question went to kixel-ai/dotfiles' quest tree, holding at 400k until this quest's cut is measured.
+Decided 2026-11-22 (maintainer, `/quest-run`, on [kixel-ai/quest#803](https://github.com/kixel-ai/quest/pull/803)'s closing re-measure of the token waste epic): keep a follow-up on `quest-start` spend (rejected: close the epic with no follow-up). The auto-compact window question went to host configuration' quest tree, holding at 400k until this quest's cut is measured.
 
 What remains is the re-measure: [kixel-ai/quest#808](https://github.com/kixel-ai/quest/pull/808) added one line to `assets/skills/start.md` asking for the reads a step already knows it needs in one response. Re-measure a week of start sessions after it lands, as below, and then keep, reword, or drop that line; if it moves the batching share, propose the same line for `assets/skills/iterate.md` (17.8% of the host's Claude spend in the baseline window).
 

@@ -2,7 +2,7 @@
 # Plan a Release run from git alone, so each of its decisions is testable offline.
 #
 #   release-plan.sh ships
-#       Read paths on stdin; exit 0 when any changes what a release ships.
+#       Read paths on stdin; exit 0 when they could change what a release ships.
 #   release-plan.sh next <released> <head>
 #       Print `version=X.Y.Z`, the release after every vX.Y.Z tag, and
 #       `release=true` or `release=false`: whether the commits in
@@ -21,11 +21,13 @@ usage() {
 # build, check, and publish it, and the shared action and workflows other
 # repositories call at a release.
 ships() {
-    grep -E '^(src/|assets/|nix/|scripts/|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github/workflows/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github/actions/)' >/dev/null
+    local pattern='^(packages/(cli|core)/(src/|package\.json$)|assets/|nix/|scripts/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github/workflows/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github/actions/)'
+    if (($# == 0)); then pattern+='|^bun\.lock$'; fi
+    grep -E "$pattern" >/dev/null
 }
 
 next() {
-    local released=$1 head=$2 range latest major minor patch
+    local released=$1 head=$2 range latest major minor patch paths lock
     range=$head
     if [[ -n $released ]]; then range="$released..$head"; fi
     # Greater than every tag, even one whose release never published.
@@ -44,8 +46,15 @@ next() {
         patch=$((patch + 1))
     fi
     echo "version=$major.$minor.$patch"
-    if git log --format= --name-only --no-renames "$range" | ships; then
+    paths=$(git log --format= --name-only --no-renames "$range")
+    if ships skip-lock <<<"$paths"; then
         echo release=true
+    elif grep -Fx 'bun.lock' >/dev/null <<<"$paths"; then
+        lock=true
+        if [[ -n $released ]]; then
+            lock=$(bun --no-env-file "$(dirname -- "${BASH_SOURCE[0]}")/release-lock.ts" "$released" "$head")
+        fi
+        echo "release=$lock"
     else
         echo release=false
     fi

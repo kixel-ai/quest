@@ -1,0 +1,1 @@
+The index moved from D1 into each repository's `Repository` object, which copies D1's rows once and then reads its quest tree, pull requests, and claims again, for any a Worker from before the move wrote to D1 after the copy.

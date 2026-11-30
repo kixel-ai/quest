@@ -47,8 +47,8 @@ maintainer's typed messages since 2026-10-01):
     rejected digest.
   - Rejected: the page alone; `quest usage` alone
 - Which repositories get quests? ✅ kixel-ai/quest, Kixel Code,
-  moq-dev/moq, and moq-dev/moq.pro (rejected: the first two, with the
-  others as a follow-up; those plus moq-dev/moq.pro).
+  moq-dev/moq, and a private deployment repository (rejected: the first two, with the
+  others as a follow-up; those plus a private deployment repository).
 - Must Quest stay generic? ✅ No (user, unprompted): contributors must be
   able to run the binary, and using it on repositories of their own that
   are not forks is a non-goal. The root Goal and `AGENTS.md` say so since
@@ -85,7 +85,7 @@ maintainer's typed messages since 2026-10-01):
 - Digest? ✅ Daily, with breakage posted at once (rejected: weekly;
   breakage only).
 - Milestone? ✅ m0 here and for Kixel Code's store and page; m1 for Kixel
-  Code's digest and for moq-dev/moq's and moq-dev/moq.pro's quests
+  Code's digest and for moq-dev/moq's and a private deployment repository's quests
   (rejected: everything in m0; everything in m1).
 
 What the posts add that these quests take: a tier set from the change and
@@ -94,7 +94,7 @@ read in place of the diff, automatic merging widened one class at a time
 on breakage data, and past incidents kept as a reviewer's test set.
 Already in place: a different model reviews each PR, every finding is
 answered before merge, a design checkpoint after repeated review rounds,
-a merge queue, and diff-scoped gates in moq-dev/moq and moq-dev/moq.pro.
+a merge queue, and diff-scoped gates in moq-dev/moq and a private deployment repository.
 
 No post describes attributing cost, model, and effort to each change, so
 that part has no precedent to copy.

@@ -32,7 +32,7 @@ Tests: deterministic per-PR arm draw independent of head/host changes; Arm A ste
 
 ## Waiting
 
-- kixel-ai/kixel.quest: pins the `quest/core` commit that merged [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) and deploys `POST /reviews` storage and readback of `escalation` fields. Check that `kixel-ai/kixel.quest`'s `src/rounds.ts` stores `escalation`.
+- Worker rollout: Verify the deployed Worker accepts and reads back the `escalation` fields on `POST /reviews` runs before enabling the sender. The repository index is maintained by `packages/web/src/rounds.ts`.
 
 ## Required
 

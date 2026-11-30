@@ -5,8 +5,8 @@ import { gunzipSync } from "node:zlib";
 
 import { expect, test } from "bun:test";
 
-import { REFERENCE_LINE, parseDecisions, parseUpload } from "../src/core";
-import { hook } from "../src/cli/hooks";
+import { REFERENCE_LINE, parseDecisions, parseUpload } from "../packages/core/src/core";
+import { hook } from "../packages/cli/src/hooks";
 import {
 	type Pending,
 	type SendDependencies,
@@ -15,12 +15,12 @@ import {
 	reportIncident,
 	runSender,
 	sendPass,
-} from "../src/cli/send";
-import { saveLogin, tokensPath } from "../src/cli/tokens";
-import type { Session } from "../src/cli/usage";
+} from "../packages/cli/src/send";
+import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
+import type { Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
-import { login } from "../src/cli/login";
+import { login } from "../packages/cli/src/login";
 
 /** The Kixel Quest the tests' users hold a token for, as `QUEST_KIXEL_URL` names it, and where it takes records. */
 const URL_ = "https://kixel.example";
@@ -178,9 +178,6 @@ function sender(
 		},
 		waits: () => [],
 		calls: () => [],
-		ask: async () => {
-			throw new Error("no model can label here");
-		},
 		now: () => clock.now,
 		sleep: async (ms) => {
 			slept.push(ms);
@@ -658,53 +655,6 @@ test("a Kixel Quest that cannot say what it serves fails the pass, keeping the q
 			: fetch(input, init)) as typeof globalThis.fetch;
 	await expect(sendPass(down.deps)).rejects.toThrow("failed GET /forge: HTTP 503; its records stay queued");
 	expect(pending(env)).toHaveLength(1);
-});
-
-test("the sender labels each session's steps and sends its split; one no model could label is sent unsplit", async () => {
-	const env = home();
-	const root = checkout();
-	queue(stopped(root), env);
-	const file = join(tempDir(), "s1.jsonl");
-	writeFileSync(
-		file,
-		[
-			{ type: "user", timestamp: "2026-11-06T10:00:00Z", message: { content: "Go" } },
-			{
-				type: "assistant",
-				timestamp: "2026-11-06T10:05:00Z",
-				message: { content: [{ type: "text", text: "Hi" }] },
-			},
-		]
-			.map((r) => JSON.stringify(r))
-			.join("\n") + "\n",
-	);
-	const sessions = [session("s1", "quest/m0/a", { files: [file] })];
-	// Labeling never holds the record back: it is sent unsplit, the queue settles, and the next stop says why.
-	const failing = sender(env, 200, sessions);
-	expect(await sendPass(failing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
-	]);
-	expect(parseUpload(failing.uploads[0]!.body).records[0]!.split).toBeNull();
-	expect(pending(env)).toEqual([]);
-	expect(queue(stopped(root), env).notices).toEqual([
-		expect.stringContaining("claude session s1 was sent without its time split: no model can label here"),
-	]);
-	// The next stop labels it.
-	const { deps, uploads } = sender(env, 200, sessions);
-	deps.ask = async (entries, question) => {
-		const usage = { input: 5, cached: 0, output: 1 };
-		return {
-			entry: entries[0]!,
-			session: "x",
-			value: question.parse({ ranges: [{ from: 0, to: 0, category: "writing" }], note: "" }),
-			usage,
-			spent: [{ entry: entries[0]!, usage }],
-		};
-	};
-	await sendPass(deps);
-	const [record] = parseUpload(uploads[0]!.body).records;
-	expect(record!.split?.categories.writing.ms).toBe(300_000);
-	expect(pending(env)).toEqual([]);
 });
 
 test("a failed upload stays queued and is said once; a refused token stops sending", async () => {

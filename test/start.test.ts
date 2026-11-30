@@ -9,17 +9,17 @@ import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { claims, openDrafts, target } from "../src/cli/claims";
-import { githubRepository, readRemote, remoteRepository } from "../src/cli/github";
-import { type GitHubDependencies, type ObjectValue, reading } from "../src/github/client";
-import { GitHubForge } from "../src/github/forge";
-import { type Output, main } from "../src/cli/main";
-import { Refusal, type Repository } from "../src/core";
-import { forgeFor } from "../src/cli/forge";
-import { pullModels } from "../src/cli/review-record";
-import { releaseQuest, startQuest } from "../src/cli/start";
-import { Worktrees } from "../src/cli/worktree";
-import { ago } from "../src/github/hold";
+import { claims, openDrafts, target } from "../packages/cli/src/claims";
+import { githubRepository, readRemote, remoteRepository } from "../packages/cli/src/github";
+import { type GitHubDependencies, type ObjectValue, reading } from "../packages/core/src/github/client";
+import { GitHubForge } from "../packages/core/src/github/forge";
+import { type Output, main } from "../packages/cli/src/main";
+import { Refusal, type Repository } from "../packages/core/src/core";
+import { forgeFor } from "../packages/cli/src/forge";
+import { pullModels } from "../packages/cli/src/review-record";
+import { releaseQuest, startQuest } from "../packages/cli/src/start";
+import { Worktrees } from "../packages/cli/src/worktree";
+import { ago } from "../packages/core/src/github/hold";
 import { EPIC_README, GIT_SETTINGS, TWO, Tree, configure, initRepository, template, tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, kixelEnv } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";

@@ -6,10 +6,10 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { move, remove } from "../src/core";
-import { openPullRequests } from "../src/github/claims";
-import { GitHub, type GitHubDependencies } from "../src/github/client";
-import { main } from "../src/cli/main";
+import { move, remove } from "../packages/core/src/core";
+import { openPullRequests } from "../packages/core/src/github/claims";
+import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
+import { main } from "../packages/cli/src/main";
 import { EPIC_README, M0_README, ROOT_README, TWO, Tree, initRepository, tempDir } from "./fixture";
 
 function git(dir: string, ...args: string[]): string {

@@ -25,19 +25,19 @@ listed '*.nix' | xargs -0 nixfmt --check
 
 [tasks.tsc]
 tier = "gate"
-paths = ["src/", "test/", "scripts/test.ts", "tsconfig.json"]
+paths = ["packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 run = "bun run tsc"
 
 # The Worker-safe readers, held to narrower types than the root project's.
 [tasks.tsc-core]
 tier = "gate"
-paths = ["src/", "tsconfig.json"]
-run = "bun run tsc -p src/core"
+paths = ["packages/core/", "tsconfig.json"]
+run = "bun run tsc -p packages/core/src/core"
 
 [tasks.tsc-github]
 tier = "gate"
-paths = ["src/", "tsconfig.json"]
-run = "bun run tsc -p src/github"
+paths = ["packages/core/", "tsconfig.json"]
+run = "bun run tsc -p packages/core/src/github"
 
 # This checkout's quest tree and the example's, checked with this checkout's CLI. `quest check` also reads root files,
 # such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
@@ -63,7 +63,7 @@ run = "shellcheck scripts/*.sh"
 
 [tasks.shell-tests]
 tier = "gate"
-paths = ["scripts/*.sh", ".github/workflows/release.yml"]
+paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml"]
 run = """
 bash scripts/install-check.test.sh
 bash scripts/installer.test.sh
@@ -71,16 +71,16 @@ bash scripts/release-plan.test.sh
 """
 
 # test/rules.test.ts reads docs/context.md and test/skills.test.ts the installed skill stubs; the rest of the suite runs the CLI
-# from src/ and assets/.
+# from the workspace packages and assets/.
 [tasks.test]
 tier = "gate"
-paths = ["src/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
+paths = ["packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 run = "bun run test"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tasks.lifecycle-js]
 tier = "gate"
-paths = ["src/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
 bun run build
 bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
@@ -88,11 +88,25 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
 
 [tasks.lifecycle-bin]
 tier = "gate"
-paths = ["src/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
 bun run compile
 bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 """
+
+# Keep the Worker's existing checks together until they are split into independently cached tasks.
+[tasks.tsc-web]
+tier = "gate"
+paths = ["packages/web/", "packages/core/", "justfile"]
+cache = false
+run = 'just web-check --no-tests --all ${QUEST_BASE:+"$QUEST_BASE"}'
+
+[tasks.test-web]
+tier = "gate"
+paths = ["packages/web/", "packages/core/", "justfile"]
+cache = false
+after = ["tsc-web"]
+run = "just _web-test"
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly
 # through platform.yml, whose Bun, the one that built quest there, runs it.

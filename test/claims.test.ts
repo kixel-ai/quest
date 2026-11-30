@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { skipped } from "../src/cli/start";
-import type { Claim, OpenPull } from "../src/core";
-import { GitHub, type GitHubDependencies, held } from "../src/github";
+import { skipped } from "../packages/cli/src/start";
+import type { Claim, OpenPull } from "../packages/core/src/core";
+import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
 
 const upstream = { owner: "example", repo: "project" };
 const fork = { owner: "someone", repo: "project" };

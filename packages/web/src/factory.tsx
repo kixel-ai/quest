@@ -1,0 +1,1953 @@
+import { type Class, TIERS } from "@kixel-ai/quest-core/core";
+import type { Child } from "hono/jsx";
+import { Access } from "./access";
+import * as fanout from "./fanout";
+import { GITHUB } from "./github";
+import { type Glance, RECENT } from "./metrics";
+import * as online from "./online";
+import {
+	type Breakage,
+	breakages,
+	type Closed,
+	CULPRIT,
+	CULPRITS,
+	closedPulls,
+	rollup,
+	type Totals,
+	type Writer,
+} from "./records";
+import { covering, returning, titleType } from "./risk";
+import { WAIT_KINDS } from "./schema";
+import * as timing from "./timing";
+import {
+	Badge,
+	Bar,
+	type Better,
+	Callout,
+	Card,
+	Delta,
+	Menu,
+	Pager,
+	Pills,
+	RiskBadge,
+	riskTone,
+	SIZES,
+	type Size,
+	SizeBadge,
+	sizeTone,
+	Table,
+	Tile,
+	Tiles,
+	type Tone,
+} from "./ui/kit";
+import { Markdown, source } from "./ui/markdown";
+import { LocalReviewers } from "./ui/merge-card";
+import { VISIBLE } from "./visible";
+
+// The factory page: how the work that finished went, read from the record store and the index alone. Each number is
+// a sum over PRs, and opens them. Axes stay separate, and nothing here judges a number: a class of change is flagged
+// when its culprit rate rose against the period before, and only a person moves it.
+
+/** The spans the page compares, in days. */
+export const SPANS = [1, 7, 30] as const;
+export type Span = (typeof SPANS)[number];
+
+/** Parses the page's span, the week by default; null for one it does not offer. */
+export function parseSpan(days: string | undefined): Span | null {
+	if (days === undefined) return 7;
+	const n = Number(days);
+	return SPANS.includes(n as Span) ? (n as Span) : null;
+}
+
+/** What a report covers: a span, and one repository or every one the person can read. */
+export interface Scope {
+	days: Span;
+	repository: { id: number; name: string } | null;
+}
+
+/** A span of time, epoch ms, `until` exclusive. */
+interface Period {
+	since: number;
+	until: number;
+}
+
+/** One PR behind a number, or the part of a total no PR holds. */
+export interface Line {
+	repository: string | null;
+	number: number | null;
+	title: string;
+	url: string | null;
+	/** Its value on the number's axis, as shown, and as a number: a part of the number's sum, or 1 of a count. */
+	value: string;
+	amount: number;
+	/** The PR as the index recorded it closing; null for one still open, or the part no PR holds. */
+	pull: Closed | null;
+	/** The breakage it lists, with its culprit's class of change, for a line of breakages; else null. */
+	broke: { b: Breakage; className: string | null } | null;
+}
+
+/** The PRs behind one number, which its link opens. */
+export interface PullSet {
+	title: string;
+	lines: Line[];
+}
+
+/** A number on the page and the set of PRs behind it. */
+interface Count {
+	value: string;
+	/** What it shows: the sum of its lines' amounts, or how many lines it has. */
+	amount: number;
+	set: string;
+}
+
+/** One axis of cost, in both periods. */
+interface AxisRow {
+	id: string;
+	label: string;
+	now: Count;
+	before: Count;
+	/** Whether both periods' totals are exact, so their change means something; a price can be a lower bound. */
+	exact: boolean;
+}
+
+/** A guardrail's cost beside what it caught and what still broke, over the PRs it checked. */
+interface GuardrailRow {
+	label: string;
+	pulls: Count;
+	cost: Count;
+	caught: Count;
+	/** Whether it caught nothing, which the page sets apart. */
+	none: boolean;
+	culprits: Count;
+	/** Its culprit rate the period before. */
+	before: string;
+	tone: Tone;
+}
+
+/** A class of change in one repository: how much of the work it covers merged, and how often that broke something. */
+export interface ClassRow {
+	repositoryId: number;
+	repository: string;
+	name: string;
+	/** The rule over the diff its risk file gives; null for a class its risk file no longer lists. */
+	rule: string | null;
+	/** The path patterns every path a PR in it changes must match; null for any path, or when unlisted. */
+	scope: string[] | null;
+	merged: Count;
+	own: Count;
+	culprits: Count;
+	rate: string;
+	before: string;
+	/** Its culprit rate rose against the period before, or it has culprits with nothing merged then. */
+	flagged: boolean;
+	/** Nothing it covers merged the period before, so a rise is its first culprits rather than a higher rate. */
+	first: boolean;
+	/** The line a pull request returning it to a tap says why with. */
+	why: string;
+	/** The open pull request returning it to a tap, when one is open. */
+	returning: string | null;
+	/** The risk file blob it was read from, which a return names so a later edit refuses it; null when unlisted. */
+	sha: string | null;
+	tone: Tone;
+}
+
+/** A tier: what merged at it, its cost, and how often it broke something. */
+interface TierRow {
+	tier: string | null;
+	label: string;
+	merged: Count;
+	cost: Count;
+	culprits: Count;
+	rate: string;
+	before: string;
+	tone: Tone;
+}
+
+/** How a merged PR landed, as `landed` says it. */
+export const LANDINGS = [
+	{ id: "class", label: "On its own under a class" },
+	{ id: "own", label: "Opened by the control plane" },
+	{ id: "tap", label: "By a tap" },
+	{ id: "outside", label: "By a pick outside the inbox" },
+] as const;
+
+/** What merged in the period, by how it splits, each part opening its PRs. */
+interface Shipped {
+	count: Count;
+	before: Count;
+	/** The merged PRs a breakage, revert, or red run names the culprit, as a rate of those merged, in both periods. */
+	culprits: Count;
+	culpritsBefore: Count;
+	sizes: { size: Size | null; count: Count }[];
+	landings: { label: string; count: Count }[];
+}
+
+/** Everything the page shows, and the PRs behind each number. */
+export interface Report {
+	days: Span;
+	period: Period;
+	/** The repository it is narrowed to, or null for every one the person can read. */
+	repository: string | null;
+	shipped: Shipped;
+	cost: AxisRow[];
+	/** Advising sessions' price and count, empty when neither period had any. */
+	advising: AxisRow[];
+	time: AxisRow[];
+	/** Each repository's price in the period, most first; only when the report spans every repository. */
+	spend: { repository: string; amount: number; value: string }[];
+	broke: { rows: Breakage[]; count: Count; before: Count; classes: Map<Breakage, string | null> };
+	guardrails: GuardrailRow[];
+	classes: ClassRow[];
+	/** Each repository whose risk file lists its classes wrongly, with why. */
+	problems: { repository: string; problems: string[] }[];
+	tiers: TierRow[];
+	/** Merged PRs naming a class whose paths the index has not read, so their class's scope cannot be judged. */
+	unread: Count;
+	sets: Map<string, PullSet>;
+}
+
+/** The classes a repository's default branch lists, as the index read them. */
+interface Listed {
+	repositoryId: number;
+	repository: string;
+	sha: string | null;
+	classes: Class[];
+	problems: string[];
+}
+
+const usd = (n: number) => `$${n.toFixed(2)}`;
+/** A price, as a lower bound when a session it sums reported its cost incomplete. */
+const price = (n: number, complete: boolean) => `${complete ? "" : "at least "}${usd(n)}`;
+const count = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+
+/** A token count, rounded to what a person reads. */
+function tokens(n: number): string {
+	if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+	if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+	if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+	return String(Math.round(n));
+}
+
+/** Milliseconds as the two largest units. */
+export function duration(ms: number): string {
+	const minutes = Math.round(ms / 60_000);
+	if (minutes < 1) return `${Math.round(ms / 1000)}s`;
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 48) return `${hours}h ${minutes % 60}m`;
+	return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+/** A rate with its sample, as `2 of 9 (22%)`; a sample of none has no rate. */
+function rate(part: number, of: number): string {
+	return of === 0 ? "none merged" : `${part} of ${of} (${Math.round((part / of) * 100)}%)`;
+}
+
+/**
+ * A culprit rate's tone: gray with no sample, green with no culprit, red when it rose against before or has culprits
+ * with no sample before, else amber.
+ */
+function rateTone(now: { part: number; of: number }, before: { part: number; of: number }): Tone {
+	if (now.of === 0) return "neutral";
+	if (now.part === 0) return "success";
+	return now.part / now.of > (before.of === 0 ? 0 : before.part / before.of) ? "danger" : "warning";
+}
+
+/** The key the rollup groups a PR by. */
+const keyOf = (pull: { repository: string; number: number }) => `${pull.repository}#${pull.number}`;
+
+/** Which of `LANDINGS` a merged PR landed by. */
+function landing(pull: Closed): (typeof LANDINGS)[number]["id"] {
+	if (pull.mergedClass !== null) return "class";
+	if (pull.own !== null) return "own";
+	if (pull.tapped !== null) return "tap";
+	return "outside";
+}
+
+/** How a merged PR landed: under a class of change, as the control plane's own, by a tap, or by a pick elsewhere. */
+export function landed(pull: Closed): string {
+	if (pull.mergedClass !== null) return `landed on its own as ${withHint(pull.mergedClass, pull.title)}`;
+	if (pull.own !== null) return `landed on its own: ${pull.own}`;
+	if (pull.tapped !== null) return pull.tapped === "" ? "landed by a tap" : `landed by ${pull.tapped}'s tap`;
+	return "landed by a pick outside the inbox";
+}
+
+/** The local reviewers that gate a PR, without the shadow; null when its record was never read. */
+function gating(pull: Closed): string[] | null {
+	if (pull.tallies === null) return null;
+	return [...new Set(pull.tallies.filter((r) => !r.shadow).map((r) => r.seat))];
+}
+
+/** How deep a PR's review went: by its gating local reviewers. */
+const DEPTHS = ["online reviewer only", "one local review", "two or more local reviews", "review record unread"];
+const UNREAD = "Review record unread";
+
+function depth(pull: Closed): string {
+	const seats = gating(pull);
+	if (seats === null) return DEPTHS[3] as string;
+	return DEPTHS[Math.min(seats.length, 2)] as string;
+}
+
+/** The findings a PR's gating local reviewers had fixed before it merged. */
+const fixed = (pull: Closed) => (pull.tallies ?? []).filter((r) => !r.shadow).reduce((sum, r) => sum + r.fixed, 0);
+
+/** Each axis of cost, by its value in a group's totals. */
+const AXES: { id: string; label: string; of: (t: Totals) => number; show: (n: number) => string }[] = [
+	{ id: "price", label: "Price at API list rates", of: (t) => t.cost, show: usd },
+	{ id: "sessions", label: "Agent sessions", of: (t) => t.sessions, show: count },
+	{ id: "input", label: "Input tokens", of: (t) => t.tokens.input, show: tokens },
+	{ id: "output", label: "Output tokens", of: (t) => t.tokens.output, show: tokens },
+	{ id: "cache-read", label: "Cache read tokens", of: (t) => t.tokens.cacheRead, show: tokens },
+	{ id: "cache-write", label: "Cache write tokens", of: (t) => t.tokens.cacheWrite, show: tokens },
+	{ id: "runner", label: "CI runner time", of: (t) => t.forge?.runnerMs ?? 0, show: duration },
+	{ id: "runs", label: "CI run attempts", of: (t) => t.forge?.runs ?? 0, show: count },
+	{ id: "wall", label: "Session wall time", of: (t) => t.time?.wallMs ?? 0, show: duration },
+];
+
+const WAIT_LABELS: Record<(typeof WAIT_KINDS)[number], string> = {
+	"gate-queue": "Waiting for a turn to build",
+	"gate-run": "Building and testing",
+	pull: "Waiting on CI and reviewers",
+	"merge-queue": "Waiting on the merge queue",
+	person: "Waiting on a person",
+};
+
+/** Where time goes: each timed wait and the time a PR sat picked or queued. */
+const TIMES: { id: string; label: string; of: (t: Totals) => number; show: (n: number) => string }[] = [
+	...WAIT_KINDS.map((kind) => ({
+		id: `wait-${kind}`,
+		label: WAIT_LABELS[kind],
+		of: (t: Totals) => t.time?.waits[kind] ?? 0,
+		show: duration,
+	})),
+	{ id: "queued", label: "PRs picked or queued before landing", of: (t) => t.forge?.queuedMs ?? 0, show: duration },
+];
+
+/** What one period's numbers are made of. */
+interface Facts {
+	period: Period;
+	/** Every axis by repository, and by PR, of what happened in the period. */
+	repositories: Totals[];
+	pulls: Totals[];
+	/** Each PR that closed in the period, its whole cost, and its reviewers' cost. */
+	closed: Closed[];
+	lifetime: Map<string, Totals>;
+	reviewing: Map<string, Totals>;
+	broke: Breakage[];
+	/** Each online reviewer's work on each PR that closed in the period. */
+	online: online.Work[];
+}
+
+/** One period's facts, of one repository when `repository` names its id. */
+async function facts(env: Env, person: number, period: Period, repository: number | null): Promise<Facts> {
+	const only = repository === null ? {} : { repository };
+	const [repositories, pulls, lifetime, reviewing, closed, broke, work] = await Promise.all([
+		rollup(env, person, "repository", { ...period, ...only }),
+		rollup(env, person, "pull", { ...period, ...only }),
+		rollup(env, person, "pull", { closed: period, ...only }),
+		rollup(env, person, "pull", { closed: period, role: "reviewing", ...only }),
+		closedPulls(env, person, { since: period.since, until: period.until, repository }),
+		breakages(env, person, { ...period, ...only }),
+		fanout
+			.repositories(env, person, Access.read, repository)
+			.then((repos) => fanout.each(env, repos, (db) => online.work(db, period.since, period.until)))
+			.then((parts) => parts.flat()),
+	]);
+	const byKey = (totals: Totals[]) => new Map(totals.map((t) => [t.key ?? "", t]));
+	return {
+		period,
+		repositories,
+		pulls,
+		closed,
+		lifetime: byKey(lifetime),
+		reviewing: byKey(reviewing),
+		broke,
+		online: work,
+	};
+}
+
+/** Every repository the person can read, by name, which the page's filter offers. */
+export async function repositories(env: Env, person: number): Promise<string[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT r.owner || '/' || r.name AS name FROM repositories r WHERE ${VISIBLE}
+		ORDER BY r.owner COLLATE NOCASE, r.name COLLATE NOCASE`,
+	)
+		.bind(person)
+		.all<{ name: string }>();
+	return results.map((row) => row.name);
+}
+
+/**
+ * Class `name` as the page shows it, with the commit type `title` opens with beside it as a hint that decides nothing:
+ * the author's claim, where the class is the review record's.
+ */
+export function withHint(name: string, title: string): string {
+	const type = titleType(title);
+	return type === null ? name : `${name} (titled ${type})`;
+}
+
+/** The classes each repository in scope lists, and the open PR returning each class to a tap. */
+async function listed(
+	env: Env,
+	person: number,
+	repository: number | null,
+): Promise<{ lists: Listed[]; returning: Map<string, string> }> {
+	const { results: lists } = await env.DB.prepare(
+		`SELECT r.id, r.owner || '/' || r.name AS repository, r.risk FROM repositories r
+		WHERE ${VISIBLE} AND r.risk IS NOT NULL AND (?2 IS NULL OR r.id = ?2)
+		ORDER BY r.owner COLLATE NOCASE, r.name COLLATE NOCASE`,
+	)
+		.bind(person, repository)
+		.all<{ id: number; repository: string; risk: string }>();
+	// The pull requests returning a class, from the index of each repository listed.
+	const reads = await Promise.all(
+		lists.map((row) =>
+			timing.measured(
+				async () =>
+					(
+						await fanout
+							.index(env, row.id)
+							.prepare(
+								`SELECT o.repository_id, o.kind, p.url FROM own_pulls o
+							JOIN pulls p ON p.repository_id = o.repository_id AND p.number = o.number
+							WHERE o.kind LIKE 'return % to a tap'`,
+							)
+							.all<{ repository_id: number; kind: string; url: string }>()
+					).results,
+			),
+		),
+	);
+	for (const [i, row] of lists.entries()) timing.repository(row.repository, reads[i]?.ms ?? 0);
+	const open = reads.map((read) => read.value);
+	return {
+		lists: lists.map((row) => ({
+			repositoryId: row.id,
+			repository: row.repository,
+			...(JSON.parse(row.risk) as { sha: string | null; classes: Class[]; problems: string[] }),
+		})),
+		returning: new Map(open.flat().map((row) => [`${row.repository_id} ${row.kind}`, row.url])),
+	};
+}
+
+/** Builds the sets the page's numbers open, each under an id the page links to. */
+class Sets {
+	readonly all = new Map<string, PullSet>();
+
+	/** Registers `lines` under `id`, and the number that opens them: `amount`, their count unless given, as `show` says it. */
+	add(id: string, title: string, lines: Line[], amount = lines.length, show: (n: number) => string = count): Count {
+		this.all.set(id, { title, lines });
+		return { value: show(amount), amount, set: id };
+	}
+}
+
+/** A closed PR as a line, valued at `amount`, shown as `value`. */
+function line(pull: Closed, value: string, amount = 1): Line {
+	return {
+		repository: pull.repository,
+		number: pull.number,
+		title: `${pull.repository}#${pull.number} ${pull.title}`,
+		url: pull.url,
+		value,
+		amount,
+		pull,
+		broke: null,
+	};
+}
+
+/**
+ * The class of change a merged PR counts toward: the one it landed under, else the one its review record named, where
+ * its repository lists it now and its paths fit the class's scope, as they would have to land it on its own.
+ */
+function classOfMerged(
+	classesOf: Map<string, Class[]>,
+	pull: Pick<Closed, "repository" | "mergedClass" | "recordedClass" | "paths">,
+): string | null {
+	if (pull.mergedClass !== null) return pull.mergedClass;
+	const classes = classesOf.get(pull.repository);
+	if (pull.recordedClass === null || pull.paths === null || classes === undefined) return null;
+	return covering(classes, pull.recordedClass, pull.paths)?.name ?? null;
+}
+
+/** Culprits among merged PRs. */
+interface Rate {
+	part: number;
+	of: number;
+}
+
+/** Whether a culprit rate rose against the period before: some culprits now, at a higher rate than then or with none merged then. */
+function rose(now: Rate, before: Rate): boolean {
+	return now.part > 0 && now.part / now.of > (before.of === 0 ? 0 : before.part / before.of);
+}
+
+/** A class of change whose culprit rate rose, as the page flags it. */
+export interface Flagged {
+	repository: string;
+	name: string;
+	rate: string;
+	before: string;
+	/** Nothing it covers merged the period before, so it has no rate to compare against. */
+	first: boolean;
+}
+
+/** How a flagged class's breakage moved, opening a sentence: a rise, or culprits with nothing before to compare. */
+const brokeHow = (first: boolean) =>
+	first ? "It broke with nothing it covers merged the period before" : "Its breakage rose";
+
+/**
+ * The listed classes of change whose culprit rate rose over the last `days` against the `days` before, as the page
+ * flags them, read from only the columns that judge it so a live page can afford it.
+ */
+export async function flagged(env: Env, person: number, days: Span, now: number): Promise<Flagged[]> {
+	const span = days * 24 * 60 * 60 * 1000;
+	const [{ lists }, results] = await Promise.all([
+		listed(env, person, null),
+		(async () => {
+			// Only a repository that lists its classes of change, as D1 records it.
+			const [repos, { results: risked }] = await Promise.all([
+				fanout.repositories(env, person, Access.read),
+				env.DB.prepare("SELECT id FROM repositories WHERE risk IS NOT NULL").all<{ id: number }>(),
+			]);
+			const listing = new Set(risked.map((row) => row.id));
+			const parts = await fanout.each(env, repos, async (db, repo) =>
+				!listing.has(repo.id)
+					? []
+					: (
+							await db
+								.prepare(
+									`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.merged_class, c.recorded_class, c.paths,
+									${CULPRIT} AS culprit
+								FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.closed_at >= ?1 AND c.closed_at < ?2`,
+								)
+								.bind(now - 2 * span, now, `${repo.owner}/${repo.name}`)
+								.all<{
+									repository: string;
+									closed_at: number;
+									merged_class: string | null;
+									recorded_class: string | null;
+									paths: string | null;
+									culprit: number;
+								}>()
+						).results,
+			);
+			return parts.flat();
+		})(),
+	]);
+	const classesOf = new Map(lists.map((list) => [list.repository, list.classes]));
+	const rates = new Map<string, { now: Rate; before: Rate }>();
+	const keyOfClass = (repository: string, name: string) => JSON.stringify([repository, name]);
+	for (const row of results) {
+		const paths = row.paths === null ? null : (JSON.parse(row.paths) as string[]);
+		const name = classOfMerged(classesOf, {
+			repository: row.repository,
+			mergedClass: row.merged_class,
+			recordedClass: row.recorded_class,
+			paths,
+		});
+		if (name === null) continue;
+		const key = keyOfClass(row.repository, name);
+		const found = rates.get(key) ?? { now: { part: 0, of: 0 }, before: { part: 0, of: 0 } };
+		rates.set(key, found);
+		const period = row.closed_at >= now - span ? found.now : found.before;
+		period.of += 1;
+		period.part += row.culprit ? 1 : 0;
+	}
+	return lists.flatMap((list) =>
+		[...new Set(list.classes.map((c) => c.name))].flatMap((name) => {
+			const found = rates.get(keyOfClass(list.repository, name));
+			if (!found || !rose(found.now, found.before)) return [];
+			const r = { repository: list.repository, name };
+			return [
+				{
+					...r,
+					rate: rate(found.now.part, found.now.of),
+					before: rate(found.before.part, found.before.of),
+					first: found.before.of === 0,
+				},
+			];
+		}),
+	);
+}
+
+/** Everything a report reads from D1, from which it builds every number without reading again. */
+interface Read {
+	mine: Facts;
+	before: Facts;
+	lists: Listed[];
+	open: Map<string, string>;
+}
+
+/** Whether the person can still read every repository in the report. */
+async function stillReadable(env: Env, person: number, read: Read): Promise<boolean> {
+	const { results } = await env.DB.prepare(
+		`SELECT r.id, r.owner || '/' || r.name AS name FROM repositories r WHERE ${VISIBLE}`,
+	)
+		.bind(person)
+		.all<{ id: number; name: string }>();
+	const ids = new Set(results.map((row) => row.id));
+	const names = new Set(results.map((row) => row.name));
+	const repository = (key: string | null) => (key ?? "").split("#")[0] ?? "";
+	return [read.mine, read.before].every(
+		(f) =>
+			[...f.repositories, ...f.pulls].every((t) => t.key === null || names.has(repository(t.key))) &&
+			[...f.lifetime.keys(), ...f.reviewing.keys()].every((key) => key === "" || names.has(repository(key))) &&
+			f.closed.every((p) => ids.has(p.repositoryId)) &&
+			f.broke.every((b) => names.has(b.repository)) &&
+			f.online.every((w) => ids.has(w.repositoryId)) &&
+			read.lists.every((l) => ids.has(l.repositoryId)) &&
+			[...read.open.keys()].every((key) => ids.has(Number(key.split(" ")[0]))),
+	);
+}
+
+/** Reads what the person's report of `scope` at `now` is made of. */
+async function read(env: Env, person: number, scope: Scope, now: number): Promise<Read> {
+	const only = scope.repository?.id ?? null;
+	const span = scope.days * 24 * 60 * 60 * 1000;
+	const [mine, before, { lists, returning: open }] = await Promise.all([
+		facts(env, person, { since: now - span, until: now }, only),
+		facts(env, person, { since: now - 2 * span, until: now - span }, only),
+		listed(env, person, only),
+	]);
+	return { mine, before, lists, open };
+}
+
+/** Every number of the page for the person over the last `days` of its scope, each against the `days` before. */
+export async function report(env: Env, person: number, scope: Scope, now: number): Promise<Report> {
+	return build(await read(env, person, scope, now), scope, now);
+}
+
+/**
+ * How long a report's reads serve again. A report runs over a dozen aggregate queries, and D1 refuses every query of
+ * the site for a while once a few run within its 10-second window, so each drill-down a page links to, which names
+ * the page's `until`, rebuilds from the page's reads instead of reading them again.
+ */
+const KEEP_SECONDS = 60 * 60;
+
+/** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
+const KEPT_SHAPE = 4;
+
+/**
+ * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
+ */
+function keptAt(at: { origin: string; person: number; scope: Scope; now: number }): string {
+	const { origin, person, scope, now } = at;
+	const where = `${person}/${scope.days}/${scope.repository?.id ?? "all"}/${now}`;
+	return `${origin}/.kept/factory/v${KEPT_SHAPE}/${where}`;
+}
+
+// Maps survive the round trip through JSON tagged, since nothing a report reads is otherwise shaped like one.
+const tagMaps = (_: string, v: unknown) => (v instanceof Map ? { kept: "Map", entries: [...v] } : v);
+const untagMaps = (_: string, v: unknown) =>
+	typeof v === "object" && v !== null && (v as { kept?: unknown }).kept === "Map"
+		? new Map((v as { entries: [unknown, unknown][] }).entries)
+		: v;
+
+/**
+ * `report`, from the reads a request in the last hour kept for the same person, scope, and end when the data center
+ * still holds them and the person can still read every repository they hold, keeping its own otherwise.
+ * `origin` is the site's, which names the keys.
+ */
+export async function kept(
+	env: Env,
+	at: { origin: string; person: number; scope: Scope; now: number },
+): Promise<Report> {
+	const key = keptAt(at);
+	const found = await caches.default.match(key);
+	if (found) {
+		const kept = JSON.parse(await found.text(), untagMaps) as Read;
+		// A repository the person can no longer read takes its rows out of every report, kept or not.
+		if (await stillReadable(env, at.person, kept)) return build(kept, at.scope, at.now);
+	}
+	const fresh = await read(env, at.person, at.scope, at.now);
+	await caches.default.put(
+		key,
+		new Response(JSON.stringify(fresh, tagMaps), {
+			headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEEP_SECONDS}` },
+		}),
+	);
+	return build(fresh, at.scope, at.now);
+}
+
+/** The report of `scope` at `now` from what it read. */
+function build({ mine, before, lists, open }: Read, scope: Scope, now: number): Report {
+	const { days } = scope;
+	const span = days * 24 * 60 * 60 * 1000;
+	const current = { since: now - span, until: now };
+	const sets = new Sets();
+	const both = [
+		{ prefix: "", facts: mine, when: `in the last ${days === 1 ? "day" : `${days} days`}` },
+		{ prefix: "before:", facts: before, when: `in the ${days === 1 ? "day" : `${days} days`} before` },
+	] as const;
+	const merged = (f: Facts) => f.closed.filter((pull) => pull.merged !== null);
+	const costOf = (f: Facts, pull: Closed) => f.lifetime.get(keyOf(pull))?.cost ?? 0;
+	const completeOf = (f: Facts, pull: Closed) => f.lifetime.get(keyOf(pull))?.complete ?? true;
+	const priced = (f: Facts) => (pull: Closed) =>
+		line(pull, price(costOf(f, pull), completeOf(f, pull)), costOf(f, pull));
+
+	// What shipped, and how it splits.
+	const [shippedNow, shippedBefore] = both.map(({ prefix, facts: f, when }) =>
+		sets.add(`${prefix}shipped`, `Merged ${when}`, merged(f).map(priced(f))),
+	) as [Count, Count];
+	const [culpritsNow, culpritsBefore] = both.map(({ prefix, facts: f, when }) => {
+		const culprits = merged(f).filter((p) => p.culprit);
+		return sets.add(`${prefix}culprits`, `Culprits merged ${when}`, culprits.map(priced(f)), culprits.length, (n) =>
+			rate(n, merged(f).length),
+		);
+	}) as [Count, Count];
+	const sizeOf = (pull: Closed) => SIZES.find((s) => s === pull.size) ?? null;
+	const shipped: Shipped = {
+		count: shippedNow,
+		before: shippedBefore,
+		culprits: culpritsNow,
+		culpritsBefore,
+		sizes: [...SIZES, null].map((size) => ({
+			size,
+			count: sets.add(
+				`size:${size ?? "none"}`,
+				`${size === null ? "Unsized PRs" : `Size ${size} PRs`} merged ${both[0].when}`,
+				merged(mine)
+					.filter((p) => sizeOf(p) === size)
+					.map(priced(mine)),
+			),
+		})),
+		landings: LANDINGS.map(({ id, label }) => ({
+			label,
+			count: sets.add(
+				`landed:${id}`,
+				`Merged ${both[0].when}, landed ${label[0]?.toLowerCase()}${label.slice(1)}`,
+				merged(mine)
+					.filter((p) => landing(p) === id)
+					.map(priced(mine)),
+			),
+		})),
+	};
+	const closedByKey = new Map([...before.closed, ...mine.closed].map((pull) => [keyOf(pull), pull]));
+
+	// Where the cost goes: each axis of what happened in the period, the PRs behind it, and what no PR holds.
+	// `only` narrows it to some sessions, such as advising's, under a name of its own.
+	const axis = (
+		row: (typeof AXES)[number],
+		only?: { id: string; label: string; of: (f: Facts) => Pick<Facts, "repositories" | "pulls"> },
+	): AxisRow => {
+		const id = only?.id ?? row.id;
+		const label = only?.label ?? row.label;
+		const [nowCount, beforeCount] = both.map(({ prefix, facts: whole, when }) => {
+			const f = only ? only.of(whole) : whole;
+			const total = f.repositories.reduce((sum, t) => sum + row.of(t), 0);
+			// A price summing a session whose cost is incomplete is a lower bound.
+			const show = (complete: boolean) => (n: number) => (row.id === "price" ? price(n, complete) : row.show(n));
+			const lines: Line[] = f.pulls
+				.map((t) => ({ t, n: row.of(t) }))
+				.filter(({ n }) => n > 0)
+				.sort((a, b) => b.n - a.n)
+				.map(({ t, n }) => {
+					const [repository = "", number = "0"] = (t.key ?? "").split("#");
+					const pull = closedByKey.get(t.key ?? "") ?? null;
+					return {
+						repository,
+						number: Number(number),
+						title: pull === null ? `${repository}#${number}` : `${repository}#${number} ${pull.title}`,
+						url: pull?.url ?? `${GITHUB}/${repository}/pull/${number}`,
+						value: show(t.complete)(n),
+						amount: n,
+						pull,
+						broke: null,
+					};
+				});
+			const rest = total - f.pulls.reduce((sum, t) => sum + row.of(t), 0);
+			// Which sessions no PR holds is not kept apart, so the remainder is a lower bound whenever the total is.
+			const complete = f.repositories.every((t) => t.complete);
+			// Sums of shares carry floating-point error, a remainder that small is none.
+			if (Math.abs(rest) > 1e-9 * Math.max(1, Math.abs(total)))
+				lines.push({
+					repository: null,
+					number: null,
+					title: "Not tied to a PR",
+					url: null,
+					value: show(complete)(rest),
+					amount: rest,
+					pull: null,
+					broke: null,
+				});
+			return sets.add(`${prefix}axis:${id}`, `${label} ${when}`, lines, total, show(complete));
+		});
+		const exact =
+			row.id !== "price" ||
+			[mine, before].every((whole) => (only ? only.of(whole) : whole).repositories.every((t) => t.complete));
+		return { id, label, now: nowCount as Count, before: beforeCount as Count, exact };
+	};
+	const cost = AXES.map((row) => axis(row));
+	// `quest advise` is a rare, costly escalation, so its spend shows apart, and only once there is some.
+	// Each group as its advising sessions alone, read in the same rollups as the rest.
+	const asAdvising = (t: Totals): Totals => ({ ...t, ...(t.advising ?? { sessions: 0, cost: 0, complete: true }) });
+	const advisingOf = (f: Facts) => ({ repositories: f.repositories.map(asAdvising), pulls: f.pulls.map(asAdvising) });
+	const advised = (f: Facts) => f.repositories.some((t) => (t.advising?.sessions ?? 0) > 0);
+	const advising = [mine, before].some(advised)
+		? AXES.filter((row) => row.id === "price" || row.id === "sessions").map((row) =>
+				axis(row, {
+					id: `advising-${row.id}`,
+					label: row.id === "price" ? "Advising price" : "Advising sessions",
+					of: advisingOf,
+				}),
+			)
+		: [];
+	// The categories that lose the most time first; a category with no time in either period is left out.
+	const time = TIMES.map((row) => axis(row))
+		.filter((row) => row.now.amount > 0 || row.before.amount > 0)
+		.sort((a, b) => b.now.amount - a.now.amount);
+
+	// What broke.
+	const classesOf = new Map(lists.map((list) => [list.repository, list.classes]));
+	const classOfPull = (pull: Closed | null) => pull && classOfMerged(classesOf, pull);
+	const brokeLine = (b: Breakage): Line => ({
+		...(b.pull
+			? line(b.pull, b.found ?? b.source)
+			: {
+					repository: b.repository,
+					number: b.culprit,
+					title: b.culprit === null ? `${b.repository}: culprit not known yet` : `${b.repository}#${b.culprit}`,
+					url: b.culprit === null ? null : `${GITHUB}/${b.repository}/pull/${b.culprit}`,
+					value: b.found ?? b.source,
+					amount: 1,
+					pull: null,
+				}),
+		broke: { b, className: classOfPull(b.pull) },
+	});
+	const [brokeNow, brokeBefore] = both.map(({ prefix, facts: f, when }) =>
+		sets.add(`${prefix}broke`, `Breakages found ${when}`, f.broke.map(brokeLine)),
+	) as [Count, Count];
+	const broke = {
+		rows: mine.broke,
+		count: brokeNow,
+		before: brokeBefore,
+		classes: new Map(mine.broke.map((b) => [b, classOfPull(b.pull)])),
+	};
+
+	// What each guardrail buys, over the PRs that merged in the period.
+	const culpritLines = (pulls: Closed[], f: Facts) => pulls.filter((p) => p.culprit).map(priced(f));
+	const guardrail = (
+		id: string,
+		label: string,
+		of: (f: Facts) => {
+			pulls: Closed[];
+			cost: number;
+			showCost: (n: number) => string;
+			costLines: Line[];
+			caught: Line[];
+			caughtCount: number;
+			/** How its catches read, their count unless given. */
+			showCaught?: (n: number) => string;
+			checked: Closed[];
+		},
+	): GuardrailRow => {
+		const [row, earlier] = both.map(({ prefix, facts: f, when }) => {
+			const got = of(f);
+			const culprits = culpritLines(got.checked, f);
+			return {
+				pulls: sets.add(`${prefix}${id}`, `${label}: PRs ${when}`, got.pulls.map(priced(f))),
+				cost: sets.add(`${prefix}${id}:cost`, `${label}: cost ${when}`, got.costLines, got.cost, got.showCost),
+				caught: sets.add(
+					`${prefix}${id}:caught`,
+					`${label}: caught ${when}`,
+					got.caught,
+					got.caughtCount,
+					got.showCaught,
+				),
+				culprits: sets.add(`${prefix}${id}:culprits`, `${label}: culprits ${when}`, culprits, culprits.length, (n) =>
+					rate(n, got.checked.length),
+				),
+				sample: { part: culprits.length, of: got.checked.length },
+			};
+		}) as [
+			{ pulls: Count; cost: Count; caught: Count; culprits: Count; sample: { part: number; of: number } },
+			{ culprits: Count; sample: { part: number; of: number } },
+		];
+		return {
+			label,
+			pulls: row.pulls,
+			cost: row.cost,
+			caught: row.caught,
+			// A PR whose record is unread may have caught anything.
+			none: row.caught.amount === 0 && label !== UNREAD,
+			culprits: row.culprits,
+			before: earlier.culprits.value,
+			tone: rateTone(row.sample, earlier.sample),
+		};
+	};
+	const guardrails = [
+		...DEPTHS.map((name, i) =>
+			guardrail(`depth:${i}`, name[0]?.toUpperCase() + name.slice(1), (f) => {
+				const pulls = merged(f).filter((p) => depth(p) === name);
+				const reviewCost = (p: Closed) => f.reviewing.get(keyOf(p))?.cost ?? 0;
+				const reviewComplete = (p: Closed) => f.reviewing.get(keyOf(p))?.complete ?? true;
+				return {
+					pulls,
+					cost: pulls.reduce((sum, p) => sum + reviewCost(p), 0),
+					showCost: (n: number) => price(n, pulls.every(reviewComplete)),
+					costLines: pulls
+						.filter((p) => reviewCost(p) > 0)
+						.map((p) => line(p, price(reviewCost(p), reviewComplete(p)), reviewCost(p))),
+					caught: pulls.filter((p) => fixed(p) > 0).map((p) => line(p, `${fixed(p)} fixed`, fixed(p))),
+					caughtCount: pulls.reduce((sum, p) => sum + fixed(p), 0),
+					checked: pulls,
+				};
+			}),
+		).filter((row) => row.label !== UNREAD || row.pulls.amount > 0),
+		...[...new Set([...mine.online, ...before.online].map((w) => w.reviewer))].sort().map((reviewer) =>
+			guardrail(`online:${reviewer}`, `Online: ${reviewer}`, (f) => {
+				const works = new Map(
+					f.online.filter((w) => w.reviewer === reviewer).map((w) => [`${w.repositoryId}#${w.number}`, w]),
+				);
+				const workOf = (p: Closed) => works.get(`${p.repositoryId}#${p.number}`);
+				const pulls = merged(f).filter((p) => workOf(p) !== undefined);
+				const done = pulls.map((p) => ({ p, w: workOf(p) as online.Work }));
+				const costed = done.filter(({ w }) => w.cost !== null);
+				const raised = (w: online.Work) => Object.values(w.findings).reduce((sum, n) => sum + n, 0);
+				const findings = done.reduce((sum, { w }) => sum + raised(w), 0);
+				const complete = done.every(({ w }) => w.complete);
+				return {
+					pulls,
+					cost: costed.reduce((sum, { w }) => sum + (w.cost as number), 0),
+					// A reviewer that reports no cost, as on a flat plan, costs an unknown amount, never nothing.
+					showCost: (n: number) => (costed.length === 0 ? "unknown" : price(n, complete)),
+					costLines: costed.map(({ p, w }) => line(p, price(w.cost as number, w.complete), w.cost as number)),
+					caught: done
+						.filter(({ w }) => raised(w) > 0)
+						.map(({ p, w }) =>
+							line(
+								p,
+								(["fixed", "deferred", "refuted", "uncertain"] as const)
+									.filter((outcome) => w.findings[outcome] > 0)
+									.map((outcome) => `${w.findings[outcome]} ${outcome}`)
+									.join(", "),
+								w.findings.fixed,
+							),
+						),
+					caughtCount: done.reduce((sum, { w }) => sum + w.findings.fixed, 0),
+					showCaught: (n: number) => `${n} of ${findings} fixed`,
+					// A run that submitted no review checked nothing, so only its cost counts.
+					checked: done.filter(({ w }) => w.rounds > 0).map(({ p }) => p),
+				};
+			}),
+		),
+		guardrail("ci", "CI", (f) => {
+			const pulls = merged(f);
+			const runner = (p: Closed) => f.lifetime.get(keyOf(p))?.forge?.runnerMs ?? 0;
+			return {
+				pulls,
+				cost: pulls.reduce((sum, p) => sum + runner(p), 0),
+				showCost: duration,
+				costLines: pulls.filter((p) => runner(p) > 0).map((p) => line(p, duration(runner(p)), runner(p))),
+				caught: pulls.filter((p) => p.failed).map((p) => line(p, "a run failed")),
+				caughtCount: pulls.filter((p) => p.failed).length,
+				checked: pulls,
+			};
+		}),
+		guardrail("tap", "Tap", (f) => {
+			const tapped = merged(f).filter((p) => p.tapped !== null);
+			const deleted = f.closed.filter((p) => p.deleted !== null);
+			// Every tap on a PR closed in the period counts, one whose pick a push undid included.
+			const taken = f.closed.filter((p) => p.taps > 0);
+			return {
+				pulls: [...tapped, ...deleted],
+				cost: taken.reduce((sum, p) => sum + p.taps, 0),
+				showCost: (n) => `${n} tap${n === 1 ? "" : "s"}`,
+				costLines: taken.map((p) => line(p, `${p.taps} tap${p.taps === 1 ? "" : "s"}`, p.taps)),
+				caught: deleted.map((p) => line(p, p.deleted ? `deleted by ${p.deleted}` : "deleted")),
+				caughtCount: deleted.length,
+				checked: tapped,
+			};
+		}),
+	];
+
+	// Each class of change, judged over the merged PRs that landed under it or whose record named it and fit its scope.
+	const classes: ClassRow[] = [];
+	const known = new Map<string, Set<string>>();
+	for (const list of lists) known.set(list.repository, new Set(list.classes.map((c) => c.name)));
+	for (const f of [mine, before])
+		for (const pull of merged(f))
+			if (pull.mergedClass !== null) {
+				const names = known.get(pull.repository) ?? new Set<string>();
+				names.add(pull.mergedClass);
+				known.set(pull.repository, names);
+			}
+	for (const [repository, names] of known)
+		for (const name of names) {
+			const list = lists.find((l) => l.repository === repository);
+			const listedClass = list?.classes.find((c) => c.name === name) ?? null;
+			const members = (f: Facts) => merged(f).filter((p) => p.repository === repository && classOfPull(p) === name);
+			const id = (prefix: string) => `${prefix}class:${repository}:${name}`;
+			const [n, b] = both.map(({ prefix, facts: f, when }) => {
+				const pulls = members(f);
+				const culprits = pulls.filter((p) => p.culprit);
+				const own = pulls.filter((p) => p.mergedClass === name);
+				return {
+					merged: sets.add(id(prefix), `${repository} ${name}: merged ${when}`, pulls.map(priced(f))),
+					own: sets.add(`${id(prefix)}:own`, `${repository} ${name}: landed on its own ${when}`, own.map(priced(f))),
+					culprits: sets.add(
+						`${id(prefix)}:culprits`,
+						`${repository} ${name}: culprits ${when}`,
+						culprits.map(priced(f)),
+						culprits.length,
+						(k) => rate(k, pulls.length),
+					),
+					part: culprits.length,
+					of: pulls.length,
+				};
+			}) as [{ merged: Count; own: Count; culprits: Count; part: number; of: number }, { part: number; of: number }];
+			const repositoryId =
+				list?.repositoryId ?? mine.closed.find((p) => p.repository === repository)?.repositoryId ?? 0;
+			const when = days === 1 ? "day" : `${days} days`;
+			classes.push({
+				repositoryId,
+				repository,
+				name,
+				rule: listedClass?.rule ?? null,
+				scope: listedClass?.scope ?? null,
+				merged: n.merged,
+				own: n.own,
+				culprits: n.culprits,
+				rate: rate(n.part, n.of),
+				before: rate(b.part, b.of),
+				flagged: listedClass !== null && rose(n, b),
+				first: b.of === 0,
+				why: `Of the merged PRs it covers, ${rate(n.part, n.of)} were culprits in the last ${when}, ${b.of === 0 ? "with none merged" : `against ${rate(b.part, b.of)}`} the ${when} before.`,
+				returning: open.get(`${repositoryId} ${returning(name)}`) ?? null,
+				sha: listedClass === null ? null : (list?.sha ?? null),
+				tone: rateTone(n, b),
+			});
+		}
+	classes.sort((a, b) => Number(b.flagged) - Number(a.flagged));
+	const unreadPulls = merged(mine).filter(
+		(p) => p.paths === null && p.mergedClass === null && p.recordedClass !== null,
+	);
+	const unread = sets.add("unread", "Merged PRs whose paths are unread", unreadPulls.map(priced(mine)));
+
+	// Each tier, over the PRs that merged in the period.
+	const tiers = [...TIERS, null].map((tier) => {
+		const label = tier === null ? "No tier recorded" : `${tier[0]?.toUpperCase()}${tier.slice(1)} risk`;
+		const id = (prefix: string) => `${prefix}tier:${tier ?? "none"}`;
+		const [n, b] = both.map(({ prefix, facts: f, when }) => {
+			const pulls = merged(f).filter((p) => p.tier === tier);
+			const culprits = pulls.filter((p) => p.culprit);
+			return {
+				merged: sets.add(id(prefix), `${label}: merged ${when}`, pulls.map(priced(f))),
+				cost: sets.add(
+					`${id(prefix)}:cost`,
+					`${label}: cost ${when}`,
+					pulls.map(priced(f)),
+					pulls.reduce((sum, p) => sum + costOf(f, p), 0),
+					(n) =>
+						price(
+							n,
+							pulls.every((p) => completeOf(f, p)),
+						),
+				),
+				culprits: sets.add(
+					`${id(prefix)}:culprits`,
+					`${label}: culprits ${when}`,
+					culprits.map(priced(f)),
+					culprits.length,
+					(n) => rate(n, pulls.length),
+				),
+				rate: rate(culprits.length, pulls.length),
+				sample: { part: culprits.length, of: pulls.length },
+			};
+		}) as [
+			{ merged: Count; cost: Count; culprits: Count; rate: string; sample: { part: number; of: number } },
+			{ rate: string; sample: { part: number; of: number } },
+		];
+		return {
+			tier,
+			label,
+			merged: n.merged,
+			cost: n.cost,
+			culprits: n.culprits,
+			rate: n.rate,
+			before: b.rate,
+			tone: rateTone(n.sample, b.sample),
+		};
+	});
+
+	// Each repository's price, so the largest sink shows; one repository's report has only itself.
+	const spend =
+		scope.repository === null
+			? mine.repositories
+					.filter((t) => t.key !== null && t.cost > 0)
+					.map((t) => ({ repository: t.key ?? "", amount: t.cost, value: price(t.cost, t.complete) }))
+					.sort((a, b) => b.amount - a.amount)
+			: [];
+
+	return {
+		days,
+		period: current,
+		repository: scope.repository?.name ?? null,
+		shipped,
+		cost,
+		advising,
+		time,
+		spend,
+		broke,
+		guardrails,
+		classes,
+		problems: lists
+			.filter((l) => l.problems.length > 0)
+			.map((l) => ({ repository: l.repository, problems: l.problems })),
+		tiers,
+		unread,
+		sets: sets.all,
+	};
+}
+
+/** Where a report's numbers open: its span, its end, so a PR near a boundary is still behind a number a minute later, and its repository. */
+export interface At {
+	days: Span;
+	until: number;
+	repository: string | null;
+}
+
+const atOf = (r: Report): At => ({ days: r.days, until: r.period.until, repository: r.repository });
+
+/** The query keeping a link in a report's span and repository. */
+export const scopeQuery = (at: { days: Span; repository: string | null }): Record<string, string> => ({
+	days: String(at.days),
+	...(at.repository === null ? {} : { repo: at.repository }),
+});
+
+/** The factory page for a span and repository. */
+export const factoryHref = (at: { days: Span; repository: string | null }) =>
+	`/factory?${new URLSearchParams(scopeQuery(at))}`;
+
+/** A number's drill-down. */
+const href = (at: At, set: string) =>
+	`/factory/pulls?${new URLSearchParams({ ...scopeQuery(at), until: String(at.until), set })}`;
+
+function Num(props: { at: At; count: Count }) {
+	return <a href={href(props.at, props.count.set)}>{props.count.value}</a>;
+}
+
+const DOT: Record<Tone, string> = {
+	neutral: "bg-line-strong",
+	success: "bg-success",
+	warning: "bg-warning",
+	danger: "bg-danger",
+	info: "bg-info",
+	accent: "bg-accent",
+};
+
+/** A small round mark in a tone, which colors a row or a legend's entry. */
+function Dot(props: { tone: Tone }) {
+	return <span aria-hidden="true" class={`inline-block size-2.5 shrink-0 rounded-full ${DOT[props.tone]}`} />;
+}
+
+const INK: Record<Tone, string> = {
+	neutral: "",
+	success: "text-success-ink",
+	warning: "text-warning-ink",
+	danger: "text-danger-ink",
+	info: "text-info-ink",
+	accent: "text-accent-ink",
+};
+
+/** A culprit rate in its tone, opening its culprits, with the period before's under it. */
+function RateCell(props: { at: At; count: Count; before: string; tone: Tone }) {
+	return (
+		<>
+			<span class={`inline-flex items-center gap-1.5 font-medium ${INK[props.tone]}`}>
+				<Dot tone={props.tone} />
+				<Num at={props.at} count={props.count} />
+			</span>
+			<div class="text-xs text-muted">before: {props.before}</div>
+		</>
+	);
+}
+
+const FOUND: Record<string, string> = {
+	check: "a check",
+	reviewer: "a reviewer",
+	queue: "the queue",
+	canary: "a canary",
+	person: "a person",
+	customer: "a customer",
+};
+
+/** How a breakage was found, as a phrase. */
+function foundBy(b: Breakage): string {
+	if (b.found !== null) return `found by ${FOUND[b.found] ?? b.found}`;
+	return b.source === "revert" ? "reverted, finder not said" : "finder not said";
+}
+
+/** A finder's tone: red when it reached a person or a customer, amber when a check or reviewer caught it after merging. */
+const finderTone = (b: Breakage): Tone => (b.found === "customer" || b.found === "person" ? "danger" : "warning");
+
+/** A culprit's guardrails, as the index read them. */
+function guards(pull: Closed): string {
+	const seats = gating(pull);
+	const review =
+		seats === null
+			? "review record unread"
+			: seats.length === 0
+				? "no local review"
+				: `reviewed by ${seats.join(" and ")}`;
+	return `${review}; ${pull.failed ? "a check failed before it merged" : "no check failed before it merged"}; ${landed(pull)}`;
+}
+
+/** One breakage as a list item, its tier, finder, and class first; with `reviewers`, as a drill-down lists it, its culprit's local reviewers last. */
+function Broke(props: { b: Breakage; className: string | null; reviewers?: boolean; attributed?: Closed | null }) {
+	const { b } = props;
+	const repo = (n: number) => `${GITHUB}/${b.repository}/pull/${n}`;
+	return (
+		<li>
+			<div class="mb-1 flex flex-wrap items-center gap-1.5">
+				<RiskBadge tier={b.tier} />
+				<Badge tone={finderTone(b)}>{foundBy(b)}</Badge>
+				{props.className !== null && (
+					<Badge tone="accent">class {b.pull ? withHint(props.className, b.pull.title) : props.className}</Badge>
+				)}
+			</div>
+			{b.pull ? (
+				<a href={b.pull.url}>
+					{b.repository}#{b.pull.number} {b.pull.title}
+				</a>
+			) : b.culprit === null ? (
+				`${b.repository}: culprit not known yet`
+			) : (
+				<a href={repo(b.culprit)}>
+					{b.repository}#{b.culprit}
+				</a>
+			)}
+			<div class="meta">
+				{b.merged === null ? "merge time unknown" : `${duration(b.at - b.merged)} after it merged`}
+				{b.fix !== null && (
+					<>
+						{" · "}
+						{b.source === "revert" ? "reverted in " : "fixed in "}
+						<a href={repo(b.fix)}>#{b.fix}</a>
+					</>
+				)}
+				{b.run !== null && (
+					<>
+						{" · "}
+						<a href={`${GITHUB}/${b.repository}/actions/runs/${b.run}`}>red run on the default branch</a>
+					</>
+				)}
+				{b.incident !== null && ` · incident ${b.incident}`}
+			</div>
+			{b.pull && <div class="note">{guards(b.pull)}</div>}
+			{/* The drill-down attributes its line's own copy of the PR, which a kept report parses apart from `b.pull`. */}
+			{props.attributed && <Writers pull={props.attributed} />}
+			{props.reviewers && b.pull && (
+				<div class="text-sm">
+					<LocalReviewers reviews={b.pull.reviewers ?? []} rounds={b.pull.rounds} />
+				</div>
+			)}
+		</li>
+	);
+}
+
+/** How many breakages the page lists before linking the rest. */
+const BROKE = 8;
+
+/** Which way each cost axis moving is good news: none, since spend can buy more work. */
+const COST_BETTER: Better = "neither";
+
+/** Each cost axis against the period before, three columns so a phone fits them. */
+function Axes(props: { at: At; rows: AxisRow[] }) {
+	return (
+		<Table>
+			<thead>
+				<tr>
+					<th>Axis</th>
+					<th>This period</th>
+					<th>The one before</th>
+				</tr>
+			</thead>
+			<tbody>
+				{props.rows.map((row) => (
+					<tr>
+						<td>{row.label}</td>
+						<td>
+							<span class="inline-flex flex-wrap items-center gap-1.5">
+								<Num at={props.at} count={row.now} />
+								{row.exact && <Delta now={row.now.amount} before={row.before.amount} better={COST_BETTER} />}
+							</span>
+						</td>
+						<td class="text-muted">
+							<Num at={props.at} count={row.before} />
+						</td>
+					</tr>
+				))}
+			</tbody>
+		</Table>
+	);
+}
+
+/** One row of a bar list: what it is, its number, and how much it is against the list's largest. */
+interface BarRow {
+	label: Child;
+	value: Child;
+	amount: number;
+	/** Said beside the number, such as how it moved. */
+	detail?: Child;
+}
+
+/** Rows each with a bar scaled to the largest, so the biggest sinks stand out without reading every number. */
+function BarList(props: { rows: BarRow[]; name: string }) {
+	const max = props.rows.reduce((m, row) => Math.max(m, row.amount), 0);
+	return (
+		<ul class="my-2 list-none space-y-2.5 ps-0">
+			{props.rows.map((row) => (
+				<li class="my-0">
+					<div class="flex items-baseline justify-between gap-3 text-sm">
+						<span class="min-w-0 wrap-anywhere">{row.label}</span>
+						<span class="flex shrink-0 items-center gap-1.5 tabular-nums">
+							{row.value}
+							{row.detail}
+						</span>
+					</div>
+					<Bar segments={[{ value: row.amount, tone: "info", label: props.name }]} max={max} label={props.name} />
+				</li>
+			))}
+		</ul>
+	);
+}
+
+/** A legend's entries, each a dot, a label, and its count opening its PRs, those at zero left out. */
+function Legend(props: { at: At; parts: { tone: Tone; label: string; count: Count }[] }) {
+	return (
+		<ul class="my-2 flex list-none flex-wrap gap-x-4 gap-y-1 ps-0 text-sm">
+			{props.parts
+				.filter((p) => p.count.amount > 0)
+				.map((p) => (
+					<li class="my-0 inline-flex items-center gap-1.5">
+						<Dot tone={p.tone} />
+						{p.label}
+						<Num at={props.at} count={p.count} />
+					</li>
+				))}
+		</ul>
+	);
+}
+
+/** The prompt a flagged class puts to the person who may move it. */
+function ReturnPrompt(props: { at: At; row: ClassRow; maintains: boolean }) {
+	const { row } = props;
+	if (row.returning !== null)
+		return (
+			<p>
+				Returning it to a tap in <a href={row.returning}>its pull request</a>, which lands once its checks pass.
+			</p>
+		);
+	if (!props.maintains || row.sha === null) return <p>{brokeHow(row.first)}; a maintainer can return it to a tap.</p>;
+	return (
+		<form method="post" action="/factory/classes">
+			<p>
+				{brokeHow(row.first)}. Return it to a tap? Recommended while you read the culprits: it then needs your tap
+				again, and nothing else changes. Or leave it: it keeps merging on its own, flagged while its rate stays above
+				the period before.
+			</p>
+			<input type="hidden" name="repo" value={String(row.repositoryId)} />
+			<input type="hidden" name="class" value={row.name} />
+			<input type="hidden" name="sha" value={row.sha} />
+			<input type="hidden" name="days" value={String(props.at.days)} />
+			{props.at.repository !== null && <input type="hidden" name="scope" value={props.at.repository} />}
+			<button type="submit">Return {row.name} to a tap (recommended)</button>
+		</form>
+	);
+}
+
+/** What the page flags above its tables, each linking where it is shown; nothing when all is quiet. */
+function Anomalies(props: { report: Report; metrics: Glance[] }) {
+	const r = props.report;
+	const flagged = r.classes.filter((c) => c.flagged);
+	const culprits = { now: r.shipped.culprits, before: r.shipped.culpritsBefore };
+	const merged = { now: r.shipped.count.amount, before: r.shipped.before.amount };
+	const rose =
+		culprits.now.amount > 0 &&
+		culprits.now.amount / merged.now > (merged.before === 0 ? 0 : culprits.before.amount / merged.before);
+	const unread = props.metrics.reduce((n, g) => n + g.unread, 0);
+	const items: Child[] = [
+		...flagged.map((c) => (
+			<li>
+				{c.first ? "First culprits" : "Breakage rose"} for class{" "}
+				<a href={`#class-${c.repositoryId}-${c.name}`}>{c.name}</a> in {c.repository}:{" "}
+				{c.first ? `${c.rate}, with none merged the period before.` : `${c.rate} now, ${c.before} before.`}
+			</li>
+		)),
+		...r.problems.map((p) => (
+			<li>
+				{p.repository}'s risk file lists its classes wrongly: see <a href="#classes">classes of change</a>.
+			</li>
+		)),
+		rose && (
+			<li>
+				{merged.before === 0 ? (
+					<>
+						Culprits: <Num at={atOf(r)} count={culprits.now} /> merged, with no merges the period before to compare.
+					</>
+				) : (
+					<>
+						The culprit rate rose: <Num at={atOf(r)} count={culprits.now} /> merged, against {culprits.before.value}.
+					</>
+				)}
+			</li>
+		),
+		unread > 0 && (
+			<li>
+				{unread} metrics workflow{unread === 1 ? "'s" : "s'"} latest run on the default branch went unread:{" "}
+				<a href={metricsHref({ repository: r.repository })}>see the metrics</a>.
+			</li>
+		),
+	].filter((item) => item !== false);
+	if (items.length === 0) return null;
+	return (
+		<Callout tone={flagged.length > 0 || rose ? "danger" : "warning"} title="Needs a look" id="anomalies">
+			<ul class="my-0">{items}</ul>
+		</Callout>
+	);
+}
+
+/** The metrics listing, of one repository or every one. */
+export const metricsHref = (where: { repository: string | null }) =>
+	where.repository === null
+		? "/factory/metrics"
+		: `/factory/metrics?${new URLSearchParams({ repo: where.repository })}`;
+
+/** A section's heading row: its title, and a link to where its whole list is. */
+function Head(props: { title: Child; href?: string; link?: Child }) {
+	return (
+		<div class="mt-8 mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+			<h3 class="my-0">{props.title}</h3>
+			{props.href !== undefined && (
+				<a href={props.href} class="text-sm">
+					{props.link}
+				</a>
+			)}
+		</div>
+	);
+}
+
+/**
+ * The factory page's body, metrics first: the headline numbers, what needs a look, the trends, what broke and what the guardrails
+ * bought, where cost and time go, then what shipped and what CI measured as summaries opening their
+ * lists, so the page stays the same size however much merged.
+ */
+export function Factory(props: {
+	report: Report;
+	maintains: ReadonlySet<number>;
+	repositories: string[];
+	metrics: Glance[];
+	/** The trends section, drawn between what needs a look and what broke. */
+	trends: Child;
+	/** The GitHub quota section, drawn after them; absent for anyone it is not for. */
+	quota: Child;
+}) {
+	const { report: r, maintains } = props;
+	const at = atOf(r);
+	const days = r.days;
+	const when = days === 1 ? "day" : `${days} days`;
+	const axis = (id: string) => r.cost.find((row) => row.id === id) as AxisRow;
+	const metrics = props.metrics.filter((g) => r.repository === null || g.repository === r.repository);
+	const kpi = (row: AxisRow, label: string) => (
+		<Tile
+			value={row.now.value}
+			label={label}
+			href={href(at, row.now.set)}
+			detail={
+				<>
+					{row.exact && <Delta now={row.now.amount} before={row.before.amount} better={COST_BETTER} />}
+					<span>before {row.before.value}</span>
+				</>
+			}
+		/>
+	);
+	return (
+		<>
+			<h2>Factory</h2>
+			<div class="flex flex-wrap items-center gap-x-3">
+				<Pills
+					label="Span"
+					pills={SPANS.map((span) => ({
+						href: factoryHref({ days: span, repository: r.repository }),
+						label: `${span}d`,
+						current: span === days,
+					}))}
+				/>
+				<Menu
+					label="Repository"
+					current={r.repository ?? "All"}
+					choices={[
+						{
+							href: factoryHref({ days, repository: null }),
+							label: "All repositories",
+							current: r.repository === null,
+						},
+						...props.repositories.map((name) => ({
+							href: factoryHref({ days, repository: name }),
+							label: name,
+							current: name === r.repository,
+						})),
+					]}
+				/>
+			</div>
+			<p class="my-0 text-sm text-muted">
+				The last {when}, against the {when} before{r.repository === null ? "" : `, in ${r.repository}`}.
+			</p>
+
+			<Tiles>
+				<Tile
+					value={r.shipped.count.amount}
+					label="Merged PRs"
+					href={href(at, r.shipped.count.set)}
+					tone="success"
+					detail={
+						<>
+							<Delta now={r.shipped.count.amount} before={r.shipped.before.amount} better="up" />
+							<span>before {r.shipped.before.value}</span>
+						</>
+					}
+				/>
+				<Tile
+					value={r.broke.count.amount}
+					label="Breakages found"
+					href={href(at, r.broke.count.set)}
+					tone="danger"
+					detail={
+						<>
+							<Delta now={r.broke.count.amount} before={r.broke.before.amount} better="down" />
+							<span>culprits {r.shipped.culprits.value}</span>
+						</>
+					}
+				/>
+				{kpi(axis("price"), "Spend at API list rates")}
+				{kpi(axis("runner"), "CI runner time")}
+				{kpi(axis("wall"), "Session wall time")}
+			</Tiles>
+
+			<Anomalies report={r} metrics={metrics} />
+
+			{props.trends}
+			{props.quota}
+
+			<section id="broke">
+				<Head
+					title={
+						<>
+							What broke{" "}
+							<span class="font-normal text-muted">
+								<Num at={at} count={r.broke.count} /> found, the {when} before <Num at={at} count={r.broke.before} />
+							</span>
+						</>
+					}
+					href={r.broke.rows.length > BROKE ? href(at, r.broke.count.set) : undefined}
+					link={`View all ${r.broke.rows.length} →`}
+				/>
+				{r.broke.rows.length === 0 ? (
+					<p class="text-muted">Nothing found broken.</p>
+				) : (
+					<ul class="items">
+						{r.broke.rows.slice(0, BROKE).map((b) => (
+							<Broke b={b} className={r.broke.classes.get(b) ?? null} />
+						))}
+					</ul>
+				)}
+			</section>
+
+			<section id="guardrails">
+				<Head title="What each guardrail buys" />
+				<p class="meta">
+					Over the PRs merged in the period, and for a tap, those it deleted. A review's catches are the findings fixed
+					before merging. A local review's cost is its reviewers' sessions; an online reviewer's is what its runs
+					reported, unknown for one that reports none. CI's catches are the PRs a run failed on first; a tap's, the PRs
+					deleted from their card. A culprit rate is gray with nothing merged, green at none, red when it rose against
+					the period before or has culprits with nothing merged then to compare, and amber otherwise.
+				</p>
+				<Table>
+					<thead>
+						<tr>
+							<th>Guardrail</th>
+							<th>PRs</th>
+							<th>Cost</th>
+							<th>Caught</th>
+							<th>Culprits after</th>
+						</tr>
+					</thead>
+					<tbody>
+						{r.guardrails.map((row) => (
+							<tr>
+								<td>{row.label}</td>
+								<td>
+									<Num at={at} count={row.pulls} />
+								</td>
+								<td>
+									<Num at={at} count={row.cost} />
+								</td>
+								<td class={row.none ? "text-warning-ink" : ""}>
+									<Num at={at} count={row.caught} />
+									{row.none && <div class="text-xs">caught nothing</div>}
+								</td>
+								<td>
+									<RateCell at={at} count={row.culprits} before={row.before} tone={row.tone} />
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</Table>
+
+				<h4>Risk tiers</h4>
+				<Table>
+					<thead>
+						<tr>
+							<th>Tier</th>
+							<th>Merged</th>
+							<th>Cost</th>
+							<th>Culprits</th>
+						</tr>
+					</thead>
+					<tbody>
+						{r.tiers.map((row) => (
+							<tr>
+								<td>
+									<Badge tone={riskTone(row.tier)}>{row.label}</Badge>
+								</td>
+								<td>
+									<Num at={at} count={row.merged} />
+								</td>
+								<td>
+									<Num at={at} count={row.cost} />
+								</td>
+								<td>
+									<RateCell at={at} count={row.culprits} before={row.before} tone={row.tone} />
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</Table>
+
+				<h4 id="classes">Classes of change</h4>
+				{r.problems.map((p) => (
+					<Callout tone="danger">
+						{p.repository}'s risk file lists its classes wrongly: {p.problems.join("; ")}
+					</Callout>
+				))}
+				{r.classes.length === 0 ? (
+					<p class="text-muted">No repository you can read lists a class of change that merges on its own.</p>
+				) : (
+					<ul class="items">
+						{r.classes.map((row) => (
+							<li id={`class-${row.repositoryId}-${row.name}`}>
+								<div class="flex items-center gap-2">
+									<Dot tone={row.tone} />
+									<b class="min-w-0 wrap-anywhere">
+										{row.repository} {row.name}
+									</b>
+								</div>
+								<div class="meta">
+									{row.rule === null ? "No longer listed." : row.rule}
+									{row.scope !== null && (
+										<>
+											{" Paths: "}
+											{row.scope.map((pattern, i) => (
+												<>
+													{i > 0 && ", "}
+													<code>{pattern}</code>
+												</>
+											))}
+										</>
+									)}
+								</div>
+								<div>
+									<Num at={at} count={row.merged} /> merged, <Num at={at} count={row.own} /> on its own, culprits{" "}
+									<span class={INK[row.tone]}>
+										<Num at={at} count={row.culprits} />
+									</span>
+									; the {when} before: {row.before}
+								</div>
+								{row.flagged && (
+									<Callout tone="danger">
+										<ReturnPrompt at={at} row={row} maintains={maintains.has(row.repositoryId)} />
+									</Callout>
+								)}
+							</li>
+						))}
+					</ul>
+				)}
+				{r.unread.amount > 0 && (
+					<p class="meta">
+						Merged PRs counted under no class, as their paths are unread: <Num at={at} count={r.unread} />.
+					</p>
+				)}
+			</section>
+
+			<section id="cost">
+				<Head title="Where cost and time go" />
+				<Axes at={at} rows={r.cost} />
+				{r.advising.length > 0 && (
+					<>
+						<h4>Advising stuck agents</h4>
+						<Axes at={at} rows={r.advising} />
+					</>
+				)}
+				{r.spend.length > 1 && (
+					<>
+						<h4>Recorded spend by repository, most first</h4>
+						<BarList
+							name="Share of the largest repository's spend"
+							rows={r.spend.map((s) => ({
+								label: <a href={factoryHref({ days, repository: s.repository })}>{s.repository}</a>,
+								value: s.value,
+								amount: s.amount,
+							}))}
+						/>
+					</>
+				)}
+				<h4>Where the time goes, most first</h4>
+				{r.time.length === 0 ? (
+					<p class="text-muted">No time recorded.</p>
+				) : (
+					<BarList
+						name="Share of the largest kind of time"
+						rows={r.time.map((row) => ({
+							label: row.label,
+							value: <Num at={at} count={row.now} />,
+							amount: row.now.amount,
+							detail: (
+								<>
+									<Delta now={row.now.amount} before={row.before.amount} better={COST_BETTER} />
+									<span class="text-xs text-muted">
+										before <Num at={at} count={row.before} />
+									</span>
+								</>
+							),
+						}))}
+					/>
+				)}
+			</section>
+
+			<Card id="shipped">
+				<Head
+					title="What shipped"
+					href={r.shipped.count.amount > 0 ? href(at, r.shipped.count.set) : undefined}
+					link={`Browse all ${r.shipped.count.amount} →`}
+				/>
+				<p class="flex flex-wrap items-center gap-x-2 gap-y-1">
+					<span class="text-3xl font-semibold tracking-tight tabular-nums">
+						<Num at={at} count={r.shipped.count} />
+					</span>
+					<span class="text-muted">merged</span>
+					<Delta now={r.shipped.count.amount} before={r.shipped.before.amount} better="up" />
+					<span class="text-sm text-muted">
+						culprits <Num at={at} count={r.shipped.culprits} />
+					</span>
+				</p>
+				{r.shipped.count.amount === 0 ? (
+					<p class="text-muted">Nothing merged.</p>
+				) : (
+					<div class="grid gap-x-8 sm:grid-cols-3">
+						<div>
+							<h4>By risk tier</h4>
+							<Bar
+								label="Merged PRs by risk tier"
+								segments={r.tiers.map((t) => ({ value: t.merged.amount, tone: riskTone(t.tier), label: t.label }))}
+							/>
+							<Legend
+								at={at}
+								parts={r.tiers.map((t) => ({ tone: riskTone(t.tier), label: t.label, count: t.merged }))}
+							/>
+						</div>
+						<div>
+							<h4>By size</h4>
+							<Bar
+								label="Merged PRs by size"
+								segments={r.shipped.sizes.map((s) => ({
+									value: s.count.amount,
+									tone: s.size === null ? "neutral" : sizeTone(s.size),
+									label: s.size ?? "Unsized",
+								}))}
+							/>
+							<Legend
+								at={at}
+								parts={r.shipped.sizes.map((s) => ({
+									tone: s.size === null ? "neutral" : sizeTone(s.size),
+									label: s.size ?? "Unsized",
+									count: s.count,
+								}))}
+							/>
+						</div>
+						<div>
+							<h4>How it landed</h4>
+							<Bar
+								label="Merged PRs by how they landed"
+								segments={r.shipped.landings.map((l, i) => ({
+									value: l.count.amount,
+									tone: LANDING_TONES[i] ?? "neutral",
+									label: l.label,
+								}))}
+							/>
+							<Legend
+								at={at}
+								parts={r.shipped.landings.map((l, i) => ({
+									tone: LANDING_TONES[i] ?? "neutral",
+									label: l.label,
+									count: l.count,
+								}))}
+							/>
+						</div>
+					</div>
+				)}
+			</Card>
+
+			<Card id="metrics">
+				<Head title="CI metrics" href={metricsHref({ repository: r.repository })} link="Browse every series →" />
+				<p class="meta">
+					Read from each repository's <code>kixel-metrics</code> artifacts as its CI runs finish, over the last{" "}
+					{RECENT_DAYS} days.
+				</p>
+				{metrics.length === 0 ? (
+					<p class="text-muted">No repository you can read uploaded metrics in the last {RECENT_DAYS} days.</p>
+				) : (
+					<Table>
+						<thead>
+							<tr>
+								<th>Repository</th>
+								<th>Series</th>
+								<th>Flagged</th>
+							</tr>
+						</thead>
+						<tbody>
+							{metrics.map((g) => (
+								<tr>
+									<td class="min-w-32 wrap-anywhere">
+										<a href={metricsHref({ repository: g.repository })}>{g.repository}</a>
+									</td>
+									<td>
+										{g.main.toLocaleString("en-US")}
+										{g.others > 0 && (
+											<div class="text-xs text-muted">+{g.others.toLocaleString("en-US")} on branches</div>
+										)}
+									</td>
+									<td>
+										{g.unread + g.unreadOthers === 0 ? (
+											<span class="text-faint">Nothing</span>
+										) : (
+											<div class="flex flex-wrap gap-1.5">
+												{g.unread > 0 && <Badge tone="danger">{g.unread} unread on default</Badge>}
+												{g.unreadOthers > 0 && <Badge tone="warning">{g.unreadOthers} unread on branches</Badge>}
+											</div>
+										)}
+									</td>
+								</tr>
+							))}
+						</tbody>
+					</Table>
+				)}
+			</Card>
+		</>
+	);
+}
+
+/** Each landing's tone, in `LANDINGS` order: a class blue, the control plane violet, a tap green, a pick elsewhere gray. */
+const LANDING_TONES: Tone[] = ["info", "accent", "success", "neutral"];
+
+/** The days the metrics pages look back. */
+const RECENT_DAYS = RECENT / (24 * 60 * 60 * 1000);
+
+/** How many PRs one page of a number's drill-down lists. */
+export const PULLS = 50;
+
+/** One PR behind a number, its size, tier, and whether it was a culprit first, then its summary; a breakage as the page lists it. */
+function PullLine(props: { line: Line }) {
+	const { line: l } = props;
+	if (l.broke !== null) return <Broke b={l.broke.b} className={l.broke.className} reviewers attributed={l.pull} />;
+	const pull = l.pull;
+	const size = pull === null ? undefined : SIZES.find((s) => s === pull.size);
+	return (
+		<li>
+			{pull !== null && (
+				<div class="mb-1 flex flex-wrap items-center gap-1.5">
+					{size !== undefined && <SizeBadge size={size} />}
+					<RiskBadge tier={pull.tier} />
+					{pull.culprit && <Badge tone="danger">Culprit</Badge>}
+					{pull.merged === null && <Badge tone="neutral">Closed unmerged</Badge>}
+				</div>
+			)}
+			{l.url === null ? l.title : <a href={l.url}>{l.title}</a>}
+			<div class="meta">
+				{l.value}
+				{pull !== null && pull.merged !== null && ` · ${landed(pull)}`}
+			</div>
+			{pull && <Writers pull={pull} />}
+			{pull && (
+				<div class="text-sm">
+					<LocalReviewers reviews={pull.reviewers ?? []} rounds={pull.rounds} />
+				</div>
+			)}
+			{pull?.summary && <Markdown text={pull.summary} base={source(pull.repository)} class="text-sm" />}
+		</li>
+	);
+}
+
+/** One writer as its harness, model, effort, and arm, or an unknown model for spend no model carries. */
+function writerName(w: Writer): string {
+	const model = w.model === null ? `${w.harness}, model unknown` : [w.model, w.effort ?? "effort unknown"].join(" ");
+	return w.arm === null ? model : `${model}, arm ${w.arm}`;
+}
+
+/**
+ * Who wrote a closed PR, as its sessions record it, each model's share of their spend when several did, and what the
+ * PRs that fixed it cost.
+ */
+function Writers(props: { pull: Closed }) {
+	const { writers, rework } = props.pull;
+	const total = writers.reduce((sum, w) => sum + w.cost, 0);
+	const complete = writers.every((w) => w.complete);
+	return (
+		<div class="text-sm">
+			{writers.length === 0 ? (
+				<span class="text-muted">No writing session recorded</span>
+			) : writers.length === 1 ? (
+				<>Written by {writerName(writers[0] as Writer)}</>
+			) : (
+				<>
+					Mixed writers:{" "}
+					{writers.map((w) => `${writerName(w)} ${total > 0 ? Math.round((w.cost / total) * 100) : 0}%`).join(" · ")}
+				</>
+			)}
+			{writers.length > 0 && <span class="text-muted"> · {`${complete ? "" : "at least "}${usd(total)}`}</span>}
+			{rework !== null && (
+				<span class="text-danger-ink"> · {`${rework.complete ? "" : "at least "}${usd(rework.cost)}`} to fix</span>
+			)}
+		</div>
+	);
+}
+
+/** The page listing the PRs behind one number, `PULLS` a page. */
+export function Pulls(props: { set: PullSet; at: At; id: string; page: number }) {
+	const { set, at } = props;
+	const pages = Math.ceil(set.lines.length / PULLS);
+	return (
+		<>
+			<h2>
+				{set.title} <span class="font-normal text-muted tabular-nums">{set.lines.length}</span>
+			</h2>
+			<p>
+				<a href={factoryHref(at)}>← Back to the factory</a>
+				{at.repository !== null && <span class="text-muted"> · {at.repository}</span>}
+			</p>
+			{set.lines.length === 0 ? (
+				<p class="text-muted">None.</p>
+			) : (
+				<ul class="items">
+					{set.lines.slice(props.page * PULLS, (props.page + 1) * PULLS).map((l) => (
+						<PullLine line={l} />
+					))}
+				</ul>
+			)}
+			<Pager
+				path="/factory/pulls"
+				query={{ ...scopeQuery(at), until: String(at.until), set: props.id }}
+				page={props.page}
+				pages={pages}
+			/>
+		</>
+	);
+}

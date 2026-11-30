@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { ACTIONS_APP, type Pull } from "./github";
-import { commandEnvironment, UPHELD, UPHELD_CLASSIC, mergeBase, resolveQueue } from "../src/cli/land";
-import { pin } from "../src/github/land";
-import type {} from "../src/cli/land-watch-fix";
+import { commandEnvironment, UPHELD, UPHELD_CLASSIC, mergeBase, resolveQueue } from "../packages/cli/src/land";
+import { pin } from "../packages/core/src/github/land";
+import type {} from "../packages/cli/src/land-watch-fix";
 import {
 	apiDependencies,
 	daemonLoop,
@@ -19,7 +19,7 @@ import {
 	lockCheckout,
 	lockRepository,
 	startDaemon,
-} from "../src/cli/land-daemon";
+} from "../packages/cli/src/land-daemon";
 import { generateKeyPairSync } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";

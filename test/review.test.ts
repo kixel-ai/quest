@@ -3,9 +3,17 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Asked, REVIEWS, explores, fill, higher, reviewLevel, weaker } from "../src/cli/models";
-import { LEVELS, type Level, REFERENCE_LINE, type ReviewUpload, SIZES, TIERS, parseReviews } from "../src/core";
-import { type Round, authored, pickReviewer, review } from "../src/cli/review";
+import { type Asked, REVIEWS, explores, fill, higher, reviewLevel, weaker } from "../packages/cli/src/models";
+import {
+	LEVELS,
+	type Level,
+	REFERENCE_LINE,
+	type ReviewUpload,
+	SIZES,
+	TIERS,
+	parseReviews,
+} from "../packages/core/src/core";
+import { type Round, authored, pickReviewer, review } from "../packages/cli/src/review";
 import {
 	CLAUDE_LOGGED_OUT,
 	CODEX_LOGGED_OUT,

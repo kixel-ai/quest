@@ -3,8 +3,8 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { advise } from "../src/cli/advise";
-import { emptyTree, floorPlanned, plannedSize } from "../src/cli/review";
+import { advise } from "../packages/cli/src/advise";
+import { emptyTree, floorPlanned, plannedSize } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";

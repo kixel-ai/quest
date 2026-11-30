@@ -3,9 +3,9 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../src/core";
-import { askedDecisions, decisionRows, firstSent, sessionAnswers, wilson } from "../src/cli/decisions";
-import type { Pull, Session } from "../src/cli/usage";
+import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../packages/core/src/core";
+import { askedDecisions, decisionRows, firstSent, sessionAnswers, wilson } from "../packages/cli/src/decisions";
+import type { Pull, Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 
 const lines = (...records: object[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
