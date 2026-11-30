@@ -73,9 +73,16 @@ Readout, the agent's choices for the implementer to revisit:
   `.git/quest/review/`. Recommend each table change to the
   maintainer with its tally. The legacy writer A/B stopped drawing when the
   advisor trial began, so read only its frozen sample, the `arms` rows whose
-  `cohort` is `null`, and leave `ARMS`, `quest models --arm`, and the arm
-  notes alone: they now run the advisor trial, which
-  [Advisor trial readout](/quest/m0/advisor-readout.md) ends. The shadow reviewer
+  `cohort` is `null`. The advisor trial (`advisor-2026-11`) ended on
+  2026-11-29 (maintainer): across 169 PRs in `moq`, `moq.pro`, `quest`, `rind`,
+  `kixel.quest`, and `swole` (pricing unpriced advisor tokens at list price,
+  excluding coordinating sessions), XS ($1.40 vs $0.59/PR, 0.86 vs 0.70 review
+  sessions) and L ($37.50 vs $27.41/PR, 1.50 vs 1.25 review sessions) were
+  strictly worse with advisors, M raised hand-backs from 53% to 76% and cut
+  merges from 78% to 65% ($8.65 vs $12.09), S saved only $0.55/PR ($3.24 vs
+  $3.79, 0.88 vs 0.80 review sessions), and `--advisor` is unsupported by T3
+  `delegate_task` and Claude native subagents. `ARMS` is cleared until
+  [M writer effort](/quest/m0/m-writer-effort.md). The shadow reviewer
   stopped running on 2026-11-25 (maintainer, rejecting keeping L's shadow
   until its 116 first rounds), so read the shadow pairs gathered before
   then, and compare reviewer models and efforts from `quest usage`'s
@@ -196,8 +203,10 @@ three hosts' saved review rounds:
     cohort below).
     `quest advise` tracks read-only frontier advisor escalations separately
     under `role: "advising"`.
-  - The advisor trial's readout is its own quest,
-    [Advisor trial readout](/quest/m0/advisor-readout.md).
+  - Amended 2026-11-29 (maintainer): ended the `advisor-2026-11` writer trial
+    and deleted `quest agent --advisor` after checking the 6-repo stats above,
+    keeping `WRITERS` unchanged and preferring T3 `delegate_task` for
+    background worktree workers.
   - Cost metric? ✅ Mean spend per merged PR, every session's, plus the
     spend of later PRs that name it under `## Caused by`, with a bootstrap
     95% interval, the median reported beside it (rejected: the median
@@ -300,7 +309,8 @@ replaced 6.1 11-24, and the review prompt changed 11-25.
     stays the rule for the other arms).
   - Severity? ✅ [`## Caused by` lines carry one](/quest/m0/caused-by-severity.md)
     (rejected: dropping it; a mistake-audit tally only).
-- Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Park [second-seat ablation](/quest/m0/second-seat-ablation.md) ("never lower rungs" while raising the bar), replace `#882`'s fixed round-3 stop with [score-progress and dispute stall detection](/quest/m0/advise-stop.md), delete `advise-replay.md` and `advise-trigger.md`, add [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) (stepping up `+1` level vs. handing back on stall), and calibrate gates with [Decision and maintainer-agreement telemetry](/quest/m0/telemetry/decisions.md).
+- Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Park [second-seat ablation](/quest/m0/second-seat-ablation.md) ("never lower rungs" while raising the bar), replace `#882`'s fixed round-3 stop with [score-progress and dispute stall detection](/quest/m0/advise-stop.md), delete `advise-replay.md` and `advise-trigger.md`, add [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) (stepping up `+1` level vs. handing back on stall), and calibrate gates with decision and maintainer-agreement telemetry (asked decisions landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053); remaining: [unasked decisions](/quest/m0/telemetry/unasked-decisions.md), [dispute rulings](/quest/m0/telemetry/dispute-rulings.md)).
+- Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar), moved here 2026-11-30 from the decision telemetry quest (maintainer, /quest-run on [kixel-ai/quest#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)): ✅ any recommendation to relax or remove a gate states, per decision category, a pre-registered minimum sample size N and a confidence bound, such as the Wilson 95% lower bound on maintainer agreement and the upper bound on the 7-day escape rate, never a bare percentage; and no gate is lowered or removed without the maintainer's sign-off. `quest usage`'s `Decisions asked` table reports both bounds, counting escapes once per PR.
 
 Baseline from the 2026-11-11 audit, at API list price:
 

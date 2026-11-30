@@ -5,6 +5,8 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
+import { parse } from "../src/core";
+import { questWriters } from "../src/cli/models";
 import { Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -205,13 +207,11 @@ test("a document that is not UTF-8 is an error", () => {
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
-	const advised = '{"harness":"claude","model":"claude-sonnet-5-5","effort":"high","advisor":"claude-opus-5-5"}';
 	const opusMedium = '{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}';
 	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
-	// Its path hashes to arm B, which S runs on Sonnet advised by Opus before the size's own list.
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"arm":"B","cohort":"advisor-2026-11","explore":false,"models":[${advised},${opusMedium},${solHigh}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"arm":null,"cohort":null,"explore":false,"models":[${opusMedium},${solHigh}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -227,30 +227,24 @@ test("unblocked reports the hosts a quest names", () => {
 test("unblocked routes a quest with a decision open one size up, and XL stays XL", () => {
 	const models = (tree: Tree) =>
 		JSON.parse(tree.run("unblocked", "--json").stdout).map(
-			(quest: { arm: string | null; cohort: string | null; models: { effort: string; advisor?: string }[] }) =>
-				[
-					String(quest.arm),
-					String(quest.cohort),
-					...quest.models.map((entry) => `${entry.effort}${entry.advisor ? `+${entry.advisor}` : ""}`),
-				].join(" "),
+			(quest: { arm: string | null; cohort: string | null; models: { effort: string }[] }) =>
+				[String(quest.arm), String(quest.cohort), ...quest.models.map((entry) => entry.effort)].join(" "),
 		);
-	// Its path hashes to arm B at every size; a decision left open runs no arm.
-	// An action is only a step for the maintainer, so it keeps the arm too.
+	// An action is only a step for the maintainer, so it keeps the size's own list.
 	const tree = Tree.baseline().append(
 		"quest/m0/epic/one.md",
 		"\n## Waiting\n\n- moq-dev/moq: a release.\n- Maintainer (action): approve the install.\n- Maintainer (PC): log in.\n",
 	);
-	expect(models(tree)).toEqual(["B advisor-2026-11 high+claude-opus-5-5 medium high"]);
+	expect(models(tree)).toEqual(["null null medium high"]);
 	tree.append("quest/m0/epic/one.md", "- Maintainer: pick a name.\n");
 	expect(models(tree)).toEqual(["null null high xhigh"]);
-	// Arm B falls to the size's writer alone when its advisor cannot run, then to Sol.
 	tree.write("quest/m0/epic/one.md", "# [L] One\n\n## Goal\n\nWork.\n");
-	expect(models(tree)).toEqual(["B advisor-2026-11 high+claude-fable-5-2 high xhigh"]);
+	expect(models(tree)).toEqual(["null null high xhigh"]);
 	tree.write("quest/m0/epic/one.md", "# [XL] One\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n");
 	expect(models(tree)).toEqual(["null null xhigh xhigh"]);
 });
 
-test("unblocked ranks a quest whose path draws the writer skip with Sol first and Claude last, outside the advisor A/B", () => {
+test("unblocked ranks a quest whose path draws the writer skip with Sol first and Claude last", () => {
 	const quest = (tree: Tree) =>
 		JSON.parse(tree.run("unblocked", "--json").stdout).find(
 			(each: { path: string }) => each.path === "quest/m0/epic/six.md",
@@ -306,20 +300,10 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 	expect(tree.run("models", "XXL").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "advisor-2026-11") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
-	// Arm A is each size's own first writer.
-	for (const size of ["XS", "S", "M", "L", "XL"])
-		expect(arm(size, "A").stdout).toBe(tree.run("models", size).stdout.split("\n")[0] + "\n");
-	expect(arm("XS", "B").stdout).toBe("claude\tclaude-sonnet-5-5\thigh\tclaude-opus-5-5\n");
-	expect(arm("S", "B").stdout).toBe("claude\tclaude-sonnet-5-5\thigh\tclaude-opus-5-5\n");
-	expect(arm("M", "B").stdout).toBe("claude\tclaude-sonnet-5-5\thigh\tclaude-opus-5-5\n");
-	expect(arm("L", "B").stdout).toBe("claude\tclaude-opus-5-5\thigh\tclaude-fable-5-2\n");
-	expect(JSON.parse(tree.run("models", "XL", "--arm", "B", "--cohort", "advisor-2026-11", "--json").stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh", advisor: "claude-fable-5-2" },
-	]);
-	// A line from an earlier A/B runs what it records, never this cohort's arm.
-	expect(arm("S", "B", "legacy")).toMatchObject({
+	// No writer A/B is running, so any cohort is refused as ended.
+	expect(arm("S", "B")).toMatchObject({
 		code: 2,
-		stderr: expect.stringContaining("cohort legacy has ended"),
+		stderr: expect.stringContaining("cohort advisor-2026-11 has ended, no writer A/B is running"),
 	});
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
@@ -327,28 +311,56 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 	});
 	expect(arm("S", "C").code).toBe(2);
 	expect(
-		tree.run("models", "S", "--arm", "A", "--cohort", "advisor-2026-11", "--writer", "claude-opus-5-5").code,
-	).toBe(2);
+		tree.run("models", "S", "--arm", "A", "--cohort", "advisor-2026-11", "--writer", "claude-opus-5-5"),
+	).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("give --writer or --arm, not both"),
+	});
 });
 
-test("unblocked splits a size's quests between its arms by path, and keeps each quest's arm", () => {
+test("unblocked leaves arm and cohort null when no writer A/B runs, while keeping the 25% writer skip", () => {
 	const tree = Tree.baseline();
 	for (let n = 0; n < 40; n++) tree.write(`quest/m0/epic/q${n}.md`, `# [S] Q${n}\n\n## Goal\n\nWork.\n`);
-	const arms = () =>
-		Object.fromEntries(
-			JSON.parse(tree.run("unblocked", "--json").stdout).map((quest: { path: string; arm: string }) => [
-				quest.path,
-				quest.arm,
-			]),
-		);
-	const first = arms();
-	const counts = Object.values(first).reduce<Record<string, number>>(
-		(sum, name) => ({ ...sum, [String(name)]: (sum[String(name)] ?? 0) + 1 }),
-		{},
+	const items = JSON.parse(tree.run("unblocked", "--json").stdout) as {
+		path: string;
+		arm: string | null;
+		cohort: string | null;
+		explore: boolean;
+	}[];
+	expect(items.every((q) => q.arm === null && q.cohort === null)).toBe(true);
+	expect(items.filter((q) => q.explore)).toHaveLength(11);
+});
+
+test("questWriters splits an armed size deterministically across a running cohort", () => {
+	const ab = {
+		cohort: "test-cohort",
+		arms: {
+			M: {
+				A: { harness: "claude" as const, model: "claude-opus-5-5", effort: "high" },
+				B: { harness: "claude" as const, model: "claude-opus-5-5", effort: "medium" },
+			},
+		},
+	};
+	const draw = (path: string, body = "# [M] Q\n\n## Goal\n\nWork.\n") => questWriters(parse(path, body), ab);
+	const counts: Record<string, number> = {};
+	for (let n = 0; n < 40; n++) {
+		const path = `quest/m0/epic/q${n}.md`;
+		const first = draw(path);
+		expect(draw(path)).toEqual(first);
+		const key = String(first.arm);
+		counts[key] = (counts[key] ?? 0) + 1;
+		if (first.arm === "B") {
+			expect(first.cohort).toBe("test-cohort");
+			expect(first.models[0]).toEqual(ab.arms.M.B);
+		}
+	}
+	expect(counts).toEqual({ A: 16, B: 13, null: 11 });
+	// An open maintainer decision leaves the arm and routes one size up.
+	const decided = draw(
+		"quest/m0/epic/one.md",
+		"# [M] One\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n",
 	);
-	// The 40 new quests, and one.md's B; those the writer skip draws run no arm.
-	expect(counts).toEqual({ A: 16, B: 14, null: 11 });
-	expect(arms()).toEqual(first);
+	expect(decided).toMatchObject({ arm: null, cohort: null });
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {

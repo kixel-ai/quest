@@ -134,7 +134,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"arm":"B","cohort":"advisor-2026-11","models":[{"harness":"claude","model":"claude-sonnet-5-5","effort":"high","advisor":"claude-opus-5-5"},{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -1963,30 +1963,10 @@ with a decision open runs the next size's list the same way. It runs no writer
 A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
 each quest to the writer that ran, as it does every other.
 
-While the writer A/B runs, every size's quests split 50/50 between two arms,
-to measure whether Claude Code's advisor tool, a stronger model the writer
-consults mid-task, pays for itself: arm A runs the table's writer, and arm B
-pairs a writer with an advisor.
-
-| Size | Arm B |
-|---|---|
-| XS | `claude-sonnet-5-5` high, advised by `claude-opus-5-5` |
-| S | `claude-sonnet-5-5` high, advised by `claude-opus-5-5` |
-| M | `claude-sonnet-5-5` high, advised by `claude-opus-5-5` |
-| L | `claude-opus-5-5` high, advised by `claude-fable-5-2` |
-| XL | `claude-opus-5-5` xhigh, advised by `claude-fable-5-2` |
-
-A hash of the quest's path picks the arm among quests that do not explore, so a restart or respawn keeps it;
-`quest unblocked --json` names it as `arm`, `A` or `B`, with the A/B's
-`cohort`, `advisor-2026-11`, and puts its entry first in `models`, an advised
-entry naming its `advisor`. Arm B falls to the size's own writer when its entry
-cannot run, and either arm to Sol, whose agent records no arm, so the A/B never counts a Codex writer. A quest with a `Maintainer:` decision open runs no arm, since it
-runs the next size's list, so an arm always runs at its PR's size; its `arm`
-and `cohort` are `null`. An entry with an advisor runs through
-`quest agent --advisor`, since no native sub-agent takes one. The agent that
-runs the arm's entry ends its `Implementer:` line with the arm, cohort, and advisor, as
-`Implementer: Claude Code, claude-sonnet-5-5, high effort (arm B, cohort advisor-2026-11, advisor claude-opus-5-5)`,
-so the readout never mixes this cohort's PRs with an earlier A/B's.
+While a writer A/B runs, each armed size's quests that do not explore split
+50/50 by path hash between arm A (the table's first writer) and arm B;
+`quest unblocked --json` names `arm` and `cohort`, putting the arm's entry
+first in `models`. No writer A/B is running, so `arm` and `cohort` are `null`.
 
 A `/quest-iterate` stays on the PR's writer, the model its `## Models`
 record's first `Implementer:` line names, so the other model can always
@@ -2007,14 +1987,11 @@ claude	claude-opus-5-5	medium
 nearest size that lists it, the larger on a tie. A model no list names, such
 as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on its
 size's first entry that can run. An iterate on a PR whose first
-`Implementer:` line names an arm runs the model, effort, and advisor that line
-records instead, even after the PR is resized, and records it as
-`(iterate, XS, arm B, cohort advisor-2026-11, advisor claude-opus-5-5)`. An
-effort the line leaves out comes from the arm's entry at the PR's size, as
-`quest models S --arm B --cohort advisor-2026-11` prints, while that size and
-cohort run the arm; `--arm` refuses an ended cohort.
-Plain output adds the advisor as a fourth column for an entry that pairs one,
-and `--json` prints an array of `{harness, model, effort, advisor?}` objects. The
+`Implementer:` line names an arm runs the model and effort that line
+records instead, even after the PR is resized; `--arm` with `--cohort`
+prints that arm's entry while its cohort runs, and refuses an ended cohort.
+Plain output prints harness, model, and effort per line, tab-separated,
+and `--json` prints an array of `{harness, model, effort}` objects. The
 iterate records the size it was given in its `Implementer:` line, as
 `Implementer: Claude Code, claude-opus-5-5, medium effort (iterate, XS)`, so
 the model check can audit the routing. `quest review` still reviews the
@@ -2669,7 +2646,7 @@ A `Decisions asked` rollup reads the [decisions](#session-records) this host's r
 person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
 many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
 the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
-typed instead, and the median time to answer. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
+typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago, each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
 
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
 the token-max installed there, matching each through the repositories resolved
@@ -2944,6 +2921,11 @@ stdout only; nothing is stored or posted.
 
 ## Headless agents
 
+Coordinators dispatch entries from `quest`'s ranked lists through async
+worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
+can set the entry's provider, model, and effort, else as native subagents on
+the same harness, else through `quest agent`.
+
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own
 sub-agents cannot run, with one command whose arguments name the whole launch:
@@ -2999,11 +2981,7 @@ with the user's environment minus the coordinating session's harness variables
 and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
 tokens, and any `quest gate` admission or priority, so it uses the CLI's stored
 login rather than the session's. `--permission-mode` is Claude Code's
-permission mode, or Codex's sandbox mode; the agent cannot prompt.
-`--advisor <model>` turns on Claude Code's advisor tool with that model and
-sets `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1`, without which Claude
-Code drops the tool silently on an account its rollout has not reached; Codex
-refuses it. Each
+permission mode, or Codex's sandbox mode; the agent cannot prompt. Each
 repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
 deletes after stopping them.

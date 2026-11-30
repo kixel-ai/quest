@@ -60,7 +60,11 @@ runs (`gemini-4-neon` via `agy` → `gpt-6.2-astra` via
 `codex` → `claude-fable-5-2` via `claude`) for stuck agents, and
 the routine advisor A/B ([kixel-ai/quest#934](https://github.com/kixel-ai/quest/pull/934)) runs Claude `--advisor` writer
 A/B arms across `XS`–`XL` (rejected: `opencode` for Neon; T3-only advisor;
-skipping routine `--advisor` arms).
+skipping routine `--advisor` arms). Ended 2026-11-29 (maintainer): dropped the
+`advisor-2026-11` writer A/B and `quest agent --advisor` (unsupported by T3
+`delegate_task` and Claude native subagents, and worse on cost/hand-backs/review
+sessions across 169 PRs in six repos), preferring T3 `delegate_task` for
+background worktree workers.
 Amended 2026-11-27 (maintainer, `/quest-plan`): ✅ Replace the `0/1/2` flat
 risk-tier seating with one 7-rung `(size + risk)` reviewer ladder
 (`XS=1`…`XL=5`, `low=-1`, `medium=0`, `high=+1` → rungs `0`–`6`) so every
@@ -87,7 +91,7 @@ make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
 so Kixel Quest pins once before ingesting structured decision/agreement telemetry
-([decision telemetry](/quest/m0/telemetry/decisions.md)).
+([unasked decisions](/quest/m0/telemetry/unasked-decisions.md), [dispute rulings](/quest/m0/telemetry/dispute-rulings.md)).
 Amended 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder
 above, the 2026-11-25 rule that a head fails as an outage while either of
 its seats cannot run, and the 2026-11-25 and 2026-11-26 writer and advisor

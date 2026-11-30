@@ -22,8 +22,6 @@ export interface Model {
 	harness: HarnessName;
 	model: string;
 	effort: string;
-	/** The model Claude Code's advisor tool consults, as `claude --advisor` names it; no other harness runs one. */
-	advisor?: string;
 }
 
 /**
@@ -45,7 +43,6 @@ export const DEFAULT_SIZE: Size = "M";
 const sol = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-sol", effort });
 const opus = (effort: string): Model => ({ harness: "claude", model: "claude-opus-5-5", effort });
 const sonnet = (effort: string): Model => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
-const advised = (entry: Model, advisor: string): Model => ({ ...entry, advisor });
 const neon = (effort: string): Asked => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-astra", effort });
 const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fable-5-2", effort });
@@ -174,41 +171,34 @@ export const ADVICE: Record<Level, Ladder> = {
 };
 
 /**
- * The writer A/B's running cohort, which every Implementer line on an armed PR names, as
- * `(arm B, cohort advisor-2026-11)`, so its readout never counts a PR an earlier A/B drew.
+ * The writer A/B's running cohort, which every Implementer line on an armed PR names, or null when no A/B runs.
  */
-export const COHORT = "advisor-2026-11";
+export const COHORT: string | null = null;
 
 /**
- * The writer A/B: each armed size's quests split between its first writer and a writer paired with Claude
- * Code's advisor tool, a stronger model the writer consults mid-task, until the readout in
- * quest/m0/routing-evidence/README.md deletes it. XS through M test whether Sonnet with Opus advising matches the
- * size's own writer for less; L and XL test whether Fable advising Opus pays for its price.
+ * The writer A/B: each armed size's quests split between its first writer and an alternative. Empty while no A/B
+ * runs; kept for the next cohort (quest/m0/m-writer-effort.md).
  */
-export const ARMS: Partial<Record<Size, Record<Arm, Model>>> = {
-	XS: { A: sonnet("high"), B: advised(sonnet("high"), "claude-opus-5-5") },
-	S: { A: opus("medium"), B: advised(sonnet("high"), "claude-opus-5-5") },
-	M: { A: opus("high"), B: advised(sonnet("high"), "claude-opus-5-5") },
-	L: { A: opus("high"), B: advised(opus("high"), "claude-fable-5-2") },
-	XL: { A: opus("xhigh"), B: advised(opus("xhigh"), "claude-fable-5-2") },
-};
+export const ARMS: Partial<Record<Size, Record<Arm, Model>>> = {};
 
-/** Whether two entries run the same harness, model, effort, and advisor. */
+/** Whether two entries run the same harness, model, and effort. */
 export const sameEntry = (a: Model, b: Model): boolean =>
-	a.harness === b.harness && a.model === b.model && a.effort === b.effort && a.advisor === b.advisor;
+	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
 
 /**
  * The writers that start quest `doc`, ranked, its writer A/B arm and cohort, and whether it `explore`s, skipping its
  * size's first writer: a quarter of quests, hashed from the path by {@link explores}, so a restart or respawn draws
  * the same. An exploring quest ranks the writers with the first last ({@link ranked}), so it starts on Sol and falls to
- * Claude only where Sol cannot run; readouts credit it to the writer that ran. It leaves the advisor A/B, so the
- * advisor readout never counts a quest Sol wrote. Otherwise a quest whose size runs an advisor arm starts
- * on the arm's entry, then the size's list without it, so an arm whose advisor cannot run falls to the size's own
- * writer; that arm also hashes the path. A `Maintainer:` decision or prose wait leaves it a decision to settle, so it
- * runs the next size's list and no advisor arm, which keeps each arm at its PR's size; an action is only a step for
- * the maintainer, not part of the work.
+ * Claude only where Sol cannot run; readouts credit it to the writer that ran. It leaves any running writer A/B, so
+ * that readout never counts a quest Sol wrote. Otherwise a quest whose size runs an A/B arm starts
+ * on the arm's entry, then the size's list without it; that arm also hashes the path. A `Maintainer:` decision or
+ * prose wait leaves it a decision to settle, so it runs the next size's list and no arm, which keeps each arm at its
+ * PR's size; an action is only a step for the maintainer, not part of the work.
  */
-export function questWriters(doc: Doc): {
+export function questWriters(
+	doc: Doc,
+	ab: { cohort: string | null; arms: Partial<Record<Size, Record<Arm, Model>>> } = { cohort: COHORT, arms: ARMS },
+): {
 	arm: Arm | null;
 	cohort: string | null;
 	explore: boolean;
@@ -221,11 +211,11 @@ export function questWriters(doc: Doc): {
 	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
 	const at = decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
 	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[at] }, explore) };
-	const arms = decision ? undefined : ARMS[sized];
+	const arms = decision || ab.cohort === null ? undefined : ab.arms[sized];
 	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[at] };
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
-	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
+	return { arm, cohort: ab.cohort, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }
 
 /**
