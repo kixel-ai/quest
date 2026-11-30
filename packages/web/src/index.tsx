@@ -1266,6 +1266,9 @@ app.get("/repos", admin, async (c) => {
 					Short slug <input name="slug" required />
 				</label>
 				<button type="submit">Reserve slug</button>
+				<button type="submit" name="release" value="1" formnovalidate>
+					Release unused reservation
+				</button>
 			</form>
 			<p class="meta">Reserve a slug for a repository whose name collides. The next installation refresh applies it.</p>
 			{blocked.length > 0 && (
@@ -1889,6 +1892,10 @@ app.post("/repos/slug", admin, async (c) => {
 	const form = await readForm(c);
 	const id = numberOf(String(form.get("id") ?? ""));
 	if (id === null) return c.text("Enter a numeric GitHub repository ID.", 400);
+	if (form.get("release") === "1")
+		return (await repos.releaseSlug(c.env, id))
+			? c.redirect("/repos", 303)
+			: c.text("That repository has no unused reservation.", 400);
 	const error = await repos.chooseSlug(c.env, id, String(form.get("slug") ?? ""));
 	return error ? c.text(error, 400) : c.redirect("/repos", 303);
 });

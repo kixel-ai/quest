@@ -9,6 +9,8 @@ export type Value = string | number | null | ArrayBuffer;
 export interface Query {
 	sql: string;
 	params: Value[];
+	/** An exact indexed quest document read. Its SQL is an empty result on an older object. */
+	questDocument?: { commit: string; path: string };
 }
 
 /** What a statement returned: its rows, and how many it changed. */

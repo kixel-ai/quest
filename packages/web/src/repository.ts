@@ -571,6 +571,18 @@ export class Repository extends DurableObject<Env> {
 
 	/** Runs statements on the repository's index for a reader or writer outside this object, a batch in one transaction. */
 	async sql(queries: store.Query[]): Promise<store.Result[]> {
+		const [query] = queries;
+		if (queries.length === 1 && query?.questDocument !== undefined) {
+			const { commit, path } = query.questDocument;
+			const tree = await this.ctx.storage.get<Tree>("tree");
+			const results: { text: string | null }[] = [];
+			if (tree?.commit === commit) {
+				const file = tree.files.find((file) => file.path === path);
+				const text = file ? await this.ctx.storage.get<string>(`blob:${file.sha}`) : null;
+				if (text !== undefined) results.push({ text });
+			}
+			return [{ results, meta: { changes: 0, last_row_id: 0 } }];
+		}
 		await this.#catchUp();
 		// Only a read of the views waits on them, so the index answers while the raw store is down.
 		if (queries.some((query) => VIEWING.test(query.sql))) await this.#ready();
@@ -790,7 +802,9 @@ export class Repository extends DurableObject<Env> {
 				this.env.DB.prepare(
 					`WITH chosen(slug) AS (SELECT coalesce(
 					(SELECT slug FROM repositories WHERE id = ?1),
-					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1), ?7)),
+					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
+					(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories
+						WHERE id > 0 AND id <> ?1 AND name = ?4 COLLATE NOCASE)))),
 				available(slug) AS (SELECT slug FROM chosen
 					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
 					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))
@@ -811,6 +825,11 @@ export class Repository extends DurableObject<Env> {
 					slugs.normalize(info.name),
 				),
 				this.env.DB.prepare("SELECT slug FROM repositories WHERE id = ?").bind(info.id),
+				this.env.DB.prepare(
+					`INSERT INTO repository_slug_choices (repository_id, slug, assigned)
+					SELECT id, slug, 1 FROM repositories WHERE id = ? AND slug IS NOT NULL
+					ON CONFLICT (repository_id) DO UPDATE SET assigned = 1 WHERE assigned = 0`,
+				).bind(info.id),
 				this.env.DB.prepare("DELETE FROM repository_slug_blocks WHERE repository_id = ?").bind(info.id),
 				this.env.DB.prepare(
 					`INSERT INTO repository_slug_blocks (repository_id, installation_id, owner, name)

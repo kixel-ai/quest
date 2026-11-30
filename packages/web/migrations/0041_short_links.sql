@@ -5,7 +5,8 @@ CREATE UNIQUE INDEX repositories_slug ON repositories (slug);
 -- An administrator can reserve an alternate slug before the App can index the repository.
 CREATE TABLE repository_slug_choices (
 	repository_id INTEGER PRIMARY KEY,
-	slug TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (slug = lower(slug) COLLATE BINARY)
+	slug TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (slug = lower(slug) COLLATE BINARY),
+	assigned INTEGER NOT NULL DEFAULT 0
 );
 
 -- An installation can reach a repository before the Worker can assign its short name.
@@ -26,3 +27,6 @@ WHERE r.id > 0
 		'sign-in', 'sign-out', 'stats', 'theme', 'tokens', 'transcripts')
 	AND NOT EXISTS (SELECT 1 FROM repositories other WHERE other.id > 0 AND other.id <> r.id
 		AND other.name = r.name COLLATE NOCASE);
+
+INSERT INTO repository_slug_choices (repository_id, slug, assigned)
+SELECT id, slug, 1 FROM repositories WHERE slug IS NOT NULL;

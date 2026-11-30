@@ -247,11 +247,19 @@ export async function chooseSlug(env: Env, id: number, value: string): Promise<s
 		SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM repositories WHERE id = ?1 AND slug IS NOT NULL)
 			AND NOT EXISTS (SELECT 1 FROM repositories WHERE slug = ?2)
 			AND NOT EXISTS (SELECT 1 FROM repository_slug_choices WHERE slug = ?2 AND repository_id <> ?1)
-		ON CONFLICT (repository_id) DO UPDATE SET slug = excluded.slug`,
+		ON CONFLICT (repository_id) DO UPDATE SET slug = excluded.slug WHERE assigned = 0`,
 	)
 		.bind(id, slug)
 		.run();
 	return chosen.meta.changes === 1 ? null : "That slug is already assigned, or the repository already has a slug.";
+}
+
+/** An unused reservation can be released. An assigned slug remains attached to its repository ID. */
+export async function releaseSlug(env: Env, id: number): Promise<boolean> {
+	const removed = await env.DB.prepare("DELETE FROM repository_slug_choices WHERE repository_id = ? AND assigned = 0")
+		.bind(id)
+		.run();
+	return removed.meta.changes === 1;
 }
 
 /** An account on the allow-list, whose installations are indexed. */

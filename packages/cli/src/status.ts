@@ -8,7 +8,6 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
 	return [
 		`url ${status.url}`,
-		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 		status.author === null ? "author -" : `author ${status.author.login} ${status.author.access}`,
 		`state ${status.state}`,
 		`draft ${status.draft}`,
@@ -59,6 +58,7 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 				]
 			: []),
 		...status.duplicates.map((d) => `duplicate ${d.path} ${d.url} ${d.other}`),
+		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 	];
 }
 
@@ -78,11 +78,11 @@ export function viewLines(view: PullView, shortUrl?: string): string[] {
 	].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 	return [
 		`url ${view.url}`,
-		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 		`state ${view.state}`,
 		`draft ${view.draft}`,
 		`author ${view.author}`,
 		`title ${view.title}`,
+		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 		...post("body", view.body),
 		...dated.flatMap((item) => item.lines),
 		...view.threads.flatMap((t) => [

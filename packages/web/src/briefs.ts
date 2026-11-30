@@ -1,13 +1,16 @@
+import type { Signal } from "@kixel-ai/quest-core/core";
 import { Access, holds } from "./access";
-import { excerpt } from "./cards";
+import { brief } from "./cards";
 import * as fanout from "./fanout";
 import { GITHUB, GitHubGraphQLError } from "./github";
 import { installationClient } from "./installation";
 import * as records from "./records";
+import { repository } from "./repos";
 import { type LocalReview, localReviews } from "./review";
 import { type ShownRound, shownRounds, withPosted } from "./rounds";
 import * as slugs from "./slugs";
 import * as spend from "./spend";
+import type { Query } from "./store";
 
 export interface Target extends fanout.Repository {
 	slug: string;
@@ -34,7 +37,7 @@ const QUEST = `query ShortQuest($owner: String!, $repo: String!, $expression: St
 	}
 }`;
 
-/** The quest document at the indexed commit, independent of which Worker version owns the repository object. */
+/** The quest document at the indexed commit. Only an object missing that tree or blob needs a GitHub read. */
 export async function quest(
 	env: Env,
 	viewer: number,
@@ -46,6 +49,10 @@ export async function quest(
 } | null> {
 	const commit = repo.commit_sha;
 	if (commit === null) return null;
+	const query: Query = { sql: "SELECT NULL AS text WHERE 0", params: [], questDocument: { commit, path } };
+	const [cached] = await repository(env, repo.id).sql([query]);
+	const indexed = cached?.results[0];
+	if (indexed) return typeof indexed.text === "string" ? { commit, text: indexed.text } : null;
 	const answer = await onGitHub<{
 		repository: { databaseId: number; object: { text?: string; isTruncated?: boolean } | null } | null;
 	}>(env, viewer, repo, QUEST, { expression: `${commit}:${path}` });
@@ -65,6 +72,7 @@ interface PullRow {
 	reviews: string | null;
 	posted: string;
 	head: string;
+	signals: string | null;
 }
 
 interface Review {
@@ -98,6 +106,7 @@ export interface Item {
 	summary: string | null;
 	reviews: Review[];
 	findings: Finding[];
+	signals: Signal[];
 	prompts: (PromptLink & { url: string })[];
 	cost: { usd: number; complete: boolean } | null;
 }
@@ -109,11 +118,12 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 	const pull = await db
 		.prepare(
 			`SELECT title, url, CASE WHEN draft THEN 'draft' ELSE 'open' END AS state, summary, size,
-			json_extract(risk, '$.tier') AS tier, local_reviews AS reviews, ${shownRounds("p")} AS posted, head_sha AS head
+			json_extract(risk, '$.tier') AS tier, local_reviews AS reviews, ${shownRounds("p")} AS posted, head_sha AS head,
+			json_extract(status, '$.signals') AS signals
 			FROM pulls p WHERE repository_id = ?1 AND number = ?2
 		UNION ALL
 		SELECT title, url, CASE WHEN merged_at IS NULL THEN 'closed' ELSE 'merged' END,
-			summary, size, tier, reviewers, ${shownRounds("c")}, head_sha FROM closed_pulls c
+			summary, size, tier, reviewers, ${shownRounds("c")}, head_sha, NULL FROM closed_pulls c
 			WHERE repository_id = ?1 AND number = ?2
 		LIMIT 1`,
 		)
@@ -123,20 +133,8 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 
 	const open = pull.state === "open" || pull.state === "draft";
 	const posted: ShownRound[] = JSON.parse(pull.posted);
-	const [totals, online, prompts] = await Promise.all([
+	const [totals, prompts] = await Promise.all([
 		records.pull(env, viewer, repo.id, number),
-		open
-			? db
-					.prepare(
-						`SELECT f.title, f.severity, f.path, f.start_line AS line FROM review_findings f
-			JOIN review_rounds r ON r.repository_id = f.repository_id AND r.number = f.number AND r.id = f.round_id
-			WHERE f.repository_id = ?1 AND f.number = ?2 AND f.origin = 'forge' AND f.outcome = 'uncertain' AND r.head = ?3
-			ORDER BY r.at, f.id`,
-					)
-					.bind(repo.id, number, pull.head)
-					.all<Finding>()
-					.then(({ results }) => results)
-			: [],
 		repo.maintained
 			? db
 					.prepare(
@@ -169,7 +167,8 @@ export async function item(env: Env, viewer: number, repo: Target, number: numbe
 		risk: pull.tier,
 		summary: pull.summary,
 		reviews: reviewsOf(withPosted(pull.reviews === null ? [] : JSON.parse(pull.reviews), posted)),
-		findings: [...unresolved, ...online],
+		findings: unresolved,
+		signals: pull.signals === null ? [] : JSON.parse(pull.signals),
 		prompts: prompts.map((prompt) => ({ ...prompt, url: slugs.promptPath(repo.id, prompt.id) })),
 		cost: totals && totals.sessions > 0 ? { usd: totals.cost, complete: totals.complete } : null,
 	};
@@ -225,9 +224,10 @@ async function fromGitHub(env: Env, viewer: number, repo: Target, number: number
 		head: found.headRefOid ?? null,
 		size: null,
 		risk: null,
-		summary: pull ? excerpt(found.body, "Summary") : found.body.slice(0, 1200) || null,
+		summary: pull ? brief(found.body).summary : found.body.slice(0, 1200) || null,
 		reviews: pull ? reviewsOf(localReviews(found.body)) : [],
 		findings: [],
+		signals: [],
 		prompts: [],
 		cost: null,
 	};

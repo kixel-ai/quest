@@ -81,7 +81,8 @@ export async function Page(props: {
 					},
 				)
 		: 0;
-	const back = c.req.path + new URL(c.req.url).search;
+	const { pathname, search } = new URL(c.req.url);
+	const back = pathname + search;
 	return (
 		<html lang="en" data-theme={theme(c) ?? undefined}>
 			<head>
@@ -182,7 +183,8 @@ const ITEM =
 function Account(props: { c: Ctx; person: Person; current: string | undefined }) {
 	const { c, person } = props;
 	const picked = theme(c);
-	const back = c.req.path + new URL(c.req.url).search;
+	const { pathname, search } = new URL(c.req.url);
+	const back = pathname + search;
 	return (
 		<details data-menu class="group relative">
 			<summary

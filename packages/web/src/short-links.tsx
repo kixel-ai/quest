@@ -26,10 +26,8 @@ function split(path: string): { stem: string; format?: Format } {
 }
 
 function formatOf(c: Ctx, suffix: Format | undefined, fallback: Format): Format {
-	return (
-		suffix ??
-		(accepts(c, { header: "Accept", supports: [HTML, MARKDOWN, JSON_TYPE, TEXT], default: fallback }) as Format)
-	);
+	const supports = [fallback, ...[HTML, MARKDOWN, JSON_TYPE, TEXT].filter((format) => format !== fallback)];
+	return suffix ?? (accepts(c, { header: "Accept", supports, default: fallback }) as Format);
 }
 
 /** Decode each path segment once, keeping the request within the indexed quest tree. */
@@ -133,7 +131,7 @@ function itemBrief(item: briefs.Item, path: string): Brief {
 		[f.severity, f.title, f.path ? `${f.path}${f.line === null ? "" : `:${f.line}`}` : null]
 			.filter(Boolean)
 			.join(" · ");
-	const open = item.prompts.length + item.findings.length;
+	const open = item.prompts.length + item.findings.length + item.signals.length;
 	const detail = [
 		`Status: ${item.state}`,
 		size && `Size: ${size}`,
@@ -158,6 +156,19 @@ function itemBrief(item: briefs.Item, path: string): Brief {
 			...(item.summary ? ["", "## Summary", "", literal(item.summary)] : []),
 			...(item.reviews.length ? ["", "## Reviews", "", literal(item.reviews.map(reviewLine).join("\n"))] : []),
 			...(item.findings.length ? ["", "## Open findings", "", literal(item.findings.map(findingLine).join("\n"))] : []),
+			...(item.signals.length
+				? [
+						"",
+						"## Blocking signals",
+						"",
+						...item.signals.flatMap((s) => [
+							`[GitHub ${s.kind}](${s.url})`,
+							"",
+							literal(`${s.author} · ${s.text}`),
+							"",
+						]),
+					]
+				: []),
 			...(item.prompts.length
 				? [
 						"",
@@ -192,10 +203,16 @@ function itemBrief(item: briefs.Item, path: string): Brief {
 					<details>
 						<summary>
 							{item.findings.length} open findings · {item.prompts.length} open prompts
+							{item.signals.length > 0 && ` · ${item.signals.length} blocking signals`}
 						</summary>
 						<ul>
 							{item.findings.map((f) => (
 								<li>{findingLine(f)}</li>
+							))}
+							{item.signals.map((s) => (
+								<li>
+									<a href={s.url}>GitHub {s.kind}</a> · {s.author} · {s.text}
+								</li>
 							))}
 							{item.prompts.map((p) => (
 								<li>
@@ -330,7 +347,8 @@ export function register(
 ) {
 	const serve =
 		(load: (c: Ctx, viewer: number, stem: string) => Promise<Brief | null>, prefix: RegExp) => async (c: Ctx) => {
-			const { stem, format: suffix } = split(new URL(c.req.url).pathname.replace(prefix, ""));
+			const { pathname, search } = new URL(c.req.url);
+			const { stem, format: suffix } = split(pathname.replace(prefix, ""));
 			const authorization = c.req.header("Authorization");
 			const format = formatOf(c, suffix, authorization === undefined ? HTML : MARKDOWN);
 			c.header("Cache-Control", "no-store");
@@ -343,7 +361,7 @@ export function register(
 			const viewer = token?.githubId ?? c.var.person?.githubId;
 			if (viewer === undefined) {
 				if (format === HTML && authorization === undefined)
-					return c.redirect(`/sign-in?back=${encodeURIComponent(c.req.path + new URL(c.req.url).search)}`);
+					return c.redirect(`/sign-in?back=${encodeURIComponent(pathname + search)}`);
 				c.header("WWW-Authenticate", "Bearer");
 				return c.json({ error: "Use quest login and send its Bearer token, or sign in with GitHub." }, 401);
 			}

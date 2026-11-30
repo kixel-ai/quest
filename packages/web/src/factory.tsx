@@ -1193,9 +1193,16 @@ function guards(pull: Closed): string {
 }
 
 /** One breakage as a list item, its tier, finder, and class first; with `reviewers`, as a drill-down lists it, its culprit's local reviewers last. */
-function Broke(props: { b: Breakage; className: string | null; reviewers?: boolean; attributed?: Closed | null }) {
+function Broke(props: {
+	b: Breakage;
+	className: string | null;
+	reviewers?: boolean;
+	attributed?: Closed | null;
+	slug?: string;
+}) {
 	const { b } = props;
-	const repo = (n: number) => `${GITHUB}/${b.repository}/pull/${n}`;
+	const repo = (n: number, original = `${GITHUB}/${b.repository}/pull/${n}`) =>
+		props.slug ? itemPath(props.slug, n) : original;
 	return (
 		<li>
 			<div class="mb-1 flex flex-wrap items-center gap-1.5">
@@ -1206,7 +1213,7 @@ function Broke(props: { b: Breakage; className: string | null; reviewers?: boole
 				)}
 			</div>
 			{b.pull ? (
-				<a href={b.pull.url}>
+				<a href={repo(b.pull.number, b.pull.url)}>
 					{b.repository}#{b.pull.number} {b.pull.title}
 				</a>
 			) : b.culprit === null ? (
@@ -1858,7 +1865,16 @@ export const PULLS = 50;
 /** One PR behind a number, its size, tier, and whether it was a culprit first, then its summary; a breakage as the page lists it. */
 function PullLine(props: { line: Line; slugs: Map<string, string> }) {
 	const { line: l } = props;
-	if (l.broke !== null) return <Broke b={l.broke.b} className={l.broke.className} reviewers attributed={l.pull} />;
+	if (l.broke !== null)
+		return (
+			<Broke
+				b={l.broke.b}
+				className={l.broke.className}
+				reviewers
+				attributed={l.pull}
+				slug={props.slugs.get(l.broke.b.repository)}
+			/>
+		);
 	const slug = l.repository === null ? undefined : props.slugs.get(l.repository);
 	const url = slug && l.number !== null ? itemPath(slug, l.number) : l.url;
 	const pull = l.pull;

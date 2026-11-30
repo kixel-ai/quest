@@ -190,6 +190,18 @@ test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and
 		repositoryId: REPO + 1,
 	});
 	await installed();
+	const signal = {
+		kind: "finding",
+		url: "https://github.com/moq-dev/example/pull/69#discussion_r1",
+		author: "reviewer",
+		text: "Resolve the missing check.",
+	};
+	await index()
+		.prepare("UPDATE pulls SET status = json_set(status, '$.signals', json(?)) WHERE number = 69")
+		.bind(JSON.stringify([signal]))
+		.run();
+	// This PR is only on GitHub, so the short link needs its prose summary from the fallback.
+	github.setPull(REPO, { number: 72, body: "A short summary.\n\n## Test plan\n\nCheck it." });
 	const alice = new Browser();
 	await alice.signIn(github, "alice");
 	const token = await issue(1, "test", Date.now());
@@ -199,6 +211,7 @@ test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and
 		["/example/69", { Accept: "text/markdown" }],
 		["/example/69.md", { Accept: "application/json" }],
 		["/example/69", auth],
+		["/example/69", { ...auth, Accept: "text/*" }],
 	] as const) {
 		const res = await alice.fetch(url, { headers });
 		expect(res.status).toBe(200);
@@ -207,6 +220,7 @@ test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and
 		expect(res.headers.get("Cache-Control")).toBe("no-store");
 		const markdown = await res.text();
 		expect(markdown).toContain("Add the feature");
+		expect(markdown).toContain("Resolve the missing check.");
 		expect(markdown).toContain("## Agent Instructions");
 		expect(markdown).toContain("quest status https://github.com/moq-dev/example/pull/69");
 		expect(markdown).toContain("quest pr view https://github.com/moq-dev/example/pull/69");
@@ -215,6 +229,7 @@ test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and
 	const html = await alice.page("/EXAMPLE/69");
 	expect(html).toContain('<link rel="alternate" type="text/markdown" href="/example/69.md"');
 	expect(html).toContain("Open on GitHub");
+	expect(html).toContain("Resolve the missing check.");
 	const json = await alice.fetch("/example/69.json", { headers: auth });
 	expect(await json.json()).toMatchObject({
 		kind: "pull",
@@ -222,6 +237,7 @@ test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and
 		state: "open",
 		url: "/example/69",
 		githubUrl: "https://github.com/moq-dev/example/pull/69",
+		signals: [signal],
 		agentInstructions: { heading: "## Agent Instructions" },
 	});
 	const issueJson = await alice.fetch("/example/70", { headers: { ...auth, Accept: "application/json" } });
@@ -231,15 +247,25 @@ test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and
 		githubUrl: "https://github.com/moq-dev/example/issues/70",
 	});
 	expect((await alice.fetch("/example/71.json", { headers: auth })).status).toBe(404);
+	const unindexed = await alice.fetch("/example/72.json", { headers: auth });
+	expect(await unindexed.json()).toMatchObject({ kind: "pull", summary: "A short summary." });
 
+	const queries = () => github.log.filter((call) => call.path === "/graphql").length;
+	const before = queries();
 	const quest = await alice.fetch("/example/q/m0/ready.json", { headers: auth });
 	expect(await quest.json()).toMatchObject({
 		kind: "quest",
 		path: "quest/m0/ready.md",
 		text: TREE["quest/m0/ready.md"],
 	});
+	expect(queries()).toBe(before);
 	expect(await alice.page("/example/q/m0/ready")).toContain("Start me.");
 	expect((await alice.fetch("/example/q/m0%2Fready.json", { headers: auth })).status).toBe(404);
+	const signIn = await new Browser().fetch("/example/q/m0/build%2Ejson?from=list");
+	expect(signIn.headers.get("Location")).toBe(
+		`/sign-in?back=${encodeURIComponent("/example/q/m0/build%2Ejson?from=list")}`,
+	);
+	expect(await alice.page("/example/q/m0/%72eady")).toContain('name="back" value="/example/q/m0/%72eady"');
 
 	const id = await index()
 		.prepare("SELECT id FROM prompts WHERE quest = ?")
@@ -284,11 +310,19 @@ test("onboarding refuses colliding and reserved slugs until an admin chooses an 
 	expect(await slug()).toBeNull();
 	expect(await repos.chooseSlug(env, id, "Forge")).toMatch(/unreserved/);
 	expect(await repos.chooseSlug(env, id, "eXample")).toMatch(/already assigned/);
+	expect(await repos.chooseSlug(env, id, "temporary")).toBeNull();
+	expect(await repos.releaseSlug(env, id)).toBe(true);
 	expect(await repos.chooseSlug(env, id, "Other-Example")).toBeNull();
 	expect((await deliver("installation", { action: "created", installation: stranger })).status).toBe(200);
 	expect(await slug()).toBe("other-example");
 	expect(await repos.blockedSlugs(env)).toEqual([]);
 	expect(await repos.chooseSlug(env, id, "different")).toMatch(/already has a slug/);
+	await object(id).remove(id, install);
+	expect(await repos.releaseSlug(env, id)).toBe(false);
+	expect(await repos.chooseSlug(env, id, "different")).toMatch(/already has a slug/);
+	expect(await repos.chooseSlug(env, id + 1, "other-example")).toMatch(/already assigned/);
+	await refresh();
+	expect(await slug()).toBe("other-example");
 });
 
 afterEach(async () => {
