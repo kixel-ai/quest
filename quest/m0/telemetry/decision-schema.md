@@ -16,6 +16,8 @@ Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-a
 
 The expand step landed in the PR that rewrote this quest: `decisionKey` and the Worker's `decision_records` key by `surfaced`, rows already held migrate in place, and the parser takes a post with or without `outcome` and `disputes`. Its deploy and `quest`'s daily release are unordered, so this contract step waits for the deploy.
 
+Decided 2026-11-30 (maintainer, /quest-run): ✅ keep this quest as the XS contract step after the deploy (rejected: leaving the unused fields in place).
+
 - **Contract:** the sender (`packages/cli/src/decisions.ts`) stops sending `outcome` and `disputes`; `parseDecisions` refuses them and the `review-dispute` category on new posts, as `store()` in `packages/web/src/decision-records.ts` reads them, while that file's `derive`, which replays the posts log through the same parser today, takes earlier posts carrying `outcome: null` and `disputes: []` by dropping those fields before parsing, so a rebuild never refuses an entry the log already holds. The Worker stops writing `decision_record_disputes` and drops the table and the `outcome` column, which nothing reads.
 
 Tests: the parser refuses a new post with the dropped fields, and the replay reads one with them.
