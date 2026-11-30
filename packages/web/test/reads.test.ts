@@ -322,9 +322,9 @@ test("a status answers the review, risk, and author GitHub attests from either s
 		body: JSON.stringify({ runs: [run], outcomes: [] }),
 	});
 	expect(res.status).toBe(200);
-	attest("FAILURE", "failed");
+	attest("FAILURE", "findings open");
 	const failed = await both();
-	expect(failed.risk === null || !("tier" in failed.risk) || failed.risk.tier !== "low").toBe(true);
+	expect([failed.reviewRecord, failed.risk]).toEqual([null, null]);
 
 	// An author who cannot push is named as GitHub names them.
 	repo.writers = new Set(["alice"]);

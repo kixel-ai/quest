@@ -899,8 +899,6 @@ export class Repository extends DurableObject<Env> {
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
 	async forge(read: reads.Fallthrough): Promise<reads.Served> {
-		// A status counts the review posts here, so only it waits on the views.
-		if (read.call === "status") await this.#ready();
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);

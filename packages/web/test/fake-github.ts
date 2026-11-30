@@ -1306,8 +1306,8 @@ export class FakeGitHub {
 					},
 				});
 			}
-			// Quest's status reads the `quest review` status on the head a body record names, which nothing sets here: a body
-			// record counts for nothing.
+			// The `quest review` status on the head a body record names, which a body record never sets here: it counts for
+			// nothing. Statuses a test attests are served through `ReviewTiers` below.
 			if (query.includes("query ReviewStatus(") || query.includes("query ReviewAttested(")) {
 				return c.json({ data: { repository: { object: { status: null } } } });
 			}
