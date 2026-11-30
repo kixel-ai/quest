@@ -154,6 +154,25 @@ test("setup can disable an active token's transcript uploads, and re-enabling as
 	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 });
 
+test("explicit opt-outs take effect despite a malformed settings file or another host's lock", () => {
+	const env = user();
+	const queues = pendingMetrics(env);
+	saveLogin(origin, { token: "active", transcripts: true }, env);
+	writeFileSync(configPath(env), JSON.stringify({ telemetry: { hostMetrics: true } }));
+	mkdirSync(env.CODEX_HOME, { recursive: true });
+	writeFileSync(join(env.CODEX_HOME, "hooks.json"), "not json");
+	expect(setup(env, "--no-transcripts").code).toBe(1);
+	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
+	const lock = `${tokensPath(env)}.lock`;
+	mkdirSync(lock);
+	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
+	const result = setup(env, "--no-host-metrics");
+	expect(result.code).toBe(1);
+	expect(result.err).toContain("on another host (old-container)");
+	expect(hostMetricsEnabled(env)).toBe(false);
+	for (const path of queues) expect(existsSync(path)).toBe(false);
+});
+
 test("explicit transcript opt-out takes effect before the host-metrics prompt", async () => {
 	const env = user();
 	saveLogin(origin, { token: "active", transcripts: true }, env);

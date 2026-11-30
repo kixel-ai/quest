@@ -171,19 +171,49 @@ test("explicit consent overrides both a setup choice and an active token's conse
 	expect(server.transcripts).toEqual([true, false]);
 });
 
-test("a decline made while a device code is pending keeps local uploads disabled on the new token", async () => {
+test("a decline made while a device code is pending stops login before it collects the token", async () => {
+	const env = user();
+	saveLogin(KIXEL, { token: "active", transcripts: true }, env);
+	const server = new FakeLogin();
+	const { deps } = host(server, "y", env);
+	deps.sleep = async () => {
+		await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		server.approve();
+	};
+	await expect(login(deps)).rejects.toThrow("run `quest login --no-transcripts`");
+	expect(server.polls).toBe(0);
+	expect(loginFor(KIXEL, env)).toMatchObject({ token: "active", transcripts: false });
+});
+
+test("a decline racing the token's collection keeps local uploads disabled on the new token", async () => {
 	const env = user();
 	saveLogin(KIXEL, { token: null, transcripts: true }, env);
 	const server = new FakeLogin();
 	const { deps, said } = host(server, null, env);
-	deps.sleep = async () => {
-		await setupTelemetry({ transcripts: false }, { env, say: () => {} });
-		server.approve();
+	deps.sleep = async () => server.approve();
+	deps.fetch = async (input, init) => {
+		if (new URL(String(input)).pathname === "/login/token")
+			await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		return server.fetch(input, init);
 	};
 	expect((await login(deps)).transcripts).toBe(false);
 	expect(server.transcripts).toEqual([true]);
 	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
 	expect(said.at(-1)).toContain("after a decline during login");
+});
+
+test("a sign-ins lock held from another host fails login before it asks or requests a code", async () => {
+	const env = user();
+	saveLogin(KIXEL, { token: "active", transcripts: false }, env);
+	const lock = `${tokensPath(env)}.lock`;
+	mkdirSync(lock);
+	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
+	const server = new FakeLogin();
+	const { deps, asked } = host(server, "y", env);
+	await expect(login(deps)).rejects.toThrow(`on another host (old-container); remove ${lock}`);
+	expect(asked).toEqual([]);
+	expect(server.labels).toEqual([]);
+	expect(tokenFor(KIXEL, env)).toBe("active");
 });
 
 test("repeating an already saved decline overrides a pending affirmative login for that origin", async () => {
@@ -198,9 +228,9 @@ test("repeating an already saved decline overrides a pending affirmative login f
 		await decline();
 		server.approve();
 	};
-	expect((await login(deps, true)).transcripts).toBe(false);
+	await expect(login(deps, true)).rejects.toThrow("were declined while this code was pending");
 	expect(server.transcripts).toEqual([true]);
-	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
+	expect(loginFor(KIXEL, env)).toMatchObject({ token: "active", transcripts: false });
 	expect(loginFor(KIXEL, env)!.decline).not.toBe(previous);
 });
 

@@ -37,7 +37,13 @@ export interface SignedIn {
  */
 export async function login(deps: LoginDependencies, transcriptsOverride?: boolean): Promise<SignedIn> {
 	const url = kixelUrl(deps.env);
+	// Take the sign-ins lock first: one held from another host must fail before a new token revokes the working one.
+	await updateLogin(url, deps.env, (current) => current);
 	const previous = loginFor(url, deps.env);
+	// Whether a decline was saved since this login read its choice, which then wins over an opt-in.
+	const declinedSince = (current: Login | null) =>
+		current?.transcripts === false &&
+		(previous?.transcripts !== false || previous.token !== current.token || previous.decline !== current.decline);
 	const transcripts = transcriptsOverride ?? (await chooseTranscripts(deps, url, previous));
 	const label = deps.hostname;
 	const code = parseCode(await post(deps, url, "/login/device", { label, transcripts }), url);
@@ -47,17 +53,17 @@ export async function login(deps: LoginDependencies, transcriptsOverride?: boole
 	for (;;) {
 		await deps.sleep(code.interval * 1000);
 		if (deps.now() >= deadline) throw new Error(expired);
+		// Collecting the token would turn on transcript storage at Kixel Quest despite the newer decline.
+		if (transcripts && declinedSince(loginFor(url, deps.env)))
+			throw new Error(
+				`transcript uploads for ${url} were declined while this code was pending; run \`quest login --no-transcripts\` to sign in without them`,
+			);
 		const answer = await post(deps, url, "/login/token", { device_code: code.device_code });
 		const token = issued(answer, url);
 		if (token === null) continue;
 		let enabled = transcripts;
 		await updateLogin(url, deps.env, (current) => {
-			const declinedSince =
-				current?.transcripts === false &&
-				(previous?.transcripts !== false ||
-					previous.token !== current.token ||
-					previous.decline !== current.decline);
-			enabled = transcripts && !declinedSince;
+			enabled = transcripts && !declinedSince(current);
 			return { token, transcripts: enabled, decline: current?.decline };
 		});
 		if (transcripts && !enabled)

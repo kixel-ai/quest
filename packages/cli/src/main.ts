@@ -2743,7 +2743,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
 				"clears queued metrics and logs. Transcript consent is per Kixel Quest origin. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
-				"Setup fails before asking anything while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
+				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
+				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
 				"Validates each whole file, then writes it once and prints each change; settings that are not a JSON " +
 				"object, or whose env or hooks are malformed, are an error and stay unchanged. Rerun it after " +
 				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.",
@@ -2757,24 +2758,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
 		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {
-			for (const target of targets()) {
-				const changes = setup(target, options);
-				for (const line of changes) print(line);
-				if (target.name === "Codex" && changes.length > 0 && !options.remove)
-					print(`${target.path}: review and trust Quest's hooks with /hooks in Codex`);
-			}
-			if (!options.remove) {
-				settle(
-					withQuestions((ask) =>
-						setupTelemetry(options, {
-							env: process.env,
-							ask: process.stdin.isTTY ? ask : undefined,
-							say: print,
-						}),
-					),
-					() => {},
-				);
-			}
+			const hooks = () => {
+				for (const target of targets()) {
+					const changes = setup(target, options);
+					for (const line of changes) print(line);
+					if (target.name === "Codex" && changes.length > 0 && !options.remove)
+						print(`${target.path}: review and trust Quest's hooks with /hooks in Codex`);
+				}
+			};
+			if (options.remove) return hooks();
+			// Telemetry goes first, so a malformed settings file cannot keep an opt-out from taking effect.
+			settle(
+				withQuestions((ask) =>
+					setupTelemetry(options, {
+						env: process.env,
+						ask: process.stdin.isTTY ? ask : undefined,
+						say: print,
+					}),
+				).then(hooks),
+				() => {},
+			);
 		});
 
 	program

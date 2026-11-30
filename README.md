@@ -3270,8 +3270,10 @@ Flags work with or without a terminal.
 - `--transcripts` and `--no-transcripts` set consent for the current
   Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`. Enabling for an
   existing token with uploads disabled requires `quest login --transcripts`.
-  Setup fails before asking anything while another host holds
-  `login.json.lock`, as on a shared config volume, naming the lock and owner.
+
+Explicit flags take effect before any prompt or hook change. Setup fails before
+asking anything or changing hooks while another host holds `login.json.lock`,
+as on a shared config volume, naming the lock and owner.
 
 It sets Claude Code's `env.BASH_MAX_TIMEOUT_MS` and
 `env.BASH_DEFAULT_TIMEOUT_MS` to 3300000, so a foreground command such as

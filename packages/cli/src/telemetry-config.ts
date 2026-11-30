@@ -65,14 +65,13 @@ export async function setupTelemetry(
 	},
 ): Promise<void> {
 	const { env, ask, say } = deps;
-	// A decline must take effect even if setup later waits at a prompt or fails in the other store.
+	// Explicit choices, declines above all, take effect before any prompt and before the other store can fail.
+	if (options.hostMetrics !== undefined) setHostMetrics(options.hostMetrics, env);
 	if (options.transcripts === false) await setTranscripts(kixelUrl(env), false, deps);
 	// Otherwise take the sign-ins lock once up front, so one held from another host fails before any prompt.
 	else await updateLogin(kixelUrl(env), env, (current) => current);
 	const unresolved: string[] = [];
-	if (options.hostMetrics !== undefined) {
-		setHostMetrics(options.hostMetrics, env);
-	} else {
+	if (options.hostMetrics === undefined) {
 		const savedHost = readConfig(env).telemetry?.hostMetrics;
 		if (savedHost === undefined || options.reconfigure) {
 			const answer = await ask?.(
