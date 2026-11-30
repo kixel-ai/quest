@@ -19,7 +19,7 @@ Agent's recommendations, for the implementer to revisit:
 - The classifier stops being offered classes and answers a tier and its reason only. The land gate, the merge cards (`covering` in `packages/web/src/risk.ts`, `src/cards.ts`), and `/quest-run`'s standing pick judge coverage from the head's paths against the base's `## Low` list, not from a name the record carries.
 - The cutover PR must stay reviewable: when reading the base's `RISK.md`, ignore a retired `## Automatic` section (granting nothing from it) rather than failing, so the PR converting a repository's file can be reviewed by the new `quest`; `quest check` and the proposed file still reject it.
 - `quest usage`'s per-class rows become per-`## Low`-pattern rows, tallied from merged PRs' paths, so a PR widening the list still cites its PRs merged, culprits, and wait on a person, as this repository's `RISK.md` asks. Drop the recorded class from any `quest usage` plan still naming it.
-- The factory's "return to a tap" PR (`#withoutClassTree` in `src/repository.ts`, `withoutClass` and `returning` in `src/risk.ts`) removes one `## Low` item.
+- The factory's "return to a tap" PR (`#withoutClassTree` in `src/repository.ts`, `withoutClass` and `returning` in `src/risk.ts`) removes one `## Low` item, and its card names any other item, such as `docs/` beside `docs/reference/`, that would still cover the paths it returns, so the maintainer narrows that too.
 - Pre-production: change the record and `quest status` formats directly, with no reading of old `class` fields.
 
 ## Waiting

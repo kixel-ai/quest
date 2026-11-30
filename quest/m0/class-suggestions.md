@@ -22,7 +22,7 @@ The `## Low` format is planned in this repository (the Worker moved into kixel-a
 
 Agent's recommendations, for the implementer to revisit:
 
-- A tap saved is a merged PR landed by a tap whose paths all fall under a candidate pattern, recorded low, linking no follow-ups, and not already covered by the repository's `## Low` list: what the land gate would have let through, since the tap is what the pattern replaces. Show the other covered PRs, medium and high or with follow-ups, beside it, so a group that is mostly risky reads as one.
+- A tap saved is a merged PR landed by a tap, recorded low, by an author with write access, and linking no follow-ups, that the land gate's path check refuses against the repository's `## Low` list and built-in low paths but passes once the candidate is added to them: a PR changing `docs/` and `examples/demo.txt` where `docs/` is already low counts for `examples/`. The tap is what the pattern replaces. Show the other covered PRs, medium and high or with follow-ups, beside it, so a group that is mostly risky reads as one.
 - A suggestion is an item `quest/core`'s `parseRiskFile` reads back as the pattern it suggests, and its covered PRs are those the same path check the land gate uses would cover.
 - A candidate is a pattern in the `RISK.md` syntax, such as a directory prefix like `docs/` or an extension glob like `**/*.md`; a PR touching `RISK.md` or `.github/` is never covered, since those are never low. Suggest the narrowest pattern covering each cluster of PRs, and drop a candidate a broader one with the same PRs already shows.
 - Rank by taps saved, colour by culprit count, and hide nothing for having a culprit: the reader weighs it. No minimum count.
