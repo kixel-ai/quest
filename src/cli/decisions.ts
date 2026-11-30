@@ -438,9 +438,12 @@ export interface DecisionRow {
 	agreement: { low: number; high: number } | null;
 	/** The median milliseconds from asking to the answer, over the decisions timed; null for none. */
 	medianAnswerMs: number | null;
-	/** Those on PRs merged at least 7 days, whose escape is judged: the N of the escape rate. */
+	/**
+	 * The PRs merged at least 7 days, whose escape is judged, that a decision of the row was answered on by their
+	 * merge: the N of the escape rate, since a PR's escape is one outcome however many decisions it holds.
+	 */
 	judged: number;
-	/** Those on PRs a fix opened within 7 days of their merge names under `## Caused by`. */
+	/** Those of them that a fix opened within 7 days of their merge names under `## Caused by`. */
 	escaped: number;
 	/** The Wilson 95% interval of `escaped / judged`; null while none were judged. */
 	escape: { low: number; high: number } | null;
@@ -463,12 +466,18 @@ function median(values: number[]): number | null {
 	return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+/** A PR's merge, epoch ms, and its 7-day escape as `quest usage` judges it, null while unjudged. */
+export interface PullEscape {
+	merged: number;
+	escaped: boolean | null;
+}
+
 /**
  * The decisions rolled up by rules version, category, role, harness, model, effort, arm, and cohort, in that order.
- * `escaped` gives each PR's 7-day escape as `quest usage` judges it, null while unjudged, so a decision's later revert
- * is read from the fixes naming its PR rather than sent with it.
+ * `merges` gives each merged PR's escape, so a decision's later revert is read from the fixes naming its PR rather
+ * than sent with it; a decision answered after its PR merged, as on a branch kept after the merge, judges nothing.
  */
-export function decisionRows(decisions: DecisionRecord[], escaped: Map<number, boolean | null>): DecisionRow[] {
+export function decisionRows(decisions: DecisionRecord[], merges: Map<number, PullEscape>): DecisionRow[] {
 	const groups = new Map<string, DecisionRecord[]>();
 	for (const d of decisions) {
 		const { role, harness, model, effort, arm, cohort } = d.actor;
@@ -482,9 +491,13 @@ export function decisionRows(decisions: DecisionRecord[], escaped: Map<number, b
 			const count = (answer: DecisionAnswer) => group.filter((d) => d.answer === answer).length;
 			const answered = group.filter((d) => d.answer !== null).length;
 			const agreed = count("agreed");
-			const judged = group.flatMap((d) => (d.number === null ? [] : [escaped.get(d.number) ?? null]));
-			const escapes = judged.filter((each) => each === true).length;
-			const judgedCount = judged.filter((each) => each !== null).length;
+			const judged = new Map<number, boolean>();
+			for (const d of group) {
+				const merge = d.number === null ? undefined : merges.get(d.number);
+				if (merge && merge.escaped !== null && Date.parse(d.at) <= merge.merged)
+					judged.set(d.number!, merge.escaped);
+			}
+			const escapes = [...judged.values()].filter(Boolean).length;
 			return {
 				rulesVersion,
 				category,
@@ -502,9 +515,9 @@ export function decisionRows(decisions: DecisionRecord[], escaped: Map<number, b
 				override: count("override"),
 				agreement: wilson(agreed, answered),
 				medianAnswerMs: median(group.flatMap((d) => (d.load.answerMs === null ? [] : [d.load.answerMs]))),
-				judged: judgedCount,
+				judged: judged.size,
 				escaped: escapes,
-				escape: wilson(escapes, judgedCount),
+				escape: wilson(escapes, judged.size),
 			};
 		});
 }

@@ -1155,14 +1155,15 @@ describe("usage", () => {
 				override: 0,
 				agreement: expect.objectContaining({ low: expect.any(Number), high: expect.any(Number) }),
 				medianAnswerMs: 120_000,
-				// #11 names #10 under `## Caused by`, but opened before #10 merged, so it found no escape.
-				judged: 2,
+				// #11 names #10 under `## Caused by`, but opened before #10 merged, so it found no escape; #10 counts once
+				// for its two decisions.
+				judged: 1,
 				escaped: 0,
-				escape: wilson(0, 2),
+				escape: wilson(0, 1),
 			},
 		]);
 		expect(usageLines(report).join("\n")).toMatch(
-			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/2 \(0-66%\)/,
+			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/1 \(0-79%\)/,
 		);
 		// Narrowed, each decision counts on the PR it was answered on.
 		expect((await usage(root, { since: "2026-11-05", pr: 10 }, deps(local))).decisions).toHaveLength(1);

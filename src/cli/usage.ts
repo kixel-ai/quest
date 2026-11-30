@@ -1575,7 +1575,14 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				only: narrowed ? new Set(byNumber.keys()) : null,
 				unread: unreadDecisions,
 			}),
-			new Map(allRows.map((row) => [row.number, row.escaped[7]])),
+			// `pullRows` keeps `all`'s order, so each row is its PR's.
+			new Map(
+				all.flatMap((each, i) =>
+					each.state === "merged" && each.closed !== null
+						? [[each.number, { merged: each.closed, escaped: allRows[i]!.escaped[7] }]]
+						: [],
+				),
+			),
 		);
 		if (!narrowed) {
 			unattributed = { sessions: left.length, ...zero() };
@@ -1967,7 +1974,7 @@ export function usageLines(report: Usage): string[] {
 	if (report.decisions.length)
 		lines.push(
 			"",
-			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of those on PRs merged a week or more that a fix opened within 7 days names under ## Caused by:",
+			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago that a fix opened within 7 days names under ## Caused by:",
 			...table(
 				report.decisions.map((d) => [
 					" ",
