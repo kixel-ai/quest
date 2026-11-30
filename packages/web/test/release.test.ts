@@ -754,7 +754,7 @@ async function givenUp(run: number, pull?: FakePull) {
 	// A day of failures later it is given up, which is no reason for the release to pass.
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run, attempt: 1, branch: BASE, main: true }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run, attempt: 1, branch: BASE, main: true }]);
 	return release;
 }
 
@@ -789,11 +789,11 @@ test("a default-branch run whose read was given up holds a release head and is n
 	expect(await retry()).toBe("done");
 	await alarm(REPO);
 	expect(latest(release.sha)).toMatchObject({ conclusion: null });
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	github.down = null;
 	expect(await retry()).toBe("done");
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	expect(latest(release.sha)).toMatchObject({ conclusion: "success" });
 });
 
@@ -807,11 +807,11 @@ test("clearing a given-up default-branch run lets the release head it held pass,
 	await auth.join(env, { id: 2, login: "bob" }, Date.now());
 	await new Browser().signIn(github, "bob");
 	expect(await clear(801, 2)).toBe("gone");
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	expect(latest(release.sha)).toMatchObject({ conclusion: null });
 	expect(await clear(801, 1)).toBe("done");
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	expect(latest(release.sha)).toMatchObject({ conclusion: "success" });
 });
 
@@ -837,14 +837,14 @@ test("the factory page lists a given-up run with Retry and Clear for a maintaine
 	// An attempt no longer listed is stale.
 	expect((await alice.post("/factory/runs/retry", { ...form, run: "999" })).status).toBe(409);
 	expect((await alice.post("/factory/runs/clear", { ...form, run: "999" })).status).toBe(409);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 
 	// Retry keeps it listed and holding while its read still fails.
 	const retried = await alice.post("/factory/runs/retry", form);
 	expect(retried.status).toBe(302);
 	expect(retried.headers.get("Location")).toBe("/factory?days=7#unread");
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	expect(latest(release.sha)).toMatchObject({ conclusion: null });
 	expect((await alice.post("/factory/runs/clear", form)).status).toBe(302);
 	await alarm(REPO);
@@ -870,7 +870,7 @@ test("a given-up run on another branch holds no release, and stays listed behind
 	await elapse(object());
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 802, main: false }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run: 802, main: false }]);
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "success" });
 	// A later run of its workflow reads fine, and the older one stays listed.
 	github.down = null;
@@ -884,7 +884,7 @@ test("a given-up run on another branch holds no release, and stays listed behind
 	});
 	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(803)) });
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 802, main: false }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run: 802, main: false }]);
 	const page = await (await maintainer()).page("/factory");
 	expect(page).toContain("https://github.com/moq-dev/example/actions/runs/802/attempts/1");
 	expect(page).toContain("holds nothing");
@@ -913,7 +913,7 @@ test("a release check names at most a few of the default-branch runs it holds, w
 	await elapse(object());
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(12);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(12);
 	const summary = latest(pull.sha)?.output?.summary ?? "";
 	expect(summary).toContain("- and 2 more");
 	expect(summary.match(/^- \[run /gm)).toHaveLength(10);

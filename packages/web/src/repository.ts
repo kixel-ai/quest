@@ -330,6 +330,9 @@ const PENDING_SUMMARY =
 /** The most held attempts a pending release check names, so its summary stays within what GitHub accepts. */
 const HELD_SHOWN = 10;
 
+/** Changed with `heldSummary`'s wording, so each head already held is reported again with the new one. */
+const HELD_WORDING = 2;
+
 /** What a pending release check shows while `held`, default-branch run attempts it gave up reading, hold it. */
 function heldSummary(info: Info, held: Unread[]): string {
 	// Text a repository's authors or GitHub control goes into code spans, which no markup in it can leave.
@@ -3686,8 +3689,11 @@ export class Repository extends DurableObject<Env> {
 					// Reported again when the attempts it names change. Kept as JSON with no `conclusion`, which a deploy before
 					// this one parses as a head that is not failing and reports pending again.
 					const held = reads?.holding(info.id) ?? [];
+					// `summary` names the held summary's wording, so a check posted with an earlier one is posted again.
 					const state =
-						held.length === 0 ? PENDING : JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`) });
+						held.length === 0
+							? PENDING
+							: JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`), summary: HELD_WORDING });
 					if (shown === state) continue;
 					api ??= await this.#client(info, now);
 					await api.post(`${this.#path(info)}/check-runs`, {

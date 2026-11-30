@@ -17,7 +17,7 @@ import {
 	type Writer,
 } from "./records";
 import { covering, returning, titleType } from "./risk";
-import { gaveUp, type Unread } from "./runs";
+import { type GivenUp, gaveUp } from "./runs";
 import { WAIT_KINDS } from "./schema";
 import { itemPath } from "./slugs";
 import * as timing from "./timing";
@@ -1365,7 +1365,7 @@ function ReturnPrompt(props: { at: At; row: ClassRow; maintains: boolean }) {
 }
 
 /** A run attempt whose read was given up, in a repository the person can read. */
-export interface GivenUp extends Unread {
+export interface StuckRun extends GivenUp {
 	repositoryId: number;
 	repository: string;
 }
@@ -1374,18 +1374,18 @@ export interface GivenUp extends Unread {
  * Every run attempt given up reading and not cleared, in the repositories the person can read (`only` alone when
  * given), newest first. Read live rather than kept with the report, so a Retry or Clear shows at once.
  */
-export async function givenUp(env: Env, person: number, only: number | null): Promise<GivenUp[]> {
+export async function givenUp(env: Env, person: number, only: number | null): Promise<StuckRun[]> {
 	const repos = await fanout.repositories(env, person, Access.read, only);
 	const parts = await fanout.each(env, repos, async (db, repo) =>
-		(await gaveUp(db)).map((u) => ({ ...u, repositoryId: repo.id, repository: `${repo.owner}/${repo.name}` })),
+		(await gaveUp(db, repo.id)).map((u) => ({ ...u, repositoryId: repo.id, repository: `${repo.owner}/${repo.name}` })),
 	);
 	return parts.flat().sort((a, b) => b.at - a.at || b.run - a.run || b.attempt - a.attempt);
 }
 
 /** The given-up run attempts, each with its error and what it holds, and Retry and Clear for a maintainer. */
-function Unreads(props: { unread: GivenUp[]; maintains: ReadonlySet<number>; at: At }) {
+function Unreads(props: { unread: StuckRun[]; maintains: ReadonlySet<number>; at: At }) {
 	if (props.unread.length === 0) return null;
-	const held = props.unread.filter((u) => u.main).length;
+	const held = props.unread.filter((u) => u.holds).length;
 	const back = (
 		<>
 			<input type="hidden" name="days" value={String(props.at.days)} />
@@ -1421,9 +1421,9 @@ function Unreads(props: { unread: GivenUp[]; maintains: ReadonlySet<number>; at:
 					return (
 						<li>
 							<div class="mb-1 flex flex-wrap items-center gap-1.5">
-								{u.main ? <Badge tone="danger">holds releases</Badge> : <Badge tone="neutral">holds nothing</Badge>}
+								{u.holds ? <Badge tone="danger">holds releases</Badge> : <Badge tone="neutral">holds nothing</Badge>}
 								<span>
-									{u.repository} · {u.workflow || "a workflow"} on {u.branch || "the default branch"} ·{" "}
+									{u.repository} · {u.workflow || "a workflow"} on {u.branch || "an unknown branch"} ·{" "}
 									<a href={`${GITHUB}/${u.repository}/actions/runs/${u.run}/attempts/${u.attempt}`}>{attempt}</a>
 								</span>
 							</div>
@@ -1439,7 +1439,7 @@ function Unreads(props: { unread: GivenUp[]; maintains: ReadonlySet<number>; at:
 									<form
 										method="post"
 										action="/factory/runs/clear"
-										data-confirm={`Clear ${u.repository}'s ${attempt}? ${u.main ? "It stops holding releases, and " : ""}it is unlisted until GitHub reports it changed.`}
+										data-confirm={`Clear ${u.repository}'s ${attempt}? ${u.holds ? "It stops holding releases. " : ""}A later change GitHub reports reads it again, and only another day of failures lists it again.`}
 									>
 										{fields}
 										<button type="submit">Clear {attempt}</button>
@@ -1455,7 +1455,7 @@ function Unreads(props: { unread: GivenUp[]; maintains: ReadonlySet<number>; at:
 }
 
 /** What the page flags above its tables, each linking where it is shown; nothing when all is quiet. */
-function Anomalies(props: { report: Report; metrics: Glance[]; unread: GivenUp[] }) {
+function Anomalies(props: { report: Report; metrics: Glance[]; unread: StuckRun[] }) {
 	const r = props.report;
 	const flagged = r.classes.filter((c) => c.flagged);
 	const culprits = { now: r.shipped.culprits, before: r.shipped.culpritsBefore };
@@ -1464,7 +1464,7 @@ function Anomalies(props: { report: Report; metrics: Glance[]; unread: GivenUp[]
 		culprits.now.amount > 0 &&
 		culprits.now.amount / merged.now > (merged.before === 0 ? 0 : culprits.before.amount / merged.before);
 	const unread = props.metrics.reduce((n, g) => n + g.unread, 0);
-	const holding = props.unread.filter((u) => u.main).length;
+	const holding = props.unread.filter((u) => u.holds).length;
 	const items: Child[] = [
 		...flagged.map((c) => (
 			<li>
@@ -1543,7 +1543,7 @@ export function Factory(props: {
 	repositories: string[];
 	metrics: Glance[];
 	/** The run attempts given up reading, in the page's scope. */
-	unread: GivenUp[];
+	unread: StuckRun[];
 	/** The trends section, drawn between what needs a look and what broke. */
 	trends: Child;
 	/** The GitHub quota section, drawn after them; absent for anyone it is not for. */

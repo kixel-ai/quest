@@ -824,7 +824,7 @@ app.post("/factory/classes", person, async (c) => {
 
 // Retries or clears a run attempt whose read was given up, as listed on the factory page. Only a maintainer of its
 // repository may: Retry reads it again, holding what it held meanwhile; Clear forgets it until GitHub reports it changed.
-app.post("/factory/runs/:action{retry|clear}", person, async (c) => {
+const settleRun = (action: "retry" | "clear") => async (c: Ctx) => {
 	const me = c.get("person");
 	const form = await readForm(c);
 	const [repo, run, attempt] = ["repo", "run", "attempt"].map((field) => {
@@ -834,14 +834,15 @@ app.post("/factory/runs/:action{retry|clear}", person, async (c) => {
 	if (repo == null || !me.maintains.has(repo)) return c.notFound();
 	const days = factory.parseSpan(String(form.get("days") ?? ""));
 	if (run == null || attempt == null || days === null) return c.text("Not a run attempt.", 400);
-	const action = c.req.param("action") === "retry" ? "retry" : "clear";
 	const result = await repos.repository(c.env, repo).settleUnread({ run, attempt, action, person: me.githubId });
 	if (result === "gone") return c.text("That repository is no longer indexed, or you no longer maintain it.", 409);
 	if (result === "stale") return c.text("That run attempt is no longer listed as unread. Look again.", 409);
 	const scope = form.get("scope");
 	const back = factory.factoryHref({ days, repository: typeof scope === "string" ? scope : null });
 	return c.redirect(`${back}#unread`);
-});
+};
+app.post("/factory/runs/retry", person, settleRun("retry"));
+app.post("/factory/runs/clear", person, settleRun("clear"));
 
 // An open page's socket, told when anything the person can see changes.
 app.get("/live", person, async (c) => {
