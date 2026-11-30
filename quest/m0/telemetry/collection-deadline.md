@@ -12,10 +12,10 @@ Non-goals: a monotonic consent revision replacing the decline marker; changing t
 Decided 2026-11-30 (maintainer, /quest-run on [#1074](https://github.com/kixel-ai/quest/pull/1074#issuecomment-7294519206)): ✅ accept the client-side collection timeout window and setup's wait on a slow poll in #1074, and close both here with one Worker-side collection deadline (rejected: fixing them in #1074; `/quest-advice` on a consent revision counter; dropping the PR).
 
 - Today `post` in `packages/cli/src/login.ts` aborts a token collection after 30 seconds and releases the sign-ins lock, while the Worker's `packages/web/src/login.ts` may still issue the token with transcripts enabled.
-- The client sends a deadline with each collection request (or the Worker derives one from the request's own receipt time) and the Worker refuses to issue once it has passed; the client's timeout outlasts that deadline, so a released lock implies no later issuance.
+- The client sends an absolute deadline with each collection request, set before its own timeout releases the lock (allowing for clock skew), and the Worker refuses to issue once it has passed. A deadline measured from the Worker's receipt time would not work, since a request delayed in transit could still commit after the client gave up.
 - With collection bounded well below the lock's wait, `setTranscripts` in `packages/cli/src/telemetry-config.ts` can record a decline without waiting the full collection, for example by writing the decline marker the pending login checks before it saves.
 
-Tests: a collection whose Worker answer arrives after the deadline issues no token; a decline saved while a collection is pending is never overridden; `quest setup --no-transcripts` returns promptly while a slow poll holds the lock.
+Tests: a collection that reaches the Worker after its deadline, including one delayed in transit, issues no token; a decline saved while a collection is pending is never overridden; `quest setup --no-transcripts` returns promptly while a slow poll holds the lock.
 
 ## Related
 
