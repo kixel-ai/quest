@@ -264,27 +264,31 @@ test("a fork suite and its run retry leave every release check alone until a nig
 	}
 });
 
-test("an indexed nightly's failed rerun holds after its default branch is renamed", async () => {
-	const { sha } = await open(50, "release-plz-1");
-	await scheduled(701);
-	expect(latest(sha)).toMatchObject({ conclusion: "success" });
-	repo().branches.set(BASE, repo().commit);
-	repo().defaultBranch = "trunk";
-	await setDefaultBranch(REPO, "trunk");
-	const nightly = repo().runs.find((run) => run.id === 701);
-	if (!nightly) throw new Error("missing scheduled run");
-	Object.assign(nightly, { attempt: 2, conclusion: "failure", earlier: [[]] });
-	github.down = "/actions/runs/701/attempts/2/jobs";
+test.each(["workflow_run", "check_suite"])(
+	"an indexed nightly's failed rerun holds after a branch rename via %s",
+	async (event) => {
+		const { sha } = await open(50, "release-plz-1");
+		await scheduled(701);
+		expect(latest(sha)).toMatchObject({ conclusion: "success" });
+		repo().branches.set(BASE, repo().commit);
+		repo().defaultBranch = "trunk";
+		await setDefaultBranch(REPO, "trunk");
+		const nightly = repo().runs.find((run) => run.id === 701);
+		if (!nightly) throw new Error("missing scheduled run");
+		Object.assign(nightly, { attempt: 2, conclusion: "failure", earlier: [[]] });
+		github.down = event === "workflow_run" ? "/actions/runs/701/attempts/2/jobs" : "/actions/runs";
 
-	await deliverScheduled(nightly);
-	await alarm(REPO);
-	expect(latest(sha)).toMatchObject({ conclusion: null });
-	github.down = null;
-	vi.setSystemTime(Date.now() + RETRY);
-	await alarm(REPO);
-	expect(latest(sha)).toMatchObject({ conclusion: "failure" });
-	expect(latest(sha)?.output?.summary).toContain("/actions/runs/701/attempts/2");
-});
+		if (event === "workflow_run") await deliverScheduled(nightly);
+		else await deliver("check_suite", { action: "completed", check_suite: github.suite(nightly.sha) });
+		await alarm(REPO);
+		expect(latest(sha)).toMatchObject({ conclusion: null });
+		github.down = null;
+		vi.setSystemTime(Date.now() + RETRY);
+		await alarm(REPO);
+		expect(latest(sha)).toMatchObject({ conclusion: "failure" });
+		expect(latest(sha)?.output?.summary).toContain("/actions/runs/701/attempts/2");
+	},
+);
 
 test("a scheduled completion already ingested by its suite cannot reopen a release hold", async () => {
 	const { sha } = await open(50, "release-plz-1");

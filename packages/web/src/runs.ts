@@ -234,8 +234,23 @@ export class Reads {
 				const scheduled = this.#indexedSchedule(repository, read.scope.id);
 				if (scheduled !== undefined) return scheduled;
 			}
-			// A named suite can only return its own attempts. A null suite branch is GitHub's fork delivery.
-			return read.scope?.branch === undefined || read.scope.branch === defaultBranch;
+			const branch = read.scope?.branch;
+			if (branch === undefined || branch === defaultBranch) return true;
+			// Fork suites have a null branch. On a former default branch, the suite can still be a rerun of an
+			// indexed nightly on that commit. The suite lookup will then narrow the hold to its own attempts.
+			return (
+				read.scope?.kind === "suite" &&
+				branch !== null &&
+				this.#storage.sql
+					.exec(
+						`SELECT 1 FROM runs WHERE repository_id = ? AND head_sha = ? AND head_branch = ?
+						AND event = 'schedule' AND on_default = 1 LIMIT 1`,
+						repository,
+						read.sha,
+						branch,
+					)
+					.toArray().length > 0
+			);
 		}
 		const event = learned?.event || read.known?.event;
 		if (event && event !== "schedule") return false;
