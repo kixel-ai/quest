@@ -253,6 +253,12 @@ export class KixelQuestForge implements Forge {
 		return (await this.kixel.info()).login;
 	}
 
+	/** The display link published by this Worker for a GitHub PR. */
+	async shortUrl(pull: PullRequest): Promise<string | undefined> {
+		const slug = (await this.kixel.info()).slugs?.[`${pull.owner}/${pull.repo}`.toLowerCase()];
+		return slug === undefined ? undefined : `${this.kixel.url}/${slug}/${pull.number}`;
+	}
+
 	status(pull: PullRequest): Promise<Answer<Status>> {
 		return this.kixel.call("status", { pull });
 	}

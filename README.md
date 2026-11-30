@@ -341,9 +341,14 @@ the one that already has the branch checked out, else a new one under
 `.worktrees/` that `quest worktree` owns. The default branch is the one of the
 repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
-that branch if it is already checked out. A local branch left from an earlier
-attempt is not moved: the claim still succeeds, with a warning to merge the
-claim commit into it. A fork pushes to itself and opens the PR on its upstream, found
+that branch if it is already checked out; when another worktree has the branch
+checked out, the checkout stays as it is and the second line prints that
+worktree's directory to work in. A local branch the base holds, or
+whose tip a merged PR from it landed (a squash merge leaves the base without its
+commits), starts over at the claim, keeping uncommitted changes; one with
+commits past a merged PR's head is refused before the claim, rather than
+discarded. Any other local branch left from an earlier attempt is not moved:
+the claim still succeeds, with a warning to merge the claim commit into it. A fork pushes to itself and opens the PR on its upstream, found
 as for `unblocked --unclaimed`, so a fork with its own quests claims on
 itself. It reads
 readiness from the upstream default branch it builds on, not your checkout. It
@@ -621,6 +626,7 @@ review stale commented kixelated 2026-10-16T06:14:04Z https://github.com/kixel-a
 review current commented chatgpt-codex-connector 2026-10-16T17:57:16Z https://github.com/kixel-ai/quest/pull/128#pullrequestreview-5551703054
 thread PRRT_kwDOUhuoys6tUUV2 current chatgpt-codex-connector https://github.com/kixel-ai/quest/pull/128#discussion_r4297708263 packages/cli/src/gate.ts:115
 hold quest:active LE_example 2026-10-16T17:57:16.000Z https://api.github.com/repos/kixel-ai/quest/issues/events/123456 1 hour ago
+short-url https://kixel.quest/quest/128
 ```
 
 Each line starts with its record type; any free text, a check name or a path,
@@ -647,6 +653,7 @@ comes last, and a missing value prints as `-`:
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
 | `duplicate` | For an open PR, each quest it adds that another open PR also adds, at the same path or under the same title compared without its size, case, or spacing: the quest's path, the other PR's URL, and the other quest's path. A follow-up another PR already owns is dropped, or moved into that PR's quest, before a pick asks about it. |
+| `short-url` | The Kixel Quest brief, when the repository has a published slug. |
 
 The node ID is what GraphQL's `addPullRequestReviewThreadReply` and
 `resolveReviewThread` take. Neutral and skipped checks pass. Only each check's
@@ -724,6 +731,11 @@ quota Kixel Quest spares, and a command run with it while the host is signed in
 says so on stderr.
 `QUEST_KIXEL_URL` names another Kixel Quest, such as one running locally, which
 `quest login` signs in to separately.
+
+When Kixel Quest assigns a repository slug, the plain output of `quest status`
+and `quest pr view` includes a `short-url` line. The link opens a PR brief, and
+its `.md` and `.json` variants accept the Bearer token from `quest login`. See
+[the short-link guide](https://kixel.quest/llms.txt) for quest and prompt URLs.
 
 A read that must not lag the index, such as `quest pr view`, `quest pr list`,
 or the open-PR checks of `quest start`, goes to Kixel Quest's `pulls`, `files`,
@@ -1706,13 +1718,16 @@ manifest straight from a git tree.
 A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
 `quest check` also requires a regular root `flake.nix`, even when every task
 sets `nix = false`, whose `nixConfig` substitutes from Kixel Quest's binary
-cache. Nix reads `nixConfig` only from the top of `flake.nix`,
-and asks before using it unless the user trusts flake configuration
-(`accept-flake-config = true`):
+cache and trusts the key that signs it. Nix reads `nixConfig` only from the
+top of `flake.nix`, and asks before using it unless the user trusts flake
+configuration (`accept-flake-config = true`). A `substituters` or
+`trusted-public-keys` setting replaces what its `extra-` form adds, so when
+`nixConfig` sets one, the cache or key must be listed there:
 
 ```nix
 nixConfig = {
   extra-substituters = [ "https://nix.kixel.quest" ];
+  extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];
 };
 ```
 
@@ -1830,6 +1845,42 @@ the task ran, so the cache is trusted only as far as the user account that
 holds it, and `quest run` refuses a directory another user owns or can write.
 A host's merge queue keeps its passes under its runner's own user, and runs
 `--no-cache` when that user also runs code no one reviewed.
+
+### Publish to the Nix cache
+
+`quest cache push` builds the flake outputs `[repo] cache` lists, each named
+without its system (`devShells.default` builds
+`devShells.<system>.default`, through `nix develop --profile` so the closure
+holds everything the dev shell needs), and publishes every path of their
+closures that `nix.kixel.quest` lacks. It holds no storage key and no signing
+key: each request carries the job's GitHub Actions OIDC token for the audience
+`kixel.quest`, each NAR goes straight to storage through a URL Kixel Quest
+presigns, and Kixel Quest signs each narinfo.
+
+```yaml
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token quest cache push authenticates with
+    steps:
+      - uses: actions/checkout@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
+      - run: nix develop --command quest cache push
+```
+
+Kixel Quest picks the cache from the token, and refuses every other run:
+
+- a public repository's protected `main` run writes the CI cache, which drops a
+  path 30 days after its last push, so each push also keeps every path it
+  reused another 30 days, and fails if the cache no longer holds one;
+- its protected `v*` tag run writes the release cache, which keeps every path,
+  uploading each one the release lacks even when the CI cache holds it;
+- a private repository's run writes only the private cache.
+
+A request Kixel Quest answers `500`, or an upload storage answers `500` or
+`503`, is sent again at most twice; any other failure fails the push at once.
 
 ### Shared GitHub Actions
 
@@ -1979,7 +2030,9 @@ each quest to the writer that ran, as it does every other.
 While a writer A/B runs, each armed size's quests that do not explore split
 50/50 by path hash between arm A (the table's first writer) and arm B;
 `quest unblocked --json` names `arm` and `cohort`, putting the arm's entry
-first in `models`. No writer A/B is running, so `arm` and `cohort` are `null`.
+first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
+Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
+`cohort` are `null`.
 
 A `/quest-iterate` stays on the PR's writer, the model its `## Models`
 record's first `Implementer:` line names, so the other model can always
@@ -2002,7 +2055,8 @@ as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on 
 size's first entry that can run. An iterate on a PR whose first
 `Implementer:` line names an arm runs the model and effort that line
 records instead, even after the PR is resized; `--arm` with `--cohort`
-prints that arm's entry while its cohort runs, and refuses an ended cohort.
+prints that arm's entry while its cohort runs, using the enrollment size for
+a cohort that enrolls only one size. It refuses an ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The
 iterate records the size it was given in its `Implementer:` line, as
@@ -2019,7 +2073,7 @@ and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
 those steps reach them. A PR's level never lowers: a later head that
 classifies lower, a smaller `--size`, an override, or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
-later PR that reuses the branch's name from the base starts over, and the report's `level` line ends in
+later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the risk classifier and the diffs it writes for
 reviewers, and is a usage error
@@ -2609,7 +2663,15 @@ counts as unreviewed. An `Implementer:` line's own size, as
 `(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
 each of its `Implementer:` lines names the same arm, cohort, harness, model,
-effort (`unknown` matching any), and advisor; lines that name no cohort, written before cohorts, report under `-`.
+effort (`unknown` matching any, but then reported as `unknown` effort), and advisor; lines that name no cohort, written before cohorts, report under `-`.
+Each arm shows its 7-day escapes over the merged PRs old enough to judge.
+Mean cost per merged PR covers those with attributed sessions, across all
+roles, and adds observed spend on their merged fixes. A fix's spend is divided
+evenly among the existing PRs it names as culprits. A fix enrolled in an arm
+also contributes to that arm's own merged PR cost, so the arm costs can overlap.
+The row shows session coverage and marks the mean as a lower bound when a counted
+PR's transcript is incomplete or a merged fix has missing or incomplete spend.
+Coverage reflects the hosts included in the report.
 Each implementer also carries its
 writing sessions' cost on the merged PRs they were found on, so cost per merged
 PR divides by those PRs, not the ones no host reported: a PR's spend on a
@@ -2639,10 +2701,13 @@ the bullet ends with
 rules ask, any part alone allowed, and how long after the culprit merged the fix opened. Each
 PR merged since `--since` and at least 7 or 28 days ago, so widen `--since` past
 the default week to judge any, gets an `escaped:` line saying whether a fix
-naming it opened within that many days of its merge, so an experiment's escape
-count does not change with how fast or in which PR the fix lands: an open fix
-counts, and a fix closed unmerged counts at its own opening once a later fix
-sharing its incident or naming it as `replaces` takes over. Over the merged
+naming it opened within that many days of its merge. The escape count uses
+the opening time of a merged fix or an open fix whose author can push to the
+base. A merged fix's attribution comes from its body at merge. A `replaces`
+link adopts a closed fix's opening date. Following a closed fix's claims or
+matching its incident requires its author to have write access. When a merge-time
+body is unavailable, usage lists that fix under `unreadFixes` in JSON and
+omits its claims from escape, breakage, and fix-spend attribution. Over the merged
 PRs come each online
 reviewer's coverage, final heads reviewed, findings per PR reviewed, and
 answers. A hand-back counts only while its draft is open, so a merged PR
@@ -2657,7 +2722,7 @@ A `Decisions asked` rollup reads the [decisions](#session-records) this host's r
 person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
 many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
 the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
-typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago, each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
+typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
 
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
 the token-max installed there, matching each through the repositories resolved
@@ -2891,7 +2956,8 @@ reported https://alerts.example/1 against #42
 The ID is the reporter's, and a report with the same ID replaces the last. An
 incident stays open, and the store counts open ones apart, until it is
 reported again with `--pr`, or a merged fix names it on its culprit's
-`## Caused by` line, as `(incident https://alerts.example/1)`: the sender then
+`## Caused by` line, as `(incident https://alerts.example/1)`, in its body at
+merge (for a fix already merged, report it with `--pr` instead): the sender then
 sends the fix's breakage under the incident's ID, so it replaces the open one
 as one record holding the culprit, the fix, and the incident. Where several
 fixes name one incident, the one updated last wins. One fix closes several incidents of a
@@ -3021,7 +3087,7 @@ login rather than the session's. `--permission-mode` is Claude Code's
 permission mode, or Codex's sandbox mode; the agent cannot prompt. Each
 repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
-deletes after stopping them.
+deletes after stopping them and letting each running `quest agent wait` report its turn.
 
 The turn runs in a detached `quest` process, so it outlives the command that
 started it: a harness ends a background command after a fixed time, such as

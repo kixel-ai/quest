@@ -39,5 +39,4 @@ Tests: against a mocked Kixel Quest, a protected OIDC run uploads a miss's pass 
 ## Related
 
 - [CI epic](/quest/m0/ci/README.md) - the m0 client half and the merge queue's trust in local passes
-- [quest cache push publishes through Kixel Quest with no stored key](/quest/m0/ci/cache-push.md) - shares the GitHub Actions OIDC and runner-credential exchange pattern with Kixel Quest
 - [Cache savings](/quest/m0/host-metrics/cache-savings.md) - defines optional opted-in `TaskResult.resources` and `provenance: "remote"` handling on remote task-cache hits

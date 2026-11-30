@@ -512,6 +512,8 @@ export const FORGE_CALLS: readonly ForgeCall[] = [...FORGE_READS, ...FORGE_WRITE
 export interface ForgeInfo {
 	login: string;
 	repositories: string[];
+	/** Canonical short slugs by lowercase owner/repo, when the Worker has assigned them. */
+	slugs?: Record<string, string>;
 }
 
 /** `value` as JSON: maps become objects. */
@@ -831,13 +833,17 @@ const watchPoll = shape<WatchPoll>({
 	pollInterval: count,
 });
 
+const repoName: Parse<string> = (value, at) =>
+	typeof value === "string" && /^[a-z\d._-]+\/[a-z\d._-]+$/.test(value) ? value : fail(at, "a lowercase owner/repo");
+const shortSlug: Parse<string> = (value, at) =>
+	typeof value === "string" && /^[a-z\d._-]+$/.test(value) && value !== "." && value !== ".."
+		? value
+		: fail(at, "a lowercase repository slug");
+const slugMap = mapOf(repoName, shortSlug);
 const info = shape<ForgeInfo>({
 	login: name,
-	repositories: list((value, at) =>
-		typeof value === "string" && /^[a-z\d._-]+\/[a-z\d._-]+$/.test(value)
-			? value
-			: fail(at, "a lowercase owner/repo"),
-	),
+	repositories: list(repoName),
+	slugs: maybe((value, at, strict) => Object.fromEntries(slugMap(value, at, strict))),
 });
 
 const hold = shape<Hold>({ label: name, token: name });

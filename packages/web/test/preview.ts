@@ -349,7 +349,7 @@ async function nightlies(env: Env, ctx: ExecutionContext): Promise<void> {
 			action: "completed",
 			installation: { id: INSTALLATIONS["moq-dev"] },
 			repository: { id },
-			check_suite: { head_sha: sha },
+			check_suite: github.suite(sha),
 		});
 	}
 }

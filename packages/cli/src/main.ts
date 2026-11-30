@@ -59,8 +59,9 @@ import {
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
 import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
-import { type ForgeDependencies, forgeFor } from "./forge";
+import { type ForgeDependencies, forgeFor, KixelQuestForge } from "./forge";
 import { PENDING_MS } from "./admission";
+import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, run as runTasks, workingTree } from "./run";
@@ -106,6 +107,7 @@ import {
 	type Recorded,
 	pullBody,
 	pullContributor,
+	pullMerged,
 	pullModels,
 	pullOn,
 	recordRounds,
@@ -421,6 +423,48 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("cache")
+		.summary("Publish to Kixel Quest's Nix binary cache")
+		.command("push")
+		.summary("Build the flake outputs quest.toml's [repo] cache lists and publish them to nix.kixel.quest")
+		.description(
+			"Build the flake outputs quest.toml's [repo] cache lists, each named without its system, such as " +
+				"devShells.default or packages.default, for this host's system: a dev shell through nix develop " +
+				"--profile, whose closure holds everything nix develop needs, and anything else through nix build. " +
+				"Then publish every path of their closures that Kixel Quest's Nix cache at https://nix.kixel.quest " +
+				"lacks, holding no storage key and no signing key.\n\n" +
+				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
+				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
+				"Kixel Quest picks the cache from the token: a public repository's protected main run writes the CI " +
+				"cache, which expires a path 30 days after its last push, and its protected v* tag run the release " +
+				"cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
+				"refuses any other run, and quest reports its reason.\n\n" +
+				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
+				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
+				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
+				"after the paths it references. A public main run then names every path it reused, and Kixel Quest " +
+				"keeps each one the CI cache holds another 30 days; a path the cache no longer holds fails the push. " +
+				"A request Kixel Quest answers 500, or an upload B2 answers 500 or 503, is sent again at most twice, " +
+				"after 1 and 5 seconds; any other failure fails the push at once.",
+		)
+		.action(() => {
+			pending = cachePush(root(), {
+				env: process.env,
+				stderr: out.stderr,
+				fetch: (url, init) => fetch(url, init),
+				sleep: (ms) => sleep(ms),
+				now: Date.now,
+				nix: realNix,
+			}).then(
+				() => 0,
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
+		});
+
+	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
@@ -443,7 +487,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"backticked class name, an optional scope of backticked path patterns joined by `, ` in parentheses, " +
 				"` - `, and a rule. It also reads the repository's quest.toml, if any, as quest run does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
-				"does not list https://nix.kixel.quest in extra-substituters.\n\n" +
+				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
+				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys.\n\n" +
 				"With --fix, first drop every Required, Related, or Closes entry that links to a quest deleted in " +
 				"the history of HEAD, and of MERGE_HEAD during a merge, that the working tree lacks, as quest rm " +
 				"does, such as the quests a merged base finished, and every epic's Required entry naming a quest in " +
@@ -749,8 +794,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`quest worktree` owns. Whether a checkout is on the default branch is read from the repository the " +
 				"claim was pushed to, a fork's own when it differs from its upstream's. Any other " +
 				"checkout switches to the claim on a new local branch, or fast-forwards that branch when it is " +
-				"checked out. A local branch left from an earlier attempt is not moved: the claim still succeeds, " +
-				"with a warning to merge the claim commit into it.\n\n" +
+				"checked out; when another worktree has the branch checked out, the checkout stays as it is and the " +
+				"second line prints that worktree's directory to work in. A local branch the base holds, or whose tip a merged PR from it landed (a squash merge " +
+				"leaves the base without its commits), starts over at the claim, keeping uncommitted changes; one " +
+				"with commits past a merged PR's head is refused before the claim, rather than discarded. Any other " +
+				"local branch left from an earlier attempt is not moved: the claim still succeeds, with a warning to " +
+				"merge the claim commit into it.\n\n" +
 				"Readiness comes from the fetched upstream default branch's tree, not the checkout. Fails on a tree " +
 				"quest check rejects, which can hide a blocker. Refuses a blocked quest, one missing from the " +
 				"upstream default branch, and one already held: a branch upstream or an open PR from that branch in " +
@@ -904,10 +953,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
-				"signal line per finding or decision that holds the head from landing (see the README); and last, " +
+				"signal line per finding or decision that holds the head from landing (see the README); and " +
 				"for an open PR, a duplicate line per quest it adds that another open PR also adds, at the same path or under the same title " +
 				"compared without its size, case, or spacing, giving the quest's path, the other PR's URL, and the other quest's path last. " +
-				"A missing value prints as -. --json prints the same facts as one deterministic object.\n\n" +
+				"When Kixel Quest publishes a repository slug, a short-url line appears at the end. " +
+				"A missing value prints as -. --json prints the same PR facts as one deterministic object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				FORGE_READS.replace("these reads", "the read") +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -918,11 +968,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((value: string, options: { json?: boolean }) => {
 			const pr = pullRequest(value, root());
 			pending = forgeFor(pr, forgeDependencies())
-				.then((forge) => forge.status(pr))
+				.then(async (forge) => ({
+					status: (await forge.status(pr)).value,
+					shortUrl: !options.json && forge instanceof KixelQuestForge ? await forge.shortUrl(pr) : undefined,
+				}))
 				.then(
-					({ value: status }) => {
+					({ status, shortUrl }) => {
 						if (options.json) print(JSON.stringify(status));
-						else for (const line of statusLines(status)) print(line);
+						else for (const line of statusLines(status, shortUrl)) print(line);
 						return 0;
 					},
 					(error: unknown) => {
@@ -1183,21 +1236,34 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	pr.command("view")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads with their comments, resolved ones " +
-				"included. Plain output prints url, state, draft, author, and title lines; then each post after a -- " +
+				"included. Plain output prints url, state, draft, author, and title lines, followed by a short-url line when " +
+				"Kixel Quest publishes a repository slug. Each post comes after a -- " +
 				"line, as a header line and its text: the body under a body line, each comment " +
 				"(comment <author> <time> <url>) and review (review <state> <reviewer> <time> <url>) by time, and each " +
 				"review thread (thread <id> current|outdated resolved|unresolved <path>:<line>) followed by its " +
-				"comments. --json prints the same as one deterministic object. It reads GitHub itself, through Kixel " +
+				"comments. " +
+				"--json prints the PR facts as one deterministic object. It reads GitHub itself, through Kixel " +
 				"Quest where it serves the repository, never its index, so a comment shows once GitHub's webhook for it arrives.",
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object")
 		.action((value: string, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			settle((async () => (await forgeFor(pull, forgeDependencies())).view(pull))(), ({ value: view }) => {
-				if (options.json) print(JSON.stringify(view));
-				else for (const line of viewLines(view)) print(line);
-			});
+			settle(
+				(async () => {
+					const forge = await forgeFor(pull, forgeDependencies());
+					const { value: view } = await forge.view(pull);
+					return {
+						view,
+						shortUrl:
+							!options.json && forge instanceof KixelQuestForge ? await forge.shortUrl(pull) : undefined,
+					};
+				})(),
+				({ view, shortUrl }) => {
+					if (options.json) print(JSON.stringify(view));
+					else for (const line of viewLines(view, shortUrl)) print(line);
+				},
+			);
 		});
 	pr.command("list")
 		.description(
@@ -1640,8 +1706,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"list names is an error." +
 				armsText +
 				" An iterate on a PR whose first Implementer line names an arm runs the model and effort that " +
-				"line records; --arm with --cohort prints that arm's entry at the PR's size instead, for the effort such a " +
-				"line leaves out, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
+				"line records; --arm with --cohort prints that arm's entry for the effort such a " +
+				"line leaves out, using the cohort's enrollment size when it enrolls only one size, " +
+				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
 		.addArgument(new Argument("<size>", "The work's size").choices(SIZES))
@@ -1659,7 +1726,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined) {
 				if (options.writer !== undefined) throw new UsageError("give --writer or --arm, not both");
-				const arms = ARMS[size];
+				const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
 				const earlier =
 					"an iterate on a PR an earlier arm wrote runs the model and effort its Implementer line records";
 				if (COHORT === null || options.cohort !== COHORT) {
@@ -1707,8 +1774,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"review thread it opens or a [P<n>] line in its review body, and its first answer's first word takes or " +
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
-				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR whose every Implementer line names the same arm, cohort, harness, model, effort (unknown matching any), and advisor, as (arm B, cohort advisor-2026-11, advisor claude-opus-5-5), under its first line's writer with the spend of every session on it, its advisor's included, local reviewers by size, harness, model, effort, and shadow or second, with their " +
-				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same for each RISK.md ## Automatic class the classifiers named, with how many were low, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting open fixes and a closed fix a later one replaces, by its incident or replaces link, at the closed fix's opening. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR whose every Implementer line names the same arm, cohort, harness, model, effort (unknown matching any but reported as an unknown effort), and advisor, under its first line's writer with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and shadow or second, with their " +
+				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same for each RISK.md ## Automatic class the classifiers named, with how many were low, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
@@ -1876,7 +1943,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`(https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), with the token quest login stored for it, as {"records": [], "breakages": [...]}. ` +
 				"Without --pr the incident is open, its culprit unknown; report the same ID again with --pr to close it on " +
 				"its culprit, whose tier, size, writers, and local reviewers are read from its PR body, or name it on the " +
-				"culprit's ## Caused by line of the fix, as (incident <id>), whose record then replaces it. It posts at once " +
+				"culprit's ## Caused by line of the fix at merge, as (incident <id>), whose record then replaces it; for a fix already merged, use --pr. It posts at once " +
 				"and retries nothing, for a deploy or alert to call.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 when Kixel Quest took it, 2 for invalid arguments, and 1 for other failures, refusal included.",
 		)
@@ -2018,7 +2085,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
+				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
 				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
@@ -2274,6 +2341,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						posting,
+						// A PR's own build reads no forge, so it takes no PR for merged.
+						merged: own ? undefined : (pull) => pullMerged(pull, github),
 						// A PR's own build reads no forge, so it can tell no contributor.
 						contributor: own
 							? undefined
@@ -2447,6 +2516,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						pull: (dir, base, branch) => pullBody(dir, base, branch, github),
+						merged: (pull) => pullMerged(pull, github),
 						signal: interrupted.signal,
 						queue: (session) => {
 							// Only the dashboard loses a session that is not queued, so it never fails the call.

@@ -132,6 +132,39 @@ async function canPush(github: GitHubReader, repository: Repository, login: stri
 	return WRITE.includes(string(object(await response.json()).permission));
 }
 
+/** The head commit, URL, and base branch of each PR from `head`'s `branch` that merged into `repository`. */
+export async function mergedPulls(
+	github: GitHubReader,
+	repository: Repository,
+	head: Repository,
+	branch: string,
+): Promise<{ head: string; url: string; base: string }[]> {
+	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
+	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
+	return rows
+		.filter((row) => typeof row.merged_at === "string")
+		.map((row) => ({
+			head: string(object(row.head).sha),
+			url: string(row.html_url),
+			base: string(object(row.base).ref),
+		}));
+}
+
+/** Whether commit `head` is `tip` or descends from it, as `repository` compares them; false when it does not hold `tip`. */
+export async function reaches(
+	github: GitHubReader,
+	repository: Repository,
+	tip: string,
+	head: string,
+): Promise<boolean> {
+	const response = await github.request(`${repositoryPath(repository)}/compare/${tip}...${head}?per_page=1`, {
+		allow: [404, 422],
+	});
+	if (!response.ok) return false;
+	const status = string(object(await response.json()).status);
+	return status === "ahead" || status === "identical";
+}
+
 /** The URL of the PR from `head`'s `branch` that merged into `repository` with `tip` as its head, or `null`. */
 export async function mergedPull(
 	github: GitHubReader,
@@ -140,15 +173,10 @@ export async function mergedPull(
 	branch: string,
 	tip: string,
 ): Promise<string | null> {
-	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
-	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
+	const pulls = await mergedPulls(github, repository, head, branch);
 	const pull = landed(
 		tip,
-		rows.map((row) => ({
-			head: string(object(row.head).sha),
-			merged: typeof row.merged_at === "string",
-			url: string(row.html_url),
-		})),
+		pulls.map(({ head, url }) => ({ head, merged: true, url })),
 	);
 	return pull?.url ?? null;
 }

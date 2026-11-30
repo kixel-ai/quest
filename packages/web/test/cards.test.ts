@@ -193,20 +193,9 @@ beforeEach(async () => {
 	});
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		[
-			"closed_pulls",
-			"breakages",
-			"review_records",
-			"review_rounds",
-			"review_findings",
-			"deliveries",
-			"repositories",
-			"installations",
-			"sessions",
-			"tokens",
-			"people",
-			"app",
-		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+		["deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
+		),
 	);
 	await auth.storeApp(
 		env,
@@ -354,7 +343,7 @@ test("a card shows its size, risk, reviews, follow-ups, and context in sections,
 	expect(header).toMatch(
 		/>L<\/span>[\s\S]*>Medium risk<\/span>[\s\S]*>Reviews: worth a look<\/span>[\s\S]*>1 follow-up</,
 	);
-	expect(card).toContain(`<a href="https://github.com/moq-dev/example/pull/1">#1 PR 1</a>`);
+	expect(card).toContain(`<a href="/example/1">#1 PR 1</a>`);
 	expect(card).toContain(head.slice(0, 7));
 	// Its risk reason, its reviewers' tallies, and GitHub's reviews, each in its section.
 	expect(card).toContain(">touches the queue</p>");
