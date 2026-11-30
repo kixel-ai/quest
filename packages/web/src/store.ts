@@ -1136,44 +1136,14 @@ CREATE TRIGGER IF NOT EXISTS workflow_drop AFTER INSERT ON queue_drops BEGIN
 END;
 `;
 
-/** Notes when the queue's rows were copied from D1, once every queue object that wrote them there had stopped. */
-const QUEUE_MOVED = "CREATE TABLE IF NOT EXISTS queue_moved (copied_at INTEGER NOT NULL)";
-
-/** Creates the queue's tables where missing; true when its rows are still to be copied from D1. */
-export function openQueue(storage: DurableObjectStorage): boolean {
+/** Creates the repository's queue tables where missing. */
+export function openQueue(storage: DurableObjectStorage): void {
 	storage.sql.exec(QUEUE_SCHEMA);
-	storage.sql.exec(QUEUE_MOVED);
-	return storage.sql.exec("SELECT 1 FROM queue_moved").toArray().length === 0;
-}
-
-/**
- * The bases of repository `id` whose queue objects wrote its queue rows to D1, each of which must stop before the copy,
- * since a pass the Worker from before the move began would write D1 after it.
- */
-export async function queueBases(env: Env, id: number): Promise<string[]> {
-	const { results } = await env.DB.prepare("SELECT base FROM queues WHERE repository_id = ?")
-		.bind(id)
-		.all<{ base: string }>();
-	return results.map((row) => row.base);
-}
-
-/**
- * Copies repository `id`'s rows of every queue table from D1, once. The caller copies only after every queue object
- * that wrote them stopped, so nothing writes them there after and no catch-up is owed.
- */
-export async function copyQueue(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {
-	const read = await env.DB.batch<Record<string, unknown>>(
-		QUEUE_TABLES.map((table) => env.DB.prepare(`SELECT * FROM ${table} WHERE repository_id = ?`).bind(id)),
-	);
-	storage.transactionSync(() => {
-		for (const [i, table] of QUEUE_TABLES.entries()) insert(storage, table, read[i]?.results ?? []);
-		storage.sql.exec("INSERT INTO queue_moved (copied_at) VALUES (?)", now);
-	});
 }
 
 /** Inserts `rows` of `table`, skipping any it already holds, by its key or, for a table without one, whole. */
 function insert(storage: DurableObjectStorage, table: string, rows: Record<string, unknown>[]): void {
-	const keyed = !["taps", "quest_history", "queue_drops", "own_stretches"].includes(table);
+	const keyed = !["taps", "quest_history"].includes(table);
 	for (const row of rows) {
 		const columns = Object.keys(row);
 		const values = columns.map((column) => value(row[column]));
@@ -1210,7 +1180,7 @@ const CASCADED = [
 
 /**
  * Drops everything the object kept beside its index, queue, measurements' state, its daily workflow snapshots, alarm included. It also drops, when D1 dropped the repository's row, `removed`, the rows that went with it there.
- * An index, queue, or measurements not yet copied are noted as moved, since the rows D1 kept from before are older than
+ * An index or measurements not yet copied are noted as moved, since the rows D1 kept from before are older than
  * any this drop leaves. The views of the logs go too, with how far they held them, so they derive again from the logs
  * whole once the repository is indexed again; the snapshots are in no log, so they stay.
  */
@@ -1224,6 +1194,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 		"card_merges",
 		"index_moved",
 		...QUEUE_TABLES,
+		// A Worker still serving during rollout uses the marker to skip its D1 copy.
 		"queue_moved",
 		"judged_runs",
 		"metrics_moved",
@@ -1240,7 +1211,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 		const unmoved = open(storage);
 		if (unmoved.index) storage.sql.exec("INSERT INTO index_moved (copied_at, caught_up) VALUES (?, 1)", now);
 		if (unmoved.metrics) storage.sql.exec("INSERT INTO metrics_moved (copied_at, caught_up) VALUES (?, 1)", now);
-		if (openQueue(storage)) storage.sql.exec("INSERT INTO queue_moved (copied_at) VALUES (?)", now);
+		openQueue(storage);
 		storage.sql.exec(
 			`DELETE FROM workflow_points WHERE pull IS NOT NULL
 			OR series_id NOT IN (SELECT id FROM workflow_series WHERE axis = 'ship')`,
