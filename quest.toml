@@ -1,5 +1,5 @@
 # The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
-# check and test tasks. Each task lists every file it reads in `paths`, so an edit skips the tasks it cannot affect,
+# check and test tasks. Each task lists the files it reads in `paths` and `inputs`, so an edit skips unrelated tasks,
 # and a task that passed for the same files takes no time the next run.
 
 [repo]
@@ -11,6 +11,8 @@ invalidate_all = ["flake.nix", "flake.lock", "nix/", "package.json", "bun.lock",
 [tasks.format]
 tier = "gate"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
+# Prettier ignores the Worker, which Biome checks separately. Shell and Nix files still use shfmt and nixfmt.
+exclude = ["packages/web/**/*.ts", "packages/web/**/*.mjs", "packages/web/**/*.json"]
 run = """
 bun run prettier --cache --check .
 # The working tree's files, as the task's cache hashes them: tracked and untracked, unignored, less those deleted unstaged.
@@ -94,19 +96,73 @@ bun run compile
 bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
-# Keep the Worker's existing checks together until they are split into independently cached tasks.
+# These write ignored build products. The pass cache records their input digests for downstream tasks, but a clean
+# checkout needs the generators themselves to run. Tailwind scans all of src/, including the browser code.
+[tasks.web-assets]
+tier = "gate"
+paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore"]
+inputs = ["packages/web/package.json", "packages/web/tsconfig.json"]
+cache = false
+run = "cd packages/web && bun --no-env-file scripts/assets.ts"
+
+[tasks.web-types]
+tier = "gate"
+paths = ["packages/web/wrangler.jsonc", "packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/tsconfig.json"]
+inputs = ["packages/web/package.json"]
+cache = false
+run = "cd packages/web && node ../../node_modules/wrangler/bin/wrangler.js types --strict-vars=false --env-file /dev/null"
+
+[tasks.web-biome]
+tier = "gate"
+paths = ["packages/web/", ".gitignore"]
+run = "cd packages/web && bun --no-env-file biome check --error-on-warnings ."
+
 [tasks.tsc-web]
 tier = "gate"
-paths = ["packages/web/", "packages/core/", "justfile"]
-cache = false
-run = 'just web-check --no-tests --all ${QUEST_BASE:+"$QUEST_BASE"}'
+paths = ["packages/web/src/", "packages/web/test/", "packages/web/scripts/", "packages/web/tsconfig.json", "packages/web/wrangler.jsonc", "packages/core/"]
+inputs = ["packages/web/package.json"]
+after = ["web-assets", "web-types"]
+run = "cd packages/web && bun --no-env-file tsc -p tsconfig.json"
 
-[tasks.test-web]
+[tasks.tsc-web-client]
 tier = "gate"
-paths = ["packages/web/", "packages/core/", "justfile"]
+paths = ["packages/web/src/client/", "packages/web/tsconfig.json"]
+inputs = ["packages/web/package.json"]
+run = "cd packages/web && bun --no-env-file tsc -p src/client/tsconfig.json"
+
+# The merge base is not part of the pass digest, so every selected skew check compares the two trees.
+[tasks.web-skew]
+tier = "gate"
+paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/core/"]
+inputs = ["packages/web/package.json"]
+exclude = ["packages/web/src/client/"]
 cache = false
-after = ["tsc-web"]
-run = "just _web-test"
+after = ["web-assets", "web-types"]
+run = "cd packages/web && bun --no-env-file scripts/check-skew.ts"
+
+[tasks.test-web-unit]
+tier = "gate"
+paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/web/.gitignore", ".gitignore", "packages/core/"]
+inputs = ["packages/web/package.json", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/web/wrangler.jsonc", "tsconfig.json"]
+after = ["web-assets"]
+run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project unit"
+
+[tasks.test-web-integration]
+tier = "gate"
+paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+inputs = ["packages/web/package.json", "tsconfig.json"]
+exclude = ["packages/web/src/client/", "packages/web/test/unit/", "packages/web/test/workers/"]
+after = ["web-assets"]
+run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers --exclude 'test/workers/**'"
+
+[tasks.test-web-workerd]
+tier = "gate"
+paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+inputs = ["packages/web/package.json", "tsconfig.json"]
+# Shared test helpers affect both suites. The integration test files sit directly under test/.
+exclude = ["packages/web/test/unit/", "packages/web/test/*.test.ts"]
+after = ["web-assets"]
+run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers test/workers/"
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly
 # through platform.yml, whose Bun, the one that built quest there, runs it.

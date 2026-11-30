@@ -70,7 +70,9 @@ CI writes with its GitHub Actions OIDC token, minted with `id-token: write` for 
 
 The B2 keys (`NIX_B2_{PUBLIC_RELEASE,PUBLIC_CI,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and both caches' secret keys (`NIX_SIGNING_KEY_{PUBLIC,PRIVATE}`) are Worker secrets, which a deploy requires.
 
-From the workspace root, `nix develop` provides the tools. Run `just install`, then `just web-check` to typecheck, lint, and run the tests [affected by the branch](scripts/route.ts). `just web-check --all` runs the full Worker suite, and `just test` runs both the CLI and Worker suites. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
+From the workspace root, `nix develop` provides the tools. Run `just install`, then `just check` to typecheck, lint, compare Durable Object RPC across versions, and run the Worker suites affected by the branch. Use `just check --all` to select every check or `just check <base>` to select checks against a different base. To select every check and compare RPC against another ref locally, use `QUEST_LAND_BASE=<ref> just check --all`. The gate tasks in [quest.toml](../../quest.toml) reuse passing results for identical inputs and regenerate the Worker assets and types as needed.
+
+`just test` covers the CLI and Worker suites. The Worker gate runs the Node unit tests in `test/unit/`, the integration suite, and the runtime contract tests in `test/workers/` as separate tasks. The integration and contract suites currently both use workerd. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
 
 ## mbx cache
 
@@ -129,7 +131,7 @@ Worker and applying D1 migrations.
 2. Install the locked dependencies and generate Worker types in both
    checkouts. Run `bun scripts/assets.ts` and
    `node node_modules/wrangler/bin/wrangler.js types --strict-vars=false` in
-   the old Worker directory. Run `just web-check --no-tests` from the public
+   the old Worker directory. Run `just check --all` from the public
    workspace root. Compare the generated Durable
    Object bindings and the implementations and public method signatures of
    their exported classes, accounting for workspace import paths and

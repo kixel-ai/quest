@@ -7,7 +7,7 @@ import { afterAll, expect, test } from "vitest";
 import { skew } from "../../scripts/skew";
 import { wrangler } from "../../scripts/wrangler";
 
-// In the checkout, as scripts/check.ts runs it: tsc finds the trees' and scratch configs' types in its node_modules.
+// Keep the scratch trees in the checkout so tsc finds their types in its node_modules.
 mkdirSync(".tmp", { recursive: true });
 const root = mkdtempSync(resolve(".tmp/skew-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
