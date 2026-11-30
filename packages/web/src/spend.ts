@@ -5,9 +5,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // the limit. Tokens outside the Worker spend the same limit, so the most a window's responses
 // reported used, less the Worker's own requests in it, is kept as one remainder rather than charged to anyone.
 // Each request is first admitted by its installation's `Gate`, the one place that sees every request on that token in
-// flight and the most used window responses report. The Worker's own callers are admitted until GitHub would refuse
-// them anyway. A person's `/forge` read stays above the reserve kept for the Worker. Review authorization can use a
-// slice of that reserve within a per-sender hourly budget.
+// flight and the most used window responses report. Membership reads are admitted until GitHub would refuse them
+// anyway, and the Worker's other callers stay above the last slice kept for them, so a busy hour never locks members
+// out. A person's `/forge` read stays above the reserve kept for the Worker. Review authorization can use a slice of
+// that reserve within a per-sender hourly budget.
 
 /** Who in the Worker made a GitHub request. */
 export type Caller =
@@ -48,6 +49,13 @@ interface Webhook {
 
 /** The share of an installation's limit, of each resource, kept for the Worker's own callers. */
 export const RESERVE = 0.25;
+
+/**
+ * The share of an installation's limit, of each resource, kept for membership reads alone: on 2026-11-30 a busy
+ * organization's `members` spent 78 of 5,000 in the hour its limit ran out, refused for its last minutes, so this keeps
+ * about two and a half times that.
+ */
+export const MEMBERS_RESERVE = 0.04;
 
 /** Give review permission checks one fifth of the reserve, keeping the rest for internal work. */
 const REVIEW_RESERVE = RESERVE * 0.8;
@@ -105,6 +113,8 @@ interface Tally {
 	review?: true;
 	/** Admitted only above the reserve, as a person's read is. */
 	background: boolean;
+	/** A membership read, admitted into the slice kept for those. */
+	members: boolean;
 	windows: Map<string, Window>;
 	/** Requests still in flight, which a failed op can leave behind in a sibling of a `Promise.all`. */
 	pending: Set<Promise<unknown>>;
@@ -131,6 +141,7 @@ export async function charged<T>(
 				? { caller: "webhook", asker: null, webhook: { ...caller } }
 				: { caller: "forge", ...caller }),
 		background: caller === "backfill",
+		members: caller === "members",
 		windows: new Map(),
 		pending: new Set(),
 		closed: false,
@@ -179,7 +190,7 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 		const url = input instanceof Request ? input.url : String(input);
 		throw new Error(`a GitHub request on installation ${installation} outlived its ${tally.caller} scope: ${url}`);
 	}
-	const { env, asker, background, review } = tally;
+	const { env, asker, background, review, members } = tally;
 	const resource = resourceOf(input);
 	const own = init?.signal ?? (input instanceof Request ? input.signal : null);
 	/** Sends the request once the installation's gate admits it, aborting with `signal`. */
@@ -192,6 +203,7 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 			asker,
 			background,
 			review,
+			...(members ? { members } : {}),
 		};
 		const admission = await gate.admit(ask);
 		if ("refused" in admission) {
@@ -497,6 +509,11 @@ export interface Ask {
 	background?: boolean;
 	/** A person's review authorization request, allowed to use part of the reserve. */
 	review?: true;
+	/**
+	 * A membership read, admitted into the slice of the limit kept for those. Absent from a Worker one deploy back, whose
+	 * membership reads then stay above that slice with the Worker's other callers.
+	 */
+	members?: true;
 }
 
 /** An admitted request, which its sender hands back to settle it: what it spends, whose, and in which hour. */
@@ -549,10 +566,11 @@ export class Gate {
 	}
 
 	/**
-	 * Admits `ask` or refuses it. The Worker's own callers come first: one is refused only once the limit as reported
-	 * cannot pay for it, as GitHub would refuse it, since a request in flight may already count in that report. A
-	 * background or forge read stays above `RESERVE` of the limit. A review permission check can spend part of the
-	 * reserve but has its own per-sender limit. Both reserve thresholds count in-flight requests.
+	 * Admits `ask` or refuses it. A membership read comes first: it is refused only once the limit as reported cannot pay
+	 * for it, as GitHub would refuse it, since a request in flight may already count in that report. The Worker's other
+	 * callers stay above `MEMBERS_RESERVE` of the limit, and a background or forge read above `RESERVE`. A review
+	 * permission check can spend part of the reserve but has its own per-sender limit. Every reserve threshold counts
+	 * in-flight requests.
 	 */
 	admit(ask: Ask): Admission {
 		const now = Date.now();
@@ -572,10 +590,11 @@ export class Gate {
 		const running = limit !== undefined;
 		const left = quota - (running ? limit.used : 0) - ask.cost;
 		const review = ask.asker !== null && ask.review === true;
-		if (ask.asker === null && ask.background !== true) {
+		if (ask.asker === null && ask.members === true) {
 			if (running && left < 0) return { refused: "spent", retryAfter: limit.reset - seconds };
 		} else {
-			const reserve = quota * (review ? REVIEW_RESERVE : RESERVE);
+			const own = ask.asker === null && ask.background !== true;
+			const reserve = quota * (own ? MEMBERS_RESERVE : review ? REVIEW_RESERVE : RESERVE);
 			// Short of the reserve as reported, it waits for the window to reset, or a window's length before any report.
 			if (left < reserve) return { refused: "reserve", retryAfter: running ? limit.reset - seconds : HOUR / 1000 };
 			// Short only through what is in flight, it waits until every such request has ended.

@@ -559,23 +559,23 @@ test("every request in flight counts against the limit until it settles", async 
 	expect(github.sent).toBe(sent + 3);
 });
 
-test("the Worker's own request is sent while the limit as reported can pay for it, whatever is in flight, and answered as GitHub would once it cannot", async () => {
+test("a membership read is sent while the limit as reported can pay for it, whatever is in flight, and answered as GitHub would once it cannot", async () => {
 	const installation = 24;
 	github.outside(installation, QUOTA - 2);
-	await spend.charged(env, "webhook", () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
+	await spend.charged(env, "members", () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
 	const { held, release } = slowly();
-	// In flight, and perhaps already counted in the next report, so it holds back only people's requests.
-	const flying = spend.charged(env, "webhook", () => revalidate(installation, "/repos/kixel-ai/a/slow", '"e"'));
+	// In flight, and perhaps already counted in the next report, so it holds back no membership read.
+	const flying = spend.charged(env, "members", () => revalidate(installation, "/repos/kixel-ai/a/slow", '"e"'));
 	await vi.waitFor(() => expect(held()).toBe(1));
-	await spend.charged(env, "queue", () => client(installation).get("/repos/kixel-ai/a/pulls/2"));
+	await spend.charged(env, "members", () => client(installation).get("/repos/kixel-ai/a/pulls/2"));
 	const sent = github.sent;
 	const refused = await spend
-		.charged(env, "queue", () => client(installation).get("/repos/kixel-ai/a/pulls/3"))
+		.charged(env, "members", () => client(installation).get("/repos/kixel-ai/a/pulls/3"))
 		.catch((e: unknown) => e);
 	expect(refused).toMatchObject({ status: 403, limited: true });
 	expect(github.sent).toBe(sent);
 	// A primary limit's refusal, with no `retry-after` to wait out before a reader told to fail on a spent limit can.
-	const res = await spend.charged(env, "queue", () =>
+	const res = await spend.charged(env, "members", () =>
 		spend.send(installation, "https://api.github.com/repos/kixel-ai/a/pulls/3", {
 			headers: { Authorization: `Bearer inst-${installation}` },
 		}),
@@ -590,6 +590,30 @@ test("the Worker's own request is sent while the limit as reported can pay for i
 	// Sent before the limit was spent, it is GitHub that refuses it.
 	release();
 	await expect(flying).rejects.toMatchObject({ status: 403, limited: true });
+});
+
+test("a window spent down to the members' slice still admits a membership read, and refuses the Worker's other callers unsent", async () => {
+	const installation = 23;
+	const kept = Math.ceil(QUOTA * spend.MEMBERS_RESERVE);
+	github.outside(installation, QUOTA - kept - 1);
+	await spend.charged(env, "webhook", () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
+	const sent = github.sent;
+	for (const caller of ["webhook", "reconcile", "runs", "forge", "queue", "installation", "backfill"] as const) {
+		const ask =
+			caller === "forge"
+				? spend.charged(env, { asker: ALICE }, () => client(installation).get("/repos/kixel-ai/a/pulls/1"))
+				: spend.charged(env, caller, () => client(installation).get("/repos/kixel-ai/a/pulls/1"));
+		await expect(ask, caller).rejects.toBeTruthy();
+	}
+	expect(github.sent).toBe(sent);
+	// The slice is the members' to spend, to the last point GitHub gives.
+	for (let n = 0; n < kept; n++)
+		await spend.charged(env, "members", () => client(installation).get(`/orgs/kixel-ai/memberships/p${n}`));
+	expect(github.sent).toBe(sent + kept);
+	await expect(
+		spend.charged(env, "members", () => client(installation).get("/orgs/kixel-ai/memberships/late")),
+	).rejects.toMatchObject({ status: 403, limited: true });
+	expect(github.sent).toBe(sent + kept);
 });
 
 test("below the reserve of a limit an asker's or a backfill's request on it is refused unsent, and the Worker's own still run", async () => {
@@ -681,6 +705,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 		let admitted = 0;
 		const refused = new Map<string, number>();
 		let backgroundRefused = 0;
+		let membersRefused = 0;
+		let ownRefused = 0;
 		for (let step = 0; step < 4000; step++) {
 			const now = Date.now();
 			const seconds = Math.floor(now / 1000);
@@ -733,6 +759,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 				const asker = next() < 0.3 ? null : pick([ALICE, BOB, 3]);
 				// The Worker's own background reads, held to the reserve but to no person's budget.
 				const background = asker === null && step % 4 === 0;
+				// Its membership reads, held to nothing short of GitHub's refusal.
+				const members = asker === null && step % 4 === 1;
 				// Now and then a query that costs more than the reserve leaves of the limit.
 				const cost = resource === "core" ? 1 : next() < 0.02 ? 4000 : 1 + Math.floor(next() * 40);
 				// Outside spend GitHub has charged unseen, as tokens minted for `quest` do.
@@ -751,17 +779,17 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 				const spentNow = people.get(key) ?? 0;
 				const untilReset = running ? seen.reset - seconds : 3600;
 				const untilLanded = Math.ceil((Math.max(0, ...inAir.map((t) => t.at + spend.TICKET_LIFE)) - now) / 1000);
-				const expected =
-					asker === null && !background
-						? running && left < 0
-							? { refused: "spent", retryAfter: untilReset }
-							: null
-						: left < QUOTA * spend.RESERVE
-							? { refused: "reserve", retryAfter: untilReset }
-							: left - points < QUOTA * spend.RESERVE
-								? { refused: "reserve", retryAfter: untilLanded }
-								: null;
-				const admission = gate.admit({ resource, cost, asker, background });
+				const reserve = QUOTA * (asker === null && !background ? spend.MEMBERS_RESERVE : spend.RESERVE);
+				const expected = members
+					? running && left < 0
+						? { refused: "spent", retryAfter: untilReset }
+						: null
+					: left < reserve
+						? { refused: "reserve", retryAfter: untilReset }
+						: left - points < reserve
+							? { refused: "reserve", retryAfter: untilLanded }
+							: null;
+				const admission = gate.admit({ resource, cost, asker, background, ...(members ? { members } : {}) });
 				expect("refused" in admission ? admission : null).toEqual(expected);
 				if ("ticket" in admission) {
 					admitted++;
@@ -771,6 +799,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 				} else {
 					refused.set(admission.refused, (refused.get(admission.refused) ?? 0) + 1);
 					if (background) backgroundRefused++;
+					if (members) membersRefused++;
+					if (asker === null && !background && !members) ownRefused++;
 				}
 			}
 		}
@@ -778,6 +808,8 @@ test("against a plain model of its rules, the gate admits exactly what the rules
 		expect(admitted).toBeGreaterThan(500);
 		for (const why of ["spent", "reserve"]) expect(refused.get(why) ?? 0).toBeGreaterThan(10);
 		expect(backgroundRefused).toBeGreaterThan(10);
+		expect(membersRefused).toBeGreaterThan(10);
+		expect(ownRefused).toBeGreaterThan(10);
 	});
 });
 

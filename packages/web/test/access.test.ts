@@ -1,10 +1,11 @@
-import { applyD1Migrations, env, SELF } from "cloudflare:test";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as login from "../src/login";
 import * as members from "../src/members";
 import { disallow } from "../src/repos";
 import type { BreakageRecord, SessionRecord } from "../src/schema";
+import * as spend from "../src/spend";
 import * as transcripts from "../src/transcripts";
 import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -397,6 +398,32 @@ test("while GitHub cannot say, the membership last read stands for a bounded tim
 	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + auth.ACCESS_RETRY + 2);
 	expect((await visitor.fetch("/")).status).toBe(200);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+});
+
+test("an installation's limit spent down to the members' slice still reads a member's membership, so their `quest` is served", async () => {
+	// moq-dev's installation has reported all but the members' slice used, as the Worker's other callers leave it.
+	const reset = Math.floor(NOW / 1000) + 1800;
+	const used = 5000 - Math.ceil(5000 * spend.MEMBERS_RESERVE) + 1;
+	const gate = (sql: string, ...bindings: number[]) =>
+		runInDurableObject(env.INSTALLATION.get(env.INSTALLATION.idFromName("30")), (_, state) => {
+			state.storage.sql.exec(sql, ...bindings);
+		});
+	await gate("INSERT INTO gate_windows (resource, reset, quota, used) VALUES ('core', ?, 5000, ?)", reset, used);
+	// The gate outlives the test, so the next one starts from a limit with nothing used.
+	onTestFinished(() => gate("DELETE FROM gate_windows"));
+	const refused = await spend
+		.charged(env, "reconcile", () =>
+			spend.send(30, "https://api.github.com/repos/moq-dev/open", { headers: { Authorization: "Bearer inst-30" } }),
+		)
+		.then((res) => res.status);
+	expect(refused).toBe(403);
+	// Their membership is stale, so this request reads it again on that installation.
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+	const before = github.listings.get("member") ?? 0;
+	const res = await SELF.fetch(`${ORIGIN}/forge`, { headers: { authorization: `Bearer ${token("member")}` } });
+	expect(res.status).toBe(200);
+	expect(((await res.json()) as { repositories: string[] }).repositories).toContain(NAMES[CLOSED]);
+	expect(github.listings.get("member") ?? 0).toBeGreaterThan(before);
 });
 
 test("a `quest login` code approved by someone who left every account issues no token", async () => {
