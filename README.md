@@ -3276,7 +3276,7 @@ It also loads the rules once. The repository's `Quests: ` line has agents run
 `quest context` before any work, which costs a turn and is summarized away
 when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
-`SubagentStart` hook, each running `quest hook`, which adds `quest context` to
+`SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 `Quests: ` line, and nothing elsewhere. Codex holds the rules in full, rather
 than spilling them to a file, through the hook's `additionalContextLimit`.

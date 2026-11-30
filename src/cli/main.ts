@@ -2597,8 +2597,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A repository's rule file must resolve inside its checkout, and one reached through a link must be a file " +
 				"git tracks. Claude Code loads the .claude/rules files itself, so the hooks add the others at session start " +
 				"(those without `paths:` frontmatter) and on reads and edits (those whose `paths:` globs match the file, " +
-				"relative to the checkout, or absolute for an absolute glob). Codex loads none, so its first tool call " +
-				"adds the .claude/rules files without `paths:`, and `apply_patch` adds matching ones, once per session. " +
+				"relative to the checkout, or absolute for an absolute glob). Codex loads none, so its hooks add all of " +
+				"them: at session start and when `apply_patch` edits a matching file, once per session. " +
 				"Unconditional rules that do not fit the hook's context limit are named instead. Without a name, this " +
 				"also names the unconditional rules for agents whose harness runs no hook.",
 		)
@@ -2724,7 +2724,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start`, `resume`, or `wait`, " +
 				"or `quest wait` command it started runs in the background. PreToolUse and the PostToolUse hooks also sample each " +
-				"shell call's CPU for the session's record. Each runs `quest hook`, so `quest` must be on the PATH the agent starts " +
+				"shell call's CPU for the session's record. Each runs `quest hook`, or `quest hook --codex` for Codex, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
 				WORKTREE_HOOKS.map((h) => h.event).join(", ") +
@@ -2756,7 +2756,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
 				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
 				"additional context, and with the PreToolUse hooks add the topic packs and rule files `quest context --help` " +
-				"describes. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
+				"describes. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
 				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
 				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
@@ -2776,8 +2776,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"does not run says so once as a system message, as does a sender's failure. Exits 1 on malformed input or an event it " +
 				"does not handle.",
 		)
-		.action(() => {
-			out.stdout(hook(JSON.parse(readFileSync(0, "utf8"))));
+		.option("--codex", "The event is Codex's, which loads no rule files itself")
+		.action((options: { codex?: boolean }) => {
+			out.stdout(hook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }));
 		});
 
 	program
