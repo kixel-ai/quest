@@ -7,4 +7,4 @@
 - Verify browser and UI changes in a real browser (load, interact, check console), not just DOM mocks.
 - Model each lifecycle as one discriminated union, failures included.
 - Branch on error classes or codes, never on message text.
-- Never mix package managers in one workspace.
+- Install dependencies with one package manager per workspace.

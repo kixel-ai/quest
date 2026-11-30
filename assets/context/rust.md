@@ -8,7 +8,7 @@
 - Use `{ workspace = true }` for workspace dependencies (except path-only internal dev-dependencies for publishing).
 - Keep default features free of heavy builds or system libraries; gate the dependency, not the logic, so tests stay in the merge gate.
 - Put unit tests inline (`#[cfg(test)] mod tests`) with mocked time, and session/transport tests in `tests/`. Run tests through `just` (nextest when configured), not raw `cargo test`.
-- Model each lifecycle as one enum whose variants carry their data, mark a state terminal only after its fallible work succeeds, and guard each value with one lock.
+- Model each lifecycle as one enum whose variants carry their data, mark a state terminal only after its fallible work succeeds, and keep each piece of shared state under one lock.
 - Branch on typed errors or documented codes, never on error message text.
-- Use no sentinel values or opt-out flags: enforce policy where objects are created, and prefer opinionated defaults over config.
+- Use no sentinel values. Enforce policy where objects are created rather than adding flags to bypass it, and prefer opinionated defaults over config.
 - Comment every `unsafe` block with the invariant it relies on, and test that invariant where other code could break it.
