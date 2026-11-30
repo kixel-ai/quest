@@ -62,7 +62,7 @@ export async function startQuest(
 	if (claim) throw new Refusal(`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`);
 	// Decided before the push, so a refusal leaves no claim behind.
 	const stale = await staleLocal(root, up, base, branch);
-	const holder = stale === null ? undefined : checkedOut(root).get(`refs/heads/${branch}`);
+	const holder = checkedOut(root).get(`refs/heads/${branch}`);
 	if (holder !== undefined && !existsSync(holder))
 		throw new Refusal(
 			`local branch ${branch} is checked out in ${holder}, which no longer exists; run git worktree prune, or move it back, then start again`,
