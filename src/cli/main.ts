@@ -752,7 +752,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`quest worktree` owns. Whether a checkout is on the default branch is read from the repository the " +
 				"claim was pushed to, a fork's own when it differs from its upstream's. Any other " +
 				"checkout switches to the claim on a new local branch, or fast-forwards that branch when it is " +
-				"checked out. A local branch the base holds, or whose tip a merged PR from it landed (a squash merge " +
+				"checked out; when another worktree has the branch checked out, the checkout stays as it is and the " +
+				"second line prints that worktree's directory to work in. A local branch the base holds, or whose tip a merged PR from it landed (a squash merge " +
 				"leaves the base without its commits), starts over at the claim, keeping uncommitted changes; one " +
 				"with commits past a merged PR's head is refused before the claim, rather than discarded. Any other " +
 				"local branch left from an earlier attempt is not moved: the claim still succeeds, with a warning to " +

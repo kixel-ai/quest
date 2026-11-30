@@ -339,7 +339,9 @@ the one that already has the branch checked out, else a new one under
 `.worktrees/` that `quest worktree` owns. The default branch is the one of the
 repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
-that branch if it is already checked out. A local branch the base holds, or
+that branch if it is already checked out; when another worktree has the branch
+checked out, the checkout stays as it is and the second line prints that
+worktree's directory to work in. A local branch the base holds, or
 whose tip a merged PR from it landed (a squash merge leaves the base without its
 commits), starts over at the claim, keeping uncommitted changes; one with
 commits past a merged PR's head is refused before the claim, rather than
