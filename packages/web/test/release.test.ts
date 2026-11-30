@@ -290,6 +290,51 @@ test.each(["workflow_run", "check_suite"])(
 	},
 );
 
+test("a push rerun's suite leaves release checks alone after a rename beside an indexed nightly", async () => {
+	const { sha } = await open(50, "release-plz-1");
+	const shared = "f".repeat(40);
+	const started = new Date(Date.now()).toISOString();
+	repo().runs.push(
+		{ id: 700, suite: 100, sha: shared, started, branch: BASE, event: "push", status: "completed" },
+		{ id: 701, suite: 101, sha: shared, started, branch: BASE, event: "schedule", status: "completed" },
+	);
+	for (const suite of [100, 101])
+		await deliver("check_suite", {
+			action: "completed",
+			check_suite: { id: suite, head_sha: shared, head_branch: BASE, app: { slug: "github-actions" } },
+		});
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: "success" });
+	repo().branches.set(BASE, repo().commit);
+	repo().defaultBranch = "trunk";
+	await setDefaultBranch(REPO, "trunk");
+	const before = releaseRuns(sha);
+	const push = repo().runs.find((run) => run.id === 700);
+	if (!push) throw new Error("missing push run");
+	Object.assign(push, { attempt: 2, earlier: [[]] });
+	// Keeps the suite's read queued, so only its suite ID can rule it out.
+	github.down = "/actions/runs";
+
+	await deliver("check_suite", {
+		action: "completed",
+		check_suite: { id: 100, head_sha: shared, head_branch: BASE, app: { slug: "github-actions" } },
+	});
+	await alarm(REPO);
+	expect(releaseRuns(sha)).toEqual(before);
+
+	// The nightly's own suite, rerun on the same commit, still holds.
+	await deliver("check_suite", {
+		action: "completed",
+		check_suite: { id: 101, head_sha: shared, head_branch: BASE, app: { slug: "github-actions" } },
+	});
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: null });
+	github.down = null;
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: "success" });
+});
+
 test("a scheduled completion already ingested by its suite cannot reopen a release hold", async () => {
 	const { sha } = await open(50, "release-plz-1");
 	await scheduled(701);

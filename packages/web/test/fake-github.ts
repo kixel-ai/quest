@@ -2006,6 +2006,7 @@ export class FakeGitHub {
 			updated_at: run.updated ?? run.started ?? run.created ?? new Date().toISOString(),
 			pull_requests: (run.pulls ?? []).map((number) => ({ number, base: { repo: { id: repo.id } } })),
 			workflow_id: run.workflow ?? 1,
+			check_suite_id: run.suite ?? suiteId(run.sha),
 			head_repository:
 				run.fork === null
 					? null

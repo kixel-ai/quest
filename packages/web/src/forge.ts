@@ -620,6 +620,8 @@ interface RestRun {
 	/** Its run's title, which a workflow's `run-name` sets, such as Pullfrog's naming the PR it reviews. */
 	display_title?: string;
 	workflow_id: number;
+	/** The run's check suite, which GitHub keeps across its attempts; absent from entries a test fixture logged. */
+	check_suite_id?: number;
 	event: string;
 	status: string | null;
 	conclusion: string | null;
@@ -947,11 +949,12 @@ function runStatements(env: Env, shadow: string, repositoryId: number, entry: Ru
 			// Whether it ran on the default branch is kept as its first attempt read was, so renaming that branch rewrites
 			// no history, even for a later rerun.
 			`INSERT INTO ${shadow}runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion,
-				started_at, runner_ms, jobs, workflow_id, on_default)
+				started_at, runner_ms, jobs, workflow_id, on_default, check_suite_id)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, coalesce(
-				(SELECT on_default FROM ${shadow}runs WHERE repository_id = ?1 AND id = ?2 ORDER BY attempt LIMIT 1), ?6 = ?13, 0))
+				(SELECT on_default FROM ${shadow}runs WHERE repository_id = ?1 AND id = ?2 ORDER BY attempt LIMIT 1), ?6 = ?13, 0), ?14)
 			ON CONFLICT (repository_id, id, attempt) DO UPDATE SET workflow = ?4, event = ?5, head_branch = ?6,
-				head_sha = ?7, conclusion = ?8, started_at = ?9, runner_ms = ?10, jobs = ?11, workflow_id = ?12
+				head_sha = ?7, conclusion = ?8, started_at = ?9, runner_ms = ?10, jobs = ?11, workflow_id = ?12,
+				check_suite_id = ?14
 			RETURNING event = 'push' AND on_default = 1 AS pushed`,
 		).bind(
 			repositoryId,
@@ -976,6 +979,7 @@ function runStatements(env: Env, shadow: string, repositoryId: number, entry: Ru
 			),
 			run.workflow_id,
 			entry.context.defaultBranch,
+			run.check_suite_id ?? null,
 		),
 		...entry.context.linked.map((number) => insert.bind(repositoryId, run.id, number)),
 		...spentStatements(env, shadow, repositoryId, entry),

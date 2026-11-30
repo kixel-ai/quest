@@ -200,15 +200,27 @@ export class Reads {
 		return false;
 	}
 
-	/** The release verdict uses the first indexed attempt's default-branch classification even through a rename. */
-	#indexedSchedule(repository: number, run: number): boolean | undefined {
-		const [row] = this.#storage.sql
-			.exec<{ scheduled: number }>(
-				"SELECT event = 'schedule' AND on_default = 1 AS scheduled FROM runs WHERE repository_id = ? AND id = ? ORDER BY attempt LIMIT 1",
-				repository,
-				run,
-			)
-			.toArray();
+	/**
+	 * Whether indexed run `run`, or the run of Actions check suite `suite`, is a default-branch nightly, by its first
+	 * indexed attempt's classification as the release verdict keeps it through a rename; undefined when none is indexed.
+	 */
+	#indexedSchedule(repository: number, run: { id: number } | { suite: number; sha: string }): boolean | undefined {
+		const SCHEDULED = "SELECT event = 'schedule' AND on_default = 1 AS scheduled FROM runs WHERE repository_id = ?";
+		const [row] = (
+			"id" in run
+				? this.#storage.sql.exec<{ scheduled: number }>(
+						`${SCHEDULED} AND id = ? ORDER BY attempt LIMIT 1`,
+						repository,
+						run.id,
+					)
+				: // GitHub keeps one suite across a run's attempts, so a rerun's suite is known from its first read.
+					this.#storage.sql.exec<{ scheduled: number }>(
+						`${SCHEDULED} AND head_sha = ? AND check_suite_id = ? ORDER BY scheduled DESC LIMIT 1`,
+						repository,
+						run.sha,
+						run.suite,
+					)
+		).toArray();
 		return row === undefined ? undefined : row.scheduled === 1;
 	}
 
@@ -230,14 +242,17 @@ export class Reads {
 	#mayHold(repository: number, defaultBranch: string, read: Read, learned?: Known): boolean {
 		if (read.kind === "reconcile") return true;
 		if (read.kind === "head") {
-			if (read.scope?.kind === "workflow") {
-				const scheduled = this.#indexedSchedule(repository, read.scope.id);
+			if (read.scope) {
+				const scheduled = this.#indexedSchedule(
+					repository,
+					read.scope.kind === "workflow" ? { id: read.scope.id } : { suite: read.scope.id, sha: read.sha },
+				);
 				if (scheduled !== undefined) return scheduled;
 			}
 			const branch = read.scope?.branch;
 			if (branch === undefined || branch === defaultBranch) return true;
-			// Fork suites have a null branch. On a former default branch, the suite can still be a rerun of an
-			// indexed nightly on that commit. The suite lookup will then narrow the hold to its own attempts.
+			// Fork suites have a null branch. On a former default branch, a suite whose run is not indexed yet can still be
+			// a rerun of an indexed nightly on that commit. The suite lookup will then narrow the hold to its own attempts.
 			return (
 				read.scope?.kind === "suite" &&
 				branch !== null &&
@@ -255,7 +270,7 @@ export class Reads {
 		const event = learned?.event || read.known?.event;
 		if (event && event !== "schedule") return false;
 		const branch = learned?.branch || read.known?.branch;
-		return this.#indexedSchedule(repository, read.id) ?? (!branch || branch === defaultBranch);
+		return this.#indexedSchedule(repository, { id: read.id }) ?? (!branch || branch === defaultBranch);
 	}
 
 	/** Changes when a concurrent batch may have updated the scheduled results. */
@@ -435,7 +450,8 @@ export class Reads {
 		const branch = learned?.branch || what.known?.branch || "";
 		const event = learned?.event || what.known?.event;
 		const main =
-			(!event || event === "schedule") && (this.#indexedSchedule(repository, what.id) ?? branch === defaultBranch);
+			(!event || event === "schedule") &&
+			(this.#indexedSchedule(repository, { id: what.id }) ?? branch === defaultBranch);
 		this.#storage.sql.exec(
 			`INSERT OR REPLACE INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at, event, cleared)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,

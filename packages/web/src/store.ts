@@ -521,6 +521,8 @@ CREATE TABLE IF NOT EXISTS runs (
 	-- Its jobs, as [{ name, runner, labels, started, completed, conclusion }].
 	jobs TEXT NOT NULL,
 	workflow_id INTEGER,
+	-- Its check suite, the same for every attempt; null for a row derived before it was kept, until a read or rebuild.
+	check_suite_id INTEGER,
 	PRIMARY KEY (repository_id, id, attempt)
 );
 CREATE INDEX IF NOT EXISTS runs_head ON runs (repository_id, head_sha);
@@ -941,6 +943,8 @@ const ADDED: [table: (typeof RECORD_TABLES)[number], name: string, type: string]
 	["review_rounds", "notes", "TEXT"],
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
+	// A run's check suite, which an Actions suite's read looks up to tell a known push run from a nightly's rerun.
+	["runs", "check_suite_id", "INTEGER"],
 ];
 
 /**
