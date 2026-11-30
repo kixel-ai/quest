@@ -60,6 +60,24 @@ async function sample(deps: QuotaDependencies): Promise<QuotaUpload> {
 	return parseQuota({ host: deps.host, at, samples }, deps.now());
 }
 
+/** Drop every queued sample older than a week, in every destination's queue, so a Kixel Quest the host stopped posting to keeps none. */
+function expire(deps: QuotaDependencies): string[] {
+	const root = join(stateDirectory(deps.env), "quota");
+	const lines: string[] = [];
+	if (!existsSync(root)) return lines;
+	for (const destination of readdirSync(root)) {
+		const queue = join(root, destination, "pending");
+		if (!existsSync(queue)) continue;
+		for (const name of readdirSync(queue)) {
+			const at = Number.parseInt(name);
+			if (at * 1000 >= deps.now() - QUOTA_AGE) continue;
+			rmSync(join(queue, name), { force: true });
+			lines.push(`dropped the quota sample ${name}, older than a week`);
+		}
+	}
+	return lines;
+}
+
 /**
  * One pass: sample if an hour has passed, then post each queued upload, oldest first. A 503 or an outage keeps the
  * rest queued, a 403 or a body refused whole drops only that upload, and a 401 stops posting until `quest login`
@@ -67,12 +85,12 @@ async function sample(deps: QuotaDependencies): Promise<QuotaUpload> {
  */
 export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const { env } = deps;
+	const lines = expire(deps);
 	const url = kixelUrl(env);
 	const token = tokenFor(url, env);
-	if (token === null || existsSync(refusal(env, url, token))) return [];
+	if (token === null || existsSync(refusal(env, url, token))) return lines;
 	const queue = join(directory(env, url), "pending");
 	mkdirSync(queue, { recursive: true, mode: 0o700 });
-	const lines: string[] = [];
 	const last = readInstant(lastPath(env, url));
 	if (last === null || deps.now() - last >= HOUR) {
 		// Set before the call, so a GitHub outage skips an hour instead of retrying every pass.
@@ -92,12 +110,6 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		const path = join(queue, name);
 		let upload: QuotaUpload;
 		try {
-			const at = Number.parseInt(name);
-			if (!(at * 1000 >= deps.now() - QUOTA_AGE)) {
-				rmSync(path);
-				lines.push(`dropped the quota sample of ${at}, older than a week`);
-				continue;
-			}
 			upload = parseQuota(JSON.parse(readFileSync(path, "utf8")), deps.now());
 		} catch (error) {
 			rmSync(path, { force: true });

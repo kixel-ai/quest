@@ -199,3 +199,13 @@ test("a sample queued for one Kixel Quest is never posted to another", async () 
 	expect((await quotaPass(h.deps)).join()).toContain("sent the quota");
 	expect(h.queued()).toHaveLength(1);
 });
+
+test("a sample older than a week is dropped from every destination's queue", async () => {
+	const h = host();
+	await quotaPass(h.deps);
+	h.env.QUEST_KIXEL_URL = "https://other.example";
+	h.clock.now += QUOTA_AGE + 1000;
+	expect((await quotaPass(h.deps)).join()).toContain("older than a week");
+	h.env.QUEST_KIXEL_URL = URL_;
+	expect(h.queued()).toEqual([]);
+});
