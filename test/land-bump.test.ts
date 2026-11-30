@@ -231,10 +231,13 @@ function tools(findings?: string): BumpTools & { locks: string[] } {
 	};
 }
 
+/** A context whose clock, read once a pass, moves a minute each pass, as the daemon's passes do. */
 function context(world: World, faked = tools(), gate?: string): BumpContext {
+	let clock = 0;
 	return {
 		source: SOURCE,
 		gate,
+		now: () => (clock += 60_000),
 		installations: async () => [deps(world)],
 		state: tempDir(),
 		reader: async () => "reader",
@@ -691,6 +694,8 @@ describe("bumpPass", () => {
 				tag: "v1.0.0",
 				pr: 7,
 				head: git(bare(good), "rev-parse", BUMP_BRANCH),
+				pushed: 60_000,
+				event: "opened",
 				status: "done",
 			},
 		});
@@ -745,7 +750,11 @@ describe("bumpPass with a gate", () => {
 	function finished(ctx: BumpContext, target: World): Promise<void> {
 		const dir = join(ctx.state, "bump", "gate", `${target.target.owner}-${target.target.repo}`);
 		mkdirSync(dir, { recursive: true });
-		return eventFile(dir, (file) => file.endsWith(".exit"));
+		const exit = eventFile(dir, (file) => file.endsWith(".exit"));
+		// A run that already finished wrote its status before the watch began.
+		if (!existsSync(join(dir, "job.json.exit"))) return exit;
+		exit.cancel();
+		return Promise.resolve();
 	}
 
 	test("on an ungated base whose head reports nothing, a passing landed hook lands the bump", async () => {
@@ -754,7 +763,11 @@ describe("bumpPass with a gate", () => {
 		const gate = launcher();
 		const ctx = context(target, tools(), gate.path);
 		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW}`]);
-		// The pass that pushed the head neither reads its checks nor starts the gate.
+		// Neither the pass that pushed the head nor a retry within the minute reads its checks or starts the gate.
+		const clock = ctx.now;
+		ctx.now = () => 60_000 + 59_999;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		ctx.now = clock;
 		expect(target.requests.some((request) => request.includes("/actions/runs"))).toBe(false);
 		expect(existsSync(join(ctx.state, "bump", "gate"))).toBe(false);
 		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
@@ -812,6 +825,8 @@ describe("bumpPass with a gate", () => {
 			".githooks/pre-push": hook(0),
 			".github/workflows/check.yml": "on:\n  pull_request:\n    branches: [main]\njobs: {}\n",
 			".github/workflows/release.yml": "on:\n  pull_request:\n    branches: [release]\njobs: {}\n",
+			// The bump changes only the flake and quest's stub, so a source-only workflow never runs on it.
+			".github/workflows/src.yml": "on:\n  pull_request:\n    paths: ['src/**']\njobs: {}\n",
 		});
 		const ctx = context(target, tools(), launcher().path);
 		await bumpPass(ctx, release(NEW));
@@ -848,6 +863,70 @@ describe("bumpPass with a gate", () => {
 		expect(landed).not.toHaveBeenCalled();
 	});
 
+	test("bumps again onto a base that moved past the head, which could not land", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(0) });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const first = git(bare(target), "rev-parse", BUMP_BRANCH);
+		landFiles(target, { "other.txt": "landed meanwhile\n" });
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump behind moq-dev/widget 7"]);
+		expect(existsSync(join(ctx.state, "bump", "gate"))).toBe(false);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW}`]);
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		expect(git(bare(target), "show", "-s", "--format=%P", head)).toBe(`${first} ${target.base}`);
+		const done = finished(ctx, target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
+	});
+
+	test("runs the gate again when a restart of the watcher stopped it", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(0) });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		let done = finished(ctx, target);
+		await bumpPass(ctx, release(NEW));
+		await done;
+		// As if the unit's stop sent the gate SIGTERM, and a new daemon reads its status.
+		const path = join(ctx.state, "bump", "gate", "moq-dev-widget", "job.json");
+		writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), daemon: "earlier" }));
+		writeFileSync(`${path}.exit`, "143");
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		done = finished(ctx, target);
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
+		expect(target.comments).toEqual([]);
+	});
+
+	test("a launcher that reports its own failure is retried, not blamed on the bump", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(0) });
+		const broken = join(tempDir(), "gate");
+		writeFileSync(broken, "#!/bin/sh\necho 'container runtime is down' >&3\nexit 1\n", { mode: 0o755 });
+		const ctx = context(target, tools(), broken);
+		await bumpPass(ctx, release(NEW));
+		const done = finished(ctx, target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		await done;
+		await expect(bumpPass(ctx, release(NEW))).rejects.toThrow(
+			"the gate launcher failed: container runtime is down",
+		);
+		expect(target.comments).toEqual([]);
+		expect(existsSync(join(ctx.state, "bump", "gate", "moq-dev-widget"))).toBe(false);
+	});
+
+	test("with no landed hook, an app's check suite the rollup does not show yet is waited for", async () => {
+		const target = world({ rules: "free" });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		target.suites[head] = [{ status: "in_progress", latest_check_runs_count: 1, app: { slug: "ci-app" } }];
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(target.comments).toEqual([]);
+	});
+
 	test("with no landed hook, a reported check is waited for as without a gate", async () => {
 		const target = world({ rules: "free" });
 		const ctx = context(target, tools(), launcher().path);
@@ -874,28 +953,39 @@ describe("bumpPass with a gate", () => {
 	});
 });
 
-test("pullRequestTriggered matches a pull_request trigger's branch filters against the base", () => {
-	const on = (trigger: string) => `on: ${trigger}\njobs: {}\n`;
-	expect(pullRequestTriggered(on("pull_request"), "main")).toBe(true);
-	expect(pullRequestTriggered(on("push"), "main")).toBe(false);
-	expect(pullRequestTriggered(on("[push, pull_request]"), "main")).toBe(true);
-	expect(pullRequestTriggered(on("{ pull_request_target: {} }"), "main")).toBe(false);
-	expect(pullRequestTriggered(on("{ pull_request: null }"), "main")).toBe(true);
-	expect(pullRequestTriggered(on("{ pull_request: { types: [opened] } }"), "main")).toBe(true);
-	const branches = (patterns: string[]) => on(`{ pull_request: { branches: ${JSON.stringify(patterns)} } }`);
-	expect(pullRequestTriggered(branches(["release"]), "main")).toBe(false);
-	expect(pullRequestTriggered(branches(["main"]), "main")).toBe(true);
-	expect(pullRequestTriggered(branches(["releases/*"]), "releases/v1")).toBe(true);
-	expect(pullRequestTriggered(branches(["releases/*"]), "releases/v1/hotfix")).toBe(false);
-	expect(pullRequestTriggered(branches(["releases/**"]), "releases/v1/hotfix")).toBe(true);
-	expect(pullRequestTriggered(branches(["releases/**", "!releases/**-alpha"]), "releases/v1-alpha")).toBe(false);
-	expect(pullRequestTriggered(branches(["!main", "main"]), "main")).toBe(true);
-	expect(pullRequestTriggered(branches(["v[12].x"]), "v2.x")).toBe(true);
-	expect(pullRequestTriggered(branches(["ma+in"]), "maaain")).toBe(true);
-	const ignored = (patterns: string[]) => on(`{ pull_request: { branches-ignore: ${JSON.stringify(patterns)} } }`);
-	expect(pullRequestTriggered(ignored(["main"]), "main")).toBe(false);
-	expect(pullRequestTriggered(ignored(["dev/*"]), "main")).toBe(true);
-	expect(() => pullRequestTriggered("on: [", "main")).toThrow();
+test("pullRequestTriggered matches a pull_request trigger's filters as GitHub does", () => {
+	const pull = { base: "main", event: "synchronize", files: ["flake.lock"] };
+	const triggered = (trigger: string, overrides: Partial<typeof pull> = {}) =>
+		pullRequestTriggered(`on: ${trigger}\njobs: {}\n`, { ...pull, ...overrides });
+	expect(triggered("pull_request")).toBe(true);
+	expect(triggered("push")).toBe(false);
+	expect(triggered("[push, pull_request]")).toBe(true);
+	expect(triggered("pull_request", { event: "edited" })).toBe(false);
+	expect(triggered("{ pull_request_target: {} }")).toBe(false);
+	expect(triggered("{ pull_request: null }")).toBe(true);
+	expect(triggered("{ pull_request: { types: [opened] } }")).toBe(false);
+	expect(triggered("{ pull_request: { types: [opened] } }", { event: "opened" })).toBe(true);
+	expect(triggered("{ pull_request: { types: [closed] } }")).toBe(false);
+	const filter = (key: string, patterns: string[], overrides: Partial<typeof pull> = {}) =>
+		triggered(`{ pull_request: { ${key}: ${JSON.stringify(patterns)} } }`, overrides);
+	expect(filter("branches", ["release"])).toBe(false);
+	expect(filter("branches", ["main"])).toBe(true);
+	expect(filter("branches", ["releases/*"], { base: "releases/v1" })).toBe(true);
+	expect(filter("branches", ["releases/*"], { base: "releases/v1/hotfix" })).toBe(false);
+	expect(filter("branches", ["releases/**"], { base: "releases/v1/hotfix" })).toBe(true);
+	expect(filter("branches", ["releases/**", "!releases/**-alpha"], { base: "releases/v1-alpha" })).toBe(false);
+	expect(filter("branches", ["!main", "main"])).toBe(true);
+	expect(filter("branches", ["v[12].x"], { base: "v2.x" })).toBe(true);
+	expect(filter("branches", ["ma+in"], { base: "maaain" })).toBe(true);
+	expect(filter("branches-ignore", ["main"])).toBe(false);
+	expect(filter("branches-ignore", ["dev/*"])).toBe(true);
+	// A lockfile-only bump skips a workflow that runs only for source changes.
+	expect(filter("paths", ["src/**"])).toBe(false);
+	expect(filter("paths", ["src/**", "flake.*"])).toBe(true);
+	expect(filter("paths", ["**", "!flake.lock"])).toBe(false);
+	expect(filter("paths-ignore", ["*.lock"])).toBe(false);
+	expect(filter("paths-ignore", ["*.lock"], { files: ["flake.lock", "flake.nix"] })).toBe(true);
+	expect(() => triggered("[")).toThrow();
 });
 
 describe("discoverTargets", () => {

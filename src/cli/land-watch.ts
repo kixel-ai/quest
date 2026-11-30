@@ -1052,6 +1052,7 @@ export async function watch(
 					state: options.state,
 					reader: () => mint({ contents: "read" }),
 					tools: hostTools(repository, options.state),
+					now: now.now,
 					gate: options.gate,
 					connect: (target) => {
 						const key = `${target.owner}/${target.repo}`;

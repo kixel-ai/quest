@@ -1283,13 +1283,13 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    base, so the branch never rewinds; any other `quest-bump` branch, left by a
    merged or closed PR, is replaced. Auto-merge on the open PR is disarmed
    before the push. The PR body links the comparison and says it lands with
-   no review, since a pin bump changes no repository code and the target's CI is
-   the gate. Its title and body name the release.
+   no review, since a pin bump changes no repository code and the target's gate,
+   its CI or its landed pre-push hook, checks it. Its title and body name the release.
 5. Findings `quest check --fix` cannot resolve leave the PR a draft with a
    `## Waiting` item quoting them. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
    auto-merge. A base that requires no check would merge at once, so there the
-   bump waits at least one pass after its push, then for every check and
+   bump waits a minute after its push, then for every check and
    workflow run on its head to pass, and for every other app's check suite that
    ran a check to complete, then merges directly
    when the repository has no auto-merge, as on a private repository on GitHub
@@ -1307,11 +1307,14 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    head, somewhere code from the target's `nix develop` cannot read the App's
    key. Its exit status is the verdict, 124 for its own runtime limit, and its
    output the log a failure quotes. Checks that do report still count, and a
-   `pull_request` workflow on the default branch whose `branches` or
-   `branches-ignore` filters match the bump's base holds the bump until its run
-   reports. A target with no landed hook waits for its checks as without
-   `--gate`, unless its head reports none, which it comments on once and leaves
-   for a maintainer.
+   `pull_request` workflow on the default branch whose `types`, branch, and path
+   filters match the bump holds the bump until its run reports. A base that
+   moved past the bump's head gets a fresh bump onto it first, since the head
+   could not land, and a gate the watcher's restart stopped runs again; a
+   launcher that reports its own failure on descriptor 3 is logged and retried
+   rather than blamed on the bump. A target with no landed hook waits for its checks as without
+   `--gate`, unless its head reports no checks at all, which it comments on once
+   and leaves for a maintainer.
 
 From there the target's own gate and fixer take the PR, as any other; a newer
 release replaces it with a fresh bump. `bump.json` in the state directory
