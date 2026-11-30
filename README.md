@@ -698,7 +698,7 @@ GitHub's webhooks instead. It serves only hosts signed in with `quest login`:
 
 ```console
 $ quest login
-Upload this host's agent transcripts with its session records? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
+Upload this host's agent transcripts with its session records to https://kixel.quest? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
 Open https://kixel.quest/login, sign in with GitHub, and enter the code BCDF-GHJK.
 Waiting for its approval; the code expires in 10 minutes.
 signed in to https://kixel.quest as workstation; transcript uploads declined
@@ -706,22 +706,25 @@ signed in to https://kixel.quest as workstation; transcript uploads declined
 
 Kixel Quest issues the host a token named after its hostname, which `quest`
 keeps in `$XDG_CONFIG_HOME/quest/login.json` (`~/.config`), readable only by
-the user, with the answer about transcripts, where only a `y` or `yes` agrees.
+the user, with the answer about transcripts. `quest login --transcripts` and
+`quest login --no-transcripts` explicitly set that answer. Without a flag, the
+first login reuses a saved `quest setup` choice for the same origin, if any.
+Signing in again asks for consent again, and only a `y` or `yes` agrees.
 After agreeing, the record sender uploads each session's transcript,
 sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
 refuses for good, is skipped and said, and a server error retries it with the
 records.
-Signing in again and answering no stops uploads, and so does Kixel Quest
-answering 403, as after turning transcripts off on its Tokens page, until the
-next `quest login`.
+`quest setup --no-transcripts` stops uploads from this host for the selected
+origin immediately. Signing in again and answering no also stops uploads.
+Kixel Quest answering 403, as after turning transcripts off on its Tokens page,
+stops this token's uploads until the next `quest login`.
 Signing in again replaces the host's token.
 `quest logout` revokes the token at Kixel Quest, so it stops working at once,
-then removes it from the host; a refused revoke fails it and keeps the token,
-so running it again retries. An earlier `quest login` also wrote git credential entries for the Kixel Quest URL; `git config --global --unset-all credential.https://kixel.quest/.helper` removes them (for another `QUEST_KIXEL_URL`, use the origin you signed in to). `QUEST_KIXEL_URL` must be a bare origin. A
-`records.json` beside it, where earlier versions read a pasted token, is moved
-into `login.json` on the first read, uploading no transcripts.
+then removes it from the host. It also clears a pre-login transcript choice.
+A refused revoke fails it and keeps the token,
+so running it again retries. An earlier `quest login` also wrote git credential entries for the Kixel Quest URL; `git config --global --unset-all credential.https://kixel.quest/.helper` removes them (for another `QUEST_KIXEL_URL`, use the origin you signed in to). `QUEST_KIXEL_URL` must be a bare origin.
 
 Without a sign-in, or for a repository Kixel Quest does not serve, reads go to
 GitHub as above; the output is the same either way. When Kixel Quest fails, the
@@ -3215,8 +3218,8 @@ removed, then `release` drops its record. Unlock it before removing it; Git
 requires `--force` for submodules, so preserve their files and commits first. Records live in
 `$QUEST_WORKTREE_HOME`, or `$XDG_STATE_HOME/quest/worktrees` (default
 `~/.local/state/quest/worktrees`). The registry lock of a process that exited on
-this host is reclaimed; a live lock, or one held from another host, is never
-stolen. This initial interface refuses unknown or changed checkout ownership.
+this host is reclaimed and a live one is never stolen; one held from another
+host fails at once, naming its path to remove once that process is gone. This initial interface refuses unknown or changed checkout ownership.
 
 ### Claude Code checkouts
 
@@ -3342,6 +3345,21 @@ work, in every repository:
 quest setup
 ```
 
+Setup asks on a terminal about two default-off preferences. Use `--reconfigure`
+to answer again. Without a terminal, setup leaves unanswered preferences unset.
+Flags work with or without a terminal.
+
+- `--host-metrics` and `--no-host-metrics` set host-wide consent in
+  `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
+  and their local logs, including cache savings, even with the sender stopped.
+- `--transcripts` and `--no-transcripts` set consent for the current
+  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`. Enabling for an
+  existing token with uploads disabled requires `quest login --transcripts`.
+
+Explicit flags take effect before any prompt or hook change. Setup fails before
+asking anything or changing hooks while another host holds `login.json.lock`,
+as on a shared config volume, naming the lock and owner.
+
 It sets Claude Code's `env.BASH_MAX_TIMEOUT_MS` and
 `env.BASH_DEFAULT_TIMEOUT_MS` to 3300000, so a foreground command such as
 `quest wait` or a gated build runs for up to 55 minutes, just under the 1h
@@ -3429,7 +3447,8 @@ It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`, and
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists.
 It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup --remove`
-takes the hooks out, and each timeout while it still holds Quest's value.
+takes the hooks out, and each timeout while it still holds Quest's value. It
+keeps the telemetry preferences.
 
 ## Where this is going
 
