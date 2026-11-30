@@ -39,10 +39,10 @@ function Commit(props: { repository: string; commit: string }) {
 }
 
 /** The pull request a card or a merge intent is for, as one line. */
-function PullLine(props: { repository: string; number: number; title: string; url: string }) {
+function PullLine(props: { repository: string; number: number; title: string; url: string; shortUrl?: string }) {
 	return (
 		<>
-			{props.repository} · <a href={props.url}>{`#${props.number} ${props.title}`}</a>
+			{props.repository} · <a href={props.shortUrl ?? props.url}>{`#${props.number} ${props.title}`}</a>
 		</>
 	);
 }
@@ -298,7 +298,7 @@ export function MergeCard(props: { card: cards.Card }) {
 				)}
 			</div>
 			<h4 class="mt-3 mb-0.5 text-base font-semibold text-fg">
-				<a href={card.url}>{`#${card.number} ${card.title}`}</a>
+				<a href={card.shortUrl ?? card.url}>{`#${card.number} ${card.title}`}</a>
 			</h4>
 			<p class="meta my-0">
 				{card.repository}

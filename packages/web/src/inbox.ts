@@ -429,12 +429,21 @@ interface Row {
 }
 
 /** A prompt's row as its repository's index holds it, with where `quest waiting`'s order puts it. */
-type Ranked = Omit<Row, "owner" | "name" | "web" | "default_branch"> & {
+type Ranked = Omit<Row, "owner" | "name" | "default_branch"> & {
 	priority: number | null;
 	dependents: number;
 	ready: number;
 	position: number;
 };
+
+const promptRows = (
+	more = "",
+) => `SELECT p.id, p.repository_id, p.quest, p.pull, p.message, p.kind, p.options, p.answer, p.decision, p.returned,
+	p.priority, p.dependents, p.ready, p.position, q.title AS quest_title, q.goal, q.plan, u.title AS pull_title,
+	u.url AS pull_url, u.quest AS pull_quest, u.summary, u.fork, q.size AS quest_size, u.size AS pull_size, u.risk AS pull_risk${more}
+	FROM prompts p
+	LEFT JOIN pulls u ON u.repository_id = p.repository_id AND u.number = p.pull
+	LEFT JOIN quests q ON q.repository_id = p.repository_id AND q.path = coalesce(p.quest, u.quest)`;
 
 /**
  * The prompts that belong to the person, in `quest waiting`'s order across their repositories, as `which` picks
@@ -451,16 +460,7 @@ export async function list(
 	const parts = await fanout.each(env, repos, async (db, repo) => {
 		// A draft's quest is the one its branch claims. `?2` is bound for every `which`, though not all of them read it.
 		const { results } = await db
-			.prepare(
-				`SELECT p.id, p.repository_id, p.quest, p.pull, p.message, p.kind, p.options, p.answer, p.decision, p.returned,
-					p.priority, p.dependents, p.ready, p.position, q.title AS quest_title, q.goal, q.plan, u.title AS pull_title,
-					u.url AS pull_url, u.quest AS pull_quest, u.summary, u.fork, q.size AS quest_size, u.size AS pull_size,
-					u.risk AS pull_risk
-				FROM prompts p
-				LEFT JOIN pulls u ON u.repository_id = p.repository_id AND u.number = p.pull
-				LEFT JOIN quests q ON q.repository_id = p.repository_id AND q.path = coalesce(p.quest, u.quest)
-				WHERE p.repository_id = ?3 AND ${WHERE[which]} AND ?2 IS NOT NULL`,
-			)
+			.prepare(`${promptRows()} WHERE p.repository_id = ?3 AND ${WHERE[which]} AND ?2 IS NOT NULL`)
 			.bind(person, now, repo.id)
 			.all<Ranked>();
 		return results.map((row) => ({
@@ -479,39 +479,61 @@ export async function list(
 			for (const [i, v] of x.entries()) if (v !== y[i]) return v - (y[i] as number);
 			return a.at - b.at || a.position - b.position;
 		});
-	return results.map((row) => {
-		const repository = `${row.owner}/${row.name}`;
-		const web = `https://github.com/${encodeURIComponent(row.owner)}/${encodeURIComponent(row.name)}`;
-		const quest = row.pull === null ? row.quest : row.pull_quest;
-		const blob = (path: string) =>
-			`${web}/blob/${encodeURIComponent(row.default_branch)}/${path.split("/").map(encodeURIComponent).join("/")}`;
-		return {
-			id: row.id,
-			repositoryId: row.repository_id,
-			repository,
-			message: row.message,
-			kind: row.kind,
-			options: offered(row.kind, JSON.parse(row.options)),
-			title: row.pull === null ? (row.quest_title ?? row.quest ?? "") : (row.pull_title ?? `#${row.pull}`),
-			url: row.pull === null ? blob(row.quest ?? "") : (row.pull_url ?? `${web}/pull/${row.pull}`),
-			quest,
-			pull: row.pull,
-			context: {
-				summary: row.pull === null ? null : row.summary,
-				quest: quest === null ? null : blob(quest),
-				goal: row.goal,
-				plan: row.plan,
-			},
-			// A draft whose row is gone, as when it closed and the prompts are not yet rewritten, counts as a fork.
-			fork: row.pull !== null && row.fork !== 0,
-			answer: row.answer === null ? null : JSON.parse(row.answer),
-			decision: row.decision === null ? null : { number: row.decision, url: `${web}/pull/${row.decision}` },
-			returned: row.returned,
-			// Both are written only from Quest's sizes.
-			size: (row.quest_size ?? row.pull_size) as Size | null,
-			risk: row.pull_risk === null ? null : (JSON.parse(row.pull_risk) as { tier: string }).tier,
-		};
-	});
+	return results.map(toPrompt);
+}
+
+/** One prompt's permalink, including a recorded answer while the index keeps it. */
+export async function byId(
+	env: Env,
+	person: number,
+	repoId: number,
+	id: number,
+): Promise<{
+	prompt: Prompt;
+	waiting: boolean;
+} | null> {
+	const [repo] = await fanout.repositories(env, person, Access.maintain, repoId);
+	if (!repo) return null;
+	const row = await fanout
+		.index(env, repoId)
+		.prepare(`${promptRows(`, (${WHERE.waiting}) AS waiting`)} WHERE p.repository_id = ?3 AND p.id = ?4`)
+		.bind(person, Date.now(), repoId, id)
+		.first<Ranked & { waiting: number }>();
+	return row ? { prompt: toPrompt({ ...repo, ...row }), waiting: row.waiting === 1 } : null;
+}
+
+function toPrompt(row: Row): Prompt {
+	const repository = `${row.owner}/${row.name}`;
+	const web = `https://github.com/${encodeURIComponent(row.owner)}/${encodeURIComponent(row.name)}`;
+	const quest = row.pull === null ? row.quest : row.pull_quest;
+	const blob = (path: string) =>
+		`${web}/blob/${encodeURIComponent(row.default_branch)}/${path.split("/").map(encodeURIComponent).join("/")}`;
+	return {
+		id: row.id,
+		repositoryId: row.repository_id,
+		repository,
+		message: row.message,
+		kind: row.kind,
+		options: offered(row.kind, JSON.parse(row.options)),
+		title: row.pull === null ? (row.quest_title ?? row.quest ?? "") : (row.pull_title ?? `#${row.pull}`),
+		url: row.pull === null ? blob(row.quest ?? "") : (row.pull_url ?? `${web}/pull/${row.pull}`),
+		quest,
+		pull: row.pull,
+		context: {
+			summary: row.pull === null ? null : row.summary,
+			quest: quest === null ? null : blob(quest),
+			goal: row.goal,
+			plan: row.plan,
+		},
+		// A draft whose row is gone, as when it closed and the prompts are not yet rewritten, counts as a fork.
+		fork: row.pull !== null && row.fork !== 0,
+		answer: row.answer === null ? null : JSON.parse(row.answer),
+		decision: row.decision === null ? null : { number: row.decision, url: `${web}/pull/${row.decision}` },
+		returned: row.returned,
+		// Both are written only from Quest's sizes.
+		size: (row.quest_size ?? row.pull_size) as Size | null,
+		risk: row.pull_risk === null ? null : (JSON.parse(row.pull_risk) as { tier: string }).tier,
+	};
 }
 
 /** A repository whose prompts may be out of date or out of order, and why. */

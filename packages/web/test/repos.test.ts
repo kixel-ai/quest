@@ -16,6 +16,7 @@ import * as repos from "../src/repos";
 import * as store from "../src/store";
 import { Browser } from "./browser";
 import { FakeGitHub } from "./fake-github";
+import { issue } from "./issue";
 import { expectRebuilt, resetRaw } from "./raw";
 import { attest } from "./review";
 import { alarm, drainQueues } from "./runs";
@@ -140,6 +141,8 @@ beforeEach(async () => {
 		...[
 			"deliveries",
 			"repositories",
+			"repository_slug_blocks",
+			"repository_slug_choices",
 			"installations",
 			"pending_installations",
 			"sessions",
@@ -172,6 +175,120 @@ beforeEach(async () => {
 	// Only a draft hands back, so this one's leftover section counts for nothing.
 	github.setPull(REPO, { number: 3, labels: ["quest:active"], body: "## Waiting\n\n- Maintainer: stale\n" });
 	await resetRaw();
+});
+
+test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and prompt", async () => {
+	github.memberships.set("moq-dev/alice", "admin");
+	github.users.set("bob", 2);
+	github.memberships.set("moq-dev/bob", "member");
+	github.setPull(REPO, { number: 69, title: "Add the feature", body: "## Summary\n\nUseful change." });
+	github.issues.set(`${REPO}/70`, { title: "An issue", body: "Its description.", state: "OPEN" });
+	github.issues.set(`${REPO}/71`, {
+		title: "Transferred",
+		body: "Private issue.",
+		state: "OPEN",
+		repositoryId: REPO + 1,
+	});
+	await installed();
+	const alice = new Browser();
+	await alice.signIn(github, "alice");
+	const token = await issue(1, "test", Date.now());
+	const auth = { Authorization: `Bearer ${token}` };
+
+	for (const [url, headers] of [
+		["/example/69", { Accept: "text/markdown" }],
+		["/example/69.md", { Accept: "application/json" }],
+		["/example/69", auth],
+	] as const) {
+		const res = await alice.fetch(url, { headers });
+		expect(res.status).toBe(200);
+		expect(res.headers.get("Content-Type")).toContain("text/markdown");
+		expect(res.headers.get("Vary")).toContain("Authorization");
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		const markdown = await res.text();
+		expect(markdown).toContain("Add the feature");
+		expect(markdown).toContain("## Agent Instructions");
+		expect(markdown).toContain("quest status https://github.com/moq-dev/example/pull/69");
+		expect(markdown).toContain("quest pr view https://github.com/moq-dev/example/pull/69");
+		expect(markdown).toContain("quest merge https://github.com/moq-dev/example/pull/69 --land");
+	}
+	const html = await alice.page("/EXAMPLE/69");
+	expect(html).toContain('<link rel="alternate" type="text/markdown" href="/example/69.md"');
+	expect(html).toContain("Open on GitHub");
+	const json = await alice.fetch("/example/69.json", { headers: auth });
+	expect(await json.json()).toMatchObject({
+		kind: "pull",
+		number: 69,
+		state: "open",
+		url: "/example/69",
+		githubUrl: "https://github.com/moq-dev/example/pull/69",
+		agentInstructions: { heading: "## Agent Instructions" },
+	});
+	const issueJson = await alice.fetch("/example/70", { headers: { ...auth, Accept: "application/json" } });
+	expect(await issueJson.json()).toMatchObject({
+		kind: "issue",
+		title: "An issue",
+		githubUrl: "https://github.com/moq-dev/example/issues/70",
+	});
+	expect((await alice.fetch("/example/71.json", { headers: auth })).status).toBe(404);
+
+	const quest = await alice.fetch("/example/q/m0/ready.json", { headers: auth });
+	expect(await quest.json()).toMatchObject({
+		kind: "quest",
+		path: "quest/m0/ready.md",
+		text: TREE["quest/m0/ready.md"],
+	});
+	expect(await alice.page("/example/q/m0/ready")).toContain("Start me.");
+	expect((await alice.fetch("/example/q/m0%2Fready.json", { headers: auth })).status).toBe(404);
+
+	const id = await index()
+		.prepare("SELECT id FROM prompts WHERE quest = ?")
+		.bind("quest/m0/asks.md")
+		.first<number>("id");
+	const prompt = `/p/${REPO}-${id}`;
+	const promptJson = await alice.fetch(`${prompt}.json`, { headers: auth });
+	expect(await promptJson.json()).toMatchObject({ kind: "prompt", message: "pick a name", waiting: true });
+	expect(await alice.page(prompt)).toContain(`action="/inbox/${REPO}/${id}"`);
+	const bob = new Browser();
+	await bob.signIn(github, "bob");
+	expect((await bob.fetch(`${prompt}.json`)).status).toBe(404);
+	expect((await new Browser().fetch("/example/69.json")).status).toBe(401);
+	expect((await alice.fetch("/example/69.json", { headers: { Authorization: "Bearer invalid" } })).status).toBe(401);
+	const docs = await new Browser().page("/llms.txt");
+	for (const text of [
+		"/<repo>/<number>",
+		"/<repo>/q/<quest-path>",
+		"/p/<id>",
+		"/llms.txt",
+		"Authorization: Bearer <quest-token>",
+	])
+		expect(docs).toContain(text);
+});
+
+test("onboarding refuses colliding and reserved slugs until an admin chooses an available one", async () => {
+	await installed();
+	const id = REPO + 1;
+	const install = INSTALLATION + 1;
+	const stranger = { id: install };
+	await github.createRepo(id, "kixel-ai", "EXAMPLE", TREE);
+	github.installations.set(install, { account: "kixel-ai", repositories: new Set([id]), suspended: false });
+	const refresh = () => repos.installation(env, install).refresh(install, Date.now());
+	const slug = () => env.DB.prepare("SELECT slug FROM repositories WHERE id = ?").bind(id).first<string>("slug");
+	await refresh();
+	expect(await repos.blockedSlugs(env)).toEqual([{ id, owner: "kixel-ai", name: "EXAMPLE" }]);
+	expect(await slug()).toBeNull();
+
+	await github.createRepo(id, "kixel-ai", "FORGE", TREE);
+	await refresh();
+	expect(await repos.blockedSlugs(env)).toEqual([{ id, owner: "kixel-ai", name: "FORGE" }]);
+	expect(await slug()).toBeNull();
+	expect(await repos.chooseSlug(env, id, "Forge")).toMatch(/unreserved/);
+	expect(await repos.chooseSlug(env, id, "eXample")).toMatch(/already assigned/);
+	expect(await repos.chooseSlug(env, id, "Other-Example")).toBeNull();
+	expect((await deliver("installation", { action: "created", installation: stranger })).status).toBe(200);
+	expect(await slug()).toBe("other-example");
+	expect(await repos.blockedSlugs(env)).toEqual([]);
+	expect(await repos.chooseSlug(env, id, "different")).toMatch(/already has a slug/);
 });
 
 afterEach(async () => {

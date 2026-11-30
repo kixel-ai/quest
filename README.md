@@ -603,6 +603,7 @@ that it counts only a review a maintainer's `quest review` run posted to Kixel Q
 ```console
 $ quest status 128
 url https://github.com/kixel-ai/quest/pull/128
+short-url https://kixel.quest/quest/128
 author kixelated write
 state open
 draft false
@@ -724,6 +725,11 @@ quota Kixel Quest spares, and a command run with it while the host is signed in
 says so on stderr.
 `QUEST_KIXEL_URL` names another Kixel Quest, such as one running locally, which
 `quest login` signs in to separately.
+
+When Kixel Quest assigns a repository slug, the plain output of `quest status`
+and `quest pr view` includes a `short-url` line. The link opens a PR brief, and
+its `.md` and `.json` variants accept the Bearer token from `quest login`. See
+[the short-link guide](https://kixel.quest/llms.txt) for quest and prompt URLs.
 
 A read that must not lag the index, such as `quest pr view`, `quest pr list`,
 or the open-PR checks of `quest start`, goes to Kixel Quest's `pulls`, `files`,

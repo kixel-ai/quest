@@ -58,6 +58,7 @@ import {
 import * as rounds from "./rounds";
 import { type Read, Reads, runs, type Unread } from "./runs";
 import { Shared } from "./shared";
+import * as slugs from "./slugs";
 import * as spend from "./spend";
 import * as store from "./store";
 import * as treeRows from "./tree";
@@ -789,15 +790,42 @@ export class Repository extends DurableObject<Env> {
 			const old = await this.ctx.storage.get<Info>("info");
 			const before = await viewers(this.env, info.id);
 			// A move to another installation changes which account's members read it, so its row is replaced in place.
-			const known = await this.env.DB.prepare("SELECT 1 FROM repositories WHERE id = ?").bind(info.id).first();
-			const written = await this.env.DB.prepare(
-				`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private)
-				VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-				ON CONFLICT (id) DO UPDATE SET installation_id = ?2, owner = ?3, name = ?4, default_branch = ?5, private = ?6
-				WHERE (installation_id, owner, name, default_branch, private) IS NOT (?2, ?3, ?4, ?5, ?6)`,
-			)
-				.bind(info.id, info.installationId, info.owner, info.name, info.defaultBranch, info.private ? 1 : 0)
-				.run();
+			const known = await this.env.DB.prepare("SELECT slug FROM repositories WHERE id = ?")
+				.bind(info.id)
+				.first<{ slug: string | null }>();
+			const [written, assigned] = await this.env.DB.batch([
+				this.env.DB.prepare(
+					`WITH chosen(slug) AS (SELECT coalesce(
+					(SELECT slug FROM repositories WHERE id = ?1),
+					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1), ?7)),
+				available(slug) AS (SELECT slug FROM chosen
+					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
+					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))
+				INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, slug)
+				SELECT ?1, ?2, ?3, ?4, ?5, ?6, (SELECT slug FROM available)
+				WHERE (SELECT slug FROM available) IS NOT NULL OR EXISTS (SELECT 1 FROM repositories WHERE id = ?1)
+				ON CONFLICT (id) DO UPDATE SET installation_id = ?2, owner = ?3, name = ?4, default_branch = ?5,
+					private = ?6, slug = excluded.slug
+				WHERE (installation_id, owner, name, default_branch, private, repositories.slug)
+					IS NOT (?2, ?3, ?4, ?5, ?6, excluded.slug)`,
+				).bind(
+					info.id,
+					info.installationId,
+					info.owner,
+					info.name,
+					info.defaultBranch,
+					info.private ? 1 : 0,
+					slugs.normalize(info.name),
+				),
+				this.env.DB.prepare("SELECT slug FROM repositories WHERE id = ?").bind(info.id),
+				this.env.DB.prepare("DELETE FROM repository_slug_blocks WHERE repository_id = ?").bind(info.id),
+				this.env.DB.prepare(
+					`INSERT INTO repository_slug_blocks (repository_id, installation_id, owner, name)
+					SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM repositories WHERE id = ?1 AND slug IS NOT NULL)`,
+				).bind(info.id, info.installationId, info.owner, info.name),
+			]);
+			// A new repository with no available slug stays off the index. A previous Worker's row still updates access.
+			if (!assigned?.results.length) return;
 			// Indexed anew, D1 having held no row for it: whatever this object still keeps is from a removal that never
 			// reached it, and D1's references would have dropped it with the row, so it starts over as a removal would have
 			// left it.
@@ -805,7 +833,7 @@ export class Repository extends DurableObject<Env> {
 			if (anew) await this.#clear(true);
 			// Stored only once its row is, so a failed write is tracked again in full.
 			await this.ctx.storage.put("info", info);
-			if (written.meta.changes > 0) {
+			if (written && written.meta.changes > 0) {
 				this.#changed = true;
 				await notify(this.env, before);
 			}

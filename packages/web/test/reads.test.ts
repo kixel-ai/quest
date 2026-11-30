@@ -11,6 +11,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import { ago, FRESH, RECHECK, SETTLE } from "../src/reads";
+import { chooseSlug } from "../src/repos";
 import { RESERVE } from "../src/spend";
 import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -123,6 +124,7 @@ beforeEach(async () => {
 		[
 			"deliveries",
 			"repositories",
+			"repository_slug_choices",
 			"installations",
 			"sessions",
 			"tokens",
@@ -188,9 +190,14 @@ test("GET /forge names the token's person and the repositories they can read", a
 	expect(parseForgeInfo(await alice.json())).toEqual({
 		login: "alice",
 		repositories: ["moq-dev/example", "moq-dev/other"],
+		slugs: { "moq-dev/example": "example", "moq-dev/other": "other" },
 	});
 	const bob = await forge(await issue(BOB, "laptop", NOW));
-	expect(parseForgeInfo(await bob.json())).toEqual({ login: "bob", repositories: ["moq-dev/example"] });
+	expect(parseForgeInfo(await bob.json())).toEqual({
+		login: "bob",
+		repositories: ["moq-dev/example"],
+		slugs: { "moq-dev/example": "example" },
+	});
 	expect((await forge("not-a-token")).status).toBe(401);
 });
 
@@ -461,6 +468,7 @@ async function aliceFork(options: { public?: boolean; reads?: boolean } = {}): P
 	fork.private = !options.public;
 	if (options.reads) fork.writers = new Set();
 	github.installations.set(8, { account: "alice", repositories: new Set([FORK]), suspended: false });
+	expect(await chooseSlug(env, FORK, "alice-example")).toBeNull();
 	await env.DB.prepare(
 		"INSERT INTO accounts (github_id, login, added_at) VALUES (?, 'alice', 0) ON CONFLICT DO NOTHING",
 	)

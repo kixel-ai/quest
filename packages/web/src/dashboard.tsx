@@ -14,6 +14,7 @@ import {
 	type Tally,
 	waiting,
 } from "./overview";
+import { itemPath, questPath } from "./slugs";
 import * as timing from "./timing";
 import { Badge, Delta, Failure, Live, Table, Tile, Tiles, type Tone } from "./ui/kit";
 import { Markdown, source } from "./ui/markdown";
@@ -206,6 +207,7 @@ interface QuestRow {
 	owner: string;
 	name: string;
 	default_branch: string;
+	slug: string | null;
 	path: string;
 	title: string | null;
 	waits: string;
@@ -213,11 +215,12 @@ interface QuestRow {
 }
 
 /** Where a row's repository is, which D1 lists beside its index's rows. */
-type Located = Pick<QuestRow, "owner" | "name" | "default_branch">;
+type Located = Pick<QuestRow, "owner" | "name" | "default_branch" | "slug">;
 
 interface PullRow {
 	owner: string;
 	name: string;
+	slug: string | null;
 	number: number;
 	title: string;
 	url: string;
@@ -261,14 +264,20 @@ function RepoName(props: { row: { repo: string }; class?: string }) {
 }
 
 function questItem(row: QuestRow, notes: string[]): Item {
-	return { repo: `${row.owner}/${row.name}`, title: row.title ?? row.path, url: blob(row), notes, base: blob(row) };
+	return {
+		repo: `${row.owner}/${row.name}`,
+		title: row.title ?? row.path,
+		url: row.slug ? questPath(row.slug, row.path) : blob(row),
+		notes,
+		base: blob(row),
+	};
 }
 
 function pullItem(row: PullRow, notes: string[]): Item {
 	return {
 		repo: `${row.owner}/${row.name}`,
 		title: `#${row.number} ${row.title}`,
-		url: row.url,
+		url: row.slug ? itemPath(row.slug, row.number) : row.url,
 		notes,
 		base: source(`${row.owner}/${row.name}`),
 	};
@@ -305,6 +314,7 @@ export async function list(env: Env, person: number, which: ListKind, repo: Repo
 					owner: r.owner,
 					name: r.name,
 					default_branch: r.default_branch,
+					slug: r.slug,
 				})),
 			)
 		).flat();
