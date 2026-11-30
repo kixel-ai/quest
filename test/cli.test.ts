@@ -306,10 +306,8 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 		code: 2,
 		stderr: expect.stringContaining("cohort advisor-2026-11 has ended"),
 	});
-	expect(arm("S", "B")).toMatchObject({
-		code: 2,
-		stderr: expect.stringContaining("S runs no writer arms"),
-	});
+	// After resizing, an enrolled PR with missing effort still gets the M arm's entry.
+	expect(arm("L", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),

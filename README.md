@@ -1991,7 +1991,8 @@ as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on 
 size's first entry that can run. An iterate on a PR whose first
 `Implementer:` line names an arm runs the model and effort that line
 records instead, even after the PR is resized; `--arm` with `--cohort`
-prints that arm's entry while its cohort runs, and refuses an ended cohort.
+prints that arm's entry while its cohort runs, using the enrollment size for
+a cohort that enrolls only one size. It refuses an ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The
 iterate records the size it was given in its `Implementer:` line, as
@@ -2637,9 +2638,10 @@ rules ask, any part alone allowed, and how long after the culprit merged the fix
 PR merged since `--since` and at least 7 or 28 days ago, so widen `--since` past
 the default week to judge any, gets an `escaped:` line saying whether a fix
 naming it opened within that many days of its merge. The escape count uses
-the opening time of a merged fix or an open fix whose author can
-push to the base. A fix closed unmerged counts at its own opening once one of
-those fixes takes over by sharing its incident or naming it as `replaces`. Over the merged
+the opening time of a merged fix or an open fix whose author can push to the
+base. A merged fix's attribution comes from its body at merge. A `replaces`
+link adopts a closed fix's opening date. Following a closed fix's claims or
+matching its incident requires its author to have write access. Over the merged
 PRs come each online
 reviewer's coverage, final heads reviewed, findings per PR reviewed, and
 answers. A hand-back counts only while its draft is open, so a merged PR

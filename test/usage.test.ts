@@ -235,7 +235,7 @@ describe("causes", () => {
 	});
 });
 
-describe("escapes", () => {
+describe("escapes", async () => {
 	const repository = { owner: "acme", repo: "proj" };
 	const day = (n: number) => Date.parse("2026-11-01T00:00:00Z") + n * 86_400_000;
 	const fix = (culprit: number, tail = "") =>
@@ -253,56 +253,54 @@ describe("escapes", () => {
 		body,
 	});
 	const culprit = pull(1, "merged", -1, 0);
-	const judged = (pulls: Pull[], now: number) =>
-		escapes(
-			[culprit, ...pulls],
-			repository,
-			day(-10),
-			day(now),
-			new Set(pulls.filter((each) => each.state === "open").map((each) => each.number)),
-		).get(1);
+	const trusted = async () => true;
+	const judged = async (pulls: Pull[], now: number, canPush: (pull: Pull) => Promise<boolean> = trusted) =>
+		(await escapes([culprit, ...pulls], repository, day(-10), day(now), canPush)).get(1);
 
-	test("counts a fix still open by its opening, within each window", () => {
-		expect(judged([pull(2, "open", 6, null, fix(1))], 7)).toEqual({ 7: true, 28: null });
-		expect(judged([pull(2, "open", 8, null, fix(1))], 28)).toEqual({ 7: false, 28: true });
+	test("counts a fix still open by its opening, within each window", async () => {
+		expect(await judged([pull(2, "open", 6, null, fix(1))], 7)).toEqual({ 7: true, 28: null });
+		expect(await judged([pull(2, "open", 8, null, fix(1))], 28)).toEqual({ 7: false, 28: true });
 		// A PR merged fewer than a window's days ago has no result for it, nor does an unmerged one.
-		expect(judged([pull(2, "open", 1, null, fix(1))], 6)).toEqual({ 7: null, 28: null });
-		expect(escapes([pull(3, "open", 0, null)], repository, day(-10), day(30), new Set()).get(3)).toEqual({
+		expect(await judged([pull(2, "open", 1, null, fix(1))], 6)).toEqual({ 7: null, 28: null });
+		expect((await escapes([pull(3, "open", 0, null)], repository, day(-10), day(30), trusted)).get(3)).toEqual({
 			7: null,
 			28: null,
 		});
 		// Merged before the listing starts, its fixes may predate it, so it is not judged.
-		expect(escapes([culprit], repository, day(1), day(30), new Set()).get(1)).toEqual({ 7: null, 28: null });
+		expect((await escapes([culprit], repository, day(1), day(30), trusted)).get(1)).toEqual({ 7: null, 28: null });
 		// A fix opened before its culprit merged, such as a stacked PR, found no escape.
-		expect(judged([pull(2, "merged", -1, 3, fix(1))], 30)).toEqual({ 7: false, 28: false });
+		expect(await judged([pull(2, "merged", -1, 3, fix(1))], 30)).toEqual({ 7: false, 28: false });
 	});
 
-	test("keeps a superseded fix's opening and drops an abandoned one", () => {
+	test("keeps a superseded fix's opening and drops an abandoned one", async () => {
 		const closed = pull(2, "closed", 6, 9, fix(1, " (incident a)"));
 		// Replaced the day it closed, by a fix sharing its incident or naming it.
-		expect(judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30)).toEqual({ 7: true, 28: true });
+		expect(await judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30)).toEqual({
+			7: true,
+			28: true,
+		});
 		const named = fix(1, " (replaces https://github.com/acme/proj/pull/2)");
-		expect(judged([pull(2, "closed", 6, 9), pull(3, "open", 9, null, named)], 30)).toMatchObject({ 7: true });
+		expect(await judged([pull(2, "closed", 6, 9), pull(3, "open", 9, null, named)], 30)).toMatchObject({ 7: true });
 		// The closed fix blamed another PR for the same incident.
 		const blamed = `## Caused by\n\n- [acme/proj#5](https://github.com/acme/proj/pull/5) - wrong (incident a)\n`;
 		expect(
-			judged([pull(2, "closed", 6, 9, blamed), pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30),
+			await judged([pull(2, "closed", 6, 9, blamed), pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30),
 		).toEqual({
 			7: true,
 			28: true,
 		});
 		// A shared incident ties back only to a fix opened earlier: a later attempt, abandoned, lends its chain nothing.
 		const later = pull(4, "closed", 12, 13, fix(5, " (replaces https://github.com/acme/proj/pull/2; incident a)"));
-		expect(judged([pull(2, "closed", 6, 7), pull(3, "merged", 9, 10, fix(1, " (incident a)")), later], 30)).toEqual(
-			{
-				7: false,
-				28: true,
-			},
-		);
+		expect(
+			await judged([pull(2, "closed", 6, 7), pull(3, "merged", 9, 10, fix(1, " (incident a)")), later], 30),
+		).toEqual({
+			7: false,
+			28: true,
+		});
 		// A later fix taking over one incident inherits only that line's replacement, not its sibling line's.
 		const sibling = `${fix(1, " (replaces https://github.com/acme/proj/pull/3; incident x)")}- [acme/proj#1](https://github.com/acme/proj/pull/1) - also (replaces https://github.com/acme/proj/pull/2)\n`;
 		const takeover = [pull(2, "closed", 6, 7), pull(3, "closed", 8, 9), pull(4, "closed", 9, 11, sibling)];
-		expect(judged([...takeover, pull(5, "open", 12, null, fix(1, " (incident x)"))], 30)).toEqual({
+		expect(await judged([...takeover, pull(5, "open", 12, null, fix(1, " (incident x)"))], 30)).toEqual({
 			7: false,
 			28: true,
 		});
@@ -311,10 +309,27 @@ describe("escapes", () => {
 		const twice = `${fix(1, " (incident y)")}- [acme/proj#1](https://github.com/acme/proj/pull/1) - also (incident x)\n`;
 		const paths = [pull(2, "closed", 6, 7), pull(3, "closed", 8, 9, both), pull(4, "closed", 9, 10, twice)];
 		const over = fix(1, " (replaces https://github.com/acme/proj/pull/4)");
-		expect(judged([...paths, pull(6, "open", 12, null, over)], 30)).toMatchObject({ 7: true });
+		expect(await judged([...paths, pull(6, "open", 12, null, over)], 30)).toMatchObject({ 7: true });
 		// Abandoned, it counts for nothing, nor backdates a later fix of the same culprit for another incident.
-		expect(judged([closed], 30)).toEqual({ 7: false, 28: false });
-		expect(judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident b)"))], 30)).toEqual({ 7: false, 28: true });
+		expect(await judged([closed], 30)).toEqual({ 7: false, 28: false });
+		expect(await judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident b)"))], 30)).toEqual({
+			7: false,
+			28: true,
+		});
+	});
+
+	test("adopts only the opening of an explicitly replaced untrusted fix", async () => {
+		const earlier = pull(2, "closed", 6, 7, fix(1, " (incident a)"));
+		const later = pull(3, "closed", 8, 9, fix(1, " (incident a; replaces https://github.com/acme/proj/pull/2)"));
+		const untrusted = async () => false;
+		const merged = (note: string) => pull(4, "merged", 9, 10, fix(1, note));
+		expect(await judged([earlier, later, merged(" (incident a)")], 30, untrusted)).toMatchObject({ 7: false });
+		expect(
+			await judged([earlier, later, merged(" (replaces https://github.com/acme/proj/pull/3)")], 30, untrusted),
+		).toMatchObject({ 7: false });
+		expect(
+			await judged([earlier, merged(" (replaces https://github.com/acme/proj/pull/2)")], 30, untrusted),
+		).toMatchObject({ 7: true });
 	});
 });
 
@@ -748,7 +763,7 @@ describe("usage", () => {
 	});
 
 	/** The fixture repository and its PRs and sessions, with `more` PRs and exported sessions besides. */
-	function setup(more: { pulls?: object[]; sessions?: object[] } = {}) {
+	function setup(more: { pulls?: object[]; sessions?: object[]; edits?: Record<number, object[]> } = {}) {
 		const dir = tempDir();
 		const root = join(dir, "repo");
 		mkdirSync(root);
@@ -980,7 +995,10 @@ describe("usage", () => {
 			comments: connection([]),
 			// #10 was handed back as a draft before `quest ready` dropped its `## Waiting` section.
 			userContentEdits: connection(
-				number === 10 ? [{ diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n" }, { diff: null }] : [],
+				more.edits?.[number] ??
+					(number === 10
+						? [{ diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n" }, { diff: null }]
+						: []),
 			),
 		});
 		const fetch = async (input: string | URL | Request, init?: RequestInit) => {
@@ -1743,21 +1761,31 @@ describe("usage", () => {
 			user: { login, type: "User" },
 			author_association: "MEMBER",
 		});
-		const { root, deps, sessions } = setup({
+		const { root, deps, sessions, requests } = setup({
 			pulls: [
 				armed(40, "A", 7),
 				armed(41, "B", 7),
 				armed(42, "B", 18),
 				armed(43, "B", 7),
 				// Share with #2 outside the window. #99 is a mistyped link and gets no share.
-				pr(44, "quest/m0/arm-44", cause(40, 2, 99), at(15), { merged_at: at(16), closed_at: at(16) }),
+				pr(44, "quest/m0/arm-44", cause(43), at(13), {
+					merged_at: at(16),
+					closed_at: at(16),
+					updated_at: at(17),
+				}),
 				// An open fix counts as an escape only when its author can push.
 				pr(45, "fix/open", cause(41), at(12), open("writer")),
 				// A later merged fix with no session coverage leaves #41's cost a lower bound.
 				pr(46, "fix/unpriced", cause(41), at(15), { merged_at: at(16), closed_at: at(16) }),
 				pr(47, "fix/untrusted", cause(43), at(12), open("reader")),
 			],
-			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6, 15)],
+			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6, 13)],
+			edits: {
+				44: [
+					{ editedAt: at(17), diff: cause(43) },
+					{ editedAt: at(13), diff: cause(40, 2, 99) },
+				],
+			},
 		});
 		const base = deps(sessions);
 		const atReadout = { ...base, github: () => ({ ...base.github(), now: () => Date.parse(at(20)) }) };
@@ -1768,7 +1796,7 @@ describe("usage", () => {
 				arm: "A",
 				cohort: "m-writer-effort",
 				effort: "high",
-				escaped: 0,
+				escaped: 1,
 				judged: 1,
 				firstRounds: { pulls: 1 },
 				mergedSpend: { pulls: 1, cost: 11, complete: true },
@@ -1786,9 +1814,11 @@ describe("usage", () => {
 		const output = usageLines(report).join("\n");
 		expect(output).toContain("7-day escapes 1/2 (50%)");
 		expect(output).toContain("~$4.00 or more per merged PR incl. fixes over 2/3 with spend");
+		requests.length = 0;
 		const narrowed = await usage(root, { ...options, pr: 40 }, atReadout);
 		expect(narrowed.pulls.map((pull) => pull.number)).toEqual([40]);
 		expect(narrowed.arms).toEqual([report.arms[0]!]);
+		expect(requests.filter((path) => path.includes("/collaborators/"))).toEqual([]);
 	});
 
 	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {

@@ -488,6 +488,7 @@ export interface Pull {
 	draft: boolean;
 	created: number;
 	closed: number | null;
+	updated?: number;
 	body: string;
 	author?: Account;
 }
@@ -510,6 +511,7 @@ function pull(row: ObjectValue): Pull {
 		draft: row.draft === true,
 		created: Date.parse(String(row.created_at)),
 		closed: typeof row.closed_at === "string" ? Date.parse(row.closed_at) : null,
+		updated: Date.parse(String(row.updated_at)),
 		body: typeof row.body === "string" ? row.body : "",
 		author:
 			typeof user?.login === "string"
@@ -630,17 +632,21 @@ export type EscapeWindow = (typeof ESCAPE_WINDOWS)[number];
 const DAY = 86_400_000;
 
 /**
- * When each culprit's escape may have been found: the opening of each trusted open or merged fix naming it under
- * `## Caused by`, and of each fix closed unmerged that one replaces, by sharing an incident or being named as
- * `replaces`. A closed fix nothing replaced, often a regression that wasn't, counts for nothing.
+ * Openings of merged or trusted open fixes naming a culprit, including the earlier openings they replace.
+ * An explicit replacement adopts the opening of an untrusted closed fix without adopting its claims.
  */
-function escapeOpenings(pulls: Pull[], repository: Repository, openFixes: ReadonlySet<number>): Map<number, number[]> {
+async function escapeOpenings(
+	pulls: Pull[],
+	repository: Repository,
+	targets: ReadonlyMap<number, number>,
+	trusted: (pull: Pull) => Promise<boolean>,
+): Promise<Map<number, number[]>> {
 	const closed = pulls.filter((each) => each.state === "closed");
 	// Each line as written, so a line takes over only the fixes it names or shares an incident with.
 	const written = new Map(pulls.map((each) => [each.number, causeLines(each.body, repository)]));
 	// The openings along the closed fixes `line` of `fix` replaces. Each fix and line is followed once, so a fix two
 	// lines reach is followed for each of its own lines.
-	const opened = (fix: Pull, line: Line, seen: Set<string>): number[] => {
+	const opened = async (fix: Pull, line: Line, seen: Set<string>): Promise<number[]> => {
 		const at = [fix.created];
 		for (const earlier of closed) {
 			if (earlier.number === fix.number) continue;
@@ -651,47 +657,70 @@ function escapeOpenings(pulls: Pull[], repository: Repository, openFixes: Readon
 				line.incident === null || earlier.created >= fix.created
 					? []
 					: own.filter((each) => each.incident === line.incident);
+			const replaces = line.replaces === earlier.number;
+			if (!replaces && shared.length === 0) continue;
+			if (!(await trusted(earlier))) {
+				if (replaces) at.push(earlier.created);
+				continue;
+			}
 			// A named replacement counts even when the earlier fix's body never named the culprit.
-			const named =
-				line.replaces !== earlier.number
-					? []
-					: own.some((each) => each.number === line.number)
-						? own.filter((each) => each.number === line.number)
-						: [{ ...line, incident: null, replaces: null }];
+			const named = !replaces
+				? []
+				: own.some((each) => each.number === line.number)
+					? own.filter((each) => each.number === line.number)
+					: [{ ...line, incident: null, replaces: null }];
 			for (const next of new Set([...shared, ...named])) {
 				const key = `${earlier.number}\0${own.indexOf(next)}`;
 				if (seen.has(key)) continue;
 				seen.add(key);
-				at.push(...opened(earlier, next, seen));
+				at.push(...(await opened(earlier, next, seen)));
 			}
 		}
 		return at;
 	};
 	const openings = new Map<number, number[]>();
-	for (const fix of pulls.filter((each) => each.state === "merged" || openFixes.has(each.number)))
+	for (const fix of pulls.filter((each) => each.state !== "closed"))
 		for (const [index, line] of written.get(fix.number)!.entries()) {
-			if (line.number === fix.number) continue;
-			const found = opened(fix, line, new Set([`${fix.number}\0${index}`]));
+			if (line.number === fix.number || !targets.has(line.number)) continue;
+			if (fix.state === "open" && !(await trusted(fix))) continue;
+			const found = await opened(fix, line, new Set([`${fix.number}\0${index}`]));
 			openings.set(line.number, [...(openings.get(line.number) ?? []), ...found]);
 		}
 	return openings;
 }
 
-/** Open fixes can supply an escape before merge when their author can push to the base. */
-async function trustedOpenFixes(client: GitHub, repository: Repository, pulls: Pull[]): Promise<Set<number>> {
-	const writers = new Map<string, boolean>();
-	const trusted = new Set<number>();
-	for (const { number, state, author, body } of pulls) {
-		if (state !== "open" || !author || causes(body, repository).length === 0) continue;
+/** Check the write access of relevant unmerged fixes once per author. */
+function trustedFixAuthors(client: GitHub, repository: Repository) {
+	const writers = new Map<string, Promise<boolean>>();
+	return async ({ author }: Pull): Promise<boolean> => {
+		if (!author) return false;
 		let writer = writers.get(author.login);
-		if (writer === undefined) writers.set(author.login, (writer = await canPush(client, repository, author)));
-		if (writer) trusted.add(number);
-	}
-	return trusted;
+		if (writer === undefined) writers.set(author.login, (writer = canPush(client, repository, author)));
+		return writer;
+	};
 }
 
-/** PR records without their sessions, their escapes as of `now`, and the culprits of each merged fix. */
-function pullRows(pulls: Pull[], repository: Repository, since: number, now: number, openFixes: ReadonlySet<number>) {
+/** Merge-time bodies for attribution, since a merged PR's author may still edit its body. */
+async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]): Promise<Pull[]> {
+	const edited = pulls.filter(
+		(pull) => pull.state === "merged" && pull.closed !== null && (pull.updated ?? pull.closed) > pull.closed,
+	);
+	const history = await bodyHistory(
+		client,
+		repository,
+		edited.map((pull) => pull.number),
+	);
+	return pulls.map((pull) => {
+		const versions = history.get(pull.number);
+		if (!versions?.length) return pull;
+		const merged = versions.findLast((version) => version.at <= pull.closed!);
+		if (!merged) throw new Error(`cannot read ${pull.url}'s body as of its merge`);
+		return { ...pull, body: merged.body };
+	});
+}
+
+/** Fixes and culprits linked by merged PRs' attribution. */
+function mergedFixes(pulls: Pull[], repository: Repository) {
 	const fixedBy = new Map<number, number[]>();
 	const fixCauses = new Map<number, number[]>();
 	// A fix counts once it lands: an open or abandoned one, such as a closed duplicate, fixed nothing.
@@ -700,25 +729,33 @@ function pullRows(pulls: Pull[], repository: Repository, since: number, now: num
 		if (named.length) fixCauses.set(each.number, named);
 		for (const cause of named) fixedBy.set(cause, [...(fixedBy.get(cause) ?? []), each.number]);
 	}
-	const escaped = escapes(pulls, repository, since, now, openFixes);
-	return { rows: pulls.map((each) => pullRow(each, fixedBy, escaped.get(each.number)!)), fixCauses };
+	return { fixedBy, fixCauses };
 }
 
 /**
  * Each PR's escapes among `pulls`, the PRs updated since `since`, judged at `now`, epoch ms: none until it has been
  * merged a window's length, and none for a PR merged before `since`, whose fixes may predate the listing.
  */
-export function escapes(
+export async function escapes(
 	pulls: Pull[],
 	repository: Repository,
 	since: number,
 	now: number,
-	openFixes: ReadonlySet<number>,
-): Map<number, PullRow["escaped"]> {
-	const openings = escapeOpenings(pulls, repository, openFixes);
+	trusted: (pull: Pull) => Promise<boolean>,
+	only?: ReadonlySet<number>,
+): Promise<Map<number, PullRow["escaped"]>> {
+	const targets = new Map<number, number>();
+	for (const each of pulls) {
+		if (only && !only.has(each.number)) continue;
+		if (each.state === "merged" && each.closed !== null && each.closed >= since && now - each.closed >= 7 * DAY)
+			targets.set(each.number, each.closed);
+	}
+	const openings = targets.size
+		? await escapeOpenings(pulls, repository, targets, trusted)
+		: new Map<number, number[]>();
 	return new Map(
 		pulls.map((each) => {
-			const merged = each.state === "merged" && each.closed !== null && each.closed >= since ? each.closed : null;
+			const merged = targets.get(each.number) ?? null;
 			// A fix opened before its culprit merged, such as a stacked PR, found no escape.
 			const found = (openings.get(each.number) ?? []).filter((at) => at >= (merged ?? Infinity));
 			const windows = ESCAPE_WINDOWS.map((days) => [
@@ -1549,16 +1586,26 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	// Caused-by links come from every PR in the window, even when the report narrows to one.
 	const all = await updatedPulls(client, repository, since);
 	const narrowed = options.pr !== undefined || branch !== undefined;
-	const openFixes = await trustedOpenFixes(client, repository, all);
-	const { rows: allRows, fixCauses } = pullRows(all, repository, since, deps.github().now(), openFixes);
-	const rows = allRows.filter(
+	const selected = all.filter(
 		(each) =>
 			(options.pr === undefined || each.number === options.pr) &&
 			(branch === undefined || each.branch === branch),
 	);
+	const only = narrowed ? new Set(selected.map((pull) => pull.number)) : null;
+	const attribution = await fixBodies(client, repository, all);
+	const { fixedBy, fixCauses } = mergedFixes(attribution, repository);
+	const escaped = await escapes(
+		attribution,
+		repository,
+		since,
+		deps.github().now(),
+		trustedFixAuthors(client, repository),
+		only ?? undefined,
+	);
+	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!));
+	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
 	const readCulprit = culpritReader(client, repository, all);
-	const only = narrowed ? new Set(rows.map((row) => row.number)) : null;
 	const read = deps.sessions(new Date(since), options.ssh ?? []);
 	const exported = read === null ? null : await currentNames(currentNamer(client), read);
 	const { kept, dropped } = fold(exported ?? []);
@@ -1627,11 +1674,10 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				only,
 				unread: unreadDecisions,
 			}),
-			// `pullRows` keeps `all`'s order, so each row is its PR's.
 			new Map(
-				all.flatMap((each, i) =>
+				all.flatMap((each) =>
 					each.state === "merged" && each.closed !== null
-						? [[each.number, { merged: each.closed, escaped: allRows[i]!.escaped[7] }]]
+						? [[each.number, { merged: each.closed, escaped: escaped.get(each.number)![7] }]]
 						: [],
 				),
 			),
@@ -1659,7 +1705,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const breakages = await fixBreakages({
 		client,
 		repository,
-		pulls: all,
+		pulls: attribution,
 		only: only ?? undefined,
 		readCulprit,
 	});
