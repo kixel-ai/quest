@@ -337,6 +337,8 @@ export interface HeadReview<S extends Reviewed = Status> {
 	source: "post" | null;
 	/** When the review that counts was posted; else null. */
 	at: number | null;
+	/** The head of the posted run that applies to the live head, a withdrawn one included; else null. */
+	reviewed: string | null;
 	/**
 	 * Whether what counts is a writer's posted run with findings open that applies to the head, on it or on one with the
 	 * same diff, which takes its review away; a stale run's findings judged other code.
@@ -385,6 +387,7 @@ export async function counted<S extends Reviewed>(
 		status: { ...status, reviewRecord: null, risk: null },
 		source: null,
 		at: null,
+		reviewed: null,
 		withdrawn: false,
 		carried: false,
 		bound: false,
@@ -434,6 +437,7 @@ export async function counted<S extends Reviewed>(
 					},
 		source: "post",
 		at: posted.at,
+		reviewed: tapped || state === "current" || state === "diff-identical" ? posted.head : null,
 		withdrawn: posted.outcome === "findings open" && (tapped || state === "current" || state === "diff-identical"),
 		carried,
 		// `standing` already found any risk file it names to be the base's.

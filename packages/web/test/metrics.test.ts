@@ -133,21 +133,9 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	await object().remove(EXAMPLE, INSTALLATION);
 	await env.DB.batch(
-		[
-			"deliveries",
-			"repositories",
-			"installations",
-			"sessions",
-			"tokens",
-			"runs",
-			"run_pulls",
-			// The rows from before the move a test writes itself, which a fresh log's seed would carry into the next.
-			"metric_series",
-			"metric_points",
-			"metric_runs",
-			"people",
-			"app",
-		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+		["deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
+		),
 	);
 	// The previous test's logs, which the setup's reads would otherwise replay into the views it just emptied.
 	await resetRaw();
@@ -174,7 +162,6 @@ beforeEach(async () => {
 	alice = new Browser();
 	await alice.signIn(github, "alice");
 	// The setup's own daily quest counts, so each test's log holds only the reads it makes.
-	await env.DB.prepare("DELETE FROM quest_days").run();
 	await resetRaw();
 });
 
@@ -293,12 +280,13 @@ test("each metrics archive read is kept in the raw store as GitHub served it, on
 	]);
 });
 
-test("a log seeded before metrics joined it copies their rows in ahead of its entries, which a rebuild then keeps", async () => {
+test("a log seeded while D1 held measurements derives its seeds ahead of its entries, which a rebuild then keeps", async () => {
 	const repo = github.repos.get(EXAMPLE);
 	if (!repo) throw new Error("no repo");
 	repo.runs.push(run(899, []));
 	await suiteDone(899);
-	// Run 899 answered missing once, which the previous Worker logged without forgetting its metrics, then served again.
+	// Run 899 answered missing once, which the Worker before metrics joined the log logged without forgetting its
+	// metrics, then served again.
 	const gone = repo.runs.pop() as FakeRun;
 	await reread(EXAMPLE, 899, 1);
 	const [goneKey, goneText] =
@@ -307,29 +295,56 @@ test("a log seeded before metrics joined it copies their rows in ahead of its en
 	await env.RAW.put(goneKey, JSON.stringify({ ...JSON.parse(goneText), context: null }));
 	repo.runs.push(gone);
 	await suiteDone(899);
-	// As the previous Worker left it: its log seeded before metrics joined it, the metrics it stored itself in D1, and
-	// the repository's object not yet following the log.
-	await runInDurableObject(env.LOG.get(env.LOG.idFromName(`repository/${EXAMPLE}`)), (_, state) =>
-		state.storage.delete("tables"),
-	);
+	// The seeds a Worker wrote while D1 held the measurements, one from before 0030_drop_series_marks.sql holding
+	// judging's columns, which deriving leaves out; and the repository's object not yet following the log.
+	const id = 77;
+	const seed = (table: string, body: Record<string, unknown>[]) =>
+		env.RAW.put(
+			`log/repository/${EXAMPLE}/${"0".repeat(16)}-${table}-${"0".repeat(8)}.json`,
+			JSON.stringify({ kind: "rows", at: NOW, context: { table }, body }),
+		);
+	await seed("metric_points", [
+		{
+			series_id: id,
+			run_id: 899,
+			attempt: 1,
+			artifact: "kixel-metrics",
+			sample: 0,
+			commit_sha: HEAD,
+			at: NOW,
+			value: 90,
+		},
+	]);
+	await seed("metric_runs", [
+		{
+			repository_id: EXAMPLE,
+			run_id: 899,
+			attempt: 1,
+			branch: "main",
+			workflow_id: 1,
+			workflow: "check",
+			head_sha: HEAD,
+			at: NOW,
+			points: 1,
+			main: 1,
+		},
+	]);
+	await seed("metric_series", [
+		{
+			id,
+			repository_id: EXAMPLE,
+			branch: "main",
+			benchmark: "rust/net/session",
+			measure: "latency",
+			unit: "ns",
+			main: 1,
+			noisy_at: NOW,
+			level_at: NOW,
+			level_sha: HEAD,
+		},
+	]);
 	const db = index();
 	await db.batch([db.prepare("DELETE FROM raw_cursors"), db.prepare("DELETE FROM raw_skipped")]);
-	const { id } = (await env.DB.prepare(
-		`INSERT INTO metric_series (repository_id, branch, benchmark, measure, unit, main)
-		VALUES (?, 'main', 'rust/net/session', 'latency', 'ns', 1) RETURNING id`,
-	)
-		.bind(EXAMPLE)
-		.first<{ id: number }>()) ?? { id: 0 };
-	await env.DB.batch([
-		env.DB.prepare(
-			`INSERT INTO metric_points (series_id, run_id, attempt, artifact, sample, commit_sha, at, value)
-			VALUES (?, 899, 1, 'kixel-metrics', 0, ?, ?, 90)`,
-		).bind(id, HEAD, NOW),
-		env.DB.prepare(
-			`INSERT INTO metric_runs (repository_id, run_id, attempt, branch, workflow_id, workflow, head_sha, at, points, main)
-			VALUES (?, 899, 1, 'main', 1, 'check', ?, ?, 1, 1)`,
-		).bind(EXAMPLE, HEAD, NOW),
-	]);
 	repo.runs.push(
 		run(900, [await artifact("kixel-metrics", at(65), { "metrics.json": JSON.stringify(PAIRED) })], {
 			started: at(61),
@@ -349,35 +364,13 @@ test("a log seeded before metrics joined it copies their rows in ahead of its en
 		["run", null],
 		["metrics", null],
 	]);
-	// The series the previous Worker named keeps its id.
+	// The series the seed named keeps its id.
 	expect(await indexed("SELECT id FROM metric_series WHERE benchmark = 'rust/net/session'")).toEqual([{ id }]);
 	expect(await points()).toHaveLength(6);
 	const rows = await viewRows();
-	// A seed written before 0030_drop_series_marks.sql holds judging's columns, which a rebuild leaves out.
-	const [seedKey, seedText] =
-		[...(await stored(`log/repository/${EXAMPLE}/`))].find(
-			([, text]) => JSON.parse(text).context?.table === "metric_series",
-		) ?? [];
-	if (seedKey === undefined || seedText === undefined) throw new Error("no metric_series seed");
-	const seed = JSON.parse(seedText) as { body: Record<string, unknown>[] };
-	seed.body = seed.body.map((row) => ({ ...row, noisy_at: NOW, level_at: NOW, level_sha: HEAD }));
-	await env.RAW.put(seedKey, JSON.stringify(seed));
 	await db.batch(["metric_points", "metric_series", "metric_runs"].map((table) => db.prepare(`DELETE FROM ${table}`)));
 	for await (const done of rebuild(env)) expect(done.skipped, done.stream).toBe(0);
 	expect(await viewRows()).toEqual(rows);
-
-	// The object restored from a copy taken after the log held run 899 but before the previous Worker stored its
-	// metrics: only the seed holds them, which sorts before the restored cursor, so the next read rebuilds.
-	const [firstRun] =
-		[...(await stored(`log/repository/${EXAMPLE}/`))].find(([, text]) => JSON.parse(text).kind === "run") ?? [];
-	await db.batch([
-		...["metric_points", "metric_series", "metric_runs"].map((table) => db.prepare(`DELETE FROM ${table}`)),
-		db.prepare("DELETE FROM raw_cursors WHERE stream = ?").bind(`joined/repository/${EXAMPLE}`),
-		db.prepare("UPDATE raw_cursors SET key = ? WHERE stream = ?").bind(firstRun, `repository/${EXAMPLE}`),
-	]);
-	repo.runs.push(run(901, [], { started: at(121) }));
-	await suiteDone(901);
-	expect(await points()).toHaveLength(6);
 });
 
 test("a malformed or oversized artifact stores nothing from its run, which the page shows unread", async () => {

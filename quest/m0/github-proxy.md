@@ -45,5 +45,4 @@ Tests: two concurrent identical viewer-independent REST `GET`s (including one vi
 
 ## Related
 
-- [GitHub quota](/quest/m0/github-quota.md) - tracks hourly REST and GraphQL headroom against this proxy's cache hit rate
 - [GitHub forwarder](/quest/m1/forwarder.md) - extends this proxy in `m1` with ephemeral per-job single-repo credentials and git smart-HTTP forwarding

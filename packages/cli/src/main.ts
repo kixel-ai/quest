@@ -59,7 +59,7 @@ import {
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
 import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
-import { type ForgeDependencies, forgeFor } from "./forge";
+import { type ForgeDependencies, forgeFor, KixelQuestForge } from "./forge";
 import { PENDING_MS } from "./admission";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
@@ -903,10 +903,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
-				"signal line per finding or decision that holds the head from landing (see the README); and last, " +
+				"signal line per finding or decision that holds the head from landing (see the README); and " +
 				"for an open PR, a duplicate line per quest it adds that another open PR also adds, at the same path or under the same title " +
 				"compared without its size, case, or spacing, giving the quest's path, the other PR's URL, and the other quest's path last. " +
-				"A missing value prints as -. --json prints the same facts as one deterministic object.\n\n" +
+				"When Kixel Quest publishes a repository slug, a short-url line appears at the end. " +
+				"A missing value prints as -. --json prints the same PR facts as one deterministic object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				FORGE_READS.replace("these reads", "the read") +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -917,11 +918,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((value: string, options: { json?: boolean }) => {
 			const pr = pullRequest(value, root());
 			pending = forgeFor(pr, forgeDependencies())
-				.then((forge) => forge.status(pr))
+				.then(async (forge) => ({
+					status: (await forge.status(pr)).value,
+					shortUrl: !options.json && forge instanceof KixelQuestForge ? await forge.shortUrl(pr) : undefined,
+				}))
 				.then(
-					({ value: status }) => {
+					({ status, shortUrl }) => {
 						if (options.json) print(JSON.stringify(status));
-						else for (const line of statusLines(status)) print(line);
+						else for (const line of statusLines(status, shortUrl)) print(line);
 						return 0;
 					},
 					(error: unknown) => {
@@ -1182,21 +1186,34 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	pr.command("view")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads with their comments, resolved ones " +
-				"included. Plain output prints url, state, draft, author, and title lines; then each post after a -- " +
+				"included. Plain output prints url, state, draft, author, and title lines, followed by a short-url line when " +
+				"Kixel Quest publishes a repository slug. Each post comes after a -- " +
 				"line, as a header line and its text: the body under a body line, each comment " +
 				"(comment <author> <time> <url>) and review (review <state> <reviewer> <time> <url>) by time, and each " +
 				"review thread (thread <id> current|outdated resolved|unresolved <path>:<line>) followed by its " +
-				"comments. --json prints the same as one deterministic object. It reads GitHub itself, through Kixel " +
+				"comments. " +
+				"--json prints the PR facts as one deterministic object. It reads GitHub itself, through Kixel " +
 				"Quest where it serves the repository, never its index, so a comment shows once GitHub's webhook for it arrives.",
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object")
 		.action((value: string, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			settle((async () => (await forgeFor(pull, forgeDependencies())).view(pull))(), ({ value: view }) => {
-				if (options.json) print(JSON.stringify(view));
-				else for (const line of viewLines(view)) print(line);
-			});
+			settle(
+				(async () => {
+					const forge = await forgeFor(pull, forgeDependencies());
+					const { value: view } = await forge.view(pull);
+					return {
+						view,
+						shortUrl:
+							!options.json && forge instanceof KixelQuestForge ? await forge.shortUrl(pull) : undefined,
+					};
+				})(),
+				({ view, shortUrl }) => {
+					if (options.json) print(JSON.stringify(view));
+					else for (const line of viewLines(view, shortUrl)) print(line);
+				},
+			);
 		});
 	pr.command("list")
 		.description(
@@ -1793,8 +1810,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled at quest login, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"Once an hour it also posts this host's GitHub quota, the core and graphql limits GET /rate_limit reports for the " +
-				"person's own token, which costs none, to Kixel Quest's /quota as {host, at, samples}, keeping each sample queued " +
+				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
+				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
 				"Exactly one sender runs per user, " +
 				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",

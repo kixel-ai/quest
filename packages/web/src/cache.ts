@@ -2,9 +2,9 @@ import * as spend from "./spend";
 
 // GET answers on an installation's token, kept in a Durable Object's storage so each is sent again with its ETag:
 // GitHub answers an unchanged one `304 Not Modified`, which costs none of the installation's hourly limit, and the kept
-// answer is served under the 304's own headers. Keyed by installation, not token, so an answer outlives the hourly token
-// that read it: GitHub checks every request against its own token, and answers 304 only when the answer this token
-// would get is the one kept. Least recently used answers are dropped past a size, so what GitHub's answers can
+// answer is served under the 304's own headers. Keyed by installation, not token: GitHub's ETags differ per token, so
+// a new token's first read of each answer is paid and replaces the kept one, which is why tokens are minted only
+// when the cached one nears expiry. Least recently used answers are dropped past a size, so what GitHub's answers can
 // make this hold is bounded by design.
 
 /** How much a cache keeps. */
@@ -51,21 +51,29 @@ export class Cache {
 	 * `spend.send` for a request on `installation`'s token, sending a GET with the ETag of the answer kept for it and
 	 * serving that answer on a 304. Any other method is sent as it is.
 	 */
-	async fetch(installation: number, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+	async fetch(installation: number, input: RequestInfo | URL, init?: RequestInit, mode?: "index"): Promise<Response> {
 		const request = new Request(input, init);
 		if (request.method !== "GET") return spend.send(installation, input, init);
 		// Its own would be either overridden by the kept answer's or answered with a 304 no one could serve.
 		if (request.headers.has("If-None-Match") || request.headers.has("If-Modified-Since"))
 			throw new Error("a GET through the cache names its own validator");
-		const key = JSON.stringify([installation, request.headers.get("Accept"), request.url]);
+		const url = new URL(request.url);
+		const object = mode === "index" ? gitObjectId(url) : undefined;
+		const key = JSON.stringify([installation, request.headers.get("Accept"), request.url, ...(object ? [object] : [])]);
 		const kept = this.#sql
 			.exec<{ etag: string; headers: string; body: ArrayBuffer; size: number }>(
 				"SELECT etag, headers, body, size FROM cache WHERE key = ?",
 				key,
 			)
 			.toArray()[0];
+		if (object && kept) {
+			request.signal.throwIfAborted();
+			this.#sql.exec("UPDATE cache SET used = ? WHERE key = ?", ++this.#used, key);
+			const headers = new Headers(JSON.parse(kept.headers) as [string, string][]);
+			for (const [name] of [...headers]) if (name.startsWith("x-ratelimit-")) headers.delete(name);
+			return new Response(await inflate(kept.body), { headers });
+		}
 		const headers = new Headers(request.headers);
-		const url = new URL(request.url);
 		if (kept) headers.set("If-None-Match", kept.etag);
 		const res = await spend.send(installation, request.url, { ...init, headers, signal: request.signal });
 		// GitHub answers 304 only to the validator sent, which only a kept answer gives; the answer read then is served
@@ -79,9 +87,9 @@ export class Cache {
 		// A new answer or one gone replaces the kept one; an error, such as a rate limit, says nothing about it.
 		if ([200, 404, 410].includes(res.status)) this.#drop(key);
 		const etag = res.headers.get("ETag");
-		if (res.status !== 200 || etag === null) return res;
+		if (res.status !== 200 || (etag === null && object === undefined)) return res;
 		const body = await res.arrayBuffer();
-		if (settled(res, url, body)) await this.#keep(key, etag, res, body);
+		if (object ? isGitObject(body, object) : settled(res, url, body)) await this.#keep(key, etag ?? "", res, body);
 		return new Response(body, { status: res.status, statusText: res.statusText, headers: unwired(res) });
 	}
 
@@ -116,6 +124,24 @@ export class Cache {
 			(this.limits.size * 3) / 4,
 		);
 		this.#total = this.#sql.exec<{ total: number }>("SELECT coalesce(sum(size), 0) AS total FROM cache").one().total;
+	}
+}
+
+/** The SHA in a Git database object URL, where a verified answer can be reused by the index with no revalidation. */
+function gitObjectId(url: URL): string | undefined {
+	if (url.origin !== "https://api.github.com") return undefined;
+	const match = /^\/repos\/[^/]+\/[^/]+\/git\/(blobs|commits|trees)\/([0-9a-f]{40})$/.exec(url.pathname);
+	if (url.search !== "" && !(match?.[1] === "trees" && url.search === "?recursive=1")) return undefined;
+	return match?.[2];
+}
+
+/** GitHub can resolve a ref in a tree URL, so keep only a complete answer to the object SHA itself. */
+function isGitObject(body: ArrayBuffer, sha: string): boolean {
+	try {
+		const value = JSON.parse(new TextDecoder().decode(body)) as { sha?: string; truncated?: boolean } | null;
+		return value?.sha === sha && value.truncated !== true;
+	} catch {
+		return false;
 	}
 }
 

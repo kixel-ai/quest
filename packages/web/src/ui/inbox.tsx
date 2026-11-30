@@ -3,6 +3,7 @@ import type { Child } from "hono/jsx";
 import * as cards from "../cards";
 import type { Queue } from "../inbox";
 import * as inbox from "../inbox";
+import { promptPath } from "../slugs";
 import type { Item, Past, Query, Tab } from "../triage";
 import * as triage from "../triage";
 import {
@@ -22,7 +23,7 @@ import {
 	type Tone,
 } from "./kit";
 import { Markdown, plainText, source } from "./markdown";
-import { CardLine, MergeCard, MergingItem, reviewsOutcome } from "./merge-card";
+import { CardLine, MergeCard, reviewsOutcome } from "./merge-card";
 
 // `/inbox`: a tab per queue and one for history, filters, then one item at a time or a page of rows. Each part that
 // changes on its own is a live region, and the focused item's region is named for it, so a new item arriving reshapes
@@ -32,7 +33,6 @@ import { CardLine, MergeCard, MergingItem, reviewsOutcome } from "./merge-card";
 export interface Data {
 	waiting: inbox.Prompt[];
 	ready: cards.Card[];
-	merging: cards.Merging[];
 	skipped: cards.Card[];
 	deferred: inbox.Prompt[];
 	returned: inbox.Prompt[];
@@ -196,7 +196,7 @@ const formId = (prompt: inbox.Prompt) => `answer-${prompt.repositoryId}-${prompt
  * Any kind can be deferred, which hides it from the person until then or until its item changes. The first nine
  * choices answer to their number key in the deck.
  */
-export function PromptCard(props: { prompt: inbox.Prompt }) {
+export function PromptCard(props: { prompt: inbox.Prompt; permalink?: boolean }) {
 	const { prompt } = props;
 	const action = prompt.kind === "action";
 	// A fork's author wrote its `(Recommended)`, so it marks nothing as the choice to take.
@@ -210,6 +210,12 @@ export function PromptCard(props: { prompt: inbox.Prompt }) {
 			</div>
 			<p class="meta mt-2">
 				<About prompt={prompt} />
+				{props.permalink !== false && (
+					<>
+						{" "}
+						· <a href={promptPath(prompt.repositoryId, prompt.id)}>Prompt link</a>
+					</>
+				)}
 			</p>
 			<Markdown class="message my-2" text={inbox.question(prompt)} base={written(prompt)} />
 			{prompt.returned && <Callout tone="warning">{prompt.returned}</Callout>}
@@ -712,8 +718,8 @@ function Filters(props: { items: Item[]; unread: string[]; query: Query }) {
  * The inbox: its problems in one folded banner, a tab per queue counting what it holds under the filters, then the
  * tab's items one at a time or a page of rows, or a part of the history.
  */
-export function Inbox(props: { data: Data; query: Query; now: number }) {
-	const { data, now } = props;
+export function Inbox(props: { data: Data; query: Query }) {
+	const { data } = props;
 	const keep = (item: Item) => triage.matches(item, props.query);
 	const all = triage.partition(data.ready, data.waiting);
 	const queues = Object.fromEntries(inbox.QUEUES.map((q) => [q, all[q].filter(keep)] as const)) as Record<
@@ -721,7 +727,7 @@ export function Inbox(props: { data: Data; query: Query; now: number }) {
 		Item[]
 	>;
 	const counts = Object.fromEntries(inbox.QUEUES.map((q) => [q, queues[q].length])) as Record<Queue, number>;
-	const merging = data.merging.filter((m) => props.query.repo === null || m.repository === props.query.repo);
+
 	const tab = props.query.tab ?? triage.opening(queues, props.query.item);
 	const query: Query = { ...props.query, tab };
 	const tabs: Choice[] = triage.TABS.map((t) => ({
@@ -771,21 +777,6 @@ export function Inbox(props: { data: Data; query: Query; now: number }) {
 			) : (
 				<>
 					<p class="meta my-2">{ABOUT[tab]}</p>
-					{/* Its own region, there even while empty, so a merge GitHub finishes leaves the list as it goes. */}
-					{tab === "merge" && (
-						<Live id="inbox-merging">
-							{merging.length > 0 && (
-								<>
-									<h3>Merging</h3>
-									<ul class="items">
-										{merging.map((m) => (
-											<MergingItem merging={m} now={now} />
-										))}
-									</ul>
-								</>
-							)}
-						</Live>
-					)}
 					{query.take ? (
 						<TakeEvery taking={taking} cancel={href({ ...query, take: false })} />
 					) : (

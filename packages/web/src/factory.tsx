@@ -18,6 +18,7 @@ import {
 } from "./records";
 import { covering, returning, titleType } from "./risk";
 import { WAIT_KINDS } from "./schema";
+import { itemPath } from "./slugs";
 import * as timing from "./timing";
 import {
 	Badge,
@@ -1192,9 +1193,16 @@ function guards(pull: Closed): string {
 }
 
 /** One breakage as a list item, its tier, finder, and class first; with `reviewers`, as a drill-down lists it, its culprit's local reviewers last. */
-function Broke(props: { b: Breakage; className: string | null; reviewers?: boolean; attributed?: Closed | null }) {
+function Broke(props: {
+	b: Breakage;
+	className: string | null;
+	reviewers?: boolean;
+	attributed?: Closed | null;
+	slug?: string;
+}) {
 	const { b } = props;
-	const repo = (n: number) => `${GITHUB}/${b.repository}/pull/${n}`;
+	const repo = (n: number, original = `${GITHUB}/${b.repository}/pull/${n}`) =>
+		props.slug ? itemPath(props.slug, n) : original;
 	return (
 		<li>
 			<div class="mb-1 flex flex-wrap items-center gap-1.5">
@@ -1205,7 +1213,7 @@ function Broke(props: { b: Breakage; className: string | null; reviewers?: boole
 				)}
 			</div>
 			{b.pull ? (
-				<a href={b.pull.url}>
+				<a href={repo(b.pull.number, b.pull.url)}>
 					{b.repository}#{b.pull.number} {b.pull.title}
 				</a>
 			) : b.culprit === null ? (
@@ -1855,9 +1863,20 @@ const RECENT_DAYS = RECENT / (24 * 60 * 60 * 1000);
 export const PULLS = 50;
 
 /** One PR behind a number, its size, tier, and whether it was a culprit first, then its summary; a breakage as the page lists it. */
-function PullLine(props: { line: Line }) {
+function PullLine(props: { line: Line; slugs: Map<string, string> }) {
 	const { line: l } = props;
-	if (l.broke !== null) return <Broke b={l.broke.b} className={l.broke.className} reviewers attributed={l.pull} />;
+	if (l.broke !== null)
+		return (
+			<Broke
+				b={l.broke.b}
+				className={l.broke.className}
+				reviewers
+				attributed={l.pull}
+				slug={props.slugs.get(l.broke.b.repository.toLowerCase())}
+			/>
+		);
+	const slug = l.repository === null ? undefined : props.slugs.get(l.repository.toLowerCase());
+	const url = slug && l.number !== null ? itemPath(slug, l.number) : l.url;
 	const pull = l.pull;
 	const size = pull === null ? undefined : SIZES.find((s) => s === pull.size);
 	return (
@@ -1870,7 +1889,7 @@ function PullLine(props: { line: Line }) {
 					{pull.merged === null && <Badge tone="neutral">Closed unmerged</Badge>}
 				</div>
 			)}
-			{l.url === null ? l.title : <a href={l.url}>{l.title}</a>}
+			{url === null ? l.title : <a href={url}>{l.title}</a>}
 			<div class="meta">
 				{l.value}
 				{pull !== null && pull.merged !== null && ` · ${landed(pull)}`}
@@ -1921,7 +1940,7 @@ function Writers(props: { pull: Closed }) {
 }
 
 /** The page listing the PRs behind one number, `PULLS` a page. */
-export function Pulls(props: { set: PullSet; at: At; id: string; page: number }) {
+export function Pulls(props: { set: PullSet; at: At; id: string; page: number; slugs: Map<string, string> }) {
 	const { set, at } = props;
 	const pages = Math.ceil(set.lines.length / PULLS);
 	return (
@@ -1938,7 +1957,7 @@ export function Pulls(props: { set: PullSet; at: At; id: string; page: number })
 			) : (
 				<ul class="items">
 					{set.lines.slice(props.page * PULLS, (props.page + 1) * PULLS).map((l) => (
-						<PullLine line={l} />
+						<PullLine line={l} slugs={props.slugs} />
 					))}
 				</ul>
 			)}

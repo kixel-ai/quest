@@ -745,8 +745,6 @@ test("filters cut every tab by risk tier and size, and their counts follow", asy
 	const history = await alice.page("/inbox?tab=history&past=deferred");
 	expect(history).toMatch(/>moq-dev\/example<\/span><span[^>]*>1<\/span>/);
 	expect(history).toMatch(/size=S[^"]*"[^>]*><span[^>]*>S<\/span><span[^>]*>1<\/span>/);
-	// Merge ready keeps its merging list's region while it is empty, so a live update can fill or empty it.
-	expect(await alice.page("/inbox?tab=merge")).toContain('<div data-live-region="inbox-merging"></div>');
 });
 
 test("a list pages 300 prompts 25 at a time, and the page stays small", async () => {
