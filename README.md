@@ -3011,8 +3011,7 @@ agent admitted in the last 5 minutes as one recent admission; as in the gate, a
 host loaded only by work no gate holds still starts one agent at a time.
 
 Admission only delays the next agent: none already running is paused or
-stopped, and `quest agent stop` does not see a launch still waiting, which ends
-when its `start` or `resume` is cancelled.
+stopped, and `quest agent stop` ends a turn still waiting.
 
 Options go before the worktree, and the prompt or message follows it, so text
 starting with `-` is never read as an option. The agent runs in the worktree
@@ -3032,20 +3031,21 @@ deletes after stopping them.
 The turn runs in a detached `quest` process, so it outlives the command that
 started it: a harness ends a background command after a fixed time, such as
 Claude Code's two hours, and an agent's turn can take longer. `start` and
-`resume` return once the agent runs, printing `session <id>` and a line naming
-the `quest agent wait` that reports its outcome. `wait` blocks until the turn
-ends, then prints the turn's stderr, `session <id>`,
+`resume` check the launch, queue the turn, and return at once, printing the
+`quest agent wait` that reports it; they refuse while the worktree's last turn
+still runs, and inside a `quest gate` or `quest worktree run`, which would end
+the detached process with its command. `wait` blocks until the turn ends, then
+prints the last 64 KiB of the turn's stderr, `session <id>`,
 `outcome finished|failed|limited|logged-out|stopped`, a blank line, and the
 agent's final reply. Ending a `wait` leaves the agent running, so a coordinator
-whose harness ended it waits again, and a `wait` after the turn ended reports
-it again, until the next `start` or `resume` in the worktree replaces it; one
-refuses while the last turn still runs. A turn that ends before its session is
-known, as on a refused launch, is reported by `start` or `resume` itself.
-Either exits 0 when the agent finished, 3 when its account hit a usage limit or
-ran out of credit, 4 when the CLI is logged out (printing its login command), 2
-for invalid arguments, 128 plus the signal number when interrupted, and 1
-otherwise, so a spawn can skip a harness that cannot run. `stop` signals the
-agent and waits until its turn has reported.
+whose harness ended it waits again. A `wait` after the turn ended reports it
+again, and one already following a turn still reports it once the next `start`
+or `resume` in the worktree retires it. `wait` exits 0 when the agent finished,
+3 when its account hit a usage limit or ran out of credit, 4 when the CLI is
+logged out (printing its login command), 2 for invalid arguments, 128 plus the
+signal number when interrupted, and 1 otherwise, so a spawn can skip a harness
+that cannot run. `stop` signals the agent, or ends a turn still queued for
+admission, and waits until its turn has reported.
 
 The agent CLI runs from its absolute path on `PATH`, skipping relative entries,
 so a worktree can never supply its own `claude`. It also runs with only

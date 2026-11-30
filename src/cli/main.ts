@@ -1495,15 +1495,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("agent")
 		// Options come before <worktree>, so a prompt or answer starting with "-" is never read as one.
 		.enablePositionalOptions()
-		.summary("Start, resume, and stop headless agents on the logged-in account")
+		.summary("Start, resume, wait for, and stop headless agents on the logged-in account")
 		.description(
 			"Run one headless agent turn per start or resume, on the agent CLI's own login, so a spawn " +
 				"starts any harness's agent with one legible command.\n\n" +
 				"The turn runs in a detached quest process, so it outlives the command that started it, as when a " +
-				"harness ends a long background command. Start and resume return once the agent runs, printing " +
-				"`session <id>` and a line naming the agent wait that reports its outcome; a turn that ends before " +
-				"its session is known, as on a refused launch, is reported by start or resume itself. A new start " +
-				"or resume refuses while the worktree's last turn still runs.\n\n" +
+				"harness ends a long background command. Start and resume check the launch, queue the turn, and " +
+				"return at once, printing the agent wait that reports its session and outcome; a launch that cannot " +
+				"run is refused first. A new start or resume refuses while the worktree's last turn still runs, " +
+				"and inside a quest gate or worktree run, which would end the detached process with its command.\n\n" +
 				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
 				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude runs directly in the given checkout.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
@@ -1513,10 +1513,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's. " +
 				"--advisor turns on Claude Code's advisor tool with that model, setting CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1, " +
 				"without which Claude Code drops the tool silently on an account its rollout has not reached; it is refused for Codex.\n\n" +
-				"Start and resume first wait until the host can carry the agent, as agent admit describes, " +
-				"before claiming the worktree.\n\n" +
-				"Wait prints `session <id>`, then `outcome finished|failed|limited|logged-out|stopped`, " +
-				"a blank line, and the agent's final reply, after the turn's stderr. Exits 0 when the agent finished, 3 when its account hit a " +
+				"A queued turn first waits until the host can carry the agent, as agent admit describes, " +
+				"before claiming the worktree; stop ends it while it waits.\n\n" +
+				"Wait prints the turn's stderr (its last 64 KiB), then `session <id>`, " +
+				"`outcome finished|failed|limited|logged-out|stopped`, a blank line, and the agent's final reply. " +
+				"Start and resume exit 0 once the turn is queued; wait exits 0 when the agent finished, 3 when its account hit a " +
 				"usage limit or ran out of credit, 4 when the CLI is logged out (after printing its login command), 2 for " +
 				"invalid arguments, 128 plus the signal number when interrupted, and 1 otherwise.",
 		);
@@ -1535,7 +1536,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			);
 	type LaunchOptions = Omit<Launch, "worktree">;
 	const launch = (worktree: string, prompt: string, session: string | undefined, options: LaunchOptions) => {
-		pending = startAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
+		try {
+			code = startAgent({ ...options, worktree }, prompt, session, agentDependencies());
+		} catch (error) {
+			code = agentFailure(error);
+		}
 	};
 	const agentDependencies = () => processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry);
 	const agentFailure = (error: unknown) => {
@@ -1596,7 +1601,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"while its memory, including on Linux the cap of the user's background.slice where gated commands run " +
 				"in it, would admit a gated command at once, counting as one recent admission each every " +
 				`agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work until ` +
-				"its first build; an agent start or resume runs counts only until it exits. CPU load and commands " +
+				"its first build; an agent start or resume runs counts only until its turn ends. CPU load and commands " +
 				"queued for quest gate do not count, except on macOS, where the gate reads no memory, and Windows: there the " +
 				"host has room while quest gate would admit a command at once, counting every queued command and " +
 				"each such agent as one recent admission. Agents already running are never paused.\n\n" +
@@ -1609,7 +1614,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("stop")
 		.summary("Stop the agent in a worktree, or end the spawn with --all")
 		.description(
-			"Stop the agent running in a worktree and wait until its turn has reported, which agent wait then prints. With --all, " +
+			"Stop the agent running or queued in a worktree and wait until its turn has reported, which agent wait then prints. With --all, " +
 				"end the spawn: stop every agent in this repository's worktrees and delete their records.",
 		)
 		.argument("[worktree]", "Checkout whose agent to stop")
@@ -2698,7 +2703,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"scratch files in /tmp, Quest worker launches in calls with shell `&` or under `nohup` or `setsid`, " +
 				"waits using `tail --pid` on `/dev/null`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
-				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start` or `resume`, " +
+				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start`, `resume`, or `wait`, " +
 				"or `quest wait` command it started runs in the background. PreToolUse and the PostToolUse hooks also sample each " +
 				"shell call's CPU for the session's record. Each runs `quest hook`, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
@@ -2743,7 +2748,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +
 				"Stop and SubagentStop refuse to end the " +
-				"turn, naming each command, while a `quest gate`, `quest agent start` or `resume`, or `quest wait` " +
+				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. Otherwise Claude Code's and Codex's Stop " +
 				"queue the session's record for Kixel Quest, for quest records " +

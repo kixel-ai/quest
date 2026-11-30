@@ -33,6 +33,8 @@ const hostScopes: Scopes = process.platform === "darwin" ? TrackedScopes.prototy
 const turns: Promise<unknown>[] = [];
 beforeEach(() => {
 	vi.spyOn(admission, "admit").mockResolvedValue();
+	// The suite itself runs inside a quest gate.
+	vi.spyOn(runner, "enclosed").mockReturnValue(false);
 	vi.spyOn(runner, "detach").mockImplementation((run, deps) => {
 		turns.push(runTurn(run, deps).catch(() => {}));
 		return process.pid;
@@ -259,7 +261,7 @@ async function turn(...args: string[]): Promise<{ code: number; stdout: string; 
 	const started = await quest(...args);
 	if (started.code !== 0) return started;
 	const worktree = args.at(args.includes("resume") ? -3 : -2)!;
-	expect(started.stdout).toMatch(/^session \S+\nrunning; `quest agent wait .+` reports its outcome\n$/);
+	expect(started.stdout).toMatch(/^queued; `quest agent wait .+` reports its session and outcome\n$/);
 	return quest("agent", "wait", worktree);
 }
 
@@ -599,7 +601,70 @@ test("wait reports a worktree's last turn again until the next launch there repl
 	expect(limited.code).toBe(3);
 	expect(await quest("agent", "wait", s.worktree)).toEqual(limited);
 	const runs = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "runs");
-	expect(readdirSync(runs)).toHaveLength(1);
+	// The previous turn stays retired, for a wait still following it; the one before is gone.
+	expect(readdirSync(runs).map((name) => name.endsWith(".retired"))).toEqual(expect.arrayContaining([true, false]));
+	expect(readdirSync(runs)).toHaveLength(2);
+});
+
+test("stop ends a turn still queued for admission, and wait reports it stopped", async () => {
+	const s = setup();
+	vi.spyOn(admission, "admit").mockImplementation(
+		(_deps, signal) =>
+			new Promise((_resolve, reject) => {
+				signal.addEventListener("abort", () => reject(signal.reason));
+			}),
+	);
+	// The runner here is this process, so the stop's signal reaches it; one test ignoring it stands in for
+	// the detached process's own handler, as admission still sees it.
+	const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	expect(started.code).toBe(0);
+	const waiting = quest("agent", "wait", s.worktree);
+	expect(await quest("agent", "stop", s.worktree)).toEqual({
+		code: 0,
+		stdout: `stopped ${realpathSync(s.worktree)} before it started\n`,
+		stderr: "",
+	});
+	const waited = await waiting;
+	expect(waited.code).toBe(143);
+	expect(s.calls()).toEqual([]);
+});
+
+test("a wait follows its turn after the next launch retires it", async () => {
+	const s = setup();
+	stubEnv("FAKE_MODE", "sleep");
+	expect((await quest("agent", "start", ...launch("claude"), s.worktree, "one")).code).toBe(0);
+	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	const first = quest("agent", "wait", s.worktree);
+	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
+	stubEnv("FAKE_MODE", "");
+	const second = await turn("agent", "start", ...launch("claude"), s.worktree, "two");
+	expect(second.stdout).toMatch(/outcome finished\n/);
+	expect((await first).stdout).toMatch(/outcome stopped\n$/);
+});
+
+test("a run whose process died, its pid since reused, holds nothing", async () => {
+	const s = setup();
+	const runs = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "runs");
+	const worktree = createHash("sha256").update(realpathSync(s.worktree)).digest("hex").slice(0, 16);
+	const run = join(runs, `${worktree}.stale`);
+	mkdirSync(run, { recursive: true });
+	// A live pid, but not the process that started the run.
+	writeFileSync(join(run, "runner"), JSON.stringify({ pid: process.pid, start: "another process" }));
+	writeFileSync(join(run, "turn.json"), JSON.stringify({ at: 0 }));
+	const waited = await quest("agent", "wait", s.worktree);
+	expect(waited.code).toBe(1);
+	expect(waited.stderr).toContain("exited without reporting");
+	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+});
+
+test("start refuses inside a quest gate, which would end the detached run with it", async () => {
+	const s = setup();
+	mocked(runner.enclosed).mockRestore();
+	stubEnv("QUEST_GATE_ADMITTED", "1");
+	const refused = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	expect(refused.code).toBe(2);
+	expect(refused.stderr).toContain("start it outside them");
+	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
 });
 
 posix("the detached run is quest's own command in a process group of its own, its stderr kept", async () => {
@@ -683,7 +748,7 @@ posix("an agent whose record is lost is killed rather than left running untracke
 	rmSync(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), { recursive: true, force: true });
 	const result = await running;
 	expect(result.code).toBe(1);
-	expect(result.stderr).toContain("the agent's run exited without reporting");
+	expect(result.stderr).toContain("the turn's record was deleted");
 });
 
 posix("every command refuses a state directory that is a symlink", async () => {

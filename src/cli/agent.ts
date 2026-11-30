@@ -15,12 +15,15 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
+	readSync,
 	readdirSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -30,10 +33,12 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { admission, processAdmission } from "./admission";
+import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
+import { questScope } from "./supervise";
 import { Worktrees, save } from "./worktree";
 
 export const HARNESSES = ["claude", "codex"] as const;
@@ -425,6 +430,8 @@ export interface AgentDependencies {
 	stderr(text: string): void;
 	/** Wait until the host can carry one more agent, run by process `held` if any (see admission.ts). */
 	admit(signal: AbortSignal, notice: (text: string) => void, held?: number): Promise<void>;
+	/** Whether a stop ended the launch before its agent started; a detached run checks its run directory. */
+	cancelled?(): boolean;
 	/** The files the running quest executes from, as `Output.entry` names them, for the detached run. */
 	entry?: string[];
 }
@@ -559,6 +566,12 @@ export async function runAgent(
 	// Claude Code takes the id this command assigns; Codex announces its own.
 	const known = launch.harness === "claude" ? id : session;
 	const record = claim(dir, worktree);
+	// A stop that found the launch queued for admission ends it here, before the agent starts.
+	if (deps.cancelled?.()) {
+		rmSync(record, { force: true });
+		deps.stdout("outcome stopped\n");
+		return EXIT.stopped;
+	}
 	const state: Running = { pid: process.pid, worktree };
 
 	let child: ChildProcess | undefined;
@@ -702,10 +715,40 @@ export async function stopAgent(worktree: string, deps: AgentDependencies): Prom
 	} catch {
 		throw new AgentInputError(`${worktree} is not a directory`);
 	}
+	const dir = spawnDirectory(deps.base, path);
 	let stopped = false;
-	for (const record of records(spawnDirectory(deps.base, path), path))
-		stopped = (await stopRecord(record, deps)) || stopped;
+	for (const record of records(dir, path)) stopped = (await stopRecord(record, deps)) || stopped;
+	stopped = (await stopRuns(dir, path, deps)) || stopped;
 	if (!stopped) deps.stdout("no agent running\n");
+}
+
+/**
+ * Stop the runs of `worktree`, or of every worktree, still running once their agents stopped: a run whose agent
+ * reported is only saving its exit, and one queued for admission ends when signalled. Returns whether any was queued.
+ */
+async function stopRuns(dir: string, worktree: string | undefined, deps: AgentDependencies): Promise<boolean> {
+	let queued = false;
+	for (const run of runs(dir, worktree)) {
+		const runner = load<Runner>(join(run, "runner"));
+		if (runner === undefined || runState(run) !== "running") continue;
+		writeFileSync(join(run, "stop"), "");
+		// A run whose agent already reported has printed its outcome and only saves its exit.
+		if (!read(join(run, "out")).includes("outcome ")) {
+			queued = true;
+			signalProcess(runner.pid, "SIGTERM", deps.env);
+			deps.stdout(`stopped ${load<Turn>(join(run, "turn.json"))?.launch.worktree ?? run} before it started\n`);
+		}
+		const deadline = Date.now() + STOP_GRACE_MS;
+		let killed = false;
+		while (runState(run) === "running") {
+			if (!killed && Date.now() > deadline) {
+				signalProcess(runner.pid, "SIGKILL", deps.env);
+				killed = true;
+			}
+			await sleep(POLL_MS);
+		}
+	}
+	return queued;
 }
 
 /** Stop the launch that wrote `record`, returning false if it is no longer running. */
@@ -746,31 +789,46 @@ export async function stopAll(root: string, deps: AgentDependencies): Promise<vo
 	save(endingPath(dir), process.pid);
 	let stopped = false;
 	for (const record of records(dir)) stopped = (await stopRecord(record, deps)) || stopped;
+	stopped = (await stopRuns(dir, undefined, deps)) || stopped;
 	rmSync(dir, { recursive: true, force: true });
 	if (!stopped) deps.stdout("no agent running\n");
 }
 
-/** What a detached run reads: the launch, its prompt or message, and the session it resumes. */
+/** What a detached run reads: the launch, its prompt or message, the session it resumes, and when it was started. */
 interface Turn {
 	launch: Launch;
 	prompt: string;
 	session?: string;
+	at: number;
 }
 
-/** How often start and wait look at a detached run, as stop looks at a record. */
+/** The process running a turn, with its start time where the host reports one, so a reused pid never passes for it. */
+interface Runner {
+	pid: number;
+	start?: string;
+}
+
+const runnerOf = (pid: number): Runner => ({ pid, start: processStart(pid) });
+const lives = (runner: Runner) =>
+	alive(runner.pid) && (runner.start === undefined || processStart(runner.pid) === runner.start);
+
+/** How often wait and stop look at a detached run, as stop looks at a record. */
 const POLL_MS = 100;
 
+/** The suffix of a worktree's previous run, kept so a wait already following it still reads its outcome. */
+const RETIRED = ".retired";
+
 /**
- * Each start or resume keeps one run directory, named for its worktree and run: `turn.json`, the `pid` of the
- * process that runs it, its `out` and `err`, and its `exit` status once it ends. A worktree's last run stays
- * for `wait` until the next start or resume there replaces it.
+ * The run directories of `worktree`, or of every worktree: each start or resume keeps one, named for its worktree
+ * and run, holding `turn.json`, the `runner` running it, its `out` and `err`, and its `exit` status once it ends.
+ * The next start or resume in the worktree retires it, replacing the run retired before.
  */
-function runs(dir: string, worktree: string): string[] {
+function runs(dir: string, worktree?: string, retired = false): string[] {
 	const parent = join(dir, "runs");
-	const prefix = `${digest(worktree)}.`;
+	const prefix = worktree === undefined ? "" : `${digest(worktree)}.`;
 	try {
 		return readdirSync(parent)
-			.filter((name) => name.startsWith(prefix))
+			.filter((name) => !name.startsWith(".") && name.startsWith(prefix) && name.endsWith(RETIRED) === retired)
 			.map((name) => join(parent, name));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -778,13 +836,13 @@ function runs(dir: string, worktree: string): string[] {
 	}
 }
 
-/** A run's exit status once it ended, `running` while its process lives, else `lost`. */
+/** A run's exit status once it ended, `running` while its runner lives, else `lost`. */
 function runState(run: string): { code: number } | "running" | "lost" {
 	const exit = () => load<number>(join(run, "exit"));
 	const code = exit();
 	if (code !== undefined) return { code };
-	const pid = load<number>(join(run, "pid"));
-	if (pid !== undefined && alive(pid)) return "running";
+	const runner = load<Runner>(join(run, "runner"));
+	if (runner !== undefined && lives(runner)) return "running";
 	// The run may have ended between the two reads.
 	const late = exit();
 	return late === undefined ? "lost" : { code: late };
@@ -792,8 +850,29 @@ function runState(run: string): { code: number } | "running" | "lost" {
 
 const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 
+/** The last `TAIL` characters of a run's stderr, which may have grown through a long turn, read without the rest. */
+function stderrTail(path: string): string {
+	if (!existsSync(path)) return "";
+	const fd = openSync(path, "r");
+	try {
+		const size = fstatSync(fd).size;
+		const buffer = Buffer.alloc(Math.min(size, TAIL));
+		readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+		const text = buffer.toString("utf8");
+		return size > TAIL ? `quest: earlier agent stderr dropped\n${text.slice(text.indexOf("\n") + 1)}` : text;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** `value` as one shell word. */
+const shellWord = (value: string) => (/^[\w./:@%+=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+
 /** The process that runs a turn detached, held in an object so a test can replace it. */
 export const runner = {
+	/** Whether a quest gate or worktree run holds this process: it ends every process in its scope with its command. */
+	enclosed: (env: NodeJS.ProcessEnv) =>
+		env.QUEST_GATE_ADMITTED === "1" || (process.platform === "linux" && questScope() !== undefined),
 	/** Start `quest agent run <run>` in a process of its own, returning its pid. */
 	detach(run: string, deps: AgentDependencies): number {
 		const [script = "", executable = process.execPath] = deps.entry ?? [process.argv[1] ?? "", process.execPath];
@@ -820,66 +899,44 @@ export const runner = {
 };
 
 /**
- * Start an agent turn as `runAgent` runs it, in a detached process that outlives this one, and return once
- * the agent's session is known, printing `session <id>`: `waitAgent` reports the outcome. A turn that ends
- * before its session is known, as on invalid arguments or a refused claim, is reported here in full instead.
+ * Queue an agent turn, as `runAgent` runs it, in a detached process that outlives this one, and return at once:
+ * `waitAgent` reports the session and outcome. A launch that cannot run is refused before anything is written.
  */
-export async function startAgent(
+export function startAgent(
 	launch: Launch,
 	prompt: string,
 	session: string | undefined,
 	deps: AgentDependencies,
-): Promise<number> {
-	// The run checks again once admitted; this refuses a launch that cannot run before writing anything.
+): number {
+	if (runner.enclosed(deps.env))
+		throw new AgentInputError(
+			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
+		);
+	// The run checks again once admitted.
 	const { worktree } = prepare(launch, session, deps);
 	const dir = spawnDirectory(deps.base, worktree);
-	for (const previous of runs(dir, worktree)) {
-		if (runState(previous) === "running")
-			throw new Error(`an agent is already running in ${worktree}; stop it with \`quest agent stop\``);
-		rmSync(previous, { recursive: true, force: true });
-	}
-	const run = join(privateDirectory(join(dir, "runs")), `${digest(worktree)}.${randomUUID()}`);
-	mkdirSync(run, { mode: 0o700 });
-	// This process holds the run until the detached one replaces it, so a concurrent start sees it running.
-	save(join(run, "pid"), process.pid);
-	save(join(run, "turn.json"), { launch: { ...launch, worktree }, prompt, session } satisfies Turn);
-	const pid = runner.detach(run, deps);
-	save(join(run, "pid"), pid);
-
-	// Until the agent runs, an interrupt cancels the launch, as it did a launch waiting in the foreground.
-	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-	const handlers = signals.map((name) => [name, () => signalProcess(pid, name, deps.env)] as const);
-	for (const [name, handler] of handlers) process.on(name, handler);
-	let relayed = 0;
-	const relay = () => {
-		const err = read(join(run, "err"));
-		deps.stderr(err.slice(relayed));
-		relayed = err.length;
-	};
-	try {
-		for (;;) {
-			// Read before the state, so a run that ended holds all its output.
-			const out = read(join(run, "out"));
-			const state = runState(run);
-			relay();
-			const announced = /^session (\S+)$/m.exec(out)?.[1];
-			if (announced !== undefined) {
-				deps.stdout(
-					`session ${announced}\nrunning; \`quest agent wait ${launch.worktree}\` reports its outcome\n`,
-				);
-				return 0;
-			}
-			if (state === "lost") throw new Error("the agent's run exited without reporting");
-			if (state !== "running") {
-				deps.stdout(out);
-				rmSync(run, { recursive: true, force: true });
-				return state.code;
-			}
-			await sleep(POLL_MS);
-		}
-	} finally {
-		for (const [name, handler] of handlers) process.off(name, handler);
-	}
+	const previous = runs(dir, worktree);
+	if (previous.some((run) => runState(run) === "running"))
+		throw new Error(`an agent is already running in ${worktree}; stop it with \`quest agent stop\``);
+	for (const old of runs(dir, worktree, true)) rmSync(old, { recursive: true, force: true });
+	for (const run of previous) renameSync(run, `${run}${RETIRED}`);
+	// Built under a name no listing matches, so no run is ever seen without a live runner: this process holds it
+	// until the detached one takes over.
+	const parent = privateDirectory(join(dir, "runs"));
+	const staging = join(parent, `.${randomUUID()}`);
+	mkdirSync(staging, { mode: 0o700 });
+	save(join(staging, "runner"), runnerOf(process.pid));
+	save(join(staging, "turn.json"), {
+		launch: { ...launch, worktree },
+		prompt,
+		session,
+		at: Date.now(),
+	} satisfies Turn);
+	const run = join(parent, `${digest(worktree)}.${randomUUID()}`);
+	renameSync(staging, run);
+	save(join(run, "runner"), runnerOf(runner.detach(run, deps)));
+	deps.stdout(`queued; \`quest agent wait ${shellWord(launch.worktree)}\` reports its session and outcome\n`);
+	return 0;
 }
 
 /** Run the turn a start or resume left in `run`, recording its output and exit status there. */
@@ -887,14 +944,25 @@ export async function runTurn(run: string, deps: AgentDependencies): Promise<num
 	const turn = load<Turn>(join(run, "turn.json"));
 	if (turn === undefined) throw new Error(`${run} holds no agent turn`);
 	// Only `stop --all` deletes the run, and then nothing reads it: a write that fails is dropped rather than
-	// crashing this process before it stops the agent. Its exit status cannot be saved either, so start and wait
-	// report the run lost.
+	// crashing this process before it stops the agent. Its exit status cannot be saved either, so wait reports
+	// the run lost.
 	const append = (file: string) => (text: string) => {
 		try {
 			appendFileSync(join(run, file), text, { mode: 0o600 });
 		} catch {}
 	};
-	const recorded: AgentDependencies = { ...deps, stdout: append("out"), stderr: append("err") };
+	const recorded: AgentDependencies = {
+		...deps,
+		stdout: append("out"),
+		stderr: append("err"),
+		// Stopped, or deleted by `stop --all` while queued: either way nothing would collect the turn.
+		cancelled: () => existsSync(join(run, "stop")) || !existsSync(join(run, "turn.json")),
+	};
+	// Stop signals the run however far it got: admission and the agent's turn handle the signal, and between them
+	// the stop file ends the launch, so a signal never kills the run before it saves its exit.
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+	const ignore = () => {};
+	for (const name of signals) process.on(name, ignore);
 	let code: number;
 	try {
 		code = await runAgent(turn.launch, turn.prompt, turn.session, recorded);
@@ -902,14 +970,23 @@ export async function runTurn(run: string, deps: AgentDependencies): Promise<num
 		const input = error instanceof AgentInputError;
 		recorded.stderr(`${input ? "error" : "quest"}: ${error instanceof Error ? error.message : String(error)}\n`);
 		code = input ? 2 : 1;
+	} finally {
+		for (const name of signals) process.off(name, ignore);
 	}
 	save(join(run, "exit"), code);
 	return code;
 }
 
+/** The newest of `runs` by when each was started; a start that raced another can leave two. */
+function newest(found: string[]): string | undefined {
+	return found.map((run) => ({ run, at: load<Turn>(join(run, "turn.json"))?.at ?? 0 })).sort((a, b) => b.at - a.at)[0]
+		?.run;
+}
+
 /**
- * Wait until the last turn started in `worktree` ends, then print its output as `runAgent` does and return its
- * exit status. Ending the wait leaves the agent running, and waiting again reports the same turn.
+ * Wait until the last turn started in `worktree` ends, then print its output as `runAgent` does, after its stderr,
+ * and return its exit status. Ending the wait leaves the agent running, and waiting again reports the same turn.
+ * The wait follows the turn it found even once a newer launch retires it.
  */
 export async function waitAgent(worktree: string, deps: AgentDependencies): Promise<number> {
 	let path: string;
@@ -918,19 +995,17 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 	} catch {
 		throw new AgentInputError(`${worktree} is not a directory`);
 	}
-	const dir = spawnDirectory(deps.base, path);
+	const found = newest(runs(spawnDirectory(deps.base, path), path));
+	if (found === undefined) throw new Error(`no agent has run in ${path}`);
 	for (;;) {
-		const found = runs(dir, path).map((run) => ({ run, state: runState(run) }));
-		if (found.length === 0) throw new Error(`no agent has run in ${path}`);
-		if (found.every(({ state }) => state !== "running")) {
-			// Only a start interrupted before it cleaned up leaves more than one run; the newest is the turn.
-			const { run, state } = found
-				.map((entry) => ({ ...entry, at: lstatSync(entry.run).mtimeMs }))
-				.sort((a, b) => b.at - a.at)[0]!;
-			deps.stderr(read(join(run, "err")));
+		const run = [found, `${found}${RETIRED}`].find((candidate) => existsSync(candidate));
+		if (run === undefined) throw new Error("the turn's record was deleted, as by `quest agent stop --all`");
+		const state = runState(run);
+		if (state !== "running") {
+			deps.stderr(stderrTail(join(run, "err")));
 			if (state === "lost") throw new Error("the agent's run exited without reporting");
 			deps.stdout(read(join(run, "out")));
-			return (state as { code: number }).code;
+			return state.code;
 		}
 		await sleep(POLL_MS);
 	}
