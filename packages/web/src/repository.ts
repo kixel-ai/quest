@@ -1305,6 +1305,8 @@ export class Repository extends DurableObject<Env> {
 			// admitted the tap.
 			const maintains = () => this.#maintains(info.id, person);
 			const target = { owner: info.owner, name: info.name, number, head, base: card.base };
+			// An answers commit on an ungated base needs its own checks and a separate tap.
+			const direct = !base.gated && !answering;
 			let pickedAt: string | null = null;
 			try {
 				if (answering) {
@@ -1326,16 +1328,11 @@ export class Repository extends DurableObject<Env> {
 					}
 					if (!(await maintains())) return "gone";
 					target.head = await this.#push(info, api, card, edited, login.login, person, now);
-					// The new head needs its own checks and an explicit tap before landing.
-					if (!base.gated) {
-						await this.#reread(info, number, now);
-						return "picked";
-					}
 				}
 				if (base.gated) {
 					if (!answering && !(await maintains())) return "gone";
 					pickedAt = await cards.pick(api, target, base);
-				} else {
+				} else if (direct) {
 					const ready = await cards.land(api, target, base);
 					// GitHub enforces no hold or signal, so one a webhook marked since the fresh read stops the merge.
 					if (await this.#stale(info, number)) return moved;
@@ -1355,14 +1352,14 @@ export class Repository extends DurableObject<Env> {
 					"INSERT INTO taps (repository_id, number, action, head, picked_at, github_id, at) VALUES (?, ?, 'merge', ?, ?, ?, ?)",
 				)
 				.bind(info.id, number, target.head, pickedAt, person, now);
-			if (base.gated) await recordTap.run();
-			else
+			if (direct)
 				await this.#db.batch([
 					recordTap,
 					this.#db
 						.prepare("INSERT INTO card_merges (repository_id, number, head, github_id, at) VALUES (?, ?, ?, ?, ?)")
 						.bind(info.id, number, target.head, person, now),
 				]);
+			else await recordTap.run();
 			await this.#reread(info, number, now);
 			if (base.gated) await this.#poke(card.base);
 			return "picked";

@@ -757,6 +757,32 @@ test("GitHub refusing the merge mutation reports the reason and waits for a new 
 	expect(pull(1).merged).toBe(true);
 });
 
+test.each(["merged", "gone"] as const)("a legacy %s intent keeps its time and attribution at close", async (state) => {
+	repo().required = ["ci"];
+	const head = await open(1);
+	const started = Date.now();
+	const elapsed = 60_000;
+	vi.setSystemTime(started + elapsed);
+	await index()
+		.prepare(
+			`INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, tried_at, ended_at)
+			VALUES (?, 1, ?, 'main', '', 1, ?, ?, ?, ?)`,
+		)
+		.bind(REPO, head, started, state, Date.now(), Date.now())
+		.run();
+	if (state === "merged") {
+		// The previous Worker confirmed the merge, but never completed the closing read.
+		github.setPull(REPO, { number: 1, state: "closed", merged: true, mergedBy: "alice" });
+		await edited(1);
+	} else {
+		expect((await merge(1, { head })).status).toBe(302);
+	}
+	const closed = await viewsOf(REPO)
+		.prepare("SELECT tapped_by, picked_at, queued_ms FROM closed_pulls WHERE number = 1")
+		.first();
+	expect(closed).toEqual({ tapped_by: 1, picked_at: started, queued_ms: elapsed });
+});
+
 test.each([
 	["BEHIND", null, "main moved past its head"],
 	["CLEAN", null, "main moved past its head"],
@@ -804,7 +830,9 @@ test("answers recorded outside a queue return for a second tap once their commit
 	expect(github.commits.get(pushed)?.parents).toEqual([head]);
 	expect(github.merges).toEqual([]);
 	expect(github.picks).toEqual([]);
-	expect(await taps()).toEqual([]);
+	const tap = { number: 1, action: "merge", github_id: 1 };
+	expect(await taps()).toEqual([tap]);
+	expect(await index().prepare("SELECT head FROM card_merges").first()).toBeNull();
 	github.setChecks(REPO, pushed, [{ name: "ci", conclusion: "failure" }]);
 	github.down = null;
 	await settle();
@@ -821,6 +849,7 @@ test("answers recorded outside a queue return for a second tap once their commit
 	expect((await merge(1, { head, shown })).status).toBe(409);
 	expect((await merge(1, { head: pushed })).status).toBe(302);
 	expect(github.merges).toEqual([`alice #1 ${pushed} SQUASH`]);
+	expect(await taps()).toEqual([tap, tap]);
 });
 
 test("a Merge tap whose pick was dropped and made again outside the inbox did not land its PR", async () => {
