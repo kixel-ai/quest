@@ -2,14 +2,19 @@
 // question becomes a `DecisionRecord`, saying who asked, what they recommended, what the person picked, and how long
 // the person took, for the record sender to post and `quest usage` to roll up. Unasked choices, dispute rulings, and
 // later outcomes are not read here.
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import {
 	type DecisionAnswer,
 	type DecisionCategory,
 	type DecisionRecord,
 	type Role,
 	type SessionRecord,
+	handBackWaits,
 } from "../core";
-import { type Answer, readClaudeMessages, readCodexMessages } from "./messages";
+import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
 import { recorded, sameModel } from "./models-record";
 import { RECOMMENDED } from "./rules";
 import { transcriptFacts } from "./transcript";
@@ -33,10 +38,16 @@ const WRITING: readonly Role[] = ["implementing", "iterating"];
 /** The option the Questions guide adds to every dialog, which asks for an explanation rather than deciding. */
 const EXPLAIN = /^explain it first\b/i;
 
+/** A typed answer the Questions guide reads as taking every recommendation. */
+const DEFERS =
+	/^\s*(whatever|what(ever)?\s+you)\s+(you\s+)?recommend(ed)?\b|^\s*(go\s+with\s+)?(your|the)\s+recommendations?\b/i;
+
 /**
  * Each question the local session `sources.session` asked and a person answered, in the order its transcript holds
  * them, indexed from 1 so a resend replaces each in place. A session read on another host, or whose transcript
- * token-max could not read whole, has none, since a later resend could index it differently.
+ * token-max could not read whole, has none, since a later resend could index it differently. A transcript in a shape
+ * quest does not know throws, for the caller to say. The PR, its `## Waiting` depth, and the writer's arm are read as
+ * they stand now; `firstSent` keeps what a decision was first sent with.
  */
 export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 	const { repository, session, record, pulls, rulesVersion } = sources;
@@ -58,7 +69,7 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 	const pull = number === null ? undefined : pulls.find((each) => each.number === number);
 	const { model, effort } = mainModel(session);
 	const writer = WRITING.includes(record.role) && pull ? armOf(pull.body, model) : null;
-	const waiting = pull ? waitingItems(pull.body) : 0;
+	const waiting = pull ? handBackWaits(pull.body).length : 0;
 	return answers.map((a, i) => {
 		const end = Date.parse(a.time);
 		const start = asked.get(end);
@@ -97,14 +108,33 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 function readAnswers(harness: string, id: string, files: string[], repository: string): Answer[] {
 	// Only answers are kept, so the repository each turn names is the caller's.
 	const repositories = { name: () => repository, origin: () => null, names: () => true };
-	const entries = files.flatMap((path) =>
-		harness === "claude"
-			? readClaudeMessages(path, id, 0, repositories)
-			: harness === "codex"
-				? readCodexMessages(path, 0, repositories)
-				: [],
-	);
-	return entries.filter((each): each is Answer => each.kind === "answer");
+	return files.flatMap((path) => {
+		if (harness === "claude")
+			return readClaudeMessages(path, id, 0, repositories).filter((e): e is Answer => e.kind === "answer");
+		if (harness !== "codex") return [];
+		const answers = readCodexMessages(path, 0, repositories).filter((e): e is Answer => e.kind === "answer");
+		const forked = forkInstant(path);
+		return forked === null ? answers : answers.filter((a) => Date.parse(a.time) >= forked + FORK_COPY);
+	});
+}
+
+/** How long after a fork's first instant Codex may still be stamping the history it copied from its parent. */
+const FORK_COPY = 1_000;
+
+/**
+ * When a forked Codex rollout began, epoch ms, or null for one that is no fork. A fork copies its parent's history,
+ * answers included, stamped with the fork's own instant, so those answers are its parent's to count.
+ */
+function forkInstant(path: string): number | null {
+	let found: number | null = null;
+	eachLine(path, (line, complete) => {
+		const meta = parseLine(path, line, complete);
+		const payload = meta?.payload as Record<string, unknown> | undefined;
+		if (meta?.type === "session_meta" && typeof payload?.forked_from_id === "string")
+			found = Date.parse(String(meta.timestamp));
+		return false;
+	});
+	return found !== null && Number.isNaN(found) ? null : found;
 }
 
 /** The model and effort that wrote most of the session's output, `unknown` where the transcript names none. */
@@ -122,14 +152,92 @@ function armOf(body: string, model: string): { arm: string; cohort: string | nul
 	return last ? { arm: last.arm!, cohort: last.cohort } : null;
 }
 
-/** The top-level items of a PR body's `## Waiting` section, the maintainer's queue on it. */
-export function waitingItems(body: string): number {
-	const heading = /^## Waiting[ \t]*\r?$/m.exec(body);
-	if (!heading) return 0;
-	const rest = body.slice(heading.index + heading[0].length);
-	const end = /^## /m.exec(rest);
-	return (end ? rest.slice(0, end.index) : rest).split(/\r?\n/).filter((line) => /^[-*] /.test(line)).length;
+/** What a decision was first sent with, which a resend keeps, since the PR and its queue move on after the answer. */
+interface FirstSent {
+	number: number | null;
+	prompts: number;
+	waiting: number;
+	arm: string | null;
+	cohort: string | null;
+	rulesVersion: string;
 }
+
+/** Days a session's first-sent context is kept untouched, beyond which a resend reads it afresh. */
+const KEEP_DAYS = 90;
+
+const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+
+/**
+ * `decisions`, one session's, with the PR, load, arm, and rules each was first sent with, from `dir`, so a resend after
+ * the PR's `## Waiting` cleared or the session moved on, or after an upgrade, rewrites none of them. With `keep`, those
+ * not yet kept are kept as they stand now, the first send after their answer. Prompts count the session's questions
+ * on the decision's own PR.
+ */
+export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolean): DecisionRecord[] {
+	const first = decisions[0];
+	if (!first) return decisions;
+	const path = join(dir, `${digest(JSON.stringify([first.repository, first.actor.harness, first.session]))}.json`);
+	let kept: Record<string, FirstSent> = {};
+	try {
+		kept = JSON.parse(readFileSync(path, "utf8")) as Record<string, FirstSent>;
+	} catch {
+		// None kept yet, or a file left unreadable, which only loses what an earlier send knew.
+	}
+	const asked = new Map<number | null, number>();
+	let added = false;
+	const out = decisions.map((d) => {
+		let was = kept[d.index];
+		if (!was) {
+			const prompts = (asked.get(d.number) ?? 0) + 1;
+			was = {
+				number: d.number,
+				prompts,
+				waiting: d.load.waiting,
+				arm: d.actor.arm,
+				cohort: d.actor.cohort,
+				rulesVersion: d.rulesVersion,
+			};
+			kept[d.index] = was;
+			added = true;
+		}
+		asked.set(was.number, Math.max(asked.get(was.number) ?? 0, was.prompts));
+		return {
+			...d,
+			number: was.number,
+			actor: { ...d.actor, arm: was.arm, cohort: was.cohort },
+			load: { ...d.load, prompts: was.prompts, waiting: was.waiting },
+			rulesVersion: was.rulesVersion,
+		};
+	});
+	if (keep && added) {
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		writeFileSync(`${path}.new`, JSON.stringify(kept));
+		renameSync(`${path}.new`, path);
+	}
+	return out;
+}
+
+/** Forget the first-sent context of sessions no send has added to in 90 days, which a later resend reads afresh. */
+export function pruneFirstSent(dir: string, now: number): void {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	const oldest = now - KEEP_DAYS * 86_400_000;
+	for (const name of names) {
+		const each = join(dir, name);
+		if (statSync(each).mtimeMs < oldest) rmSync(each, { force: true });
+	}
+}
+
+/**
+ * `decisions` as a host whose person did not agree to upload transcripts sends them: the question's words and option
+ * labels stay on this host, and only its category and how the answer compared with the recommendation leave it.
+ */
+export const withoutText = (decisions: DecisionRecord[]): DecisionRecord[] =>
+	decisions.map((d) => ({ ...d, title: `${d.category} question`, recommended: null, picked: null }));
 
 /** An option's label without the `(Recommended)` mark, so a pick and its recommendation compare alike. */
 const label = (option: string) => option.replace(RECOMMENDED, "").trim();
@@ -150,10 +258,12 @@ function pickedOptions(a: Answer): string[] {
 /**
  * How the answer compares with the recommendation: null where none was made, as the guide asks of every prompt, or
  * where the person asked for an explanation instead of deciding; else agreed when the picks are exactly the
- * recommended options, another option when every pick is one, and an override when the person typed their own.
+ * recommended options or the person typed that they take the recommendation, another option when every pick is one,
+ * and an override when the person typed their own.
  */
 function answerOf(a: Answer, picked: string[]): DecisionAnswer | null {
 	if (a.recommended.length === 0 || picked.some((p) => EXPLAIN.test(p))) return null;
+	if (picked.length === 1 && !isOption(a, picked[0]!) && DEFERS.test(picked[0]!)) return "agreed";
 	if (!picked.every((p) => isOption(a, p))) return "override";
 	const chosen = new Set(picked.map(label));
 	const recommended = new Set(a.recommended.map(label));
@@ -175,16 +285,17 @@ function title(a: Answer): string {
 }
 
 /**
- * What a question was about, from the skill that asked it and the words its header, question, and options use: a
- * merge pick offers `/quest-merge`, a follow-up names one, an acceptance names `--accept`, and a planning skill's
- * questions are its plan. The rest go by the words of their header, else count as scope.
+ * What a question was about: a merge pick offers `/quest-merge`, an acceptance offers `Accept` or names `--accept`,
+ * and a planning skill's questions are its plan, whatever words they use. Of the rest, a follow-up names one, and
+ * others go by the words of their header, else count as scope.
  */
 function category(a: Answer): DecisionCategory {
 	const words = [a.header ?? "", a.question, ...a.options].join("\n");
-	if (/\/quest-merge\b/.test(words) || a.skill === "quest-merge") return "merge-pick";
-	if (/\bfollow-?ups?\b/i.test(words)) return "follow-up";
-	if (/--accept\b/.test(words)) return "review-accept";
+	if (/\/quest-merge\b/.test(words)) return "merge-pick";
+	if (/--accept\b/.test(words) || a.options.some((option) => /^accept\b/i.test(label(option))))
+		return "review-accept";
 	if (a.skill === "quest-plan" || a.skill === "quest-import") return "plan";
+	if (/\bfollow-?ups?\b/i.test(words)) return "follow-up";
 	const header = a.header ?? "";
 	if (/\b(api|wire|breaking)\b/i.test(header)) return "public-api";
 	if (/\b(architecture|design)\b/i.test(header)) return "architecture";

@@ -1160,6 +1160,66 @@ describe("usage", () => {
 		);
 	});
 
+	test("reports a planning session's decisions before its PR opens, and the sessions it cannot read", async () => {
+		const PLANNER = "55555555-5555-5555-5555-555555555555";
+		const { root, deps, sessions } = setup({
+			sessions: [
+				exported(PLANNER, "claude-opus-5-5", "high", 1, {
+					branches: [{ name: "quest-plan/x", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }],
+				}),
+			],
+		});
+		const questions = [{ question: "Split it?", header: "Split", options: [{ label: "Yes (Recommended)" }] }];
+		const planned = join(tempDir(), `${PLANNER}.jsonl`);
+		writeFileSync(
+			planned,
+			[
+				{
+					type: "user",
+					isMeta: true,
+					timestamp: "2026-11-06T10:04:00Z",
+					cwd: "/w",
+					message: {
+						role: "user",
+						content: [{ type: "text", text: "Base directory for this skill: /s/quest-plan" }],
+					},
+				},
+				{
+					type: "assistant",
+					timestamp: "2026-11-06T10:05:00Z",
+					message: {
+						content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions } }],
+					},
+				},
+				{
+					type: "user",
+					timestamp: "2026-11-06T10:06:00Z",
+					cwd: "/w",
+					message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "ok" }] },
+					toolUseResult: { questions, answers: { "Split it?": "Yes (Recommended)" } },
+				},
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n") + "\n",
+		);
+		const broken = join(tempDir(), `${CLAUDE}.jsonl`);
+		writeFileSync(broken, '{"type":"user","human"\n');
+		const local = sessions.map((s) =>
+			s.id === PLANNER ? { ...s, files: [planned] } : s.id === CLAUDE ? { ...s, files: [broken] } : s,
+		);
+		const report = await usage(root, { since: "2026-11-05" }, deps(local));
+		expect(report.decisions.map((d) => [d.category, d.role, d.asked, d.pulls, d.agreed])).toEqual([
+			["plan", "planning", 1, 0, 1],
+		]);
+		expect(report.unreadDecisions).toEqual([
+			{ harness: "claude", session: CLAUDE, error: expect.stringContaining("not JSON") },
+		]);
+		expect(usageLines(report).join("\n")).toContain("Decisions unread: 1 sessions' transcripts");
+		// Narrowed to a PR, a session on no PR is not reported.
+		const narrowed = await usage(root, { since: "2026-11-05", pr: 10 }, deps(local));
+		expect(narrowed.decisions).toEqual([]);
+	});
+
 	test("sums each local session's time split per PR and per role, with its notes and check", async () => {
 		const { root, deps, sessions } = setup();
 		const minutes = (n: number) => ({ ms: n * 60_000, tokens: n });

@@ -2690,7 +2690,7 @@ A `Decisions asked` rollup reads the [decisions](#session-records) this host's r
 person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
 many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
 the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
-typed instead, and the median time to answer. `rulesVersion` there is the reporting `quest`'s own version.
+typed instead, and the median time to answer. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision's PR, load, arm, and `rulesVersion` are the ones the sender first sent where it has, else the PR's as it stands and the reporting `quest`'s own version. Sessions whose transcripts it cannot read for decisions are listed apart.
 
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
 the token-max installed there, matching each through the repositories resolved
@@ -2798,7 +2798,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
 are read from the transcript on this host, and only their names and times
-leave it; the decisions posted beside it carry each question's header and first line and its option labels. The split's notes are lines a model wrote, told to name no one and
+leave it; the decisions posted beside it carry each question's header and first line and its option labels only for a person who agreed to upload transcripts. The split's notes are lines a model wrote, told to name no one and
 quote no message.
 
 Records go to [Kixel Quest](https://kixel.quest), the same one the
@@ -2871,17 +2871,22 @@ window. token-max missing is retried each pass.
 
 After a repository's records, the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
-first. Each answer to a blocking question in a session's transcript on this host is one decision, keyed by the
-session and its place there, so a resend replaces it: its title (the question's header and first line), the
-asking session's role, harness, main model and effort, and, for a writer, the A/B arm and cohort of the PR's
-`Implementer:` line naming its model; its category, from the skill that asked and the words the question uses;
-the recommended and picked option labels, and whether the pick agreed with the recommendation, took another
-option, or was typed instead, whose words stay on this host; the minutes the person took; the prompts the session
-had asked on the PR so far and the PR's open `## Waiting` items; and the sender's own `quest` version as its
-`rulesVersion`. A session on several PRs, such as a coordinator's, names none. A failed post keeps the
-repository's sessions queued and backs off as a failed upload does, sending records and decisions again; a 401
-or 403 drops them as for records. Kixel Quest keeps only the decisions of people who can push to their repository,
-and the next stop says once when it left some out.
+first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
+this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
+role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
+whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
+or was typed instead; and the minutes the person took. Its PR, the prompts the session had asked on that PR, the
+PR's open `## Waiting` items, the writer's A/B arm and cohort from the PR's `Implementer:` line naming its model,
+and the sender's own `quest` version as its `rulesVersion` are kept under `$XDG_STATE_HOME/quest/records/decisions`
+as first sent, the first pass after the answer, so a resend after the queue cleared, the session moved on, or an
+upgrade rewrites none of them. A session on several PRs, such as a coordinator's, names none. The question's
+header and first line and the recommended and picked option labels go only for a person who agreed to upload
+transcripts at `quest login`; otherwise the title is the category, and a typed answer's words never leave the host.
+A forked Codex session leaves out the answers it copied from its parent. A 5xx or 429 keeps the repository's
+sessions queued and backs off as a failed upload does, sending records and decisions again. Any other refusal, a
+token refusal included, or a transcript quest cannot read for decisions, drops them and is said once, without
+holding back the records or refusing the token. Kixel Quest keeps only the decisions of people who can push to
+their repository, and the next stop says once when it left some out.
 
 A deploy or alert reports what it found with `quest records incident`, which
 posts one breakage at once to Kixel Quest and fails loud on any

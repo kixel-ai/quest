@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../src/core";
-import { askedDecisions, decisionRows, waitingItems, wilson } from "../src/cli/decisions";
+import { askedDecisions, decisionRows, firstSent, wilson, withoutText } from "../src/cli/decisions";
 import type { Pull, Session } from "../src/cli/usage";
 import { tempDir } from "./fixture";
 
@@ -233,7 +233,7 @@ describe("askedDecisions", () => {
 		);
 		expect(read([path]).map((d) => [d.category, d.recommended, d.picked, d.answer])).toEqual([
 			["plan", "linux, macos", "linux, macos", "agreed"],
-			["follow-up", "Keep", "Explain it first", null],
+			["plan", "Keep", "Explain it first", null],
 			["plan", null, "b", null],
 		]);
 	});
@@ -258,9 +258,125 @@ describe("askedDecisions", () => {
 	});
 });
 
-test("waitingItems counts the top-level items of ## Waiting only", () => {
-	expect(waitingItems(BODY)).toBe(2);
-	expect(waitingItems("## Summary\n\n- a\n")).toBe(0);
+test("a typed acceptance of the recommendation agrees, and an Accept option is a review acceptance", () => {
+	const path = transcript(
+		...asked(
+			"q",
+			"2026-11-06T09:01:00Z",
+			1_000,
+			[
+				question("Which store?", "Store", ["R2 (Recommended)", "D1"]),
+				question("What now with the open findings?", "Findings", ["Accept (Recommended)", "Fix them"]),
+			],
+			{ "Which store?": "whatever you recommend", "What now with the open findings?": "Fix them" },
+		),
+	);
+	expect(read([path]).map((d) => [d.category, d.answer])).toEqual([
+		["scope", "agreed"],
+		["review-accept", "other-option"],
+	]);
+});
+
+/** A Codex rollout asking one question at `at`, answered a second later, forked when `forked` says so. */
+function codexRollout(at: string, forked: boolean): string {
+	const answered = new Date(Date.parse(at) + 1_000).toISOString();
+	const path = join(tempDir(), "rollout.jsonl");
+	writeFileSync(
+		path,
+		lines(
+			{
+				type: "session_meta",
+				timestamp: "2026-11-06T10:00:00.000Z",
+				payload: {
+					id: "s1",
+					cwd: "/w",
+					source: "vscode",
+					originator: "Codex Desktop",
+					...(forked && { forked_from_id: "parent" }),
+				},
+			},
+			{
+				type: "response_item",
+				timestamp: at,
+				payload: {
+					type: "function_call",
+					name: "request_user_input",
+					call_id: "c",
+					arguments: JSON.stringify({
+						questions: [
+							{
+								id: "q",
+								header: "Mode",
+								question: "Which mode?",
+								options: [{ label: "Safe (Recommended)" }],
+							},
+						],
+					}),
+				},
+			},
+			{
+				type: "response_item",
+				timestamp: forked ? at : answered,
+				payload: {
+					type: "function_call_output",
+					call_id: "c",
+					output: '{"answers":{"q":{"answers":["Safe (Recommended)"]}}}',
+				},
+			},
+		),
+	);
+	return path;
+}
+
+test("a forked Codex rollout leaves out the answers it copied from its parent", () => {
+	const codex = { harness: "codex" } as const;
+	expect(read([codexRollout("2026-11-06T10:05:00.000Z", false)], "implementing", codex)).toHaveLength(1);
+	// The fork copies its parent's history stamped with its own first instant.
+	expect(read([codexRollout("2026-11-06T10:00:00.000Z", true)], "implementing", codex)).toEqual([]);
+	expect(read([codexRollout("2026-11-06T10:05:00.000Z", true)], "implementing", codex)).toHaveLength(1);
+});
+
+test("firstSent keeps each decision's PR, load, arm, and rules as first sent, counting prompts per PR", () => {
+	const dir = tempDir();
+	const path = transcript(
+		...asked("q1", "2026-11-06T09:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+	);
+	const first = firstSent(read([path]), dir, true);
+	expect(first[0]).toMatchObject({ number: 7, load: { prompts: 1, waiting: 2 }, rulesVersion: "v1" });
+	expect(first[0]!.actor).toMatchObject({ arm: "A", cohort: "advisor-2026-11" });
+	// Later the session moved to PR #8, whose queue is empty, under a newer quest, and asked again.
+	const later = transcript(
+		...asked("q1", "2026-11-06T09:01:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		...asked("q2", "2026-11-06T10:01:00Z", 1_000, [question("B?", "B", ["y (Recommended)"])], { "B?": "y" }),
+		...asked("q3", "2026-11-06T10:05:00Z", 1_000, [question("C?", "C", ["z (Recommended)"])], { "C?": "z" }),
+	);
+	const moved = askedDecisions({
+		repository: "acme/proj",
+		session: session([later]),
+		record: record("implementing", [8]),
+		pulls: [pull(8, "")],
+		rulesVersion: "v2",
+	});
+	// Read without keeping changes nothing on disk.
+	expect(firstSent(moved, dir, false)[1]).toMatchObject({ number: 8, load: { prompts: 1 } });
+	const resent = firstSent(moved, dir, true);
+	expect(resent.map((d) => [d.number, d.load.prompts, d.load.waiting, d.actor.arm, d.rulesVersion])).toEqual([
+		[7, 1, 2, "A", "v1"],
+		[8, 1, 0, null, "v2"],
+		[8, 2, 0, null, "v2"],
+	]);
+	expect(firstSent(moved, dir, false)).toEqual(resent);
+});
+
+test("withoutText keeps only the category and how the answer compared", () => {
+	const path = transcript(
+		...asked("q", "2026-11-06T09:01:00Z", 1_000, [question("Rotate key sk-1?", "Key", ["Yes (Recommended)"])], {
+			"Rotate key sk-1?": "Yes",
+		}),
+	);
+	const [plain] = withoutText(read([path]));
+	expect(plain).toMatchObject({ title: "scope question", recommended: null, picked: null, answer: "agreed" });
+	expect(parseDecisions({ decisions: [plain!] }).decisions).toHaveLength(1);
 });
 
 test("wilson gives the 95% score interval, none without trials", () => {

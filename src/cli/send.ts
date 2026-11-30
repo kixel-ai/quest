@@ -14,12 +14,13 @@ import {
 	type Finder,
 	type RecordUpload,
 	type Repository,
+	type SessionRecord,
 	parseDecisions,
 	parseUpload,
 } from "../core";
 import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
-import { askedDecisions } from "./decisions";
+import { askedDecisions, firstSent, pruneFirstSent, withoutText } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
 import { KixelQuest, Refused } from "./forge";
@@ -45,7 +46,7 @@ import {
 	unheaded,
 	updatedPulls,
 } from "./usage";
-import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
+import { kixelUrl, loginFor, notSignedIn, requireToken, tokenFor } from "./tokens";
 import { sendTranscripts } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
@@ -626,27 +627,9 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
-			// The rules a session ran under are read as this sender's, since one install runs both.
-			const decisions = [...records].flatMap(([session, record]) =>
-				askedDecisions({ repository: key(repository), session, record, pulls, rulesVersion: version }),
-			);
-			if (decisions.length > 0) {
-				const answer = await postDecisions(deps.fetch, `${url}/decisions`, token, decisions);
-				if (answer.status === 401 || answer.status === 403) {
-					refuseAll(answer.status, key(repository), upload.records.length, upload.breakages.length);
-					break;
-				}
-				// Kixel Quest keeps only the decisions of people who can push to their repository, so a contributor's
-				// are left out every time, said once.
-				if (answer.refused.length > 0) {
-					const left = once(
-						deps.env,
-						`refused-decisions:${url}:${key(repository)}`,
-						`${url} left out ${answer.refused.length} decisions of ${key(repository)}: ${answer.refused[0]}`,
-					);
-					if (left !== null) notes.push(left);
-				}
-			}
+			const decisions = groupDecisions(deps.env, deps.now(), url, key(repository), records, pulls, notes);
+			if (decisions.length > 0)
+				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
 			for (const path of due.forget) rmSync(path, { force: true });
@@ -773,34 +756,109 @@ async function post(
 }
 
 /**
- * POST `decisions` to `endpoint` with `token`, after checking the store's own `parseDecisions` takes them. Returns a
- * refusal of the token, for the caller to drop the queue on, else the decisions the store left out; any other failure
- * throws, so the group's records and decisions are sent again after its backoff.
+ * The decisions the sessions of `records` asked, each with what it was first sent with. The rules a session ran under
+ * are read as this sender's, since one install runs both. A session whose transcript quest cannot read for them is
+ * sent without them and said, as one it cannot split is, so it never holds back its records. Their words stay on this
+ * host unless its person agreed to upload transcripts.
  */
-async function postDecisions(
-	fetch: typeof globalThis.fetch,
+function groupDecisions(
+	env: NodeJS.ProcessEnv,
+	now: number,
+	url: string,
+	repository: string,
+	records: Map<Session, SessionRecord>,
+	pulls: Pull[],
+	notes: string[],
+): DecisionRecord[] {
+	const shared = loginFor(url, env)?.transcripts === true;
+	const dir = join(stateDirectory(env), "decisions");
+	pruneFirstSent(dir, now);
+	return [...records].flatMap(([session, record]) => {
+		try {
+			const asked = firstSent(
+				askedDecisions({ repository, session, record, pulls, rulesVersion: version }),
+				dir,
+				true,
+			);
+			return shared ? asked : withoutText(asked);
+		} catch (error) {
+			notes.push(
+				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			return [];
+		}
+	});
+}
+
+/** The most a decision post carries, under Kixel Quest's 1 MB limit on one. */
+const DECISION_BYTES = 900_000;
+
+/**
+ * POST `decisions` to `endpoint` with `token`, in posts under Kixel Quest's size limit, after checking its own
+ * `parseDecisions` takes them, and return what to say. A failure that may pass, 5xx or 429, throws, so the group's
+ * records and decisions are sent again after its backoff. Any other refusal drops them and is said once per
+ * repository, since decisions never hold back the records already stored or refuse the token those were taken with.
+ */
+async function sendDecisions(
+	deps: Pick<SendDependencies, "env" | "fetch">,
 	endpoint: string,
 	token: string,
+	repository: string,
 	decisions: DecisionRecord[],
-): Promise<{ status: number; refused: string[] }> {
+): Promise<string[]> {
 	try {
 		parseDecisions({ decisions });
 	} catch (error) {
 		throw new Error(`this quest built decisions its own parseDecisions refuses: ${(error as Error).message}`);
 	}
-	const response = await fetch(endpoint, {
-		method: "POST",
-		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-		body: JSON.stringify({ decisions }),
-		redirect: "error",
-	});
-	if (response.status === 401 || response.status === 403) return { status: response.status, refused: [] };
-	if (!response.ok)
-		throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
-	const { refused } = (await response.json()) as { refused?: unknown };
-	if (!Array.isArray(refused) || !refused.every((each) => typeof each === "string"))
-		throw new Error(`${endpoint} answered a decision post without its refused list`);
-	return { status: response.status, refused };
+	const posts: DecisionRecord[][] = [[]];
+	let size = 0;
+	for (const d of decisions) {
+		const bytes = Buffer.byteLength(JSON.stringify(d)) + 1;
+		if (size + bytes > DECISION_BYTES && posts.at(-1)!.length > 0) {
+			posts.push([]);
+			size = 0;
+		}
+		posts.at(-1)!.push(d);
+		size += bytes;
+	}
+	const said = (key: string, notice: string) => {
+		const text = once(deps.env, `${key}:${endpoint}:${repository}`, notice);
+		return text === null ? [] : [text];
+	};
+	const notes: string[] = [];
+	for (const post of posts) {
+		const response = await deps.fetch(endpoint, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ decisions: post }),
+			redirect: "error",
+		});
+		const text = (await response.text()).slice(0, 500);
+		if (response.status >= 500 || response.status === 429)
+			throw new Error(`${endpoint} answered ${response.status}: ${text}`);
+		if (!response.ok)
+			return said(
+				"decisions-refused",
+				`${endpoint} refused ${repository}'s decisions (${response.status}): ${text}`,
+			);
+		let refused: unknown;
+		try {
+			refused = (JSON.parse(text) as { refused?: unknown }).refused;
+		} catch {}
+		if (!Array.isArray(refused) || !refused.every((each) => typeof each === "string"))
+			return said("decisions-answer", `${endpoint} answered a decision post without its refused list: ${text}`);
+		// Kixel Quest keeps only the decisions of people who can push to their repository, so a contributor's are left
+		// out every time.
+		if (refused.length > 0)
+			notes.push(
+				...said(
+					"decisions-left-out",
+					`${endpoint} left out ${refused.length} decisions of ${repository}: ${refused[0]}`,
+				),
+			);
+	}
+	return notes;
 }
 
 /** The longest a failing group waits between tries. */

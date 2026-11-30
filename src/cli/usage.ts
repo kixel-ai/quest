@@ -2,6 +2,7 @@
 // the work went by the PR's own record. token-max reads and prices the sessions, on this host and any SSH host
 // named; quest ties each to a PR by the branches and repositories token-max exports for it.
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import {
 	breakageKey,
 	type BreakageRecord,
@@ -25,7 +26,7 @@ import {
 	WAIT_KINDS,
 } from "../core";
 import { savedAdvice } from "./advise";
-import { type DecisionRow, askedDecisions, decisionRows } from "./decisions";
+import { type DecisionRow, askedDecisions, decisionRows, firstSent } from "./decisions";
 import { version } from "./version";
 import type { Arm } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
@@ -294,6 +295,8 @@ export interface Usage {
 	splits: SplitRow[];
 	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
 	decisions: DecisionRow[];
+	/** The sessions whose transcripts quest could not read for decisions, which `decisions` leaves out. */
+	unreadDecisions: { harness: string; session: string | null; error: string }[];
 	/**
 	 * What the merged PRs in the window name under `## Caused by`, with each culprit as its body records it, wherever
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
@@ -1447,6 +1450,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let incomplete: Session[] = [];
 	let folded: Session[] = dropped;
 	let decisions: DecisionRow[] = [];
+	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
 		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
 		const advised = savedAdvice(top, key(up.github.head), since);
@@ -1477,17 +1481,48 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			else if (!record?.pulls.length) left.push(session);
 		}
 		const reported = narrowed ? attributed : [...attributed, ...left];
+		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
+		// as the sender sends them.
+		const planned = narrowed
+			? []
+			: left.filter((session) => session.host === null && (session.repositories ?? []).includes(key(repository)));
+		const unplaced =
+			planned.length === 0
+				? new Map<Session, SessionRecord>()
+				: sessionRecords({
+						repository: key(repository),
+						sessions,
+						pins: advised.pins,
+						evidence: exported,
+						pulls: all,
+						waits: [],
+						calls: [],
+						emit: new Set(planned),
+						since,
+					});
+		const firstSentDir = join(stateDirectory(process.env), "decisions");
 		decisions = decisionRows(
-			reported.flatMap((session) => {
-				const record = records.get(session);
+			[...attributed, ...planned].flatMap((session) => {
+				const record = records.get(session) ?? unplaced.get(session);
 				if (!record) return [];
-				return askedDecisions({
-					repository: key(repository),
-					session,
-					record,
-					pulls: all,
-					rulesVersion: version,
-				}).filter((d) => Date.parse(d.at) >= since);
+				try {
+					const asked = askedDecisions({
+						repository: key(repository),
+						session,
+						record,
+						pulls: all,
+						rulesVersion: version,
+					});
+					// As the sender first sent them, where it has.
+					return firstSent(asked, firstSentDir, false).filter((d) => Date.parse(d.at) >= since);
+				} catch (error) {
+					unreadDecisions.push({
+						harness: session.harness,
+						session: session.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+					return [];
+				}
 			}),
 		);
 		if (!narrowed) {
@@ -1530,6 +1565,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		online: onlineRows(rows),
 		splits: splitRows(rows),
 		decisions,
+		unreadDecisions,
 		breakages,
 		unattributed,
 		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
@@ -1899,6 +1935,12 @@ export function usageLines(report: Usage): string[] {
 					}`,
 				]),
 			),
+		);
+	if (report.unreadDecisions.length)
+		lines.push(
+			"",
+			`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for decisions, left out above:`,
+			...report.unreadDecisions.map((u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`),
 		);
 	if (report.breakages.length)
 		lines.push(

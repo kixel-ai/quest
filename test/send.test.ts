@@ -1637,8 +1637,9 @@ function decisionsAnswer(deps: SendDependencies, answers: (number | { refused: s
 	return posts;
 }
 
-test("the sender posts each session's asked decisions after its records, retrying a failure with the records", async () => {
+test("the sender posts each session's asked decisions after its records, retrying a 5xx with the records", async () => {
 	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
 	queue(stopped(checkout()), env);
 	const { deps, uploads, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
 	const posts = decisionsAnswer(deps, [503, { refused: [] }]);
@@ -1659,6 +1660,7 @@ test("the sender posts each session's asked decisions after its records, retryin
 					number: 7,
 					session: "s1",
 					index: 1,
+					title: "Store: Which store?",
 					actor: expect.objectContaining({
 						role: "implementing",
 						harness: "claude",
@@ -1676,22 +1678,85 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toEqual([]);
 });
 
-test("decisions the store leaves out are said once, and a refused token drops the queue", async () => {
+test("a host that did not agree to upload transcripts sends no question words or labels", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	const posts = decisionsAnswer(deps, [{ refused: [] }]);
+	await sendPass(deps);
+	expect(posts[0]!.body).toEqual({
+		decisions: [
+			expect.objectContaining({ title: "scope question", recommended: null, picked: null, answer: "agreed" }),
+		],
+	});
+});
+
+test("decisions never hold back records or refuse the token: what they fail on is said once and dropped", async () => {
 	const env = home();
 	const root = checkout();
-	queue(stopped(root), env);
-	const first = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-	decisionsAnswer(first.deps, [{ refused: ["decision acme/proj claude s1#1: only people who can push"] }]);
-	await sendPass(first.deps);
-	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("left out 1 decisions of acme/proj")]);
-	const second = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-	decisionsAnswer(second.deps, [{ refused: ["decision acme/proj claude s1#1: only people who can push"] }]);
-	await sendPass(second.deps);
-	expect(queue(stopped(root), env).notices.join("\n")).not.toContain("left out");
-	const third = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
-	decisionsAnswer(third.deps, [401]);
-	expect(await sendPass(third.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: true },
-	]);
-	expect(pending(env)).toEqual([]);
+	const pass = async (answer: number | { refused: string[] }, files = [askedTranscript()]) => {
+		queue(stopped(root), env);
+		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files })]);
+		decisionsAnswer(deps, [answer]);
+		const sent = await sendPass(deps);
+		expect(sent).toEqual([expect.objectContaining({ records: 1, refused: false })]);
+		expect(pending(env)).toEqual([]);
+		return queue(stopped(root), env).notices.join("\n");
+	};
+	expect(await pass({ refused: ["decision acme/proj claude s1#1: only people who can push"] })).toContain(
+		"left out 1 decisions of acme/proj",
+	);
+	expect(await pass({ refused: ["decision acme/proj claude s1#1: only people who can push"] })).not.toContain(
+		"left out",
+	);
+	expect(await pass(401)).toContain(`${URL_}/decisions refused acme/proj's decisions (401)`);
+	expect(await pass(404)).not.toContain("refused acme/proj's decisions");
+	expect(await pass({ refused: [] }, [transcriptFile('{"type":"user","human"\n')])).toContain(
+		"claude session s1 was sent without its decisions",
+	);
+	// The token still works.
+	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "refused"))).toBe(false);
+});
+
+test("a decision post over Kixel Quest's size limit is split", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	queue(stopped(checkout()), env);
+	const long = "x".repeat(150);
+	const many = Array.from({ length: 6000 }, (_, i) => ({
+		question: `${long} ${i}?`,
+		header: "H",
+		multiSelect: false,
+		options: [{ label: `${long} (Recommended)` }],
+	}));
+	const path = transcriptFile(
+		[
+			{
+				type: "assistant",
+				timestamp: "2026-11-06T10:05:00Z",
+				message: {
+					content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
+				},
+			},
+			{
+				type: "user",
+				timestamp: "2026-11-06T10:06:00Z",
+				cwd: "/w",
+				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }] },
+				toolUseResult: {
+					questions: many,
+					answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
+				},
+			},
+		]
+			.map((line) => JSON.stringify(line))
+			.join("\n") + "\n",
+	);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
+	const posts = decisionsAnswer(deps, [{ refused: [] }]);
+	await sendPass(deps);
+	expect(posts.length).toBeGreaterThan(1);
+	const sizes = posts.map((p) => JSON.stringify(p.body).length);
+	expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
+	expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
 });
