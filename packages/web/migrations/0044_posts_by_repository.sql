@@ -6,10 +6,11 @@ CREATE TABLE posts_by_repository (
 	PRIMARY KEY (repository_id, key)
 ) WITHOUT ROWID;
 
-CREATE TABLE posts_index_owners (
+-- Every repository a post or seed ever placed each session in, so a later post moving it reaches each one that may
+-- still hold it, whichever moves a repository refused.
+CREATE TABLE posts_index_holders (
 	harness TEXT NOT NULL,
 	session TEXT NOT NULL,
-	sender INTEGER NOT NULL,
 	repository_id INTEGER NOT NULL,
-	PRIMARY KEY (harness, session)
+	PRIMARY KEY (harness, session, repository_id)
 ) WITHOUT ROWID;

@@ -201,7 +201,7 @@ const INDEX: raw.Stream = {
 	cursor: INDEXED_AT,
 	tables: [
 		{ name: "posts_by_repository", fresh: true },
-		{ name: "posts_index_owners", fresh: true, seedFrom: "session_records" },
+		{ name: "posts_index_holders", fresh: true, seedFrom: "session_records" },
 	],
 	others: [...SHARED, ...POSTED],
 	async derive(env, entry, shadow, location) {
@@ -219,19 +219,23 @@ const INDEX: raw.Stream = {
 			).bind(part, key, size),
 		);
 		if (entry.kind === UPLOAD) {
-			const ownership = `${shadow}posts_index_owners`;
-			const { sender, parts } = sessionLocations(entry);
-			for (const part of parts) {
+			const holders = `${shadow}posts_index_holders`;
+			// Every repository that ever held a session, whatever its sender, so a move one refused still reaches it.
+			for (const part of sessionLocations(entry).parts) {
 				// This SELECT runs after every preceding entry's changes, and before our changes, in the cursor batch.
 				statements.push(
 					env.DB.prepare(
 						`INSERT INTO ${posts} (repository_id, key, size)
-						SELECT DISTINCT o.repository_id, ?3, ?4 FROM json_each(?1) j JOIN ${ownership} o
-						ON o.harness = j.value ->> 'harness' AND o.session = j.value ->> 'session'
-						WHERE o.sender = ?2 AND o.repository_id <> (j.value ->> 'repository')
+						SELECT DISTINCT h.repository_id, ?2, ?3 FROM json_each(?1) j JOIN ${holders} h
+						ON h.harness = j.value ->> 'harness' AND h.session = j.value ->> 'session'
+						WHERE h.repository_id <> (j.value ->> 'repository')
 						ON CONFLICT (repository_id, key) DO NOTHING`,
-					).bind(part, sender, key, size),
-					keepOwners(env, ownership, part, sender),
+					).bind(part, key, size),
+					env.DB.prepare(
+						`INSERT INTO ${holders} (harness, session, repository_id)
+						SELECT value ->> 'harness', value ->> 'session', value ->> 'repository' FROM json_each(?1)
+						WHERE value ->> 'repository' IS NOT NULL ON CONFLICT DO NOTHING`,
+					).bind(part),
 				);
 			}
 		}
@@ -279,6 +283,11 @@ async function postIndexState(env: Env): Promise<{ cursor: string | null; seeded
 	return { cursor: found?.cursor ?? null, seeded: found?.seeded === 1 };
 }
 
+/** Whether the post index has finished its first backfill. */
+export async function postIndexSeeded(env: Env): Promise<boolean> {
+	return (await postIndexState(env)).seeded;
+}
+
 /** A first-time repository alarm can leave its post initialization to the sweep while the index catches up. */
 export async function postIndexBackfilling(env: Env): Promise<boolean> {
 	const { cursor, seeded } = await postIndexState(env);
@@ -302,34 +311,24 @@ export async function rebuildPostIndex(env: Env, skipped: { key: string; error: 
 
 /**
  * The repository's next indexed keys, with enough of the global cursor to advance over irrelevant keys.
- * After an indexing error the index may have missed a move, so the replay reads that suffix directly.
+ * After an indexing error the index may have missed a move, so the replay reads that suffix directly. A move a
+ * repository refused needs no bound: the index keeps every repository that held a session, so later moves reach them.
  */
-async function indexed(
-	env: Env,
-	db: D1Database,
-	id: number,
-	at: string,
-): Promise<{ objects: raw.Location[]; through: string } | null> {
+async function indexed(env: Env, id: number, at: string): Promise<{ objects: raw.Location[]; through: string } | null> {
 	const page = 128;
-	const [[state, keys], localSkip] = await Promise.all([
-		env.DB.batch<{ key: string; skipped: string | null; size: number }>([
-			env.DB.prepare(
-				`SELECT key, (SELECT min(key) FROM raw_skipped WHERE stream = ?1) AS skipped
-				FROM raw_cursors WHERE stream = ?1`,
-			).bind(INDEXED_AT),
-			env.DB.prepare(
-				"SELECT key, size FROM posts_by_repository WHERE repository_id = ? AND key > ? ORDER BY key LIMIT ?",
-			).bind(id, at, page),
-		]),
-		db.prepare("SELECT min(key) AS key FROM raw_skipped WHERE stream = ?").bind(POSTS.name).first<string>("key"),
+	const [state, keys] = await env.DB.batch<{ key: string; skipped: string | null; size: number }>([
+		env.DB.prepare(
+			`SELECT key, (SELECT min(key) FROM raw_skipped WHERE stream = ?1) AS skipped
+			FROM raw_cursors WHERE stream = ?1`,
+		).bind(INDEXED_AT),
+		env.DB.prepare(
+			"SELECT key, size FROM posts_by_repository WHERE repository_id = ? AND key > ? ORDER BY key LIMIT ?",
+		).bind(id, at, page),
 	]);
 	const cursor = state?.results[0];
 	if (cursor === undefined) return null;
-	// A repository can reject a move the index accepts. Its own skip marker also bounds which keys it trusts.
-	const skipped =
-		cursor.skipped === null || (localSkip !== null && localSkip < cursor.skipped) ? localSkip : cursor.skipped;
 	// The key without its extension sorts immediately before the object it names.
-	const beforeSkip = skipped?.slice(0, -".json".length);
+	const beforeSkip = cursor.skipped?.slice(0, -".json".length);
 	const through = beforeSkip !== undefined && beforeSkip < cursor.key ? beforeSkip : cursor.key;
 	if (through <= at) return null;
 	const objects = (keys?.results ?? []).filter(({ key }) => key <= through);
@@ -379,7 +378,7 @@ export function posted(repositoryId: number, db: D1Database): raw.Stream {
 		tables: POSTED,
 		others: SHARED,
 		db,
-		index: (env, at) => indexed(env, db, repositoryId, at),
+		index: (env, at) => indexed(env, repositoryId, at),
 		async derive(env, entry, shadow) {
 			if (entry.kind === heartbeats.KIND) return { statements: [], unseen: true };
 			if (entry.kind === rounds.KIND) {

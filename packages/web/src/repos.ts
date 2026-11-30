@@ -389,7 +389,12 @@ async function refreshAll(env: Env, ids: number[], now: number): Promise<void> {
  * repository's own sweep reads only what changed. Every one is attempted even when another fails, and any failure
  * fails the sweep.
  */
-export async function sweep(env: Env, now: number, indexed?: Promise<void>): Promise<void> {
+export async function sweep(
+	env: Env,
+	now: number,
+	posts?: { indexed: Promise<void>; backfilling: Promise<boolean> },
+): Promise<void> {
+	const backfilling = await posts?.backfilling;
 	await env.DB.prepare("DELETE FROM deliveries WHERE received_at < ?")
 		.bind(now - DELIVERY_RETENTION)
 		.run();
@@ -422,19 +427,22 @@ export async function sweep(env: Env, now: number, indexed?: Promise<void>): Pro
 		`SELECT id FROM installations WHERE id > 0 UNION SELECT id FROM pending_installations`,
 	).all<{ id: number }>();
 	const ids = new Set([...listed.items.map((i) => i.id), ...results.map((row) => row.id)]);
-	const known = new Set(indexed === undefined ? [] : (await list(env)).map((repo) => repo.id));
 	await settle([...ids].map((id) => installation(env, id).refresh(id, now)));
-	const repositories = await list(env);
-	const reconcile = settle(
-		repositories.map(async (repo) => {
-			// A newly discovered repository's first sweep initializes its views. Avoid scanning an unfinished backfill.
-			if (!known.has(repo.id)) await indexed;
-			await repository(env, repo.id).sweep(now);
+	await settle(
+		(await list(env)).flatMap((repo) => {
+			const object = repository(env, repo.id);
+			// Owed posts read through the index once this sweep's attempt at it settles, failed or not.
+			const replayed = (async () => {
+				await posts?.indexed;
+				await object.replayPosts();
+			})();
+			// During the index's first backfill, a repository already swept reconciles beside it.
+			if (backfilling && repo.indexedAt !== null) return [object.sweep(now), replayed];
+			// Otherwise its owed posts, as governing reviews, derive before its reconcile reads them, and one never swept
+			// first derives its views only past the index.
+			return [replayed, replayed.catch(() => {}).then(() => object.sweep(now))];
 		}),
 	);
-	// Owed posts use the index once it settles, without holding up GitHub reconciliation for existing repositories.
-	await indexed;
-	await Promise.all([reconcile, settle(repositories.map(({ id }) => repository(env, id).replayPosts()))]);
 	if (failures.length > 0) throw new AggregateError(failures, `the sweep failed for ${failures.length} of its reads`);
 }
 

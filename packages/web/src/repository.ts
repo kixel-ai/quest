@@ -670,12 +670,7 @@ export class Repository extends DurableObject<Env> {
 				if (changed && info) await notify(this.env, await viewers(this.env, info.id));
 			}
 		};
-		return this.#ordered(told);
-	}
-
-	/** Runs a repository write in order with reconciliation and removal. */
-	#ordered<T>(op: () => Promise<T>): Promise<T> {
-		const run = this.#tail.then(op, op);
+		const run = this.#tail.then(told, told);
 		this.#tail = run.catch(() => {});
 		return run;
 	}
@@ -1152,10 +1147,9 @@ export class Repository extends DurableObject<Env> {
 					removed = resolve;
 				});
 				try {
-					// The index's task and what follows a batch of run reads wait for this op.
-					await Promise.allSettled(
-						[...this.#running].filter(([task]) => task !== "index" && task !== "ran").map(([, run]) => run.done),
-					);
+					// The index's task, what follows a batch of run reads, and the workflow series wait for this op.
+					const queued = new Set<Task>(["index", "ran", "workflow"]);
+					await Promise.allSettled([...this.#running].filter(([task]) => !queued.has(task)).map(([, run]) => run.done));
 					await this.#drop(id, installationId);
 				} finally {
 					removed();
@@ -1183,6 +1177,8 @@ export class Repository extends DurableObject<Env> {
 	 * the logs once it is indexed anew.
 	 */
 	async #clear(removed: boolean): Promise<void> {
+		// A first derivation a read began outside the ops would otherwise mark the views derived over the cleared tables.
+		await this.#deriving?.catch(() => {});
 		await store.clear(this.ctx.storage, removed, Date.now());
 		this.#shared = new Shared(this.env);
 		this.#cache = new Cache(this.ctx.storage.sql);
@@ -1913,7 +1909,8 @@ export class Repository extends DurableObject<Env> {
 			case "ran":
 				return this.#ran();
 			case "workflow":
-				return this.#ordered(async () => {
+				// Serial, so the series derive from views the logs have caught up.
+				return this.#serial(async () => {
 					const info = await this.ctx.storage.get<Info>("info");
 					if (info) await this.#workflow(info.id);
 				});

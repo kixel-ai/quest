@@ -2467,8 +2467,9 @@ test.each([
 	});
 	const resent = await owedPost(moved, OTHER);
 	await sweep();
+	// Every repository that held the session reads the resend, whichever moves it derived.
 	expect(await sql("SELECT key FROM posts_by_repository WHERE repository_id = ? AND key = ?", EXAMPLE, resent)).toEqual(
-		[],
+		[{ key: resent }],
 	);
 
 	// An older copy stops deriving and the admin means to lose it. The resend now removes the original copy.

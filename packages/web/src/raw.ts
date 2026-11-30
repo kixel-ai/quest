@@ -444,9 +444,11 @@ function rows(
 	const db = dbOf(env, stream);
 	const { table } = seed;
 	const kept = stream.seeded?.(on(env, stream), table, seed.body, to.shadow);
-	const body = kept?.rows ?? seed.body;
-	const columns = Object.keys(body[0] ?? {}).filter((column) => to.has.get(table)?.has(column));
-	if (body.length > 0 && columns.length === 0) throw new Error(`a seed of ${table} holds no column it has`);
+	const held = kept?.rows ?? seed.body;
+	const columns = Object.keys(held[0] ?? {}).filter((column) => to.has.get(table)?.has(column));
+	if (held.length > 0 && columns.length === 0) throw new Error(`a seed of ${table} holds no column it has`);
+	// Only the columns it inserts are bound, as a table seeded from another's rows takes few of them.
+	const body = held.map((row) => Object.fromEntries(columns.map((column) => [column, row[column] ?? null])));
 	const large = new Set(body.filter((row) => !fits(JSON.stringify(row))));
 	return [
 		...chunks(body.filter((row) => !large.has(row))).map((part) =>
