@@ -26,13 +26,10 @@ jobs:
   deploy:
     # First deploy is manual. Enable pushes after verifying production serves a public commit.
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.QUEST_DEPLOY_ENABLED == 'true')
-    # Not the shared private runners, which keep state between jobs and run every queue candidate's checks, so a branch could
-    # leave behind something this job runs with the production token. This runner's group admits only this file at main, so
-    # no branch's code runs on it; it shares no cache with the queue runners, and its container reboots after each job.
-    # The group also admits this workflow when another one calls it, so never add workflow_call. Its runner has Nix.
-    runs-on:
-      group: kixel-quest-deploy
-      labels: kixel-quest-deploy
+    # A fresh GitHub-hosted VM, not the shared private runners, which keep state between jobs and run every queue candidate's
+    # checks, so a branch could leave behind something this job runs with the production token. No self-hosted runner takes
+    # jobs from this public repository.
+    runs-on: ubuntu-latest
     # Only main may deploy to this environment, which holds CLOUDFLARE_API_TOKEN.
     environment: production
     # A deploy that skews waits an hour or more for objects to leave the old version; scripts/deploy.ts gives up first.
@@ -43,6 +40,7 @@ jobs:
           persist-credentials: false
           # packages/web/scripts/deploy.ts checks the commits production runs and the ones between, which a shallow clone lacks.
           fetch-depth: 0
+      - uses: $/.github/actions/setup-nix
       # The merge queue checks the commit. Deploy adds live Durable Object skew checks and smoke tests.
       - run: nix develop --command just deploy
         env:
