@@ -2641,7 +2641,9 @@ naming it opened within that many days of its merge. The escape count uses
 the opening time of a merged fix or an open fix whose author can push to the
 base. A merged fix's attribution comes from its body at merge. A `replaces`
 link adopts a closed fix's opening date. Following a closed fix's claims or
-matching its incident requires its author to have write access. Over the merged
+matching its incident requires its author to have write access. When a merge-time
+body is unavailable, usage lists that fix under `unreadFixes` in JSON and
+omits its claims from escape, breakage, and fix-spend attribution. Over the merged
 PRs come each online
 reviewer's coverage, final heads reviewed, findings per PR reviewed, and
 answers. A hand-back counts only while its draft is open, so a merged PR

@@ -331,6 +331,18 @@ describe("escapes", async () => {
 			await judged([earlier, merged(" (replaces https://github.com/acme/proj/pull/2)")], 30, untrusted),
 		).toMatchObject({ 7: true });
 	});
+
+	test("only checks permissions for claims that could add an escape in a mature window", async () => {
+		const forbidden = async ({ number }: Pull) => {
+			throw new Error(`permission of #${number} is unavailable`);
+		};
+		const late = pull(3, "open", 10, null, fix(1, " (incident a)"));
+		const closedLate = pull(2, "closed", 9, 10, fix(1, " (incident a)"));
+		expect(await judged([late, closedLate], 11, forbidden)).toEqual({ 7: false, 28: null });
+		const closedEarly = pull(2, "closed", 6, 7);
+		const replacement = pull(3, "merged", 10, 11, fix(1, " (replaces https://github.com/acme/proj/pull/2)"));
+		expect(await judged([closedEarly, replacement], 30, forbidden)).toEqual({ 7: true, 28: true });
+	});
 });
 
 describe("PR records", () => {
@@ -763,7 +775,9 @@ describe("usage", () => {
 	});
 
 	/** The fixture repository and its PRs and sessions, with `more` PRs and exported sessions besides. */
-	function setup(more: { pulls?: object[]; sessions?: object[]; edits?: Record<number, object[]> } = {}) {
+	function setup(
+		more: { pulls?: ReturnType<typeof pr>[]; sessions?: object[]; edits?: Record<number, object[]> } = {},
+	) {
 		const dir = tempDir();
 		const root = join(dir, "repo");
 		mkdirSync(root);
@@ -952,8 +966,22 @@ describe("usage", () => {
 		];
 		const requests: string[] = [];
 		const connection = (nodes: object[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
+		const editPage = (number: number, after: boolean) => {
+			const edits =
+				more.edits?.[number] ??
+				(number === 10 ? [{ diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n" }, { diff: null }] : []);
+			// #10 was handed back before `quest ready` dropped its `## Waiting` section.
+			return !after && edits.length > 100
+				? { pageInfo: { hasNextPage: true, endCursor: `edits-${number}` }, nodes: edits.slice(0, 100) }
+				: connection(after ? edits.slice(100) : edits);
+		};
 		// #10's final head got a bot's review with one thread, which the agent fixed.
-		const activity = (number: number) => ({
+		const activity = (number: number, after: boolean) => ({
+			body: pulls.find((pull) => pull.number === number)?.body,
+			lastEditedAt:
+				more.edits?.[number]?.[0] && "editedAt" in more.edits[number][0]
+					? more.edits[number][0].editedAt
+					: null,
 			headRefOid: "b".repeat(40),
 			commits: connection([{ commit: { oid: "b".repeat(40), committedDate: "2026-11-06T14:00:00Z" } }]),
 			reviews: connection(
@@ -993,13 +1021,7 @@ describe("usage", () => {
 					: [],
 			),
 			comments: connection([]),
-			// #10 was handed back as a draft before `quest ready` dropped its `## Waiting` section.
-			userContentEdits: connection(
-				more.edits?.[number] ??
-					(number === 10
-						? [{ diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n" }, { diff: null }]
-						: []),
-			),
+			userContentEdits: editPage(number, after),
 		});
 		const fetch = async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
@@ -1023,9 +1045,18 @@ describe("usage", () => {
 							},
 						},
 					});
+				if (typeof variables.number === "number" && typeof variables.userContentEdits === "string")
+					return json({ data: { repository: { pullRequest: activity(variables.number, true) } } });
 				const numbers = [...query.matchAll(/p(\d+): pullRequest/g)].map((match) => Number(match[1]));
 				return json({
-					data: { repository: Object.fromEntries(numbers.map((number) => [`p${number}`, activity(number)])) },
+					data: {
+						repository: Object.fromEntries(
+							numbers.map((number) => [
+								`p${number}`,
+								activity(number, query.includes(`after: "edits-${number}"`)),
+							]),
+						),
+					},
 				});
 			}
 			if (url.pathname === "/repos/acme/proj")
@@ -1782,7 +1813,7 @@ describe("usage", () => {
 			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6, 13)],
 			edits: {
 				44: [
-					{ editedAt: at(17), diff: cause(43) },
+					...Array.from({ length: 100 }, () => ({ editedAt: at(17), diff: cause(43) })),
 					{ editedAt: at(13), diff: cause(40, 2, 99) },
 				],
 			},
@@ -1819,6 +1850,30 @@ describe("usage", () => {
 		expect(narrowed.pulls.map((pull) => pull.number)).toEqual([40]);
 		expect(narrowed.arms).toEqual([report.arms[0]!]);
 		expect(requests.filter((path) => path.includes("/collaborators/"))).toEqual([]);
+	});
+
+	test("reports a redacted merge-time revision as unavailable without using older or newer claims", async () => {
+		const cause = "## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - regression\n";
+		const editedAt = "2026-11-08T00:00:00Z";
+		const { root, deps } = setup({
+			pulls: [
+				pr(42, "fix/redacted", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
+				pr(43, "fix/unedited", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
+			],
+			edits: {
+				42: [
+					{ editedAt, diff: cause },
+					{ editedAt: "2026-11-06T17:00:00Z", deletedAt: editedAt, diff: null },
+					{ editedAt: "2026-11-06T00:00:00Z", diff: cause },
+				],
+			},
+		});
+		const report = await usage(root, { since: "2026-11-05", pr: 10 }, deps(null));
+		expect(report.unreadFixes).toEqual([42]);
+		expect(report.pulls[0]?.fixedBy).toContain(43);
+		expect(report.pulls[0]?.fixedBy).not.toContain(42);
+		expect(report.breakages.some((item) => item.fix === 42)).toBe(false);
+		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42.");
 	});
 
 	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {
