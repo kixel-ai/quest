@@ -72,6 +72,7 @@ The same Worker serves a Nix binary cache at `nix.kixel.quest` ([`src/nix.ts`](s
 
 CI writes with its GitHub Actions OIDC token, minted with `id-token: write` for the audience `kixel.quest`, so no repository holds a B2 key or a signing key. Only a run of a repository the App is installed on, under an allowed account, on a protected `main` or `v*` tag (the release tags the organizations' shared ruleset lets only admins create or move) and started by `push`, `schedule`, `workflow_dispatch`, or `release`, may write: a public repository to `public-ci` or `public-release`, a private one only to `private`. Each call is a `POST` with `Authorization: Bearer <token>` and a JSON body of at most 1 MiB, its `Content-Length` given:
 
+- `/push/missing` takes `{"cache", "hashes": ["<store path hash>", ...]}`, at most 1000, and answers `{"missing": [...]}`, those whose narinfo no bucket the cache's readers ask holds: `public-ci` both public buckets, `private` all three, and `public-release` only its own, so a release uploads every path it lacks even when `public-ci` holds it. The first bucket holding a path's narinfo decides, and a `nix-public-ci` narinfo counts only while the NAR it names is there too, since the lifecycle can hide a NAR before its narinfo. `public-ci` asks its own bucket first, since `/push/refresh` needs both of its copies, so it re-uploads such a path even when a release holds it. `quest cache push` asks it first, so an unchanged closure uploads nothing.
 - `/push/upload` takes `{"cache", "nars": ["nar/<filehash>.nar.<ext>", ...]}` and answers `{"uploads": {"<nar>": {"url": "<presigned PUT URL>", "headers": {"Content-Encoding": "identity", "x-amz-checksum-sha256": "..."}}}, "expiresAt"}`, each URL good for an hour. `PUT` each NAR to its URL directly, with its headers, since a Worker request caps at 100 MB. The URL is bound to the SHA-256 the key names, so B2 refuses any other bytes (`400 BadDigest`), and a URL can never overwrite a stored NAR with other contents. It is also bound to `Content-Encoding: identity`, so an upload can't store an encoding that reads would undo.
 - `/push/narinfo` takes `{"cache", "narinfos": ["StorePath: ...", ...]}`, as `nix copy` writes them, checks that each one's NAR is in the same bucket at its `FileSize` and with the checksum B2 verified on upload (in `public-ci`, one uploaded over an hour ago is copied onto itself first, so the lifecycle never drops a NAR long before its narinfo) and that no bucket its readers ask already names other contents for its path (for `public-release`, only `public-release`, so a release keeps its own build of a path `public-ci` holds), then signs and stores each. Any `Sig` sent is dropped. A `409` stores nothing and names the NARs to upload (`missing`) or the paths to drop, since the first build of a path stays the one served (`conflicts`). A storage failure while storing (`500`) may leave some stored: send the same batch again.
 - `/push/refresh` takes `{"hashes": ["<store path hash>", ...]}`, at most 1000, naming the paths a public repository's build reused, and copies each one's NAR, then its narinfo, onto themselves in `nix-public-ci`, which B2 stores as a new upload, so the lifecycle keeps them another 30 days. It answers `{"hashes": {"<hash>": "refreshed" | "release"}}`, `release` for a path only `nix-public-release` holds, which never expires. A `409` names each path held in neither bucket, or whose `nix-public-ci` copies did not both succeed, even if a release also holds it (`missing`): push those anew. A private repository's push refreshes nothing, since `nix-private` keeps every path.
@@ -154,6 +155,12 @@ Worker and applying D1 migrations.
 
    A skew finding or incompatible surface blocks the handoff. Repeat the
    verification if production or the tip of `main` changes before dispatch.
+
+   In the serving checkout's `src/tokens.ts`, trace `Tokens.fresh` through
+   the membership reader to the `org_memberships` update. An older access
+   refresh has the same RPC signature. If the serving class lacks
+   `reviewMembership`, keep the optional binding and the catch that turns an
+   RPC rejection into a retryable 503 for the review uploader.
 3. Set `DEPLOY_BASELINE_VERSION` and `DEPLOY_BASELINE_COMMIT` in the public
    repository's protected `production` environment to the verified Cloudflare
    version ID and full public commit SHA. Dispatch `deploy.yml` on `main`.
@@ -167,6 +174,10 @@ Worker and applying D1 migrations.
    can open the factory. Clear the baseline environment variables and set
    the repository variable `QUEST_DEPLOY_ENABLED=true` for subsequent pushes.
 
-After the first deploy, rerun `quest review` on any open PR whose existing
-review still needs to govern unattended merges. Earlier reviews remain in
-telemetry.
+5. Before rerunning reviews, verify that every live version serves
+   `Tokens.reviewMembership`. For a version without the RPC, wait until it
+   has stopped serving for at least an hour and Durable Object analytics
+   show no invocations for that version in the last 15 minutes. These are
+   the live-version checks in [the deploy script](scripts/deploy.ts). Then
+   rerun `quest review` on any open PR whose existing review still needs to
+   govern unattended merges. Earlier reviews remain in telemetry.

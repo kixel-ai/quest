@@ -489,9 +489,11 @@ test.if(posix)("quest run runs a fixture repository's quest.toml end to end", as
 	expect(readFileSync(join(report, "test", "junit.xml"), "utf8")).toBe("<testsuites/>\n");
 });
 
+/** The public key of Kixel Quest's cache. */
+const KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
+
 /** A flake.nix that substitutes from Kixel Quest's cache. */
-const CACHED_FLAKE =
-	'{\n  nixConfig = {\n    extra-substituters = [ "https://nix.kixel.quest" ];\n  };\n  outputs = _: { };\n}\n';
+const CACHED_FLAKE = `{\n  nixConfig = {\n    extra-substituters = [ "https://nix.kixel.quest" ];\n    extra-trusted-public-keys = [ "${KEY}" ];\n  };\n  outputs = _: { };\n}\n`;
 
 test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's cache in nixConfig", () => {
 	const problems = (flake: string | null) =>
@@ -501,6 +503,9 @@ test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's 
 		});
 	const missing = [
 		"quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in extra-substituters",
+	];
+	const untrusted = [
+		`quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${KEY} in extra-trusted-public-keys`,
 	];
 	// Even a manifest whose every task sets nix = false opts into Kixel Quest, which needs Nix.
 	expect(problems(null)).toEqual([
@@ -523,7 +528,36 @@ test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's 
 		// A `with` whose `;` is inside a bracket, before it.
 		'{ outputs = p: { devShells.x = with p; mkShell { }; }; nixConfig.extra-substituters = [ "https://nix.kixel.quest" ]; }',
 	])
-		expect(problems(flake), flake).toEqual([]);
+		// Each lists the cache, and none trusts its key.
+		expect(problems(flake), flake).toEqual(untrusted);
+	const listed = 'nixConfig.extra-substituters = [ "https://nix.kixel.quest" ];';
+	for (const keys of [
+		`nixConfig.trusted-public-keys = [ "cache.nixos.org-1:x" "${KEY}" ];`,
+		`nixConfig = { "extra-trusted-public-keys" = "cache.nixos.org-1:x ${KEY}"; };`,
+	])
+		expect(problems(`{ ${listed} ${keys} }`), keys).toEqual([]);
+	for (const keys of [
+		`# nixConfig.extra-trusted-public-keys = [ "${KEY}" ];`,
+		'nixConfig.extra-trusted-public-keys = [ "nix.kixel.quest-1:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];',
+		`outputs = _: { nixConfig.extra-trusted-public-keys = [ "${KEY}" ]; };`,
+		`nixConfig.extra-substituters2 = [ "${KEY}" ];`,
+	])
+		expect(problems(`{ ${listed} ${keys} }`), keys).toEqual(untrusted);
+	// Nix applies the base setting after extra-<setting>, replacing what it added.
+	expect(
+		problems(
+			`{ ${listed} nixConfig.extra-trusted-public-keys = [ "${KEY}" ]; nixConfig.trusted-public-keys = [ "cache.nixos.org-1:x" ]; }`,
+		),
+	).toEqual([
+		`quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${KEY} in trusted-public-keys`,
+	]);
+	expect(
+		problems(
+			'{ nixConfig = { substituters = [ "https://cache.nixos.org" ]; extra-substituters = [ "https://nix.kixel.quest" ]; }; }',
+		),
+	).toEqual([
+		"quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in substituters",
+	]);
 	for (const flake of [
 		"{ outputs = _: { }; }",
 		'{\n  # nixConfig.extra-substituters = [ "https://nix.kixel.quest" ];\n}',

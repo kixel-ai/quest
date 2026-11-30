@@ -469,9 +469,15 @@ test("while GitHub cannot say, the membership last read stands for a bounded tim
 	const unknown = await ask("moq-dev/closed", token("member"));
 	expect(unknown.status).toBe(503);
 	expect(unknown.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	const visitor = browser("member");
+	const page = await visitor.fetch("/");
+	expect(page.status).toBe(503);
+	expect(page.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	expect(page.headers.get("Set-Cookie")).toBeNull();
 	// GitHub answering again restores it.
 	github.installationsDown = false;
 	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + auth.ACCESS_RETRY + 2);
+	expect((await visitor.fetch("/")).status).toBe(200);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
 });
 
@@ -844,7 +850,12 @@ describe("outside collaborators", () => {
 		github.memberships.set("moq-dev/member", "none");
 		vi.setSystemTime(NOW + auth.ACCESS_AGE + auth.ACCESS_RETRY + 2);
 		expect((await ask("moq-dev/closed", token("member"))).status).not.toBe(200);
-		expect((await browser("member").fetch("/list?kind=quest&state=waiting&repo=moq-dev/closed")).status).toBe(302);
+		// Whether an invitation stands for them is in doubt until their grants are listed, then they sign in again.
+		const page = () => browser("member").fetch("/list?kind=quest&state=waiting&repo=moq-dev/closed");
+		expect((await page()).status).toBe(503);
+		github.grantsDown = false;
+		vi.setSystemTime(NOW + auth.ACCESS_AGE + 2 * auth.ACCESS_RETRY + 3);
+		expect((await page()).status).toBe(302);
 	});
 
 	test("a step that writes or maintains never stands on a fresh read grant beside a stale membership", async () => {

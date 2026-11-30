@@ -334,7 +334,6 @@ test("a repository indexed anew drops what its object kept from a removal that n
 		name: `r${id}`,
 		defaultBranch: "main",
 		private: false,
-		generation: -1,
 	};
 	await object.track(info);
 	expect(await rows(id, "SELECT path FROM quests")).toEqual([]);

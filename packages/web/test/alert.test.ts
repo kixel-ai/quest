@@ -206,7 +206,7 @@ test("an alarm the overload fails uncaught pages", async () => {
 	const repository = env.REPOSITORY.get(env.REPOSITORY.idFromName("1"));
 	await runInDurableObject(repository, async (instance: Repository, state) => {
 		const info = { id: 1, installationId: 1, owner: "acme", name: "widgets", defaultBranch: "main", private: false };
-		await state.storage.put({ info: { ...info, generation: 0 }, "due:index": NOW });
+		await state.storage.put({ info, "due:index": NOW });
 		overload();
 		await expect(instance.alarm()).rejects.toThrow("D1 DB is overloaded");
 	});

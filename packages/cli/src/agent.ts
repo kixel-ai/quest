@@ -781,9 +781,54 @@ export async function stopAll(root: string, deps: AgentDependencies): Promise<vo
 	let stopped = false;
 	for (const record of records(dir)) stopped = (await stopRecord(record, deps)) || stopped;
 	stopped = (await stopRuns(dir, undefined, deps)) || stopped;
+	await waitersRead(dir);
 	rmSync(dir, { recursive: true, force: true });
 	if (!stopped) deps.stdout("no agent running\n");
 }
+
+/**
+ * Wait until no live `quest agent wait` still follows a run in `dir`, so each reads the outcome before the run is
+ * deleted. A wait polls, so it can be a poll behind the exit; one stuck longer than the stop grace loses the run.
+ */
+async function waitersRead(dir: string): Promise<void> {
+	const deadline = Date.now() + STOP_GRACE_MS;
+	const following = (path: string) => {
+		try {
+			const waiter = load<Runner>(path);
+			return (
+				waiter !== undefined &&
+				alive(waiter.pid) &&
+				(waiter.start === undefined || processStart(waiter.pid) === waiter.start)
+			);
+		} catch (error) {
+			// Windows can fail a read of a file its wait is removing; one gone since has finished.
+			if (existsSync(path)) throw error;
+			return false;
+		}
+	};
+	// A launch may retire a run between the listing and the check, carrying its waiters along, so both names count.
+	const followed = (run: string) =>
+		[run, `${run}${RETIRED}`].some((path) =>
+			entries(path).some(
+				(name) => name.startsWith(WAITER) && name.endsWith(".json") && following(join(path, name)),
+			),
+		);
+	const listed = () => [...runs(dir), ...runs(dir, undefined, true).map((run) => run.slice(0, -RETIRED.length))];
+	while (listed().some(followed) && Date.now() < deadline) await sleep(POLL_MS);
+}
+
+/** The names in `dir`, or none once it is gone. */
+function entries(dir: string): string[] {
+	try {
+		return readdirSync(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+/** The prefix of the file each `quest agent wait` keeps in the run it follows, naming its process. */
+const WAITER = "wait.";
 
 /** What a detached run reads: the launch, its prompt or message, the session it resumes, and when it was started. */
 interface Turn {
@@ -1086,24 +1131,41 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 	// A runner is checked against its start time when the wait first sees it, as start hands the run from itself
 	// to the detached process; polling then reads only whether its pid lives.
 	let bound: { runner: Runner; live: boolean } | undefined;
-	for (;;) {
-		const code = exit();
-		if (code !== undefined) return report(code);
-		const current = attempt("runner", (path) => ({ runner: json<Runner>(path), path }));
-		if (current !== undefined && current.runner.pid !== bound?.runner.pid)
-			bound = { runner: current.runner, live: lives(current.runner, current.path) };
-		const running =
-			bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
-		if (!running) {
-			const ended = exit();
-			if (ended !== undefined) return report(ended);
-			// Start may have handed the run to the detached runner since the read, or a stop may still be recording
-			// the outcome of a runner it killed: either way the turn is not lost yet.
-			const latest = attempt("runner", json<Runner>);
-			const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
-			const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
-			if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
+	// Registers this wait, so `stop --all` deletes the run only once the wait has read its outcome.
+	const waiter = `${WAITER}${randomUUID()}.json`;
+	attempt(waiter, (path) => save(path, runnerOf(process.pid)));
+	try {
+		return await follow();
+	} finally {
+		for (const run of [found, `${found}${RETIRED}`]) {
+			try {
+				rmSync(join(run, waiter), { force: true });
+			} catch (error) {
+				// Windows refuses to remove a file `stop --all` is reading; it then sees this process gone instead.
+				if (!["EPERM", "EBUSY", "EFAULT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+			}
 		}
-		await sleep(POLL_MS);
+	}
+	async function follow(): Promise<number> {
+		for (;;) {
+			const code = exit();
+			if (code !== undefined) return report(code);
+			const current = attempt("runner", (path) => ({ runner: json<Runner>(path), path }));
+			if (current !== undefined && current.runner.pid !== bound?.runner.pid)
+				bound = { runner: current.runner, live: lives(current.runner, current.path) };
+			const running =
+				bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
+			if (!running) {
+				const ended = exit();
+				if (ended !== undefined) return report(ended);
+				// Start may have handed the run to the detached runner since the read, or a stop may still be recording
+				// the outcome of a runner it killed: either way the turn is not lost yet.
+				const latest = attempt("runner", json<Runner>);
+				const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
+				const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
+				if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
+			}
+			await sleep(POLL_MS);
+		}
 	}
 }

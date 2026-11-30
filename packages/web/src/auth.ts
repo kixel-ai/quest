@@ -208,7 +208,8 @@ export async function startSession(env: Env, githubId: number, now: number): Pro
 
 /**
  * The person a session cookie belongs to, while they still hold a token that can be refreshed, with their membership
- * read again first when it is stale; null once they belong to no allowed account and hold no grant.
+ * read again first when it is stale. Someone confirmed to hold no membership or grant returns null, and one still in
+ * doubt throws Unknown.
  */
 export async function sessionPerson(env: Env, cookie: string, now: number): Promise<Person | null> {
 	const find = async () =>
@@ -223,8 +224,12 @@ export async function sessionPerson(env: Env, cookie: string, now: number): Prom
 	const row = await find();
 	if (!row) return null;
 	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile.
-	if ((await current(env, row.github_id, row.read_at, now)) && !(await find())) return null;
-	return person(env, row.github_id);
+	const checked = (await current(env, row.github_id, row.read_at, now)) ? await find() : row;
+	if (!checked) return null;
+	const found = await person(env, checked.github_id);
+	// Neither a membership nor a grant on record, with no full read of both since ACCESS_AGE, is not yet a refusal.
+	if (!found && (checked.read_at === null || checked.read_at <= now - ACCESS_AGE)) throw new Unknown();
+	return found;
 }
 
 /** The statement ending every session of the person, for a batch that ends what else they hold with it. */
@@ -405,9 +410,7 @@ export function expire(env: Env, githubId: number, now: number): D1PreparedState
 }
 
 /**
- * What a request meets when whether its person belongs to an allowed account is not known, as GitHub could not say and
- * nothing was read in time: to be answered 503 with `Retry-After`, never 401, which `quest` takes to mean its token is
- * no one's and stops sending.
+ * Membership could not be confirmed in time. A 503 with `Retry-After` lets the caller try again with the same credentials.
  */
 export class Unknown extends Error {
 	constructor(readonly retryAfter: number = ACCESS_RETRY / 1000) {

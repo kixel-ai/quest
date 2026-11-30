@@ -158,12 +158,6 @@ export class Installation extends DurableObject<Env> {
 			await forget(this.env, installationId, client.token);
 			reached = await listing(await installationClient(this.env, installationId, now));
 		}
-		const { results: generations } = await this.env.DB.prepare(
-			"SELECT id, generation FROM repositories WHERE installation_id = ?",
-		)
-			.bind(installationId)
-			.all<{ id: number; generation: number }>();
-		const generation = new Map(generations.map((row) => [row.id, row.generation]));
 		const ids = new Set(reached.map((repo) => repo.id));
 		for (const id of await this.#indexed(installationId))
 			if (!ids.has(id)) await repository(this.env, id).remove(id, installationId);
@@ -175,16 +169,15 @@ export class Installation extends DurableObject<Env> {
 			.bind(installationId, JSON.stringify([...ids]))
 			.run();
 		for (const repo of reached) {
-			const info: Info = {
+			const info = {
 				id: repo.id,
 				installationId,
 				owner: repo.owner.login,
 				name: repo.name,
 				defaultBranch: repo.default_branch,
 				private: repo.private,
-				// An unindexed one, as the previous deploy's objects read -1.
-				generation: generation.get(repo.id) ?? -1,
-			};
+				generation: -1,
+			} satisfies Info;
 			await repository(this.env, repo.id).track(info);
 		}
 		return true;
