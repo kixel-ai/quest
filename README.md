@@ -621,6 +621,7 @@ review stale commented kixelated 2026-10-16T06:14:04Z https://github.com/kixel-a
 review current commented chatgpt-codex-connector 2026-10-16T17:57:16Z https://github.com/kixel-ai/quest/pull/128#pullrequestreview-5551703054
 thread PRRT_kwDOUhuoys6tUUV2 current chatgpt-codex-connector https://github.com/kixel-ai/quest/pull/128#discussion_r4297708263 packages/cli/src/gate.ts:115
 hold quest:active LE_example 2026-10-16T17:57:16.000Z https://api.github.com/repos/kixel-ai/quest/issues/events/123456 1 hour ago
+short-url https://kixel.quest/quest/128
 ```
 
 Each line starts with its record type; any free text, a check name or a path,
@@ -647,6 +648,7 @@ comes last, and a missing value prints as `-`:
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
 | `duplicate` | For an open PR, each quest it adds that another open PR also adds, at the same path or under the same title compared without its size, case, or spacing: the quest's path, the other PR's URL, and the other quest's path. A follow-up another PR already owns is dropped, or moved into that PR's quest, before a pick asks about it. |
+| `short-url` | The Kixel Quest brief, when the repository has a published slug. |
 
 The node ID is what GraphQL's `addPullRequestReviewThreadReply` and
 `resolveReviewThread` take. Neutral and skipped checks pass. Only each check's
@@ -724,6 +726,11 @@ quota Kixel Quest spares, and a command run with it while the host is signed in
 says so on stderr.
 `QUEST_KIXEL_URL` names another Kixel Quest, such as one running locally, which
 `quest login` signs in to separately.
+
+When Kixel Quest assigns a repository slug, the plain output of `quest status`
+and `quest pr view` includes a `short-url` line. The link opens a PR brief, and
+its `.md` and `.json` variants accept the Bearer token from `quest login`. See
+[the short-link guide](https://kixel.quest/llms.txt) for quest and prompt URLs.
 
 A read that must not lag the index, such as `quest pr view`, `quest pr list`,
 or the open-PR checks of `quest start`, goes to Kixel Quest's `pulls`, `files`,
@@ -1706,13 +1713,16 @@ manifest straight from a git tree.
 A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
 `quest check` also requires a regular root `flake.nix`, even when every task
 sets `nix = false`, whose `nixConfig` substitutes from Kixel Quest's binary
-cache. Nix reads `nixConfig` only from the top of `flake.nix`,
-and asks before using it unless the user trusts flake configuration
-(`accept-flake-config = true`):
+cache and trusts the key that signs it. Nix reads `nixConfig` only from the
+top of `flake.nix`, and asks before using it unless the user trusts flake
+configuration (`accept-flake-config = true`). A `substituters` or
+`trusted-public-keys` setting replaces what its `extra-` form adds, so when
+`nixConfig` sets one, the cache or key must be listed there:
 
 ```nix
 nixConfig = {
   extra-substituters = [ "https://nix.kixel.quest" ];
+  extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];
 };
 ```
 
@@ -1831,6 +1841,42 @@ holds it, and `quest run` refuses a directory another user owns or can write.
 A host's merge queue keeps its passes under its runner's own user, and runs
 `--no-cache` when that user also runs code no one reviewed.
 
+### Publish to the Nix cache
+
+`quest cache push` builds the flake outputs `[repo] cache` lists, each named
+without its system (`devShells.default` builds
+`devShells.<system>.default`, through `nix develop --profile` so the closure
+holds everything the dev shell needs), and publishes every path of their
+closures that `nix.kixel.quest` lacks. It holds no storage key and no signing
+key: each request carries the job's GitHub Actions OIDC token for the audience
+`kixel.quest`, each NAR goes straight to storage through a URL Kixel Quest
+presigns, and Kixel Quest signs each narinfo.
+
+```yaml
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token quest cache push authenticates with
+    steps:
+      - uses: actions/checkout@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
+      - run: nix develop --command quest cache push
+```
+
+Kixel Quest picks the cache from the token, and refuses every other run:
+
+- a public repository's protected `main` run writes the CI cache, which drops a
+  path 30 days after its last push, so each push also keeps every path it
+  reused another 30 days, and fails if the cache no longer holds one;
+- its protected `v*` tag run writes the release cache, which keeps every path,
+  uploading each one the release lacks even when the CI cache holds it;
+- a private repository's run writes only the private cache.
+
+A request Kixel Quest answers `500`, or an upload storage answers `500` or
+`503`, is sent again at most twice; any other failure fails the push at once.
+
 ### Shared GitHub Actions
 
 Linux tasks run on the repository's own hosts. For what those cannot run yet,
@@ -1905,6 +1951,10 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   are the ones the shell was built from, so `quest run` and `quest fmt` run
   there without entering the shell again, and a shell entered from another
   checkout names none. It checks them only as the shell is entered.
+  Last, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
+  the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
+  bare `cargo` compiles through mbx; without
+  mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
 - `formatter`, the same `treefmt`, which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
@@ -1912,7 +1962,16 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   it.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
-shells and outputs.
+shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
+hook last:
+
+```nix
+pkgs.mkShell {
+  shellHook = ''
+    # The shell's own setup.
+  '' + quest.lib.mbxShellHook;
+}
+```
 
 `treefmt-nix` builds `treefmt` inside Quest's flake, so `fmt` takes any of its
 [`programs`](https://github.com/numtide/treefmt-nix) and `settings` with no
@@ -2680,7 +2739,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 - `role` is classifying when `quest review` ran it as the
   [risk classifier](#risk-tiers) or an earlier PR's `## Review` record names it
   so, reviewing when it ran it as a reviewer, such a record names it so, or
-  Codex marks it a review, advising when `quest advise` ran it, else the one the first quest skill it ran gives: planning
+  Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
@@ -2688,7 +2747,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   `/quest-finish`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
-  branch is planning; and the rest are implementing when their first request
+  branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
   came before the PR opened, else iterating.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait` with the first activity it
@@ -2958,9 +3017,9 @@ pruned dependencies when the next turn needs them. Claude continues to run
 directly in the supplied checkout. Codex desktop threads use the desktop app's
 native archival instead.
 
-Start and resume first wait until the host can carry one more agent, before
-claiming the worktree, and a coordinator runs `quest agent admit` before it
-starts or resumes a sub-agent of its own. The host has room while its memory
+A queued turn first waits until the host can carry one more agent, before
+claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
+sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while its memory
 would admit a gated command at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
@@ -2987,7 +3046,7 @@ login rather than the session's. `--permission-mode` is Claude Code's
 permission mode, or Codex's sandbox mode; the agent cannot prompt. Each
 repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
-deletes after stopping them.
+deletes after stopping them and letting each running `quest agent wait` report its turn.
 
 The turn runs in a detached `quest` process, so it outlives the command that
 started it: a harness ends a background command after a fixed time, such as
@@ -3224,6 +3283,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 
 | Skill | What it does |
 | --- | --- |
+| `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
 | `quest-import` | Bring open GitHub issues into the planning conversation. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |

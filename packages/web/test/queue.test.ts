@@ -297,19 +297,6 @@ test("the repository's one alarm runs the queue's pass and the index's read each
 	await runDurableObjectAlarm(object(env, REPO));
 	expect(await due()).toMatchObject({ index: undefined, queue: undefined, marked: false });
 	expect(await read()).toBe(now);
-
-	// An alarm set before each task kept its own time is the index's once the object restarts, and reads the marks, as
-	// every alarm did then.
-	await deliver("pull_request", { action: "edited", pull_request: { number: 1 } });
-	await runInDurableObject(object(env, REPO), async (_, state) => {
-		for (const key of (await state.storage.list({ prefix: "due:" })).keys()) await state.storage.delete(key);
-		await state.storage.setAlarm(now + 20_000);
-	});
-	await expect(runInDurableObject(object(env, REPO), (_, state) => state.abort("restart"))).rejects.toThrow();
-	expect(await due()).toEqual({ alarm: now + 20_000, index: now + 20_000, queue: undefined, marked: true });
-	vi.setSystemTime(now + 20_000);
-	await runDurableObjectAlarm(object(env, REPO));
-	expect(await due()).toMatchObject({ index: undefined, marked: false });
 });
 
 test("a pass whose time comes while another base's pass runs starts at once, in the same alarm", async () => {

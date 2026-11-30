@@ -141,11 +141,6 @@ export class Queue extends DurableObject<Env> {
 	}
 }
 
-/** The object base `base` of repository `repositoryId` ran its queue in before it moved into the repository's. */
-export function retired(env: Env, repositoryId: number, base: string) {
-	return env.QUEUE.get(env.QUEUE.idFromName(`${repositoryId}:${base}`));
-}
-
 /** The repository a pass works on, as its object holds it. */
 export interface Repo {
 	id: number;

@@ -11,7 +11,7 @@ import { ROLES } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
-import { queuedMs } from "../src/forge";
+import { queuedMs, stream } from "../src/forge";
 import worker from "../src/index";
 import { installationClient } from "../src/installation";
 import * as raw from "../src/raw";
@@ -34,7 +34,7 @@ import {
 	dbFor,
 	dropViews,
 	expectRebuilt,
-	intoD1,
+	intoSeeds,
 	resetRaw,
 	stored,
 	VIEWS,
@@ -171,21 +171,9 @@ beforeEach(async () => {
 			"sessions",
 			"tokens",
 			"record_tokens",
-			"session_records",
 			"session_owners",
-			"session_pulls",
-			"session_models",
-			"session_times",
 			"heartbeats",
 			"heartbeat_sessions",
-			"breakages",
-			"closed_pulls",
-			"runs",
-			"judged_runs",
-			"run_pulls",
-			"review_rounds",
-			"review_findings",
-			"review_runs",
 			"own_stretches",
 			"people",
 			"app",
@@ -219,7 +207,6 @@ beforeEach(async () => {
 	// Signing in reads which repositories each can read.
 	for (const login of ["alice", "bob"]) await new Browser().signIn(github, login);
 	// The setup's own daily quest counts, so each test's log holds only the reads it makes (test/trends.test.ts logs them).
-	await env.DB.prepare("DELETE FROM quest_days").run();
 	await resetRaw();
 });
 
@@ -513,21 +500,21 @@ test("each PR's, model's, and repository's totals equal the sums of the sessions
 		{ id: 22, pulls: [], ms: attempts(), linked: false, event: "push" },
 	];
 	const head = (run: { id: number }) => (run.id === 22 ? "h11" : `h${run.id}`);
-	await env.DB.batch(
+	await index().batch(
 		runs.flatMap((run) => [
 			...run.ms.map((ms, i) =>
-				env.DB.prepare(
-					`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion,
+				index()
+					.prepare(
+						`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion,
 						started_at, runner_ms, jobs, on_default) VALUES (?, ?, ?, 'check', ?, NULL, ?, 'success', ?, ?, '[]', 0)`,
-				).bind(EXAMPLE, run.id, i + 1, run.event, head(run), NOW, ms),
+					)
+					.bind(EXAMPLE, run.id, i + 1, run.event, head(run), NOW, ms),
 			),
 			...(run.linked
 				? run.pulls.map((n) =>
-						env.DB.prepare("INSERT INTO run_pulls (repository_id, id, number) VALUES (?, ?, ?)").bind(
-							EXAMPLE,
-							run.id,
-							n,
-						),
+						index()
+							.prepare("INSERT INTO run_pulls (repository_id, id, number) VALUES (?, ?, ?)")
+							.bind(EXAMPLE, run.id, n),
 					)
 				: []),
 		]),
@@ -857,13 +844,13 @@ test("a revert read before its culprit closed, and the first red run of a break,
 	// It writes closed PRs and runs itself, after the repository's log began.
 	behindTheLog();
 	const sha = (n: number) => String(n % 10).repeat(39) + String(Math.floor(n / 10));
-	const insert = env.DB.prepare(
+	const insert = index().prepare(
 		`INSERT INTO closed_pulls (repository_id, number, title, url, author, base, head_ref, quest, created_at, closed_at,
 			merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits, head_sha)
 		VALUES (?1, ?2, 't', 'https://github.com/moq-dev/before-transfer/pull/' || ?2, NULL, 'main', 'b', NULL, ?3, ?4, ?4, ?5,
 			'low', 'r', 'S', '[]', 0, '[]', ?6, 'h')`,
 	);
-	const run = env.DB.prepare(
+	const run = index().prepare(
 		`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
 			runner_ms, jobs, on_default) VALUES (?, ?, ?, ?, 'push', 'main', ?, ?, ?, 0, '[]', 1)`,
 	);
@@ -898,7 +885,7 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["ci", 27, "failure"],
 		["ci", 28, "failure"],
 	];
-	await env.DB.batch([
+	await index().batch([
 		// PR 5 reverts PR 6's merge by commit and closed first.
 		insert.bind(EXAMPLE, 5, NOW, NOW + 2, sha(5), JSON.stringify([sha(6)])),
 		insert.bind(EXAMPLE, 6, NOW, NOW + 1, sha(6), "[]"),
@@ -1491,15 +1478,22 @@ test("the daily pass finds a run that GitHub's 1,000-run search cap leaves out o
 	repo.runs.push({ id: 1, sha: "e".repeat(40), status: "completed", started: at(-24 * 60), jobs: [job(-60, -50)] });
 	const held = Array.from({ length: 1200 }, (_, i) => i + 2);
 	for (const id of held) repo.runs.push({ id, sha: "f".repeat(40), status: "completed", started: at(-24 * 60 + id) });
-	await env.DB.batch(
-		held.flatMap((id) => [
-			env.DB.prepare(
-				`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
+	// It writes runs itself, after the repository's log began.
+	behindTheLog();
+	await index().batch(
+		held.map((id) =>
+			index()
+				.prepare(
+					`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
 					runner_ms, jobs, on_default) VALUES (?, ?, 1, 'check', 'pull_request', NULL, ?, 'success', 0, 0, '[]', 0)`,
-			).bind(EXAMPLE, id, "f".repeat(40)),
-			env.DB.prepare("INSERT INTO judged_runs (repository_id, id, attempt) VALUES (?, ?, 1)").bind(EXAMPLE, id),
-		]),
+				)
+				.bind(EXAMPLE, id, "f".repeat(40)),
+		),
 	);
+	await index()
+		.prepare("INSERT INTO judged_runs (repository_id, id, attempt) SELECT ?, value, 1 FROM json_each(?)")
+		.bind(EXAMPLE, JSON.stringify(held))
+		.run();
 	vi.setSystemTime(NOW + 24 * 60 * 60 * 1000);
 	await sweep();
 	expect(await sql("SELECT id, runner_ms FROM runs WHERE id = 1")).toEqual([{ id: 1, runner_ms: 10 * 60_000 }]);
@@ -1703,8 +1697,7 @@ test("one command rebuilds every dropped view to the same rows and the same fact
 	// Rows from before the raw store, which only the rebuild's seed can keep.
 	await send(alice, { records: [session("old", { pulls: [2] })], breakages: [] });
 	await merge(2);
-	await intoD1(EXAMPLE);
-	await resetRaw();
+	await intoSeeds(EXAMPLE);
 
 	await merge(3);
 	const repo = github.repos.get(EXAMPLE);
@@ -2361,30 +2354,22 @@ test("an upload in the log for another person's session leaves every row of that
 	expect(await viewRows()).toEqual(rows);
 });
 
-test("rows from before the raw store too large to bind as JSON are derived again whole, a seed holding few", async () => {
-	// Escaping doubles every quote, so each row D1 holds is over the 2 MB a bound value takes as JSON.
+test("rows from before the raw store too large to bind as JSON are derived again whole from their seed", async () => {
+	// Escaping doubles every quote, so each row is over the 2 MB a bound value takes as JSON.
 	const record = '"'.repeat(1_100_000);
-	for (const name of ["large-0", "large-1", "small"])
-		await env.DB.prepare(
-			`INSERT INTO session_records (harness, session, repository_id, sender, role, cost, complete, started_at, ended_at,
-				pulls, record, received_at) VALUES ('claude', ?, ?, ?, 'implementing', 0, 1, 0, 0, 0, ?, 0)`,
-		)
-			.bind(name, EXAMPLE, ALICE, name === "small" ? "{}" : record)
-			.run();
-	const rows = await viewRows();
+	const alice = await issue(ALICE, "host", NOW);
+	await send(alice, { records: ["large-0", "large-1", "small"].map((id) => session(id)), breakages: [] });
 	await sweep();
-	// The two large rows exceed one seed's bytes together, and the small one joins the second; whose each session is
-	// fits one.
-	expect((await logged("posts")).map((entry) => (entry.body as unknown[]).length)).toEqual([3, 1, 2]);
-	await env.DB.batch(VIEWS.map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
-	await env.DB.prepare("DELETE FROM raw_cursors").run();
+	await viewsOf(EXAMPLE).prepare("UPDATE session_records SET record = ? WHERE session <> 'small'").bind(record).run();
+	await intoSeeds(EXAMPLE);
+	await dropViews(EXAMPLE);
 	await env.DB.prepare("UPDATE people SET admin = 1").run();
-	expect((await rebuild(await issue(ALICE, "host", NOW))).lines).toContain("posts 1");
-	expect(await viewRows()).toEqual(rows);
-	expect(await sql("SELECT session, length(record) AS n FROM session_records ORDER BY session")).toEqual([
+	expect((await rebuild(alice)).status).toBe(200);
+	expect(
+		await sql("SELECT session, length(record) AS n FROM session_records WHERE session LIKE 'large-%' ORDER BY session"),
+	).toEqual([
 		{ session: "large-0", n: record.length },
 		{ session: "large-1", n: record.length },
-		{ session: "small", n: 2 },
 	]);
 });
 
@@ -2417,55 +2402,29 @@ test("withdrawing transcript permission deletes every transcript its person sent
 	expect(await sql("SELECT session FROM session_records")).toEqual([{ session: "s1" }]);
 });
 
-test("rows from before the raw store are copied into it by the first sweep, with nothing read or sent", async () => {
-	await env.DB.batch([
-		env.DB.prepare(
-			`INSERT INTO closed_pulls (repository_id, number, title, url, base, head_ref, head_sha, created_at, closed_at,
-				reviews, queued_ms, reverts, reverted_commits) VALUES (?, 1, 'Old', 'u', 'main', 'b', 'aaaa', 1, 2, '[]', 1500, '[]', '[]')`,
-		).bind(EXAMPLE),
-		env.DB.prepare(
-			`INSERT INTO session_models (harness, session, model, effort, input, cache_write, cache_read, output, cost, complete)
-			VALUES ('claude', 'old', 'm', NULL, 1, 2, 3, 4, 2.5, 1), ('claude', 'old', 'm', NULL, 1, 2, 3, 4, 2.5, 1)`,
-		),
-	]);
-	const rows = await viewRows();
+test("once D1 drops a record view, a log begun since seeds none of it, and one begun before without its seed is refused", async () => {
 	await sweep();
-	expect((await logged(`repository/${EXAMPLE}`)).map((entry) => [entry.kind, entry.context])).toEqual([
-		["rows", { table: "closed_pulls" }],
-	]);
-	expect((await logged("posts")).map((entry) => [entry.kind, entry.context])).toEqual([
-		["rows", { table: "session_models" }],
-	]);
-	// A seeding cut short before it finished is done again, and writes no seed a second time.
-	const seeds = await stored("log/");
-	await env.DB.prepare("DELETE FROM raw_cursors").run();
-	await runInDurableObject(env.LOG.get(env.LOG.idFromName("posts")), (_, state) => state.storage.deleteAll());
-	const versions = async () => (await env.RAW.list({ prefix: "log/" })).objects.map((o) => [o.key, o.version]);
-	const written = await versions();
-	await sweep();
-	expect(await versions()).toEqual(written);
-	expect(await stored("log/")).toEqual(seeds);
-	// D1 notes again the late tables that joined the posts log, and how far the index of it holds once the sweep replayed
-	// it. A repository's object keeps its own cursor, and notes the late tables of its views.
-	expect(await sql("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
-		["joined/posts", "named/posts", "posts"].map((stream) => ({ stream })),
-	);
-	expect(await indexed("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
-		[`joined/repository/${EXAMPLE}`, "posts", `repository/${EXAMPLE}`].map((stream) => ({ stream })),
-	);
-	expect(await viewRows()).toEqual(rows);
-
-	// A seed keeps the columns of its day: one its table has since dropped is left out when it is derived again.
-	const [seed] = [...seeds].filter(([key]) => key.includes("closed_pulls")) as [[string, string]];
-	const old = JSON.parse(seed[1]) as { body: Record<string, unknown>[] };
-	await env.RAW.put(seed[0], JSON.stringify({ ...old, body: old.body.map((row) => ({ ...row, dropped: 1 })) }));
-
-	// As when D1 is lost: the rebuild finds them in the raw store alone.
-	await env.DB.batch(VIEWS.map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
-	await env.DB.prepare("DELETE FROM raw_cursors").run();
-	await env.DB.prepare("UPDATE people SET admin = 1").run();
-	expect((await rebuild(await issue(ALICE, "host", NOW))).lines.at(-1)).toBe("rebuilt 1");
-	expect(await viewRows()).toEqual(rows);
+	const repository = stream(EXAMPLE, index());
+	const head = env.LOG.get(env.LOG.idFromName(repository.name));
+	await env.DB.prepare("ALTER TABLE quest_days RENAME TO quest_days_kept").run();
+	try {
+		// As a log seeded before the table joined its stream.
+		await runInDurableObject(head, async (_, state) => {
+			const tables = (await state.storage.get<string[]>("tables")) ?? [];
+			await state.storage.put(
+				"tables",
+				tables.filter((name) => name !== "quest_days"),
+			);
+		});
+		await expect(raw.seed(env, repository)).rejects.toThrow(/lacks the seed of quest_days, which D1 dropped/);
+		// As a log begun after the drop.
+		await runInDurableObject(head, (_, state) => state.storage.deleteAll());
+		await raw.seed(env, repository);
+		expect(await head.tables([])).toContain("quest_days");
+		expect((await logged(repository.name)).map((entry) => entry.context)).toEqual([]);
+	} finally {
+		await env.DB.prepare("ALTER TABLE quest_days_kept RENAME TO quest_days").run();
+	}
 });
 
 test("a resent session that moves repository leaves the one it left by that one's next replay, which tells its readers", async () => {

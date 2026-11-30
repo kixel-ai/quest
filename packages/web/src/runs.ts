@@ -15,7 +15,7 @@ import type { Db } from "./store";
 // A repository's Actions runs are read by its `Repository` object, in batches beside its other work, so however many a
 // burst of webhooks, a check suite, or the daily pass leaves to read, a read that fails holds only itself, and a long
 // batch never holds up a person's tap. The queue is in the object's own SQLite, `run_reads`. The `Runs` object that read
-// them before hands what it kept over once.
+// them before handed what it kept over once, and goes once no object still on an older Worker asks it to.
 
 /** What to read: one run attempt, the runs on one commit, or the last few days' runs the index lacks. */
 export type Read = ({ kind: "run" } & Attempt) | { kind: "head"; sha: string } | { kind: "reconcile"; day: string };
@@ -262,21 +262,6 @@ export class Reads {
 		return true;
 	}
 
-	/** Keeps what `Runs` handed over: each read as it waited there, unless it waits here already, and its last reconcile. */
-	async adopt({ rows, reconciled }: Handed): Promise<void> {
-		for (const row of rows)
-			this.#storage.sql.exec(
-				"INSERT INTO run_reads (key, read, version, due) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
-				row.key,
-				row.read,
-				row.version,
-				row.due,
-			);
-		const ours = await this.#storage.get<string>(RECONCILED);
-		if (reconciled !== null && (ours === undefined || reconciled > ours))
-			await this.#storage.put(RECONCILED, reconciled);
-	}
-
 	/** Keeps each of `reads` due now, unless it waits already: a failed read's wait is kept, so GitHub is never hurried. */
 	#keep(reads: Read[]): void {
 		for (const read of reads)
@@ -438,11 +423,6 @@ export class Reads {
 
 const run = (attempt: Attempt): Read => ({ kind: "run", ...attempt });
 
-/** Repository `id`'s `Runs` object, which read its runs before its `Repository` object did. */
-export function runs(env: Env, id: number) {
-	return env.RUNS.get(env.RUNS.idFromName(String(id)));
-}
-
 /** What a `Runs` object hands over: the reads it kept, and the last day whose reconcile it read. */
 export interface Handed {
 	rows: Row[];
@@ -451,7 +431,8 @@ export interface Handed {
 
 /**
  * The object that read one repository's runs before its `Repository` object took the queue over. It reads nothing now:
- * it hands what it kept to that object, once, and forgets it. Its class goes once a deploy shipped that.
+ * it hands what it kept to that object, once, and forgets it. Only an object still on the Worker a deploy back asks,
+ * so its class goes a day after a deploy shipped the handover's removal.
  */
 export class Runs extends DurableObject<Env> {
 	/** The reads it kept, and the last day it reconciled, which it keeps until {@link forget}. */

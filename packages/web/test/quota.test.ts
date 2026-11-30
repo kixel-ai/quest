@@ -336,7 +336,6 @@ test("a person's samples older than spend is kept are forgotten", async () => {
 	expect((await rows()).length).toBe(1);
 	await spend.prune(env, NOW + spend.RETENTION + HOUR);
 	expect(await rows()).toEqual([]);
-	expect((await env.DB.prepare("SELECT 1 FROM github_hosts").all()).results).toEqual([]);
 });
 
 test("only a member of an allowed account sends samples", async () => {

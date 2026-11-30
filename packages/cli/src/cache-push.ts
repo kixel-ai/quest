@@ -1,0 +1,512 @@
+// `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists and publish the store paths Kixel
+// Quest's Nix cache lacks through its push exchange (packages/web/src/nix.ts), holding no B2 key and no signing key.
+// The job's GitHub Actions OIDC token authorizes each request, each NAR goes straight to B2 through a presigned URL,
+// and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused another 30 days.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createWriteStream, mkdtempSync, openAsBlob, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createZstdCompress } from "node:zlib";
+
+import { git } from "./git";
+import { NIX_CACHE, rootManifest } from "./run";
+
+/** The bucket a push writes, as Kixel Quest names it. */
+export type Cache = "public-release" | "public-ci" | "private";
+
+/** A store path's metadata, as Nix's `path-info` reports it and a narinfo carries it. */
+export interface PathInfo {
+	path: string;
+	/** `sha256:` and the NAR's SHA-256 in Nix's base 32. */
+	narHash: string;
+	narSize: number;
+	/** Full store paths. */
+	references: string[];
+	/** The full path of the derivation that built it, if known. */
+	deriver: string | null;
+	ca: string | null;
+}
+
+/** The Nix commands a push runs. */
+export interface Nix {
+	/** The system Nix builds for, such as `x86_64-linux`. */
+	system(): Promise<string>;
+	/** Builds `attr` of the flake at `top`, rooting each output under `link`, and returns the output paths. */
+	build(top: string, attr: string, link: string): Promise<string[]>;
+	/** Builds the dev shell `attr` of the flake at `top` into the profile `profile`, and returns its store path. */
+	develop(top: string, attr: string, profile: string): Promise<string>;
+	/** Every path in the closure of `paths`. */
+	closure(paths: string[]): Promise<PathInfo[]>;
+	/** `path`'s NAR, which throws once its bytes end if Nix failed to write all of them. */
+	dump(path: string): AsyncIterable<Uint8Array>;
+}
+
+/** What a push runs with. */
+export interface PushIO {
+	env: NodeJS.ProcessEnv;
+	stderr(text: string): void;
+	fetch(url: string, init: RequestInit): Promise<Response>;
+	/** Waits before a request is sent again. */
+	sleep(ms: number): Promise<void>;
+	now(): number;
+	nix: Nix;
+}
+
+/** The audience Kixel Quest takes an Actions token for. */
+export const AUDIENCE = "kixel.quest";
+
+/** Waits before each resend, after the first answer and after the second. */
+export const RESEND_DELAYS = [1000, 5000];
+
+/** Store path hashes per `/push/missing` or `/push/refresh`, the Worker's bound. */
+const HASH_BATCH = 1000;
+
+/** Paths per round of dumps, presigned uploads, and narinfos, each round ending well inside an upload URL's hour. */
+const ROUND = 32;
+
+/** The most narinfo bytes per `/push/narinfo`, under the Worker's 1 MiB request bound. */
+const NARINFO_BYTES = 512 * 1024;
+
+/** Dumps and uploads in flight at once. */
+const DUMPS = 4;
+const UPLOADS = 8;
+
+/** Nix's base-32 digits, in order. */
+const DIGITS = "0123456789abcdfghijklmnpqrsvwxyz";
+
+/** `bytes` in Nix's base 32, as `nix hash convert --to nix32` writes a hash. */
+export function nix32(bytes: Uint8Array): string {
+	let text = "";
+	// Nix writes the last 5-bit group first, each group's bits little-endian across bytes.
+	for (let n = Math.ceil((bytes.length * 8) / 5) - 1; n >= 0; n--) {
+		const bit = n * 5;
+		const i = bit >> 3;
+		const j = bit & 7;
+		const value = ((bytes[i] ?? 0) >> j) | ((bytes[i + 1] ?? 0) << (8 - j));
+		text += DIGITS[value & 0x1f];
+	}
+	return text;
+}
+
+/** A SHA-256 as Nix's JSON writes it, SRI or `sha256:` in base 32 or hex, as `sha256:` and base 32. */
+function narHash(text: string): string {
+	const sri = /^sha256-([A-Za-z0-9+/]{43}=)$/.exec(text)?.[1];
+	if (sri !== undefined) return `sha256:${nix32(Buffer.from(sri, "base64"))}`;
+	const hex = /^sha256:([0-9a-f]{64})$/.exec(text)?.[1];
+	if (hex !== undefined) return `sha256:${nix32(Buffer.from(hex, "hex"))}`;
+	if (/^sha256:[0-9a-df-np-sv-z]{52}$/.test(text)) return text;
+	throw new Error(`nix path-info reported a NarHash quest cannot read: ${text}`);
+}
+
+/** The closure `nix path-info --json` reports: an object from each store path to its metadata. */
+export function parsePathInfo(json: string): PathInfo[] {
+	const value: unknown = JSON.parse(json);
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		throw new Error("nix path-info --json printed no object of store paths");
+	return Object.entries(value as Record<string, unknown>).map(([path, entry]) => {
+		const info = entry as Record<string, unknown> | null;
+		if (!path.startsWith("/nix/store/") || info === null || typeof info !== "object")
+			throw new Error(`nix path-info reported no valid path for ${path}`);
+		const { narSize, references, deriver, ca } = info;
+		if (
+			typeof info.narHash !== "string" ||
+			typeof narSize !== "number" ||
+			!Array.isArray(references) ||
+			!references.every((ref) => typeof ref === "string" && ref.startsWith("/nix/store/")) ||
+			(deriver !== null && deriver !== undefined && typeof deriver !== "string") ||
+			(ca !== null && ca !== undefined && typeof ca !== "string")
+		)
+			throw new Error(`nix path-info reported metadata quest cannot read for ${path}`);
+		return {
+			path,
+			narHash: narHash(info.narHash),
+			narSize,
+			references: references as string[],
+			deriver: deriver ?? null,
+			ca: ca ?? null,
+		};
+	});
+}
+
+/** A store path's hash part, which names its narinfo. */
+const hashOf = (path: string) => basename(path).slice(0, 32);
+
+/** `infos` with every path after the paths it references, so a narinfo never names a reference the cache lacks yet. */
+function referencesFirst(infos: PathInfo[]): PathInfo[] {
+	const byPath = new Map(infos.map((info) => [info.path, info]));
+	const done = new Set<string>();
+	const order: PathInfo[] = [];
+	const visit = (info: PathInfo) => {
+		if (done.has(info.path)) return;
+		done.add(info.path);
+		for (const ref of info.references) {
+			const next = byPath.get(ref);
+			if (next !== undefined) visit(next);
+		}
+		order.push(info);
+	};
+	for (const info of infos) visit(info);
+	return order;
+}
+
+/** A NAR dumped and compressed into a file, ready to upload, and the narinfo naming it. */
+interface Dumped {
+	info: PathInfo;
+	key: string;
+	file: string;
+	narinfo: string;
+}
+
+/** Dumps `info`'s NAR, compressed with zstd, into `dir`, checking it against the size and hash Nix recorded. */
+async function dump(nix: Nix, info: PathInfo, dir: string): Promise<Dumped> {
+	const file = join(dir, `${hashOf(info.path)}.nar.zst`);
+	const nar = createHash("sha256");
+	const compressed = createHash("sha256");
+	let narSize = 0;
+	let fileSize = 0;
+	await pipeline(
+		nix.dump(info.path),
+		async function* (chunks: AsyncIterable<Uint8Array>) {
+			for await (const chunk of chunks) {
+				nar.update(chunk);
+				narSize += chunk.length;
+				yield chunk;
+			}
+		},
+		createZstdCompress(),
+		async function* (chunks: AsyncIterable<Uint8Array>) {
+			for await (const chunk of chunks) {
+				compressed.update(chunk);
+				fileSize += chunk.length;
+				yield chunk;
+			}
+		},
+		createWriteStream(file),
+	);
+	const hash = `sha256:${nix32(nar.digest())}`;
+	if (narSize !== info.narSize || hash !== info.narHash)
+		throw new Error(
+			`the NAR of ${info.path} is ${narSize} bytes hashing to ${hash}, but Nix recorded ${info.narSize} bytes and ${info.narHash}`,
+		);
+	const fileHash = nix32(compressed.digest());
+	const key = `nar/${fileHash}.nar.zst`;
+	const narinfo = [
+		`StorePath: ${info.path}`,
+		`URL: ${key}`,
+		"Compression: zstd",
+		`FileHash: sha256:${fileHash}`,
+		`FileSize: ${fileSize}`,
+		`NarHash: ${info.narHash}`,
+		`NarSize: ${info.narSize}`,
+		`References: ${info.references.map((ref) => basename(ref)).join(" ")}`,
+		...(info.deriver === null ? [] : [`Deriver: ${basename(info.deriver)}`]),
+		...(info.ca === null ? [] : [`CA: ${info.ca}`]),
+		"",
+	].join("\n");
+	return { info, key, file, narinfo };
+}
+
+/** Runs `work` over `items`, at most `limit` at once, in order. */
+async function each<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+	const out: R[] = new Array(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			out[i] = await work(items[i] as T);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	return out;
+}
+
+/** `items` in consecutive slices of at most `size`. */
+function chunks<T>(items: T[], size: number): T[][] {
+	const out: T[][] = [];
+	for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+	return out;
+}
+
+/**
+ * Sends `send()` again, at most twice, while `again` holds for its answer, waiting {@link RESEND_DELAYS} before each,
+ * and returns the last answer.
+ */
+async function resend(io: PushIO, send: () => Promise<Response>, again: (status: number) => boolean) {
+	let response = await send();
+	for (const delay of RESEND_DELAYS) {
+		if (!again(response.status)) break;
+		await response.body?.cancel();
+		await io.sleep(delay);
+		response = await send();
+	}
+	return response;
+}
+
+/** A GitHub Actions OIDC token for {@link AUDIENCE}, asked for again shortly before it expires. */
+class Token {
+	private value: string | null = null;
+	private expires = 0;
+	/** The claims of the first token, which say which cache the job writes. */
+	claims: { visibility: string; ref: string } = { visibility: "", ref: "" };
+
+	private constructor(
+		private readonly io: PushIO,
+		private readonly url: string,
+		private readonly request: string,
+	) {}
+
+	/** The job's token source, failing before anything is built when the job cannot ask GitHub for one. */
+	static async open(io: PushIO): Promise<Token> {
+		const url = io.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+		const request = io.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+		if (!url || !request)
+			throw new Error(
+				"quest cache push authenticates with the job's GitHub Actions OIDC token, but ACTIONS_ID_TOKEN_REQUEST_URL " +
+					`and ACTIONS_ID_TOKEN_REQUEST_TOKEN are unset: run it in a GitHub Actions job with \`permissions: id-token: write\`, which it asks for a token with the audience ${AUDIENCE}`,
+			);
+		const token = new Token(io, url, request);
+		await token.get();
+		return token;
+	}
+
+	async get(): Promise<string> {
+		// A minute's margin, so a token never expires between this and the Worker's check.
+		if (this.value !== null && this.expires - this.io.now() > 60_000) return this.value;
+		const url = new URL(this.url);
+		url.searchParams.set("audience", AUDIENCE);
+		const response = await this.io.fetch(url.toString(), { headers: { Authorization: `bearer ${this.request}` } });
+		const text = await response.text();
+		if (!response.ok) throw new Error(`GitHub answered ${response.status} to the OIDC token request: ${text}`);
+		const value = (JSON.parse(text) as { value?: unknown }).value;
+		if (typeof value !== "string") throw new Error("GitHub's OIDC token answer holds no token");
+		// Read only to pick the cache and when to ask again; Kixel Quest verifies the token.
+		const claims = JSON.parse(Buffer.from(value.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<
+			string,
+			unknown
+		>;
+		if (this.value === null)
+			this.claims = { visibility: String(claims.repository_visibility), ref: String(claims.ref) };
+		this.value = value;
+		this.expires = Number(claims.exp) * 1000;
+		return value;
+	}
+}
+
+/**
+ * The cache a job's token writes: a private or internal repository's only nix-private; a public one's tag nix-public-
+ * release, and anything else nix-public-ci, where Kixel Quest refuses all but a protected `main` run.
+ */
+export function targetCache(claims: { visibility: string; ref: string }): Cache {
+	if (claims.visibility !== "public") return "private";
+	return claims.ref.startsWith("refs/tags/") ? "public-release" : "public-ci";
+}
+
+/** An answer Kixel Quest refused, read as the error it names, and what it lists. */
+async function refusal(path: string, response: Response): Promise<Error> {
+	const text = await response.text();
+	let reason = text.trim();
+	try {
+		const body = JSON.parse(text) as { error?: unknown; missing?: unknown; conflicts?: unknown };
+		if (typeof body.error === "string") reason = body.error;
+		for (const list of [body.missing, body.conflicts])
+			if (Array.isArray(list) && list.length > 0) reason += `\n  ${list.join("\n  ")}`;
+	} catch {}
+	return new Error(`Kixel Quest answered ${response.status} to POST ${path}: ${reason}`);
+}
+
+/** Posts `body` to Kixel Quest's `path`, sending it again on a 500, and returns the JSON answer. */
+async function post(io: PushIO, token: Token, path: string, body: unknown): Promise<Record<string, unknown>> {
+	const text = JSON.stringify(body);
+	const response = await resend(
+		io,
+		async () =>
+			io.fetch(`${NIX_CACHE}${path}`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${await token.get()}`, "Content-Type": "application/json" },
+				body: text,
+			}),
+		(status) => status === 500,
+	);
+	if (!response.ok) throw await refusal(path, response);
+	return (await response.json()) as Record<string, unknown>;
+}
+
+/** Uploads each dumped NAR through the URL Kixel Quest presigns for it. */
+async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]): Promise<void> {
+	const keys = [...new Set(dumped.map((nar) => nar.key))];
+	const answer = await post(io, token, "/push/upload", { cache, nars: keys });
+	const uploads = answer.uploads as Record<string, { url: string; headers: Record<string, string> }> | undefined;
+	const files = new Map(dumped.map((nar) => [nar.key, nar.file]));
+	await each(keys, UPLOADS, async (key) => {
+		const target = uploads?.[key];
+		if (target === undefined) throw new Error(`Kixel Quest presigned no upload for ${key}`);
+		// B2 answers 500 or 503 when it asks for the same request again.
+		const response = await resend(
+			io,
+			async () =>
+				io.fetch(target.url, {
+					method: "PUT",
+					headers: target.headers,
+					body: await openAsBlob(files.get(key) as string),
+				}),
+			(status) => status === 500 || status === 503,
+		);
+		const text = await response.text();
+		if (!response.ok) throw new Error(`B2 answered ${response.status} to the upload of ${key}: ${text.trim()}`);
+	});
+}
+
+/**
+ * Has Kixel Quest sign and store each dumped path's narinfo, in batches under its request bound. The Worker stores a
+ * batch's narinfos in parallel, so a path referencing another in the batch starts the next one: no narinfo is stored
+ * before its references', and a failed batch stops the push before any path referencing it.
+ */
+async function narinfos(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]): Promise<void> {
+	let batch: string[] = [];
+	const paths = new Set<string>();
+	let bytes = 0;
+	const flush = async () => {
+		if (batch.length > 0) await post(io, token, "/push/narinfo", { cache, narinfos: batch });
+		batch = [];
+		paths.clear();
+		bytes = 0;
+	};
+	for (const { info, narinfo } of dumped) {
+		if (bytes + narinfo.length > NARINFO_BYTES || info.references.some((ref) => paths.has(ref))) await flush();
+		batch.push(narinfo);
+		paths.add(info.path);
+		bytes += narinfo.length;
+	}
+	await flush();
+}
+
+/** The hash part of each path in `hashes` Kixel Quest's `cache` lacks. */
+async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[]): Promise<Set<string>> {
+	const out = new Set<string>();
+	for (const batch of chunks(hashes, HASH_BATCH)) {
+		const answer = await post(io, token, "/push/missing", { cache, hashes: batch });
+		if (!Array.isArray(answer.missing))
+			throw new Error("Kixel Quest's /push/missing answer lists no missing paths");
+		for (const hash of answer.missing) out.add(String(hash));
+	}
+	return out;
+}
+
+/** Keeps each reused path in nix-public-ci another 30 days, and counts how many only a release holds. */
+async function refresh(io: PushIO, token: Token, hashes: string[]): Promise<{ refreshed: number; release: number }> {
+	const counts = { refreshed: 0, release: 0 };
+	for (const batch of chunks(hashes, HASH_BATCH)) {
+		const answer = (await post(io, token, "/push/refresh", { hashes: batch })).hashes as Record<string, unknown>;
+		for (const hash of batch) {
+			const outcome = answer?.[hash];
+			if (outcome !== "refreshed" && outcome !== "release")
+				throw new Error(`Kixel Quest's /push/refresh answered ${String(outcome)} for ${hash}`);
+			counts[outcome]++;
+		}
+	}
+	return counts;
+}
+
+/** The flake attribute an entry of `[repo] cache` names on `system`: `devShells.default` is `devShells.<system>.default`. */
+export function flakeAttribute(entry: string, system: string): string {
+	const [kind, ...rest] = entry.split(".");
+	return [kind, system, ...rest].join(".");
+}
+
+/** Builds and publishes the `[repo] cache` outputs of the repository holding `root`. */
+export async function push(root: string, io: PushIO): Promise<void> {
+	const top = git(root, ["rev-parse", "--show-toplevel"]);
+	const outputs = rootManifest(top)?.repo.cache ?? [];
+	if (outputs.length === 0)
+		throw new Error(
+			"quest.toml's [repo] cache lists no flake outputs to publish, such as devShells.default or packages.default",
+		);
+	const token = await Token.open(io);
+	const cache = targetCache(token.claims);
+
+	const work = mkdtempSync(join(io.env.RUNNER_TEMP || tmpdir(), "quest-cache-"));
+	try {
+		const system = await io.nix.system();
+		const roots: string[] = [];
+		for (const [i, entry] of outputs.entries()) {
+			const attr = flakeAttribute(entry, system);
+			io.stderr(`quest: building ${attr}\n`);
+			// Rooted in the work directory, so a garbage collection while the push runs keeps them.
+			const link = join(work, `root-${i}`);
+			if (entry.split(".")[0] === "devShells") roots.push(await io.nix.develop(top, attr, link));
+			else roots.push(...(await io.nix.build(top, attr, link)));
+		}
+
+		const closure = await io.nix.closure(roots);
+		const missing = await lacking(
+			io,
+			token,
+			cache,
+			closure.map((info) => hashOf(info.path)),
+		);
+		const pending = referencesFirst(closure.filter((info) => missing.has(hashOf(info.path))));
+		io.stderr(`quest: ${closure.length} paths in the closure, ${pending.length} for ${cache} to upload\n`);
+
+		let uploaded = 0;
+		for (const round of chunks(pending, ROUND)) {
+			const dumped = await each(round, DUMPS, (info) => dump(io.nix, info, work));
+			await upload(io, token, cache, dumped);
+			await narinfos(io, token, cache, dumped);
+			for (const nar of dumped) rmSync(nar.file, { force: true });
+			uploaded += round.length;
+			io.stderr(`quest: uploaded ${uploaded} of ${pending.length} paths\n`);
+		}
+
+		// Only nix-public-ci expires: a release keeps every path, and a private push leaves the rest to public pushes.
+		if (cache === "public-ci" && missing.size < closure.length) {
+			const reused = closure.map((info) => hashOf(info.path)).filter((hash) => !missing.has(hash));
+			const { refreshed, release } = await refresh(io, token, reused);
+			io.stderr(`quest: refreshed ${refreshed} reused paths, ${release} held by a release\n`);
+		}
+		io.stderr(`quest: pushed ${pending.length} paths to ${cache}\n`);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+}
+
+/** Runs `nix` with `args` from `cwd`, its log on this process's stderr, and returns what it printed. */
+function nix(args: string[], cwd?: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("nix", args, { cwd, stdio: ["ignore", "pipe", "inherit"] });
+		let out = "";
+		child.stdout.setEncoding("utf8").on("data", (text: string) => void (out += text));
+		child.on("error", reject);
+		child.on("close", (code) =>
+			code === 0 ? resolve(out) : reject(new Error(`nix ${args.join(" ")} exited with ${code}`)),
+		);
+	});
+}
+
+/** The Nix on PATH. */
+export const realNix: Nix = {
+	system: async () => (await nix(["eval", "--impure", "--raw", "--expr", "builtins.currentSystem"])).trim(),
+	build: async (top, attr, link) =>
+		(await nix(["build", "--print-out-paths", "--out-link", link, `.#${attr}`], top)).split("\n").filter(Boolean),
+	develop: async (top, attr, profile) => {
+		await nix(["develop", "--profile", profile, `.#${attr}`, "--command", "true"], top);
+		return realpathSync(profile);
+	},
+	closure: async (paths) => parsePathInfo(await nix(["path-info", "--recursive", "--json", ...paths])),
+	dump: async function* (path) {
+		const child = spawn("nix", ["store", "dump-path", path], { stdio: ["ignore", "pipe", "inherit"] });
+		const closed = new Promise<number | null>((resolve, reject) => {
+			child.on("error", reject);
+			child.on("close", resolve);
+		});
+		try {
+			yield* child.stdout;
+		} finally {
+			// A consumer that stopped early, such as on a failed write, leaves nothing running.
+			if (child.exitCode === null) child.kill();
+		}
+		const code = await closed;
+		if (code !== 0) throw new Error(`nix store dump-path ${path} exited with ${code}`);
+	},
+};

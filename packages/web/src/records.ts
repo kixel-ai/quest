@@ -153,13 +153,14 @@ interface UploadContext {
 /** The tables the posts log derives in each repository's object: that repository's sessions, breakages, and reviews. */
 const POSTED: raw.Table[] = [
 	...["session_records", "session_pulls", "session_models", "session_times", "breakages", "review_records"].map(
-		(name) => ({ name }),
+		(name) => ({ name, gone: true as const }),
 	),
 	// Shared with the online reviewers' rounds a repository's reads derive, so only posted rows are this stream's.
 	...["review_rounds", "review_findings"].map((name) => ({
 		name,
 		// Literal, since `rounds` imports this module and is not yet evaluated when this is.
 		where: { sql: "origin = 'post'", bind: [] },
+		gone: true as const,
 	})),
 	// Literal, since `decision-records` imports this module and is not yet evaluated when this is. D1 never held these.
 	...["decision_records", "decision_record_disputes"].map((name) => ({ name, fresh: true as const })),
