@@ -78,7 +78,8 @@ person.
   publishes it with its repository and tag filled in
 - `scripts/installer-release.sh` - it fills in the installer a release
   publishes for users to pipe to a shell
-- `scripts/release-plan.sh` - it decides which merges publish a release
+- `scripts/release-plan.sh` - decides which merges publish a release
+- `scripts/release-lock.ts` - determines whether changed lockfile resolutions affect a CLI release
 - `justfile` - the production deploy entry point the workflow runs
 - `.github/workflows/deploy.yml` - runs the Worker deploy with production credentials
 - `packages/web/scripts/deploy.ts` - selects production deploys and applies D1 migrations

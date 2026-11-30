@@ -27,11 +27,6 @@ for path in packages/web/src/index.tsx packages/web/package.json README.md quest
     package.json.bak srcs/x.ts; do
     if bash "$plan" ships <<<"$path"; then fail "$path should not ship"; fi
 done
-if printf 'packages/web/package.json\nbun.lock\n' | bash "$plan" ships; then
-    fail 'a Worker dependency edit should not release the CLI'
-fi
-printf 'packages/web/package.json\npackages/core/package.json\nbun.lock\n' | bash "$plan" ships ||
-    fail 'a shared dependency edit should release the CLI'
 printf 'README.md\npackages/cli/src/main.ts\n' | bash "$plan" ships || fail 'a list with one shipping path should ship'
 
 git init --quiet "$work/repo"
@@ -89,15 +84,46 @@ mkdir -p docs && git mv packages/cli/src/c.ts docs/c.ts
 git commit --quiet -m 'docs: move'
 expect $'version=2.0.1\nrelease=true' next v2.0.0 HEAD
 
+# Start at a published workspace lockfile with a scoped package that resolves a nested dependency.
+lock() {
+    cat >bun.lock <<EOF
+{
+  "lockfileVersion": 2,
+  "workspaces": {
+    "": { "name": "quest" },
+    "packages/cli": { "name": "@example/cli", "dependencies": { "@example/core": "workspace:*" } },
+    "packages/core": { "name": "@example/core", "dependencies": { "@scope/reader": "1.0.0" } },
+    "packages/web": { "name": "@example/web", "dependencies": { "worker": "$1" } },
+  },
+  "packages": {
+    "@scope/reader": ["@scope/reader@1.0.0", "", { "dependencies": { "transitive": "^1.0.0" } }],
+    "transitive": ["transitive@2.0.0", "", {}],
+    "@scope/reader/transitive": ["transitive@$2", "", {}],
+    "worker": ["worker@$1", "", {}],
+  },
+}
+EOF
+}
+lock 1.0.0 1.0.0
+git add bun.lock
+git commit --quiet -m 'build: lock the workspace'
 git tag v2.0.1
 mkdir -p packages/web
 echo '{}' >packages/web/package.json
-echo '{}' >bun.lock
+lock 1.1.0 1.0.0
 git add packages/web/package.json bun.lock
-git commit --quiet -m 'build(web): refresh dependencies'
+git commit --quiet -m 'build(web): bump a Worker-only dependency'
 expect $'version=2.0.2\nrelease=false' next v2.0.1 HEAD
-commit bun.lock 'build: refresh shared lockfile'
+lock 1.2.0 1.0.0
+git commit --quiet -am 'build(web): refresh only a Worker resolution'
+expect $'version=2.0.2\nrelease=false' next v2.0.1 HEAD
+lock 1.3.0 1.1.0
+echo '{"private":true}' >packages/web/package.json
+git commit --quiet -am 'build: update both the Worker and a CLI transitive dependency'
 expect $'version=2.0.2\nrelease=true' next v2.0.1 HEAD
+lock 1.3.0 1.2.0
+git commit --quiet -am 'build: refresh a CLI resolution'
+expect $'version=2.0.2\nrelease=true' next HEAD~1 HEAD
 
 if bash "$plan" next v1.4.2 2>/dev/null; then fail 'a missing head should be a usage error'; fi
 

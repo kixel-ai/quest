@@ -25,7 +25,7 @@ listed '*.nix' | xargs -0 nixfmt --check
 
 [tasks.tsc]
 tier = "gate"
-paths = ["packages/cli/", "packages/core/", "test/", "scripts/test.ts", "tsconfig.json"]
+paths = ["packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 run = "bun run tsc"
 
 # The Worker-safe readers, held to narrower types than the root project's.
@@ -63,7 +63,7 @@ run = "shellcheck scripts/*.sh"
 
 [tasks.shell-tests]
 tier = "gate"
-paths = ["scripts/*.sh", ".github/workflows/release.yml"]
+paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml"]
 run = """
 bash scripts/install-check.test.sh
 bash scripts/installer.test.sh
@@ -99,7 +99,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 tier = "gate"
 paths = ["packages/web/", "packages/core/", "justfile"]
 cache = false
-run = 'just web-check --no-tests "${QUEST_BASE:-origin/main}"'
+run = 'just web-check --no-tests "${QUEST_BASE:---all}"'
 
 [tasks.test-web]
 tier = "gate"
