@@ -237,9 +237,14 @@ export class Reads {
 	#mayHold(repository: number, defaultBranch: string, read: Read, learned?: Known): boolean {
 		if (read.kind === "reconcile") return true;
 		if (read.kind === "head") {
-			// A rerun job's branch may be a fork's, which its payload cannot tell apart, so only an indexed nightly holds.
-			// A rerun whose first attempt was never read still holds through its own suite's read.
-			if (read.scope?.kind === "workflow") return this.#indexedSchedule(repository, { id: read.scope.id }) ?? false;
+			// A rerun job's branch may be a fork's, which its payload cannot tell apart, so only a nightly holds: one indexed,
+			// or one the run lookup has identified by its own event and fork-aware branch. Before the lookup answers, its
+			// own suite's read holds instead.
+			if (read.scope?.kind === "workflow")
+				return (
+					this.#indexedSchedule(repository, { id: read.scope.id }) ??
+					(learned?.event === "schedule" && learned.branch === defaultBranch)
+				);
 			if (read.scope) {
 				const scheduled = this.#indexedSchedule(repository, { suite: read.scope.id, sha: read.sha });
 				if (scheduled !== undefined) return scheduled;
@@ -538,8 +543,13 @@ export class Reads {
 						what.attempt,
 					);
 					if (listed.toArray().some((u) => u.cleared === 0)) changed = true;
-				} else if (what.kind !== "reconcile") this.#keep((await scopedReads(made, what, this.given())).map(run));
-				else {
+				} else if (what.kind !== "reconcile") {
+					const found = await scopedReads(made, what, this.given(), (known) => {
+						// A retry that fails before the run answers still holds by what it said.
+						this.#storage.sql.exec("UPDATE run_reads SET known = ? WHERE seq = ?", JSON.stringify(known), row.seq);
+					});
+					this.#keep(found.map(run));
+				} else {
 					// Enqueued again while that day's search ran, it is already done.
 					const reconciled = await this.#storage.get<string>(RECONCILED);
 					if (reconciled === undefined || what.day > reconciled) {

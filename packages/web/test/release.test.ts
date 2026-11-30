@@ -349,6 +349,33 @@ test("a rerun job from a fork's default-named branch leaves release checks alone
 	expect(releaseRuns(sha)).toEqual(before);
 });
 
+test("a rerun job holds releases once its run lookup names an unindexed nightly", async () => {
+	const { sha } = await open(50, "release-plz-1");
+	const shared = "f".repeat(40);
+	repo().runs.push({
+		id: 730,
+		sha: shared,
+		branch: BASE,
+		event: "schedule",
+		attempt: 2,
+		earlier: [[]],
+		status: "completed",
+		conclusion: "failure",
+	});
+	// The run answers, but none of its attempts do.
+	github.down = "/actions/runs/730/attempts";
+	await deliver("workflow_job", {
+		action: "completed",
+		workflow_job: { run_id: 730, run_attempt: 2, head_sha: shared, head_branch: BASE },
+	});
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: null });
+	github.down = null;
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: "failure" });
+});
+
 test("a scheduled completion already ingested by its suite cannot reopen a release hold", async () => {
 	const { sha } = await open(50, "release-plz-1");
 	await scheduled(701);

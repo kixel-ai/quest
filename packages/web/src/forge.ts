@@ -1084,11 +1084,15 @@ export interface Discovery {
 	scope?: { kind: "suite" | "workflow"; id: number; branch?: string | null };
 }
 
-/** Missing or unfinished attempts in a discovery read's scope, except unchanged given-up attempts. */
+/**
+ * Missing or unfinished attempts in a discovery read's scope, except unchanged given-up attempts. A rerun's scope tells
+ * `learn` what its run says of itself first.
+ */
 export async function scopedReads(
 	reader: Reader,
 	{ sha, scope }: Discovery,
 	given: Map<string, Seen>,
+	learn: (known: Known) => void,
 ): Promise<Attempt[]> {
 	const { repo, client } = reader;
 	let runs: RestRun[] | null;
@@ -1104,6 +1108,8 @@ export async function scopedReads(
 			if (listed === null) throw err;
 			runs = listed.filter((run) => run.id === scope.id);
 		}
+		// What the run says of itself, before its attempts are read, which may fail.
+		for (const run of runs) learn(knownOf(repo, run, run.run_attempt));
 	} else {
 		const query = scope?.kind === "suite" ? `check_suite_id=${scope.id}` : `head_sha=${encodeURIComponent(sha)}`;
 		runs = await search(repo, client, query);
