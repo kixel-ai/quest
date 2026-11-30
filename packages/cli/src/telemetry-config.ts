@@ -1,0 +1,113 @@
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
+import { kixelUrl, loginFor, saveLogin } from "./tokens";
+import { configDirectory, isObject, readObject, writeObject } from "./user-config";
+import { logDirectory } from "./waits";
+
+interface Config {
+	telemetry?: {
+		hostMetrics?: boolean;
+		cacheMetrics?: { mbx?: string; nix?: string };
+		cgroupGroups?: Record<string, string[]>;
+	};
+}
+
+const configPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "config.json");
+
+function readConfig(env: NodeJS.ProcessEnv): Config {
+	const path = configPath(env);
+	const config = readObject(path);
+	const telemetry = config.telemetry;
+	if (telemetry === undefined) return config;
+	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
+	const { hostMetrics, cacheMetrics, cgroupGroups } = telemetry;
+	if (hostMetrics !== undefined && typeof hostMetrics !== "boolean")
+		throw new Error(`${path}: telemetry.hostMetrics must be a boolean`);
+	if (
+		cacheMetrics !== undefined &&
+		(!isObject(cacheMetrics) ||
+			[cacheMetrics.mbx, cacheMetrics.nix].some(
+				(endpoint) => endpoint !== undefined && typeof endpoint !== "string",
+			))
+	)
+		throw new Error(`${path}: telemetry.cacheMetrics must be an object with string endpoints`);
+	if (
+		cgroupGroups !== undefined &&
+		(!isObject(cgroupGroups) ||
+			!Object.values(cgroupGroups).every(
+				(group) => Array.isArray(group) && group.every((p) => typeof p === "string"),
+			))
+	)
+		throw new Error(`${path}: telemetry.cgroupGroups must map group names to arrays of strings`);
+	return config as Config;
+}
+
+/** Whether this host opted in to host metrics. */
+export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+	return readConfig(env).telemetry?.hostMetrics ?? false;
+}
+
+/** The effective local choices for this host's metrics and this origin's transcripts. */
+export function telemetryConfig(url: string, env: NodeJS.ProcessEnv = process.env) {
+	return { hostMetrics: hostMetricsEnabled(env), transcripts: loginFor(url, env)?.transcripts ?? false };
+}
+
+/** Apply any explicit or first-run telemetry choices made at setup. */
+export async function setupTelemetry(
+	options: { hostMetrics?: boolean; transcripts?: boolean; reconfigure?: boolean },
+	deps: {
+		env: NodeJS.ProcessEnv;
+		ask?: (question: string) => Promise<string | null>;
+		say(line: string): void;
+	},
+): Promise<void> {
+	const { env, ask, say } = deps;
+	const url = kixelUrl(env);
+	const savedHost = readConfig(env).telemetry?.hostMetrics;
+	const savedTranscripts = loginFor(url, env)?.transcripts;
+	let { hostMetrics, transcripts } = options;
+	const unresolved: string[] = [];
+	if (hostMetrics === undefined && (savedHost === undefined || options.reconfigure)) {
+		const answer = await ask?.(
+			"Upload this host's hardware specs, periodic CPU/RAM/PSI/disk/network-byte rollups, per-command CPU/RAM/IO " +
+				"and unwrapped program/task/recipe names, and cache hit/miss savings to Kixel Quest? " +
+				"(No file contents, secrets, or command arguments.) [y/N] ",
+		);
+		if (answer != null) hostMetrics = answeredYes(answer);
+		else if (savedHost === undefined) unresolved.push("Host metrics");
+	}
+	if (transcripts === undefined && (savedTranscripts === undefined || options.reconfigure)) {
+		const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
+		if (answer != null) transcripts = answeredYes(answer);
+		else if (savedTranscripts === undefined) unresolved.push("Transcript uploads");
+	}
+	if (hostMetrics !== undefined) setHostMetrics(hostMetrics, env);
+	if (transcripts !== undefined) {
+		// A sign-in may have finished while setup waited for answers. Keep its token and check its current consent.
+		const current = loginFor(url, env);
+		if (transcripts && current?.token != null && !current.transcripts) {
+			say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
+		} else if (transcripts !== current?.transcripts) {
+			saveLogin(url, { token: current?.token ?? null, transcripts }, env);
+		}
+	}
+	if (unresolved.length > 0)
+		say(
+			`${unresolved.join(" and ").toLowerCase()} stay off until opted in via interactive \`quest setup\` or its flags.`,
+		);
+}
+
+function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): void {
+	const config = readConfig(env);
+	const previous = config.telemetry?.hostMetrics;
+	const save = () =>
+		writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, hostMetrics: enabled } });
+	// Disable collectors before deleting their queues. A later opt-in also finishes any interrupted cleanup.
+	if (!enabled && previous !== false) save();
+	if (!enabled || previous === false) {
+		for (const name of [join("records", "host-metrics"), "host-runs", "cache-savings"])
+			rmSync(logDirectory(name, env), { recursive: true, force: true });
+	}
+	if (enabled && previous !== true) save();
+}

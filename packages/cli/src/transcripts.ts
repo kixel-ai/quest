@@ -52,13 +52,16 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
  */
 export async function sendTranscripts(uploads: TranscriptUploads): Promise<string[]> {
 	const { env, url, token, state } = uploads;
-	const login = loginFor(url, env);
-	// A sign-in during the pass answered again, and its own token's pass will send them.
-	if (login?.token !== token || !login.transcripts) return [];
+	const allowed = () => {
+		const login = loginFor(url, env);
+		return login?.token === token && login.transcripts;
+	};
+	if (!allowed()) return [];
 	const refused = join(state, "transcripts-refused", digest(`${url}\0${token}`));
 	if (existsSync(refused)) return [];
 	const refusedRecords = refusedOf(await uploads.acknowledged.json(), url);
 	const notes: string[] = [];
+	if (!allowed()) return notes;
 	// One sender runs per user, so a compression file left here is a crashed pass's.
 	rmSync(join(state, "transcripts", "gzip"), { recursive: true, force: true });
 	for (const s of uploads.sessions) {
@@ -85,6 +88,8 @@ export async function sendTranscripts(uploads: TranscriptUploads): Promise<strin
 		}
 		if (existsSync(sent) && readFileSync(sent, "utf8") === stamp) continue;
 		const body = await gzipped(s.files, state);
+		// Consent or the token may have changed while compressing or between uploads.
+		if (!allowed()) return notes;
 		if (body === "missing") continue;
 		if (body === "over") {
 			notes.push(`${s.harness} session ${s.id}'s transcript is over 100 MiB gzipped, so it was not uploaded`);

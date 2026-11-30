@@ -1,6 +1,6 @@
 // `quest login`: this host gets a token to post with once a person signed in at Kixel Quest approves the code it shows,
 // as OAuth's device authorization grant (RFC 8628) does, which Kixel Quest's `/login/device` and `/login/token` serve.
-import { kixelUrl, removeLogin, saveLogin, tokenFor } from "./tokens";
+import { kixelUrl, loginFor, removeLogin, saveLogin, tokenFor } from "./tokens";
 
 /** What signing in needs from its host. */
 export interface LoginDependencies {
@@ -16,9 +16,14 @@ export interface LoginDependencies {
 }
 
 /** What `quest login` tells the person before they choose whether to upload transcripts. */
-export const TRANSCRIPTS_QUESTION =
-	"Upload this host's agent transcripts with its session records? A transcript holds everything a session saw, which " +
+export const TRANSCRIPTS_QUESTION = (url: string) =>
+	`Upload this host's agent transcripts with its session records to ${url}? A transcript holds everything a session saw, which ` +
 	"can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] ";
+
+/** Whether the person answered yes to a default-no prompt. */
+export function answeredYes(answer: string): boolean {
+	return ["y", "yes"].includes(answer.trim().toLowerCase());
+}
 
 /** The URL signed in to and the name its token carries, once Kixel Quest issued a token and it is stored. */
 export interface SignedIn {
@@ -28,12 +33,11 @@ export interface SignedIn {
 }
 
 /**
- * Ask whether to upload transcripts, show a code to approve at Kixel Quest, wait for the approval, store the token
- * it issues, replacing this host's earlier one.
+ * Resolve transcript consent, show a code to approve at Kixel Quest, and store the token it issues once approved.
  */
-export async function login(deps: LoginDependencies): Promise<SignedIn> {
+export async function login(deps: LoginDependencies, transcriptsOverride?: boolean): Promise<SignedIn> {
 	const url = kixelUrl(deps.env);
-	const transcripts = await askTranscripts(deps);
+	const transcripts = await chooseTranscripts(deps, url, transcriptsOverride);
 	const label = deps.hostname;
 	const code = parseCode(await post(deps, url, "/login/device", { label, transcripts }), url);
 	deps.say(`Open ${code.verification_uri}, sign in with GitHub, and enter the code ${code.user_code}.`);
@@ -56,7 +60,7 @@ export async function login(deps: LoginDependencies): Promise<SignedIn> {
  */
 export async function logout(
 	deps: Pick<LoginDependencies, "env" | "fetch">,
-): Promise<{ url: string; removed: boolean }> {
+): Promise<{ url: string; removed: boolean; revoked: boolean }> {
 	const { env } = deps;
 	const url = kixelUrl(env);
 	const token = tokenFor(url, env);
@@ -70,16 +74,24 @@ export async function logout(
 	// A `quest login` that saved its token while the revoke was in flight holds one this did not revoke; keep it.
 	if (tokenFor(url, env) !== token)
 		throw new Error(`this host signed in to ${url} again while logging out; run \`quest logout\` again`);
-	return { url, removed: removeLogin(url, env) };
+	return { url, removed: removeLogin(url, env), revoked: token !== null };
 }
 
 const expired = "the code expired before anyone approved it; run `quest login` again for a new one";
 
-/** Whether the person agrees to upload transcripts: only a yes does, as `[y/N]` says. */
-async function askTranscripts(deps: LoginDependencies): Promise<boolean> {
-	const answer = await deps.ask(TRANSCRIPTS_QUESTION);
+/** Reuse a pre-login choice or ask for consent anew when replacing a token. */
+async function chooseTranscripts(deps: LoginDependencies, url: string, override?: boolean): Promise<boolean> {
+	const saved = loginFor(url, deps.env);
+	if (override !== undefined) return override;
+	if (saved?.token === null) {
+		deps.say(
+			`Using the transcript choice saved by \`quest setup\` for ${url} (${saved.transcripts ? "yes" : "no"}).`,
+		);
+		return saved.transcripts;
+	}
+	const answer = await deps.ask(TRANSCRIPTS_QUESTION(url));
 	if (answer === null) throw new Error("no answer to whether to upload transcripts, so this host is not signed in");
-	return ["y", "yes"].includes(answer.trim().toLowerCase());
+	return answeredYes(answer);
 }
 
 /** What Kixel Quest answered a request: its status and parsed JSON body. */

@@ -21,6 +21,7 @@ import type { Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
 import { login } from "../packages/cli/src/login";
+import { setupTelemetry } from "../packages/cli/src/telemetry-config";
 
 /** The Kixel Quest the tests' users hold a token for, as `QUEST_KIXEL_URL` names it, and where it takes records. */
 const URL_ = "https://kixel.example";
@@ -331,6 +332,26 @@ test("an opted-out session's transcript is not uploaded", async () => {
 	await sendPass(deps);
 	expect(uploads).toHaveLength(1);
 	expect(transcripts).toEqual([]);
+});
+
+test("setup can stop the remaining transcript uploads during a sender pass", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] }),
+		session("sub", "quest/m0/a", { parent: "s1", files: [transcriptFile("sub\n")] }),
+	];
+	const { deps, uploads, transcripts } = sender(env, 200, sessions);
+	const fetch = deps.fetch;
+	deps.fetch = (async (...args: Parameters<typeof fetch>) => {
+		const result = await fetch(...args);
+		if (args[1]?.method === "PUT") await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		return result;
+	}) as typeof fetch;
+	queue(stopped(checkout()), env);
+	await sendPass(deps);
+	expect(uploads).toHaveLength(1);
+	expect(transcripts).toHaveLength(1);
 });
 
 test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-in, records still sent", async () => {

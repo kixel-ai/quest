@@ -131,6 +131,7 @@ import { installSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
+import { setupTelemetry } from "./telemetry-config";
 import { KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
 import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
@@ -167,6 +168,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 	const warn = (line: string): void => {
 		out.stderr(`quest: ${line}\n`);
+	};
+	const withQuestions = async <T>(
+		run: (ask: (question: string) => Promise<string | null>) => Promise<T>,
+	): Promise<T> => {
+		let lines: ReturnType<typeof createInterface> | undefined;
+		let input: AsyncIterator<string> | undefined;
+		try {
+			return await run(async (question) => {
+				out.stdout(question);
+				lines ??= createInterface({ input: process.stdin });
+				input ??= lines[Symbol.asyncIterator]();
+				const answer = await input.next();
+				if (!process.stdin.isTTY) out.stdout("\n");
+				return answer.done ? null : answer.value;
+			});
+		} finally {
+			lines?.close();
+		}
 	};
 	// A run may choose its forge several times, such as for each claim `quest start` reads.
 	const forgeWarned = new Set<string>();
@@ -1718,39 +1737,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("login")
 		.summary("Sign this host in to Kixel Quest, so it can post records and read through Kixel Quest")
 		.description(
-			`Sign this host in to Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names). It first asks ` +
-				"whether to upload this host's agent transcripts with its session records, reading one line from stdin, " +
-				"where only y or yes agrees, so `echo n | quest login` answers no. It then shows a code to enter at " +
+			`Sign this host in to Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names). It uses an explicit ` +
+				"transcript flag or this origin's pre-login choice from quest setup. Otherwise it asks whether to upload " +
+				"agent transcripts, reading one line from stdin, where only y or yes agrees. It then shows a code to enter at " +
 				"Kixel Quest's /login page, signed in with GitHub, and waits until someone approves it or it expires, " +
 				`then stores the token Kixel Quest issues, named after this host's hostname, in ${tokensPath()}, ` +
 				"readable only by this user. Signing in again replaces this host's earlier token there and on Kixel " +
 				"Quest. The record sender, quest review, forge reads, and quest records incident use the token, and a " +
 				"command that needs Kixel Quest fails without it, naming quest login.",
 		)
-		.action(() => {
-			const ask = (question: string) =>
-				new Promise<string | null>((answered) => {
-					out.stdout(question);
-					const lines = createInterface({ input: process.stdin });
-					let line: string | null = null;
-					lines.once("line", (text) => {
-						line = text;
-						// A piped answer echoes nowhere, so end the question's line.
-						if (!process.stdin.isTTY) out.stdout("\n");
-						lines.close();
-					});
-					lines.once("close", () => answered(line));
-				});
+		.option("--transcripts", "Enable transcript uploads for this origin on the new token")
+		.option("--no-transcripts", "Decline transcript uploads for this origin on the new token")
+		.action((options: { transcripts?: boolean }) => {
 			settle(
-				login({
-					env: process.env,
-					fetch: globalThis.fetch,
-					now: Date.now,
-					sleep,
-					hostname: hostname(),
-					ask,
-					say: print,
-				}),
+				login(
+					{
+						env: process.env,
+						fetch: globalThis.fetch,
+						now: Date.now,
+						sleep,
+						hostname: hostname(),
+						ask: (question) => withQuestions((ask) => ask(question)),
+						say: print,
+					},
+					options.transcripts,
+				),
 				(signedIn) => {
 					print(
 						`signed in to ${signedIn.url} as ${signedIn.label}; transcript uploads ${signedIn.transcripts ? "agreed" : "declined"}`,
@@ -1764,13 +1775,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			`Revoke the token quest login stored for Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} ` +
 				"names) at its /login/revoke, so it stops working at once, then remove the token from this host. A " +
+				"transcript choice made before login is also removed. A " +
 				"refused revoke fails the command and keeps the token, so running it again retries.",
 		)
 		.action(() => {
-			settle(logout({ env: process.env, fetch: globalThis.fetch }), ({ url, removed }) => {
-				print(
-					removed ? `revoked and removed this host's token for ${url}` : `this host held no token for ${url}`,
-				);
+			settle(logout({ env: process.env, fetch: globalThis.fetch }), ({ url, removed, revoked }) => {
+				if (revoked) print(`revoked and removed this host's token for ${url}`);
+				else if (removed) print(`removed this host's pre-login transcript choice for ${url}`);
+				else print(`this host held no token for ${url}`);
 			});
 		});
 
@@ -1791,7 +1803,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
 				"sessions queued, retried after a minute and then twice as long each time up to six hours, and the next " +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
-				"With transcript upload enabled at quest login, each sent session's gzipped " +
+				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
 				"Once an hour it also posts this host's GitHub quota, the core and graphql limits GET /rate_limit reports for the " +
 				"person's own token, which costs none, to Kixel Quest's /quota as {host, at, samples}, keeping each sample queued " +
@@ -2726,19 +2738,41 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				" hooks running `quest worktree hook`, which hand Claude Code's worktrees to `quest worktree`; " +
 				"--no-worktrees takes them out, and without either a rerun keeps them as they are. Only one hook " +
 				"can manage Claude's worktrees, so remove any other WorktreeCreate or WorktreeRemove hook first.\n\n" +
+				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
+				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
+				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
+				"clears queued metrics and logs. Transcript consent is per Kixel Quest origin. To enable transcripts " +
+				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone.\n\n" +
 				"Validates each whole file, then writes it once and prints each change; settings that are not a JSON " +
 				"object, or whose env or hooks are malformed, are an error and stay unchanged. Rerun it after " +
 				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.",
 		)
 		.option("--worktrees", "Also install the worktree hooks")
 		.option("--no-worktrees", "Remove the worktree hooks")
+		.option("--host-metrics", "Enable host metrics on this host")
+		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
+		.option("--transcripts", "Opt in to transcript uploads for this Kixel Quest origin")
+		.option("--no-transcripts", "Stop transcript uploads for this Kixel Quest origin")
+		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
-		.action((options: { remove?: boolean; worktrees?: boolean }) => {
+		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {
 			for (const target of targets()) {
 				const changes = setup(target, options);
 				for (const line of changes) print(line);
 				if (target.name === "Codex" && changes.length > 0 && !options.remove)
 					print(`${target.path}: review and trust Quest's hooks with /hooks in Codex`);
+			}
+			if (!options.remove) {
+				settle(
+					withQuestions((ask) =>
+						setupTelemetry(options, {
+							env: process.env,
+							ask: process.stdin.isTTY ? ask : undefined,
+							say: print,
+						}),
+					),
+					() => {},
+				);
 			}
 		});
 

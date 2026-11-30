@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
 import { type LoginDependencies, TRANSCRIPTS_QUESTION, login, logout } from "../packages/cli/src/login";
-import { kixelUrl, tokenFor, tokensPath } from "../packages/cli/src/tokens";
+import { kixelUrl, saveLogin, tokenFor, tokensPath } from "../packages/cli/src/tokens";
 import { tempDir } from "./fixture";
 import { FakeLogin, KIXEL, writeTokens } from "./kixel-fakes";
 
@@ -40,6 +41,7 @@ const user = (): NodeJS.ProcessEnv => {
 	return {
 		PATH: process.env.PATH,
 		XDG_CONFIG_HOME: join(home, ".config"),
+		XDG_STATE_HOME: join(home, ".state"),
 		QUEST_KIXEL_URL: KIXEL,
 	};
 };
@@ -52,7 +54,7 @@ test("an approved code stores a token named after the host", async () => {
 		label: "workstation",
 		transcripts: false,
 	});
-	expect(asked).toEqual([TRANSCRIPTS_QUESTION]);
+	expect(asked).toEqual([TRANSCRIPTS_QUESTION(KIXEL)]);
 	expect(server.labels).toEqual(["workstation"]);
 	expect(server.transcripts).toEqual([false]);
 	expect(said).toEqual([
@@ -130,14 +132,52 @@ test("signing in again replaces this Kixel Quest's token and keeps another's", a
 	expect(tokenFor("https://kixel.quest", env)).toBe("theirs");
 });
 
+test("only a pre-login choice for the same origin skips the prompt", async () => {
+	const env = user();
+	const other = "https://kixel.quest";
+	saveLogin(other, { token: null, transcripts: true }, env);
+	const first = host(new FakeLogin(), "n", env);
+	await login(first.deps);
+	expect(first.asked).toEqual([TRANSCRIPTS_QUESTION(KIXEL)]);
+
+	const server = new FakeLogin(other);
+	const saved = host(server, null, { ...env, QUEST_KIXEL_URL: other });
+	await login(saved.deps);
+	expect(saved.asked).toEqual([]);
+	expect(saved.said[0]).toContain(`${other} (yes)`);
+	expect(server.transcripts).toEqual([true]);
+
+	const digest = createHash("sha256").update(`${other}\0issued-1`).digest("hex").slice(0, 32);
+	const refused = join(env.XDG_STATE_HOME!, "quest", "records", "transcripts-refused");
+	mkdirSync(refused, { recursive: true });
+	writeFileSync(join(refused, digest), "");
+	const again = host(server, "", saved.env, server.polls);
+	await login(again.deps);
+	expect(again.asked).toEqual([TRANSCRIPTS_QUESTION(other)]);
+	expect(server.transcripts).toEqual([true, false]);
+});
+
+test("explicit consent overrides both a setup choice and an active token's consent", async () => {
+	const env = user();
+	saveLogin(KIXEL, { token: null, transcripts: false }, env);
+	const server = new FakeLogin();
+	for (const choice of [true, false]) {
+		const { deps, asked } = host(server, null, env, server.polls);
+		expect((await login(deps, choice)).transcripts).toBe(choice);
+		expect(asked).toEqual([]);
+		expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))[KIXEL].transcripts).toBe(choice);
+	}
+	expect(server.transcripts).toEqual([true, false]);
+});
+
 test("logout revokes the token, then removes it, after which a command needing Kixel Quest names quest login", async () => {
 	const env = user();
 	await login(host(new FakeLogin(), "n", env).deps);
 	writeTokens(env, { [KIXEL]: "mine", "https://kixel.quest": "theirs" });
-	expect(await signOut(env)).toEqual({ url: KIXEL, removed: true });
+	expect(await signOut(env)).toEqual({ url: KIXEL, removed: true, revoked: true });
 	expect(tokenFor(KIXEL, env)).toBeNull();
 	expect(tokenFor("https://kixel.quest", env)).toBe("theirs");
-	expect(await signOut(env)).toEqual({ url: KIXEL, removed: false });
+	expect(await signOut(env)).toEqual({ url: KIXEL, removed: false, revoked: false });
 	expect((await signOut({ ...env, QUEST_KIXEL_URL: "https://kixel.quest" })).removed).toBe(true);
 	expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({});
 });
@@ -150,6 +190,15 @@ test("logout revokes the host's token at Kixel Quest, and a host holding none re
 	expect(server.revoked).toEqual(["issued-1"]);
 	await signOut(env, server);
 	expect(server.revoked).toEqual(["issued-1"]);
+});
+
+test("logout clears a pre-login transcript choice without requesting a revoke", async () => {
+	const env = user();
+	const server = new FakeLogin();
+	saveLogin(KIXEL, { token: null, transcripts: true }, env);
+	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: false });
+	expect(server.revoked).toEqual([]);
+	expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({});
 });
 
 test("a refused revoke fails logout, keeping the token, and running it again retries", async () => {
@@ -170,7 +219,7 @@ test("a refused revoke fails logout, keeping the token, and running it again ret
 	);
 	expect(tokenFor(KIXEL, env)).toBe("issued-1");
 	server.refuseRevoke = null;
-	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true });
+	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: true });
 	expect(server.revoked).toEqual(["issued-1"]);
 	expect(tokenFor(KIXEL, env)).toBeNull();
 });
@@ -186,23 +235,18 @@ test("a sign-in saved while logout revokes survives it, and running logout again
 	}) as typeof fetch;
 	await expect(logout({ env, fetch: racing })).rejects.toThrow(`signed in to ${KIXEL} again while logging out`);
 	expect(tokenFor(KIXEL, env)).toBe("replacement");
-	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true });
+	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: true });
 	expect(server.revoked).toEqual(["issued-1", "replacement"]);
 });
 
-test("a token file an earlier quest wrote is moved once, uploading no transcripts", async () => {
+test("legacy records.json supplies neither a token nor a transcript choice", () => {
 	const env = user();
 	const old = join(dirname(tokensPath(env)), "records.json");
 	mkdirSync(dirname(old), { recursive: true });
 	writeFileSync(old, JSON.stringify({ [KIXEL]: "pasted", "https://kixel.quest": "theirs" }));
-	expect(tokenFor(KIXEL, env)).toBe("pasted");
-	expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({
-		[KIXEL]: { token: "pasted", transcripts: false },
-		"https://kixel.quest": { token: "theirs", transcripts: false },
-	});
-	expect(existsSync(old)).toBe(false);
-	expect((await signOut(env)).removed).toBe(true);
 	expect(tokenFor(KIXEL, env)).toBeNull();
+	expect(existsSync(tokensPath(env))).toBe(false);
+	expect(existsSync(old)).toBe(true);
 });
 
 test("a malformed sign-ins file fails, naming it", () => {
@@ -210,7 +254,7 @@ test("a malformed sign-ins file fails, naming it", () => {
 	mkdirSync(dirname(tokensPath(env)), { recursive: true });
 	for (const [content, error] of [
 		["{", "is not JSON"],
-		["[]", "does not hold an object by Kixel Quest URL"],
+		["[]", "does not hold a JSON object"],
 		[JSON.stringify({ [KIXEL]: "bare" }), `the sign-in to ${KIXEL} is not {"token"`],
 		[JSON.stringify({ [KIXEL]: { token: "t" } }), `the sign-in to ${KIXEL} is not {"token"`],
 		[JSON.stringify({ [KIXEL]: { token: "", transcripts: false } }), `the sign-in to ${KIXEL} is not {"token"`],
@@ -219,6 +263,16 @@ test("a malformed sign-ins file fails, naming it", () => {
 		expect(() => tokenFor(KIXEL, env)).toThrow(`${tokensPath(env)}`);
 		expect(() => tokenFor(KIXEL, env)).toThrow(error!);
 	}
+});
+
+test("login with an explicit transcript choice fails before requesting a code if login.json is malformed", async () => {
+	const server = new FakeLogin();
+	const { deps, env } = host(server);
+	const path = tokensPath(env);
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, "{");
+	await expect(login(deps, true)).rejects.toThrow(path);
+	expect(server.labels).toEqual([]);
 });
 
 test("a Kixel Quest URL is its origin", () => {
