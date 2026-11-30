@@ -9,6 +9,7 @@ on:
       - "bun.lock"
       - "flake.lock"
       - "flake.nix"
+      - ".github/actions/setup-nix/**"
       - "justfile"
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
@@ -26,9 +27,8 @@ jobs:
   deploy:
     # First deploy is manual. Enable pushes after verifying production serves a public commit.
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.QUEST_DEPLOY_ENABLED == 'true')
-    # A fresh GitHub-hosted VM, not the shared private runners, which keep state between jobs and run every queue candidate's
-    # checks, so a branch could leave behind something this job runs with the production token. No self-hosted runner takes
-    # jobs from this public repository.
+    # A fresh GitHub-hosted VM, not the shared self-hosted runners, which keep state between jobs and run every queue candidate's
+    # checks, so a branch could leave behind something this job runs with the production token.
     runs-on: ubuntu-latest
     # Only main may deploy to this environment, which holds CLOUDFLARE_API_TOKEN.
     environment: production
