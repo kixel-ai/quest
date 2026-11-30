@@ -481,6 +481,8 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
 	});
 	expect(edit("src/main.rs")).toBe("");
+	// A Read in a session whose Edit already loaded the pack injects nothing.
+	expect(read("s-packs", "src/other.rs")).toBe("");
 	// A first Read injects the pack, and neither a later Read nor an Edit repeats it.
 	for (const [session_id, file, pack] of [
 		["s-read-rs", "src/lib.rs", ["rust"]],

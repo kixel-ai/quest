@@ -1,7 +1,7 @@
 // On-demand context packs (`quest context <pack>`) and lazy once-per-session
 // injection from `quest hook` so language and PR rules pay no startup token tax.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 
 import pr from "../../assets/context/pr.md";
@@ -116,27 +116,28 @@ export function packsForToolCall(tool: string, input: Record<string, unknown>): 
 /** Days of per-session pack injection state retained before cleanup. */
 const KEEP_MS = 7 * 86_400_000;
 
-/** Safe filename for one session (or subagent) under the context state directory. */
-function stateFile(session: string, agent: string | null, env: NodeJS.ProcessEnv): string {
+/** Safe directory for one session (or subagent) under the context state directory, holding a marker file per injected pack. */
+function stateDirectory(session: string, agent: string | null, env: NodeJS.ProcessEnv): string {
 	const raw = agent ? `${session}__${agent}` : session;
-	const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_");
-	return join(logDirectory("context", env), `${safe}.json`);
+	return join(logDirectory("context", env), raw.replace(/[^A-Za-z0-9._-]/g, "_"));
 }
 
 /** Clear recorded pack injections for a session, e.g. on startup, clear, or compact. */
 export function resetSessionPacks(session: string, agent: string | null, env: NodeJS.ProcessEnv = process.env): void {
 	if (!session) return;
 	try {
-		rmSync(stateFile(session, agent, env), { force: true });
+		rmSync(stateDirectory(session, agent, env), { recursive: true, force: true });
 	} catch {
 		// Nothing to clear when the state directory does not exist yet.
 	}
 }
 
 /**
- * Filter `packs` to those not yet injected for `(session, agent)`, persist the
- * updated set, and return the newly claimed pack names. Without a session ID,
- * returns `[]` so stateless calls don't spam every invocation.
+ * Filter `packs` to those not yet injected for `(session, agent)`, recording
+ * each by exclusively creating its marker file so that parallel hooks, such as
+ * simultaneous reads, never both claim a pack, and return the newly claimed
+ * pack names. Without a session ID, returns `[]` so stateless calls don't
+ * spam every invocation.
  */
 export function claimSessionPacks(
 	session: string | undefined,
@@ -146,33 +147,27 @@ export function claimSessionPacks(
 	now = Date.now(),
 ): string[] {
 	if (!session || packs.length === 0) return [];
-	const dir = logDirectory("context", env);
-	const file = stateFile(session, agent, env);
-	let seen = new Set<string>();
-	if (existsSync(file)) {
-		try {
-			const parsed = JSON.parse(readFileSync(file, "utf8")) as { packs?: unknown };
-			if (Array.isArray(parsed.packs))
-				seen = new Set(parsed.packs.filter((p): p is string => typeof p === "string"));
-		} catch {
-			// Treat a corrupt state file as empty and overwrite it below.
-		}
-	}
-	const fresh = packs.filter((pack) => !seen.has(pack));
-	if (fresh.length === 0) return [];
-	for (const pack of fresh) seen.add(pack);
+	const dir = stateDirectory(session, agent, env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	writeFileSync(file, JSON.stringify({ updatedAt: now, packs: [...seen].sort() }), { mode: 0o600 });
-	// Prune stale session files opportunistically.
-	for (const name of readdirSync(dir)) {
-		if (!name.endsWith(".json")) continue;
-		const path = join(dir, name);
-		if (path === file) continue;
+	const fresh = packs.filter((pack) => {
 		try {
-			const entry = JSON.parse(readFileSync(path, "utf8")) as { updatedAt?: unknown };
-			if (typeof entry.updatedAt === "number" && now - entry.updatedAt > KEEP_MS) rmSync(path, { force: true });
+			writeFileSync(join(dir, pack), "", { flag: "wx", mode: 0o600 });
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+			throw error;
+		}
+	});
+	if (fresh.length === 0) return [];
+	// Prune stale session state opportunistically.
+	const root = logDirectory("context", env);
+	for (const name of readdirSync(root)) {
+		const path = join(root, name);
+		if (path === dir) continue;
+		try {
+			if (now - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { recursive: true, force: true });
 		} catch {
-			rmSync(path, { force: true });
+			// Another hook pruned it first.
 		}
 	}
 	return fresh;

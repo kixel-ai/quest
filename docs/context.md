@@ -1,8 +1,7 @@
 # Context
 
 Engineering rules for every task; repository instructions add to them and win on conflict.
-Hooks inject this context automatically and lazy-load topic packs (`pr`, `rust`, `ts`, `uniffi`) as needed; run `quest context <pack>` only for a pack not yet loaded (such as `review`).
-Language packs load when Claude Code reads or edits a matching file and when Codex edits one with `apply_patch` (Codex reads through `Bash`, which never triggers them), and the `pr` pack on PR commands; load any other with `quest context <pack>`.
+Hooks inject this context automatically and lazy-load topic packs (`pr`, `rust`, `ts`, `uniffi`): language packs when Claude Code reads or edits a matching file or Codex edits one with `apply_patch`, `pr` on PR commands. Codex reads through `Bash`, so before reading code it runs `quest context <pack>` for its language; run it too for any other pack not yet loaded (such as `review`).
 
 ## Engineering
 
