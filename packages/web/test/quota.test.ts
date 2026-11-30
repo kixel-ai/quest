@@ -201,13 +201,14 @@ test("the factory shows two hosts' request counts beside shared headroom and acc
 	] as const) {
 		expect((await send(token, { host, ...accountSample })).status).toBe(200);
 	}
-	for (const [token, host, count, at] of [
+	for (const [token, host, count, at, partial] of [
 		[fedora, "fedora", 87, NOW],
 		[laptop, "laptop", 0, NOW],
 		[fedora, "claimed-name", 12, NOW],
-		[fedora, "fedora", 31, NOW - HOUR],
+		[fedora, "fedora", 99, NOW, true],
+		[fedora, "fedora", 31, NOW - HOUR, true],
 	] as const) {
-		expect((await send(token, { host, at: at / 1000, samples: [], requests: count }, "PUT")).status).toBe(200);
+		expect((await send(token, { host, at: at / 1000, samples: [], requests: count, partial }, "PUT")).status).toBe(200);
 	}
 	const quotas = await quota.series(env, NOW, 1);
 	expect(quotas.series.filter((s) => s.resource === "core").map((s) => [s.subject, s.latest.used])).toEqual([
@@ -219,11 +220,11 @@ test("the factory shows two hosts' request counts beside shared headroom and acc
 		{
 			subject: "bob on fedora",
 			points: [
-				{ at: NOW - HOUR, requests: 87 },
-				{ at: NOW - 2 * HOUR, requests: 31 },
+				{ at: NOW - HOUR, requests: 87, partial: false },
+				{ at: NOW - 2 * HOUR, requests: 31, partial: true },
 			],
 		},
-		{ subject: "bob on laptop", points: [{ at: NOW - HOUR, requests: 0 }] },
+		{ subject: "bob on laptop", points: [{ at: NOW - HOUR, requests: 0, partial: false }] },
 	]);
 	const admin = new Browser();
 	await admin.signIn(github, "alice");
@@ -232,7 +233,7 @@ test("the factory shows two hosts' request counts beside shared headroom and acc
 	expect(front).toMatch(/<td>bob on laptop<\/td><td>[^<]+<\/td><td>0<\/td>/);
 	expect(front).toContain("bob on older-cli");
 	const details = main(await admin.page("/factory/quota?resource=requests"));
-	expect(details).toMatch(/<td>bob on fedora<\/td><td>[^<]+<\/td><td>31<\/td>/);
+	expect(details).toMatch(/<td>bob on fedora<\/td><td>[^<]+<\/td><td>31 \(partial hour\)<\/td>/);
 	expect(details).not.toContain("bob on older-cli");
 	await spend.prune(env, NOW + spend.RETENTION);
 	expect((await env.DB.prepare("SELECT 1 FROM github_request_counts").all()).results).toEqual([]);

@@ -4,5 +4,6 @@ CREATE TABLE github_request_counts (
 	host TEXT NOT NULL,
 	hour INTEGER NOT NULL,
 	requests INTEGER NOT NULL,
+	partial INTEGER NOT NULL,
 	PRIMARY KEY (github_id, host, hour)
 );

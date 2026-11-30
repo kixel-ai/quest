@@ -93,9 +93,9 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	if (last === null || Math.floor(now / REQUEST_HOUR) > Math.floor(last / REQUEST_HOUR)) {
 		const at = Math.floor(now / 1000);
 		try {
-			const requests = previousGitHubRequests(env, now);
-			if (requests !== undefined) {
-				const upload = parseQuota({ host: deps.host, at, samples: [], requests }, now);
+			const count = previousGitHubRequests(env, now);
+			if (count !== undefined) {
+				const upload = parseQuota({ host: deps.host, at, samples: [], ...count }, now);
 				writeFileSync(join(queue, `${at}.requests.json`), JSON.stringify(upload));
 			}
 		} catch (error) {

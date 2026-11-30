@@ -47,9 +47,11 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	if (upload.requests !== undefined)
 		writes.push(
 			env.DB.prepare(
-				`INSERT INTO github_request_counts (github_id, host, hour, requests) VALUES (?1, ?2, ?3, ?4)
-			ON CONFLICT (github_id, host, hour) DO UPDATE SET requests = max(requests, ?4)`,
-			).bind(sender.githubId, sender.label, hour - 1, upload.requests),
+				`INSERT INTO github_request_counts (github_id, host, hour, requests, partial) VALUES (?1, ?2, ?3, ?4, ?5)
+				ON CONFLICT (github_id, host, hour) DO UPDATE SET requests = excluded.requests, partial = excluded.partial
+				WHERE excluded.partial < github_request_counts.partial
+					OR (excluded.partial = github_request_counts.partial AND excluded.requests > github_request_counts.requests)`,
+			).bind(sender.githubId, sender.label, hour - 1, upload.requests, Number(upload.partial === true)),
 		);
 	await env.DB.batch(writes);
 	return { status: 200, samples: upload.samples.length };
@@ -78,7 +80,7 @@ export interface Series {
 /** The series of the last `days`, no more than is kept, and the span they are drawn between. */
 export interface Quotas {
 	series: Series[];
-	requests: { subject: string; points: { at: number; requests: number }[] }[];
+	requests: { subject: string; points: { at: number; requests: number; partial: boolean }[] }[];
 	days: number;
 	since: number;
 	until: number;
@@ -95,6 +97,7 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 		at: number;
 		quota: number;
 		used: number;
+		partial?: number;
 	}>([
 		// A window resets an hour after it began.
 		env.DB.prepare(
@@ -112,7 +115,7 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 		).bind(since),
 		env.DB.prepare(
 			`SELECT COALESCE(p.login, '#' || r.github_id) || ' on ' || r.host AS subject,
-				NULL AS resource, r.hour * ${HOUR} AS at, 0 AS quota, r.requests AS used
+				NULL AS resource, r.hour * ${HOUR} AS at, 0 AS quota, r.requests AS used, r.partial
 			FROM github_request_counts r LEFT JOIN people p ON p.github_id = r.github_id
 			WHERE r.hour >= ?1 ORDER BY subject, r.hour DESC`,
 		).bind(Math.ceil(since / HOUR)),
@@ -153,9 +156,9 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 			a.subject.localeCompare(b.subject),
 	);
 	const requests = new Map<string, Quotas["requests"][number]>();
-	for (const { subject, at, used } of counts?.results ?? []) {
+	for (const { subject, at, used, partial } of counts?.results ?? []) {
 		const host = requests.get(subject) ?? { subject, points: [] };
-		host.points.push({ at, requests: used });
+		host.points.push({ at, requests: used, partial: partial === 1 });
 		requests.set(subject, host);
 	}
 	return { series: ranked, requests: [...requests.values()], days, since, until };
@@ -324,7 +327,10 @@ function RequestTable(props: { hosts: Quotas["requests"]; latest: boolean }) {
 						<tr>
 							<td>{host.subject}</td>
 							<td>{shortTime(point.at)}</td>
-							<td>{point.requests}</td>
+							<td>
+								{point.requests}
+								{point.partial && " (partial hour)"}
+							</td>
 						</tr>
 					)),
 				)}

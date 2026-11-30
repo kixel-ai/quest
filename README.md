@@ -2809,7 +2809,8 @@ carries `{host, at, samples}` with the `core` and `graphql` account limits from
 with the preceding UTC hour's direct API attempts from Quest's account client,
 including retries and conditional requests. The quota probe, Git operations,
 external tools, requests served by Kixel Quest, and the land daemon's App client
-are outside the count. Each upload is queued independently under
+are outside the count. The sender marks the first hour as partial if it started
+counting partway through and recorded any attempts. Each upload is queued independently under
 `$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
 an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.

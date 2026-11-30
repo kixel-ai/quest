@@ -17,11 +17,11 @@ const HOUR = 3_600_000;
 const digest = (url: string) => createHash("sha256").update(url).digest("hex").slice(0, 32);
 
 /** A host signed in to `URL_` whose clock the test moves, with GitHub answering and Kixel Quest answering `answers`. */
-function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[]) {
+function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[], observed = true) {
 	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), QUEST_KIXEL_URL: URL_ };
 	writeTokens(env, { [URL_]: "secret" });
 	const clock = { now: Date.parse("2026-11-30T12:00:00Z"), github: true };
-	previousGitHubRequests(env, clock.now - HOUR);
+	if (observed) previousGitHubRequests(env, clock.now - HOUR);
 	const posted: { token: string; body: unknown; at: number }[] = [];
 	const counts: QuotaUpload[] = [];
 	const lookups: string[] = [];
@@ -136,6 +136,20 @@ test("the sender picks up requests and retries from independent clients in the p
 	h.clock.now += HOUR;
 	await quotaPass(h.deps);
 	expect(h.counts.map((p) => p.requests)).toEqual([3, 1]);
+});
+
+test("the first partial hour reports recorded attempts and leaves an unobserved zero unknown", async () => {
+	const h = host([ok, ok], undefined, false);
+	const first = h.clock.now;
+	h.clock.now -= HOUR / 2;
+	await quotaPass(h.deps);
+	expect(h.counts).toEqual([]);
+	await countGitHubRequests((async () => Response.json({})) as typeof fetch, h.env, h.deps.now, () => {})(
+		"https://api.github.com/user",
+	);
+	h.clock.now = first;
+	await quotaPass(h.deps);
+	expect(h.counts).toEqual([{ host: "fedora", at: first / 1000, samples: [], requests: 1, partial: true }]);
 });
 
 test("a sample queued through an outage posts later with its original at, oldest first", async () => {

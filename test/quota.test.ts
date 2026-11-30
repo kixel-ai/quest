@@ -33,6 +33,7 @@ describe("parseQuota", () => {
 		expect(parseQuota(upload({ host: "  fedora " }), NOW).host).toBe("fedora");
 		expect(parseQuota(upload({ requests: 0 }), NOW).requests).toBe(0);
 		expect(parseQuota(upload({ samples: [], requests: 419 }), NOW).requests).toBe(419);
+		expect(parseQuota(upload({ samples: [], requests: 1, partial: true }), NOW).partial).toBe(true);
 		expect(parseQuota(upload(), NOW)).not.toHaveProperty("requests");
 		// The oldest and newest times a sample may claim, and the widest reset around it.
 		const oldest = Math.ceil((NOW - QUOTA_AGE) / 1000);
@@ -51,6 +52,8 @@ describe("parseQuota", () => {
 		["a fractional request count", upload({ requests: 0.5 }), "requests"],
 		["an oversized request count", upload({ requests: 2 ** 32 }), "requests"],
 		["a textual request count", upload({ requests: "9" }), "requests"],
+		["partial coverage without a count", upload({ partial: true }), "partial"],
+		["partial coverage that claims zero", upload({ requests: 0, partial: true }), "partial"],
 		["neither samples nor a count", upload({ samples: [] }), "no samples or requests"],
 		[
 			"too many samples",
