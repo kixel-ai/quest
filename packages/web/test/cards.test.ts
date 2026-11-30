@@ -11,6 +11,7 @@ import { Repository } from "../src/repository";
 import { linked } from "../src/review";
 import { postedRuns } from "../src/rounds";
 import * as store from "../src/store";
+import { Tokens } from "../src/tokens";
 import * as views from "../src/views";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakePull } from "./fake-github";
@@ -2359,31 +2360,59 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({ 1: head });
 	});
 
-	test("a reviewer with no budget left cannot charge a membership refresh to internal work", async () => {
+	test("reviews wait for the membership object to support charging the uploader", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
-		vi.setSystemTime(Date.now() + 60_000);
-		const hour = Math.floor(Date.now() / 3_600_000);
-		const gate = env.INSTALLATION.get(env.INSTALLATION.idFromName(String(INSTALLATION)));
-		await runInDurableObject(gate, (_, state) => {
-			state.storage.sql.exec(
-				`INSERT OR REPLACE INTO gate_spend (github_id, resource, hour, points, review_points)
-				VALUES (1, 'core', ?, 50, 50)`,
-				hour,
-			);
-		});
+		const refresh = vi.spyOn(Tokens.prototype, "freshReview");
+		refresh.mockRejectedValueOnce(new TypeError('The RPC receiver does not implement "freshReview".'));
 		const listings = github.listings.get("alice");
-		const token = await issue(1, "budget host", Date.now());
+		const runs = [posted(head, base)];
+		const token = await issue(1, "rollout host", Date.now());
 		const response = await SELF.fetch("https://kixel.quest/reviews", {
 			method: "POST",
 			headers: { Authorization: `Bearer ${token}` },
-			body: JSON.stringify({ runs: [posted(head, base)], outcomes: [] }),
+			body: JSON.stringify({ runs, outcomes: [] }),
 		});
 		expect(response.status).toBe(503);
 		expect(response.headers.get("Retry-After")).toBeTruthy();
 		expect(github.listings.get("alice")).toBe(listings);
 		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+		refresh.mockRestore();
+		await review(runs);
+		expect(await cards()).toEqual({ 1: head });
 	});
+
+	test.each([60_000, auth.ACCESS_AGE + 60_000])(
+		"a review quota refusal leaves ordinary membership reads available (%i ms)",
+		async (elapsed) => {
+			const base = repo().commit;
+			const head = await open(1, undefined, { body: () => plain(), attested: false });
+			vi.setSystemTime(Date.now() + elapsed);
+			const now = Date.now();
+			const hour = Math.floor(now / 3_600_000);
+			const gate = env.INSTALLATION.get(env.INSTALLATION.idFromName(String(INSTALLATION)));
+			await runInDurableObject(gate, (_, state) => {
+				state.storage.sql.exec(
+					`INSERT OR REPLACE INTO gate_spend (github_id, resource, hour, points, review_points)
+				VALUES (1, 'core', ?, 50, 50)`,
+					hour,
+				);
+			});
+			const listings = github.listings.get("alice");
+			const token = await issue(1, "budget host", now);
+			const response = await SELF.fetch("https://kixel.quest/reviews", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}` },
+				body: JSON.stringify({ runs: [posted(head, base)], outcomes: [] }),
+			});
+			expect(response.status).toBe(503);
+			expect(Number(response.headers.get("Retry-After"))).toBe((hour + 1) * 3600 - Math.floor(now / 1000));
+			expect(github.listings.get("alice")).toBe(listings);
+			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+			expect(await auth.reread(env, 1, now - 1, now)).toBe(true);
+			expect(github.listings.get("alice")).toBe((listings ?? 0) + 1);
+		},
+	);
 
 	test("a legacy writer's run stays as telemetry without governing, including on replay", async () => {
 		const base = repo().commit;

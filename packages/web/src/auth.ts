@@ -258,12 +258,23 @@ export async function reread(
 	repositories: number[] = [],
 	review?: true,
 ): Promise<boolean> {
-	try {
-		const reader: Pick<Tokens, "fresh"> = tokens(env, githubId);
-		await reader.fresh(githubId, after, now, review);
-	} catch (err) {
-		console.error("reading membership failed:", err);
-		await env.DB.batch(lapse(env, githubId, now));
+	if (review) {
+		// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
+		const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "freshReview">> = tokens(env, githubId);
+		let retryAfter: number | null | undefined;
+		try {
+			retryAfter = await reader.freshReview?.(githubId, after, now);
+		} catch {
+			throw new Unknown();
+		}
+		if (retryAfter !== null) throw new Unknown(retryAfter);
+	} else {
+		try {
+			await tokens(env, githubId).fresh(githubId, after, now);
+		} catch (err) {
+			console.error("reading membership failed:", err);
+			await env.DB.batch(lapse(env, githubId, now));
+		}
 	}
 	const at = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
 		.bind(githubId)

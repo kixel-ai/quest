@@ -1,7 +1,7 @@
 import { ADMIN } from "./access";
 import { GitHubError } from "./github";
 import { installationClient } from "./installation";
-import { charged } from "./spend";
+import { charged, Refused } from "./spend";
 
 // Who belongs to an allowed account, as GitHub's organization memberships say, read with the account's installation
 // (which needs the App's `Members: read` permission, so a private member shows too).
@@ -46,7 +46,7 @@ export async function lookup(env: Env, user: { id: number; login: string }, now:
 					return (await api.get<{ login: string }>(`/user/${user.id}`)).login;
 				} catch (err) {
 					// Another installation may answer, as one that is suspended or not yet approved cannot.
-					last = err;
+					if (!(last instanceof Refused) || (err instanceof Refused && err.retryAfter > last.retryAfter)) last = err;
 				}
 			}
 			if (last !== null) throw last;
