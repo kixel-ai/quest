@@ -15,17 +15,26 @@ _run pattern *args:
     #!/usr/bin/env bash
     set -euo pipefail
     quest() { bun run --silent quest "$@"; }
+    # `quest run` gates each task through the `quest` on PATH, which must be this checkout's, not the dev shell's pinned one.
+    mkdir -p .tmp/shim
+    printf '#!/bin/sh\nexec bun %s/src/cli/bin.ts "$@"\n' "$PWD" >.tmp/shim/quest
+    chmod +x .tmp/shim/quest
+    export PATH=$PWD/.tmp/shim:$PATH
     extra=()
     if ! command -v nix >/dev/null && [[ -z "${QUEST_DEV_SHELL:-}" ]]; then
         export QUEST_DEV_SHELL=$PWD QUEST_NO_NIX=1
         extra=(--no-cache)
     fi
+    # Not piped, so a failed query fails the recipe instead of reading as no affected task.
+    picked=$(quest run --tier gate --query {{args}})
     only=()
-    while read -r task; do only+=(--only "$task"); done < <(
-        quest run --tier gate --query {{args}} | jq -r '.include[].task | select(test("{{pattern}}"))'
-    )
+    while read -r task; do only+=(--only "$task"); done < <(jq -r '.include[].task | select(test("{{pattern}}"))' <<<"$picked")
     if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} task is affected"; exit 0; fi
     quest run --tier gate "${only[@]}" "${extra[@]}" {{args}}
+
+# Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.
+gate *args:
+    @just _run '.' {{args}}
 
 # Check code, repository tooling, and the quest tree.
 check *args:

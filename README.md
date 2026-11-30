@@ -914,7 +914,7 @@ and 1 for other failures. On a repository
 instead.
 
 This repository lands through GitHub's merge queue. Its required `Queue` check
-passes a merge group only when the group's build, `just check` and `just test`
+passes a merge group only when the group's build, `just gate`
 on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
 re-enqueues healthy heads at the back of the queue.
 

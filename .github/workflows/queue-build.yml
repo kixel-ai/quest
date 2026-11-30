@@ -49,14 +49,14 @@ jobs:
           [[ "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)- ]] || { echo "::error::unexpected merge group ref" >&2; exit 1; }
           head_ref=$(gh api "repos/$REPO/pulls/${BASH_REMATCH[1]}" --jq .head.ref)
           # The base's skills would reject a PR that adds, removes, or changes a skill's stub. The PR's
-          # own binary checks the stubs against the PR's skills in `just check` below, in this same job.
+          # own binary checks the stubs against the PR's skills in `just gate` below, in this same job.
           ./quest-base/bin/quest --root "$GITHUB_WORKSPACE" check --no-stubs --base "$BASE" --branch "$head_ref"
       - name: Install dependencies
         run: nix develop --command just install
-      - name: Check
-        run: nix develop --command just check
-      - name: Test
-        run: nix develop --command just test
+      # The gate tasks in quest.toml that the group changes since the base affects, run in parallel; a task that
+      # already passed on the same files here is not run again.
+      - name: Check and test
+        run: nix develop --command just gate --base "$BASE"
       - name: Check Nix package
         run: nix flake check
 
