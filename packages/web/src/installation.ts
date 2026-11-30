@@ -102,10 +102,18 @@ export async function installationClient(env: Env, installationId: number, now: 
 }
 
 /**
- * A client on a new installation token, which replaces the cached one. A token reaches the repositories the
- * installation had when it was minted, so listing them after a change needs a new one.
+ * Drops the installation's cached token, so its next client mints one. A token reaches the repositories the
+ * installation had when it was minted, so listing them after a change needs a new one; a token is otherwise kept until
+ * it nears expiry, since GitHub's ETags differ per token and a new one pays again for every conditional read.
  */
-export async function mint(env: Env, app: Credentials, installationId: number, now: number): Promise<Api> {
+export async function forget(env: Env, installationId: number): Promise<void> {
+	await env.DB.prepare("UPDATE installations SET token = NULL, token_expires_at = NULL WHERE id = ?")
+		.bind(installationId)
+		.run();
+}
+
+/** A client on a new installation token, which replaces the cached one. */
+async function mint(env: Env, app: Credentials, installationId: number, now: number): Promise<Api> {
 	const minted = await (await appClient(app, now)).post<{ token: string; expires_at: string }>(
 		`/app/installations/${installationId}/access_tokens`,
 	);

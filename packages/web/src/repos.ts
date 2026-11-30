@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import * as auth from "./auth";
 import { EVENTS, GitHubError, type RepositoryInfo } from "./github";
-import { appClient, credentials, mint } from "./installation";
+import { appClient, credentials, installationClient } from "./installation";
 import { notify } from "./live";
 import type { Info } from "./repository";
 import * as spend from "./spend";
@@ -57,7 +57,7 @@ export class Installation extends DurableObject<Env> {
 	}
 
 	/**
-	 * Indexes exactly the repositories the installation reaches now, as GitHub reports it rather than as a
+	 * Indexes exactly the repositories the installation's token reaches, as GitHub reports it rather than as a
 	 * delivery said, so a late `suspend` cannot drop an installation that was since unsuspended. An installation
 	 * that is gone or suspended drops every row it indexed. One on an account not on the allow-list drops them too and
 	 * is recorded as pending, before any token is minted for it. `installer` is who installed it, as its `created`
@@ -143,7 +143,9 @@ export class Installation extends DurableObject<Env> {
 			return false;
 		}
 
-		const client = await mint(this.env, app, installationId, now);
+		// On the cached token, which `forget` drops when the repositories it reaches may have changed; one added without a
+		// webhook is listed once that token expires, within the hour.
+		const client = await installationClient(this.env, installationId, now);
 		const reached = (await client.all<RepositoryInfo>("/installation/repositories?per_page=100", "repositories")).items;
 		const { results: generations } = await this.env.DB.prepare(
 			"SELECT id, generation FROM repositories WHERE installation_id = ?",
