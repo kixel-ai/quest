@@ -25,11 +25,11 @@ export interface ContextPack {
 
 /** Every context pack Quest ships, sorted by name. */
 export const CONTEXT_PACKS: readonly ContextPack[] = [
-	{ name: "nix", description: "Nix dev shells, just recipes, and installing tools", body: nix },
+	{ name: "nix", description: "Nix dev shells and installing tools", body: nix },
 	{ name: "pr", description: "Pull request hygiene, review records, and culprit attribution", body: pr },
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
-	{ name: "rust", description: "Rust crates, semver, lifecycles, errors, unsafe, and async polls", body: rust },
-	{ name: "ts", description: "TypeScript/Bun boundaries, lifecycles, errors, teardown, and packaging", body: ts },
+	{ name: "rust", description: "Rust crate conventions, async polls, semver, and testing", body: rust },
+	{ name: "ts", description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification", body: ts },
 	{ name: "uniffi", description: "UniFFI exports, cross-language wrappers, and Python bindings", body: uniffi },
 ];
 

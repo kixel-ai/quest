@@ -2587,7 +2587,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Quest, so its agents need not run this, and check the rules under its last section, Checked, on " +
 				"each tool call, so the context they add leaves that section out.\n\n" +
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
-				"PreToolUse hooks inject matching packs once per session when an agent edits matching files or runs PR, `nix`, or `just` commands.",
+				"PreToolUse hooks inject matching packs once per session when an agent edits matching files or runs matching commands.",
 		)
 		.argument("[pack...]", "Topic packs to print, ignoring case")
 		.option("--list", "List available topic packs")
