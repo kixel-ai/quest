@@ -29,7 +29,7 @@ Tests: `quest sender` queues and posts `DecisionRecord`s (retrying on 5xx, match
 
 ## Waiting
 
-- Worker rollout: pins the `quest/core` commit that merged [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) and deploys `POST /decisions` ingestion and R2 raw-log derivation. Check that `the Worker`'s `src/` routes `POST /decisions`.
+- Worker rollout: Deploy `POST /decisions` ingestion and R2 raw-log derivation. Verify the deployed endpoint accepts a decision and the Worker derives it from the log.
 
 ## Related
 

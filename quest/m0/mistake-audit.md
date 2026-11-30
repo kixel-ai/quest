@@ -12,7 +12,7 @@ nothing ends it.
 
 Moved whole from kixel-ai/quest's `quest/m0/mistake-audit.md` on 2026-11-22 (maintainer, `/quest-plan` of the follow-ups of the earlier change): ✅ move the audit whole into kixel.quest, keeping its weekly date, then delete it there (rejected: deleting it in favor of the former bottleneck ranking's friction axis, which reads only session records and would drop escape classification, eval-set cases, and typed messages; dropping the follow-up). Server-coupled factory tooling lives here since 2026-11-21. Use the deterministic measurements in the factory page where they cover part of the audit. The auto-filer removal retired the friction ranking.
 
-✅ In this private repository, a run's PR and quests may name a private deployment repository PRs and paths, but never quote a typed message; quotes stay in `.tmp/`, since messages can hold tokens or personal details and counts are enough (rejected: keeping kixel-ai/quest's public rule; allowing quotes).
+A public audit PR and its quests may use public references and aggregates safe to publish. Keep private repository and organization names, PR numbers, paths, host identifiers, and typed messages in local evidence. Never quote a typed message or publish identifying details from a private deployment.
 
 Decided 2026-11-09 (user, /quest-plan, from a comparison with
 [pstack](https://github.com/cursor/plugins/tree/main/pstack)'s `/correct`
@@ -52,10 +52,7 @@ Agent's choices, for the implementer to revisit. Each run:
   of those culprits and their fixes; and the typed messages from
   `quest messages --all --since <date> --json` on every host the maintainer
   types on (`every-host --list`), since `quest messages` reads only its own host.
-  Every host has `quest` and `token-max` since 2026-11-25. a development laptop's
-  token-max refused the SSH audit on 2026-11-25 (exit 2), and a host that fails
-  fails the report, so leave a development laptop out of `--ssh` while it does; its typed
-  messages still read over `ssh a development laptop quest messages`.
+  Use hosts available over SSH, using `ssh <host> quest messages --all --since <date> --json` for their typed messages. Record missing inputs in the audit without naming the hosts publicly.
 - Count a culprit pair once its fix merged since the last run's read, so a fix
   open across a run's start counts in exactly one run: the 2026-11-25 run read
   fixes merged from 2026-11-19T00:00Z to 2026-11-25T12:30Z, so the next counts
@@ -118,8 +115,7 @@ Agent's choices, for the implementer to revisit. Each run:
 - Fix each class at the highest level that holds: a design change that
   removes the mistake, then a check whose message names the fix (a type,
   a lint, a hook, a command's refusal), then a test, and a prose rule
-  last, only for a judgment call. A check's quest names a past PR or
-  message it would have caught.
+  last, only for a judgment call. A check's quest cites public evidence or summarizes the anonymized example it would have caught.
 - Each fix is a follow-up quest in the run's PR, as the guide's Creation
   section describes, for the repository that owns it. The audit itself
   edits no `AGENTS.md`, `CONTRIBUTING.md`, or skill.

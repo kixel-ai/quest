@@ -769,6 +769,10 @@ function questTips(): Map<string, string> {
 test("a claim read of indexed quest branches answers with no GitHub call, as GitHub would answer it", async () => {
 	const token = await issue(ALICE, "fedora", NOW);
 	// quest/m0/ready has PR #1; quest/m0/pushed is a claim pushed with no PR yet; quest/m0/landed is a merged PR's head.
+	const repo = github.repos.get(EXAMPLE);
+	if (!repo) throw new Error("missing example repository");
+	repo.writers = new Set(["bob"]);
+	await edited(1);
 	github.repos.get(EXAMPLE)?.branches.set("quest/m0/pushed", "3".repeat(40));
 	github.setPull(EXAMPLE, { number: 5, head: "quest/m0/landed", sha: "4".repeat(40), state: "closed", merged: true });
 	await deliver("push", {
@@ -786,6 +790,7 @@ test("a claim read of indexed quest branches answers with no GitHub call, as Git
 		"quest/m0/pushed -",
 		"quest/m0/ready 1",
 	]);
+	expect(indexed.value.claims.find((claim) => claim.pull?.number === 1)?.contributor).toBe("alice");
 	expect(indexed.value.landed).toEqual(new Map([["quest/m0/landed", "4".repeat(40)]]));
 	// A branch outside the tree sends the read to GitHub, which holds nothing more on it.
 	const live = await answer(token, "held", claimRead(questTips(), [...BRANCHES, "quest/m9/elsewhere"]));

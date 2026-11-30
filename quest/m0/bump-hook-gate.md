@@ -11,7 +11,7 @@ Non-goals: changing how a gated base lands a bump (`land` already hands it to th
 Decided 2026-11-29 (maintainer, `/quest-plan` from the earlier change's kept follow-up):
 
 - ✅ Run the gate through a `--gate <launcher>` contract and implement it now against a fake launcher, while host configuration builds the host side in parallel (`quest/m0/nixos/land-gate-runner.md`, reusing the land fixer's container) and wires `--gate` after this ships (`land-gate-wire.md`). Rejected: waiting on a host runner UID before starting.
-- ✅ Run the target's landed pre-push gate on the bump head and land when it passes. The rejected options were landing an ungated bump that reports no checks without any check, which lands a pin bump untested, and dropping this in favor of per-repository exceptions until each queue is live. kixel.quest#230 used such an exception: it runs `check.yml` on its own `quest-bump` pull requests only, and removes that once its queue is live.
+- ✅ Run the target's landed pre-push gate on the bump head and land when it passes. The rejected options were landing an ungated bump that reports no checks without any check, which lands a pin bump untested, and dropping this in favor of per-repository exceptions until each queue is live.
 
 Agent recommendations, for the implementer:
 
@@ -22,7 +22,6 @@ Agent recommendations, for the implementer:
 - With `--gate`, if the base is ungated and the default branch has no `.githooks/pre-push`, keep today's wait on pull-request checks. If the head also reports no checks and no workflow runs, comment once that nothing gates this bump and stop, rather than wait forever. Without `--gate`, keep today's wait unchanged.
 - If pull-request checks or workflows do report, keep requiring them as today, in addition to the gate.
 - The unified repository no longer needs a separate Worker pin bump. Other repositories remain bump targets.
-- When kixel.quest's own queue is live, remove kixel.quest#230's `quest-bump` exception from its `check.yml`. kixel.quest's `self-queue` quest already records that.
 
 Tests: on an ungated fake target whose head reports nothing, a passing gate lands the bump and a failing gate comments and marks it failed. The fake launcher sees `refs/heads/base` and `refs/remotes/origin/<default-branch>` at the default branch's tip, not the bump head (a fixture hook running `git merge-base origin/main HEAD` passes), gets Git's pre-push arguments, and gets the branch-update record on stdin, so a hook fixture that exits 0 on empty stdin still runs its check. A missing `--gate` keeps today's wait. A bump is never settled in the pass that pushed it. A `quest-bump` PR into `main` on a target whose workflow has `pull_request.branches: [main]` keeps waiting while its run list is empty. With `--gate`, a target with no hook and no checks gets the one "nothing gates this bump" comment. A gated target's path is unchanged.
 

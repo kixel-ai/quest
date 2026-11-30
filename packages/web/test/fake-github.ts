@@ -2020,6 +2020,8 @@ export class FakeGitHub {
 			url: `https://github.com/${repo.owner}/${repo.name}/pull/${pull.number}`,
 			body: pull.body ?? "",
 			state: pull.merged ? "MERGED" : pull.state.toUpperCase(),
+			author: { __typename: "User", login: pull.user },
+			authorAssociation: repo.writers === null ? "OWNER" : "COLLABORATOR",
 			isDraft: pull.draft,
 			updatedAt: pull.updated,
 			baseRefName: pull.base ?? repo.defaultBranch,

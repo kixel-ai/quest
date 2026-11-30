@@ -1,3 +1,4 @@
+import type { Role } from "@kixel-ai/quest-core/core";
 import { Access, ELIGIBLE, holds } from "./access";
 import { ACCESS_AGE, current, Unknown } from "./auth";
 import { chunks } from "./chunks";
@@ -17,7 +18,6 @@ import {
 	type BreakageRecord,
 	parseUpload,
 	type RecordUpload,
-	type Role,
 	type SessionRecord,
 	type SessionWait,
 	WAIT_KINDS,

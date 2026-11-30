@@ -1,4 +1,4 @@
-import { SIZES, type Size, TIERS, type Tier } from "@kixel-ai/quest-core/core";
+import { ROLES, type Role, SIZES, type Size, TIERS, type Tier } from "@kixel-ai/quest-core/core";
 
 // What `quest` sends Kixel Quest: each agent session's record and each breakage, strictly parsed so the store never
 // keeps one in part. `quest` writes these shapes, so a change here is a wire change: update both ends together.
@@ -208,20 +208,6 @@ function isCommandName(name: string): boolean {
 		})
 	);
 }
-
-/** What a session did for its PRs. */
-export const ROLES = [
-	"planning",
-	"implementing",
-	"iterating",
-	"reviewing",
-	"classifying",
-	"merging",
-	"coordinating",
-	// Last, so each earlier role keeps its color in `/trends`.
-	"advising",
-] as const;
-export type Role = (typeof ROLES)[number];
 
 /**
  * What a session waited on, timed by the tool that waited: queued in `quest gate`, running a gated command, waiting

@@ -2746,14 +2746,12 @@ latest upload, since one sender sends a session's uploads in order. The type is
   only as a shell builtin or one the host can run, on `PATH` or by its path,
   so a variable, or a word Quest's reading of the script mistook for a
   program, is `?`.
-- `split` is where the rest of its time went, as the next section describes;
-  null until every step is labeled, and for a session on another host.
+- `split` is a legacy field. New records send null.
 
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
 are read from the transcript on this host, and only their names and times
-leave it. The split's notes are lines a model wrote, told to name no one and
-quote no message.
+leave it.
 
 Records go to [Kixel Quest](https://kixel.quest), the same one the
 [forge reads](#read-through-kixel-quest) use, at its `/records`, with the token

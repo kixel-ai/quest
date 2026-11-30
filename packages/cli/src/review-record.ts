@@ -21,7 +21,7 @@ import { git } from "./git";
 import { contains } from "./land";
 import { requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
-import { kixelUrl, requireToken } from "./tokens";
+import { kixelUrl, requireToken, tokenFor } from "./tokens";
 import {
 	type Contributor,
 	type PostedOn,
@@ -440,8 +440,8 @@ export async function pullBody(
 /**
  * Fail unless this host can record a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it
  * must be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it
- * does not, except on a fork's own PR, which its status alone can record once `baseRef` is at the fork's base. A
- * branch with no such PR posts nothing, so it needs only the sign-in. Returns the PR, or null without one.
+ * does not. A fork's own PR needs only its GitHub status once `baseRef` is at the fork's base. A branch with no
+ * open PR needs only the sign-in. Returns the PR, or null without one.
  */
 export async function requirePosting(
 	root: string,
@@ -451,11 +451,11 @@ export async function requirePosting(
 	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
 ): Promise<PostedOn | null> {
 	const url = kixelUrl(deps.env);
-	const token = requireToken(url, deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
+	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : null;
 	if ("skipped" in pull) return null;
 	const at = { repository: pull.repository, number: pull.number };
-	if (pull.fork) {
+	if (token === null) {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
 		// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.
 		const tip = await pull.baseTip();
@@ -488,8 +488,8 @@ export async function recordRounds(
 ): Promise<Recorded> {
 	// Checked first, so a host that cannot post sets no status for a run it never records.
 	const url = kixelUrl(deps.env);
-	const token = requireToken(url, deps.env);
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
+	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : tokenFor(url, deps.env);
 	if ("skipped" in pull) return pull;
 	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
 	// review than it got.
@@ -503,10 +503,8 @@ export async function recordRounds(
 	// A fork's own PR posts only where Kixel Quest serves the fork; elsewhere its status alone records the run, which
 	// is all the fork's land gate reads.
 	const [owner, repo] = pull.repository.split("/") as [string, string];
-	const unposted =
-		pull.fork && !(await new KixelQuest(url, token, deps).serves({ owner, repo }))
-			? `${url} does not serve ${pull.repository}`
-			: null;
+	const unservedFork =
+		token !== null && pull.fork && !(await new KixelQuest(url, token, deps).serves({ owner, repo }));
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const attest = (state: "success" | "failure") =>
@@ -539,7 +537,9 @@ export async function recordRounds(
 	const at = { repository: pull.repository, number: pull.number };
 	const on = { url: pull.url, ...(pull.fork && { fork: pull.repository }) };
 	// With nothing to post, the run's status is set once, as it ends.
-	if (unposted !== null) {
+	if (token === null || unservedFork) {
+		const unposted =
+			token === null ? `this host is not signed in to ${url}` : `${url} does not serve ${pull.repository}`;
 		const status = await attest(outcome === "findings open" ? "failure" : "success");
 		// A token that cannot push sets no status, which leaves nothing at all recording the run.
 		if (status !== null && "skipped" in status)

@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 
 import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
+import { writeTokens } from "./kixel-fakes";
 import { FINDING, KIXEL, at, agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { OVERRIDDEN, type FakePull, onGitHub } from "./review-shared";
@@ -21,6 +22,24 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 		expect(result.stderr).toBe(OVERRIDDEN);
 		expect(result.stdout).toContain("record https://github.com/upstream/widget/pull/11\n");
 		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({ repository: "upstream/widget", number: 11 });
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a fork's own PR records its review without a Worker login", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [], true, [{ number: 5, body: "Own." }]);
+	writeTokens(process.env, {});
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	try {
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stdout).toContain(
+			`record https://github.com/acme/widget/pull/5; post skipped: this host is not signed in to ${KIXEL}\n`,
+		);
+		expect(writes.posts).toHaveLength(0);
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["success"]);
 	} finally {
 		unstubAllGlobals();
 	}

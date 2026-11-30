@@ -6,13 +6,14 @@ mistake in the change reaches before a check or a revert catches it.
 
 `quest` runs development in moq-dev's and Kixel's repositories. What merges
 to `main` ships in the next release, which contributors and the maintainer's
-hosts install, and a revert ships in the one after.
+hosts install, and a revert ships in the one after. Once production deploys are enabled,
+main also deploys the Worker.
 
 Who relies on what here:
 
 - Every agent session in those repositories loads the rules and skills under
   `assets/`, and acts on their wording with no check in between.
-- Kixel Code imports the `quest/core` and `quest/github` exports.
+- The Worker imports core and GitHub types and readers from the shared workspace package.
 - Skills, Kixel Code, and scripts parse the records `quest` writes into PR
   bodies and sends, and the output of `quest status`, `quest usage`, and
   `quest unblocked`.
@@ -78,6 +79,7 @@ person.
 - `scripts/installer-release.sh` - it fills in the installer a release
   publishes for users to pipe to a shell
 - `scripts/release-plan.sh` - it decides which merges publish a release
+- `justfile` - the production deploy entry point the workflow runs
 - `.github/workflows/deploy.yml` - runs the Worker deploy with production credentials
 - `packages/web/scripts/deploy.ts` - selects production deploys and applies D1 migrations
 - `packages/web/migrations/` - D1 schema changes apply on deploy and do not roll back
@@ -90,7 +92,8 @@ person.
 - `packages/web/src/webhook.ts` - checks GitHub's signature, the only thing between a forged event and the queue
 - `packages/web/src/visible.ts` - the one rule that keeps a private repository's data off another person's pages
 - `packages/web/src/risk.ts` - decides which pull requests land without the maintainer's pick
-- `packages/web/src/review.ts` - decides which review records count for a merge without a pick
+- `packages/web/src/review-posts.ts` - decides which review uploads may govern a merge
+- `packages/web/src/rounds.ts` - decides which review records count for a merge without a pick
 - `packages/web/src/nix.ts` - who may read the private Nix cache and push to every Nix cache, holding their B2 write keys
 - `packages/web/src/oidc.ts` - verifies the GitHub Actions tokens that stand in for a Nix cache write key
 - `packages/web/src/mbx.ts` - decides which jobs get an mbx cache key, minted with a B2 key that can mint one for any bucket

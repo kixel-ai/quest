@@ -528,7 +528,7 @@ async function heldFromIndex(
 	const { results: all } = await fanout
 		.index(env, repo.id)
 		.prepare(
-			`SELECT c.branch, c.tip, c.pull AS number, c.held, p.open_pull, p.status_at, p.marked_at FROM claims c
+			`SELECT c.branch, c.tip, c.pull AS number, c.held, p.open_pull, p.status, p.status_at, p.marked_at FROM claims c
 			LEFT JOIN pulls p ON p.repository_id = c.repository_id AND p.number = c.pull WHERE c.repository_id = ?`,
 		)
 		.bind(repo.id)
@@ -553,11 +553,12 @@ async function heldFromIndex(
 		if (row === undefined) return null;
 		if (row.number !== null) {
 			// A row marked since its read is read again soon, as is every row once after the index gains a fact.
-			if (row.open_pull === null || row.status_at === null) return null;
+			if (row.open_pull === null || row.status === null || row.status_at === null) return null;
 			if (row.marked_at !== null && row.marked_at >= row.status_at) return null;
 			const pull = JSON.parse(row.open_pull) as OpenPull;
-			// The index does not have the author's push permission.
-			claims.push({ branch, url: pull.url, pull, contributor: null });
+			const { author } = JSON.parse(row.status) as Status;
+			if (author == null) return null;
+			claims.push({ branch, url: pull.url, pull, contributor: author.access === "read" ? author.login : null });
 			continue;
 		}
 		const tip = sources.upstream.tips === undefined ? row.tip : (sources.upstream.tips.get(branch) ?? null);
@@ -576,6 +577,7 @@ interface ClaimRow {
 	number: number | null;
 	held: number;
 	open_pull: string | null;
+	status: string | null;
 	status_at: number | null;
 	marked_at: number | null;
 }

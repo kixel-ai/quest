@@ -4,7 +4,7 @@
 
 Every `quest-*` skill session's telemetry reaches Kixel Quest through `quest`: session records, the routing decision behind each session, every review round and its findings' outcomes, breakages, and, with the person's permission, transcripts.
 Data for metrics and analysis lives in Kixel Quest; GitHub keeps what starting and landing a quest needs, so `## Review` and `Implementer:` lines leave PR bodies.
-The [factory insight epic](/quest/m0/insight/README.md) stores, charts, and backfills these posts. Sender and Worker use the same protocol package.
+The [factory insight epic](/quest/m0/insight/README.md) stores and charts these posts. Sender and Worker use the same protocol package.
 
 ## Plan
 

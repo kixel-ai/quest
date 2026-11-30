@@ -115,6 +115,7 @@ export async function readClasses(
 export function unmergeable(body: string, review: HeadReview): string | null {
 	const { status } = review;
 	if (status.draft) return "it is a draft";
+	if (status.author?.access !== "write") return "its author cannot push to the base repository";
 	const state = status.reviewRecord?.state;
 	if (state !== "current" && state !== "diff-identical") return "its review record does not stand for its head";
 	if (status.risk === null || !("tier" in status.risk) || status.risk.tier !== "low")

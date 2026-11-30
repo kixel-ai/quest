@@ -40,7 +40,7 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 
 ## Waiting
 
-- Worker rollout: pins a `quest/core` whose `ReviewRun` has `level`, and deploys it. Check that kixel.quest's `src/rounds.ts` stores and returns it.
+- Worker rollout: Verify the deployed Worker accepts `level` in a review run, stores it in `packages/web/src/rounds.ts`, and returns it on readback before enabling the sender.
 
 ## Required
 

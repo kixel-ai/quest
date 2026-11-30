@@ -8,8 +8,7 @@ The README's forge section and the `packages/core/src/core/forge.ts` header desc
 
 ## Plan
 
-[Drop hosted support](https://github.com/kixel-ai/quest/pull/1047) removed every CLI caller of these calls, and kixel.quest's pinned `quest` imports `quest/core`, so the exports wait until its Worker stops serving them.
-Check kixel.quest's pinned `quest` (`package.json`) against the exports above before deleting any; delete in this repository only what its source no longer imports.
+[Drop hosted support](https://github.com/kixel-ai/quest/pull/1047) removed every CLI caller of these calls, and the Worker now imports the shared workspace package. Wait for the GitHub-only Worker deployment, and check `packages/web` for imports and handlers before removing the exports.
 Pre-production: remove them directly, with no shim.
 
 Tests: the wire round-trip tests for the removed calls go with them; the reads that remain keep theirs.

@@ -61,7 +61,7 @@ const key = (name: string) =>
 		.replace(/[\s.]+/g, "-")
 		.replace(/^claude-/, "");
 // Models the tables no longer list, which older records still name.
-const RETIRED = ["gpt-6.1-sol", "claude-haiku-5-5"];
+const RETIRED = ["gpt-6.1-sol"];
 const KNOWN = new Map(
 	[
 		...[

@@ -7,6 +7,7 @@ import {
 	SELF,
 	waitOnExecutionContext,
 } from "cloudflare:test";
+import { ROLES } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
@@ -20,7 +21,6 @@ import {
 	type BreakageRecord,
 	type GatedRun,
 	type ModelSpend,
-	ROLES,
 	type SessionRecord,
 	type SessionWait,
 	type ShellGroup,
@@ -367,6 +367,19 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 		expect(await res.json()).toEqual({ error: `malformed session record: ${error}` });
 	}
 	expect(await sql("SELECT session FROM session_records WHERE session = 's3'")).toEqual([]);
+});
+
+test("an upload accepts the shared auditing role alongside other session roles", async () => {
+	const token = await issue(ALICE, "host", NOW);
+	const res = await send(token, {
+		records: [session("audit", { role: "auditing" }), session("implementation")],
+		breakages: [],
+	});
+	expect(res.status).toBe(200);
+	expect(await sql("SELECT session, role FROM session_records ORDER BY session")).toEqual([
+		{ session: "audit", role: "auditing" },
+		{ session: "implementation", role: "implementing" },
+	]);
 });
 
 test("an upload is refused whole: malformed, for a repository its sender cannot read, or replacing another's session", async () => {

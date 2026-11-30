@@ -1805,6 +1805,18 @@ test("a low-risk pull request whose every file falls in a listed class lands on 
 	});
 });
 
+test("automatic landing refuses an author who cannot push, including after the candidate is built", async () => {
+	await riskFile(RISK);
+	await open(1, { "docs/guide.md": "guide\n" }, { pull: { user: "bob" } });
+	expect(await entry(1)).toMatchObject({ source: "class", state: "testing" });
+	repo().writers = new Set(["alice"]);
+	await ci();
+	expect(pull(1).merged).toBe(false);
+
+	await open(2, { "docs/other.md": "other\n" }, { pull: { user: "bob" } });
+	expect(await entry(2)).toBeNull();
+});
+
 test("the factory page flags a class whose culprits rose, and a tap returns it through a pull request that lands itself", async () => {
 	await riskFile(RISK);
 	await open(1, { "docs/guide.md": "guide\n" });

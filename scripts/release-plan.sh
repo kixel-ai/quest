@@ -2,7 +2,7 @@
 # Plan a Release run from git alone, so each of its decisions is testable offline.
 #
 #   release-plan.sh ships
-#       Read paths on stdin; exit 0 when any changes what a release ships.
+#       Read one commit's paths on stdin; exit 0 when it changes what a release ships.
 #   release-plan.sh next <released> <head>
 #       Print `version=X.Y.Z`, the release after every vX.Y.Z tag, and
 #       `release=true` or `release=false`: whether the commits in
@@ -21,7 +21,20 @@ usage() {
 # build, check, and publish it, and the shared action and workflows other
 # repositories call at a release.
 ships() {
-    grep -E '^(packages/(cli|core)/(src/|package\.json$)|assets/|nix/|scripts/|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github/workflows/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github/actions/)' >/dev/null
+    awk '
+        function finish() {
+            if (ship || (lock && !worker)) needed = 1
+            ship = lock = worker = 0
+        }
+        # git log groups these paths by commit. A stand-alone lock refresh can
+        # change CLI transitives, so only a Worker manifest update accounts for
+        # a shared lockfile without a corresponding CLI release.
+        /^commit [0-9a-f]+$/ { finish(); next }
+        $0 == "bun.lock" { lock = 1 }
+        $0 == "packages/web/package.json" { worker = 1 }
+        /^(packages\/(cli|core)\/(src\/|package\.json$)|assets\/|nix\/|scripts\/|package\.json$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github\/workflows\/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github\/actions\/)/ { ship = 1 }
+        END { finish(); exit !needed }
+    '
 }
 
 next() {
@@ -44,7 +57,7 @@ next() {
         patch=$((patch + 1))
     fi
     echo "version=$major.$minor.$patch"
-    if git log --format= --name-only --no-renames "$range" | ships; then
+    if git log --format='commit %H' --name-only --no-renames "$range" | ships; then
         echo release=true
     else
         echo release=false

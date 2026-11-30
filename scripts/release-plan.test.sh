@@ -27,6 +27,11 @@ for path in packages/web/src/index.tsx packages/web/package.json README.md quest
     package.json.bak srcs/x.ts; do
     if bash "$plan" ships <<<"$path"; then fail "$path should not ship"; fi
 done
+if printf 'packages/web/package.json\nbun.lock\n' | bash "$plan" ships; then
+    fail 'a Worker dependency edit should not release the CLI'
+fi
+printf 'packages/web/package.json\npackages/core/package.json\nbun.lock\n' | bash "$plan" ships ||
+    fail 'a shared dependency edit should release the CLI'
 printf 'README.md\npackages/cli/src/main.ts\n' | bash "$plan" ships || fail 'a list with one shipping path should ship'
 
 git init --quiet "$work/repo"
@@ -83,6 +88,16 @@ git tag v2.0.0
 mkdir -p docs && git mv packages/cli/src/c.ts docs/c.ts
 git commit --quiet -m 'docs: move'
 expect $'version=2.0.1\nrelease=true' next v2.0.0 HEAD
+
+git tag v2.0.1
+mkdir -p packages/web
+echo '{}' >packages/web/package.json
+echo '{}' >bun.lock
+git add packages/web/package.json bun.lock
+git commit --quiet -m 'build(web): refresh dependencies'
+expect $'version=2.0.2\nrelease=false' next v2.0.1 HEAD
+commit bun.lock 'build: refresh shared lockfile'
+expect $'version=2.0.2\nrelease=true' next v2.0.1 HEAD
 
 if bash "$plan" next v1.4.2 2>/dev/null; then fail 'a missing head should be a usage error'; fi
 

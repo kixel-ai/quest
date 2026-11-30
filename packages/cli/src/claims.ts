@@ -1,5 +1,5 @@
 // Finding where a checkout's claims live, through its git remotes, and reading them there as
-// `src/github/claims.ts` decides them. Commands that must not disturb held work look here first,
+// `packages/core/src/github/claims.ts` decides them. Commands that must not disturb held work look here first,
 // and `quest start` records a claim the same way, judging readiness by the upstream tree.
 import { git } from "./git";
 import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";

@@ -15,7 +15,6 @@ import {
 	type State,
 } from "./milestones";
 import { type Closed, closedPulls, FIXES } from "./records";
-import { ROLES } from "./schema";
 import { people } from "./store";
 import { Badge, Pills, SIZES, Table } from "./ui/kit";
 import { PHASES } from "./workflow";
@@ -23,6 +22,19 @@ import { PHASES } from "./workflow";
 // The factory page's trends: the factory as a whole over time, a column a UTC day, each column opening the PRs behind
 // it. Server-side SVG of a fixed size, so the page stays the same size however much merged, with each chart's numbers
 // in a table under it. Time to ship and cost are the workflow series' (src/workflow.ts), not computed again here.
+
+// Keep each established role's color when the protocol adds a role.
+const ROLES: readonly string[] = [
+	"planning",
+	"implementing",
+	"iterating",
+	"reviewing",
+	"classifying",
+	"merging",
+	"coordinating",
+	"advising",
+	"auditing",
+];
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -680,7 +692,7 @@ export async function trends(env: Env, person: number, scope: Scope, view: View,
 	for (const row of countRows) if (!totals.has(row.key)) totals.set(row.key, 0);
 	const order =
 		view.agents === "role"
-			? [...ROLES, ...[...totals.keys()].filter((k) => !(ROLES as readonly string[]).includes(k)).sort()]
+			? [...ROLES, ...[...totals.keys()].filter((k) => !ROLES.includes(k)).sort()]
 			: view.agents === "harness"
 				? [...HARNESSES, ...[...totals.keys()].filter((k) => !HARNESSES.includes(k)).sort()]
 				: [...totals.keys()].sort((a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0) || a.localeCompare(b));
