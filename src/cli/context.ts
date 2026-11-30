@@ -231,6 +231,7 @@ export function discoverRules(
 		};
 		// Directories this walk entered, so a link back up ends instead of looping.
 		const visited = new Set<string>();
+		let tree = "";
 		const walk = (dir: string, resolved: string, viaLink: boolean) => {
 			if (visited.has(resolved)) return;
 			visited.add(resolved);
@@ -247,8 +248,10 @@ export function discoverRules(
 					if (target === null || (confine !== null && !inside(target, confine))) continue;
 					const linked = viaLink || target !== join(resolved, entry);
 					const stat = statSync(target);
-					if (stat.isDirectory()) walk(path, target, linked);
-					else if (stat.isFile() && entry.endsWith(".md"))
+					// An alias into this tree adds no file the walk does not reach directly, where it needs no vouching.
+					if (stat.isDirectory()) {
+						if (!(target !== join(resolved, entry) && inside(target, tree))) walk(path, target, linked);
+					} else if (stat.isFile() && entry.endsWith(".md"))
 						found.push({ name: name(path), path, native, target, linked: confine !== null && linked });
 				} catch (error) {
 					failed(path, join(resolved, entry), error);
@@ -259,6 +262,7 @@ export function discoverRules(
 			const resolved = real(top);
 			if (resolved === null || (confine !== null && !inside(resolved, confine))) continue;
 			const lexical = confine === null ? resolved : join(confine, relative(root!, top));
+			tree = resolved;
 			if (statSync(resolved).isDirectory()) walk(top, resolved, resolved !== lexical);
 		} catch (error) {
 			failed(top, top, error);

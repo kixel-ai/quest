@@ -727,9 +727,17 @@ test("rule discovery counts a linked copy once and keeps the repository's to tra
 		[join(reverse, ".agents", "rules", "new.md")]: "# New\n",
 		[join(reverse, ".claude", "rules")]: "-> ../.agents/rules",
 	});
+	// So does one in a directory the walk first reaches through an alias, `frontend -> web`.
+	plant({
+		[join(reverse, ".agents", "rules", "web", "page.md")]: "# Page\n",
+		[join(reverse, ".agents", "rules", "frontend")]: "-> web",
+	});
 	git(reverse, ["init", "-q"]);
 	expect(discoverRules(reverse, { HOME: tempDir() }).map((rule) => [rule.name, rule.native, "body" in rule])).toEqual(
-		[["new", true, true]],
+		[
+			["new", true, true],
+			["web/page", true, true],
+		],
 	);
 });
 
