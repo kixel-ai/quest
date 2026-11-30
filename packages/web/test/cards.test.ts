@@ -2333,7 +2333,7 @@ describe("posted review rounds", () => {
 		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
 		expect(await cards()).toEqual({ 1: head });
 
-		repo().writers.add("alice");
+		repo().writers = new Set(["alice"]);
 		vi.setSystemTime(Date.now() + 60_000);
 		const retry = { ...run, rounds: [seat({ round: 3, findings: [finding] })] };
 		github.down = "/collaborators/alice/permission";
