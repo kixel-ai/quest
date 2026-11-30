@@ -12,7 +12,7 @@ import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import { forget } from "../src/installation";
 import { ago, FRESH, RECHECK, SETTLE } from "../src/reads";
-import { RETRY, UNKEPT } from "../src/rederive";
+import { RECORD, RETRY, UNKEPT } from "../src/rederive";
 import { DERIVATION } from "../src/rederive.gen";
 import { chooseSlug } from "../src/repos";
 import { PAGE } from "../src/rounds";
@@ -1235,5 +1235,8 @@ test("a reviews read refuses a window holding a run no rebuild kept whole, until
 	]);
 	// An admin's rebuild records again how the views hold the runs.
 	await object.rebuild(EXAMPLE);
+	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0, error: null });
+	// An older report landing after it, such as a read's owed failure, leaves the newer one in place.
+	await env.DB.prepare(RECORD).bind(EXAMPLE, "old", 1, "failed", 0).run();
 	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0, error: null });
 });
