@@ -1,9 +1,9 @@
 name: Check
 
 # Runs after each push to main, outside pull requests. It runs only the installed
-# lifecycle on Linux and macOS: the merge queue already ran `just check`, `just
-# test`, and the flake check on this exact tree, so repeating them here only
-# added hosted-runner noise. A newer push cancels an older run, even one in
+# lifecycle on Linux and macOS: the merge queue already ran the quest.toml gate
+# tasks the change affects (`just gate`) and the flake check, so repeating them
+# here only added hosted-runner noise. A newer push cancels an older run, even one in
 # progress, so runs coalesce.
 on:
   push:

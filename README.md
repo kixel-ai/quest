@@ -874,7 +874,7 @@ The commands accept the same PR argument and authentication as
 and 1 for other failures.
 
 This repository lands through GitHub's merge queue. Its required `Queue` check
-passes a merge group only when the group's build, `just check` and `just test`
+passes a merge group only when the group's build, `just gate`
 on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
 re-enqueues healthy heads at the back of the queue.
 
@@ -3280,7 +3280,8 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 The [getting started guide](docs/getting-started.md) covers what happens next.
 
 `quest context` prints the rules agents follow in every task, `quest context <pack...>`
-prints on-demand topic packs (`--list` lists them), and `quest guide`
+prints on-demand topic packs and `quest context rule:<name>` standard rule files
+(`--list` lists both), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
@@ -3302,10 +3303,13 @@ It also loads the rules once. The repository's `Quests: ` line has agents run
 `quest context` before any work, which costs a turn and is summarized away
 when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
-`SubagentStart` hook, each running `quest hook`, which adds `quest context` to
+`SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 `Quests: ` line, and nothing elsewhere. Codex holds the rules in full, rather
 than spilling them to a file, through the hook's `additionalContextLimit`.
+The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
+`~/.claude/rules/*.md`) that Claude Code loads itself; `quest context --help`
+says when.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 
