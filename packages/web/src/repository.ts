@@ -1085,8 +1085,7 @@ export class Repository extends DurableObject<Env> {
 	async #drop(id: number, installationId: number): Promise<void> {
 		// First, so the reads its `Runs` object kept never come back.
 		await this.#runReads(id);
-		// Even with no info stored, as for a row a delivery indexed hidden. Its readers' rows go with it, so they are found
-		// first.
+		// Even with no info stored, as for a row a delivery indexed hidden. Its viewers are found through its row, so first.
 		const readers = await viewers(this.env, id);
 		const removed = await this.env.DB.prepare("DELETE FROM repositories WHERE id = ? AND installation_id = ?")
 			.bind(id, installationId)
