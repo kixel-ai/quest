@@ -1,11 +1,11 @@
-// What a session's own transcript on this host adds to its record: the first quest skill it ran, which gives its
+// What a session's own transcript on this host adds to its record: the quest skills it ran in order, which give its
 // role, and how long each blocking question waited on a person. No prompt or reply text leaves this module.
 import { CODEX_ASK, CODEX_REPLY, claudeSkill, codexSkill, eachLine, parseLine } from "./messages";
 
 /** What a transcript says about its session. */
 export interface TranscriptFacts {
-	/** The first `quest-*` skill it loaded, without the prefix's harness path, as `quest-start`. */
-	skill: string | null;
+	/** The `quest-*` skills it loaded in order, without the prefix's harness path, as `quest-start`. */
+	skills: string[];
 	/** Each blocking question, from when it was asked to when the person answered or dismissed it, epoch ms. */
 	questions: { start: number; end: number }[];
 }
@@ -21,7 +21,7 @@ const time = (record: Record<string, unknown>, path: string): number => {
  * transcript has no wait yet; the next record, sent when the session stops again, holds it.
  */
 export function transcriptFacts(harness: string, files: string[]): TranscriptFacts {
-	const facts: TranscriptFacts = { skill: null, questions: [] };
+	const facts: TranscriptFacts = { skills: [], questions: [] };
 	for (const path of files) {
 		if (harness === "claude") readClaude(path, facts);
 		else if (harness === "codex") readCodex(path, facts);
@@ -31,8 +31,8 @@ export function transcriptFacts(harness: string, files: string[]): TranscriptFac
 	return facts;
 }
 
-const firstQuestSkill = (facts: TranscriptFacts, skill: string | null) => {
-	if (facts.skill === null && skill?.startsWith("quest-")) facts.skill = skill;
+const addQuestSkill = (facts: TranscriptFacts, skill: string | null) => {
+	if (skill?.startsWith("quest-")) facts.skills.push(skill);
 };
 
 function readClaude(path: string, facts: TranscriptFacts): void {
@@ -44,7 +44,7 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		if (!record) return;
 		// A sub-agent's own file marks every record a sidechain, so only the file tells whose it is.
 		const isMeta = { ...record, isSidechain: undefined };
-		firstQuestSkill(facts, claudeSkill(isMeta));
+		addQuestSkill(facts, claudeSkill(isMeta));
 		const content = (record.message as { content?: unknown } | undefined)?.content;
 		if (!Array.isArray(content)) return;
 		for (const block of content as Record<string, unknown>[]) {
@@ -92,7 +92,7 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 		)?.map((each) => (each as { provenance?: { type?: unknown } } | null)?.provenance?.type);
 		(item.content as Record<string, unknown>[]).forEach((part, i) => {
 			if (typeof part?.text !== "string") return;
-			if (sources?.[i] === "skills") firstQuestSkill(facts, codexSkill(part.text));
+			if (sources?.[i] === "skills") addQuestSkill(facts, codexSkill(part.text));
 			const reply = CODEX_REPLY.exec(part.text);
 			if (!reply) return;
 			let each: unknown;

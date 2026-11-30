@@ -296,6 +296,22 @@ describe("parseDecisions", () => {
 		expect(new Set(post.decisions.map(decisionKey)).size).toBe(3);
 	});
 
+	test("keys an asked and an unasked decision of one index apart, and takes one without outcome or disputes", () => {
+		const { outcome: _, disputes: __, ...asked } = decision();
+		const unasked = {
+			...asked,
+			surfaced: false,
+			recommended: null,
+			picked: null,
+			answer: null,
+			load: { prompts: 0, waiting: 0, answerMs: null },
+		};
+		const post = { decisions: [asked, unasked] };
+		expect(parseDecisions(post)).toEqual(post);
+		expect(new Set(post.decisions.map(decisionKey)).size).toBe(2);
+		expect(() => parseDecisions({ decisions: [asked, { ...asked, outcome: null }] })).toThrow(/twice/);
+	});
+
 	const bad: [string, unknown][] = [
 		["an unknown category", decision({ category: "vibes" as never })],
 		["an unknown outcome", decision({ outcome: "shrugged" as never })],

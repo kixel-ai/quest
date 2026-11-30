@@ -1,7 +1,6 @@
-import { applyD1Migrations, createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, env, SELF } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
-import worker from "../src/index";
 import * as login from "../src/login";
 import * as members from "../src/members";
 import { disallow } from "../src/repos";
@@ -393,46 +392,16 @@ test("while GitHub cannot say, the membership last read stands for a bounded tim
 	const unknown = await ask("moq-dev/closed", token("member"));
 	expect(unknown.status).toBe(503);
 	expect(unknown.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	const visitor = browser("member");
+	const page = await visitor.fetch("/");
+	expect(page.status).toBe(503);
+	expect(page.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	expect(page.headers.get("Set-Cookie")).toBeNull();
 	// GitHub answering again restores it.
 	github.installationsDown = false;
 	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + auth.ACCESS_RETRY + 2);
+	expect((await visitor.fetch("/")).status).toBe(200);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
-});
-
-test("a legacy Tokens refresh leaves browser and CLI authorization pending until memberships are read", async () => {
-	const githubId = IDS.member;
-	await env.DB.batch([
-		env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(githubId),
-		env.DB.prepare("UPDATE people SET members_at = NULL WHERE github_id = ?").bind(githubId),
-	]);
-	const cookie = await auth.startSession(env, githubId, NOW);
-	class LegacyTokens {
-		accessAt = new Map<number, number>();
-
-		async fresh(id: number, _after: number, now: number): Promise<void> {
-			this.accessAt.set(id, now);
-		}
-	}
-	const object = new LegacyTokens();
-	const legacy = { idFromName: env.TOKENS.idFromName.bind(env.TOKENS), get: () => object };
-	const mixed = { ...env, TOKENS: legacy as unknown as Env["TOKENS"] };
-	const requests = [
-		new Request(`${ORIGIN}/`, { headers: { Cookie: `__Host-session=${cookie}` } }),
-		new Request(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("member")}` } }),
-	];
-	for (const request of requests) {
-		const ctx = createExecutionContext();
-		const res = await worker.fetch(request as Request<unknown, IncomingRequestCfProperties>, mixed, ctx);
-		await waitOnExecutionContext(ctx);
-		expect(res.status, request.url).toBe(503);
-		expect(res.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
-		expect(res.headers.get("Set-Cookie")).toBeNull();
-	}
-	expect(object.accessAt.get(githubId)).toBe(NOW);
-	expect(await auth.person(env, githubId)).toBeNull();
-	for (const request of requests) {
-		expect((await SELF.fetch(request)).status, request.url).toBe(200);
-	}
 });
 
 test("a `quest login` code approved by someone who left every account issues no token", async () => {

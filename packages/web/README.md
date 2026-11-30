@@ -9,7 +9,7 @@ Each host's `quest` sends its agent sessions' records to `/records` with the tok
 
 A person who answers yes when `quest login` asks to store their transcripts (`"transcripts": true` beside the label it posts to `/login/device`) agrees for every host of theirs: any of their hosts may then upload each session's transcript, gzipped as the harness wrote it, after its record, with `PUT /transcripts/<harness>/<session>` and a `Content-Length`, since it streams into R2. Kixel Quest keeps it in the raw store, under `transcripts/<person>/`, once it is one whole gzip stream of up to Cloudflare's 100 MB request limit, and answers 403 to a person who has not agreed and 404 until the session's record from them is stored. `GET` on the same path serves it, gzipped, to its sender and, while they agree, to the maintainers of the repository its record names, as GitHub's organization roles read within the last minute (an organization's owners maintain); each maintainer's read is logged first and listed on the sender's Tokens page, where turning transcripts off deletes every one they sent and refuses the next upload.
 
-`/decisions` takes `quest`'s decision records (`{"decisions": [...]}`, `quest/core`'s `DecisionRecord`: who decided under which A/B arm, the category, whether the maintainer saw it and how they answered, the maintainer's load, and the rulings on any refuted findings) from members of the repository's account. A 200 names in `refused` each decision it left out, for a key another person sent, and logs none of them, since these records weigh on relaxing merge gates; a malformed decision refuses the whole post with a 400, and so does a repository not indexed here or unreadable to its sender with a 404, so post one repository's decisions at a time. A resend by its sender under the same repository, actor harness, session, and index replaces the decision and its disputes, so each counts once as later events settle its outcome. The rows are `decision_records` and `decision_record_disputes` in each repository's object, apart from the inbox's decisions.
+`/decisions` takes `quest`'s decision records (`{"decisions": [...]}`, `quest/core`'s `DecisionRecord`: who decided under which A/B arm, the category, whether the maintainer saw it and how they answered, the maintainer's load, and the rulings on any refuted findings) from members of the repository's account. A 200 names in `refused` each decision it left out, for a key another person sent, and logs none of them, since these records weigh on relaxing merge gates; a malformed decision refuses the whole post with a 400, and so does a repository not indexed here or unreadable to its sender with a 404, so post one repository's decisions at a time. A resend by its sender under the same repository, actor harness, session, surfacing, and index replaces the decision and its disputes, so each counts once, and a session's asked and unasked decisions number apart. A post may leave out `outcome` and `disputes`, which nothing produces. The rows are `decision_records` and `decision_record_disputes` in each repository's object, apart from the inbox's decisions.
 
 A repository reports measurements by uploading an artifact named `kixel-metrics`, or `kixel-metrics-<suffix>` for one per job, holding a `metrics.json` at its root, or the report directory `quest run --report <dir>` writes, uploaded as is. Kixel Quest reads it when the run attempt finishes, and [`/factory/metrics`](https://kixel.quest/factory/metrics) lists each series by folder of its name, searchable, beside what went unread and what regressed. The file declares each measure's unit and lists samples, each in the [Bencher Metric Format](https://bencher.dev/docs/reference/bencher-metric-format/) and, when it measured another commit than the run's, such as a paired comparison's base, naming that commit:
 
@@ -126,8 +126,8 @@ Worker and applying D1 migrations.
 1. Keep `QUEST_DEPLOY_ENABLED` unset and pause the previous deploy workflow.
    Verify the current production Worker serves one version. Read its version
    ID and commit tag in Cloudflare and check out that exact commit in the
-   previous checkout. Check out the first Worker commit on public `main`
-   separately. Keep the previous checkout and its Git history private.
+   previous checkout. Separately check out the tip of public `main` that you
+   intend to deploy. Keep the previous checkout and its Git history private.
 2. Install the locked dependencies and generate Worker types in both
    checkouts. Run `bun scripts/assets.ts` and
    `node node_modules/wrangler/bin/wrangler.js types --strict-vars=false` in
@@ -144,18 +144,21 @@ Worker and applying D1 migrations.
      -- "$SERVING_WORKER_CHECKOUT" "$PUBLIC_CHECKOUT/packages/web"
    ```
 
-   A skew finding or incompatible surface blocks the handoff. The serving
-   Tokens class must already refresh `org_memberships`. Its legacy `fresh`
-   method has the same signature, so the comparison also checks for the
-   membership-aware `reviewMembership` RPC. If the serving Worker predates that
-   RPC, ship the membership reader while retaining the serving authorization
-   gate, then let the older objects drain before enabling the membership gate.
-   Repeat the verification if production changes before dispatch.
+   A skew finding or incompatible surface blocks the handoff. Repeat the
+   verification if production or the tip of `main` changes before dispatch.
+
+   Check that the serving `Tokens.fresh` writes `org_memberships`. Its
+   signature alone cannot distinguish it from the older access refresh. If
+   the serving object lacks `reviewMembership`, keep the optional call until
+   a version with it has deployed and the older objects have drained. Review
+   uploads can receive a retryable 503 during this window.
 3. Set `DEPLOY_BASELINE_VERSION` and `DEPLOY_BASELINE_COMMIT` in the public
    repository's protected `production` environment to the verified Cloudflare
    version ID and full public commit SHA. Dispatch `deploy.yml` on `main`.
-   The deploy waits for other unknown live versions and checks live public
-   commits before applying migrations.
+   Only manual runs can use those variables. If the serving version has no
+   public commit tag, the deploy requires its version ID and the checked-out
+   commit to match the verified pair. The deploy waits for other unknown live
+   versions and checks live public commits before applying migrations.
 4. Verify the successful run names the uploaded version in the smoke checks
    on both hostnames. Verify the Worker version has the public commit tag,
    the expected domains, cron, and bindings, and that a signed-in operator

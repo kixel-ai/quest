@@ -11,7 +11,7 @@ Non-goals: storage and views, which the Worker owns; the entries' words, which n
 
 Split 2026-11-30 from the decision telemetry quest, whose asked decisions landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053) and whose escape readout landed in the PR that deleted it.
 
-The store keys a decision by `[repository, harness, session, index]` (`decisionKey` in `src/core/decisions.ts`, which the Worker's `/decisions` rows key by too), and a session's asked decisions number 1, 2, ... in answer order, so an unasked entry has no index of its own under that key.
+The store keys a decision by `[repository, harness, session, surfaced, index]` (`decisionKey` in `packages/core/src/core/decisions.ts`, which the Worker's `/decisions` rows in `packages/web` key by too), and a session's asked decisions number 1, 2, ... in answer order, so its unasked entries number 1, 2, ... by introduction apart from them.
 
 Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)):
 
@@ -23,12 +23,13 @@ Agent's choices:
 - **Who claims an entry:** the body edit that first holds its text, read from the same GitHub `userContentEdits` history the asked decisions read, and the session on this host that was on the PR's branch when that edit landed, within `CLOCK_SKEW`. Each host's sender claims only its own sessions, so a later session that carries the entry verbatim claims nothing, wherever it ran.
 - **Ambiguous edits claim nothing, and say so:** two sessions on the branch at the edit; an edit that removes an entry and adds one in its place, which rewords it; and, on a PR with more than the 100 edits read, an entry already in the oldest edit read.
 - **An entry removed later still counts:** it was decided unasked, whatever became of it.
+- **The sender's first-sent cache** (`unsent` and `firstSent` in `packages/cli/src/decisions.ts`) keys by surfacing too, so an unasked entry at index 1 never reads as the asked decision already sent at that index.
 
 Tests: an entry counts once across sessions that rewrite the body; a reworded entry adds none; `quest usage --json` reports the surfaced share per category and seat with N and its interval.
 
 ## Required
 
-- [Decision schema for unasked choices](/quest/m0/telemetry/decision-schema.md) - keys decisions by `surfaced` in the Worker first, so an unasked entry never replaces an asked decision of the same index
+- [Drop unproduced decision fields](/quest/m0/telemetry/decision-schema.md) - waits on the same deploy of the Worker keying decisions by `surfaced`, so an unasked entry never replaces an asked decision of the same index, and stops sending the fields an unasked entry would otherwise carry
 - [Decision record opt-in](/quest/m0/telemetry/decision-opt-in.md) - sends decision records only from hosts that opted in, so unasked ones start gated
 
 ## Related

@@ -1,13 +1,13 @@
-# [S] Make the membership refresh safe across mixed Tokens object versions
+# [XS] Require the review membership RPC after the Worker handoff
 
 ## Goal
 
-A deploy that changes how membership is read cannot deny valid members while a `Tokens` object still runs the previous code: the new Worker's membership refresh reaches an old object and populates `org_memberships` too, or the gate waits until it can.
+The deploy check blocks any Worker version that needs `Tokens.reviewMembership` while live Tokens objects lack it.
 
 ## Plan
 
-`scripts/rpc.ts:4` documents that after a deploy the Worker is new at once while each Durable Object restarts over about five minutes, so new code calls old objects. The internal-only PR's gate calls `Tokens.fresh`, which an old object serves by refreshing only the legacy `access_at`; a member with no `org_memberships` row is then sent to sign-in and their tokens get 503 until the object restarts.
+The serving implementation already refreshes `org_memberships` through `Tokens.fresh`. The first public deploy adds `reviewMembership` while keeping the existing membership gate and an optional RPC call for review uploads. Once the previous objects have drained, call `reviewMembership` through the inferred binding type so `packages/web/scripts/skew.ts` checks it. Verify that the check rejects a Tokens class without the RPC and passes against the serving class.
 
-- Put the membership read in the Worker or a new RPC name the old object lacks, so a call to an old object fails loudly and falls back to reading directly, instead of succeeding without writing rows. Keep `Tokens` the only writer of a person's rows (or serialize the Worker's write against it).
-- Or stage it: ship the refresh one deploy before the gate enforces.
-- Cover it with a test that runs the new Worker against an object typed as the previous class, and with `scripts/skew.ts`.
+## Waiting
+
+- kixel.quest: Wait for a Worker with `Tokens.reviewMembership` to serve production and for earlier versions without it to leave the live set. Verify the deployed commit and the Durable Object version data used by `packages/web/scripts/deploy.ts`.

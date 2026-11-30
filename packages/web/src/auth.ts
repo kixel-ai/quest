@@ -1,7 +1,7 @@
 import { Access, ELIGIBLE, holds } from "./access";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import type * as github from "./github";
-import type { ReviewMembership } from "./tokens";
+import type { ReviewMembership, Tokens } from "./tokens";
 
 /** How long a session lasts: about the refresh token's six months, and it ends sooner if the token does. */
 export const SESSION_AGE = 180 * 24 * 60 * 60 * 1000;
@@ -211,7 +211,6 @@ export async function sessionPerson(env: Env, cookie: string, now: number): Prom
 	const checked = (await current(env, row.github_id, row.members_at, now)) ? await find() : row;
 	if (!checked) return null;
 	const found = await person(env, checked.github_id);
-	// Legacy Tokens can complete fresh() without updating members_at, leaving a valid session in doubt.
 	if (!found && (checked.members_at === null || checked.members_at <= now - ACCESS_AGE)) throw new Unknown();
 	return found;
 }
@@ -269,13 +268,14 @@ export async function reread(
 ): Promise<boolean> {
 	if (review) {
 		if (review.result === undefined) {
-			// Keep this RPC required in the binding type so deploy checks reject objects that still read legacy access.
-			// A runtime mismatch must never refresh a review upload on the internal budget.
+			// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
+			const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "reviewMembership">> = tokens(env, githubId);
 			try {
-				review.result = await tokens(env, githubId).reviewMembership(githubId, after, now);
+				review.result = await reader.reviewMembership?.(githubId, after, now);
 			} catch {
 				throw new Unknown();
 			}
+			if (review.result === undefined) throw new Unknown();
 		}
 	} else {
 		try {

@@ -57,7 +57,7 @@ let
           # Names the repository's root, the nearest directory up that holds flake.nix, so `quest run` and
           # `quest fmt` run here without entering the shell again: only when its flake.nix and flake.lock
           # are the ones this shell was built from, so `nix develop ../other` names no checkout. It checks
-          # them once, as the shell is entered.
+          # them once, as the shell is entered. mbx's Cargo shim goes in front last, after the repository's hook.
           shellHook = ''
             QUEST_DEV_SHELL=$PWD
             while [ ! -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$QUEST_DEV_SHELL" != / ]; do
@@ -74,7 +74,9 @@ let
               unset QUEST_DEV_SHELL
             fi
           ''
-          + shell.shellHook or "";
+          + shell.shellHook or ""
+          + "\n"
+          + quest.lib.mbxShellHook;
         }
       );
     in
