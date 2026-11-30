@@ -236,7 +236,7 @@ export async function claudeHook(
 		}
 		case "SubagentStop": {
 			// `quest hook` refuses this stop, and Claude continues the subagent without a SubagentStart.
-			if (runningTasks(hook as StopInput).length > 0) return undefined;
+			if (runningTasks(hook as StopInput, true).length > 0) return undefined;
 			const record = await subagentCheckout(worktrees, hook);
 			if (record) await waiting(() => worktrees.release(record.id, [WORKSPACE]));
 			return undefined;

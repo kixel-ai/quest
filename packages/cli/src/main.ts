@@ -2665,8 +2665,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"scratch files in /tmp, Quest worker launches in calls with shell `&` or under `nohup` or `setsid`, " +
 				"waits using `tail --pid` on `/dev/null`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
-				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start`, `resume`, or `wait`, " +
-				"or `quest wait` command it started runs in the background. PreToolUse and the PostToolUse hooks also sample each " +
+				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
+				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. PreToolUse and the PostToolUse hooks also sample each " +
 				"shell call's CPU for the session's record. Each runs `quest hook`, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
@@ -2712,7 +2712,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
-				"transcript holds, or without a transcript, any gate. Otherwise Claude Code's and Codex's Stop " +
+				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
+				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
+				"command ends, waits only on gates. Otherwise Claude Code's and Codex's Stop " +
 				"queue the session's record for Kixel Quest, for quest records " +
 				"sender to send; a user holding no token for it, or a host whose sender " +
 				"does not run says so once as a system message, as does a sender's failure. Exits 1 on malformed input or an event it " +
