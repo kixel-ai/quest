@@ -3046,7 +3046,7 @@ login rather than the session's. `--permission-mode` is Claude Code's
 permission mode, or Codex's sandbox mode; the agent cannot prompt. Each
 repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
-deletes after stopping them.
+deletes after stopping them and letting each running `quest agent wait` report its turn.
 
 The turn runs in a detached `quest` process, so it outlives the command that
 started it: a harness ends a background command after a fixed time, such as
