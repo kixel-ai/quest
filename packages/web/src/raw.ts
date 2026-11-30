@@ -959,14 +959,6 @@ export class Writer {
 	}
 
 	/**
-	 * Owes a replay to the next `settle`, which resolves any append left open first, and keeps owing it until a replay
-	 * succeeds: for rows another writer may have logged that the views must hold before anything decides from them.
-	 */
-	async owe(): Promise<void> {
-		await this.#storage.put(this.#owed, true);
-	}
-
-	/**
 	 * Derives what a failed write left owed, once the append it left open is decided: a put still in flight would
 	 * otherwise land behind the replay, and the reads that follow would decide without its entry.
 	 */

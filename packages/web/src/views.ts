@@ -14,12 +14,10 @@ import { repository } from "./repos";
  */
 export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entries: number; skipped: number }> {
 	// A repository with rows from before the raw store has no log until its first read: its rebuild seeds one.
-	const found = await env.DB.batch<{ id: number }>([
-		env.DB.prepare(
-			`SELECT id FROM repositories UNION SELECT repository_id FROM closed_pulls UNION SELECT repository_id FROM runs
-			UNION SELECT repository_id FROM run_pulls UNION SELECT repository_id FROM quest_days`,
-		),
-	]);
+	const { results: found } = await env.DB.prepare(
+		`SELECT id FROM repositories UNION SELECT repository_id FROM closed_pulls UNION SELECT repository_id FROM runs
+		UNION SELECT repository_id FROM run_pulls UNION SELECT repository_id FROM quest_days`,
+	).all<{ id: number }>();
 	const logged = (await raw.streams(env, "repository/")).map((name) => {
 		const id = Number(name.slice("repository/".length));
 		if (!Number.isSafeInteger(id) || name !== `repository/${id}` || id === 0)
@@ -27,9 +25,7 @@ export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entri
 		return id;
 	});
 	// The retired forge used negative IDs for repository rows and log cursors, including in R2.
-	const ids = [...new Set([...found.flatMap(({ results }) => results.map((row) => row.id)), ...logged])]
-		.filter((id) => id > 0)
-		.sort((a, b) => a - b);
+	const ids = [...new Set([...found.map((row) => row.id), ...logged])].filter((id) => id > 0).sort((a, b) => a - b);
 	// The entries of the posts log an admin named skipped, handed to every repository's object before D1's rebuild
 	// replaces them with its own: D1 derives no upload, so it skips none, while those objects must, a retry included.
 	const { results: skipped } = await env.DB.prepare("SELECT key, error FROM raw_skipped WHERE stream = ?")
