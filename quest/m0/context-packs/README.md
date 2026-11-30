@@ -14,7 +14,7 @@ Decided 2026-11-29 (maintainer, `/quest-plan`):
 - ✅ Inject lazy packs on `Read` as well as edits (`Write|Edit|MultiEdit|apply_patch`), keeping CLI `quest context <pack>` as the fallback for unhooked harnesses such as Gemini/Antigravity (rejected: add Gemini/Antigravity hook setup now; keep edit-only injection).
 - ✅ Rollout shape: dedicated slimming quests in `kixel-ai/quest`, `kixel-ai/dotfiles`, `moq-dev/moq`, and `moq-dev/moq.pro`, plus one cross-repo sweep quest in `kixel-ai/dotfiles` for the other 13 Quest repos (rejected: 17 separate quest-plan PRs now; deferring the other 13 repos to their existing `audit-instructions` quests).
 
-Follow-up work in downstream repositories tracks slimming once this epic lands on `main`:
+Follow-up work in downstream repositories tracks slimming once this epic lands on `main`, the host/harness `quest` binary is updated, and hook setup (`quest setup`) is refreshed where needed so Codex and Claude sessions actually run the replacement hooks before inline rules are deleted:
 
 - `kixel-ai/dotfiles`: slim global `.claude/CLAUDE.md` into standard skills and `~/.claude/rules/`, then sweep the remaining 13 Quest repos.
 - `moq-dev/moq`: slim root `AGENTS.md`, move `# Cross-Package Sync` to `.claude/rules/cross-package-sync.md` (with no unhooked `API.md`), and preserve the cross-package review check in `REVIEW.md` so `quest review` (which reads base `AGENTS.md`/`CLAUDE.md`/`REVIEW.md`) still enforces it.

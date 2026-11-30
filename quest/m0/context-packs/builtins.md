@@ -17,7 +17,7 @@ Rules to promote (keep each pack concise and non-overlapping with `assets/CONTEX
   - Strengthen line 13 ("When in doubt, delete...") so it clearly states a default bias toward deleting and simplifying over adding across code, documentation, workflows, CI, tests, and rules: before adding anything new, check what can be deleted, merged, or simplified instead, and prefer net-simpler diffs.
 - **`assets/context/rust.md`**:
   - Lifecycle state modeling: one enum per lifecycle carrying its data; mark terminal only after fallible work (consuming `self`); one lock per value (currently only in `moq/AGENTS.md` and `moq/REVIEW.md`).
-  - Never match on error message text or unstable error details (it is brittle); branch only on typed error variants or `std::io::ErrorKind` when a caller genuinely distinguishes them.
+  - Never match on error message text or unstable error details (it is brittle); branch only on typed error variants, `std::io::ErrorKind`, or documented structured error codes (including platform errno constants via `raw_os_error()` where the OS API requires them) when a caller genuinely distinguishes them.
   - API hygiene: no sentinel values (`u64::MAX`, reserved strings); enforce policy where objects are created instead of `allow-*` opt-out flags; prefer configless opinionated defaults ("each config key a consumer needs is a gap to close", currently repeated in `rust2`, `swole`, `crabx`).
   - `unsafe` discipline: every `unsafe` block states its safety invariant inline and has tests exercising the ordering or lifetime rule it relies on (currently duplicated in `kio` and `moq/rs/kio`).
 - **`assets/context/ts.md`**:
