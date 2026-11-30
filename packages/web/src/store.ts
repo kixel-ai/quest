@@ -340,6 +340,15 @@ CREATE TABLE IF NOT EXISTS quest_history (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS quest_history_current ON quest_history (repository_id, path) WHERE gone_at IS NULL;
 CREATE INDEX IF NOT EXISTS quest_history_path ON quest_history (repository_id, path, seen_at);
+-- The landing of each PR whose \`## Caused by\` lines the index appended to the posts log: its merge commit, or the
+-- queue's commit of the head it landed while GitHub left it unmerged. A later read of that landing appends nothing,
+-- while a landing after a reopen does, whatever the closed row from before the reopen says.
+CREATE TABLE IF NOT EXISTS indexed_fixes (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	landing TEXT NOT NULL,
+	PRIMARY KEY (repository_id, number)
+);
 `;
 
 /** The measurements rebuilt from the repository's log. */
@@ -951,14 +960,11 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	["review_rounds", "notes", "TEXT"],
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
-	// What a fix's `## Caused by` line says past its finder: the fix's repository when it is not the culprit's, the
-	// reviewer a `reviewer` finder names, how far the regression reached, and the closed fix it redoes, with its repository
-	// when it is not the fix's.
-	["breakages", "fix_repository", "TEXT"],
+	// What a fix's `## Caused by` line says past its finder: the reviewer a `reviewer` finder names, how far the
+	// regression reached, and the closed fix it redoes.
 	["breakages", "reviewer", "TEXT"],
 	["breakages", "severity", "TEXT"],
 	["breakages", "replaces", "INTEGER"],
-	["breakages", "replaces_repository", "TEXT"],
 	// Why the queue would refuse its description's `## Caused by` lines now, empty when it would not, and null for a row
 	// not read since the column was added.
 	["pulls", "caused_by", "TEXT"],
@@ -1203,6 +1209,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	const kept = new Set<string>([
 		...TABLES,
 		"card_merges",
+		"indexed_fixes",
 		"index_moved",
 		...QUEUE_TABLES,
 		"queue_moved",

@@ -2430,46 +2430,55 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Records `pull`, read closed. The first read of one that landed, merged or as the queue's landing of its head, first
-	 * appends its `## Caused by` lines to the posts log as the index's own upload, so a read that fails between appends
-	 * them again rather than never, and a later edit of its description changes none of what it records.
+	 * Records `pull`, read closed. The first read of a landing, merged or as the queue's landing of its head, first
+	 * appends its `## Caused by` lines to the posts log as the index's own upload and marks that landing in
+	 * `indexed_fixes`, so a read that fails between appends them again rather than never, and a later edit of its
+	 * description changes none of what it records.
 	 */
 	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
 		// The queue's landing of a head, which it may have moved to the landed commit since, as for one GitHub leaves
-		// unmerged; and whether the closed row read before was already this landing's, not an earlier close since reopened.
-		const [landed, known] = await this.#db.batch<{ landed: number }>([
+		// unmerged; the landing indexed before; and, for one merged, whether its closed row was already merged, as a
+		// merged PR never reopens and one merged before the index read bodies is left as it was.
+		const [queued, marked, merged] = await this.#db.batch<{ landing: string }>([
 			this.#db
 				.prepare(
-					`SELECT 1 AS landed FROM queue_entries WHERE repository_id = ?1 AND number = ?2 AND base = ?3
-					AND state = 'landed' AND ?4 IN (head, commit_sha)`,
+					`SELECT coalesce(commit_sha, head) AS landing FROM queue_entries WHERE repository_id = ?1 AND number = ?2
+					AND base = ?3 AND state = 'landed' AND ?4 IN (head, commit_sha)`,
 				)
 				.bind(info.id, pull.number, pull.base.ref, pull.head.sha),
 			this.#db
+				.prepare("SELECT landing FROM indexed_fixes WHERE repository_id = ?1 AND number = ?2")
+				.bind(info.id, pull.number),
+			this.#db
 				.prepare(
-					`SELECT 1 AS landed FROM closed_pulls c WHERE c.repository_id = ?1 AND c.number = ?2
-					AND (c.merged_at IS NOT NULL OR EXISTS (SELECT 1 FROM queue_entries q WHERE q.repository_id = c.repository_id
-						AND q.number = c.number AND q.base = c.base AND q.state = 'landed' AND c.head_sha IN (q.head, q.commit_sha)))`,
+					"SELECT '' AS landing FROM closed_pulls WHERE repository_id = ?1 AND number = ?2 AND merged_at IS NOT NULL",
 				)
 				.bind(info.id, pull.number),
 		]);
-		const lands = pull.merged_at !== null || (landed?.results.length ?? 0) > 0;
-		const named =
-			lands && (known?.results.length ?? 0) === 0
-				? await indexFix(
-						this.env,
-						{
-							repository: `${info.owner}/${info.name}`.toLowerCase(),
-							number: pull.number,
-							created: new Date(Date.parse(pull.created_at)).toISOString(),
-							body: pull.body ?? "",
-						},
-						Date.now(),
-					)
-				: [];
+		const landing =
+			pull.merged_at !== null ? (pull.merge_commit_sha ?? pull.head.sha) : (queued?.results[0]?.landing ?? null);
+		const known =
+			marked?.results[0]?.landing === landing || (pull.merged_at !== null && (merged?.results.length ?? 0) > 0);
+		let appended = false;
+		if (landing !== null && !known) {
+			const fix = {
+				repository: `${info.owner}/${info.name}`.toLowerCase(),
+				number: pull.number,
+				created: new Date(Date.parse(pull.created_at)).toISOString(),
+				body: pull.body ?? "",
+			};
+			appended = await indexFix(this.env, fix, info.id, Date.now());
+			await this.#db
+				.prepare(
+					`INSERT INTO indexed_fixes (repository_id, number, landing) VALUES (?1, ?2, ?3)
+					ON CONFLICT (repository_id, number) DO UPDATE SET landing = ?3`,
+				)
+				.bind(info.id, pull.number, landing)
+				.run();
+		}
 		await closed(this.#db, this.#reader(info, client), pull);
-		// Derived now by each object it names, this one included, rather than at the next sweep; a failure is owed to the
-		// next post or sweep.
-		if (named.length > 0) await derived(this.env, named);
+		// Derived now rather than at the next sweep; a failure is owed to the next post or sweep.
+		if (appended) await derived(this.env, [info.id]);
 	}
 
 	/**

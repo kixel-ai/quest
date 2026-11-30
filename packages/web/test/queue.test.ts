@@ -517,6 +517,42 @@ test("a fix the queue lands but GitHub leaves unmerged has its Caused by lines r
 	expect((await stored("log/posts/")).size).toBe(posts);
 });
 
+test("a fix closed unmerged, then reopened and landed by the queue before the index reads it open, has its Caused by lines read", async () => {
+	const body =
+		"Fix.\n\n## Caused by\n\n- [moq-dev/app#9](https://github.com/moq-dev/app/pull/9) - broke it (found by check)\n";
+	const head = await open(1, "src/one.txt", { body });
+	await deliver("pull_request", { action: "opened", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	// Closed unmerged first, and read so, at the head the queue later lands.
+	github.setPull(REPO, { number: 1, state: "closed" });
+	await deliver("pull_request", { action: "closed", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	const closedRow = () => viewsOf(REPO).prepare("SELECT head_sha FROM closed_pulls WHERE number = 1").all();
+	expect((await closedRow()).results).toEqual([{ head_sha: head }]);
+	const rows = () => viewsOf(REPO).prepare("SELECT key, sender FROM breakages").all();
+	expect((await rows()).results).toEqual([]);
+
+	// Reopened and picked with no webhook the index reads, so its closed row from before stays.
+	github.setPull(REPO, { number: 1, state: "open" });
+	github.pick(REPO, 1);
+	github.marksMerged = false;
+	await poke();
+	await drain();
+	const tested = candidate() as string;
+	github.setChecks(REPO, tested, [{ name: "ci", conclusion: "success" }]);
+	await deliver("check_run", { action: "completed", check_run: { head_sha: tested } });
+	await passQueues(REPO, 5);
+	vi.setSystemTime(Date.now() + 2 * 60_000);
+	await poke();
+	await drain();
+	expect(pull(1)).toMatchObject({ state: "closed", merged: false });
+	expect(await entries()).toMatchObject([{ number: 1, state: "landed" }]);
+	expect((await closedRow()).results).toEqual([{ head_sha: head }]);
+	await deliver("pull_request", { action: "closed", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	expect((await rows()).results).toEqual([{ key: "pull:9:1", sender: 0 }]);
+});
+
 test("a check the base starts to require while a candidate tests holds the landing until the candidate passes it", async () => {
 	await open(1, "src/one.txt");
 	await pick(1);

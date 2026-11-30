@@ -585,17 +585,13 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 		.all<{ id: number; name: string }>();
 	const ids = new Set(results.map((row) => row.id));
 	const names = new Set(results.map((row) => row.name));
-	const lower = new Set(results.map((row) => row.name.toLowerCase()));
 	const repository = (key: string | null) => (key ?? "").split("#")[0] ?? "";
 	return [read.mine, read.before].every(
 		(f) =>
 			[...f.repositories, ...f.pulls].every((t) => t.key === null || names.has(repository(t.key))) &&
 			[...f.lifetime.keys(), ...f.reviewing.keys()].every((key) => key === "" || names.has(repository(key))) &&
 			f.closed.every((p) => ids.has(p.repositoryId)) &&
-			f.broke.every(
-				(b) =>
-					names.has(b.repository) && [b.fixRepository, b.replacesRepository].every((n) => n === null || lower.has(n)),
-			) &&
+			f.broke.every((b) => names.has(b.repository)) &&
 			f.online.every((w) => ids.has(w.repositoryId)) &&
 			read.lists.every((l) => ids.has(l.repositoryId)) &&
 			[...read.open.keys()].every((key) => ids.has(Number(key.split(" ")[0]))),
@@ -1226,13 +1222,7 @@ function Broke(props: { b: Breakage; className: string | null; reviewers?: boole
 					<>
 						{" · "}
 						{b.source === "revert" ? "reverted in " : "fixed in "}
-						{b.fixRepository === null ? (
-							<a href={repo(b.fix)}>#{b.fix}</a>
-						) : (
-							<a href={`${GITHUB}/${b.fixRepository}/pull/${b.fix}`}>
-								{b.fixRepository}#{b.fix}
-							</a>
-						)}
+						<a href={repo(b.fix)}>#{b.fix}</a>
 					</>
 				)}
 				{b.severity !== null && ` · severity ${b.severity}`}

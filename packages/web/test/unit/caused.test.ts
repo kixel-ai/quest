@@ -98,7 +98,7 @@ test("a reviewer name longer than a name is prose, and names no reviewer", () =>
 	expect(line).toMatchObject({ found: "reviewer", reviewer: null });
 });
 
-test("a merged fix's breakages: one per culprit and incident, across repositories, never the fix itself", () => {
+test("a merged fix's breakages: one per culprit and incident in its own repository, never the fix itself", () => {
 	const fix = {
 		repository: "acme/app",
 		number: 20,
@@ -106,7 +106,8 @@ test("a merged fix's breakages: one per culprit and incident, across repositorie
 		body: body(
 			"- [acme/app#3](u) - x (found by reviewer Pullfrog; severity medium; replaces https://github.com/acme/app/pull/19)",
 			"- [acme/app#3](u) - x again (found by person)",
-			"- [Acme/Lib#4](u) - y (found by canary; incident INC-1; replaces https://github.com/acme/lib/pull/2)",
+			"- [Acme/App#4](u) - y (found by canary; incident INC-1; replaces https://github.com/acme/lib/pull/2)",
+			"- [acme/lib#6](u) - in another repository (found by check)",
 			"- [acme/app#20](u) - itself (found by check)",
 			"- [acme/app#5](u) - z",
 		),
@@ -123,17 +124,14 @@ test("a merged fix's breakages: one per culprit and incident, across repositorie
 			severity: "medium",
 			replaces: 19,
 		},
+		// What a line does not say is left out, as is a replaced fix in another repository.
 		{
-			repository: "acme/lib",
+			repository: "acme/app",
 			culprit: { number: 4, merged: null, tier: null, size: null, writers: [], reviewers: [] },
 			fix: 20,
 			incident: "INC-1",
 			found: "canary",
 			at: fix.created,
-			// What a line does not say is left out.
-			fixRepository: "acme/app",
-			replaces: 2,
-			replacesRepository: "acme/lib",
 		},
 		{
 			repository: "acme/app",
