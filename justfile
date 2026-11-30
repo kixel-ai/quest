@@ -8,36 +8,32 @@ default:
 install:
     bun install --frozen-lockfile
 
-# Expensive recipes wait for host room through `quest gate`; nested calls run at once.
-gate := "bun run --silent quest gate just"
+# Run the gate tasks whose names match a regex and that the change affects: `--all` runs them whatever changed, and
+# `--base <ref>` diffs against another base. Without Nix, the contributor's own tools run each task uncached.
+[private]
+_run pattern *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    quest() { bun run --silent quest "$@"; }
+    extra=()
+    if ! command -v nix >/dev/null && [[ -z "${QUEST_DEV_SHELL:-}" ]]; then
+        export QUEST_DEV_SHELL=$PWD QUEST_NO_NIX=1
+        extra=(--no-cache)
+    fi
+    only=()
+    while read -r task; do only+=(--only "$task"); done < <(
+        quest run --tier gate --query {{args}} | jq -r '.include[].task | select(test("{{pattern}}"))'
+    )
+    if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} task is affected"; exit 0; fi
+    quest run --tier gate "${only[@]}" "${extra[@]}" {{args}}
 
 # Check code, repository tooling, and the quest tree.
-check:
-    {{gate}} _check
-
-_check:
-    bun run check
-    bun run --silent quest check
-    bun run --silent quest --root examples/export check
-    actionlint
-    zizmor --offline .github
-    shellcheck scripts/*.sh
-    shfmt -d scripts/*.sh
-    nixfmt --check flake.nix nix/*.nix
+check *args:
+    @just _run '^(format|tsc|quest-check|actionlint|shellcheck)' {{args}}
 
 # Run tests, including the install scripts and the lifecycle of both builds.
-test:
-    {{gate}} _test
-
-_test:
-    bun run test
-    bash scripts/install-check.test.sh
-    bash scripts/installer.test.sh
-    bash scripts/release-plan.test.sh
-    bun run build
-    bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
-    bun run compile
-    bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
+test *args:
+    @just _run '^(test|shell-tests|lifecycle)' {{args}}
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
 # plants, with the real Codex and Claude Code CLIs, Grok Build's for
