@@ -2,6 +2,7 @@
 // branch and opening a draft PR from it right away, and release that claim
 // while nothing but the claim commit is on the branch.
 import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { type Claim, type OpenPull, Refusal, questBranch } from "../core";
@@ -31,7 +32,8 @@ export interface Started {
 	url: string | null;
 	/**
 	 * The directory in a worktree on `branch` that matches the one `quest start` ran in, to work in, when that
-	 * checkout stayed on the default branch; `null` when it moved onto the claim.
+	 * checkout stayed on the default branch, or another worktree already had the branch checked out; `null` when
+	 * it moved onto the claim.
 	 */
 	worktree: string | null;
 }
@@ -60,6 +62,11 @@ export async function startQuest(
 	if (claim) throw new Refusal(`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`);
 	// Decided before the push, so a refusal leaves no claim behind.
 	const stale = await staleLocal(root, up, base, branch);
+	const holder = stale === null ? undefined : checkedOut(root).get(`refs/heads/${branch}`);
+	if (holder !== undefined && !existsSync(holder))
+		throw new Refusal(
+			`local branch ${branch} is checked out in ${holder}, which no longer exists; run git worktree prune, or move it back, then start again`,
+		);
 	// A nonce keeps two claimers on the same base, identity, and second from building the same commit.
 	const nonce = randomBytes(8).toString("hex");
 	const sha = git(root, [

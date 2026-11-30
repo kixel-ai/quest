@@ -631,6 +631,18 @@ describe("start on GitHub", () => {
 		expect(readFileSync(join(elsewhere, file), "utf8")).toBe("edited\n");
 	});
 
+	test("a stale branch registered to a worktree that vanished is refused before any claim is pushed", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const elsewhere = join(tempDir(), "mine");
+		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
+		const github = new FakeGitHub();
+		rmSync(elsewhere, { recursive: true });
+		await expect(start(work, github)).rejects.toThrow(/no longer exists; run git worktree prune/);
+		expect(tip(bare)).toBe("");
+		expect(github.open_("example/project")).toEqual([]);
+	});
+
 	test("a local branch the base already holds restarts at the claim with no warning", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
