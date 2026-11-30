@@ -226,8 +226,11 @@ export async function sessionPerson(env: Env, cookie: string, now: number): Prom
 	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile.
 	const checked = (await current(env, row.github_id, row.read_at, now)) ? await find() : row;
 	if (!checked) return null;
-	// Neither a membership nor a grant on record is a refusal only once every account answered recently.
-	if (!(await admitted(env, checked.github_id, now))) return null;
+	const found = await person(env, checked.github_id);
+	if (found) return found;
+	// Neither a membership nor a grant on record is a refusal only once every account answered recently, and the read
+	// that settles it may outlast the session too.
+	if (!(await admitted(env, checked.github_id, now)) || !(await find())) return null;
 	return person(env, checked.github_id);
 }
 
