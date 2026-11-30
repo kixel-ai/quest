@@ -10,6 +10,7 @@ nix develop
 just install  # Install the locked dependencies
 just check
 just test
+just gate  # Both, in parallel; `just check`, `just test`, and `just gate` take `--all` or `--base <ref>`
 just fix  # Apply formatting
 just build
 ```
@@ -35,7 +36,7 @@ maintainer accepts its open findings with `quest review --accept`, as
 PRs land on `main` through GitHub's merge queue, one PR at a time, as squash commits.
 Queue the reviewed head with `quest merge <pr> --land <sha>` (`/quest-merge` does this).
 No online reviewer's approval is required, and none is waited for.
-The required `Queue` check skips on pull requests; the merge group runs `just check` and `just test` on the self-hosted runner.
+The required `Queue` check skips on pull requests; the merge group runs `just gate` against the base on the self-hosted runner, which skips the tasks in `quest.toml` that the change cannot affect.
 That build lives in `.github/workflows/queue-build.yml`, which the merge group calls from `main`, so a PR's edit to it runs only after the PR lands.
 The host runs one `quest land watch` daemon per base, here `main`'s; it runs the Codex fixer when the queue drops a PR for a failed build or a conflict, and re-enqueues healthy heads at the back of the queue.
 The fixer resolves mechanical causes itself and pushes the fix onto the PR's branch: conflicts that keep both sides' intent, formatting and lint, generated files, lockfiles rebuilt from the base's copy, and build or test failures with an obvious fix, built and tested with registry access.
