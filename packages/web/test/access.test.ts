@@ -759,6 +759,23 @@ describe("outside collaborators", () => {
 		expect((await held("reader", "moq-dev/open", "moq-dev/closed")).status).toBe(404);
 	});
 
+	test("are listed no short links, which open only for members, and never read an admin's webhook spend", async () => {
+		const listing = async (role: Role) =>
+			(await (await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token(role)}` } })).json()) as {
+				repositories: string[];
+				slugs: Record<string, string>;
+			};
+		const writer = await listing("writer");
+		expect(writer.repositories).toContain("moq-dev/closed");
+		expect(writer.slugs).toEqual({});
+		expect((await listing("member")).slugs["moq-dev/closed"]).toBeDefined();
+		await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = ?").bind(IDS.writer).run();
+		const spend = await SELF.fetch(`${ORIGIN}/repos/${CLOSED}/webhook-spend?from=1&to=2`, {
+			headers: { Authorization: `Bearer ${token("writer")}` },
+		});
+		expect(spend.status).toBe(404);
+	});
+
 	test("never read the private Nix cache on a grant alone", async () => {
 		const res = await SELF.fetch("https://nix.kixel.quest/private/nix-cache-info", {
 			headers: { Authorization: `Basic ${btoa(`quest:${token("writer")}`)}` },

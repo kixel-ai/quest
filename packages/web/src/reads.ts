@@ -104,7 +104,9 @@ export async function info(
 		doubted(env, asker.githubId),
 		unsettled(env, asker.githubId, now - MEMBERSHIP_GRACE),
 		env.DB.prepare(
-			`SELECT lower(r.owner || '/' || r.name) AS name, r.slug FROM repositories r WHERE ${granted(Access.read)}
+			// A slug only where its short links open for them, as briefs read: a member's repositories, not a grant's.
+			`SELECT lower(r.owner || '/' || r.name) AS name, CASE WHEN ${holds(Access.read)} THEN r.slug END AS slug
+			FROM repositories r WHERE ${granted(Access.read)}
 			ORDER BY name`,
 		).bind(asker.githubId),
 	]);

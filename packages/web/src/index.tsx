@@ -1269,7 +1269,8 @@ app.get("/repos/:id/webhook-spend", async (c) => {
 	const now = Date.now();
 	const holder = await records.bearer(c.env, c.req.header("Authorization"), now);
 	if (!holder) return c.json({ error: "Not a token." }, 401);
-	const admin = await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND admin = 1")
+	// A member's only, as `/rebuild`'s: an admin flag stands on no outside collaborator's grant.
+	const admin = await c.env.DB.prepare(`SELECT 1 FROM people WHERE github_id = ?1 AND admin = 1 AND ${ELIGIBLE}`)
 		.bind(holder.githubId)
 		.first();
 	if (!admin) return c.notFound();
