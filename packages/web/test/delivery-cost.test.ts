@@ -346,7 +346,31 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 	});
 });
 
-test("a check on a new head that races the pass reading it stays due", async () => {
+/** Runs `action` once, after GitHub answers the first status read, before the index sees the answer. */
+function afterStatusRead(action: () => Promise<void>): () => boolean {
+	let ran = false;
+	const fetch = github.fetch.bind(github);
+	github.fetch = async (input, init) => {
+		const response = await fetch(input, init);
+		if (!ran && String(init?.body).includes("$checks")) {
+			ran = true;
+			await action();
+		}
+		return response;
+	};
+	return () => ran;
+}
+
+/** The marks waiting for the index's next read. */
+const pendingMarks = () =>
+	runInDurableObject(object(), (_, state) =>
+		state.storage.get<{ checked?: number[]; triggers?: Record<string, Record<string, number>> }>("marks"),
+	);
+
+test.each([
+	["with a check on the old head pending", true],
+	["alone", false],
+])("a check on a new head that races the pass reading it stays due %s", async (_, pending) => {
 	const old = await github.commit(REPO, repo().commit, { "race.txt": "one\n" }, "race");
 	github.setPull(REPO, { number: 1, head: "race", sha: old });
 	await deliver("pull_request", { action: "opened", pull_request: { number: 1 } });
@@ -357,27 +381,46 @@ test("a check on a new head that races the pass reading it stays due", async () 
 			.first<number>("n");
 	expect(await failing()).toBe(0);
 
-	// A check on the old head is pending when the push to the new one arrives, so one pass holds both marks.
-	await deliver("check_run", { action: "completed", check_run: { head_sha: old } });
+	// One pass holds the push to the new head, and maybe a check on the old one.
+	if (pending) await deliver("check_run", { action: "completed", check_run: { head_sha: old } });
 	const head = await github.commit(REPO, old, { "race.txt": "two\n" }, "race two");
 	github.setPull(REPO, { number: 1, sha: head });
 	await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
 	// Once the pass has read the new head's status, a check on it fails and arrives before the row points to that head.
-	let raced = false;
-	const fetch = github.fetch.bind(github);
-	github.fetch = async (input, init) => {
-		const response = await fetch(input, init);
-		if (!raced && String(init?.body).includes("$checks")) {
-			raced = true;
-			github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
-			await object().changed({ commit: head });
-		}
-		return response;
-	};
+	const raced = afterStatusRead(async () => {
+		github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
+		await object().changed({ commit: head });
+	});
 	await settle();
-	expect(raced).toBe(true);
+	expect(raced()).toBe(true);
 	expect(await failing()).toBe(0);
-	// The follow-up read the write asked for brings the row up to date.
+	// The write asks for a follow-up read, charged to the check that came.
+	const left = await pendingMarks();
+	expect(left?.checked).toEqual([1]);
+	expect(Object.keys(left?.triggers?.["check:1"] ?? {})).toEqual(["check_run_or_status"]);
 	await settle();
 	expect(await failing()).toBe(1);
+	expect(await pendingMarks()).toBeUndefined();
+});
+
+test("a review status on an older head during a read of every status stays due", async () => {
+	const old = await github.commit(REPO, repo().commit, { "review.txt": "one\n" }, "review");
+	github.setPull(REPO, { number: 1, head: "review", sha: old });
+	await deliver("pull_request", { action: "opened", pull_request: { number: 1 } });
+	await settle();
+	const head = await github.commit(REPO, old, { "review.txt": "two\n" }, "review two");
+	github.setPull(REPO, { number: 1, sha: head });
+	await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
+	await settle();
+
+	// A review carried from the older head reports while a ruleset change has every status read.
+	const raced = afterStatusRead(() => object().changed({ commit: old, reviewed: true }));
+	await deliver("repository_ruleset", { action: "edited", repository_ruleset: { id: 1 } });
+	await settle();
+	expect(raced()).toBe(true);
+	const left = await pendingMarks();
+	expect(left?.checked).toEqual([1]);
+	expect(Object.keys(left?.triggers?.["check:1"] ?? {})).toEqual(["review_status"]);
+	await settle();
+	expect(await pendingMarks()).toBeUndefined();
 });
