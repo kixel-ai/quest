@@ -241,6 +241,7 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 			await repository.changed(
 				runChange(text(payload, "workflow_run.head_sha"), {
 					kind: "run",
+					completion: true,
 					id: id(payload, "workflow_run.id"),
 					attempt: id(payload, "workflow_run.run_attempt"),
 					known: {

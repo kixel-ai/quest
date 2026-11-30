@@ -1091,8 +1091,13 @@ export async function scopedReads(
 		try {
 			runs = [await client.get<RestRun>(`${path(repo)}/actions/runs/${scope.id}`)];
 		} catch (err) {
-			if (!(err instanceof GitHubError) || err.status !== 404) throw err;
-			return [];
+			if (!(err instanceof GitHubError)) throw err;
+			if (err.status === 404) return [];
+			if (err.status < 500) throw err;
+			// A broken single-run endpoint must not strand the discovery while the list still answers.
+			const listed = await search(repo, client, `head_sha=${encodeURIComponent(sha)}`);
+			if (listed === null) throw err;
+			runs = listed.filter((run) => run.id === scope.id);
 		}
 	} else {
 		const query = scope?.kind === "suite" ? `check_suite_id=${scope.id}` : `head_sha=${encodeURIComponent(sha)}`;
@@ -1110,7 +1115,7 @@ const OWN_BRANCH = new Set(["push", "schedule", "workflow_dispatch", "repository
 /**
  * The attempts of the runs created in the last few days that the index lacks, and every attempt it holds from before
  * it completed, however old, since GitHub does not promise each check suite's webhook arrives, oldest first. A rerun of an
- * older run is found by its check suite finishing instead. An attempt it holds finished but not ingested, as when the
+ * older run is found by its own suite or job delivery, or a scheduled completion. An attempt it holds finished but not ingested, as when the
  * read that found it finished failed after its row was derived, is read again too, unless it is older than anything a page would show. An attempt in `given`, a read given up on, as `id:attempt` by what
  * GitHub last said of it, is left out until GitHub reports that changed, so the daily pass does not restart its
  * retries: by the listing for a run it lists, and by asking for one it had not finished when last seen that has left the

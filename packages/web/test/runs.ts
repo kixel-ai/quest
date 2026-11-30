@@ -83,7 +83,7 @@ export async function alarm(id: number): Promise<boolean> {
 /** Keeps `reads` in repository `id`'s run-read queue, due now, as its marks and sweep do. */
 export async function enqueue(id: number, reads: Read[]): Promise<void> {
 	await runInDurableObject(repository(id), async (_, state) => {
-		await new Reads(state.storage).enqueue(reads);
+		await new Reads(state.storage).enqueue(id, reads);
 		// Taken over already, so the `Runs` object it would ask holds nothing to hand.
 		await state.storage.put({ "runs:taken": true, "due:runs": Date.now() });
 		const set = await state.storage.getAlarm();

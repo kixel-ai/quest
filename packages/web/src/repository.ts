@@ -56,7 +56,7 @@ import {
 	withoutClass,
 } from "./risk";
 import * as rounds from "./rounds";
-import { mayHold, type Read, Reads, readKey, runs, type Unread } from "./runs";
+import { type Read, Reads, readKey, runs, type Unread } from "./runs";
 import { Shared } from "./shared";
 import * as spend from "./spend";
 import * as store from "./store";
@@ -115,8 +115,10 @@ interface Marks {
 	 * again by its status alone. Marks stored before these were kept have none.
 	 */
 	checked?: number[];
-	/** Commit-wide reads left by a Worker that marked runs before it knew their scopes. */
+	/** Every marked SHA, so a Worker rolled back before handoff can still read scoped deliveries. */
 	heads?: string[];
+	/** Only commit-wide reads. Older Workers stored them in `heads`. */
+	unscopedHeads?: string[];
 	/** Runs or suites whose webhooks queued a read. */
 	runs?: Read[];
 	/**
@@ -128,6 +130,13 @@ interface Marks {
 
 /** The version of the newest mark in `marks` that is more than CI progress. */
 const activityOf = (marks: Marks) => marks.activity ?? marks.version;
+
+function markedRuns(marks?: Marks): Read[] {
+	return [
+		...(marks?.unscopedHeads ?? marks?.heads ?? []).map((sha) => ({ kind: "head" as const, sha })),
+		...(marks?.runs ?? []),
+	];
+}
 
 /** The quest tree last indexed: the commit it was read from, its files, and the day its states were derived on. */
 interface Tree {
@@ -946,10 +955,8 @@ export class Repository extends DurableObject<Env> {
 
 	/** Marks what `marks` names, and the open PRs on its base or at its commit; returns every pull request it marked. */
 	async #ask(info: Info, marks: Change): Promise<number[]> {
-		const { base, commit, reviewed, heads, ...given } = marks;
+		const { base, commit, reviewed, ...given } = marks;
 		const rest: Partial<Marks> = given;
-		// A newer Worker sends the SHA too so an older object can still discover what completed.
-		if (given.runs === undefined && heads !== undefined) rest.heads = heads;
 		// Remembered before the rows are found, so a read writing a row meanwhile still sees the mark.
 		for (const [column, key, at] of [
 			["base", base, this.#moved],
@@ -2188,7 +2195,7 @@ export class Repository extends DurableObject<Env> {
 
 	/** Keeps `reads` for a batch to read soon. */
 	async #enqueueRuns(id: number, reads: Read[]): Promise<void> {
-		if (await (await this.#runReads(id)).enqueue(reads)) await this.#schedule("runs", Date.now());
+		if (await (await this.#runReads(id)).enqueue(id, reads)) await this.#schedule("runs", Date.now());
 	}
 
 	/**
@@ -2252,15 +2259,13 @@ export class Repository extends DurableObject<Env> {
 		try {
 			await this.#reporting(info, async () => {
 				// First, so a failing read of the pull requests holds none of them.
-				const marked: Read[] = [
-					...(marks.heads ?? []).map((sha) => ({ kind: "head" as const, sha })),
-					...(marks.runs ?? []),
-				];
+				const marked = markedRuns(marks);
 				if (marked.length > 0) {
 					await this.#enqueueRuns(info.id, marked);
 					// Handed off, so a pull request read that fails below does not hand them again on each retry.
 					const left = await this.ctx.storage.get<Marks>("marks");
-					if (left?.version === marks.version) await this.ctx.storage.put("marks", { ...left, heads: [], runs: [] });
+					if (left?.version === marks.version)
+						await this.ctx.storage.put("marks", { ...left, heads: [], unscopedHeads: [], runs: [] });
 				}
 				const client = await this.#client(info, now);
 				// Owed before any read, so one that fails part way still leaves the prompts owed.
@@ -2397,6 +2402,9 @@ export class Repository extends DurableObject<Env> {
 			pulls: [...new Set([...old.pulls, ...(marks.pulls ?? [])])],
 			checked: [...new Set([...(old.checked ?? []), ...(marks.checked ?? [])])],
 			heads: [...new Set([...(old.heads ?? []), ...(marks.heads ?? [])])],
+			unscopedHeads: [
+				...new Set([...(old.unscopedHeads ?? old.heads ?? []), ...(marks.runs ? [] : (marks.heads ?? []))]),
+			],
 			runs: [...new Map([...(old.runs ?? []), ...(marks.runs ?? [])].map((read) => [readKey(read), read])).values()],
 		});
 		// A failed read's wait is kept, so a mark never hurries GitHub while it refuses. Otherwise the read is due once the
@@ -3771,13 +3779,11 @@ export class Repository extends DurableObject<Env> {
 				const pending = async () => {
 					const marks = await this.ctx.storage.get<Marks>("marks");
 					return Boolean(
-						marks?.heads?.length ||
-							marks?.runs?.some((read) => mayHold(read, info.defaultBranch)) ||
-							reads?.pendingRelease(info.defaultBranch) ||
-							reads?.holding().length,
+						reads?.pendingRelease(info.id, info.defaultBranch, markedRuns(marks)) || reads?.holding().length,
 					);
 				};
 				const releaseVersion = reads?.releaseVersion;
+				let recheck = false;
 				let scheduled: release.Check | undefined;
 				let api: Api | undefined;
 				if (reads && store.metricsCaughtUp(this.ctx.storage) && !(await pending()))
@@ -3800,8 +3806,11 @@ export class Repository extends DurableObject<Env> {
 						if (JSON.stringify(made) !== shown) api ??= await this.#client(info, now);
 						// Webhooks can mark runs while GitHub answers about workflow configuration or the previous head.
 						if (await pending()) made = undefined;
-						// A batch that finished in the meantime schedules another evaluation with its new results.
-						else if (reads?.releaseVersion !== releaseVersion) continue;
+						else if (reads?.releaseVersion !== releaseVersion) {
+							if (!recheck) await this.#markRan(false);
+							recheck = true;
+							continue;
+						}
 					}
 					if (made) {
 						const state = JSON.stringify(made);

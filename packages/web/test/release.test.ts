@@ -8,7 +8,7 @@ import { GIVE_UP, gaveUp } from "../src/runs";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakePull, type FakeRun } from "./fake-github";
 import { expectRebuilt, resetRaw, viewsOf } from "./raw";
-import { alarm, drain, drainQueues, elapse, enqueue } from "./runs";
+import { alarm, drain, drainQueues, elapse, enqueue, setDefaultBranch } from "./runs";
 
 const REPO = 710;
 const INSTALLATION = 71;
@@ -151,6 +151,25 @@ async function scheduled(id: number, fields: Partial<FakeRun> = {}): Promise<voi
 	await alarm(REPO);
 }
 
+function deliverScheduled(
+	run: Pick<FakeRun, "id" | "sha" | "branch" | "conclusion" | "attempt" | "started">,
+): Promise<void> {
+	return deliver("workflow_run", {
+		action: "completed",
+		workflow_run: {
+			id: run.id,
+			name: "check",
+			head_sha: run.sha,
+			head_branch: run.branch ?? BASE,
+			event: "schedule",
+			status: "completed",
+			conclusion: run.conclusion ?? "success",
+			run_attempt: run.attempt ?? 1,
+			updated_at: run.started ?? new Date(Date.now()).toISOString(),
+		},
+	});
+}
+
 test("release heads use the latest completed default-branch run of each scheduled workflow", async () => {
 	expect(
 		await fanout
@@ -233,20 +252,7 @@ test("a fork suite and its run retry leave every release check alone until a nig
 	expect(heads.map((head) => releaseRuns(head))).toEqual(before);
 
 	github.down = "/actions/runs/701/attempts/1/jobs";
-	await deliver("workflow_run", {
-		action: "completed",
-		workflow_run: {
-			id: 701,
-			name: "check",
-			head_sha: sha,
-			head_branch: BASE,
-			event: "schedule",
-			status: "completed",
-			conclusion: "failure",
-			run_attempt: 1,
-			updated_at: started,
-		},
-	});
+	await deliverScheduled({ id: 701, sha, started, conclusion: "failure" });
 	await alarm(REPO);
 	for (const head of heads) expect(latest(head)).toMatchObject({ conclusion: null });
 	github.down = null;
@@ -256,6 +262,70 @@ test("a fork suite and its run retry leave every release check alone until a nig
 		expect(latest(head)).toMatchObject({ conclusion: "failure" });
 		expect(latest(head)?.output?.summary).toContain("/actions/runs/701/attempts/1");
 	}
+});
+
+test("an indexed nightly's failed rerun holds after its default branch is renamed", async () => {
+	const { sha } = await open(50, "release-plz-1");
+	await scheduled(701);
+	expect(latest(sha)).toMatchObject({ conclusion: "success" });
+	repo().branches.set(BASE, repo().commit);
+	repo().defaultBranch = "trunk";
+	await setDefaultBranch(REPO, "trunk");
+	const nightly = repo().runs.find((run) => run.id === 701);
+	if (!nightly) throw new Error("missing scheduled run");
+	Object.assign(nightly, { attempt: 2, conclusion: "failure", earlier: [[]] });
+	github.down = "/actions/runs/701/attempts/2/jobs";
+
+	await deliverScheduled(nightly);
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: null });
+	github.down = null;
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: "failure" });
+	expect(latest(sha)?.output?.summary).toContain("/actions/runs/701/attempts/2");
+});
+
+test("a scheduled completion already ingested by its suite cannot reopen a release hold", async () => {
+	const { sha } = await open(50, "release-plz-1");
+	await scheduled(701);
+	const before = releaseRuns(sha);
+	github.down = "/actions/runs/701/attempts/1/jobs";
+
+	await deliverScheduled({ id: 701, sha: github.runSha(701) });
+	await alarm(REPO);
+	expect(releaseRuns(sha)).toEqual(before);
+	const queued = await runInDurableObject(object(), (_, state) =>
+		state.storage.sql.exec("SELECT 1 FROM run_reads WHERE key = 'run:701:1'").toArray(),
+	);
+	expect(queued).toEqual([]);
+});
+
+test("an unavailable rerun lookup reads only its own run from the shared-head search", async () => {
+	const { sha } = await open(50, "release-plz-1");
+	const shared = "f".repeat(40);
+	const started = new Date(Date.now()).toISOString();
+	repo().runs.push(
+		{ id: 700, sha: shared, started, branch: BASE, event: "push", attempt: 2, earlier: [[]], status: "completed" },
+		{ id: 701, sha: shared, started, branch: BASE, event: "schedule", status: "completed", conclusion: "failure" },
+	);
+	const fetch = github.fetch.bind(github);
+	vi.spyOn(github, "fetch").mockImplementation(async (input, init) => {
+		const { pathname } = new URL(input instanceof Request ? input.url : input);
+		if (pathname.endsWith("/actions/runs/700")) return new Response("Run lookup unavailable", { status: 503 });
+		return fetch(input, init);
+	});
+	await deliver("workflow_job", {
+		action: "completed",
+		workflow_job: { run_id: 700, run_attempt: 2, head_sha: shared, head_branch: BASE },
+	});
+	await alarm(REPO);
+	expect(latest(sha)).toMatchObject({ conclusion: "success" });
+	const runs = await viewsOf(REPO).prepare("SELECT id, attempt FROM runs ORDER BY id, attempt").all();
+	expect(runs.results).toEqual([
+		{ id: 700, attempt: 1 },
+		{ id: 700, attempt: 2 },
+	]);
 });
 
 test("an unknown retry stops holding releases as soon as GitHub identifies a non-scheduled run", async () => {
