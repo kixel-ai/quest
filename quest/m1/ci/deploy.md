@@ -6,7 +6,7 @@ When a repository's protected release ref advances (the `release` branch its `qu
 
 - Fresh clean checkout of the exact protected commit, with zero shared mutable caches, target directories, or disk state from PR or merge-queue CI runners.
 - Production and publishing secrets scoped strictly to the repository's protected release ref/environment, injected only into the deploy sandbox and wiped on exit.
-- Standardized post-deploy smoke verification (failing the deploy loudly if the live smoke check fails) and emitting a `critical` alert under the reserved `deploy:<env>` fingerprint into Kixel Quest's [alert hub](/quest/m0/alerts/README.md) (skipping duplicate `ci:` ingestion for Kixel Quest-dispatched workflows per [ci-runs](/quest/m0/alerts/ci-runs.md)) so [alert triage](/quest/m1/alert-triage.md) investigates and opens a fix PR, quest, or inbox prompt.
+- Standardized post-deploy smoke verification (failing the deploy loudly if the live smoke check fails) and emitting a `critical` alert under reserved `namespace = 'deploy'` (`source = 'sandbox'`, `fingerprint = env`) into Kixel Quest's [alert hub](/quest/m0/alerts/README.md) (skipping duplicate `ci` ingestion for Kixel Quest-dispatched workflows per [ci-runs](/quest/m0/alerts/ci-runs.md)) so [alert triage](/quest/m1/alert-triage.md) investigates and opens a fix PR, quest, or inbox prompt.
 - Public repositories' releases and deploys, and npm OIDC trusted publishing anywhere, stay on GitHub-hosted runners in protected environments, with Kixel Quest triggering and tracking them the same way.
 
 This replaces repo-specific deploy runners such as `kixel-quest-deploy` and automates currently manual deploys (`hang.live`, `moq.dev`, on GitHub's runners as public repositories).
@@ -30,7 +30,7 @@ Tests: against a local Worker and stub host, verify a push to `main` touching on
 ## Required
 
 - [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - gates and advances protected release refs before deploy triggers
-- [Incoming alert hub, nightly run alerts, and Discord forwarding](/quest/m0/alerts/README.md) - stores and deduplicates `deploy:<env>` failure alerts without duplicating Kixel Quest-dispatched workflows
+- [Incoming alert hub, nightly run alerts, and Discord forwarding](/quest/m0/alerts/README.md) - stores and deduplicates `deploy` failure alerts without duplicating Kixel Quest-dispatched workflows
 
 ## Related
 
