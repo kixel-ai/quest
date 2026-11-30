@@ -75,10 +75,10 @@ export function stateDirectory(env: NodeJS.ProcessEnv): string {
 }
 
 /** The marker of a Kixel Quest that refused a token, which a new token clears. */
-const refusal = (env: NodeJS.ProcessEnv, url: string, token: string) =>
+export const refusal = (env: NodeJS.ProcessEnv, url: string, token: string) =>
 	join(stateDirectory(env), "refused", digest(`${url}\0${token}`));
 
-function refuse(env: NodeJS.ProcessEnv, url: string, token: string): void {
+export function refuse(env: NodeJS.ProcessEnv, url: string, token: string): void {
 	mkdirSync(join(stateDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 	writeFileSync(refusal(env, url, token), "");
 }
@@ -213,7 +213,7 @@ function unseenFailure(env: NodeJS.ProcessEnv): string | null {
 	return `quest: ${text.trim()}`;
 }
 
-function writeFailure(env: NodeJS.ProcessEnv, text: string): void {
+export function writeFailure(env: NodeJS.ProcessEnv, text: string): void {
 	const dir = stateDirectory(env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	writeFileSync(join(dir, "failure"), `${text}\n`);

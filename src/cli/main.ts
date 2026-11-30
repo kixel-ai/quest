@@ -134,6 +134,7 @@ import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
+import { runQuota } from "./quota";
 import { installSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -1819,27 +1820,46 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"category's time, less its timed waits, and tokens, with a line on what went wrong. Only the categories and " +
 				"notes leave the host, except for a person who agreed at quest login to upload transcripts: each sent session's " +
 				"transcript is then uploaded gzipped too, and again only once it, the sign-in, or its repository changes. A session no model could label is sent without its split, and the next stop says why. " +
+				"Once an hour it also posts this host's GitHub quota, the core and graphql limits GET /rate_limit reports for the " +
+				"person's own token, which costs none, to Kixel Quest's /quota as {host, at, samples}, keeping each sample queued " +
+				"through an outage or a 503 for up to a week. " +
 				"Exactly one sender runs per user, " +
 				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",
 		)
 		.action(() => {
 			background();
+			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
+			const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 			settle(
-				runSender(
-					{
-						env: process.env,
-						github: () => gitHubDependencies(warn),
-						sessions: (since) => runTokenMax(since, []),
-						waits: (since) => readWaits(since),
-						calls: (since) => readCalls(since),
-						ask,
-						fetch: globalThis.fetch,
-						sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-						now: Date.now,
-						interval: SEND_INTERVAL,
-					},
-					(line) => print(`${new Date().toISOString()} ${line}`),
-				),
+				Promise.all([
+					runSender(
+						{
+							env: process.env,
+							github: () => gitHubDependencies(warn),
+							sessions: (since) => runTokenMax(since, []),
+							waits: (since) => readWaits(since),
+							calls: (since) => readCalls(since),
+							ask,
+							fetch: globalThis.fetch,
+							sleep,
+							now: Date.now,
+							interval: SEND_INTERVAL,
+						},
+						log,
+					),
+					runQuota(
+						{
+							env: process.env,
+							github: () => gitHubDependencies(warn),
+							fetch: globalThis.fetch,
+							sleep,
+							now: Date.now,
+							host: hostname(),
+							interval: SEND_INTERVAL,
+						},
+						log,
+					),
+				]),
 				() => 1,
 			);
 		});

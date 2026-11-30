@@ -1,0 +1,180 @@
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { expect, test } from "bun:test";
+
+import { QUOTA_AGE, parseQuota } from "../src/core";
+import { type QuotaDependencies, quotaPass } from "../src/cli/quota";
+import { stateDirectory } from "../src/cli/send";
+import { tempDir } from "./fixture";
+import { writeTokens } from "./kixel-fakes";
+
+const URL_ = "https://kixel.example";
+const HOUR = 3_600_000;
+
+/** A host signed in to `URL_` whose clock the test moves, with GitHub answering and Kixel Quest answering `answers`. */
+function host(answers: (() => Response)[] = []) {
+	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), QUEST_KIXEL_URL: URL_ };
+	writeTokens(env, { [URL_]: "secret" });
+	const clock = { now: Date.parse("2026-11-30T12:00:00Z"), github: true };
+	const posted: { token: string; body: unknown; at: number }[] = [];
+	const lookups: string[] = [];
+	const deps: QuotaDependencies = {
+		env,
+		github: () => ({
+			fetch,
+			now: () => clock.now,
+			sleep: async () => {},
+			token: "gh",
+			quota: "fail",
+			warn: () => {},
+		}),
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "https://api.github.com/rate_limit") {
+				lookups.push(String((init?.headers as Record<string, string>).authorization));
+				if (!clock.github) return new Response("down", { status: 502 });
+				const reset = Math.floor(clock.now / 1000) + 1800;
+				return Response.json({
+					resources: {
+						core: { limit: 5000, used: 12, remaining: 4988, reset },
+						graphql: { limit: 5000, used: 3, remaining: 4997, reset },
+						search: { limit: 30, used: 0, remaining: 30, reset },
+					},
+				});
+			}
+			expect(url).toBe(`${URL_}/quota`);
+			posted.push({
+				token: (init?.headers as Record<string, string>).authorization!,
+				body: JSON.parse(String(init?.body)),
+				at: clock.now,
+			});
+			const answer = answers.shift();
+			if (answer === undefined) throw new Error("offline");
+			return answer();
+		}) as typeof fetch,
+		now: () => clock.now,
+		sleep: async () => {},
+		host: "fedora",
+		interval: 60_000,
+	};
+	const queued = () => {
+		const dir = join(stateDirectory(env), "quota", "pending");
+		return existsSync(dir) ? readdirSync(dir).sort() : [];
+	};
+	return { env, clock, deps, posted, lookups, queued };
+}
+
+const ok = () => new Response("", { status: 204 });
+const status =
+	(code: number, headers: Record<string, string> = {}) =>
+	() =>
+		new Response("no", { status: code, headers });
+
+test("samples core and graphql once an hour, free of the search limit, and posts what quest/core's parser takes", async () => {
+	const h = host([ok, ok]);
+	await quotaPass(h.deps);
+	await quotaPass(h.deps);
+	h.clock.now += HOUR - 1;
+	await quotaPass(h.deps);
+	expect(h.posted).toHaveLength(1);
+	h.clock.now += 1;
+	await quotaPass(h.deps);
+	expect(h.posted).toHaveLength(2);
+	expect(h.lookups).toEqual(["Bearer gh", "Bearer gh"]);
+	expect(h.posted[0]!.token).toBe("Bearer secret");
+	const body = h.posted[0]!.body as { host: string; at: number; samples: { resource: string }[] };
+	expect(parseQuota(body, h.posted[0]!.at)).toEqual(body as never);
+	expect(body.host).toBe("fedora");
+	expect(body.at).toBe(Date.parse("2026-11-30T12:00:00Z") / 1000);
+	expect(body.samples.map((s) => s.resource)).toEqual(["core", "graphql"]);
+	expect(h.queued()).toEqual([]);
+});
+
+test("a sample queued through an outage posts later with its original at, oldest first", async () => {
+	const h = host();
+	const first = Date.parse("2026-11-30T12:00:00Z") / 1000;
+	expect((await quotaPass(h.deps)).join()).toContain("unreachable");
+	expect(h.queued()).toEqual([`${first}.json`]);
+	h.clock.now += HOUR;
+	await quotaPass(h.deps);
+	expect(h.queued()).toEqual([`${first}.json`, `${first + 3600}.json`]);
+	h.posted.length = 0;
+	// Kixel Quest is back.
+	const back = h.deps.fetch;
+	h.deps.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+		if (!String(input).endsWith("/quota")) return back(input, init);
+		h.posted.push({ token: "", body: JSON.parse(String(init?.body)), at: h.clock.now });
+		return Promise.resolve(ok());
+	}) as typeof fetch;
+	h.clock.now += 1000;
+	await quotaPass(h.deps);
+	expect(h.posted.map((p) => (p.body as { at: number }).at)).toEqual([first, first + 3600]);
+	expect(h.queued()).toEqual([]);
+});
+
+test("a sample older than a week is dropped, not posted", async () => {
+	const h = host();
+	await quotaPass(h.deps);
+	expect(h.queued()).toHaveLength(1);
+	h.clock.now += QUOTA_AGE + 1000;
+	h.deps.fetch = (async (input: string | URL | Request) => {
+		if (String(input).endsWith("/quota")) throw new Error("must not post a stale sample");
+		return Response.json({ resources: {} });
+	}) as typeof fetch;
+	const lines = await quotaPass(h.deps);
+	expect(lines.join("\n")).toContain("older than a week");
+	expect(h.queued()).toEqual([]);
+});
+
+test("a 503 keeps the queue and waits out its Retry-After", async () => {
+	const h = host([status(503, { "retry-after": "120" }), ok]);
+	await quotaPass(h.deps);
+	expect(h.queued()).toHaveLength(1);
+	h.clock.now += 60_000;
+	await quotaPass(h.deps);
+	expect(h.posted).toHaveLength(1);
+	h.clock.now += 60_000;
+	await quotaPass(h.deps);
+	expect(h.posted).toHaveLength(2);
+	expect(h.queued()).toEqual([]);
+});
+
+test("a 403 drops that upload, and a refused body does too", async () => {
+	const h = host([status(403), status(409)]);
+	await quotaPass(h.deps);
+	expect(h.queued()).toEqual([]);
+	h.clock.now += HOUR;
+	expect((await quotaPass(h.deps)).join()).toContain("409");
+	expect(h.queued()).toEqual([]);
+});
+
+test("a 401 drops the queue and posts nothing more until quest login signs in again", async () => {
+	const h = host([status(401)]);
+	const lines = await quotaPass(h.deps);
+	expect(lines.join()).toContain("quest login");
+	expect(h.queued()).toEqual([]);
+	h.clock.now += HOUR;
+	expect(await quotaPass(h.deps)).toEqual([]);
+	expect(h.posted).toHaveLength(1);
+	// A new sign-in clears the refusal.
+	writeTokens(h.env, { [URL_]: "fresh" });
+	await quotaPass(h.deps);
+	expect(h.posted).toHaveLength(2);
+	expect(h.posted[1]!.token).toBe("Bearer fresh");
+});
+
+test("a GitHub outage skips the hour, says so, and posts nothing", async () => {
+	const h = host();
+	h.clock.github = false;
+	expect((await quotaPass(h.deps)).join()).toContain("502");
+	expect(h.queued()).toEqual([]);
+	expect(h.posted).toEqual([]);
+});
+
+test("a host without a token samples nothing", async () => {
+	const h = host();
+	writeTokens(h.env, {});
+	expect(await quotaPass(h.deps)).toEqual([]);
+	expect(h.lookups).toEqual([]);
+});
