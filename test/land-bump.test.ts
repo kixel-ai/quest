@@ -2,7 +2,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, mock, test, vi } from "bun:test";
 
@@ -19,10 +19,11 @@ import {
 	discoverTargets,
 	hostTools,
 	latestRuns,
+	pullRequestTriggered,
 	questInput,
 	unpin,
 } from "../src/cli/land-bump";
-import { configure, GIT_SETTINGS, tempDir } from "./fixture";
+import { configure, eventFile, GIT_SETTINGS, tempDir } from "./fixture";
 import { mocked } from "./stubs";
 
 mock.module("../src/cli/hold", () => ({ land: vi.fn(async () => {}) }));
@@ -97,6 +98,8 @@ interface World {
 	/** Each workflow run on a head. */
 	runs: Record<string, { status: string; conclusion: string | null; [field: string]: unknown }[]>;
 	requests: string[];
+	/** Each comment posted, by its body. */
+	comments: string[];
 	/** The flake.lock GitHub serves on `main`, when it differs from the remote's. */
 	lock?: string;
 }
@@ -198,8 +201,11 @@ function deps(world: World): GitHubDependencies {
 				}
 				return json(view(pull));
 			}
-			if (pull && url.pathname === `${path}/issues/${number}/comments`)
-				return method === "GET" ? json([]) : json({ id: 1 }, 201);
+			if (pull && url.pathname === `${path}/issues/${number}/comments`) {
+				if (method === "GET") return json([]);
+				world.comments.push(body.body);
+				return json({ id: 1 }, 201);
+			}
 			throw new Error(`unexpected request ${method} ${url.pathname}`);
 		}) as typeof fetch,
 	};
@@ -225,9 +231,10 @@ function tools(findings?: string): BumpTools & { locks: string[] } {
 	};
 }
 
-function context(world: World, faked = tools()): BumpContext {
+function context(world: World, faked = tools(), gate?: string): BumpContext {
 	return {
 		source: SOURCE,
+		gate,
 		installations: async () => [deps(world)],
 		state: tempDir(),
 		reader: async () => "reader",
@@ -249,6 +256,7 @@ function world(overrides: Partial<World> = {}): World {
 		suites: {},
 		runs: {},
 		requests: [],
+		comments: [],
 		...overrides,
 	};
 }
@@ -687,6 +695,207 @@ describe("bumpPass", () => {
 			},
 		});
 	});
+});
+
+describe("bumpPass with a gate", () => {
+	/** Land `files` on the target's `main`, each written executable. */
+	function landFiles(target: World, files: Record<string, string>): void {
+		const work = tempDir();
+		git(work, "clone", "--quiet", bare(target), ".");
+		configure(work, GIT_SETTINGS);
+		for (const [file, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(work, file)), { recursive: true });
+			writeFileSync(join(work, file), text, { mode: 0o755 });
+		}
+		git(work, "add", ".");
+		git(work, "commit", "--quiet", "-m", "files");
+		git(work, "push", "--quiet", "origin", "HEAD:main");
+		target.base = git(work, "rev-parse", "HEAD");
+	}
+
+	/**
+	 * A landed pre-push hook that, as kixel-ai/kixel.quest's does, passes at once on empty stdin and otherwise
+	 * checks the head against `origin/main`, then exits `status`.
+	 */
+	const hook = (status: number) =>
+		`#!/bin/sh\npushing=\nwhile read -r ref sha remote_ref remote_sha; do pushing=1; done\n[ -n "$pushing" ] || exit 0\ngit merge-base origin/main HEAD >/dev/null || exit 2\necho "just ci exited ${status}"\nexit ${status}\n`;
+
+	/** A fake launcher that records what it was handed, then runs the base's hook on it, as the host's does. */
+	function launcher(): { path: string; seen: () => Record<string, string> } {
+		const dir = tempDir();
+		const path = join(dir, "gate");
+		writeFileSync(
+			path,
+			`#!/bin/sh\ncd "$PWD" || exit 1\n{ echo "args=$*"; echo "head=$(git rev-parse HEAD)"; echo "base=$(git rev-parse refs/heads/base)"; echo "origin=$(git rev-parse refs/remotes/origin/main)"; } > "${dir}/seen"\ngit show refs/heads/base:.githooks/pre-push > "${dir}/hook"\ntee "${dir}/stdin" | sh "${dir}/hook" "$@"\n`,
+			{ mode: 0o755 },
+		);
+		const seen = () => {
+			const lines = readFileSync(join(dir, "seen"), "utf8").trim().split("\n");
+			return {
+				...Object.fromEntries(
+					lines.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+				),
+				stdin: readFileSync(join(dir, "stdin"), "utf8"),
+			};
+		};
+		return { path, seen };
+	}
+
+	/** The target's gate directory, made ready to watch, and a promise of its run's exit. */
+	function finished(ctx: BumpContext, target: World): Promise<void> {
+		const dir = join(ctx.state, "bump", "gate", `${target.target.owner}-${target.target.repo}`);
+		mkdirSync(dir, { recursive: true });
+		return eventFile(dir, (file) => file.endsWith(".exit"));
+	}
+
+	test("on an ungated base whose head reports nothing, a passing landed hook lands the bump", async () => {
+		const target = world({ rules: "free", allowAutoMerge: false });
+		landFiles(target, { ".githooks/pre-push": hook(0) });
+		const gate = launcher();
+		const ctx = context(target, tools(), gate.path);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW}`]);
+		// The pass that pushed the head neither reads its checks nor starts the gate.
+		expect(target.requests.some((request) => request.includes("/actions/runs"))).toBe(false);
+		expect(existsSync(join(ctx.state, "bump", "gate"))).toBe(false);
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+
+		const done = finished(ctx, target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
+		expect(landed).toHaveBeenCalledWith(
+			{ ...target.target, number: 7 },
+			{ sha: head, direct: true, check: expect.any(Function) },
+			expect.anything(),
+		);
+		expect(gate.seen()).toEqual({
+			args: `origin ${target.remote}`,
+			head,
+			base: target.base,
+			origin: target.base,
+			stdin: `refs/heads/${BUMP_BRANCH} ${head} refs/heads/${BUMP_BRANCH} ${"0".repeat(40)}\n`,
+		});
+		expect(existsSync(join(ctx.state, "bump", "gate", "moq-dev-widget"))).toBe(false);
+	});
+
+	test("a failing landed hook comments with its log and leaves the bump for a maintainer", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(3) });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const done = finished(ctx, target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump failed moq-dev/widget 7"]);
+		expect(target.comments).toHaveLength(1);
+		expect(target.comments[0]).toContain("the landed pre-push gate, .githooks/pre-push on main, failed (exit 3)");
+		expect(target.comments[0]).toContain("just ci exited 3");
+		target.requests.length = 0;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(target.requests).toEqual([]);
+		expect(landed).not.toHaveBeenCalled();
+	});
+
+	test("without a gate, a landed hook changes nothing: the bump waits for checks", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(0) });
+		const ctx = context(target);
+		for (let pass = 0; pass < 3; pass++) await bumpPass(ctx, release(NEW));
+		expect(landed).not.toHaveBeenCalled();
+		expect(target.comments).toEqual([]);
+		expect(existsSync(join(ctx.state, "bump", "gate"))).toBe(false);
+	});
+
+	test("a pull_request workflow into the base holds the bump until its run reports", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, {
+			".githooks/pre-push": hook(0),
+			".github/workflows/check.yml": "on:\n  pull_request:\n    branches: [main]\njobs: {}\n",
+			".github/workflows/release.yml": "on:\n  pull_request:\n    branches: [release]\njobs: {}\n",
+		});
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		const done = finished(ctx, target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		await done;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(landed).not.toHaveBeenCalled();
+
+		target.runs[head] = [
+			{
+				...STARTED,
+				event: "pull_request",
+				path: ".github/workflows/check.yml",
+				status: "completed",
+				conclusion: "success",
+			},
+		];
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
+	});
+
+	test("with no landed hook and nothing reported on the head, says once that nothing gates the bump", async () => {
+		const target = world({ rules: "free" });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump failed moq-dev/widget 7"]);
+		expect(target.comments).toEqual([
+			expect.stringContaining("nothing gates this bump: main requires no check, main has no .githooks/pre-push"),
+		]);
+		target.requests.length = 0;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(target.requests).toEqual([]);
+		expect(landed).not.toHaveBeenCalled();
+	});
+
+	test("with no landed hook, a reported check is waited for as without a gate", async () => {
+		const target = world({ rules: "free" });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		target.checks[head] = [{ __typename: "CheckRun", databaseId: 1, name: "check", status: "IN_PROGRESS" }];
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		target.checks[head] = [
+			{ __typename: "CheckRun", databaseId: 1, name: "check", status: "COMPLETED", conclusion: "SUCCESS" },
+		];
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
+		expect(target.comments).toEqual([]);
+	});
+
+	test("a gated base queues the bump at once, as without a gate", async () => {
+		const target = world();
+		landFiles(target, { ".githooks/pre-push": hook(1) });
+		const ctx = context(target, tools(), launcher().path);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([
+			`bump moq-dev/widget 7 v1.0.0 ${NEW}`,
+			"bump landing moq-dev/widget 7",
+		]);
+		expect(existsSync(join(ctx.state, "bump", "gate"))).toBe(false);
+	});
+});
+
+test("pullRequestTriggered matches a pull_request trigger's branch filters against the base", () => {
+	const on = (trigger: string) => `on: ${trigger}\njobs: {}\n`;
+	expect(pullRequestTriggered(on("pull_request"), "main")).toBe(true);
+	expect(pullRequestTriggered(on("push"), "main")).toBe(false);
+	expect(pullRequestTriggered(on("[push, pull_request]"), "main")).toBe(true);
+	expect(pullRequestTriggered(on("{ pull_request_target: {} }"), "main")).toBe(false);
+	expect(pullRequestTriggered(on("{ pull_request: null }"), "main")).toBe(true);
+	expect(pullRequestTriggered(on("{ pull_request: { types: [opened] } }"), "main")).toBe(true);
+	const branches = (patterns: string[]) => on(`{ pull_request: { branches: ${JSON.stringify(patterns)} } }`);
+	expect(pullRequestTriggered(branches(["release"]), "main")).toBe(false);
+	expect(pullRequestTriggered(branches(["main"]), "main")).toBe(true);
+	expect(pullRequestTriggered(branches(["releases/*"]), "releases/v1")).toBe(true);
+	expect(pullRequestTriggered(branches(["releases/*"]), "releases/v1/hotfix")).toBe(false);
+	expect(pullRequestTriggered(branches(["releases/**"]), "releases/v1/hotfix")).toBe(true);
+	expect(pullRequestTriggered(branches(["releases/**", "!releases/**-alpha"]), "releases/v1-alpha")).toBe(false);
+	expect(pullRequestTriggered(branches(["!main", "main"]), "main")).toBe(true);
+	expect(pullRequestTriggered(branches(["v[12].x"]), "v2.x")).toBe(true);
+	expect(pullRequestTriggered(branches(["ma+in"]), "maaain")).toBe(true);
+	const ignored = (patterns: string[]) => on(`{ pull_request: { branches-ignore: ${JSON.stringify(patterns)} } }`);
+	expect(pullRequestTriggered(ignored(["main"]), "main")).toBe(false);
+	expect(pullRequestTriggered(ignored(["dev/*"]), "main")).toBe(true);
+	expect(() => pullRequestTriggered("on: [", "main")).toThrow();
 });
 
 describe("discoverTargets", () => {

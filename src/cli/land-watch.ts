@@ -79,6 +79,8 @@ export interface WatchOptions {
 	fixerBranch: string[];
 	/** Bump every repository the App is installed on whose flake input locks this repository, to this repository's base. */
 	bump?: boolean;
+	/** The credential-free launcher that runs an ungated bump target's landed pre-push hook on the bump. */
+	gate?: string;
 	/** On the own queue, eject fork picks before pushing their build, so a fork's code never reaches a private runner. */
 	refuseForks?: boolean;
 }
@@ -986,6 +988,12 @@ export async function watch(
 				`--fixer needs Git 2.39 or later, whose merge-tree -z structures its messages; ${version} is installed`,
 			);
 	}
+	if (options.gate) {
+		if (!options.bump) throw new Error("--gate gates bumps, so it needs --bump");
+		// The launcher runs in the gate's checkout, where a relative path would name the target's own file.
+		options.gate = resolve(options.gate);
+		accessSync(options.gate, constants.X_OK);
+	}
 	if (options.bump) checkTools();
 	const now = { fetch, now: Date.now };
 	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
@@ -1044,6 +1052,7 @@ export async function watch(
 					state: options.state,
 					reader: () => mint({ contents: "read" }),
 					tools: hostTools(repository, options.state),
+					gate: options.gate,
 					connect: (target) => {
 						const key = `${target.owner}/${target.repo}`;
 						let connection = connections.get(key);
