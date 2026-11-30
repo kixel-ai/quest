@@ -155,7 +155,6 @@ beforeEach(async () => {
 			"session_owners",
 			"heartbeats",
 			"heartbeat_sessions",
-			"judged_runs",
 			"people",
 			"app",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),

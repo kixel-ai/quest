@@ -1,4 +1,4 @@
-import { applyD1Migrations, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as fanout from "../src/fanout";
 import * as store from "../src/store";
@@ -7,16 +7,6 @@ const NOW = Date.parse("2030-03-04T12:00:00Z");
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 let next = 4000;
-
-/** Runs repository `id`'s object's next op, as what follows a batch of its run reads, which read nothing, does. */
-async function afterRuns(id: number): Promise<void> {
-	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
-	await runInDurableObject(object, async (_, state) => {
-		await state.storage.put({ "runs:ran": { changed: false, batches: 1 }, "due:ran": Date.now() });
-		await state.storage.setAlarm(Date.now());
-	});
-	await runDurableObjectAlarm(object);
-}
 
 /** A repository D1 knows, with the index rows a Worker from before the move left there. */
 async function seeded(): Promise<number> {
@@ -261,42 +251,25 @@ test("a late answer in D1 reaches only its own item, and only while the object h
 	]);
 });
 
-const MARKER = "INSERT INTO judged_runs (repository_id, id, attempt) VALUES (?, ?, 1)";
-
-test("a repository's object copies only its own artifact completion markers from D1", async () => {
+test("an object made before the measurements moved drops the retired tables and keeps its completion markers", async () => {
 	const id = await seeded();
-	const other = await seeded();
-	await env.DB.batch([env.DB.prepare(MARKER).bind(id, 1), env.DB.prepare(MARKER).bind(other, 2)]);
-	expect(await rows(id, "SELECT id FROM judged_runs")).toEqual([{ id: 1 }]);
-	expect(await rows(other, "SELECT id FROM judged_runs")).toEqual([{ id: 2 }]);
-	expect(await rows(id, "SELECT name FROM sqlite_master WHERE name IN ('filings', 'metric_judging')")).toEqual([]);
-});
-
-test("artifact completion markers D1 gets during the deploy window are caught up once", async () => {
-	const id = await seeded();
-	await env.DB.prepare(MARKER).bind(id, 1).run();
-	expect(await rows(id, "SELECT id FROM judged_runs")).toEqual([{ id: 1 }]);
-	const db = fanout.index(env, id);
-	await db.prepare(MARKER).bind(id, 3).run();
-	vi.setSystemTime(NOW + MINUTE);
-	await env.DB.batch([env.DB.prepare(MARKER).bind(id, 2), env.DB.prepare(MARKER).bind(id, 3)]);
-	vi.setSystemTime(NOW + 11 * MINUTE);
-	expect(await rows(id, "SELECT id FROM judged_runs ORDER BY id")).toEqual([{ id: 1 }, { id: 3 }]);
-	await afterRuns(id);
-	await env.DB.prepare(MARKER).bind(id, 4).run();
-	expect(await rows(id, "SELECT id FROM judged_runs ORDER BY id")).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
-});
-
-test("an object's release checks wait for its measurements' catch-up, even when D1 held none of their state", async () => {
-	const id = await seeded();
-	const caughtUp = () =>
-		runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))), (_, state) =>
-			store.metricsCaughtUp(state.storage),
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
+	const names = () =>
+		runInDurableObject(object, (_, state) =>
+			state.storage.sql
+				.exec("SELECT name FROM sqlite_master WHERE name IN ('metrics_moved', 'filings', 'metric_judging')")
+				.toArray(),
 		);
-	expect(await caughtUp()).toBe(false);
-	vi.setSystemTime(NOW + 11 * MINUTE);
-	await afterRuns(id);
-	expect(await caughtUp()).toBe(true);
+	expect(await names()).toEqual([]);
+	await runInDurableObject(object, (_, state) => {
+		state.storage.sql.exec("CREATE TABLE metrics_moved (copied_at INTEGER NOT NULL, caught_up INTEGER NOT NULL)");
+		state.storage.sql.exec("CREATE TABLE filings (repository_id INTEGER NOT NULL)");
+		state.storage.sql.exec("CREATE TABLE metric_judging (repository_id INTEGER NOT NULL)");
+		state.storage.sql.exec("INSERT INTO judged_runs (repository_id, id, attempt) VALUES (?, 1, 1)", id);
+		expect(store.open(state.storage)).toBe(false);
+	});
+	expect(await names()).toEqual([]);
+	expect(await rows(id, "SELECT id FROM judged_runs")).toEqual([{ id: 1 }]);
 });
 
 test("removing a repository drops the index rows D1 dropped with its row, and only once D1 did", async () => {

@@ -523,13 +523,12 @@ export class Repository extends DurableObject<Env> {
 		void ctx.blockConcurrencyWhile(() => this.#openIndex());
 	}
 
-	/** Opens the repository's tables and initializes the index and measurements from D1 when needed. */
+	/** Opens the repository's tables and initializes the index from D1 when needed. */
 	async #openIndex(): Promise<void> {
 		const id = this.#id();
 		const unmoved = store.open(this.ctx.storage);
 		store.openQueue(this.ctx.storage);
-		if (unmoved.index) await store.copy(this.env, this.ctx.storage, id, Date.now());
-		if (unmoved.metrics) await store.copyMetrics(this.env, this.ctx.storage, id, Date.now());
+		if (unmoved) await store.copy(this.env, this.ctx.storage, id, Date.now());
 		const unverified = this.ctx.storage.sql
 			.exec<{ number: number }>(
 				`SELECT number FROM pulls WHERE repository_id = ? AND json_extract(review_record, '$.source') = 'post'
@@ -576,17 +575,6 @@ export class Repository extends DurableObject<Env> {
 			this.#deriving = null;
 		});
 		await this.#deriving;
-	}
-
-	/**
-	 * Once the deploy window has passed, takes the measurements' state a Worker from before the move wrote to D1 during
-	 * it. The object owes a replay so it holds the artifacts those completion markers cover.
-	 */
-	async #catchUpMetrics(info: Info | undefined): Promise<void> {
-		if (store.metricsCaughtUp(this.ctx.storage)) return;
-		const now = Date.now();
-		if (info && store.metricsDue(this.ctx.storage, now)) await this.#log(info.id).owe();
-		await store.catchUpMetrics(this.env, this.ctx.storage, this.#id(), now);
 	}
 
 	/** Runs statements on the repository's index for a reader or writer outside this object, a batch in one transaction. */
@@ -664,7 +652,6 @@ export class Repository extends DurableObject<Env> {
 				// Unless `op` drops them, the views here hold the logs before it reads them.
 				if (derived) await this.#ready();
 				const info = await this.ctx.storage.get<Info>("info");
-				await this.#catchUpMetrics(info);
 				// Before any op reads a row: the views hold every read the log does, even one whose rows a failed op or a
 				// rebuild cut short left underived. D1 restored from an older copy is behind without a note of it, so
 				// what decides an append reads through the log's `read`, which catches that.
@@ -3626,7 +3613,7 @@ export class Repository extends DurableObject<Env> {
 				const held = reads?.holding() ?? [];
 				let scheduled: release.Check | undefined;
 				let api: Api | undefined;
-				if (reads && held.length === 0 && store.metricsCaughtUp(this.ctx.storage) && !reads.pending())
+				if (reads && held.length === 0 && !reads.pending())
 					scheduled = await release.scheduled(
 						this.#db,
 						info,

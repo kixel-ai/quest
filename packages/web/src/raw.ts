@@ -32,7 +32,10 @@ export interface Table {
 	 * their own, before the first append that may derive into it.
 	 */
 	late?: true;
-	/** Whether every row of it derives from the log, none predating it, so no seed copies its rows. */
+	/**
+	 * Whether no seed copies its rows: every row derives from the log, none predating it, or D1 no longer holds them, so
+	 * only a log seeded while it did has any.
+	 */
 	fresh?: true;
 	/**
 	 * Whether D1 drops it, after which only a seed written before then holds its rows from before the log: a log begun
@@ -965,14 +968,6 @@ export class Writer {
 			.bind(own(stream), key)
 			.first();
 		if (lost !== null) throw new Error(`${key} does not derive, as raw_skipped says`);
-	}
-
-	/**
-	 * Owes a replay to the next `settle`, which resolves any append left open first, and keeps owing it until a replay
-	 * succeeds: for rows another writer may have logged that the views must hold before anything decides from them.
-	 */
-	async owe(): Promise<void> {
-		await this.#storage.put(this.#owed, true);
 	}
 
 	/**

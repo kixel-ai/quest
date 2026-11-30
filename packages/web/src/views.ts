@@ -7,7 +7,7 @@ import { repository } from "./repos";
 // sessions, breakages, and review posts that name it.
 
 /** The D1 tables a repository's rows from before the raw store may be in, until they are dropped. */
-const LEGACY = ["closed_pulls", "runs", "run_pulls", "quest_days", "metric_runs"];
+const LEGACY = ["closed_pulls", "runs", "run_pulls", "quest_days"];
 
 /**
  * Rebuilds every view from the raw store, a stream at a time, yielding each as it finishes with how many entries it

@@ -210,7 +210,6 @@ beforeEach(async () => {
 			"tokens",
 			"record_tokens",
 			"session_owners",
-			"judged_runs",
 			"own_stretches",
 			"queue_drops",
 			"people",

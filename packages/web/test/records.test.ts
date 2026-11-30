@@ -174,7 +174,6 @@ beforeEach(async () => {
 			"session_owners",
 			"heartbeats",
 			"heartbeat_sessions",
-			"judged_runs",
 			"own_stretches",
 			"people",
 			"app",
@@ -1394,11 +1393,10 @@ test("the daily pass finds a run that GitHub's 1,000-run search cap leaves out o
 				.bind(EXAMPLE, id, "f".repeat(40)),
 		),
 	);
-	await env.DB.batch(
-		held.map((id) =>
-			env.DB.prepare("INSERT INTO judged_runs (repository_id, id, attempt) VALUES (?, ?, 1)").bind(EXAMPLE, id),
-		),
-	);
+	await index()
+		.prepare("INSERT INTO judged_runs (repository_id, id, attempt) SELECT ?, value, 1 FROM json_each(?)")
+		.bind(EXAMPLE, JSON.stringify(held))
+		.run();
 	vi.setSystemTime(NOW + 24 * 60 * 60 * 1000);
 	await sweep();
 	expect(await sql("SELECT id, runner_ms FROM runs WHERE id = 1")).toEqual([{ id: 1, runner_ms: 10 * 60_000 }]);
