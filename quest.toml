@@ -58,12 +58,12 @@ zizmor --offline .github
 
 [tasks.shellcheck]
 tier = "gate"
-paths = ["scripts/"]
+paths = ["scripts/*.sh"]
 run = "shellcheck scripts/*.sh"
 
 [tasks.shell-tests]
 tier = "gate"
-paths = ["scripts/", ".github/workflows/release.yml"]
+paths = ["scripts/*.sh", ".github/workflows/release.yml"]
 run = """
 bash scripts/install-check.test.sh
 bash scripts/installer.test.sh
