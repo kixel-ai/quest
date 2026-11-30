@@ -35,8 +35,11 @@ import { VISIBLE } from "./visible";
 // claims on quest branches from the index the webhooks keep, and every read the index cannot answer from GitHub on the
 // repository's installation token, never the person's.
 
-/** The reads `quest/core` names that this does not answer from the index or GitHub: `writers`, which only {@link writers} answers, and `updated`, which GitHub does not support. */
-const OTHER = ["writers", "updated"] as const;
+/**
+ * The reads `quest/core` names that this does not answer from the index or GitHub: `writers` and `reviews`, which only
+ * {@link writers} and {@link reviews} answer, and `updated`, which GitHub does not support.
+ */
+const OTHER = ["writers", "reviews", "updated"] as const;
 
 /** A read `quest` makes that the index or GitHub can answer, as its path names it. */
 export type Read = Exclude<(typeof FORGE_READS)[number], (typeof OTHER)[number]>;
@@ -64,7 +67,10 @@ export type Served =
 	| { status: 400 | 401 | 404 | 409 | 502 | 504; error: string }
 	| { status: 429; error: string; retryAfter: number };
 
-/** {@link Served}, or the 503 a Repository object one deploy back still declares; drop it a deploy after this one. */
+/**
+ * {@link Served}, or the 503 of a {@link reviews} read of a window holding a run the posts log's views no longer hold
+ * whole.
+ */
 export type Outcome = Served | { status: 503; error: string; retryAfter: number };
 
 const REFUSED = "This token was never issued here, or it was revoked.";
@@ -214,6 +220,48 @@ export async function writers(env: Env, asker: Bearer | null, body: string, _now
 	const written: Written = { repositoryId: target.id, number: pull.number, writers: [] };
 	await attributeWriters(env, [written]);
 	return { status: 200, body: forgeJson({ value: written.writers, asOf: null }), source: "index" };
+}
+
+/**
+ * How long a {@link reviews} read refused for a run not yet kept whole waits: a repository's object rebuilds its views
+ * of the posts log the first time it is read after a deploy changes what they derive, and its sweep reads it every 15
+ * minutes.
+ */
+const KEPT_RETRY = 15 * 60;
+
+/**
+ * `POST /forge/reviews`: a page of the posted review runs and finding outcomes of a window of a repository's pull
+ * requests, for anyone who can read it, from its object's views of the posts log alone.
+ */
+export async function reviews(env: Env, asker: Bearer | null, body: string): Promise<Outcome> {
+	if (asker === null) return { status: 401, error: REFUSED };
+	let request: ForgeCalls["reviews"]["request"];
+	let after = 0;
+	try {
+		request = parseForgeRequest("reviews", JSON.parse(body));
+		if (request.cursor !== null) {
+			if (!/^[1-9]\d{0,15}$/.test(request.cursor)) throw new Error(`malformed forge cursor: ${request.cursor}`);
+			after = Number(request.cursor);
+		}
+	} catch (err) {
+		return { status: 400, error: err instanceof Error ? err.message : String(err) };
+	}
+	const { owner, repo } = request.repository;
+	const target = await lookup(env, asker.githubId, request.repository);
+	if (!target?.visible) return unreadable(`${owner}/${repo}`);
+	try {
+		const page = await rounds.postedPage(
+			fanout.index(env, target.id),
+			target.id,
+			`${owner}/${repo}`.toLowerCase(),
+			request.numbers,
+			after,
+		);
+		return { status: 200, body: forgeJson({ value: page, asOf: null }), source: "index" };
+	} catch (err) {
+		if (err instanceof rounds.Unkept) return { status: 503, error: err.message, retryAfter: KEPT_RETRY };
+		throw err;
+	}
 }
 
 /** A read the index could not answer, for the repository's object to read from GitHub. */

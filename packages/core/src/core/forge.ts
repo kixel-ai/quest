@@ -2,6 +2,20 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. Its types are the wire format Kixel Quest serves them in, so both sides parse the same shapes and
 // neither guesses.
+import { LEVELS } from "./parse";
+import {
+	type FindingOutcome,
+	type PostedDispute,
+	type PostedEscalation,
+	type PostedFinding,
+	type PostedRisk,
+	type PostedRound,
+	RUN_OUTCOMES,
+	type ReviewRun,
+	SEATS,
+	SETTLED,
+	SEVERITIES,
+} from "./reviews";
 import { TIERS, type Tier } from "./risk";
 
 /** A repository on its forge, by owner and name. */
@@ -289,6 +303,25 @@ export interface UpdatedPage {
 	next: string | null;
 }
 
+/** A PR's posted review runs, in the order Kixel Quest accepted them, and the outcomes its posted findings settled on. */
+export interface PostedReviews {
+	number: number;
+	/** Each run as `quest review` posted it. */
+	runs: ReviewRun[];
+	/** Each posted finding's current outcome, where one settled it; a finding without one is still open. */
+	outcomes: FindingOutcome[];
+}
+
+/** One page of {@link PostedReviews}, each PR whole, by number. */
+export interface ReviewsPage {
+	pulls: PostedReviews[];
+	/** The cursor for the following page, or null on the last. */
+	next: string | null;
+}
+
+/** The most PRs one `reviews` read names. */
+export const REVIEWS_WINDOW = 500;
+
 /** A held quest branch, and the open PR from it if there is one. */
 export interface Claim {
 	branch: string;
@@ -465,6 +498,13 @@ export interface ForgeCalls {
 	view: { request: { pull: PullRequest }; value: PullView };
 	/** Who wrote a PR, largest cost first. Only Kixel Quest answers it, as GitHub records no writer. */
 	writers: { request: { pull: PullRequest }; value: Writer[] };
+	/**
+	 * The posted reviews of those of `numbers` (at most {@link REVIEWS_WINDOW}) that have any, by number. `cursor` is
+	 * null for the first page, then each page's `next`. Kixel Quest sets the page size, and refuses the read with a 503
+	 * while any run of the window is one it no longer holds whole. Only Kixel Quest answers it, as GitHub holds no
+	 * posted review.
+	 */
+	reviews: { request: { repository: Repository; numbers: number[]; cursor: string | null }; value: ReviewsPage };
 	open: { request: { opening: Opening }; value: OpenPull };
 	close: { request: { pull: PullRequest }; value: null };
 	edit: { request: { pull: PullRequest; title: string | null; body: string | null }; value: null };
@@ -490,6 +530,7 @@ export const FORGE_READS = [
 	"watch",
 	"view",
 	"writers",
+	"reviews",
 ] as const satisfies readonly ForgeCall[];
 
 /** The writes, as their paths name them; Kixel Quest serves them only for a repository it hosts. */
@@ -779,6 +820,103 @@ const updatedPage = shape<UpdatedPage>({
 	next: nullable(name),
 });
 
+const postedFinding = shape<PostedFinding>({
+	path: string,
+	start: nullable(count),
+	end: nullable(count),
+	severity: oneOf(SEVERITIES),
+	title: string,
+	body: maybe(string),
+});
+
+const reviewRun = shape<ReviewRun>({
+	repository: name,
+	number: count,
+	head: sha,
+	base: shape<ReviewRun["base"]>({ ref: name, sha }),
+	risk: shape<PostedRisk>({
+		tier,
+		reason: string,
+		classified: tier,
+		class: nullable(string),
+		classifier: nullable(
+			shape<NonNullable<PostedRisk["classifier"]>>({ harness: name, model: name, effort: name, session: name }),
+		),
+		riskFile: nullable(name),
+	}),
+	outcome: oneOf(RUN_OUTCOMES),
+	rounds: list(
+		shape<PostedRound>({
+			harness: name,
+			model: name,
+			effort: name,
+			seat: oneOf(SEATS),
+			session: name,
+			round: count,
+			score: nullable(count),
+			rationale: nullable(string),
+			findings: list(postedFinding),
+			notes: maybe(list(postedFinding)),
+		}),
+	),
+	level: maybe(oneOf(LEVELS)),
+	disputes: maybe(
+		list(
+			shape<PostedDispute>({
+				roundId: name,
+				finding: count,
+				path: string,
+				start: nullable(count),
+				end: nullable(count),
+				title: string,
+				body: string,
+				refutation: string,
+				reviewerReply: string,
+			}),
+		),
+	),
+	rulesVersion: maybe(name),
+	escalation: maybe(
+		shape<PostedEscalation>({
+			cohort: name,
+			arm: oneOf(["A", "B"] as const),
+			startingLevel: oneOf(LEVELS),
+			escalatedLevel: nullable(oneOf(LEVELS)),
+		}),
+	),
+});
+
+const reviewsPage = shape<ReviewsPage>({
+	pulls: list(
+		shape<PostedReviews>({
+			number: count,
+			runs: list(reviewRun),
+			outcomes: list(
+				shape<FindingOutcome>({
+					repository: name,
+					number: count,
+					harness: name,
+					session: name,
+					round: count,
+					finding: count,
+					outcome: oneOf(SETTLED),
+					reason: string,
+				}),
+			),
+		}),
+	),
+	next: nullable(name),
+});
+
+/** A window of PR numbers: each once, at least one and at most {@link REVIEWS_WINDOW}. */
+const numbers: Parse<number[]> = (value, at, strict) => {
+	const listed = list(count)(value, at, strict);
+	if (listed.length === 0 || listed.length > REVIEWS_WINDOW) fail(at, `1 to ${REVIEWS_WINDOW} PR numbers`);
+	if (listed.some((n) => n === 0)) fail(at, "PR numbers");
+	if (new Set(listed).size !== listed.length) fail(at, "each PR number once");
+	return listed;
+};
+
 const pullFiles = shape<PullFiles>({ number: count, url: string, files: list(name) });
 
 const comment = shape<Comment>({ author: string, body: string, createdAt: time, url: string });
@@ -861,6 +999,7 @@ const REQUESTS: { [C in ForgeCall]: Parse<ForgeCalls[C]["request"]> } = {
 	watch: shape({ pull: pullRequest, from: nullable(name) }),
 	view: shape({ pull: pullRequest }),
 	writers: shape({ pull: pullRequest }),
+	reviews: shape({ repository, numbers, cursor: nullable(name) }),
 	open: shape({
 		opening: shape<Opening>({
 			repository,
@@ -891,6 +1030,7 @@ const VALUES: { [C in ForgeCall]: Parse<ForgeCalls[C]["value"]> } = {
 	watch: watchPoll,
 	view: pullView,
 	writers: list(writer),
+	reviews: reviewsPage,
 	open: openPull,
 	close: none,
 	edit: none,

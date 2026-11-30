@@ -41,6 +41,8 @@ import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
 import { type Checked, POSTS, posted } from "./records";
+import * as rederive from "./rederive";
+import { DERIVATION } from "./rederive.gen";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -469,7 +471,10 @@ interface Ran {
 	batches: number;
 }
 
-/** Set once the views here first derived both logs whole, which a read waits for until then. */
+/**
+ * The derivation of the posts log the views here last derived it under, once they first derived both logs whole, which
+ * a read waits for until then; `true` from a Worker before derivations were named.
+ */
 const DERIVED = "raw:derived";
 
 /** The calendar day `## Scheduled` dates are compared against, in UTC. */
@@ -585,14 +590,25 @@ export class Repository extends DurableObject<Env> {
 	 * Derives the views here from the repository's log and the posts log until the first time both finish, as after the
 	 * move or a removal, so a read never answers from views that were never derived, or derived only in part. The log's
 	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it whole.
+	 * Once a deploy changes what the posts log derives, as a marker in src/rederive/ says, the first read after it
+	 * rebuilds the views of the posts log here from the whole log and swaps them in, so none keeps rows the old derivation
+	 * wrote. Each time, it records in D1 how many review runs the views still hold in part, for the deploy's check.
 	 */
 	async #ready(): Promise<void> {
-		if ((await this.ctx.storage.get<boolean>(DERIVED)) === true) return;
+		const derived = await this.ctx.storage.get<string | boolean>(DERIVED);
+		if (derived === DERIVATION) return;
 		this.#deriving ??= (async () => {
 			const id = this.#id();
-			await this.#log(id).rebuild();
-			await this.#posts(() => this.#replayPosts());
-			await this.ctx.storage.put(DERIVED, true);
+			if (derived === undefined) {
+				await this.#log(id).rebuild();
+				await this.#posts(() => this.#replayPosts());
+			} else await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
+			const unkept =
+				(await this.#db.prepare("SELECT count(*) AS n FROM review_records WHERE run IS NULL").first<number>("n")) ?? 0;
+			if (unkept > 0)
+				console.error(`repository ${id} holds ${unkept} review runs in part after deriving the posts log`);
+			await this.env.DB.prepare(rederive.RECORD).bind(id, DERIVATION, unkept, Date.now()).run();
+			await this.ctx.storage.put(DERIVED, DERIVATION);
 		})().finally(() => {
 			this.#deriving = null;
 		});
