@@ -1,6 +1,5 @@
-// Cancellation and signal forwarding for a command Quest runs, shared by `quest gate` and
-// `quest worktree run`.
-import { execFileSync } from "node:child_process";
+// Cancellation and signal forwarding for commands that Quest owns.
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { basename } from "node:path";
@@ -63,6 +62,26 @@ export function requested(signal: AbortSignal): NodeJS.Signals {
 /** The status a shell reports for a command that the requested signal stopped. */
 export function cancelled(signal: AbortSignal): number {
 	return 128 + constants.signals[requested(signal)];
+}
+
+/** Signal an owned POSIX process group, allowing a group that has already stopped. */
+export function signalGroup(group: number, name: NodeJS.Signals): void {
+	try {
+		process.kill(-group, name);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ESRCH") return;
+		// macOS can return EPERM while the last members are exiting (E),
+		// before ps reports them as zombies (Z).
+		if (code !== "EPERM" || process.platform !== "darwin") throw error;
+		const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
+		if (ps.status !== 0) throw error;
+		const live = ps.stdout.split("\n").some((line) => {
+			const [pgid, stat] = line.trim().split(/\s+/);
+			return Number(pgid) === group && !stat?.startsWith("Z") && !stat?.includes("E");
+		});
+		if (live) throw error;
+	}
 }
 
 /** Whether /proc/<pid>/stat's process group (field 5) is its terminal's foreground group (field 8). */

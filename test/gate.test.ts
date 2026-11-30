@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -52,7 +52,7 @@ import { forwards, foregroundStat, statProcess } from "../src/cli/interrupt";
 import { argumentBoundary, main } from "../src/cli/main";
 import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../src/cli/supervise";
 import { readWaits } from "../src/cli/waits";
-import { created, onTerminal, onTestEnd, run, signalled, tempDir } from "./fixture";
+import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const GiB = 2 ** 30;
@@ -1184,10 +1184,11 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 	test("cancelling stops a grandchild", async () => {
 		const dir = tempDir();
 		const ready = join(dir, "ready");
+		const started = pipeReceipt(ready);
 		const { command, pid } = descendant(dir, `: > ${JSON.stringify(ready)}; wait`);
 		const { stop, cancel } = cancellation();
 		const result = run(command, process.env, cancel);
-		await created(ready);
+		await started;
 		stop.abort("SIGTERM");
 		expect(await result).toBe(128 + constants.signals.SIGTERM);
 		await until(() => stopped(pid()));
@@ -1199,12 +1200,12 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 			const leaf = signalled(dir, ["SIGTERM", "SIGHUP"], 200);
 			const { stop, cancel } = cancellation();
 			const result = run(phase(dir, leaf.script), process.env, cancel);
-			await created(leaf.ready);
+			const pid = Number(await leaf.ready);
 			stop.abort(name);
 			// The leaf runs until signalled, so a gate that left it running never returns.
 			expect(await result).toBe(128 + constants.signals[name]);
 			expect(leaf.log()).toEqual([name]);
-			await until(() => stopped(leaf.pid()));
+			await until(() => stopped(pid));
 		});
 
 	test("lets a cancelled phase finish its cleanup after its wrappers exit", async () => {
@@ -1212,7 +1213,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 		const leaf = signalled(dir, ["SIGTERM"], 200);
 		const { stop, cancel } = cancellation();
 		const result = run(phase(dir, leaf.script), process.env, cancel);
-		await created(leaf.ready);
+		await leaf.ready;
 		stop.abort("SIGTERM");
 		expect(await result).toBe(128 + constants.signals.SIGTERM);
 		expect(existsSync(leaf.done)).toBe(true);
@@ -1221,24 +1222,16 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 	test("a second signal kills a phase still cleaning up", async () => {
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGTERM"]);
-		// Bun can miss a file created while it restarts its macOS directory watcher.
-		// The leaf and reader rendezvous on the pipe regardless of which opens it first.
-		execFileSync("mkfifo", [leaf.received]);
-		const reader = spawn("cat", [leaf.received], { stdio: ["ignore", "ignore", "inherit"] });
-		const receipt = once(reader, "exit");
-		onTestEnd(async () => {
-			reader.kill();
-			await receipt;
-		});
+		const receipt = pipeReceipt(leaf.received);
 		const { stop, kill, cancel } = cancellation();
 		const result = run(phase(dir, leaf.script), process.env, cancel);
-		await created(leaf.ready);
+		const pid = Number(await leaf.ready);
 		stop.abort("SIGTERM");
-		expect(await receipt).toEqual([0, null]);
+		expect(await receipt).toBe("SIGTERM\n");
 		kill.abort();
 		// Signalled, whether Just exited on the first signal or the second killed it.
 		expect(await result).toBeGreaterThan(128);
-		await until(() => stopped(leaf.pid()));
+		await until(() => stopped(pid));
 	});
 
 	for (const name of ["SIGTERM", "SIGHUP"] as const)
@@ -1250,7 +1243,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 			// Just also forwards SIGTERM to its own child, the nested gate, on top of the owner's.
 			const nested = [process.execPath, config, bin, "gate", process.execPath, leaf.script].map(quote).join(" ");
 			const result = run(just(dir, nested), env, cancel);
-			await created(leaf.ready);
+			await leaf.ready;
 			stop.abort(name);
 			expect(await result).toBe(128 + constants.signals[name]);
 			expect(leaf.log()).toEqual([name]);
@@ -1261,6 +1254,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 	test("killing stops a command that ignores the request", async () => {
 		const dir = tempDir();
 		const ready = join(dir, "ready");
+		const started = pipeReceipt(ready);
 		const pid = join(dir, "descendant");
 		// The descendant must inherit the ignored signal so TERM cannot make wait return.
 		const command = [
@@ -1270,7 +1264,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 		];
 		const { stop, kill, cancel } = cancellation();
 		const result = run(command, process.env, cancel);
-		await created(ready);
+		await started;
 		stop.abort("SIGTERM");
 		kill.abort();
 		expect(await result).not.toBe(0);
@@ -1331,7 +1325,7 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGTERM"], 200);
 		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		await created(leaf.ready);
+		await leaf.ready;
 		// A SIGTERM to Just's process group reaches the gate directly and again through Just, whose
 		// copy may come only after the gate handled the first.
 		run.gate("SIGTERM");
@@ -1348,7 +1342,7 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGTERM"], 200);
 		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		await created(leaf.ready);
+		await leaf.ready;
 		run.group("SIGTERM");
 		await run.exited;
 		expect(leaf.log()).toEqual(["SIGTERM"]);
@@ -1359,26 +1353,26 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGTERM"]);
 		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		await created(leaf.ready);
+		const pid = Number(await leaf.ready);
 		run.gate("SIGTERM");
 		await run.handled(1);
 		run.just("SIGTERM");
 		await run.handled(2);
 		run.gate("SIGTERM");
 		await run.exited;
-		await until(() => stopped(leaf.pid()));
+		await until(() => stopped(pid));
 	});
 
 	test("a repeated SIGINT, which Just does not forward, kills a command still cleaning up", async () => {
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGINT"]);
 		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		await created(leaf.ready);
+		const pid = Number(await leaf.ready);
 		run.group("SIGINT");
 		await run.handled(1);
 		run.group("SIGINT");
 		await run.exited;
-		await until(() => stopped(leaf.pid()));
+		await until(() => stopped(pid));
 	});
 });
 
@@ -1646,7 +1640,7 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 		const leaf = signalled(dir, ["SIGTERM"], 200);
 		const { stop, cancel } = cancellation();
 		const result = scoped(nestedGate(dir, phase(dir, leaf.script)), outside(), cancel);
-		await created(leaf.ready);
+		await leaf.ready;
 		stop.abort("SIGTERM");
 		expect(await result).toBe(128 + constants.signals.SIGTERM);
 		// Delivered once, by the enclosing scope, and the nested gate did not kill the leaf once Just exited.
@@ -1661,7 +1655,7 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 		// The shell waits on the leaf in the background, so only a signal to the whole cgroup reaches it.
 		const command = ["/bin/sh", "-c", `${quote(process.execPath)} ${quote(leaf.script)} & wait`];
 		const result = scoped(nestedGate(dir, command, abort), outside(), cancellation().cancel);
-		await created(leaf.ready);
+		await leaf.ready;
 		writeFileSync(abort, "");
 		expect(await result).toBe(128 + constants.signals.SIGTERM);
 		expect(leaf.log()).toEqual(["SIGTERM"]);
@@ -1828,6 +1822,7 @@ describe.skipIf(process.platform === "win32")("a process group", () => {
 	test("delivers SIGINT once to a command under a nested gate", async () => {
 		const dir = tempDir();
 		const ready = join(dir, "ready");
+		const started = pipeReceipt(ready);
 		const count = join(dir, "count");
 		const child = join(dir, "child.js");
 		writeFileSync(
@@ -1841,7 +1836,7 @@ describe.skipIf(process.platform === "win32")("a process group", () => {
 		const { stop, cancel } = cancellation();
 		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
 		const result = group([process.execPath, bin, "gate", process.execPath, child], env, cancel);
-		await created(ready);
+		await started;
 		stop.abort("SIGINT");
 		expect(await result).toBe(128 + constants.signals.SIGINT);
 		expect(readFileSync(count, "utf8")).toBe("1");
