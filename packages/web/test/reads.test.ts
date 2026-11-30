@@ -12,7 +12,7 @@ import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import { forget } from "../src/installation";
 import { ago, FRESH, RECHECK, SETTLE } from "../src/reads";
-import { UNKEPT } from "../src/rederive";
+import { RETRY, UNKEPT } from "../src/rederive";
 import { DERIVATION } from "../src/rederive.gen";
 import { chooseSlug } from "../src/repos";
 import { PAGE } from "../src/rounds";
@@ -1211,18 +1211,29 @@ test("a reviews read refuses a window holding a run no rebuild kept whole, until
 	expect((await answer(token, "reviews", { ...request, numbers: [2] })).value).toEqual({ pulls: [], next: null });
 
 	// The deploy of a changed derivation: the object derived under another, and its first read rebuilds its views of the
-	// posts log, recording that it holds every run whole.
-	await runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(EXAMPLE))), (_, state) =>
-		state.storage.put("raw:derived", true),
+	// posts log, recording that it holds every run whole. One whose rebuild failed lately serves the old views until it
+	// is due again.
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(EXAMPLE)));
+	await runInDurableObject(object, (_, state) =>
+		state.storage.put({
+			"raw:derived": true,
+			"raw:rederive-failed": { derivation: DERIVATION, at: Date.now() },
+		}),
 	);
+	expect((await ask(token, "reviews", request)).status).toBe(503);
+	vi.setSystemTime(Date.now() + RETRY);
 	expect((await answer(token, "reviews", request)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
 	const derived = () =>
-		env.DB.prepare("SELECT derivation, unkept FROM posts_derived WHERE repository_id = ?").bind(EXAMPLE).first();
-	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0 });
+		env.DB.prepare("SELECT derivation, unkept, error FROM posts_derived WHERE repository_id = ?").bind(EXAMPLE).first();
+	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0, error: null });
+	expect(await runInDurableObject(object, (_, state) => state.storage.get("raw:rederive-failed"))).toBeUndefined();
 	// The deploy's check passes until an object records a run it holds in part.
 	expect((await env.DB.prepare(UNKEPT).all()).results).toEqual([]);
 	await env.DB.prepare("UPDATE posts_derived SET unkept = 1 WHERE repository_id = ?").bind(EXAMPLE).run();
 	expect((await env.DB.prepare(UNKEPT).all()).results).toEqual([
-		{ repository_id: EXAMPLE, derivation: DERIVATION, unkept: 1 },
+		{ repository_id: EXAMPLE, derivation: DERIVATION, unkept: 1, error: null },
 	]);
+	// An admin's rebuild records again how the views hold the runs.
+	await object.rebuild(EXAMPLE);
+	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0, error: null });
 });

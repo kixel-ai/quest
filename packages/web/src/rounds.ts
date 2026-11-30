@@ -205,6 +205,14 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 /** A window holding a run derived by a Worker from before runs were kept whole, which a rebuild of the posts log fills. */
 export class Unkept extends Error {}
 
+/** Throws {@link Unkept} naming PRs `numbers`, which hold runs not kept whole, if any. */
+function refuseUnkept(numbers: number[]): void {
+	if (numbers.length > 0)
+		throw new Unkept(
+			`runs not yet kept whole by a rebuild of the posts log, on ${[...new Set(numbers)].map((n) => `#${n}`).join(", ")}`,
+		);
+}
+
 /** The columns of `review_records` that {@link kept} reads a run back from. */
 const KEPT = `number, head, base_ref, base, tier, reason, classified, class, classifier_harness, classifier_model,
 	classifier_effort, classifier_session, risk_file, outcome, run`;
@@ -223,9 +231,7 @@ const keptRows = (db: Db, repositoryId: number, numbers: number[]) =>
  * run derived by a Worker from before runs were kept whole, rather than read back part of one.
  */
 function kept(rows: KeptRun[]): ReviewRun[] {
-	const unkept = [...new Set(rows.filter((row) => row.run === null).map((row) => `#${row.number}`))];
-	if (unkept.length > 0)
-		throw new Unkept(`runs not yet kept whole by a rebuild of the posts log, on ${unkept.join(", ")}`);
+	refuseUnkept(rows.filter((row) => row.run === null).map((row) => row.number));
 	return rows.map((d) => {
 		const { repository, rounds, ...calibration } = JSON.parse(d.run as string) as Omit<ReviewRun, Columned>;
 		return {
@@ -268,36 +274,33 @@ export async function postedRuns(db: Db, repositoryId: number, numbers: number[]
 }
 
 /**
- * The most characters of runs one page of {@link postedPage} holds, past its first PR, which it holds whatever its
- * size, since a page never splits a PR: about one post's worth, as a post holds at most a megabyte.
+ * The most characters of runs and outcome reasons one page of {@link postedPage} holds, past its first PR, which it
+ * holds whatever its size, since a page never splits a PR: about one post's worth, as a post holds at most a megabyte.
  */
 export const PAGE = 1024 * 1024;
 
+/** The settled outcomes of posted findings, as `review_findings` aliased `f` holds them. */
+const SETTLED_POSTED = `f.origin = '${POST}' AND f.outcome IN (${SETTLED.map((outcome) => `'${outcome}'`).join(", ")})`;
+
 /**
  * The page of posted reviews of those of PRs `numbers` after `after` that have any, in repository `repositoryId`,
- * whose index `db` is and which the outcomes name `repository`: each PR's runs, as {@link postedRuns} reads them, and
- * the outcomes its posted findings now hold. Throws {@link Unkept} while any run of the window from `after` on is one a
- * rebuild has not kept whole, so no page serves part of the window's history.
+ * whose index `db` is: each PR's runs, as {@link postedRuns} reads them, and the outcomes its posted findings now hold,
+ * each naming the repository as the run that last sent its round did. Throws {@link Unkept} while any run of the
+ * window from `after` on is one a rebuild has not kept whole, so no page serves part of the window's history.
  */
-export async function postedPage(
-	db: Db,
-	repositoryId: number,
-	repository: string,
-	numbers: number[],
-	after: number,
-): Promise<ReviewsPage> {
+export async function postedPage(db: Db, repositoryId: number, numbers: number[], after: number): Promise<ReviewsPage> {
 	const { results: sizes } = await db
 		.prepare(
-			`SELECT number, sum(length(reason) + coalesce(length(run), 0)) AS size,
+			`SELECT number, sum(length(reason) + coalesce(length(run), 0)) + coalesce((SELECT sum(length(f.reason))
+					FROM review_findings f WHERE f.repository_id = ?1 AND f.number = d.number AND ${SETTLED_POSTED}), 0) AS size,
 				max(run IS NULL) AS unkept
-			FROM review_records WHERE repository_id = ?1 AND number IN (SELECT value FROM json_each(?2)) AND number > ?3
+			FROM review_records d
+			WHERE repository_id = ?1 AND number IN (SELECT value FROM json_each(?2)) AND number > ?3
 			GROUP BY number ORDER BY number`,
 		)
 		.bind(repositoryId, JSON.stringify(numbers), after)
 		.all<{ number: number; size: number; unkept: number }>();
-	const unkept = sizes.filter((row) => row.unkept === 1).map((row) => `#${row.number}`);
-	if (unkept.length > 0)
-		throw new Unkept(`runs not yet kept whole by a rebuild of the posts log, on ${unkept.join(", ")}`);
+	refuseUnkept(sizes.filter((row) => row.unkept === 1).map((row) => row.number));
 	const page: number[] = [];
 	let size = 0;
 	for (const row of sizes) {
@@ -311,24 +314,24 @@ export async function postedPage(
 		// Only a posted finding's current row holds its outcome, which a later post may have settled or reopened.
 		db
 			.prepare(
-				`SELECT f.number, r.harness, r.session, r.round, CAST(substr(f.id, length(f.round_id) + 2) AS INTEGER) AS finding,
-					f.outcome, f.reason
-				FROM review_findings f JOIN review_rounds r
-					ON r.repository_id = f.repository_id AND r.number = f.number AND r.id = f.round_id
-				WHERE f.repository_id = ?1 AND f.number IN (SELECT value FROM json_each(?2)) AND f.origin = '${POST}'
-					AND f.outcome IN (${SETTLED.map((outcome) => `'${outcome}'`).join(", ")})
+				`SELECT d.run ->> '$.repository' AS repository, f.number, r.harness, r.session, r.round,
+					CAST(substr(f.id, length(f.round_id) + 2) AS INTEGER) AS finding, f.outcome, f.reason
+				FROM review_findings f
+				JOIN review_rounds r ON r.repository_id = f.repository_id AND r.number = f.number AND r.id = f.round_id
+				JOIN review_records d ON d.repository_id = r.repository_id AND d.number = r.number AND d.id = r.record
+				WHERE f.repository_id = ?1 AND f.number IN (SELECT value FROM json_each(?2)) AND ${SETTLED_POSTED}
 				ORDER BY f.number, r.harness, r.session, r.round, finding`,
 			)
 			.bind(repositoryId, JSON.stringify(page)),
 	]);
 	const read = kept((runs?.results ?? []) as unknown as KeptRun[]);
-	const settled = (outcomes?.results ?? []) as unknown as Omit<FindingOutcome, "repository">[];
+	const settled = (outcomes?.results ?? []) as unknown as FindingOutcome[];
 	const last = page[page.length - 1] as number;
 	return {
 		pulls: page.map((number) => ({
 			number,
 			runs: read.filter((run) => run.number === number),
-			outcomes: settled.filter((o) => o.number === number).map((o) => ({ repository, ...o })),
+			outcomes: settled.filter((o) => o.number === number),
 		})),
 		next: sizes.length > page.length ? String(last) : null,
 	};

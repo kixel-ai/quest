@@ -477,6 +477,15 @@ interface Ran {
  */
 const DERIVED = "raw:derived";
 
+/** Where the object notes the derivation whose rebuild last failed, and when, which it tries again after a while. */
+const REDERIVE_FAILED = "raw:rederive-failed";
+
+/** A rebuild of the views of the posts log that failed. */
+interface Failed {
+	derivation: string;
+	at: number;
+}
+
 /** The calendar day `## Scheduled` dates are compared against, in UTC. */
 function day(now: number): string {
 	return new Date(now).toISOString().slice(0, 10);
@@ -592,27 +601,59 @@ export class Repository extends DurableObject<Env> {
 	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it whole.
 	 * Once a deploy changes what the posts log derives, as a marker in src/rederive/ says, the first read after it
 	 * rebuilds the views of the posts log here from the whole log and swaps them in, so none keeps rows the old derivation
-	 * wrote. Each time, it records in D1 how many review runs the views still hold in part, for the deploy's check.
+	 * wrote. A rebuild that fails leaves the old views serving, so the index and the queue go on, and is tried again
+	 * after {@link rederive.RETRY}; the reviews read refuses any run they hold in part meanwhile.
 	 */
 	async #ready(): Promise<void> {
 		const derived = await this.ctx.storage.get<string | boolean>(DERIVED);
 		if (derived === DERIVATION) return;
+		if (derived !== undefined) {
+			const failed = await this.ctx.storage.get<Failed>(REDERIVE_FAILED);
+			if (failed?.derivation === DERIVATION && Date.now() < failed.at + rederive.RETRY) return;
+		}
 		this.#deriving ??= (async () => {
 			const id = this.#id();
 			if (derived === undefined) {
 				await this.#log(id).rebuild();
 				await this.#posts(() => this.#replayPosts());
-			} else await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
-			const unkept =
-				(await this.#db.prepare("SELECT count(*) AS n FROM review_records WHERE run IS NULL").first<number>("n")) ?? 0;
-			if (unkept > 0)
-				console.error(`repository ${id} holds ${unkept} review runs in part after deriving the posts log`);
-			await this.env.DB.prepare(rederive.RECORD).bind(id, DERIVATION, unkept, Date.now()).run();
-			await this.ctx.storage.put(DERIVED, DERIVATION);
+			} else
+				try {
+					await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
+				} catch (err) {
+					console.error(`repository ${id} failed to rebuild its views of the posts log under ${DERIVATION}`, err);
+					await this.ctx.storage.put(REDERIVE_FAILED, { derivation: DERIVATION, at: Date.now() } satisfies Failed);
+					await this.#recordDerived(id, err instanceof Error ? err.message : String(err));
+					return;
+				}
+			await this.#derivedUnder(id);
 		})().finally(() => {
 			this.#deriving = null;
 		});
 		await this.#deriving;
+	}
+
+	/** Notes that the views here derived both logs whole under the current derivation, here and in D1. */
+	async #derivedUnder(id: number): Promise<void> {
+		await this.#recordDerived(id, null);
+		await this.ctx.storage.put(DERIVED, DERIVATION);
+		await this.ctx.storage.delete(REDERIVE_FAILED);
+	}
+
+	/**
+	 * Records in D1's `posts_derived` how many review runs the views here hold in part under the current derivation, and
+	 * why deriving it failed, if it did, for the deploy's check. Only logged when D1 refuses it, so the check misses one
+	 * repository rather than every read of it failing.
+	 */
+	async #recordDerived(id: number, error: string | null): Promise<void> {
+		try {
+			const unkept =
+				(await this.#db.prepare("SELECT count(*) AS n FROM review_records WHERE run IS NULL").first<number>("n")) ?? 0;
+			if (unkept > 0)
+				console.error(`repository ${id} holds ${unkept} review runs in part after deriving the posts log`);
+			await this.env.DB.prepare(rederive.RECORD).bind(id, DERIVATION, unkept, error, Date.now()).run();
+		} catch (err) {
+			console.error(`recording how repository ${id} derived the posts log failed`, err);
+		}
 	}
 
 	/** Runs statements on the repository's index for a reader or writer outside this object, a batch in one transaction. */
@@ -803,11 +844,17 @@ export class Repository extends DurableObject<Env> {
 	 * as they were.
 	 */
 	async rebuild(id: number): Promise<{ entries: number; skipped: number }> {
-		return this.#serial(async () => {
-			const rebuilt = await this.#log(id).rebuild();
-			const posts = await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
-			return { entries: rebuilt.entries, skipped: rebuilt.skipped + posts.skipped };
-		});
+		// Not after deriving them first, which this replaces whole anyway.
+		return this.#serial(
+			async () => {
+				const rebuilt = await this.#log(id).rebuild();
+				const posts = await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
+				await this.#derivedUnder(id);
+				return { entries: rebuilt.entries, skipped: rebuilt.skipped + posts.skipped };
+			},
+			"action",
+			false,
+		);
 	}
 
 	/**

@@ -23,6 +23,7 @@ import * as fanout from "./fanout";
 import type { Api } from "./github";
 import { installationClient } from "./installation";
 import { attributeWriters, type Bearer, bearer, type Written } from "./records";
+import * as rederive from "./rederive";
 import * as repos from "./repos";
 import { deps } from "./repository";
 import * as rounds from "./rounds";
@@ -224,10 +225,10 @@ export async function writers(env: Env, asker: Bearer | null, body: string, _now
 
 /**
  * How long a {@link reviews} read refused for a run not yet kept whole waits: a repository's object rebuilds its views
- * of the posts log the first time it is read after a deploy changes what they derive, and its sweep reads it every 15
- * minutes.
+ * of the posts log on its first read after a deploy changes what they derive, and tries a failed rebuild again this
+ * long after.
  */
-const KEPT_RETRY = 15 * 60;
+const KEPT_RETRY = rederive.RETRY / 1000;
 
 /**
  * `POST /forge/reviews`: a page of the posted review runs and finding outcomes of a window of a repository's pull
@@ -247,16 +248,18 @@ export async function reviews(env: Env, asker: Bearer | null, body: string): Pro
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
 	const { owner, repo } = request.repository;
-	const target = await lookup(env, asker.githubId, request.repository);
-	if (!target?.visible) return unreadable(`${owner}/${repo}`);
+	const target = await readable(env, asker.githubId, request.repository);
+	if (target === null) return unreadable(`${owner}/${repo}`);
+	// Derives any post the views lack, as one whose own replay failed after it was accepted, so the page holds every run
+	// and outcome accepted before it was asked for.
 	try {
-		const page = await rounds.postedPage(
-			fanout.index(env, target.id),
-			target.id,
-			`${owner}/${repo}`.toLowerCase(),
-			request.numbers,
-			after,
-		);
+		await repos.repository(env, target.id).replayPosts();
+	} catch (err) {
+		console.error(`deriving the posts log for ${owner}/${repo}'s reviews read failed`, err);
+		return { status: 503, error: "The posts log is not yet derived here. Try again shortly.", retryAfter: 60 };
+	}
+	try {
+		const page = await rounds.postedPage(fanout.index(env, target.id), target.id, request.numbers, after);
 		return { status: 200, body: forgeJson({ value: page, asOf: null }), source: "index" };
 	} catch (err) {
 		if (err instanceof rounds.Unkept) return { status: 503, error: err.message, retryAfter: KEPT_RETRY };
