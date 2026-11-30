@@ -80,7 +80,16 @@ export async function startQuest(
 		`Quest-Claim: ${nonce}`,
 	]);
 	// Before the push, so a local edit the restart would overwrite leaves no claim behind.
-	if (stale !== null && holder !== undefined) git(holder, ["read-tree", "-m", "-u", "--dry-run", stale, sha]);
+	if (stale !== null && holder !== undefined) {
+		const module = movedSubmodule(holder, stale, sha);
+		if (module !== null) {
+			throw new Refusal(
+				`local branch ${branch} is checked out in ${holder} with submodule ${module} at a pin the base has moved; ` +
+					`remove that worktree and the branch, then start again`,
+			);
+		}
+		git(holder, ["read-tree", "-m", "-u", "--dry-run", stale, sha]);
+	}
 	// The lease expects the landed tip, or no branch at all.
 	try {
 		push(
@@ -132,7 +141,10 @@ async function staleLocal(root: string, up: Upstream, base: string, branch: stri
 	if (succeeds(root, ["merge-base", "--is-ancestor", tip, base])) return tip;
 	const github = up.github;
 	if (github === null) return null;
-	const merged = await mergedPulls(github.client, github.repository, github.head, branch);
+	// Only landings on the default branch count: a PR merged into another, such as a release, may not have reached it.
+	const merged = (await mergedPulls(github.client, github.repository, github.head, branch)).filter(
+		({ base: into }) => into === github.defaultBranch,
+	);
 	const local = merged.filter(({ head }) => succeeds(root, ["cat-file", "-e", `${head}^{commit}`]));
 	if (local.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
 	// A head this clone never fetched, as when the queue pushed a fix before merging, is compared on the forge.
@@ -146,6 +158,20 @@ async function staleLocal(root: string, up: Upstream, base: string, branch: stri
 			`local branch ${branch} has commits after ${beyond.url} merged, which no merged PR covers; ` +
 				`push or save them elsewhere, then delete the branch and run quest start again`,
 		);
+	}
+	return null;
+}
+
+/** An initialized submodule of `worktree` whose pin differs between `from` and `to`, which a restart would not move, or `null`. */
+function movedSubmodule(worktree: string, from: string, to: string): string | null {
+	const fields = git(worktree, ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", from, to]).split(
+		"\0",
+	);
+	// Each change is a header of modes and hashes, then its path.
+	for (let i = 0; i + 1 < fields.length; i += 2) {
+		const [before, after] = fields[i].slice(1).split(" ");
+		if ((before === "160000" || after === "160000") && existsSync(join(worktree, fields[i + 1], ".git")))
+			return fields[i + 1];
 	}
 	return null;
 }

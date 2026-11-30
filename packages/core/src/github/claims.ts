@@ -132,18 +132,22 @@ async function canPush(github: GitHubReader, repository: Repository, login: stri
 	return WRITE.includes(string(object(await response.json()).permission));
 }
 
-/** The head commit and URL of each PR from `head`'s `branch` that merged into `repository`. */
+/** The head commit, URL, and base branch of each PR from `head`'s `branch` that merged into `repository`. */
 export async function mergedPulls(
 	github: GitHubReader,
 	repository: Repository,
 	head: Repository,
 	branch: string,
-): Promise<{ head: string; url: string }[]> {
+): Promise<{ head: string; url: string; base: string }[]> {
 	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
 	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
 	return rows
 		.filter((row) => typeof row.merged_at === "string")
-		.map((row) => ({ head: string(object(row.head).sha), url: string(row.html_url) }));
+		.map((row) => ({
+			head: string(object(row.head).sha),
+			url: string(row.html_url),
+			base: string(object(row.base).ref),
+		}));
 }
 
 /** Whether commit `head` is `tip` or descends from it, as `repository` compares them; false when it does not hold `tip`. */

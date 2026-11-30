@@ -86,6 +86,8 @@ interface Pull {
 	draft: boolean;
 	state: string;
 	merged_at?: string | null;
+	/** The branch the PR targets, `main` unless given. */
+	into?: string;
 	body: string;
 	created_at: string;
 	updated_at: string;
@@ -204,7 +206,7 @@ class FakeGitHub {
 		if (match && method === "GET")
 			return json(
 				200,
-				this.list(match[1], url.searchParams).map((pull) => ({ ...pull, base: { ref: "main" } })),
+				this.list(match[1], url.searchParams).map((pull) => ({ ...pull, base: { ref: pull.into ?? "main" } })),
 			);
 		if (match && method === "POST") {
 			const [owner, ref] = String(body.head).includes(":") ? String(body.head).split(":") : [null, body.head];
@@ -630,6 +632,44 @@ describe("start on GitHub", () => {
 		expect(git(work, "rev-parse", BRANCH)).toBe(tipBefore);
 		expect(readFileSync(join(elsewhere, file), "utf8")).toBe("edited\n");
 		// Refused before the claim was pushed, so a retry is not told the quest is held.
+		expect(tip(bare)).toBe("");
+		expect(github.open_("example/project")).toEqual([]);
+	});
+
+	test("a PR merged into another branch does not make the local branch stale", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const elsewhere = join(tempDir(), "mine");
+		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
+		git(elsewhere, "commit", "-q", "--allow-empty", "-m", "earlier");
+		const github = new FakeGitHub();
+		const earlier = git(elsewhere, "rev-parse", "HEAD");
+		github.closed("example/project", BRANCH, earlier, true).into = "release";
+		const warnings: string[] = [];
+		await start(work, github, warnings);
+		// Resumed as an earlier attempt, since the release landing may never have reached the default branch.
+		expect(warnings.join("\n")).toContain("has diverged from the claim commit");
+		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(earlier);
+	});
+
+	test("a restart over a submodule whose pin the base moved is refused before any claim is pushed", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const elsewhere = join(tempDir(), "mine");
+		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
+		git(
+			elsewhere,
+			"update-index",
+			"--add",
+			"--cacheinfo",
+			`160000,${git(elsewhere, "rev-parse", "HEAD")},deps/lib`,
+		);
+		git(elsewhere, "commit", "-q", "-m", "pin a submodule");
+		mkdirSync(join(elsewhere, "deps/lib"), { recursive: true });
+		writeFileSync(join(elsewhere, "deps/lib/.git"), "gitdir: nowhere\n");
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
+		await expect(start(work, github)).rejects.toThrow(/submodule deps\/lib at a pin the base has moved/);
 		expect(tip(bare)).toBe("");
 		expect(github.open_("example/project")).toEqual([]);
 	});
