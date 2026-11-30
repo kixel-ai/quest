@@ -8,7 +8,7 @@ import { GIVE_UP, gaveUp } from "../src/runs";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakePull, type FakeRun } from "./fake-github";
 import { expectRebuilt, resetRaw, viewsOf } from "./raw";
-import { alarm, drain, drainQueues, elapse } from "./runs";
+import { alarm, drain, drainQueues, elapse, enqueue } from "./runs";
 
 const REPO = 710;
 const INSTALLATION = 71;
@@ -147,7 +147,7 @@ async function scheduled(id: number, fields: Partial<FakeRun> = {}): Promise<voi
 		started: new Date(Date.now()).toISOString(),
 		...fields,
 	});
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(id) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(id)) });
 	await alarm(REPO);
 }
 
@@ -211,6 +211,75 @@ test("a failing workflow holds a release only while it still runs on a schedule"
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "success" });
 });
 
+test("a fork suite and its run retry leave every release check alone until a nightly on the same commit finishes", async () => {
+	const heads = [(await open(50, "release-plz-1")).sha, (await open(51, "release-plz-2")).sha];
+	const started = new Date(Date.now()).toISOString();
+	const sha = "f".repeat(40);
+	repo().runs.push(
+		{ id: 700, suite: 100, sha, status: "completed", started, branch: BASE, fork: "fork" },
+		{ id: 701, suite: 101, sha, status: "completed", started, branch: BASE, event: "schedule", conclusion: "failure" },
+	);
+	const before = heads.map((head) => releaseRuns(head));
+	github.down = "/actions/runs/700/attempts/1/jobs";
+	await deliver("check_suite", {
+		action: "completed",
+		check_suite: { id: 100, head_sha: sha, head_branch: null, app: { slug: "github-actions" } },
+	});
+	await alarm(REPO);
+	expect(heads.map((head) => releaseRuns(head))).toEqual(before);
+	expect(await viewsOf(REPO).prepare("SELECT id FROM runs").all()).toMatchObject({ results: [] });
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	expect(heads.map((head) => releaseRuns(head))).toEqual(before);
+
+	github.down = "/actions/runs/701/attempts/1/jobs";
+	await deliver("workflow_run", {
+		action: "completed",
+		workflow_run: {
+			id: 701,
+			name: "check",
+			head_sha: sha,
+			head_branch: BASE,
+			event: "schedule",
+			status: "completed",
+			conclusion: "failure",
+			run_attempt: 1,
+			updated_at: started,
+		},
+	});
+	await alarm(REPO);
+	for (const head of heads) expect(latest(head)).toMatchObject({ conclusion: null });
+	github.down = null;
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	for (const head of heads) {
+		expect(latest(head)).toMatchObject({ conclusion: "failure" });
+		expect(latest(head)?.output?.summary).toContain("/actions/runs/701/attempts/1");
+	}
+});
+
+test("an unknown retry stops holding releases as soon as GitHub identifies a non-scheduled run", async () => {
+	const pull = await open(50, "release-plz-1");
+	const started = new Date(Date.now()).toISOString();
+	repo().runs.push({ id: 700, sha: repo().commit, event: "push", branch: BASE, status: "completed", started });
+	github.down = "/actions/runs/700/attempts/1";
+	await enqueue(REPO, [{ kind: "run", id: 700, attempt: 1 }]);
+	await alarm(REPO);
+	expect(latest(pull.sha)).toMatchObject({ conclusion: null });
+
+	github.down = "/actions/runs/700/attempts/1/jobs";
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	expect(latest(pull.sha)).toMatchObject({ conclusion: "success" });
+	const before = releaseRuns(pull.sha);
+
+	// A later failure on the attempt endpoint must retain the metadata the previous read learned.
+	github.down = "/actions/runs/700/attempts/1";
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	expect(releaseRuns(pull.sha)).toEqual(before);
+});
+
 test("a release waits for a run marked while its previous failure is being checked", async () => {
 	await github.push(REPO, { ".github/workflows/second.yml": TREE[".github/workflows/check.yml"] });
 	github.workflowFiles.set(2, ".github/workflows/second.yml");
@@ -248,7 +317,7 @@ test("a release waits for a run marked while its previous failure is being check
 			branch: BASE,
 			started: new Date(Date.now()).toISOString(),
 		});
-		await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(702) } });
+		await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(702)) });
 	} finally {
 		resume.resolve();
 		await assessing;
@@ -289,7 +358,7 @@ test("a release is marked pending before a failed check write for a lower-number
 		started: new Date(Date.now()).toISOString(),
 	});
 	github.down = "/actions/runs/701/";
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(701) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(701)) });
 	await deliver("pull_request", {
 		action: "synchronize",
 		pull_request: { number: feature.number, base: { ref: BASE } },
@@ -321,7 +390,7 @@ test("a release head shows pending until the runs marked with it are read, and e
 		event: "schedule",
 		branch: BASE,
 	});
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(700) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(700)) });
 	const pulls = [];
 	for (const [number, head] of [
 		[60, "release-plz-1"],
@@ -347,8 +416,16 @@ test("a release head shows pending until the runs marked with it are read, and e
 
 test("a release head gets no passing check from a runs batch while another run's mark waits to be handed off", async () => {
 	const started = new Date(Date.now()).toISOString();
-	repo().runs.push({ id: 700, sha: "f".repeat(40), status: "completed", conclusion: "success", started });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(700) } });
+	repo().runs.push({
+		id: 700,
+		sha: "f".repeat(40),
+		status: "completed",
+		conclusion: "success",
+		started,
+		event: "schedule",
+		branch: BASE,
+	});
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(700)) });
 	const release = await (async () => {
 		const sha = await github.commit(REPO, repo().commit, { "notes/60.md": "release\n" });
 		const pull = github.setPull(REPO, { number: 60, head: "release-plz-1", sha });
@@ -363,8 +440,16 @@ test("a release head gets no passing check from a runs batch while another run's
 	expect(latest(release.sha)).toMatchObject({ conclusion: null });
 	vi.setSystemTime(Date.now() + RETRY);
 	// Another run is marked, still in the repository's burst, when the runs object finishes the first.
-	repo().runs.push({ id: 701, sha: "f".repeat(40), status: "completed", conclusion: "success", started });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(701) } });
+	repo().runs.push({
+		id: 701,
+		sha: "f".repeat(40),
+		status: "completed",
+		conclusion: "success",
+		started,
+		event: "schedule",
+		branch: BASE,
+	});
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(701)) });
 	await drain(REPO);
 	expect(latest(release.sha)).toMatchObject({ conclusion: null });
 	await alarm(REPO);
@@ -381,8 +466,16 @@ test("a head that passed as no release shows pending once a release opens at it,
 	await settle();
 	expect(latest(sha)).toMatchObject({ conclusion: "success", output: { title: "Not a release" } });
 	const started = new Date(Date.now()).toISOString();
-	repo().runs.push({ id: 700, sha: "f".repeat(40), status: "completed", conclusion: "success", started });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(700) } });
+	repo().runs.push({
+		id: 700,
+		sha: "f".repeat(40),
+		status: "completed",
+		conclusion: "success",
+		started,
+		event: "schedule",
+		branch: BASE,
+	});
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(700)) });
 	github.setPull(REPO, { number: 60, head: "release-plz-1", sha });
 	await deliver("pull_request", { action: "opened", pull_request: { number: 60, base: { ref: BASE } } });
 	// The run's read fails until GitHub answers it again, so the release waits on it past this alarm.
@@ -405,8 +498,16 @@ test("a head whose pass is forgotten once its pull request closed shows pending 
 	await deliver("pull_request", { action: "closed", pull_request: { number: 61, base: { ref: BASE } } });
 	await settle();
 	const started = new Date(Date.now()).toISOString();
-	repo().runs.push({ id: 700, sha: "f".repeat(40), status: "completed", conclusion: "success", started });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(700) } });
+	repo().runs.push({
+		id: 700,
+		sha: "f".repeat(40),
+		status: "completed",
+		conclusion: "success",
+		started,
+		event: "schedule",
+		branch: BASE,
+	});
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(700)) });
 	github.setPull(REPO, { number: 60, head: "release-plz-1", sha });
 	await deliver("pull_request", { action: "opened", pull_request: { number: 60, base: { ref: BASE } } });
 	// The run's read fails until GitHub answers it again, so the release waits on it past this alarm.
@@ -464,8 +565,16 @@ test("a head a failed read may have missed a release at gets no passing check un
 	for (const number of [51, 52])
 		await deliver("pull_request", { action: "opened", pull_request: { number, base: { ref: BASE } } });
 	const started = new Date(Date.now()).toISOString();
-	repo().runs.push({ id: 700, sha: "f".repeat(40), status: "completed", conclusion: "success", started });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(700) } });
+	repo().runs.push({
+		id: 700,
+		sha: "f".repeat(40),
+		status: "completed",
+		conclusion: "success",
+		started,
+		event: "schedule",
+		branch: BASE,
+	});
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(700)) });
 	await elapse(object());
 	expect(latest(sha)).toBeUndefined();
 	// The run's read finishing before the retry posts nothing either.
@@ -492,7 +601,7 @@ async function givenUp(run: number, pull?: FakePull) {
 		branch: BASE,
 	});
 	github.down = `/actions/runs/${run}/attempts/1/jobs`;
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(run) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(run)) });
 	const release = pull ?? github.setPull(REPO, { number: 60, head: "release-plz-1", sha });
 	if (!pull) await deliver("pull_request", { action: "opened", pull_request: { number: 60, base: { ref: BASE } } });
 	await alarm(REPO);
@@ -574,7 +683,7 @@ test("a given-up run on another branch holds no release, and stays listed behind
 		branch: "feature",
 	});
 	github.down = "/actions/runs/802/attempts/1/jobs";
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(802) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(802)) });
 	await deliver("pull_request", { action: "opened", pull_request: { number: 60, base: { ref: BASE } } });
 	await elapse(object());
 	vi.setSystemTime(Date.now() + GIVE_UP);
@@ -591,7 +700,7 @@ test("a given-up run on another branch holds no release, and stays listed behind
 		started,
 		branch: "feature",
 	});
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(803) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(803)) });
 	await alarm(REPO);
 	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 802, main: false }]);
 });
@@ -601,9 +710,17 @@ test("a release check names at most a few of the default-branch runs it holds, w
 	const pull = github.setPull(REPO, { number: 60, head: "release-plz-1", sha });
 	const started = new Date(Date.now()).toISOString();
 	for (let id = 900; id < 912; id++)
-		repo().runs.push({ id, sha: "f".repeat(40), status: "completed", conclusion: "success", started, branch: BASE });
+		repo().runs.push({
+			id,
+			sha: "f".repeat(40),
+			status: "completed",
+			conclusion: "success",
+			started,
+			branch: BASE,
+			event: "schedule",
+		});
 	github.down = "/attempts/1/jobs";
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: "f".repeat(40) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite("f".repeat(40)) });
 	await deliver("pull_request", { action: "opened", pull_request: { number: 60, base: { ref: BASE } } });
 	await elapse(object());
 	vi.setSystemTime(Date.now() + GIVE_UP);

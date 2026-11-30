@@ -95,6 +95,7 @@ export const EVENTS = [
 	"repository",
 	"status",
 	"workflow_job",
+	"workflow_run",
 ];
 
 /** The permissions and events the whole plan needs, so the App is approved once. */

@@ -908,7 +908,7 @@ CREATE TABLE IF NOT EXISTS run_reads (
 );
 -- The run attempts whose reads were given up after failing for a day, each until a read of it succeeds or a maintainer
 -- clears it: why, what it was on GitHub when last seen (\`status\`, \`conclusion\`, \`updated_at\`),
--- and whether it was on the default branch, which holds a release (\`main\`).
+-- its triggering event, and whether it held releases when given up (\`main\`).
 CREATE TABLE IF NOT EXISTS run_unread (
 	run_id INTEGER NOT NULL,
 	attempt INTEGER NOT NULL,
@@ -920,6 +920,7 @@ CREATE TABLE IF NOT EXISTS run_unread (
 	status TEXT,
 	conclusion TEXT,
 	updated_at TEXT NOT NULL,
+	event TEXT,
 	-- A maintainer cleared it: it holds nothing and is not listed, but is kept so the daily pass leaves it be.
 	cleared INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (run_id, attempt)
@@ -992,6 +993,8 @@ export function open(storage: DurableObjectStorage): { index: boolean; metrics: 
 	);
 	for (const [column, type] of RUN_READS_ADDED)
 		if (!have.has(column)) storage.sql.exec(`ALTER TABLE run_reads ADD COLUMN ${column} ${type}`);
+	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'event'").toArray().length === 0)
+		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN event TEXT");
 	storage.sql.exec(METRICS_MOVED);
 	return {
 		index: storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0,

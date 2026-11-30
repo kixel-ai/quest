@@ -690,7 +690,7 @@ async function linked(db: Db, repo: Target, run: RestRun): Promise<number[]> {
 const JUDGED = "repository_id = ?1 AND id = ?2 AND (?3 IS NULL OR attempt = ?3)";
 
 /**
- * Reads one attempt of a run, its latest when none is named, appends the read to the repository's log, and derives
+ * Reads one attempt of a run, appends the read to the repository's log, and derives
  * its row, which replaces the attempt's jobs and their runner time. The PRs it links are added to the run's, never
  * replaced: GitHub stops linking a run to its PR once the PR closes, and a queue candidate is pruned, so a later read
  * knows less. A finished attempt is then taken up, once: its metrics artifacts are appended to the log, which derives
@@ -699,27 +699,26 @@ const JUDGED = "repository_id = ?1 AND id = ?2 AND (?3 IS NULL OR attempt = ?3)"
  * was deleted, loses its rows.
  * True when it wrote or forgot a push to the default branch, whose failure is a breakage.
  */
-export async function readRun(reader: Reader, id: number, attempt?: number): Promise<boolean> {
+export async function readRun(
+	reader: Reader,
+	id: number,
+	attempt: number,
+	learn: (known: Known) => void,
+): Promise<boolean> {
 	const { repo, client, log, db } = reader;
 	let run: RestRun;
 	try {
-		run =
-			attempt === undefined
-				? await client.get<RestRun>(`${path(repo)}/actions/runs/${id}`)
-				: await client.get<RestRun>(`${path(repo)}/actions/runs/${id}/attempts/${attempt}`);
+		run = await client.get<RestRun>(`${path(repo)}/actions/runs/${id}/attempts/${attempt}`);
 	} catch (err) {
 		if (!(err instanceof GitHubError)) throw err;
 		// GitHub failing on this attempt's own request is the attempt's, as no failure of ours or of anything else is.
-		if (err.status >= 500) throw new RunUnread(err, null);
+		if (err.status >= 500) throw new RunUnread(err);
 		if (err.status !== 404) throw err;
 		// Gone only while the repository is still reached at its path: a token that lost it, as mid-transfer, or another
 		// repository that took its old name, fails the read instead.
 		const reached = await client.get<{ id: number }>(path(repo));
 		if (reached.id !== repo.id) throw new Error(`${path(repo)} is now repository ${reached.id}, not ${repo.id}`);
-		await db
-			.prepare(`DELETE FROM judged_runs WHERE ${JUDGED}`)
-			.bind(repo.id, id, attempt ?? null)
-			.run();
+		await db.prepare(`DELETE FROM judged_runs WHERE ${JUDGED}`).bind(repo.id, id, attempt).run();
 		// Only what the log holds is forgotten, so a run or an attempt it never read adds nothing to it.
 		const [held] = await log.read<{ pushed: number }>([
 			db
@@ -729,18 +728,19 @@ export async function readRun(reader: Reader, id: number, attempt?: number): Pro
 					UNION ALL SELECT 0 FROM run_pulls WHERE repository_id = ?1 AND id = ?2
 						AND NOT EXISTS (SELECT 1 FROM runs WHERE repository_id = ?1 AND id = ?2) LIMIT 1`,
 				)
-				.bind(repo.id, id, attempt ?? null),
+				.bind(repo.id, id, attempt),
 		]);
 		if (!held?.length) return false;
 		const gone: GoneEntry = {
 			kind: "run-gone",
 			at: Date.now(),
 			context: { metrics: true },
-			body: { id, attempt: attempt ?? null },
+			body: { id, attempt },
 		};
 		await log.write(gone);
 		return held.some((row) => row.pushed === 1);
 	}
+	learn(knownOf(repo, run, run.run_attempt));
 	try {
 		return await readAttempt(reader, run);
 	} catch (err) {
@@ -748,7 +748,7 @@ export async function readRun(reader: Reader, id: number, attempt?: number): Pro
 		// database, or our own code, or GitHub refusing for a rate limit or a credential, is no attempt's to be given up on. So
 		// is a failure of the next attempt's request or of storage, which are plain errors.
 		if (!(err instanceof GitHubError) || err.status < 500) throw err;
-		throw new RunUnread(err, knownOf(repo, run, run.run_attempt));
+		throw new RunUnread(err);
 	}
 }
 
@@ -764,6 +764,7 @@ const seenOf = (run: RestRun): Seen => ({ status: run.status, conclusion: run.co
 /** What `run` says of its attempt `attempt`: its branch and workflow, and its state only when it is the latest. */
 const knownOf = (repo: Target, run: RestRun, attempt: number): Known => ({
 	branch: branchOf(repo, run) ?? "",
+	event: run.event,
 	workflow: run.name ?? "",
 	seen: attempt === run.run_attempt ? seenOf(run) : { status: null, conclusion: null, updated: "" },
 });
@@ -771,20 +772,15 @@ const knownOf = (repo: Target, run: RestRun, attempt: number): Known => ({
 /** What a failed read had learned of its attempt before it failed, for a page to list it when given up. */
 export interface Known {
 	branch: string;
+	event?: string;
 	workflow: string;
 	seen: Seen;
 }
 
-/**
- * GitHub failing with a server error on a run attempt's own requests, carrying what the read had learned of the
- * attempt, null when its first request failed; its message is the failure without GitHub's answer, which may be a page.
- */
+/** GitHub failing on a run attempt's own requests, without the response body, which may be a page. */
 export class RunUnread extends Error {
-	readonly known: Known | null;
-
-	constructor(cause: GitHubError, known: Known | null) {
+	constructor(cause: GitHubError) {
 		super(cause.message.replace(/(: \d{3})\b[\s\S]*$/, "$1"), { cause });
-		this.known = known;
 	}
 }
 
@@ -1076,14 +1072,33 @@ async function oldestFirst(repo: Target, client: Api, reads: Map<string, Read>):
 		.map(({ id, attempt, known }) => ({ id, attempt, known }));
 }
 
-/**
- * The attempts of the runs on commit `sha` the index lacks or holds unfinished, as when its check suite finished,
- * oldest first, less those in `given` that GitHub does not report changed, as {@link reconcileReads} does.
- */
-export async function headReads(reader: Reader, sha: string, given: Map<string, Seen>): Promise<Attempt[]> {
+/** A discovery read's scope. Its SHA is also usable by an older Worker that does not know the narrower scope. */
+export interface Discovery {
+	kind: "head";
+	sha: string;
+	scope?: { kind: "suite" | "workflow"; id: number; branch?: string | null };
+}
+
+/** Missing or unfinished attempts in a discovery read's scope, except unchanged given-up attempts. */
+export async function scopedReads(
+	reader: Reader,
+	{ sha, scope }: Discovery,
+	given: Map<string, Seen>,
+): Promise<Attempt[]> {
 	const { repo, client } = reader;
-	const runs = await search(repo, client, `head_sha=${encodeURIComponent(sha)}`);
-	if (runs === null) throw new Error(`${repo.owner}/${repo.name} has over ${SEARCH_CAP} runs on ${sha}`);
+	let runs: RestRun[] | null;
+	if (scope?.kind === "workflow") {
+		try {
+			runs = [await client.get<RestRun>(`${path(repo)}/actions/runs/${scope.id}`)];
+		} catch (err) {
+			if (!(err instanceof GitHubError) || err.status !== 404) throw err;
+			return [];
+		}
+	} else {
+		const query = scope?.kind === "suite" ? `check_suite_id=${scope.id}` : `head_sha=${encodeURIComponent(sha)}`;
+		runs = await search(repo, client, query);
+		if (runs === null) throw new Error(`${repo.owner}/${repo.name} has over ${SEARCH_CAP} runs matching ${query}`);
+	}
 	const reads = await unsettled(reader, runs);
 	await leaveGiven(reader, runs, reads, given, false);
 	return oldestFirst(repo, client, reads);
@@ -1132,6 +1147,7 @@ export async function reconcileReads(reader: Reader, now: number, given: Map<str
 				// keeps the bare name, so only an event that runs on this repository's own branches vouches for it.
 				known: {
 					branch: OWN_BRANCH.has(row.event) ? (row.head_branch ?? "") : "",
+					event: row.event,
 					workflow: row.workflow,
 					seen: {
 						status: row.conclusion === null ? "in_progress" : "completed",

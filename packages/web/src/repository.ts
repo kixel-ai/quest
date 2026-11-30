@@ -56,7 +56,7 @@ import {
 	withoutClass,
 } from "./risk";
 import * as rounds from "./rounds";
-import { type Read, Reads, runs, type Unread } from "./runs";
+import { mayHold, type Read, Reads, readKey, runs, type Unread } from "./runs";
 import { Shared } from "./shared";
 import * as spend from "./spend";
 import * as store from "./store";
@@ -86,6 +86,7 @@ interface Change {
 	statuses?: boolean;
 	pulls?: number[];
 	heads?: string[];
+	runs?: Read[];
 	/** A branch a push moved, which marks the status of the open PRs based on it. */
 	base?: string;
 	/** A commit a check finished or a status settled on, which marks the status of the open PRs at it. */
@@ -114,8 +115,10 @@ interface Marks {
 	 * again by its status alone. Marks stored before these were kept have none.
 	 */
 	checked?: number[];
-	/** Commits whose runs to read, as a check suite finishing names them. */
+	/** Commit-wide reads left by a Worker that marked runs before it knew their scopes. */
 	heads?: string[];
+	/** Runs or suites whose webhooks queued a read. */
+	runs?: Read[];
 	/**
 	 * The version of the newest mark that is more than CI progress, whose read waits only `BURST`; any newer is CI
 	 * progress alone, which waits `PROGRESS`. Marks stored before it was kept count as activity.
@@ -943,8 +946,10 @@ export class Repository extends DurableObject<Env> {
 
 	/** Marks what `marks` names, and the open PRs on its base or at its commit; returns every pull request it marked. */
 	async #ask(info: Info, marks: Change): Promise<number[]> {
-		const { base, commit, reviewed, ...given } = marks;
+		const { base, commit, reviewed, heads, ...given } = marks;
 		const rest: Partial<Marks> = given;
+		// A newer Worker sends the SHA too so an older object can still discover what completed.
+		if (given.runs === undefined && heads !== undefined) rest.heads = heads;
 		// Remembered before the rows are found, so a read writing a row meanwhile still sees the mark.
 		for (const [column, key, at] of [
 			["base", base, this.#moved],
@@ -2247,12 +2252,15 @@ export class Repository extends DurableObject<Env> {
 		try {
 			await this.#reporting(info, async () => {
 				// First, so a failing read of the pull requests holds none of them.
-				const marked = (marks.heads ?? []).map((sha) => ({ kind: "head" as const, sha }));
+				const marked: Read[] = [
+					...(marks.heads ?? []).map((sha) => ({ kind: "head" as const, sha })),
+					...(marks.runs ?? []),
+				];
 				if (marked.length > 0) {
 					await this.#enqueueRuns(info.id, marked);
 					// Handed off, so a pull request read that fails below does not hand them again on each retry.
 					const left = await this.ctx.storage.get<Marks>("marks");
-					if (left?.version === marks.version) await this.ctx.storage.put("marks", { ...left, heads: [] });
+					if (left?.version === marks.version) await this.ctx.storage.put("marks", { ...left, heads: [], runs: [] });
 				}
 				const client = await this.#client(info, now);
 				// Owed before any read, so one that fails part way still leaves the prompts owed.
@@ -2389,6 +2397,7 @@ export class Repository extends DurableObject<Env> {
 			pulls: [...new Set([...old.pulls, ...(marks.pulls ?? [])])],
 			checked: [...new Set([...(old.checked ?? []), ...(marks.checked ?? [])])],
 			heads: [...new Set([...(old.heads ?? []), ...(marks.heads ?? [])])],
+			runs: [...new Map([...(old.runs ?? []), ...(marks.runs ?? [])].map((read) => [readKey(read), read])).values()],
 		});
 		// A failed read's wait is kept, so a mark never hurries GitHub while it refuses. Otherwise the read is due once the
 		// first mark's burst ends, which later marks never postpone, and a mark due sooner brings it forward; an alarm set
@@ -3737,8 +3746,8 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Reports the release check by head SHA. A listed release waits for run ingestion and fails while a default-branch
-	 * scheduled workflow's latest completed run has failed. Other heads pass. A partial pull read may report failures
+	 * Reports the release check by head SHA. A listed release waits for reads that could ingest a scheduled run on the
+	 * default branch and fails while such a workflow's latest completed run has failed. A partial pull read may report failures
 	 * but cannot grant a pass on incomplete information.
 	 */
 	#releases(info: Info, now: number, unread = false): Promise<void> {
@@ -3759,10 +3768,19 @@ export class Repository extends DurableObject<Env> {
 					if (release.isRelease(releases, pull.head_ref)) releaseHeads.add(pull.head_sha);
 				}
 				const reads = releaseHeads.size > 0 ? await this.#runReads(info.id) : undefined;
-				const held = reads?.holding() ?? [];
+				const pending = async () => {
+					const marks = await this.ctx.storage.get<Marks>("marks");
+					return Boolean(
+						marks?.heads?.length ||
+							marks?.runs?.some((read) => mayHold(read, info.defaultBranch)) ||
+							reads?.pendingRelease(info.defaultBranch) ||
+							reads?.holding().length,
+					);
+				};
+				const releaseVersion = reads?.releaseVersion;
 				let scheduled: release.Check | undefined;
 				let api: Api | undefined;
-				if (reads && held.length === 0 && store.metricsCaughtUp(this.ctx.storage) && !reads.pending())
+				if (reads && store.metricsCaughtUp(this.ctx.storage) && !(await pending()))
 					scheduled = await release.scheduled(
 						this.#db,
 						info,
@@ -3778,11 +3796,12 @@ export class Repository extends DurableObject<Env> {
 					if (!listed && shown === undefined) continue;
 					let made = !listed ? release.unlisted() : isRelease ? scheduled : release.other(releases);
 					if (partial && made?.conclusion === "success") continue;
-					if (isRelease && made?.conclusion === "success") {
+					if (isRelease && listed && made) {
 						if (JSON.stringify(made) !== shown) api ??= await this.#client(info, now);
 						// Webhooks can mark runs while GitHub answers about workflow configuration or the previous head.
-						const marks = await this.ctx.storage.get<Marks>("marks");
-						if (marks?.heads?.length || reads?.pending()) made = undefined;
+						if (await pending()) made = undefined;
+						// A batch that finished in the meantime schedules another evaluation with its new results.
+						else if (reads?.releaseVersion !== releaseVersion) continue;
 					}
 					if (made) {
 						const state = JSON.stringify(made);
@@ -3802,6 +3821,7 @@ export class Repository extends DurableObject<Env> {
 					// A waiting head shows pending even after a failure, since the unread run may supersede it.
 					// Reported again when the attempts it names change. Kept as JSON with no `conclusion`, which a deploy before
 					// this one parses as a head that is not failing and reports pending again.
+					const held = reads?.holding() ?? [];
 					const state =
 						held.length === 0 ? PENDING : JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`) });
 					if (shown === state) continue;

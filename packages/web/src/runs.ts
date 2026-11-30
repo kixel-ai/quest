@@ -1,13 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import {
 	type Attempt,
-	headReads,
+	type Discovery,
 	type Known,
 	type Reader,
 	RunUnread,
 	readRun,
 	reconcileReads,
 	type Seen,
+	scopedReads,
 } from "./forge";
 import { cleared, failed, RETRY } from "./repository";
 import type { Db } from "./store";
@@ -17,8 +18,8 @@ import type { Db } from "./store";
 // batch never holds up a person's tap. The queue is in the object's own SQLite, `run_reads`. The `Runs` object that read
 // them before hands what it kept over once.
 
-/** What to read: one run attempt, the runs on one commit, or the last few days' runs the index lacks. */
-export type Read = ({ kind: "run" } & Attempt) | { kind: "head"; sha: string } | { kind: "reconcile"; day: string };
+/** What to read: one run attempt, a scoped discovery, or the last few days' runs the index lacks. */
+export type Read = ({ kind: "run" } & Attempt) | Discovery | { kind: "reconcile"; day: string };
 
 /**
  * The most reads one batch tries, so one alarm's GitHub requests, archive downloads, and time stay bounded however
@@ -47,17 +48,33 @@ const ERROR = 500;
 /** Where the queue notes the last day whose reconcile was read. */
 const RECONCILED = "runs:reconciled";
 
-/** What the queue keeps under `read`'s key, so a read is kept once however often it is enqueued. */
-const key = (read: Read) => {
+/** The queue key used to coalesce repeated requests for the same read. */
+export const readKey = (read: Read) => {
 	switch (read.kind) {
 		case "run":
 			return `run:${read.id}:${read.attempt}`;
 		case "head":
-			return `head:${read.sha}`;
+			return read.scope ? `${read.scope.kind}:${read.scope.id}` : `head:${read.sha}`;
 		case "reconcile":
 			return "reconcile";
 	}
 };
+
+/** Whether this read still might ingest a scheduled run on the default branch. */
+export function mayHold(read: Read, defaultBranch: string, learned?: Known): boolean {
+	switch (read.kind) {
+		case "run": {
+			const branch = learned?.branch || read.known?.branch;
+			const event = learned?.event ?? read.known?.event;
+			return (!branch || branch === defaultBranch) && (!event || event === "schedule");
+		}
+		case "head":
+			// A named suite or run can only return its own attempts. A null suite branch is GitHub's fork delivery.
+			return read.scope?.branch === undefined || read.scope.branch === defaultBranch;
+		default:
+			return true;
+	}
+}
 
 /** One read waiting, as the queue keeps it. */
 interface Row extends Record<string, SqlStorageValue> {
@@ -75,7 +92,7 @@ export interface Unread {
 	attempt: number;
 	branch: string;
 	workflow: string;
-	/** Whether it was on the default branch, which holds a release until it is read or cleared. */
+	/** Whether it held releases when given up, until it is read or cleared. */
 	main: boolean;
 	error: string;
 	/** When the read was given up, epoch ms. */
@@ -127,6 +144,7 @@ export interface Batch {
  */
 export class Reads {
 	readonly #storage: DurableObjectStorage;
+	#releaseVersion = 0;
 
 	constructor(storage: DurableObjectStorage) {
 		this.#storage = storage;
@@ -139,7 +157,25 @@ export class Reads {
 	async enqueue(reads: Read[]): Promise<boolean> {
 		this.recover();
 		const reconciled = await this.#storage.get<string>(RECONCILED);
-		const kept = reads.filter((read) => read.kind !== "reconcile" || reconciled === undefined || read.day > reconciled);
+		const kept = reads.filter((read) => {
+			if (read.kind === "reconcile") return reconciled === undefined || read.day > reconciled;
+			if (read.kind !== "run" || !read.known?.seen.updated) return true;
+			const { status, conclusion, updated } = read.known.seen;
+			// A late or duplicate completion must not restart an attempt that was already given up or cleared.
+			return (
+				this.#storage.sql
+					.exec(
+						`SELECT 1 FROM run_unread WHERE run_id = ?1 AND attempt = ?2
+					AND (updated_at > ?3 OR (updated_at = ?3 AND status IS ?4 AND conclusion IS ?5))`,
+						read.id,
+						read.attempt,
+						updated,
+						status,
+						conclusion,
+					)
+					.toArray().length === 0
+			);
+		});
 		this.#keep(kept);
 		return kept.length > 0;
 	}
@@ -161,6 +197,30 @@ export class Reads {
 	/** Whether any read waits, one waiting out a failure and a default-branch attempt's given up on included. */
 	pending(): boolean {
 		return this.#storage.sql.exec("SELECT 1 FROM run_reads LIMIT 1").toArray().length > 0;
+	}
+
+	/** Whether an active read can still change a release check. */
+	pendingRelease(defaultBranch: string): boolean {
+		return (
+			this.#storage.sql
+				.exec(
+					`SELECT 1 FROM run_reads WHERE parked = 0 AND CASE json_extract(read, '$.kind')
+					WHEN 'run' THEN coalesce(nullif(json_extract(known, '$.branch'), ''),
+						nullif(json_extract(read, '$.known.branch'), ''), ?1) = ?1
+						AND coalesce(nullif(coalesce(json_extract(known, '$.event'),
+							json_extract(read, '$.known.event')), ''), 'schedule') = 'schedule'
+					WHEN 'head' THEN json_type(read, '$.scope.branch') IS NOT 'null'
+						AND coalesce(json_extract(read, '$.scope.branch'), ?1) = ?1
+					ELSE 1 END LIMIT 1`,
+					defaultBranch,
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/** Changes when a concurrent batch may have updated the scheduled results. */
+	get releaseVersion(): number {
+		return this.#releaseVersion;
 	}
 
 	/** Whether an attempt given up on is neither read nor cleared yet, which holds the repository's history open. */
@@ -228,19 +288,19 @@ export class Reads {
 		this.#keep([read]);
 		// What it learnt then, which a retry that fails before learning anything gives up with.
 		this.#storage.sql.exec(
-			`UPDATE run_reads SET known = (SELECT json_object('branch', branch, 'workflow', workflow,
+			`UPDATE run_reads SET known = (SELECT json_object('branch', branch, 'event', event, 'workflow', workflow,
 				'seen', json_object('status', status, 'conclusion', conclusion, 'updated', updated_at))
 				FROM run_unread WHERE run_id = ?1 AND attempt = ?2) WHERE key = ?3`,
 			run,
 			attempt,
-			key(read),
+			readKey(read),
 		);
 		// Its day of failures has passed, so GitHub failing on it again gives it up at once.
 		const passed = Date.now() - GIVE_UP;
 		this.#storage.sql.exec(
 			"UPDATE run_reads SET failed_at = min(coalesce(failed_at, ?1), ?1) WHERE key = ?2",
 			passed,
-			key(read),
+			readKey(read),
 		);
 		return true;
 	}
@@ -258,7 +318,7 @@ export class Reads {
 			)
 			.toArray();
 		if (done.length === 0) return false;
-		this.#storage.sql.exec("DELETE FROM run_reads WHERE key = ?", key({ kind: "run", id: run, attempt }));
+		this.#storage.sql.exec("DELETE FROM run_reads WHERE key = ?", readKey({ kind: "run", id: run, attempt }));
 		return true;
 	}
 
@@ -286,7 +346,7 @@ export class Reads {
 					due = CASE WHEN parked > 0 THEN 0 ELSE due END,
 					failed_at = CASE WHEN parked > 0 THEN NULL ELSE failed_at END,
 					parked = 0`,
-				key(read),
+				readKey(read),
 				JSON.stringify(read),
 			);
 	}
@@ -297,16 +357,13 @@ export class Reads {
 	 * of that kind in a row give it up; false when it was cleared meanwhile and no row is left, so its failure is nobody's.
 	 */
 	#failed(row: Row, err: unknown, at: number): boolean {
-		// What the failure learnt of the attempt is kept across retries, since a later one may learn nothing.
-		const known = err instanceof RunUnread && err.known !== null ? JSON.stringify(err.known) : null;
 		return (
 			this.#storage.sql
 				.exec(
-					"UPDATE run_reads SET due = ?1, failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) END, known = coalesce(?4, known) WHERE seq = ?5 RETURNING 1",
+					"UPDATE run_reads SET due = ?1, failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) END WHERE seq = ?4 RETURNING 1",
 					at + RETRY,
 					err instanceof RunUnread ? 1 : 0,
 					at,
-					known,
 					row.seq,
 				)
 				.toArray().length > 0
@@ -332,17 +389,18 @@ export class Reads {
 		// The latest of what the failure learnt, what an earlier one did, and what the run that named it said, each as GitHub
 		// last reported the attempt; failing all, nothing is known, so it is no default-branch attempt, and is read once
 		// GitHub reports anything of it.
-		const seen = [err.known, now.known === null ? null : (JSON.parse(now.known) as Known), what.known].filter(
-			(k): k is Known => k != null,
-		);
+		const learned = now.known === null ? undefined : (JSON.parse(now.known) as Known);
+		const seen = [learned, what.known].filter((k): k is Known => k != null);
 		const known = seen.reduce((a, b) => (b.seen.updated > a.seen.updated ? b : a), seen[0] ?? UNKNOWN);
-		const main = known.branch !== "" && known.branch === defaultBranch;
+		const branch = learned?.branch || what.known?.branch || "";
+		const event = learned?.event ?? what.known?.event;
+		const main = branch === defaultBranch && (!event || event === "schedule");
 		this.#storage.sql.exec(
-			`INSERT OR REPLACE INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at, cleared)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+			`INSERT OR REPLACE INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at, event, cleared)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 			what.id,
 			what.attempt,
-			known.branch,
+			branch,
 			known.workflow,
 			main ? 1 : 0,
 			err.message.slice(0, ERROR),
@@ -350,6 +408,7 @@ export class Reads {
 			known.seen.status,
 			known.seen.conclusion,
 			known.seen.updated,
+			event ?? null,
 		);
 		if (main)
 			this.#storage.sql.exec("UPDATE run_reads SET parked = version + 1, due = ? WHERE seq = ?", at + PARK, row.seq);
@@ -375,7 +434,7 @@ export class Reads {
 		const last = this.#storage.sql.exec<{ seq: number | null }>("SELECT max(seq) AS seq FROM run_reads").one().seq ?? 0;
 		for (let tried = 0; tried < BATCH; tried++) {
 			const row = this.#storage.sql
-				.exec<Row>(
+				.exec<Row & { known: string | null }>(
 					"SELECT * FROM run_reads WHERE seq > ? AND seq <= ? AND due <= ? AND parked = 0 ORDER BY seq LIMIT 1",
 					after,
 					last,
@@ -395,7 +454,20 @@ export class Reads {
 			}
 			try {
 				if (what.kind === "run") {
-					if (await readRun(made, what.id, what.attempt)) changed = true;
+					const branch = made.defaultBranch;
+					const previous = row.known == null ? undefined : (JSON.parse(row.known) as Known);
+					let couldHold = mayHold(what, branch, previous);
+					if (
+						await readRun(made, what.id, what.attempt, (known) => {
+							// Later failures, including ones unrelated to GitHub, must remember what the attempt itself said.
+							this.#storage.sql.exec("UPDATE run_reads SET known = ? WHERE seq = ?", JSON.stringify(known), row.seq);
+							const relevant = mayHold(what, branch, known);
+							if (couldHold && !relevant) read = true;
+							couldHold = relevant;
+						})
+					)
+						changed = true;
+					if (couldHold) this.#releaseVersion++;
 					// Read at last: what was given up on no longer holds a release.
 					const listed = this.#storage.sql.exec(
 						"DELETE FROM run_unread WHERE run_id = ? AND attempt = ? RETURNING cleared",
@@ -403,7 +475,7 @@ export class Reads {
 						what.attempt,
 					);
 					if (listed.toArray().some((u) => u.cleared === 0)) changed = true;
-				} else if (what.kind === "head") this.#keep((await headReads(made, what.sha, this.given())).map(run));
+				} else if (what.kind !== "reconcile") this.#keep((await scopedReads(made, what, this.given())).map(run));
 				else {
 					// Enqueued again while that day's search ran, it is already done.
 					const reconciled = await this.#storage.get<string>(RECONCILED);
