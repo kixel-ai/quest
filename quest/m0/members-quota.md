@@ -14,5 +14,5 @@ Test in `packages/web/test/spend.test.ts` that a spent window still admits a `me
 
 ## Related
 
-- [Cut the webhook's GitHub reads](/quest/m0/webhook-reads.md) - frees the limit this protects a slice of
+- [Measure webhook GitHub spend after rollout](/quest/m0/webhook-spend-after-deploy.md) - verifies how much quota the webhook cut frees
 - [Cut the reconcile's idle GitHub reads](/quest/m0/reconcile-reads.md) - same

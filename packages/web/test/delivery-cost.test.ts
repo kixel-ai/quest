@@ -89,7 +89,22 @@ beforeEach(async () => {
 	github = new FakeGitHub();
 	github.users.set("alice", 1);
 	await github.useAppKey();
-	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		const response = await github.fetch(input, init);
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		const headers = new Headers(response.headers);
+		headers.set("X-RateLimit-Resource", url.pathname === "/graphql" ? "graphql" : "core");
+		headers.set("X-RateLimit-Limit", "5000");
+		headers.set("X-RateLimit-Used", "1");
+		headers.set("X-RateLimit-Reset", String(Math.floor(Date.now() / 3600_000 + 1) * 3600));
+		return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+	});
+	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
+	await env.DB.batch(
+		["app", "installations", "repositories", "people", "sessions", "tokens", "github_webhook_routes"].map((table) =>
+			env.DB.prepare(`DELETE FROM ${table}`),
+		),
+	);
 	await auth.storeApp(
 		env,
 		{
@@ -149,7 +164,7 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	expect(await stale()).toBe(0);
 	expect(await cost(() => deliver("check_run", { action: "created", check_run: { head_sha: first } }))).toEqual([0, 0]);
 	expect(await stale()).toBe(1);
-	// One finishing reads its status alone, and its checks only when they moved.
+	// The status query reads the current checks without probing either REST endpoint.
 	expect(await cost(() => deliver("check_run", { action: "completed", check_run: { head_sha: first } }))).toEqual([
 		0,
 		STATUS,
@@ -157,7 +172,7 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	expect(await stale()).toBe(0);
 	github.setChecks(REPO, first, [{ name: "ci", conclusion: "failure" }]);
 	expect(await cost(() => deliver("check_run", { action: "completed", check_run: { head_sha: first } }))).toEqual([
-		1,
+		0,
 		STATUS,
 	]);
 	expect(await cost(() => deliver("status", { sha: second, state: "success" }))).toEqual([0, STATUS]);
@@ -212,4 +227,51 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 		.bind(REPO)
 		.first<string>("head_sha");
 	expect(row).toBe(moved);
+});
+
+test("a burst refreshes checks without REST probes and the sweep still finds missed results", async () => {
+	const head = await github.commit(REPO, repo().commit, { "widget.txt": "one\n" }, "widget");
+	const probes = (from: number) => github.log.slice(from).filter((call) => call.path.includes(`/commits/${head}/`));
+	const opened = github.log.length;
+	for (const number of [1, 2]) {
+		github.setPull(REPO, { number, head: `widget-${number}`, sha: head });
+		await deliver("pull_request", { action: "opened", pull_request: { number } });
+	}
+	await settle();
+	expect(probes(opened)).toHaveLength(2);
+	const sweep = () =>
+		runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))), (object) =>
+			object.sweep(Date.now()),
+		);
+	const failing = () =>
+		index()
+			.prepare("SELECT json_array_length(checks, '$.failing') AS n FROM pulls ORDER BY number")
+			.all<{ n: number }>();
+
+	await sweep();
+	const before = github.log.length;
+	github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
+	await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+	await deliver("status", { sha: head, state: "success" });
+	await deliver("check_suite", { action: "completed", check_suite: { head_sha: head } });
+	await settle();
+	expect(probes(before)).toHaveLength(0);
+	expect((await failing()).results).toEqual([{ n: 1 }, { n: 1 }]);
+	const measured = await env.DB.prepare(
+		`SELECT installation_id, repository_id, trigger, SUM(requests + free) AS calls
+		FROM github_webhook_routes WHERE trigger = 'mixed' GROUP BY 1, 2, 3`,
+	).all<{ installation_id: number; repository_id: number; trigger: string; calls: number }>();
+	expect(measured.results).toEqual([
+		{ installation_id: INSTALLATION, repository_id: REPO, trigger: "mixed", calls: expect.any(Number) },
+	]);
+	expect(measured.results[0]?.calls).toBeGreaterThan(0);
+
+	github.setChecks(REPO, head, [{ name: "ci", conclusion: "success" }]);
+	const missed = github.log.length;
+	await sweep();
+	expect(probes(missed).map((call) => call.path)).toEqual([
+		`/repos/moq-dev/example/commits/${head}/check-runs?per_page=100`,
+		`/repos/moq-dev/example/commits/${head}/status?per_page=100`,
+	]);
+	expect((await failing()).results).toEqual([{ n: 0 }, { n: 0 }]);
 });

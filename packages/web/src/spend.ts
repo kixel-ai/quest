@@ -40,6 +40,12 @@ export interface Asker {
 	review?: true;
 }
 
+/** The repository whose webhook work makes a request, with the event(s) known when its pass starts. */
+interface Webhook {
+	repository: number;
+	trigger: string;
+}
+
 /** The share of an installation's limit, of each resource, kept for the Worker's own callers. */
 export const RESERVE = 0.25;
 
@@ -95,6 +101,7 @@ interface Tally {
 	caller: Caller;
 	/** The person charged as well, for a forge read or review permission check. */
 	asker: number | null;
+	webhook?: Webhook;
 	review?: true;
 	/** Admitted only above the reserve, as a person's read is. */
 	background: boolean;
@@ -111,10 +118,18 @@ const scope = new AsyncLocalStorage<Tally>();
  * Runs `op`, charging `caller` for each installation request it makes, and records the spend once it ends. An asker is
  * charged as `forge`, and each of their requests is admitted against the applicable reserve and budget.
  */
-export async function charged<T>(env: Env, caller: Exclude<Caller, "forge"> | Asker, op: () => Promise<T>): Promise<T> {
+export async function charged<T>(
+	env: Env,
+	caller: Exclude<Caller, "forge"> | Asker | Webhook,
+	op: () => Promise<T>,
+): Promise<T> {
 	const tally: Tally = {
 		env,
-		...(typeof caller === "string" ? { caller, asker: null } : { caller: "forge", ...caller }),
+		...(typeof caller === "string"
+			? { caller, asker: null }
+			: "repository" in caller
+				? { caller: "webhook", asker: null, webhook: { ...caller } }
+				: { caller: "forge", ...caller }),
 		background: caller === "backfill",
 		windows: new Map(),
 		pending: new Set(),
@@ -126,6 +141,13 @@ export async function charged<T>(env: Env, caller: Exclude<Caller, "forge"> | As
 		// The requests were spent either way, and failing to count them must not fail, or repeat, the op that spent them.
 		await settle(env, tally).catch((e) => console.error("recording GitHub spend failed:", e));
 	}
+}
+
+/** Labels an index pass once it has read its pending marks. A mixed burst has no single trigger to charge. */
+export function webhookTriggers(triggers: readonly string[]): void {
+	const webhook = scope.getStore()?.webhook;
+	const [first] = triggers;
+	if (webhook && first !== undefined) webhook.trigger = triggers.length === 1 ? first : "mixed";
 }
 
 /** Waits out the scope's requests still in flight, then records its spend and refuses any later request. */
@@ -697,6 +719,20 @@ async function record(env: Env, tally: Tally): Promise<void> {
 				: []),
 		]),
 	);
+	const webhook = tally.webhook;
+	if (webhook === undefined) return;
+	const routes = windows.flatMap((w) =>
+		w.resource !== "core"
+			? []
+			: [...w.routes].map(([path, counts]) =>
+					env.DB.prepare(
+						`INSERT INTO github_webhook_routes (installation_id, reset, repository_id, trigger, route, requests, free)
+						VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+						ON CONFLICT DO UPDATE SET requests = requests + ?6, free = free + ?7`,
+					).bind(w.installation, w.reset, webhook.repository, webhook.trigger, path, counts.requests, counts.free),
+				),
+	);
+	if (routes.length > 0) await env.DB.batch(routes);
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -712,6 +748,7 @@ export async function prune(env: Env, now: number): Promise<void> {
 		env.DB.prepare("DELETE FROM github_windows WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_spend WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_routes WHERE reset < ?").bind(before),
+		env.DB.prepare("DELETE FROM github_webhook_routes WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_graphql_windows WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_samples WHERE hour < ?").bind(Math.floor((now - RETENTION) / HOUR)),
 	]);
