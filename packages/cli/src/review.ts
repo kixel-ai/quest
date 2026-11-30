@@ -773,8 +773,9 @@ const holds = (
 	(floor.pull === undefined && pull === undefined);
 
 /**
- * Whether the PR of the review saved for `floor` is not `pull` and merged, as `merged` says; false when either names no
- * PR, or when `carries` says the state could not carry over anyway, so the forge is asked only when the answer matters.
+ * Whether the PR of the review saved for `floor` is not `pull` and merged, as `merged` says; false when it names no PR,
+ * or when `carries` says the state could not carry over anyway, so the forge is asked only when the answer matters. A
+ * branch with no PR of its own yet, as a reused branch has before its replacement opens, is not the saved PR either.
  */
 const landedFor = async (
 	floor: State["floor"] | undefined,
@@ -784,8 +785,7 @@ const landedFor = async (
 ): Promise<boolean> =>
 	carries &&
 	floor?.pull !== undefined &&
-	pull !== undefined &&
-	!samePull(pull, floor.pull) &&
+	(pull === undefined || !samePull(pull, floor.pull)) &&
 	(await merged?.(floor.pull)) === true;
 
 /** Whether the PR of the review saved for `branch` is not `pull` and merged, so none of its state carries over to `pull`. */

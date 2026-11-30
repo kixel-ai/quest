@@ -460,6 +460,8 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	const landed = await savedLanded(s.repo, common, "feature", head, pull(9), merge);
 	expect(landed).toBe(true);
 	expect(savedRounds(s.repo, common, "feature", head, landed)).toBeNull();
+	// A reused branch with no PR yet is not the merged PR either, so its state starts over too.
+	expect(await savedLanded(s.repo, common, "feature", head, undefined, merge)).toBe(true);
 	const next = await review(
 		{ root: s.repo, size: "S" },
 		{

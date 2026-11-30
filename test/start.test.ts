@@ -629,6 +629,9 @@ describe("start on GitHub", () => {
 		await expect(start(work, github)).rejects.toThrow();
 		expect(git(work, "rev-parse", BRANCH)).toBe(tipBefore);
 		expect(readFileSync(join(elsewhere, file), "utf8")).toBe("edited\n");
+		// Refused before the claim was pushed, so a retry is not told the quest is held.
+		expect(tip(bare)).toBe("");
+		expect(github.open_("example/project")).toEqual([]);
 	});
 
 	test("a stale branch registered to a worktree that vanished is refused before any claim is pushed", async () => {

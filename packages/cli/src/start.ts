@@ -79,6 +79,8 @@ export async function startQuest(
 		"-m",
 		`Quest-Claim: ${nonce}`,
 	]);
+	// Before the push, so a local edit the restart would overwrite leaves no claim behind.
+	if (stale !== null && holder !== undefined) git(holder, ["read-tree", "-m", "-u", "--dry-run", stale, sha]);
 	// The lease expects the landed tip, or no branch at all.
 	try {
 		push(
