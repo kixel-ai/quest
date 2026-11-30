@@ -2540,9 +2540,9 @@ export class Repository extends DurableObject<Env> {
 
 	/**
 	 * Records `pull`, read closed. The first read of a landing, merged or as the queue's landing of its head, first
-	 * appends its `## Caused by` lines to the posts log as the index's own upload and marks that landing in
-	 * `indexed_fixes`, so a read that fails between appends them again rather than never, and a later edit of its
-	 * description changes none of what it records.
+	 * appends its `## Caused by` lines to the posts log as the index's own upload and, once its closed row is read, marks
+	 * that landing in `indexed_fixes`, so a read that fails between appends them again (an idempotent replace under the
+	 * same keys) and derives them rather than never, and a later edit of its description changes none of what it records.
 	 */
 	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
 		// The queue's landing of a head, which it may have moved to the landed commit since, as for one GitHub leaves
@@ -2568,8 +2568,9 @@ export class Repository extends DurableObject<Env> {
 			pull.merged_at !== null ? (pull.merge_commit_sha ?? pull.head.sha) : (queued?.results[0]?.landing ?? null);
 		const known =
 			marked?.results[0]?.landing === landing || (pull.merged_at !== null && (merged?.results.length ?? 0) > 0);
+		const fresh = landing !== null && !known;
 		let appended = false;
-		if (landing !== null && !known) {
+		if (fresh) {
 			const fix = {
 				repository: `${info.owner}/${info.name}`.toLowerCase(),
 				number: pull.number,
@@ -2577,6 +2578,10 @@ export class Repository extends DurableObject<Env> {
 				body: pull.body ?? "",
 			};
 			appended = await indexFix(this.env, fix, info.id, Date.now());
+		}
+		await closed(this.#db, this.#reader(info, client), pull);
+		// Marked only once the closed row is read, so a read that fails before appends the lines again and derives them.
+		if (fresh)
 			await this.#db
 				.prepare(
 					`INSERT INTO indexed_fixes (repository_id, number, landing) VALUES (?1, ?2, ?3)
@@ -2584,8 +2589,6 @@ export class Repository extends DurableObject<Env> {
 				)
 				.bind(info.id, pull.number, landing)
 				.run();
-		}
-		await closed(this.#db, this.#reader(info, client), pull);
 		// Derived now rather than at the next sweep; a failure is owed to the next post or sweep.
 		if (appended) await derived(this.env, [info.id]);
 	}

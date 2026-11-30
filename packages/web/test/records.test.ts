@@ -161,8 +161,11 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	for (const id of [EXAMPLE, OTHER])
 		for (const owner of [INSTALLATION, INSTALLATION + 1]) await object(id).remove(id, owner);
-	// A removal keeps the stretches GitHub cannot give again.
-	for (const id of [EXAMPLE, OTHER]) await fanout.index(env, id).prepare("DELETE FROM own_stretches").run();
+	// A removal keeps the stretches GitHub cannot give again, and which landings the index read.
+	for (const id of [EXAMPLE, OTHER]) {
+		const db = fanout.index(env, id);
+		await db.batch([db.prepare("DELETE FROM own_stretches"), db.prepare("DELETE FROM indexed_fixes")]);
+	}
 	await env.DB.batch(
 		[
 			"deliveries",
@@ -702,6 +705,41 @@ test("an incident stays open until its culprit is known, and the fix that closes
 	]);
 	const [kept] = await sql<{ culprit_record: string }>("SELECT culprit_record FROM breakages");
 	expect(JSON.parse(kept?.culprit_record ?? "")).toEqual(culprit);
+});
+
+test("a fix whose closed read fails after its lines are appended records them when the read is retried", async () => {
+	const body = [
+		"Fix.",
+		"",
+		"## Caused by",
+		"",
+		"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by check)",
+		"",
+	].join("\n");
+	github.setPull(EXAMPLE, { number: 6, sha: "6".repeat(40), body });
+	await deliver("pull_request", {
+		action: "opened",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 6, base: { ref: "main" } },
+	});
+	await settle();
+	github.setPull(EXAMPLE, { number: 6, state: "closed", merged: true, mergeSha: "m".repeat(40), files: ["src/a.ts"] });
+	// The read of its close fails once the lines are in the posts log.
+	github.down = "/pulls/6/reviews";
+	await deliver("pull_request", {
+		action: "closed",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 6, base: { ref: "main" } },
+	});
+	await settle();
+	github.down = null;
+	expect(await sql("SELECT key FROM breakages")).toEqual([]);
+	// The retry derives them, with no sweep.
+	vi.setSystemTime(Date.now() + RETRY);
+	await settle();
+	expect(await sql("SELECT key, sender FROM breakages")).toEqual([{ key: "pull:3:6", sender: records.INDEX_SENDER }]);
 });
 
 test("a fix merged by hand records its lines in its own repository from the index once", async () => {
