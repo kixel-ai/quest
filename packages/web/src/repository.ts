@@ -480,6 +480,17 @@ const DERIVED = "raw:derived";
 /** Where the object notes the derivation whose rebuild last failed, and when, which it tries again after a while. */
 const REDERIVE_FAILED = "raw:rederive-failed";
 
+/** Where the object notes the report of its last derivation of the posts log until D1 holds it. */
+const REPORT = "raw:derived-report";
+
+/** How the views here last derived the posts log, as `posts_derived` holds it. */
+interface Report {
+	derivation: string;
+	unkept: number;
+	error: string | null;
+	at: number;
+}
+
 /** A rebuild of the views of the posts log that failed. */
 interface Failed {
 	derivation: string;
@@ -605,7 +616,9 @@ export class Repository extends DurableObject<Env> {
 	 * after {@link rederive.RETRY}; the reviews read refuses any run they hold in part meanwhile.
 	 */
 	async #ready(): Promise<void> {
-		const derived = await this.ctx.storage.get<string | boolean>(DERIVED);
+		const kept = await this.ctx.storage.get([DERIVED, REPORT]);
+		const derived = kept.get(DERIVED) as string | boolean | undefined;
+		if (kept.has(REPORT)) await this.#publish();
 		if (derived === DERIVATION) return;
 		if (derived !== undefined) {
 			const failed = await this.ctx.storage.get<Failed>(REDERIVE_FAILED);
@@ -640,19 +653,31 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Records in D1's `posts_derived` how many review runs the views here hold in part under the current derivation, and
-	 * why deriving it failed, if it did, for the deploy's check. Only logged when D1 refuses it, so the check misses one
-	 * repository rather than every read of it failing.
+	 * Records how many review runs the views here hold in part under the current derivation, and why deriving it failed,
+	 * if it did, for the deploy's check: noted here first, then published to D1's `posts_derived` by `#publish`,
+	 * which a later read tries again while D1 refuses it, so no read of the repository fails for it.
 	 */
 	async #recordDerived(id: number, error: string | null): Promise<void> {
+		const unkept =
+			(await this.#db.prepare("SELECT count(*) AS n FROM review_records WHERE run IS NULL").first<number>("n")) ?? 0;
+		if (unkept > 0) console.error(`repository ${id} holds ${unkept} review runs in part after deriving the posts log`);
+		await this.ctx.storage.put(REPORT, { derivation: DERIVATION, unkept, error, at: Date.now() } satisfies Report);
+		await this.#publish();
+	}
+
+	/** Publishes the report `#recordDerived` noted to D1, if one waits, dropping it once D1 holds it. */
+	async #publish(): Promise<void> {
+		const report = await this.ctx.storage.get<Report>(REPORT);
+		if (report === undefined) return;
 		try {
-			const unkept =
-				(await this.#db.prepare("SELECT count(*) AS n FROM review_records WHERE run IS NULL").first<number>("n")) ?? 0;
-			if (unkept > 0)
-				console.error(`repository ${id} holds ${unkept} review runs in part after deriving the posts log`);
-			await this.env.DB.prepare(rederive.RECORD).bind(id, DERIVATION, unkept, error, Date.now()).run();
+			const id = this.#id();
+			await this.env.DB.prepare(rederive.RECORD)
+				.bind(id, report.derivation, report.unkept, report.error, report.at)
+				.run();
+			// Unless another report took its place meanwhile.
+			if ((await this.ctx.storage.get<Report>(REPORT))?.at === report.at) await this.ctx.storage.delete(REPORT);
 		} catch (err) {
-			console.error(`recording how repository ${id} derived the posts log failed`, err);
+			console.error("publishing how the repository derived the posts log failed, and is owed to a later read", err);
 		}
 	}
 

@@ -274,10 +274,16 @@ export async function postedRuns(db: Db, repositoryId: number, numbers: number[]
 }
 
 /**
- * The most characters of runs and outcome reasons one page of {@link postedPage} holds, past its first PR, which it
+ * The most characters of runs and outcomes one page of {@link postedPage} holds, past its first PR, which it
  * holds whatever its size, since a page never splits a PR: about one post's worth, as a post holds at most a megabyte.
  */
 export const PAGE = 1024 * 1024;
+
+/**
+ * What an outcome's row costs a page past its reason, `review_findings` aliased `f`: its round's id twice over, for the
+ * harness and session it repeats, and room for the repository's name, its numbers, and its keys.
+ */
+const OUTCOME = "2 * length(f.round_id) + 256";
 
 /** The settled outcomes of posted findings, as `review_findings` aliased `f` holds them. */
 const SETTLED_POSTED = `f.origin = '${POST}' AND f.outcome IN (${SETTLED.map((outcome) => `'${outcome}'`).join(", ")})`;
@@ -291,7 +297,7 @@ const SETTLED_POSTED = `f.origin = '${POST}' AND f.outcome IN (${SETTLED.map((ou
 export async function postedPage(db: Db, repositoryId: number, numbers: number[], after: number): Promise<ReviewsPage> {
 	const { results: sizes } = await db
 		.prepare(
-			`SELECT number, sum(length(reason) + coalesce(length(run), 0)) + coalesce((SELECT sum(length(f.reason))
+			`SELECT number, sum(length(reason) + coalesce(length(run), 0)) + coalesce((SELECT sum(length(f.reason) + ${OUTCOME})
 					FROM review_findings f WHERE f.repository_id = ?1 AND f.number = d.number AND ${SETTLED_POSTED}), 0) AS size,
 				max(run IS NULL) AS unkept
 			FROM review_records d
