@@ -112,7 +112,7 @@ test("more runs than one batch reads are all read across its alarms, each once, 
 	for (const id of ids) repo.runs.push(run(id));
 	// The first marked fails until GitHub answers it again.
 	github.down = "/actions/runs/1000/";
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: HEAD } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(HEAD) });
 	// The repository only enqueues them.
 	await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))));
 	expect(reads().size).toBe(0);
@@ -152,7 +152,7 @@ test("a run marked again while its read is under way is read again", async () =>
 	if (!repo) throw new Error("no repo");
 	const running: FakeRun = { ...run(2000), status: "in_progress", conclusion: null };
 	repo.runs.push(running);
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(2000) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(2000)) });
 	await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))));
 	// Its last job finishes as the jobs of its first read are fetched.
 	const fetching = vi.mocked(fetch).getMockImplementation();
@@ -178,7 +178,7 @@ test("a finished check suite and the daily pass enqueue the runs they find, and 
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
 	repo.runs.push(run(3000), run(3001));
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: HEAD } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(HEAD) });
 	await alarm(REPO);
 	expect(await viewsOf(REPO).prepare("SELECT id FROM runs ORDER BY id").all()).toMatchObject({
 		results: [{ id: 3000 }, { id: 3001 }],
@@ -215,7 +215,7 @@ test("a finished check suite and the daily pass enqueue the runs they find, and 
 	expect(await pending(REPO)).toBe(false);
 });
 
-test("a rerun's finished job reads its commit's runs, and a first attempt's reads nothing", async () => {
+test("a rerun's finished job reads its own run's attempts, and a first attempt's reads nothing", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
 	repo.runs.push({ ...run(3100), created: new Date(NOW - 10 * 24 * 60 * 60_000).toISOString() });
@@ -239,7 +239,7 @@ test("a run awaiting approval is read again once approved and finished", async (
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
 	repo.runs.push({ ...run(3200), conclusion: "action_required", jobs: [] });
-	const suite = () => deliver("check_suite", { action: "completed", check_suite: { head_sha: HEAD } });
+	const suite = () => deliver("check_suite", { action: "completed", check_suite: github.suite(HEAD) });
 	await suite();
 	await alarm(REPO);
 	expect(reads().get(3200)).toBe(1);
@@ -271,7 +271,7 @@ test("a run handed off before a pull request read fails is not handed again on t
 	if (!repo) throw new Error("no repo");
 	repo.runs.push(run(5000));
 	github.down = "/pulls/7";
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(5000) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(5000)) });
 	await deliver("pull_request", { action: "opened", pull_request: { number: 7 } });
 	// Every fetch of it, a cached one answered 304 included.
 	const fetched = () => github.log.filter((call) => call.path.endsWith("/actions/runs/5000/attempts/1")).length;
@@ -288,7 +288,7 @@ test("a run whose repository the token no longer reaches keeps what was read of 
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
 	repo.runs.push(run(6000));
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(6000) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(6000)) });
 	await alarm(REPO);
 	expect(await viewsOf(REPO).prepare("SELECT id FROM runs WHERE id = 6000").first()).toEqual({ id: 6000 });
 	// Transferred away mid-queue: the installation loses the private repository, and its run reads 404.
@@ -304,7 +304,7 @@ test("a run whose repository's old name another repository took keeps what was r
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
 	repo.runs.push(run(6100));
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: github.runSha(6100) } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(6100)) });
 	await alarm(REPO);
 	// Renamed mid-queue, and another repository the installation reaches created at its old name.
 	repo.name = "renamed";
@@ -333,7 +333,7 @@ test("a run read that fails for a day is given up, listed unread with its error,
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
 	// As rind's run of 111 jobs: its attempt is answered, and its jobs fail every time.
-	repo.runs.push({ ...run(7000), branch: "main" });
+	repo.runs.push({ ...run(7000), branch: "main", event: "schedule" });
 	github.down = "/actions/runs/7000/attempts/1/jobs";
 	await enqueue(REPO, [{ kind: "run", id: 7000, attempt: 1 }]);
 	await alarm(REPO);
@@ -374,13 +374,13 @@ test("a run read that fails for a day is given up, listed unread with its error,
 
 	// A check suite finishing on its commit, with GitHub reporting it as it was, reads nothing and restarts no day.
 	github.down = null;
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: HEAD } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(HEAD) });
 	await alarm(REPO);
 	expect(jobCalls(7000)).toBe(calls);
 	expect(await flagged()).toBeNull();
 	// Once GitHub reports it changed, it is read afresh, and its read at last clears the listing.
 	Object.assign(repo.runs[0] as FakeRun, { updated: new Date(Date.now() + 1000).toISOString() });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: HEAD } });
+	await deliver("check_suite", { action: "completed", check_suite: github.suite(HEAD) });
 	await alarm(REPO);
 	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
 	expect(await pending(REPO)).toBe(false);
@@ -455,7 +455,7 @@ const queue = <T>(op: (reads: Reads) => T) =>
 test("an attempt GitHub cannot answer for is given up with what the run that named it said, else with nothing known", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
-	repo.runs.push(run(7200), { ...run(7201), branch: "main" });
+	repo.runs.push(run(7200), { ...run(7201), branch: "main", event: "schedule" });
 	github.down = "/actions/runs/72";
 	await enqueue(REPO, [
 		{ kind: "run", id: 7200, attempt: 1 },
@@ -476,12 +476,35 @@ test("an attempt GitHub cannot answer for is given up with what the run that nam
 		{ run: 7200, branch: "", main: false },
 	]);
 	// Only the one known to be on the default branch holds a release.
-	expect(await queue((reads) => reads.holding().map((u) => u.run))).toEqual([7201]);
+	expect(await queue((reads) => reads.holding(REPO).map((u) => u.run))).toEqual([7201]);
 	// GitHub answers again, and the daily pass reads each, as it reports them changed.
 	github.down = null;
 	await enqueue(REPO, [{ kind: "reconcile", day: "2030-03-06" }]);
 	await alarm(REPO);
 	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+});
+
+test("a give-up stored as holding for its branch alone stops holding once its run is indexed as no nightly", async () => {
+	const repo = github.repos.get(REPO);
+	if (!repo) throw new Error("no repo");
+	repo.runs.push({ ...run(7210), branch: "main", event: "push" });
+	await enqueue(REPO, [{ kind: "run", id: 7210, attempt: 1 }]);
+	await alarm(REPO);
+	// As a Worker from before the trigger was kept gave both up: a later attempt of the indexed push, and an unread run.
+	await runInDurableObject(repository(REPO), (_, state) => {
+		for (const [run, attempt] of [
+			[7210, 2],
+			[7211, 1],
+		])
+			state.storage.sql.exec(
+				`INSERT INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, updated_at)
+				VALUES (?, ?, 'main', 'check', 1, 'GitHub failed: 502', ?, 'u')`,
+				run,
+				attempt,
+				Date.now(),
+			);
+	});
+	expect(await queue((reads) => reads.holding(REPO).map((u) => u.run))).toEqual([7211]);
 });
 
 test("a retry of a given-up attempt that fails again is given up at once, and a cleared one stays quiet until GitHub reports it changed", async () => {
@@ -507,7 +530,7 @@ test("a retry of a given-up attempt that fails again is given up at once, and a 
 	expect(await queue((reads) => reads.clear(7300, 1))).toBe(true);
 	expect(await queue((reads) => reads.clear(7300, 1))).toBe(false);
 	expect(await pending(REPO)).toBe(false);
-	expect(await queue((reads) => reads.holding())).toEqual([]);
+	expect(await queue((reads) => reads.holding(REPO))).toEqual([]);
 	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
 	github.down = null;
 	const calls = () => github.log.filter((call) => call.path.endsWith("/actions/runs/7300/attempts/1")).length;
@@ -629,13 +652,13 @@ test.each(["fails", "times out"] as const)(
 test("a retry cleared while its read is under way records no failure", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
-	repo.runs.push({ ...run(7700), branch: "main" });
+	repo.runs.push({ ...run(7700), branch: "main", event: "schedule" });
 	github.down = "/actions/runs/7700/attempts/1/jobs";
 	await enqueue(REPO, [{ kind: "run", id: 7700, attempt: 1 }]);
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await queue((reads) => reads.holding())).toHaveLength(1);
+	expect(await queue((reads) => reads.holding(REPO))).toHaveLength(1);
 	expect(await queue((reads) => reads.retry(7700, 1))).toBe(true);
 	// Cleared once GitHub has the retry's jobs request, which then fails as every one has.
 	github.beforeRequest = async (_, path) => {
@@ -647,7 +670,7 @@ test("a retry cleared while its read is under way records no failure", async () 
 	expect(github.beforeRequest).toBeNull();
 	expect(await flagged()).toBeNull();
 	expect(await pending(REPO)).toBe(false);
-	expect(await queue((reads) => reads.holding())).toEqual([]);
+	expect(await queue((reads) => reads.holding(REPO))).toEqual([]);
 });
 
 /**
@@ -692,7 +715,7 @@ test("a queue from before the give-up gains its columns, and a default-branch at
 	});
 
 	// An attempt on the default branch and one off it, each given up.
-	repo.runs.push({ ...run(7800), branch: "main" }, run(7801));
+	repo.runs.push({ ...run(7800), branch: "main", event: "schedule" }, run(7801));
 	github.down = "/attempts/1/jobs";
 	await enqueue(REPO, [
 		{ kind: "run", id: 7800, attempt: 1 },
@@ -768,7 +791,7 @@ test("a retry keeps what was learnt of the attempt, and is given up with it when
 test("a given-up attempt is held as of the default branch now", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
-	repo.runs.push({ ...run(7910), branch: "next" });
+	repo.runs.push({ ...run(7910), branch: "next", event: "schedule" });
 	github.down = "/actions/runs/7910/attempts/1/jobs";
 	await enqueue(REPO, [{ kind: "run", id: 7910, attempt: 1 }]);
 	await alarm(REPO);
@@ -783,13 +806,13 @@ test("a given-up attempt is held as of the default branch now", async () => {
 test("a parked attempt that code from before the give-up enqueued is read again", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
-	repo.runs.push({ ...run(7920), branch: "main" });
+	repo.runs.push({ ...run(7920), branch: "main", event: "schedule" });
 	github.down = "/actions/runs/7920/attempts/1/jobs";
 	await enqueue(REPO, [{ kind: "run", id: 7920, attempt: 1 }]);
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await queue((reads) => reads.holding())).toHaveLength(1);
+	expect(await queue((reads) => reads.holding(REPO))).toHaveLength(1);
 	expect(await queue((reads) => reads.due())).toBeNull();
 
 	// The code before it takes the run's webhook, which bumps the version and leaves the row parked, a year out.
@@ -880,7 +903,7 @@ test("a read's day of failures counts only GitHub's server errors in a row", asy
 test("a read given up on its attempt's request uses the latest of what it was told of the attempt, and a run only indexed is told by its row", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
-	repo.runs.push({ ...run(7970), branch: "main", status: "in_progress", conclusion: null });
+	repo.runs.push({ ...run(7970), branch: "main", event: "schedule", status: "in_progress", conclusion: null });
 	// Its jobs fail while it runs, which is what that failure learnt of it.
 	github.down = "/actions/runs/7970/attempts/1/jobs";
 	await enqueue(REPO, [{ kind: "run", id: 7970, attempt: 1 }]);
@@ -896,7 +919,7 @@ test("a read given up on its attempt's request uses the latest of what it was to
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
 	expect(await queue((reads) => reads.given().get("7970:1"))).toEqual(known.seen);
-	expect(await queue((reads) => reads.holding().map((u) => u.run))).toEqual([7970]);
+	expect(await queue((reads) => reads.holding(REPO).map((u) => u.run))).toEqual([7970]);
 
 	// A run indexed while it ran, which has left the listing, is read again with the branch its row holds.
 	github.down = null;
@@ -910,7 +933,10 @@ test("a read given up on its attempt's request uses the latest of what it was to
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await queue((reads) => reads.holding().map((u) => u.run))).toContain(7971);
+	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([
+		{ run: 7971, branch: "main", main: false },
+		{ run: 7970, main: true },
+	]);
 });
 
 test("a fork's pull request run on a branch named main, indexed while it ran, is no default-branch attempt when given up", async () => {
@@ -928,6 +954,6 @@ test("a fork's pull request run on a branch named main, indexed while it ran, is
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
 	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 7980, main: false }]);
-	expect(await queue((reads) => reads.holding())).toEqual([]);
+	expect(await queue((reads) => reads.holding(REPO))).toEqual([]);
 	expect(await pending(REPO)).toBe(false);
 });

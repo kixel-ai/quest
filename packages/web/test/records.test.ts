@@ -309,6 +309,7 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 			size: "XL",
 			picked: { harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 			arm: null,
+			cohort: null,
 			passed: [{ harness: "claude", model: "claude-fable-5-2", effort: "high", reason: "limited" }],
 		},
 	});
@@ -328,12 +329,13 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 	const picked = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 	const passed = { ...picked, reason: "limited" };
 	for (const [routing, error] of [
-		[{ size: "M", picked, arm: null, passed: [passed] }, "the routing passes over the entry it ran"],
+		[{ size: "M", picked, arm: null, cohort: null, passed: [passed] }, "the routing passes over the entry it ran"],
 		[
 			{
 				size: "M",
 				picked,
 				arm: null,
+				cohort: null,
 				passed: [
 					{ ...passed, model: "x" },
 					{ ...passed, model: "x" },
@@ -341,11 +343,16 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 			},
 			"the routing passes over an entry twice",
 		],
-		[{ size: "M", picked, arm: null, passed: [{ ...passed, model: "x", reason: "bored" }] }, "a passed entry's reason"],
-		[{ size: "M", picked, arm: "C", passed: [] }, "the routing's arm"],
-		[{ size: "XXL", picked, arm: null, passed: [] }, "the routing's size"],
 		[
-			{ size: "M", picked: { ...picked, seat: "pick" }, arm: null, passed: [] },
+			{ size: "M", picked, arm: null, cohort: null, passed: [{ ...passed, model: "x", reason: "bored" }] },
+			"a passed entry's reason",
+		],
+		[{ size: "M", picked, arm: "C", cohort: "c", passed: [] }, "the routing's arm"],
+		[{ size: "XXXL", picked, arm: null, cohort: null, passed: [] }, "the routing's size"],
+		[{ size: "M", picked, arm: "A", cohort: null, passed: [] }, "the routing's arm and cohort go together"],
+		[{ size: "M", picked, arm: null, passed: [] }, "the routing's cohort"],
+		[
+			{ size: "M", picked: { ...picked, seat: "pick" }, arm: null, cohort: null, passed: [] },
 			"the routed entry has an unknown field seat",
 		],
 	] as const) {
@@ -881,7 +888,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await settle();
 	expect(await sql("SELECT id, attempt, runner_ms, conclusion FROM runs")).toEqual([
@@ -909,7 +916,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(903) },
+		check_suite: github.suite(github.runSha(903)),
 	});
 	await settle();
 	expect(await sql("SELECT number FROM run_pulls WHERE id = 903")).toEqual([]);
@@ -984,7 +991,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: "3".repeat(40) },
+		check_suite: github.suite("3".repeat(40)),
 	});
 	await settle();
 	expect(await sql("SELECT id, attempt, runner_ms FROM runs WHERE id = 902")).toEqual([
@@ -1267,7 +1274,7 @@ async function suiteDone(id: number): Promise<void> {
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(id) },
+		check_suite: github.suite(github.runSha(id)),
 	});
 	await settle();
 }
@@ -1338,7 +1345,7 @@ test("a run first seen at a rerun has its earlier attempts read, each charged to
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: "d".repeat(40) },
+		check_suite: github.suite("d".repeat(40)),
 	});
 	await settle();
 	expect(await sql("SELECT attempt, runner_ms FROM runs WHERE id = 911 ORDER BY attempt")).toEqual([
@@ -1618,7 +1625,7 @@ test("one command rebuilds every dropped view to the same rows and the same fact
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await settle();
 	await send(alice, { records: [session("s1", { pulls: [3] }), session("s2", { pulls: [2, 3] })], breakages: [] });

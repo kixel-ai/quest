@@ -18,6 +18,8 @@ import type { Pull } from "./usage";
 export interface Cause {
 	number: number;
 	found: Finder | null;
+	/** The reviewer a `reviewer` finder names, as `found by reviewer Pullfrog`; null for a bare one or another finder. */
+	reviewer: string | null;
 	/** The ID of the incident the fix closes, as `quest records incident` reported it. */
 	incident: string | null;
 }
@@ -32,8 +34,9 @@ export interface Line extends Cause {
  * Each line of `body`'s `## Caused by` section naming a culprit of `repository`: each bullet that opens with
  * `[owner/repo#N](url) - why`. A link anywhere else on a line, as context or a "fixed by" aside, names no culprit.
  * A line may end with a parenthesis of any of three parts, in order, as
- * `(found by customer; replaces <PR URL>; incident <id>)`: who found it, an article allowed, the closed fix of
- * `repository` it redoes, as its URL or a Markdown link to it, and the incident the fix closes.
+ * `(found by reviewer Pullfrog; replaces <PR URL>; incident <id>)`: who found it, an article allowed and a reviewer
+ * named after `reviewer`, the closed fix of `repository` it redoes, as its URL or a Markdown link to it, and the
+ * incident the fix closes.
  */
 export function causeLines(body: string, repository: Repository): Line[] {
 	const heading = /^## Caused by[ \t]*\r?$/m.exec(body);
@@ -47,7 +50,7 @@ export function causeLines(body: string, repository: Repository): Line[] {
 		"gim",
 	);
 	const tail = new RegExp(
-		`\\((?:found by (?:an? |the )?(${FINDERS.join("|")})(?:; |(?=\\))))?(?:replaces ([^;\\r\\n]+?)(?:; |(?=\\))))?(?:incident ([^\\r\\n]+?))?\\)\\s*$`,
+		`\\((?:found by (?:an? |the )?(${FINDERS.join("|")})(?: ([^;()\\r\\n]+?))?(?:; |(?=\\))))?(?:replaces ([^;\\r\\n]+?)(?:; |(?=\\))))?(?:incident ([^\\r\\n]+?))?\\)\\s*$`,
 		"i",
 	);
 	// An unreadable replacement names none, keeping the line's other parts.
@@ -55,11 +58,15 @@ export function causeLines(body: string, repository: Repository): Line[] {
 	return [...section.matchAll(culprit)]
 		.filter((match) => match[1] === match[2])
 		.map((match) => {
-			const [, by, replaced, named] = tail.exec(match[0]) ?? [];
+			let parts = tail.exec(match[0]) ?? [];
+			// Only a reviewer is named; another finder with words after it is no parenthesis this reads.
+			if (parts[2] !== undefined && parts[1]?.toLowerCase() !== "reviewer") parts = [];
+			const [, by, name, replaced, named] = parts;
 			const replaces = replacement.exec(replaced?.trim() ?? "")?.[1];
 			return {
 				number: Number(match[1]),
 				found: (by?.toLowerCase() as Finder | undefined) ?? null,
+				reviewer: name?.trim() || null,
 				incident: named?.trim() || null,
 				replaces: replaces === undefined ? null : Number(replaces),
 			};
@@ -72,9 +79,9 @@ export function causeLines(body: string, repository: Repository): Line[] {
  */
 export function culprits(body: string, repository: Repository): Cause[] {
 	const found = new Map<string, Cause>();
-	for (const { number, found: by, incident } of causeLines(body, repository)) {
+	for (const { number, found: by, reviewer, incident } of causeLines(body, repository)) {
 		const id = JSON.stringify([number, incident]);
-		if (!found.has(id)) found.set(id, { number, found: by, incident });
+		if (!found.has(id)) found.set(id, { number, found: by, reviewer, incident });
 	}
 	// A line naming an incident records its culprit's breakage, so the culprit's line naming none would count it twice.
 	const named = new Set([...found.values()].filter((c) => c.incident !== null).map((c) => c.number));

@@ -967,14 +967,14 @@ function TranscriptSetting(props: { setting: transcripts.Setting; date: (at: num
 			<p>
 				{since === null ? (
 					<>
-						Off. <code>quest login</code> asks whether to store each of your sessions' full transcripts here; answering
-						yes on any host turns it on.
+						Off. <code>quest login --transcripts</code> asks to store each of your sessions' full transcripts here;
+						opting in on any host turns it on.
 					</>
 				) : (
 					<>
 						On since {props.date(since)}: Kixel Quest stores the full transcript of each of your sessions, sub-agents
-						included, that any of your hosts uploads. <code>quest</code> uploads them from each host you answered yes on
-						at <code>quest login</code>.
+						included, that any of your hosts uploads. <code>quest</code> uploads them from each host that opted in;
+						<code>quest setup --no-transcripts</code> stops a host's uploads.
 					</>
 				)}
 			</p>

@@ -545,6 +545,8 @@ CREATE TABLE IF NOT EXISTS runs (
 	-- Its jobs, as [{ name, runner, labels, started, completed, conclusion }].
 	jobs TEXT NOT NULL,
 	workflow_id INTEGER,
+	-- Its check suite, the same for every attempt; null for a row derived before it was kept, until a read or rebuild.
+	check_suite_id INTEGER,
 	PRIMARY KEY (repository_id, id, attempt)
 );
 CREATE INDEX IF NOT EXISTS runs_head ON runs (repository_id, head_sha);
@@ -933,7 +935,7 @@ CREATE TABLE IF NOT EXISTS run_reads (
 );
 -- The run attempts whose reads were given up after failing for a day, each until a read of it succeeds or a maintainer
 -- clears it: why, what it was on GitHub when last seen (\`status\`, \`conclusion\`, \`updated_at\`),
--- and whether it was on the default branch, which holds a release (\`main\`).
+-- its triggering event, and whether it held releases when given up (\`main\`).
 CREATE TABLE IF NOT EXISTS run_unread (
 	run_id INTEGER NOT NULL,
 	attempt INTEGER NOT NULL,
@@ -945,6 +947,7 @@ CREATE TABLE IF NOT EXISTS run_unread (
 	status TEXT,
 	conclusion TEXT,
 	updated_at TEXT NOT NULL,
+	event TEXT,
 	-- A maintainer cleared it: it holds nothing and is not listed, but is kept so the daily pass leaves it be.
 	cleared INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (run_id, attempt)
@@ -966,6 +969,8 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	["review_rounds", "notes", "TEXT"],
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
+	// A run's check suite, which an Actions suite's read looks up to tell a known push run from a nightly's rerun.
+	["runs", "check_suite_id", "INTEGER"],
 ];
 
 /**
@@ -1062,6 +1067,8 @@ export function open(storage: DurableObjectStorage): boolean {
 	);
 	for (const [column, type] of RUN_READS_ADDED)
 		if (!have.has(column)) storage.sql.exec(`ALTER TABLE run_reads ADD COLUMN ${column} ${type}`);
+	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'event'").toArray().length === 0)
+		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN event TEXT");
 	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
 	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }

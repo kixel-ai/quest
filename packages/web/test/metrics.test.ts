@@ -52,7 +52,7 @@ async function suiteDone(id: number): Promise<void> {
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(id) },
+		check_suite: github.suite(github.runSha(id)),
 	});
 	await alarm(EXAMPLE);
 }
@@ -624,7 +624,7 @@ test("an attempt whose long benchmark names, shared by many measures, would bind
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await alarm(EXAMPLE);
 	expect(await indexed("SELECT run_id, points, error FROM metric_runs")).toEqual([
@@ -644,7 +644,7 @@ test("an attempt with an artifact per job of a wide matrix is read whole", async
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await alarm(EXAMPLE);
 	expect(await indexed("SELECT count(DISTINCT artifact) AS n FROM metric_points")).toEqual([{ n: MATRIX }]);
@@ -662,7 +662,7 @@ test("an attempt with a JUnit artifact per job of a wide matrix is read whole", 
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await alarm(EXAMPLE);
 	expect(await indexed("SELECT count(*) AS n FROM test_passes")).toEqual([{ n: MATRIX }]);
@@ -683,7 +683,7 @@ test("an attempt whose JUnit file repeats a long suite name in every failing tes
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await alarm(EXAMPLE);
 	expect(await indexed("SELECT run_id, error FROM metric_runs")).toEqual([

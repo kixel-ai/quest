@@ -5,7 +5,7 @@
 [repo]
 # What every task reads without a path of its own: the dev shell (flake, its lock, and the Nix it imports), the dependencies, and the
 # runtime's config. A change to this manifest runs every task too.
-invalidate_all = ["flake.nix", "flake.lock", "nix/", "package.json", "bun.lock", "bunfig.toml"]
+invalidate_all = ["flake.nix", "flake.lock", "nix/", "package.json", "bun.lock", "bunfig.toml", "packages/web/bunfig.toml"]
 
 # Read-only checks, never treefmt, whose Prettier writes: a task must not rewrite the files the tasks beside it read.
 [tasks.format]

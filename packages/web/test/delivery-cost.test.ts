@@ -250,7 +250,10 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 	github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
 	await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
 	await deliver("status", { sha: head, state: "success" });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: head } });
+	await deliver("check_suite", {
+		action: "completed",
+		check_suite: { id: 100, head_sha: head, head_branch: "widget-1", app: { slug: "github-actions" } },
+	});
 	await settle();
 	expect(probes(before)).toHaveLength(2);
 	const indexed = (await rows()).results;
