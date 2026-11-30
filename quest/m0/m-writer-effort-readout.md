@@ -6,7 +6,7 @@ Use the `m-writer-effort` cohort's 7-day escapes to choose M's default Opus effo
 
 ## Plan
 
-- Run `quest usage --json --since <date>` from the start of cohort enrollment for every repository that enrolled quests, including all hosts with session spend. Pool `arms` rows for `m-writer-effort`, M, arm A (high) and B (medium). Sum `escaped` and `judged`, the first-round finding counts and their PR counts, and `mergedSpend.cost` and `mergedSpend.pulls` before taking rates and means. Report the two denominators for escapes and cost and call out missing or incomplete session spend.
+- Run `quest usage --json --since 2026-11-29` for every repository that enrolled quests. That date precedes enrollment. Include all hosts with session spend and pool `arms` rows for `m-writer-effort` by arm A (high) and B (medium) across all reported sizes, since an enrolled M PR can be resized. Sum `escaped` and `judged`, the first-round finding counts and their PR counts, and `mergedSpend.cost` and `mergedSpend.pulls` before taking rates and means. Report both denominators and call out missing hosts or incomplete session spend.
 - Read out at about 685 `judged` PRs per arm, the planned sample for detecting a rise from 10% to 15%. Show the uncertainty on the difference in escape rates. Recommend medium if the data rule out a rise of 5 percentage points and it saves money. Recommend high if the data show an unacceptable rise or remain inconclusive.
 - Take the effort choice to the maintainer with the readout, then remove the cohort and set M's first writer to the selected effort. Keep historical records readable.
 

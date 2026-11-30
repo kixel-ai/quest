@@ -253,19 +253,26 @@ describe("escapes", () => {
 		body,
 	});
 	const culprit = pull(1, "merged", -1, 0);
-	const judged = (pulls: Pull[], now: number) => escapes([culprit, ...pulls], repository, day(-10), day(now)).get(1);
+	const judged = (pulls: Pull[], now: number) =>
+		escapes(
+			[culprit, ...pulls],
+			repository,
+			day(-10),
+			day(now),
+			new Set(pulls.filter((each) => each.state === "open").map((each) => each.number)),
+		).get(1);
 
 	test("counts a fix still open by its opening, within each window", () => {
 		expect(judged([pull(2, "open", 6, null, fix(1))], 7)).toEqual({ 7: true, 28: null });
 		expect(judged([pull(2, "open", 8, null, fix(1))], 28)).toEqual({ 7: false, 28: true });
 		// A PR merged fewer than a window's days ago has no result for it, nor does an unmerged one.
 		expect(judged([pull(2, "open", 1, null, fix(1))], 6)).toEqual({ 7: null, 28: null });
-		expect(escapes([pull(3, "open", 0, null)], repository, day(-10), day(30)).get(3)).toEqual({
+		expect(escapes([pull(3, "open", 0, null)], repository, day(-10), day(30), new Set()).get(3)).toEqual({
 			7: null,
 			28: null,
 		});
 		// Merged before the listing starts, its fixes may predate it, so it is not judged.
-		expect(escapes([culprit], repository, day(1), day(30)).get(1)).toEqual({ 7: null, 28: null });
+		expect(escapes([culprit], repository, day(1), day(30), new Set()).get(1)).toEqual({ 7: null, 28: null });
 		// A fix opened before its culprit merged, such as a stacked PR, found no escape.
 		expect(judged([pull(2, "merged", -1, 3, fix(1))], 30)).toEqual({ 7: false, 28: false });
 	});
@@ -1015,6 +1022,10 @@ describe("usage", () => {
 			// A transferred repository: GitHub redirects its former name to the current one.
 			if (url.pathname === "/repos/old/proj") return json({ owner: { login: "Acme" }, name: "proj" });
 			if (url.pathname === "/repos/acme/proj/pulls") return json(pulls);
+			if (url.pathname === "/repos/acme/proj/collaborators/writer/permission")
+				return json({ permission: "write" });
+			if (url.pathname === "/repos/acme/proj/collaborators/reader/permission")
+				return json({ permission: "read" });
 			if (url.pathname === "/repos/acme/proj/pulls/2")
 				return json(
 					pr(2, "old/b", body2, "2026-10-19T00:00:00Z", {
@@ -1685,7 +1696,7 @@ describe("usage", () => {
 		);
 		expect(text).toContain("Writer A/B by size, cohort, and arm:\n");
 		expect(text).toContain(
-			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00;",
+			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n",
 		);
 	});
 
@@ -1718,25 +1729,35 @@ describe("usage", () => {
 		};
 		const cause = (...numbers: number[]) =>
 			`## Caused by\n\n${numbers.map((n) => `- [acme/proj#${n}](https://github.com/acme/proj/pull/${n}) - regression\n`).join("")}`;
-		const spent = (number: number, effort: string, cost: number) =>
+		const spent = (number: number, effort: string, cost: number, day = 6) =>
 			exported(`00000000-aaaa-bbbb-cccc-0000000000${number}`, "claude-opus-5-5", effort, cost, {
-				branches: [{ name: `quest/m0/arm-${number}`, first: at(6), last: at(6) }],
+				branches: [{ name: `quest/m0/arm-${number}`, first: at(day), last: at(day) }],
+				start: at(day),
+				end: at(day),
 				cwd: `/arm-${number}`,
 			});
+		const open = (login: string) => ({
+			state: "open",
+			merged_at: null,
+			closed_at: null,
+			user: { login, type: "User" },
+			author_association: "MEMBER",
+		});
 		const { root, deps, sessions } = setup({
 			pulls: [
 				armed(40, "A", 7),
 				armed(41, "B", 7),
 				armed(42, "B", 18),
 				armed(43, "B", 7),
-				// A shared fix opened too late to be a 7-day escape. Only its share is charged to #40.
-				pr(44, "quest/m0/arm-44", cause(40, 10), at(15), { merged_at: at(16), closed_at: at(16) }),
-				// This fix counts as an escape while still open. It has no merged fix cost yet.
-				pr(45, "fix/open", cause(41), at(12), { state: "open", merged_at: null, closed_at: null }),
+				// Share with #2 outside the window. #99 is a mistyped link and gets no share.
+				pr(44, "quest/m0/arm-44", cause(40, 2, 99), at(15), { merged_at: at(16), closed_at: at(16) }),
+				// An open fix counts as an escape only when its author can push.
+				pr(45, "fix/open", cause(41), at(12), open("writer")),
 				// A later merged fix with no session coverage leaves #41's cost a lower bound.
-				pr(46, "fix/unpriced", cause(41), at(14), { merged_at: at(16), closed_at: at(16) }),
+				pr(46, "fix/unpriced", cause(41), at(15), { merged_at: at(16), closed_at: at(16) }),
+				pr(47, "fix/untrusted", cause(43), at(12), open("reader")),
 			],
-			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6)],
+			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6, 15)],
 		});
 		const base = deps(sessions);
 		const atReadout = { ...base, github: () => ({ ...base.github(), now: () => Date.parse(at(20)) }) };
