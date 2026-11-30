@@ -387,9 +387,15 @@ test("while GitHub cannot say, the membership last read stands for a bounded tim
 	const unknown = await ask("moq-dev/closed", token("member"));
 	expect(unknown.status).toBe(503);
 	expect(unknown.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	const visitor = browser("member");
+	const page = await visitor.fetch("/");
+	expect(page.status).toBe(503);
+	expect(page.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	expect(page.headers.get("Set-Cookie")).toBeNull();
 	// GitHub answering again restores it.
 	github.installationsDown = false;
 	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + auth.ACCESS_RETRY + 2);
+	expect((await visitor.fetch("/")).status).toBe(200);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
 });
 

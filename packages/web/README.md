@@ -154,6 +154,12 @@ Worker and applying D1 migrations.
 
    A skew finding or incompatible surface blocks the handoff. Repeat the
    verification if production or the tip of `main` changes before dispatch.
+
+   In the serving checkout's `src/tokens.ts`, trace `Tokens.fresh` through
+   the membership reader to the `org_memberships` update. An older access
+   refresh has the same RPC signature. If the serving class lacks
+   `reviewMembership`, keep the optional binding and the catch that turns an
+   RPC rejection into a retryable 503 for the review uploader.
 3. Set `DEPLOY_BASELINE_VERSION` and `DEPLOY_BASELINE_COMMIT` in the public
    repository's protected `production` environment to the verified Cloudflare
    version ID and full public commit SHA. Dispatch `deploy.yml` on `main`.
@@ -167,6 +173,10 @@ Worker and applying D1 migrations.
    can open the factory. Clear the baseline environment variables and set
    the repository variable `QUEST_DEPLOY_ENABLED=true` for subsequent pushes.
 
-After the first deploy, rerun `quest review` on any open PR whose existing
-review still needs to govern unattended merges. Earlier reviews remain in
-telemetry.
+5. Before rerunning reviews, verify that every live version serves
+   `Tokens.reviewMembership`. For a version without the RPC, wait until it
+   has stopped serving for at least an hour and Durable Object analytics
+   show no invocations for that version in the last 15 minutes. These are
+   the live-version checks in [the deploy script](scripts/deploy.ts). Then
+   rerun `quest review` on any open PR whose existing review still needs to
+   govern unattended merges. Earlier reviews remain in telemetry.
