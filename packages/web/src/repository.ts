@@ -139,11 +139,17 @@ interface Marks {
 /** The version of the newest mark in `marks` that is more than CI progress. */
 const activityOf = (marks: Marks) => marks.activity ?? marks.version;
 
-/** When a mark was made, and the triggers it came from, so a re-mark is charged to them. */
-interface Source {
-	at: number;
-	triggers: readonly string[];
-}
+/** When each trigger last marked something, so a re-mark is charged to every one that came since a read began. */
+type Stamps = Record<string, number>;
+
+/** The time of the newest mark in `stamps`, or 0. */
+const latest = (stamps: Stamps | undefined) => Math.max(0, ...Object.values(stamps ?? {}));
+
+/** `stamps` with each of `triggers` marking at `at`. */
+const stamp = (stamps: Stamps | undefined, triggers: readonly string[], at: number): Stamps => ({
+	...stamps,
+	...Object.fromEntries(triggers.map((trigger) => [trigger, at])),
+});
 
 /** The units of work a mark asks for. */
 function markKeys(marks: Partial<Marks>): string[] {
@@ -474,15 +480,15 @@ export class Repository extends DurableObject<Env> {
 	 * When `#mark` last marked every status, each pull request whole, and each one's status, so a row a read first
 	 * inserts is marked too, and a read does not clear a mark that matched an older head.
 	 */
-	#markedAll: Source = { at: 0, triggers: [] };
-	#marked = new Map<number, Source>();
-	#statusMarked = new Map<number, Source>();
+	#markedAll: Stamps = {};
+	#marked = new Map<number, Stamps>();
+	#statusMarked = new Map<number, Stamps>();
 	/**
 	 * When a push last moved each base branch, and a check or status last came for each commit, which marks the PRs on
 	 * that base or at that head, even one whose row a read has yet to write. Each op drops those older than itself.
 	 */
-	#moved = new Map<string, Source>();
-	#checked = new Map<string, Source>();
+	#moved = new Map<string, Stamps>();
+	#checked = new Map<string, Stamps>();
 	/**
 	 * The repository's log in the raw store, which the index's operations append its closed pull requests to, and the
 	 * batches of run reads its runs, each through a writer of its own: neither decides anything from the other's rows.
@@ -646,26 +652,31 @@ export class Repository extends DurableObject<Env> {
 	 * when none has since this object started.
 	 */
 	#lastMark(number: number, base: string, head: string): number | null {
-		const at = Math.max(...this.#sources(number, base, head).map((source) => source.at));
+		const at = Math.max(...this.#sources(number, base, head).map(latest));
 		return at === 0 ? null : at;
 	}
 
 	/** The marks `#lastMark` weighs for `number` at `base` and `head`. */
-	#sources(number: number, base: string, head: string): Source[] {
+	#sources(number: number, base: string, head: string): Stamps[] {
 		return [
 			this.#markedAll,
 			this.#marked.get(number),
 			this.#statusMarked.get(number),
 			this.#moved.get(base),
 			this.#checked.get(head),
-		].filter((source) => source !== undefined);
+		].filter((stamps) => stamps !== undefined);
 	}
 
 	/** Drops the marks made before an op began, which no read in it or after can predate. */
 	#forget(): void {
 		const began = this.#tick();
-		const all: Map<unknown, Source>[] = [this.#marked, this.#statusMarked, this.#moved, this.#checked];
-		for (const marks of all) for (const [key, { at }] of marks) if (at < began) marks.delete(key);
+		const all: Map<unknown, Stamps>[] = [this.#marked, this.#statusMarked, this.#moved, this.#checked];
+		for (const marks of all)
+			for (const [key, stamps] of marks) {
+				const kept = Object.entries(stamps).filter(([, at]) => at >= began);
+				if (kept.length === 0) marks.delete(key);
+				else marks.set(key, Object.fromEntries(kept));
+			}
 	}
 
 	/** Runs `op` after every operation before it, charging its GitHub requests to `caller`. */
@@ -907,7 +918,7 @@ export class Repository extends DurableObject<Env> {
 		if (!info) return;
 		const at = this.#tick();
 		// Remembered before the rows are found, as `#ask` does, so a read writing a row meanwhile still sees the mark.
-		this.#checked.set(commit, { at, triggers: [webhookTrigger({ commit })] });
+		this.#checked.set(commit, stamp(this.#checked.get(commit), [webhookTrigger({ commit })], at));
 		const { results } = await this.#db
 			.prepare("UPDATE pulls SET marked_at = ? WHERE repository_id = ? AND head_sha = ? RETURNING number")
 			.bind(at, info.id, commit)
@@ -1002,7 +1013,7 @@ export class Repository extends DurableObject<Env> {
 			["head_sha", commit, this.#checked],
 		] as const) {
 			if (key === undefined) continue;
-			at.set(key, { at: this.#tick(), triggers: [trigger] });
+			at.set(key, stamp(at.get(key), [trigger], this.#tick()));
 			const where =
 				column === "base"
 					? "base = ?2"
@@ -2449,17 +2460,18 @@ export class Repository extends DurableObject<Env> {
 	async #mark(marks: Partial<Marks>, progress = false, triggers: readonly string[] = ["index"]): Promise<void> {
 		// The statuses it says may have changed stop being served from the index until a read that begins after it.
 		const info = await this.ctx.storage.get<Info>("info");
+		// A re-mark naming no trigger still keeps its time.
+		const named = triggers.length > 0 ? triggers : ["index"];
 		if (info && (marks.all || marks.statuses)) {
-			this.#markedAll = { at: this.#tick(), triggers };
-			await this.#db
-				.prepare("UPDATE pulls SET marked_at = ? WHERE repository_id = ?")
-				.bind(this.#markedAll.at, info.id)
-				.run();
+			const at = this.#tick();
+			this.#markedAll = stamp(this.#markedAll, named, at);
+			await this.#db.prepare("UPDATE pulls SET marked_at = ? WHERE repository_id = ?").bind(at, info.id).run();
 		} else if (info && (marks.pulls?.length || marks.checked?.length)) {
 			const at = this.#tick();
 			// A status mark is remembered by the commit or base it came for, so a read can tell it from other activity.
-			for (const number of marks.pulls ?? []) this.#marked.set(number, { at, triggers });
-			for (const number of marks.checked ?? []) this.#statusMarked.set(number, { at, triggers });
+			for (const number of marks.pulls ?? []) this.#marked.set(number, stamp(this.#marked.get(number), named, at));
+			for (const number of marks.checked ?? [])
+				this.#statusMarked.set(number, stamp(this.#statusMarked.get(number), named, at));
 			await this.#db
 				.prepare(
 					"UPDATE pulls SET marked_at = ? WHERE repository_id = ? AND number IN (SELECT value FROM json_each(?))",
@@ -2755,7 +2767,7 @@ export class Repository extends DurableObject<Env> {
 			// One that moved on since it was listed is read whole.
 			const read = { pull, fetched: listedAt, checks, bases, statusOnly: !moved };
 			if ((checks || moved || (row !== undefined && marked(row))) && !(await this.#write(info, client, read)))
-				await this.#readPull(info, client, pull.number, { bases, probes: heads });
+				await this.#readPull(info, client, pull.number, { probes: heads });
 		}
 		// One that left the listing closed without its webhook, so it is read for its closed row.
 		for (const number of known.keys()) if (!open.has(number)) await this.#readPull(info, client, number);
@@ -2932,7 +2944,7 @@ export class Repository extends DurableObject<Env> {
 		const fetched = this.#tick();
 		const checks = await this.#checks(info, client, number, pull.head.sha, probes);
 		if (!(await this.#write(info, client, { pull, fetched, checks, bases, statusOnly: true })))
-			await this.#readPull(info, client, number, { bases, probes });
+			await this.#readPull(info, client, number, { probes });
 	}
 
 	/**
@@ -3112,16 +3124,16 @@ export class Repository extends DurableObject<Env> {
 				// Charged to the deliveries that marked it since.
 				const triggers = [
 					...new Set(
-						this.#sources(pull.number, pull.base.ref, pull.head.sha)
-							.filter((source) => source.at >= readAt)
-							.flatMap((source) => source.triggers),
+						this.#sources(pull.number, pull.base.ref, pull.head.sha).flatMap((stamps) =>
+							Object.keys(stamps).filter((trigger) => (stamps[trigger] ?? 0) >= readAt),
+						),
 					),
 				];
-				if (Math.max(this.#markedAll.at, this.#marked.get(pull.number)?.at ?? 0) >= readAt)
+				if (Math.max(latest(this.#markedAll), latest(this.#marked.get(pull.number))) >= readAt)
 					await this.#mark({ pulls: [pull.number] }, false, triggers);
 				// Only its base moving, or a check or status at its head, since, which its status alone shows; CI progress waits
 				// for the rest of its burst as it did when marked.
-				else await this.#mark({ checked: [pull.number] }, (this.#moved.get(pull.base.ref)?.at ?? 0) < readAt, triggers);
+				else await this.#mark({ checked: [pull.number] }, latest(this.#moved.get(pull.base.ref)) < readAt, triggers);
 			}
 			this.#changed = true;
 			if (checks) await this.ctx.storage.put(`checks:${pull.number}`, checks);

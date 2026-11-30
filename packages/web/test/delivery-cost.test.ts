@@ -386,18 +386,20 @@ test.each([
 	const head = await github.commit(REPO, old, { "race.txt": "two\n" }, "race two");
 	github.setPull(REPO, { number: 1, sha: head });
 	await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
-	// Once the pass has read the new head's status, a check on it fails and arrives before the row points to that head.
+	// Once the pass has read the new head's status, a check on it fails, and it and its suite finishing arrive before
+	// the row points to that head.
 	const raced = afterStatusRead(async () => {
 		github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
 		await object().changed({ commit: head });
+		await object().changed({ commit: head, heads: [head] });
 	});
 	await settle();
 	expect(raced()).toBe(true);
 	expect(await failing()).toBe(0);
-	// The write asks for a follow-up read, charged to the check that came.
+	// The write asks for a follow-up read, charged to both deliveries that came.
 	const left = await pendingMarks();
 	expect(left?.checked).toEqual([1]);
-	expect(Object.keys(left?.triggers?.["check:1"] ?? {})).toEqual(["check_run_or_status"]);
+	expect(Object.keys(left?.triggers?.["check:1"] ?? {}).sort()).toEqual(["check_run_or_status", "check_suite"]);
 	await settle();
 	expect(await failing()).toBe(1);
 	expect(await pendingMarks()).toBeUndefined();
