@@ -1130,6 +1130,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			[] as string[],
 		)
 		.option(
+			"--gate <command>",
+			"With --bump, the credential-free launcher that runs a target's landed .githooks/pre-push on its bump when the target's base requires no check: run in a checkout of the bump with `base` and `origin/<default branch>` at the default branch, with Git's pre-push arguments (origin and the target's URL) and the branch-update record on stdin; exit 0 passes, any other status fails, 124 for its runtime limit",
+		)
+		.option(
 			"--refuse-forks",
 			"On the own queue, eject each pick whose head is in a fork, or in a deleted repository, before pushing its build, so a fork's code never reaches a private queue runner",
 		)

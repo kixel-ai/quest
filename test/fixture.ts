@@ -393,3 +393,17 @@ export function signalled(dir: string, signals: NodeJS.Signals[], cleanup?: numb
 		log: () => (existsSync(paths.received) ? readFileSync(paths.received, "utf8").trim().split("\n") : []),
 	};
 }
+
+/** Resolves once a file `matches` accepts appears in `dir`. */
+export function eventFile(dir: string, matches: (name: string) => boolean): Promise<void> & { cancel: () => void } {
+	let watcher: ReturnType<typeof watch>;
+	const promise = new Promise<void>((done) => {
+		watcher = watch(dir, (_event, filename) => {
+			if (filename && matches(String(filename)) && existsSync(join(dir, String(filename)))) {
+				watcher.close();
+				done();
+			}
+		});
+	});
+	return Object.assign(promise, { cancel: () => watcher.close() });
+}

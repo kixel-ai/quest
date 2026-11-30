@@ -24,6 +24,6 @@ The shared launcher and CLI tasks landed in [the gate task PR](https://github.co
 
 ## Related
 
-- [Make kixel.quest's check, test, preview, and deploy loop 10x-100x faster](/quest/m0/fast-check/README.md) - cuts each task's uncached cost
+- [Speed up the Worker's check, test, preview, and deploy loop](/quest/m0/fast-check/README.md) - cuts each task's uncached cost
 - [Content-addressed task and test result cache](/quest/m0/task-cache.md) - shares passing task results across hosts
 - [Read quest.toml and drive host CI checks from it](/quest/m1/ci/contract.md) - later drives host CI runners directly from `quest.toml`
