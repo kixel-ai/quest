@@ -106,9 +106,9 @@ The Worker mints each key with `MBX_B2_KEY{_ID,}` (`mbx-public-mint`), a Worker 
 
 ## Production deployment
 
-Run `just deploy` from the workspace root only on the authorized deployment
-runner. The production GitHub Actions environment supplies
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
+Run `just deploy` from the workspace root only through the deploy workflow,
+which runs on a fresh GitHub-hosted runner. The production GitHub Actions
+environment supplies `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
 `CLOUDFLARE_D1_DATABASE_ID`, and `CLOUDFLARE_RAW_BUCKET`. Deployment reuses
 the existing Worker, D1 database, and R2 bucket. The checked-in Wrangler
 config supplies local resource placeholders.
