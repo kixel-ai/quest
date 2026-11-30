@@ -593,6 +593,7 @@ export async function replayPosts(env: Env): Promise<{ key: string }> {
 /** A readable repository and the person's current access to it. */
 export interface Found {
 	id: number;
+	installationId: number;
 	name: string;
 	level: number;
 }
@@ -603,7 +604,8 @@ export interface Found {
  */
 export async function readable(env: Env, githubId: number, names: string[]): Promise<Found[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT r.id, lower(r.owner || '/' || r.name) AS name, CASE WHEN ${holds(Access.maintain)} THEN ${Access.maintain}
+		`SELECT r.id, r.installation_id AS installationId, lower(r.owner || '/' || r.name) AS name,
+		CASE WHEN ${holds(Access.maintain)} THEN ${Access.maintain}
 			WHEN ${holds(Access.write)} THEN ${Access.write} ELSE ${Access.read} END AS level
 		FROM repositories r WHERE lower(r.owner || '/' || r.name) IN (SELECT value FROM json_each(?2)) AND ${VISIBLE}`,
 	)

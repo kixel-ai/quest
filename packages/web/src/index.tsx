@@ -127,6 +127,8 @@ app.post(
 			return c.json({ error: "Not UTF-8." }, 400);
 		}
 		const outcome = await reviewPosts.store(c.env, c.req.header("Authorization"), body, Date.now());
+		if (outcome.status === 503)
+			return c.json({ error: outcome.error }, 503, { "Retry-After": String(outcome.retryAfter) });
 		if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
 		return c.json({ runs: outcome.runs, outcomes: outcome.outcomes });
 	},

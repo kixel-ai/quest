@@ -594,9 +594,10 @@ export class FakeGitHub {
 		repo.get("/collaborators/:login/permission", (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const login = c.req.param("login");
+			if (this.down !== null && c.req.path.includes(this.down)) return this.#outage(c);
 			const pushes = r.writers === null || r.writers.has(login);
 			const permission = pushes && r.maintainers.has(login) ? "admin" : pushes ? "write" : "read";
-			return c.json({ permission, user: { login } });
+			return c.json({ permission, user: { login, id: this.users.get(login) } });
 		});
 		repo.post("/git/refs", async (c) => {
 			const r = this.#repo(c) as FakeRepo;

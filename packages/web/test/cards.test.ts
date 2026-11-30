@@ -2316,6 +2316,41 @@ async function review(runs: unknown[], outcomes: unknown[] = [], githubId = 1): 
 }
 
 describe("posted review rounds", () => {
+	test("only current repository writers' uploads govern, while organization members' runs are stored", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		await review([posted(head, base)]);
+		expect(await cards()).toEqual({ 1: head });
+
+		repo().writers = new Set();
+		vi.setSystemTime(Date.now() + 60_000);
+		const finding = { path: "widget-1.txt", start: 1, end: 1, severity: "medium", title: "Off by one" };
+		const run = posted(head, base, {
+			outcome: "findings open",
+			rounds: [seat({ round: 2, findings: [finding] })],
+		});
+		await review([run]);
+		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
+		expect(await cards()).toEqual({ 1: head });
+
+		repo().writers.add("alice");
+		vi.setSystemTime(Date.now() + 60_000);
+		const retry = { ...run, rounds: [seat({ round: 3, findings: [finding] })] };
+		github.down = "/collaborators/alice/permission";
+		const token = await issue(1, "retrying host", Date.now());
+		const unavailable = await SELF.fetch("https://kixel.quest/reviews", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ runs: [retry], outcomes: [] }),
+		});
+		expect(unavailable.status).toBe(503);
+		expect(unavailable.headers.get("Retry-After")).toBeTruthy();
+		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
+		github.down = null;
+		await review([retry]);
+		expect(await cards()).toEqual({});
+	});
+
 	test("of one post's runs on a head, the last sent counts, past the tenth", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });

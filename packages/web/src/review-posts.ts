@@ -1,10 +1,12 @@
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
-import { reread, Unknown } from "./auth";
+import { ACCESS_RETRY, reread, Unknown } from "./auth";
+import { installationClient } from "./installation";
 import * as raw from "./raw";
-import { bearer, check, derived, POSTS, readable } from "./records";
+import { bearer, check, derived, POSTS, type Found as RepositoryAccess, readable } from "./records";
 import { repository } from "./repos";
 import { type Context, findingId, KIND, outcomeRound, POST, roundId } from "./rounds";
+import { charged, Refused } from "./spend";
 import type { Query } from "./store";
 
 // `POST /reviews`: what `quest review` posts of each run and each finding's outcome, appended to the `posts` stream
@@ -13,13 +15,14 @@ import type { Query } from "./store";
 /** What became of a review post. */
 export type Outcome =
 	| { status: 200; runs: number; outcomes: number }
+	| { status: 503; error: string; retryAfter: number }
 	| { status: 400 | 401 | 404 | 409; error: string };
 
 /**
  * Stores a review post sent with `authorization`, whole or not at all: a malformed run or outcome, a repository the
  * sender cannot read here, a round another person posted, or an outcome for a finding that is not the sender's
- * refuses all of it, and while what the sender may do is unknown, it is asked again later. Whether the sender can push
- * is read from GitHub again for any run their last listing says they may push for, and is kept with the post.
+ * refuses all of it. Organization access admits the telemetry. Only the sender's current GitHub push access to each
+ * repository makes its runs governing, and that answer is kept with the post.
  */
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
 	const held = await bearer(env, authorization, now);
@@ -35,8 +38,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	if (upload.runs.length === 0 && upload.outcomes.length === 0) return done;
 	const names = [...new Set([...upload.runs, ...upload.outcomes].map((p) => p.repository))];
 	let found = await readable(env, sender, names);
-	// A writer's run can govern merges for as long as it stands, so one is stored only on a membership read as this post
-	// arrived, never one up to ACCESS_AGE old; when GitHub cannot say, it is asked again later (503), not stored.
+	// Refresh organization access before checking which runs may change the merge gate.
 	const ran = new Set(upload.runs.map((run) => run.repository));
 	const governing = found.filter((row) => row.level >= Access.write && ran.has(row.name));
 	if (governing.length > 0) {
@@ -56,10 +58,27 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const unread = names.filter((name) => !ids.has(name));
 	if (unread.length > 0)
 		return { status: 404, error: `Not indexed here, or not readable by its sender: ${unread.join(", ")}.` };
+	let writers: number[];
+	try {
+		writers = await pushAccess(
+			env,
+			sender,
+			found.filter((row) => row.level >= Access.write && ran.has(row.name)),
+			now,
+		);
+	} catch (error) {
+		// Settling an unknown answer as read-only would lose the intended governing review on a successful post.
+		console.warn("Cannot confirm a review uploader's repository push access:", error);
+		return {
+			status: 503,
+			error: "GitHub could not confirm the review uploader's push access. Try again shortly.",
+			retryAfter: error instanceof Refused ? error.retryAfter : ACCESS_RETRY / 1000,
+		};
+	}
 	const context: Context = {
 		sender,
 		repositories: Object.fromEntries(ids),
-		writers: found.filter((row) => row.level >= Access.write).map((row) => row.id),
+		writers,
 	};
 	const entry: raw.Entry = { kind: KIND, at: now, context, body };
 	const named = [...new Set(ids.values())];
@@ -83,6 +102,31 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	}
 	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)] });
 	return done;
+}
+
+/** The review's target repositories where the uploader can push, read fresh from their installations. */
+async function pushAccess(env: Env, sender: number, targets: RepositoryAccess[], now: number): Promise<number[]> {
+	if (targets.length === 0) return [];
+	const login = await env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
+		.bind(sender)
+		.first<string>("login");
+	if (login === null) throw new Error("the review uploader has no GitHub login");
+	return charged(env, { asker: sender }, async () => {
+		const writers: number[] = [];
+		for (const target of targets) {
+			const api = await installationClient(env, target.installationId, now);
+			const path = `/repos/${target.name}/collaborators/${encodeURIComponent(login)}/permission`;
+			const answer = await api.send("GET", path, undefined, [404]);
+			if (answer.status === 404) continue;
+			const { permission, user } = await answer.json<{ permission?: unknown; user?: { id?: unknown } }>();
+			if (permission === "read" || permission === "none") continue;
+			// A login may be reused between the membership lookup and this read. A grant must name the token's holder.
+			if ((permission !== "write" && permission !== "admin" && permission !== "maintain") || user?.id !== sender)
+				throw new Error("GitHub did not return the uploader's repository permission");
+			writers.push(target.id);
+		}
+		return writers;
+	});
 }
 
 /** A posted round or finding a conflict check found. */
