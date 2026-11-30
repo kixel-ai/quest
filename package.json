@@ -19,7 +19,7 @@
 		"bundle": "bun build packages/cli/src/bin.ts --target=bun --banner \"#!/usr/bin/env -S bun --no-env-file\" --outfile dist/quest.js",
 		"compile": "bun build packages/cli/src/bin.ts --compile --no-compile-autoload-dotenv --outfile dist/quest",
 		"quest": "bun packages/cli/src/bin.ts",
-		"check": "tsc && tsc -p packages/core/src/core && tsc -p packages/core/src/github && prettier --check .",
+		"check": "tsc && tsc -p packages/core/src/core && tsc -p packages/core/src/github && prettier --cache --check .",
 		"test": "bun scripts/test.ts",
 		"fix": "prettier --write ."
 	},

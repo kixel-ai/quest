@@ -1,4 +1,4 @@
-# Speed up kixel-ai/quest's check and test loop
+# [S] Speed up kixel-ai/quest's check and test loop
 
 ## Goal
 
@@ -21,7 +21,7 @@ Baseline measured 2026-11-28 on Linux:
 - `just check` (~3.9s sequential): `prettier --check .` 3,001ms; 3× `tsc` 412ms; `shellcheck` 199ms; `quest check` + examples 224ms; `zizmor`/`actionlint`/`nixfmt`/`shfmt` 77ms.
 - `just test` (~38.7s sequential): `bun run test` (vitest, 64 files) 28,255ms (`test/review.test.ts` 27.3s, `test/land.test.ts` 23.8s, `test/gate.test.ts` 9.3s, all other 61 files <= 6.0s); `lifecycle-check.sh dist/quest.js` 4,305ms; `bun run compile` 1,048ms; `lifecycle-check.sh dist/quest` 4,156ms; shell script tests 964ms.
 
-This epic completes once both children land and a clean measurement confirms the local and merge-queue check/test targets hold end to end.
+Both children have landed. Measured 2026-11-29 on a busy Linux host (load 9-18): `just check` or `just test` after a `quest/`-only edit takes 0.1-3s and a second run hits the task cache on every task, but a full uncached `just gate --all --no-cache` took 76s wall (`test` 76s, `lifecycle-bin` 61s, both gated behind the host's load; `test` alone took 32s on a quieter run). This epic completes once a measurement on an idle host confirms the ~6-10s full uncached target, or the remaining time is split or cut.
 
 ## Related
 

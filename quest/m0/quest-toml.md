@@ -20,9 +20,7 @@ Implementation notes:
 - Keep `just check` / `just ci` as a thin wrapper delegating to `quest run --tier gate`: forward `--all` to `quest run --tier gate --all`, preserve an explicit `<base>` argument verbatim as `--base <base>`, and when `<base>` is omitted and `GITHUB_BASE_REF` is set, translate it to `--base origin/$GITHUB_BASE_REF` (matching `scripts/check.ts`, since GitHub Actions sets `GITHUB_BASE_REF` to a bare branch name).
 - Verify a clean second `just check` hits the local task cache on every cacheable task, clean checkouts still regenerate `dist/` and types, `just check <base>` preserves explicit refs and `GITHUB_BASE_REF` forwards `origin/$GITHUB_BASE_REF`, and editing one file re-runs only the affected tasks.
 
-## Required
-
-- [Adopt the CLI gate tasks](/quest/m0/fast-check/quest-toml.md) - establishes the shared launcher and task manifest
+The shared launcher and CLI tasks landed in [the gate task PR](https://github.com/kixel-ai/quest/pull/1049). The monorepo already registers coarse Worker check and test tasks. This quest splits them into individually tracked tasks.
 
 ## Related
 

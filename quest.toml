@@ -1,5 +1,112 @@
-# The merge queue runs `just check` and `just test` on the self-hosted runner
-# (.github/workflows/queue-build.yml); this holds what runs elsewhere.
+# The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
+# check and test tasks. Each task lists every file it reads in `paths`, so an edit skips the tasks it cannot affect,
+# and a task that passed for the same files takes no time the next run.
+
+[repo]
+# What every task reads without a path of its own: the dev shell (flake, its lock, and the Nix it imports), the dependencies, and the
+# runtime's config. A change to this manifest runs every task too.
+invalidate_all = ["flake.nix", "flake.lock", "nix/", "package.json", "bun.lock", "bunfig.toml"]
+
+# Read-only checks, never treefmt, whose Prettier writes: a task must not rewrite the files the tasks beside it read.
+[tasks.format]
+tier = "gate"
+paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
+run = """
+bun run prettier --cache --check .
+# The working tree's files, as the task's cache hashes them: tracked and untracked, unignored, less those deleted unstaged.
+listed() {
+	git ls-files -z --cached --others --exclude-standard -- "$@" | while IFS= read -r -d '' file; do
+		if [[ -e $file ]]; then printf '%s\\0' "$file"; fi
+	done
+}
+listed '*.sh' .envrc | xargs -0 shfmt -d
+listed '*.nix' | xargs -0 nixfmt --check
+"""
+
+[tasks.tsc]
+tier = "gate"
+paths = ["packages/cli/", "packages/core/", "test/", "scripts/test.ts", "tsconfig.json"]
+run = "bun run tsc"
+
+# The Worker-safe readers, held to narrower types than the root project's.
+[tasks.tsc-core]
+tier = "gate"
+paths = ["packages/core/", "tsconfig.json"]
+run = "bun run tsc -p packages/core/src/core"
+
+[tasks.tsc-github]
+tier = "gate"
+paths = ["packages/core/", "tsconfig.json"]
+run = "bun run tsc -p packages/core/src/github"
+
+# This checkout's quest tree and the example's, checked with this checkout's CLI. `quest check` also reads root files,
+# such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
+[tasks.quest-check]
+tier = "gate"
+run = """
+bun run --silent quest check
+bun run --silent quest --root examples/export check
+"""
+
+[tasks.actionlint]
+tier = "gate"
+paths = [".github/"]
+run = """
+actionlint
+zizmor --offline .github
+"""
+
+[tasks.shellcheck]
+tier = "gate"
+paths = ["scripts/*.sh"]
+run = "shellcheck scripts/*.sh"
+
+[tasks.shell-tests]
+tier = "gate"
+paths = ["scripts/*.sh", ".github/workflows/release.yml"]
+run = """
+bash scripts/install-check.test.sh
+bash scripts/installer.test.sh
+bash scripts/release-plan.test.sh
+"""
+
+# test/rules.test.ts reads docs/context.md and test/skills.test.ts the installed skill stubs; the rest of the suite runs the CLI
+# from the workspace packages and assets/.
+[tasks.test]
+tier = "gate"
+paths = ["packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
+run = "bun run test"
+
+# The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
+[tasks.lifecycle-js]
+tier = "gate"
+paths = ["packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+run = """
+bun run build
+bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
+"""
+
+[tasks.lifecycle-bin]
+tier = "gate"
+paths = ["packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+run = """
+bun run compile
+bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
+"""
+
+# Keep the Worker's existing checks together until they are split into independently cached tasks.
+[tasks.tsc-web]
+tier = "gate"
+paths = ["packages/web/", "packages/core/", "justfile"]
+cache = false
+run = 'just web-check --no-tests "${QUEST_BASE:-origin/main}"'
+
+[tasks.test-web]
+tier = "gate"
+paths = ["packages/web/", "packages/core/", "justfile"]
+cache = false
+after = ["tsc-web"]
+run = "just _web-test"
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly
 # through platform.yml, whose Bun, the one that built quest there, runs it.
