@@ -629,6 +629,12 @@ describe("pushes", () => {
 		// A tag build of a path main already pushed still uploads it, so the release keeps it once CI's copy expires.
 		expect(await ask("public-release", { ref: "refs/tags/v1" })).toEqual([HASH_A]);
 		expect(await ask("private", closed)).toEqual([]);
+		// Even when a release holds it too, since a CI push refreshes both of nix-public-ci's copies; a private push
+		// reads the release first.
+		put("nix-public-release", `${HASH_A}.narinfo`, narinfo());
+		buckets.get("nix-public-ci")?.delete(NAR_KEY);
+		expect(await ask("public-ci")).toEqual([HASH_A]);
+		expect(await ask("private", closed)).toEqual([]);
 		buckets.delete("nix-public-ci");
 		buckets.delete("nix-public-release");
 		expect(await ask("private", closed)).toEqual([HASH_A, HASH_B]);

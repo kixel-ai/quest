@@ -726,13 +726,15 @@ function storeHashes(body: Record<string, unknown>): string[] | Response {
 }
 
 /**
- * The buckets whose copy of a path spares a push to `cache` from uploading it: each bucket its readers ask, except that
- * a release asks only its own, since nix-public-ci expires. A private push names no reused path to refresh, so a path
- * it leaves to nix-public-ci is uploaded to nix-private by its first push after no public push keeps it any longer.
+ * The buckets whose copy of a path spares a push to `cache` from uploading it, in the order asked: each bucket its
+ * readers ask, except that a release asks only its own, since nix-public-ci expires. A CI push asks nix-public-ci
+ * first, since its refresh needs both of that bucket's copies even when a release holds the path. A private push names
+ * no reused path to refresh, so a path it leaves to nix-public-ci is uploaded to nix-private by its first push after no
+ * public push keeps it any longer.
  */
 const HOLDERS: Record<Cache, Cache[]> = {
 	"public-release": ["public-release"],
-	"public-ci": PUBLIC,
+	"public-ci": ["public-ci", "public-release"],
 	private: PRIVATE,
 };
 
@@ -745,35 +747,39 @@ async function missing(env: Env, pusher: Pusher, body: Record<string, unknown>):
 	if (cache instanceof Response) return cache;
 	const hashes = storeHashes(body);
 	if (hashes instanceof Response) return hashes;
+	// The first bucket holding the path's narinfo decides: a narinfo whose NAR is gone is pushed anew.
 	const held = await each(hashes, async (hash) => {
-		for (const holder of HOLDERS[cache]) if (await serves(env, holder, hash)) return true;
+		for (const holder of HOLDERS[cache]) {
+			const copy = await serves(env, holder, hash);
+			if (copy !== "absent") return copy === "whole";
+		}
 		return false;
 	});
 	return json({ missing: hashes.filter((_, i) => !held[i]) });
 }
 
 /**
- * Whether `cache` holds the narinfo of the path `hash` names, and in nix-public-ci the NAR it names too: every write
+ * Whether `cache` holds the narinfo of the path `hash` names and, in nix-public-ci, the NAR it names too: every write
  * stores or copies a NAR before its narinfo, so the lifecycle can hide the NAR a day before the narinfo, and a push
  * skipping that path would then fail its refresh until the narinfo expires too.
  */
-async function serves(env: Env, cache: Cache, hash: string): Promise<boolean> {
+async function serves(env: Env, cache: Cache, hash: string): Promise<"whole" | "narinfo" | "absent"> {
 	const b2 = reader(env, cache);
 	const key = `${hash}.narinfo`;
 	const res = await b2.fetch(objectUrl(cache, key), { method: cache === "public-ci" ? "GET" : "HEAD" });
 	if (res.status !== 200) {
 		await discard(res);
-		if (res.status === 404) return false;
+		if (res.status === 404) return "absent";
 		throw new Error(`${BUCKET[cache]} answered ${res.status} to ${cache === "public-ci" ? "GET" : "HEAD"} ${key}`);
 	}
 	if (cache !== "public-ci") {
 		await discard(res);
-		return true;
+		return "whole";
 	}
 	const { url } = parseNarInfo(await res.text());
 	const nar = await b2.fetch(objectUrl(cache, url), { method: "HEAD" });
 	await discard(nar);
 	if (nar.status !== 200 && nar.status !== 404)
 		throw new Error(`${BUCKET[cache]} answered ${nar.status} to HEAD ${url}`);
-	return nar.status === 200;
+	return nar.status === 200 ? "whole" : "narinfo";
 }
