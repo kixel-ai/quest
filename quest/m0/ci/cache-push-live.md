@@ -11,3 +11,4 @@ Verify on the deployed Worker that the first run uploads the closure the cache l
 - The Worker's `POST /push/missing` must be deployed first: the CLI fails loud with the Worker's 404 on a deployment without it.
 - A GitHub-hosted runner, as the guide allows a public repository for jobs no pull request or merge waits on, so no queue candidate's checks share its machine.
 
+- Decided 2026-11-30 (maintainer, /quest-run): ✅ keep this follow-up (rejected: dropping it).
