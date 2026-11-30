@@ -1,4 +1,4 @@
-// The Durable Object RPC skew a change would cause, which scripts/skew.ts checks for scripts/check.ts; apart from it so
+// The Durable Object RPC skew a change would cause, which scripts/skew.ts checks; apart from it so
 // its test loads it without Node's types.
 //
 // A deploy moves the stateless Worker to the new version at once, but each Durable Object only as the runtime restarts

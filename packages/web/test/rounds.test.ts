@@ -241,12 +241,15 @@ test("metrics count a seat only posted rounds name, beside the body record's own
 test("a merge base GitHub fails to read fails the lookup rather than passing over a newer run", async () => {
 	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 	const C = "c".repeat(40);
+	const db = fanout.index(env, 1);
 	const record = (id: string, head: string, outcome: string, at: number) =>
-		env.DB.prepare(
-			`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
+		db
+			.prepare(
+				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
 				sender, writer, push_verified, at) VALUES (1, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', ?, 1, 1, 1, ?)`,
-		).bind(id, head, C, outcome, at);
-	await env.DB.batch([record("1:1:000000", A, "passed", 1), record("2:1:000000", B, "findings open", 2)]);
+			)
+			.bind(id, head, C, outcome, at);
+	await db.batch([record("1:1:000000", A, "passed", 1), record("2:1:000000", B, "findings open", 2)]);
 	const reader = {
 		request: async (path: string) => {
 			if (path.includes(`...${B}`)) throw new Error("GitHub answered 502");

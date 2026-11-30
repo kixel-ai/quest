@@ -2,9 +2,9 @@ import * as spend from "./spend";
 
 // GET answers on an installation's token, kept in a Durable Object's storage so each is sent again with its ETag:
 // GitHub answers an unchanged one `304 Not Modified`, which costs none of the installation's hourly limit, and the kept
-// answer is served under the 304's own headers. Keyed by installation, not token, so an answer outlives the hourly token
-// that read it: GitHub checks every request against its own token, and answers 304 only when the answer this token
-// would get is the one kept. Least recently used answers are dropped past a size, so what GitHub's answers can
+// answer is served under the 304's own headers. Keyed by installation, not token: GitHub's ETags differ per token, so
+// a new token's first read of each answer is paid and replaces the kept one, which is why tokens are minted only
+// when the cached one nears expiry. Least recently used answers are dropped past a size, so what GitHub's answers can
 // make this hold is bounded by design.
 
 /** How much a cache keeps. */

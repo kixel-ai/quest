@@ -765,6 +765,7 @@ export async function prune(env: Env, now: number): Promise<void> {
 		env.DB.prepare("DELETE FROM github_routes WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_graphql_windows WHERE reset < ?").bind(before),
 		env.DB.prepare("DELETE FROM github_samples WHERE hour < ?").bind(Math.floor((now - RETENTION) / HOUR)),
+		env.DB.prepare("DELETE FROM github_request_counts WHERE hour < ?").bind(Math.floor((now - RETENTION) / HOUR)),
 	]);
 }
 

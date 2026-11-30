@@ -84,8 +84,7 @@ export async function alarm(id: number): Promise<boolean> {
 export async function enqueue(id: number, reads: Read[]): Promise<void> {
 	await runInDurableObject(repository(id), async (_, state) => {
 		await new Reads(state.storage).enqueue(reads);
-		// Taken over already, so the `Runs` object it would ask holds nothing to hand.
-		await state.storage.put({ "runs:taken": true, "due:runs": Date.now() });
+		await state.storage.put("due:runs", Date.now());
 		const set = await state.storage.getAlarm();
 		if (set === null || set > Date.now()) await state.storage.setAlarm(Date.now());
 	});

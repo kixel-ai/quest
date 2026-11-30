@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
+import { forget } from "../src/installation";
 import { ago, FRESH, RECHECK, SETTLE } from "../src/reads";
 import { RESERVE } from "../src/spend";
 import { Browser, ORIGIN } from "./browser";
@@ -132,9 +133,6 @@ beforeEach(async () => {
 			"app",
 			"github_windows",
 			"github_spend",
-			"review_records",
-			"review_rounds",
-			"review_findings",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
 	);
 	await auth.storeApp(
@@ -486,7 +484,7 @@ test("a claim read's fork indexed under another installation is read on that ins
 
 /** What a read answered, and whether it minted installation 8 a token: spent that installation's limit, that is. */
 async function _spentFork(read: () => Promise<Response>): Promise<{ response: Response; spent: boolean }> {
-	await env.DB.prepare("UPDATE installations SET token = NULL WHERE id = 8").run();
+	await forget(env, 8);
 	const before = github.log.length;
 	const response = await read();
 	const spent = github.log.slice(before).some((call) => call.path === "/app/installations/8/access_tokens");
@@ -510,7 +508,7 @@ test("an indexed status naming another repository's required workflow that has n
 	github.installations.get(INSTALLATION)?.repositories.add(SECRET);
 	github.repos.get(EXAMPLE)?.workflows.push({ repositoryId: SECRET, path: ".github/workflows/ci.yml" });
 	// A token minted since, which reaches it.
-	await env.DB.prepare("UPDATE installations SET token = NULL").run();
+	await forget(env, INSTALLATION);
 	const token = await issue(ALICE, "fedora", NOW);
 	await pushed("main");
 	await settle();
@@ -538,7 +536,7 @@ test("a read reaching a repository indexed nowhere here reads it only while it i
 	// The installation reaches it, but no webhook has indexed it yet.
 	const secret = await github.createRepo(103, "moq-dev", "secret", TREE);
 	github.installations.get(INSTALLATION)?.repositories.add(103);
-	await env.DB.prepare("UPDATE installations SET token = NULL").run();
+	await forget(env, INSTALLATION);
 	const token = await issue(ALICE, "fedora", NOW);
 	const held = () =>
 		ask(token, "held", {

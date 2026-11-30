@@ -288,6 +288,15 @@ CREATE TABLE IF NOT EXISTS taps (
 	at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS taps_pull ON taps (repository_id, number);
+-- A direct merge confirmed by GitHub, kept so closing reads can record its tap in the raw log.
+CREATE TABLE IF NOT EXISTS card_merges (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	head TEXT NOT NULL,
+	github_id INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	PRIMARY KEY (repository_id, number)
+);
 CREATE TABLE IF NOT EXISTS own_pulls (
 	repository_id INTEGER NOT NULL,
 	number INTEGER NOT NULL,
@@ -297,6 +306,7 @@ CREATE TABLE IF NOT EXISTS own_pulls (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, number)
 );
+-- The previous Worker's inbox still queries this table during a mixed-version deploy.
 CREATE TABLE IF NOT EXISTS merge_intents (
 	-- Never reused, so a Cancel a page kept open names no later intent.
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -304,7 +314,7 @@ CREATE TABLE IF NOT EXISTS merge_intents (
 	number INTEGER NOT NULL,
 	head TEXT NOT NULL,
 	base TEXT NOT NULL,
-	-- What its tap consented to, as \`cards.consent\` writes it, so a change since stops it rather than merging past it.
+	-- The card and review the previous Worker recorded for the tap.
 	consent TEXT NOT NULL,
 	github_id INTEGER NOT NULL,
 	created_at INTEGER NOT NULL,
@@ -734,9 +744,11 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	-- What its disputes name it by, since a session's name is as long as its sender made it and each dispute would repeat it.
 	id INTEGER PRIMARY KEY,
 	repository_id INTEGER NOT NULL,
-	-- The deciding session, as its actor's harness names it, and the decision's place in it from 1.
+	-- The deciding session, as its actor's harness names it, and the decision's place in it from 1, asked and unasked
+	-- decisions numbering apart.
 	harness TEXT NOT NULL,
 	session TEXT NOT NULL,
+	surfaced INTEGER NOT NULL,
 	idx INTEGER NOT NULL,
 	-- The PR it concerns; null for a decision made before one existed.
 	number INTEGER,
@@ -749,10 +761,9 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	arm TEXT,
 	cohort TEXT,
 	category TEXT NOT NULL,
-	surfaced INTEGER NOT NULL,
 	recommended TEXT,
 	picked TEXT,
-	-- How the maintainer answered, and what became of the work afterwards; null until either is observed.
+	-- How the maintainer answered, null until observed; and what became of the work afterwards, which nothing sets.
 	answer TEXT,
 	outcome TEXT,
 	-- The maintainer's load when it was decided: the prompts the PR had put to them, its open \`## Waiting\` items, and how
@@ -764,7 +775,7 @@ CREATE TABLE IF NOT EXISTS decision_records (
 	sender INTEGER NOT NULL,
 	-- When it was accepted, epoch ms.
 	received_at INTEGER NOT NULL,
-	UNIQUE (repository_id, harness, session, idx)
+	UNIQUE (repository_id, harness, session, surfaced, idx)
 );
 CREATE INDEX IF NOT EXISTS decision_records_pull ON decision_records (repository_id, number);
 -- The ruling on each finding a \`review-dispute\` decision settled, and whom it sided with, by the reviewer's seat and the writer's.
@@ -984,12 +995,42 @@ const RUN_READS_ADDED = [
 	["known", "TEXT"],
 ] as const;
 
+/**
+ * Rebuilds `decision_records` made before its key held `surfaced`, keeping its rows and their ids, which disputes name
+ * them by: SQLite changes no constraint in place. The Worker a deploy back then can no longer write a decision here.
+ */
+function keySurfaced(storage: DurableObjectStorage): void {
+	const declared = storage.sql
+		.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision_records'")
+		.one().sql;
+	if (declared.includes("UNIQUE (repository_id, harness, session, surfaced, idx)")) return;
+	const columns = storage.sql
+		.exec<{ name: string }>("SELECT name FROM pragma_table_info('decision_records')")
+		.toArray()
+		.map((c) => c.name)
+		.join(", ");
+	storage.transactionSync(() => {
+		storage.sql.exec("ALTER TABLE decision_records RENAME TO decision_records_unkeyed");
+		// Its indexes moved with it under their names, which RECORDS would otherwise find taken.
+		const indexes = storage.sql
+			.exec<{ name: string }>(
+				"SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'decision_records_unkeyed' AND sql IS NOT NULL",
+			)
+			.toArray();
+		for (const { name } of indexes) storage.sql.exec(`DROP INDEX ${name}`);
+		storage.sql.exec(RECORDS);
+		storage.sql.exec(`INSERT INTO decision_records (${columns}) SELECT ${columns} FROM decision_records_unkeyed`);
+		storage.sql.exec("DROP TABLE decision_records_unkeyed");
+	});
+}
+
 /** Creates the object's tables where missing; which of the index and the measurements still have rows to copy from D1. */
 export function open(storage: DurableObjectStorage): { index: boolean; metrics: boolean } {
 	storage.sql.exec(SCHEMA);
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
 	storage.sql.exec(RECORDS);
+	keySurfaced(storage);
 	for (const [table, name, type] of ADDED)
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)
 			storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
@@ -1105,44 +1146,14 @@ CREATE TRIGGER IF NOT EXISTS workflow_drop AFTER INSERT ON queue_drops BEGIN
 END;
 `;
 
-/** Notes when the queue's rows were copied from D1, once every queue object that wrote them there had stopped. */
-const QUEUE_MOVED = "CREATE TABLE IF NOT EXISTS queue_moved (copied_at INTEGER NOT NULL)";
-
-/** Creates the queue's tables where missing; true when its rows are still to be copied from D1. */
-export function openQueue(storage: DurableObjectStorage): boolean {
+/** Creates the repository's queue tables where missing. */
+export function openQueue(storage: DurableObjectStorage): void {
 	storage.sql.exec(QUEUE_SCHEMA);
-	storage.sql.exec(QUEUE_MOVED);
-	return storage.sql.exec("SELECT 1 FROM queue_moved").toArray().length === 0;
-}
-
-/**
- * The bases of repository `id` whose queue objects wrote its queue rows to D1, each of which must stop before the copy,
- * since a pass the Worker from before the move began would write D1 after it.
- */
-export async function queueBases(env: Env, id: number): Promise<string[]> {
-	const { results } = await env.DB.prepare("SELECT base FROM queues WHERE repository_id = ?")
-		.bind(id)
-		.all<{ base: string }>();
-	return results.map((row) => row.base);
-}
-
-/**
- * Copies repository `id`'s rows of every queue table from D1, once. The caller copies only after every queue object
- * that wrote them stopped, so nothing writes them there after and no catch-up is owed.
- */
-export async function copyQueue(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {
-	const read = await env.DB.batch<Record<string, unknown>>(
-		QUEUE_TABLES.map((table) => env.DB.prepare(`SELECT * FROM ${table} WHERE repository_id = ?`).bind(id)),
-	);
-	storage.transactionSync(() => {
-		for (const [i, table] of QUEUE_TABLES.entries()) insert(storage, table, read[i]?.results ?? []);
-		storage.sql.exec("INSERT INTO queue_moved (copied_at) VALUES (?)", now);
-	});
 }
 
 /** Inserts `rows` of `table`, skipping any it already holds, by its key or, for a table without one, whole. */
 function insert(storage: DurableObjectStorage, table: string, rows: Record<string, unknown>[]): void {
-	const keyed = !["taps", "quest_history", "queue_drops", "own_stretches"].includes(table);
+	const keyed = !["taps", "quest_history"].includes(table);
 	for (const row of rows) {
 		const columns = Object.keys(row);
 		const values = columns.map((column) => value(row[column]));
@@ -1179,7 +1190,7 @@ const CASCADED = [
 
 /**
  * Drops everything the object kept beside its index, queue, measurements' state, its daily workflow snapshots, alarm included. It also drops, when D1 dropped the repository's row, `removed`, the rows that went with it there.
- * An index, queue, or measurements not yet copied are noted as moved, since the rows D1 kept from before are older than
+ * An index or measurements not yet copied are noted as moved, since the rows D1 kept from before are older than
  * any this drop leaves. The views of the logs go too, with how far they held them, so they derive again from the logs
  * whole once the repository is indexed again; the snapshots are in no log, so they stay.
  */
@@ -1190,8 +1201,10 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	for (let i = 0; i < keys.length; i += 128) await storage.delete(keys.slice(i, i + 128));
 	const kept = new Set<string>([
 		...TABLES,
+		"card_merges",
 		"index_moved",
 		...QUEUE_TABLES,
+		// A Worker still serving during rollout uses the marker to skip its D1 copy.
 		"queue_moved",
 		"judged_runs",
 		"metrics_moved",
@@ -1208,7 +1221,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 		const unmoved = open(storage);
 		if (unmoved.index) storage.sql.exec("INSERT INTO index_moved (copied_at, caught_up) VALUES (?, 1)", now);
 		if (unmoved.metrics) storage.sql.exec("INSERT INTO metrics_moved (copied_at, caught_up) VALUES (?, 1)", now);
-		if (openQueue(storage)) storage.sql.exec("INSERT INTO queue_moved (copied_at) VALUES (?)", now);
+		openQueue(storage);
 		storage.sql.exec(
 			`DELETE FROM workflow_points WHERE pull IS NOT NULL
 			OR series_id NOT IN (SELECT id FROM workflow_series WHERE axis = 'ship')`,

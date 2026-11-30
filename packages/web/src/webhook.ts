@@ -1,5 +1,5 @@
 import * as fanout from "./fanout";
-import { credentials } from "./installation";
+import { credentials, forget } from "./installation";
 import { notify } from "./live";
 import * as repos from "./repos";
 
@@ -121,6 +121,8 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 		// Who installed it is a fact of the `created` delivery alone, which no later read of GitHub's can say.
 		const installer =
 			event === "installation" && text(payload, "action") === "created" ? text(payload, "sender.login") : null;
+		// The repositories it reaches may have changed, which only a new token lists.
+		await forget(env, installation);
 		const indexed = await repos.installation(env, installation).refresh(installation, now, installer);
 		// A repository just added is shown to its account's members, whose open pages read again.
 		if (indexed) await notify(env, null);
@@ -157,7 +159,16 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 	)
 		.bind(repositoryId, installation)
 		.first<{ owner: string; name: string; default_branch: string; private: number }>();
-	if (!row) return;
+	if (!row) {
+		// One created in or transferred into an installation on all repositories, which sends no
+		// `installation_repositories`, so only a new token lists it.
+		if (event === "repository") {
+			await forget(env, installation);
+			const indexed = await repos.installation(env, installation).refresh(installation, now);
+			if (indexed) await notify(env, null);
+		}
+		return;
+	}
 	const repository = repos.repository(env, repositoryId);
 	// Its visibility changed, which the installation's object reads from GitHub rather than from the payload.
 	if (typeof visibility === "boolean" && (visibility ? 1 : 0) !== row.private)

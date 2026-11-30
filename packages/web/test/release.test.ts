@@ -89,22 +89,9 @@ beforeEach(async () => {
 	// Long after the move: no Worker from before it still writes what the object's release checks would wait for.
 	await runInDurableObject(object(), (_, state) => state.storage.sql.exec("UPDATE metrics_moved SET caught_up = 1"));
 	await env.DB.batch(
-		[
-			"run_pulls",
-			"runs",
-			"session_pulls",
-			"session_models",
-			"session_records",
-			"session_owners",
-			"closed_pulls",
-			"deliveries",
-			"repositories",
-			"installations",
-			"sessions",
-			"tokens",
-			"people",
-			"app",
-		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+		["session_owners", "deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
+		),
 	);
 	await auth.storeApp(
 		env,

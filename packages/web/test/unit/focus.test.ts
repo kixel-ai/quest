@@ -22,20 +22,6 @@ function control(tagName: string, attributes: Record<string, string>, owner: For
 	return { tagName, getAttribute: (key) => attributes[key] ?? null, form: owner };
 }
 
-/** The Merging list's Cancel button for one queued merge, as `MergingItem` renders it. */
-function cancel(number: number, id: number): Control {
-	return control("BUTTON", { type: "submit" }, form(`/inbox/pulls/1/${number}/cancel`, { id: String(id) }));
-}
-
-test("a Cancel keeps focus when another row leaves, and never moves to the next row's", () => {
-	const before = [cancel(7, 1), cancel(8, 2), cancel(9, 3)];
-	// The focused row's merge left: the button now at its place is #8's, which must not take focus.
-	expect(pick(before[0] as Control, before, [cancel(8, 2), cancel(9, 3)])).toBeNull();
-	// Another row left: the focused #8 moved up a place and keeps focus.
-	const after = [cancel(8, 2), cancel(9, 3)];
-	expect(pick(before[1] as Control, before, after)).toBe(after[0]);
-});
-
 test("a deck's bar button and its card's option button are told apart", () => {
 	// The bar's recommendation submits the card's form from outside it, by its `form` attribute.
 	const answer = form("/inbox/4", { kind: "decision" });

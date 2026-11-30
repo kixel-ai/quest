@@ -56,7 +56,7 @@ import {
 	withoutClass,
 } from "./risk";
 import * as rounds from "./rounds";
-import { type Read, Reads, runs, type Unread } from "./runs";
+import { type Read, Reads, type Unread } from "./runs";
 import { Shared } from "./shared";
 import * as spend from "./spend";
 import * as store from "./store";
@@ -205,13 +205,6 @@ interface Closing {
 	head: string;
 	login: string;
 }
-
-/**
- * When a waiting merge intent last asked GitHub, bound to the time it asked: no earlier than the read of its pull
- * request it made first, so that read alone never has it ask again.
- */
-const TRIED = `max(?, coalesce((SELECT p.status_at FROM pulls p WHERE p.repository_id = merge_intents.repository_id
-	AND p.number = merge_intents.number), 0))`;
 
 /** A pull request as GitHub's REST API gives it. */
 export interface Pull {
@@ -498,8 +491,6 @@ export class Repository extends DurableObject<Env> {
 	/** The posts log as this repository's views derive it, in its own lane, so a post's check never waits on a read. */
 	#posted?: raw.Stream;
 	#postsTail: Promise<unknown> = Promise.resolve();
-	/** The `Runs` object's handover of the reads it kept, under way. */
-	#taking: Promise<void> | null = null;
 	/** The first derivation of the views here under way, which calls that overlap it share. */
 	#deriving: Promise<void> | null = null;
 	/** The GitHub answers people's reads share, which the webhooks this hears stop serving. */
@@ -531,19 +522,11 @@ export class Repository extends DurableObject<Env> {
 		void ctx.blockConcurrencyWhile(() => this.#openIndex());
 	}
 
-	/**
-	 * Creates the index's, queue's, and measurements' tables, and the first time,
-	 * copies their rows, or the measurements' state, from D1, where they were before the move. The queue's are copied once the queue object of each base with a row or
-	 * an open pull request answers, which it does only once no pass the Worker from before the move began runs there, so
-	 * none writes D1 after; each base the sweep would pass, or whose old object had a pass due, then reads GitHub again.
-	 * An alarm set before the tasks kept their own times is the index's, as every alarm was then.
-	 */
+	/** Opens the repository's tables and initializes the index and measurements from D1 when needed. */
 	async #openIndex(): Promise<void> {
-		const alarm = await this.ctx.storage.getAlarm();
-		if (alarm !== null && (await this.ctx.storage.list({ prefix: DUE, limit: 1 })).size === 0)
-			await this.ctx.storage.put(`${DUE}index`, alarm);
 		const id = this.#id();
 		const unmoved = store.open(this.ctx.storage);
+		store.openQueue(this.ctx.storage);
 		if (unmoved.index) await store.copy(this.env, this.ctx.storage, id, Date.now());
 		if (unmoved.metrics) await store.copyMetrics(this.env, this.ctx.storage, id, Date.now());
 		const unverified = this.ctx.storage.sql
@@ -554,24 +537,6 @@ export class Repository extends DurableObject<Env> {
 			)
 			.toArray();
 		if (unverified.length > 0) await this.#mark({ pulls: unverified.map((row) => row.number) });
-		if (!store.openQueue(this.ctx.storage)) return;
-		// A base's first pass writes its row only once it has read the base's rules; an open pull request's event began it.
-		const open = await this.#db
-			.prepare("SELECT DISTINCT base FROM pulls WHERE repository_id = ?")
-			.bind(id)
-			.all<{ base: string }>();
-		const bases = new Set([...(await store.queueBases(this.env, id)), ...open.results.map((row) => row.base)]);
-		// A pass an old object had due is kept as soon as it answers, since it then forgot it, so an open that fails, as on
-		// another base's retirement or the copy, and is tried again keeps it.
-		const retired = await Promise.allSettled(
-			[...bases].map(async (base) => {
-				if (await queues.retired(this.env, id, base).retire()) await this.#schedule(`queue:${base}`, Date.now());
-			}),
-		);
-		const failed = retired.find((result) => result.status === "rejected");
-		if (failed) throw failed.reason;
-		await store.copyQueue(this.env, this.ctx.storage, id, Date.now());
-		for (const base of await queues.swept(this.#db, id)) await this.#schedule(`queue:${base}`, Date.now());
 	}
 
 	/** The repository this object holds, as its name says. */
@@ -597,14 +562,12 @@ export class Repository extends DurableObject<Env> {
 	/**
 	 * Derives the views here from the repository's log and the posts log until the first time both finish, as after the
 	 * move or a removal, so a read never answers from views that were never derived, or derived only in part. The log's
-	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it
-	 * whole, and copies the daily snapshots of the workflow series, which are in no log, from D1, where they were before.
+	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it whole.
 	 */
 	async #ready(): Promise<void> {
 		if ((await this.ctx.storage.get<boolean>(DERIVED)) === true) return;
 		this.#deriving ??= (async () => {
 			const id = this.#id();
-			await workflow.copySnapshots(this.env, this.ctx.storage, id);
 			await this.#log(id).rebuild();
 			await this.#posts(() => this.#replayPosts());
 			await this.ctx.storage.put(DERIVED, true);
@@ -1091,7 +1054,6 @@ export class Repository extends DurableObject<Env> {
 	 */
 	async #reconcile(info: Info, now: number): Promise<void> {
 		await this.#sweepReads(info, now);
-		await this.#intents(info, now, true);
 		await this.#decisions(info, now, true);
 		await this.#releases(info, now);
 	}
@@ -1103,9 +1065,9 @@ export class Repository extends DurableObject<Env> {
 		const today = day(now);
 		const daily = full || (await this.ctx.storage.get<string>("statuses")) !== today;
 		await this.#reporting(info, async () => {
-			// Reconcile the run reads once a day; otherwise take over any reads the old Runs object kept.
-			if (daily) await this.#enqueueRuns(info.id, [{ kind: "reconcile", day: today }]);
-			else await this.#runReads(info.id);
+			// Reconcile the run reads once a day; otherwise read again any parked attempt the old read code enqueued.
+			if (daily) await this.#enqueueRuns([{ kind: "reconcile", day: today }]);
+			else await this.#runReads();
 			const client = await this.#client(info, now, "index");
 			if (full) await this.ctx.storage.put("prompts:stale", true);
 			// Kept until the claims and prompts are derived again, so a later read that fails does not leave them
@@ -1157,8 +1119,6 @@ export class Repository extends DurableObject<Env> {
 
 	/** Drops what {@link remove} drops, once no pass runs. */
 	async #drop(id: number, installationId: number): Promise<void> {
-		// First, so the reads its `Runs` object kept never come back.
-		await this.#runReads(id);
 		// Even with no info stored, as for a row a delivery indexed hidden. Its readers' rows go with it, so they are found
 		// first.
 		const readers = await viewers(this.env, id);
@@ -1297,10 +1257,9 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * A tap on a merge card at `head`, as the person: records the follow-ups' answers as one commit on the pull
-	 * request's branch, made with their token on the head the card showed, then picks the result as `quest merge` does,
-	 * in their name. With nothing to record it picks `head` itself. The pushed commit is noted first, so a pick that
-	 * fails after the push leaves the card standing at that commit, its follow-ups answered. `shown` is the reviewed
+	 * A tap on a merge card at `head`, as the person. A gated base gets a pick, at the answers commit when the tap
+	 * records one. An ungated base gets an immediate merge, or a preflight and answers commit for a second tap.
+	 * The pushed commit is noted first so the next card carries its answers. `shown` is the reviewed
 	 * head and state, risk tier and reason, review record, and follow-ups the card showed, as `cards.shown` writes them,
 	 * checked here against the card as it stands now so no read between the tap and this turn can pair a tap with a
 	 * review, tier, or question the person never saw. `gone` when the pull request no longer has a card at the tap's
@@ -1353,6 +1312,9 @@ export class Repository extends DurableObject<Env> {
 				return { refused: cards.native(card.base) };
 			}
 			const answering = answered.some((a, i) => !a.keep || (asked[i]?.decisions.length ?? 0) > 0);
+			const moved = {
+				refused: "its card changed since it was shown, such as its checks, holds, review, or follow-ups; look again",
+			};
 			if (!base.gated || answering) {
 				// GitHub enforces neither a session's hold nor a maintainer's signal, and nothing but this tap stands between
 				// them and a direct merge, so the pull request is read again first and must still show the card tapped. Answers
@@ -1366,10 +1328,7 @@ export class Repository extends DurableObject<Env> {
 					cards.shown(fresh) !== shown ||
 					cards.blocked(fresh) !== null
 				)
-					return {
-						refused:
-							"its card changed since it was shown, such as its checks, holds, review, or follow-ups; look again",
-					};
+					return moved;
 				card = fresh;
 			}
 			const api = new Api(token);
@@ -1377,7 +1336,9 @@ export class Repository extends DurableObject<Env> {
 			// admitted the tap.
 			const maintains = () => this.#maintains(info.id, person);
 			const target = { owner: info.owner, name: info.name, number, head, base: card.base };
-			let landing: cards.Landing;
+			// An answers commit on an ungated base needs its own checks and a separate tap.
+			const direct = !base.gated && !answering;
+			let pickedAt: string | null = null;
 			try {
 				if (answering) {
 					if (card.fork)
@@ -1389,35 +1350,26 @@ export class Repository extends DurableObject<Env> {
 						.bind(person)
 						.first<{ login: string }>();
 					if (!login) return "gone";
-					// Before anything is pushed, since a queue classic protection sets shows only on the pull request itself.
-					await cards.unqueued(api, target);
 					const edited = await this.#answer(info, card, asked, answered, login.login, now);
 					if (typeof edited === "string") return { refused: edited };
+					if (base.gated) await cards.unqueued(api, target);
+					else {
+						await cards.land(api, target, base);
+						if (await this.#stale(info, number)) return moved;
+					}
 					if (!(await maintains())) return "gone";
 					target.head = await this.#push(info, api, card, edited, login.login, person, now);
 				}
-				// Into a queue's base, the pick pins auto-merge after one read, so the check comes before it; elsewhere it only
-				// reads, and the merge below checks.
-				else if (base.gated && !(await maintains())) return "gone";
-				// Outside a queue, the commit recording the answers lands only once its own checks pass.
-				const picked: cards.Landing | cards.Ready =
-					base.gated || !answering
-						? await cards.pick(api, target, base)
-						: {
-								kind: "waiting",
-								why: "its checks have yet to run on the commit recording its follow-ups' answers",
-								soon: false,
-							};
-				if (picked.kind === "ready") {
+				if (base.gated) {
+					if (!answering && !(await maintains())) return "gone";
+					pickedAt = await cards.pick(api, target, base);
+				} else if (direct) {
+					const ready = await cards.land(api, target, base);
 					// GitHub enforces no hold or signal, so one a webhook marked since the fresh read stops the merge.
-					if (await this.#stale(info, number))
-						return {
-							refused:
-								"its card changed since it was shown, such as its checks, holds, review, or follow-ups; look again",
-						};
+					if (await this.#stale(info, number)) return moved;
 					if (!(await maintains())) return "gone";
-					landing = await picked.merge();
-				} else landing = picked;
+					await ready.merge();
+				}
 			} catch (err) {
 				// Answers pushed before the pick failed are read now, so the card stands at their commit for another tap.
 				if (target.head !== head) await this.#reread(info, number, now);
@@ -1426,19 +1378,21 @@ export class Repository extends DurableObject<Env> {
 				if (err instanceof GitHubGraphQLError) return { refused: `GitHub refused the pick: ${err.message}` };
 				throw err;
 			}
-			// Answers pushed are settled at their commit, whose card asks nothing more.
-			const consent = cards.consent(card, target.head !== head);
-			await this.#merged(info, { number, head: target.head, base: card.base, consent, person, now }, landing);
+			const recordTap = this.#db
+				.prepare(
+					"INSERT INTO taps (repository_id, number, action, head, picked_at, github_id, at) VALUES (?, ?, 'merge', ?, ?, ?, ?)",
+				)
+				.bind(info.id, number, target.head, pickedAt, person, now);
+			if (direct)
+				await this.#db.batch([
+					recordTap,
+					this.#db
+						.prepare("INSERT INTO card_merges (repository_id, number, head, github_id, at) VALUES (?, ?, ?, ?, ?)")
+						.bind(info.id, number, target.head, person, now),
+				]);
+			else await recordTap.run();
 			await this.#reread(info, number, now);
-			// The tap asked GitHub after the read it just made, so only a later read has the intent ask again.
-			if (landing.kind === "waiting")
-				await this.#db
-					.prepare(
-						`UPDATE merge_intents SET tried_at = ${TRIED} WHERE repository_id = ? AND number = ? AND state = 'waiting'`,
-					)
-					.bind(now, info.id, number)
-					.run();
-			if (landing.kind === "pinned") await this.#poke(card.base);
+			if (base.gated) await this.#poke(card.base);
 			return "picked";
 		});
 	}
@@ -1771,249 +1725,6 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Records a Merge tap and how it landed in one batch: the tap, and unless it pinned the head for the queue, its merge
-	 * intent, merged already or waiting, replacing any older one still waiting.
-	 */
-	async #merged(
-		info: Info,
-		tap: { number: number; head: string; base: string; consent: string; person: number; now: number },
-		landing: cards.Landing,
-	): Promise<void> {
-		const { number, head, base, consent, person, now } = tap;
-		const statements = [
-			this.#db
-				.prepare(
-					"INSERT INTO taps (repository_id, number, action, head, picked_at, github_id, at) VALUES (?, ?, 'merge', ?, ?, ?, ?)",
-				)
-				.bind(info.id, number, head, landing.kind === "pinned" ? landing.at : null, person, now),
-			// A pin for the queue replaces a waiting intent as surely as a new one does.
-			this.#db
-				.prepare(
-					`UPDATE merge_intents SET state = 'gone', reason = 'a later tap replaced it', ended_at = ?
-				WHERE repository_id = ? AND number = ? AND state = 'waiting'`,
-				)
-				.bind(now, info.id, number),
-		];
-		if (landing.kind !== "pinned") {
-			const waiting = landing.kind === "waiting";
-			statements.push(
-				this.#db
-					.prepare(
-						`INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, reason,
-						tried_at, due_at, ended_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					)
-					.bind(
-						info.id,
-						number,
-						head,
-						base,
-						consent,
-						person,
-						now,
-						landing.kind,
-						waiting ? landing.why : null,
-						now,
-						waiting && landing.soon ? now + RETRY : null,
-						waiting ? null : now,
-					),
-			);
-		}
-		await this.#db.batch(statements);
-		if (landing.kind === "waiting" && landing.soon) await this.#wake(now + RETRY);
-		this.#changed = true;
-	}
-
-	/**
-	 * Takes each waiting merge intent a step. It goes once its pull request's head or base moved, once its follow-ups
-	 * changed from those its card showed, or once its base came to require the `quest land` gate or use GitHub's own
-	 * merge queue, so its card returns for another tap. Otherwise, with the pull request read again, since GitHub
-	 * enforces neither a session's hold nor a maintainer's signal, it lands as its tapper once its card would stand and
-	 * GitHub allows. It asks only when the index read the pull request since it last asked, when it is due, or on the
-	 * sweep; a failure waits for the next of those, and GitHub still working out whether it can merge is asked again
-	 * soon only the first time in a row it says so.
-	 */
-	async #intents(info: Info, now: number, sweep: boolean): Promise<void> {
-		const { results: waiting } = await this.#db
-			.prepare(
-				`SELECT i.id, i.number, i.head, i.base, i.consent, i.github_id, i.reason, i.tried_at, i.due_at, u.status_at
-				FROM merge_intents i
-				LEFT JOIN pulls u ON u.repository_id = i.repository_id AND u.number = i.number
-				WHERE i.repository_id = ? AND i.state = 'waiting'`,
-			)
-			.bind(info.id)
-			.all<{
-				id: number;
-				number: number;
-				head: string;
-				base: string;
-				consent: string;
-				github_id: number;
-				reason: string | null;
-				tried_at: number;
-				due_at: number | null;
-				status_at: number | null;
-			}>();
-		const tappers = await store.people(
-			this.env,
-			waiting.map((row) => row.github_id),
-		);
-		// One whose tapper left kixel.quest is not taken a step, as when D1 deleted it with them.
-		const results = waiting.flatMap((row) => {
-			const tapper = tappers.get(row.github_id);
-			return tapper ? [{ ...row, ...tapper }] : [];
-		});
-		const end = (id: number, state: "merged" | "gone", reason: string | null) => {
-			this.#changed = true;
-			return this.#db
-				.prepare("UPDATE merge_intents SET state = ?, reason = ?, ended_at = ? WHERE id = ? AND state = 'waiting'")
-				.bind(state, reason, now, id)
-				.run();
-		};
-		const wait = (id: number, reason: string, due: number | null) => {
-			this.#changed = true;
-			return this.#db
-				.prepare(
-					`UPDATE merge_intents SET reason = ?, tried_at = ${TRIED}, due_at = ? WHERE id = ? AND state = 'waiting'`,
-				)
-				.bind(reason, now, due, id)
-				.run();
-		};
-		/** Why the intent cannot stand against its pull request's row, or null while it can. */
-		const moved = async (row: { number: number; head: string; base: string }): Promise<string | null> => {
-			const pull = await this.#db
-				.prepare("SELECT head_sha, base FROM pulls WHERE repository_id = ? AND number = ?")
-				.bind(info.id, row.number)
-				.first<{ head_sha: string; base: string }>();
-			if (!pull) return "it closed";
-			if (pull.head_sha !== row.head) return `its head moved to ${pull.head_sha}`;
-			if (pull.base !== row.base) return `its base moved to ${pull.base}`;
-			return null;
-		};
-		// Each base's rules, read once a pass however many intents wait on it.
-		const bases = new Map<string, Promise<cards.Rules>>();
-		let client: Cached | null = null;
-		// Every caller reads what changed first and skips this when that read fails, so a row never lags its pull request's
-		// last successful read, as after an answers push whose own read failed.
-		const refresh = (row: { github_id: number }) => this.#readAccess(row.github_id, now);
-		/** Whether the tapper maintains the repository as last read, the intent going if not. */
-		const maintains = async (row: { id: number; github_id: number; login: string }): Promise<boolean> => {
-			const yes = await this.#maintains(info.id, row.github_id);
-			if (!yes) await end(row.id, "gone", `${row.login} no longer maintains ${info.owner}/${info.name}`);
-			return yes;
-		};
-		for (const row of results) {
-			// What the index already says ends it first, so no failed read of access keeps an obsolete intent waiting.
-			const gone = await moved(row);
-			if (gone !== null) {
-				await end(row.id, "gone", gone);
-				continue;
-			}
-			// Without a GitHub sign-in their access cannot be listed again, so it waits for them to sign in, not for a retry.
-			const signIn = `${row.login} must sign in to kixel.quest again for it to merge`;
-			const signedIn = await auth.userToken(this.env, row.github_id, now).then(
-				() => true,
-				(err) => !(err instanceof auth.SignedOut),
-			);
-			if (!signedIn) {
-				await wait(row.id, signIn, null);
-				continue;
-			}
-			await refresh(row);
-			if (!(await maintains(row))) continue;
-			const due = (row.due_at !== null && row.due_at <= now) || (row.status_at ?? 0) > row.tried_at;
-			if (!sweep && !due) {
-				// An earlier alarm than the one it set must not cost it its retry.
-				if (row.due_at !== null) await this.#wake(row.due_at);
-				continue;
-			}
-			const target = { owner: info.owner, name: info.name, number: row.number, head: row.head, base: row.base };
-			let token: string | null = null;
-			try {
-				client ??= await this.#client(info, now);
-				const installation = client;
-				await this.#readPull(info, installation, row.number);
-				const left = await moved(row);
-				if (left !== null) {
-					await end(row.id, "gone", left);
-					continue;
-				}
-				// The base first: one that left the tap's way of landing ends the intent, whatever its card says now.
-				let rules = bases.get(row.base);
-				if (rules === undefined) {
-					rules = cards.rules(installation, info.owner, info.name, row.base);
-					bases.set(row.base, rules);
-				}
-				const base = await rules;
-				if (base.native) {
-					await end(row.id, "gone", cards.native(row.base));
-					await this.#poke(row.base);
-					continue;
-				}
-				if (base.gated) {
-					await end(row.id, "gone", `${row.base} came to require the queue's gate; tap Merge again to pin it`);
-					continue;
-				}
-				const card = await cards.landable(this.env, this.#db, info.id, row.number);
-				if (await this.#stale(info, row.number)) {
-					await wait(row.id, "a change since its read is still to be read", null);
-					continue;
-				}
-				if (card === null) {
-					await wait(row.id, "its head no longer passes what a card needs, such as its checks, holds, or review", null);
-					continue;
-				}
-				const blocked = cards.blocked(card);
-				if (cards.consent(card, false) !== row.consent || blocked !== null) {
-					await end(
-						row.id,
-						"gone",
-						blocked ?? "its review record or follow-ups changed since the tap; look at its card again",
-					);
-					continue;
-				}
-				token = await auth.userToken(this.env, row.github_id, now);
-				const ready = await cards.land(new Api(token), target, base);
-				// Any read of access from GitHub comes before the hold check, so nothing but the stored grant's read follows it.
-				if (ready.kind === "ready") await refresh(row);
-				// GitHub enforces no hold or signal, so one a webhook marked since this pass read the pull request waits.
-				if (ready.kind === "ready" && (await this.#stale(info, row.number))) {
-					await wait(row.id, "a change since its read is still to be read", null);
-					continue;
-				}
-				// Asked again just before the merge, since an access read during this pass's reads may have ended it.
-				if (ready.kind === "ready" && !(await maintains(row))) continue;
-				const landing = ready.kind === "ready" ? await ready.merge() : ready;
-				if (landing.kind === "waiting") {
-					// GitHub works mergeability out when asked, so once is enough; another read or the sweep asks after that.
-					const soon = landing.soon && row.reason !== landing.why;
-					await wait(row.id, landing.why, soon ? now + RETRY : null);
-					if (soon) await this.#wake(now + RETRY);
-					continue;
-				}
-				await end(row.id, landing.kind, null);
-				await this.#reread(info, row.number, now);
-			} catch (err) {
-				if (err instanceof cards.Refused) {
-					await end(row.id, "gone", err.message);
-					await this.#reread(info, row.number, now);
-				} else if (err instanceof auth.SignedOut) {
-					await wait(row.id, signIn, null);
-				} else if (err instanceof GitHubError && err.status === 401 && token !== null) {
-					await wait(row.id, signIn, null);
-					// Signs them out, as a tap GitHub refused does, which always ends in SignedOut.
-					await auth.rejected(this.env, row.github_id, token).catch((signedOut) => {
-						if (!(signedOut instanceof auth.SignedOut)) throw signedOut;
-					});
-				} else {
-					console.error(`${info.owner}/${info.name}#${row.number} merge intent:`, err);
-					await wait(row.id, `it could not be merged: ${err instanceof Error ? err.message : String(err)}`, null);
-				}
-			}
-		}
-	}
-
-	/**
 	 * Whether a webhook marked the pull request since its row's read began, such as a hold, so the row may not show it:
 	 * as the queue reads a row, one marked at or after its read is not acted on. A mark this object holds counts before
 	 * its row's write lands.
@@ -2028,27 +1739,9 @@ export class Repository extends DurableObject<Env> {
 		return marked > 0 && marked >= row.status_at;
 	}
 
-	/**
-	 * Stops the pull request's merge intent `id` for `person`, so its card returns; false when that one no longer waits
-	 * or they no longer maintain the repository.
-	 */
-	cancel(number: number, id: number, person: number, now: number): Promise<boolean> {
-		return this.#serial(async () => {
-			const info = await this.ctx.storage.get<Info>("info");
-			if (!info) return false;
-			const gone = await this.#maintaining(
-				info,
-				person,
-				this.#db
-					.prepare(
-						`UPDATE merge_intents SET state = 'gone', reason = 'cancelled', ended_at = ?
-						WHERE id = ? AND repository_id = ? AND number = ? AND state = 'waiting'`,
-					)
-					.bind(now, id, info.id, number),
-			);
-			if (gone > 0) this.#changed = true;
-			return gone > 0;
-		});
+	/** Reply to the previous Worker's Cancel route while callers and objects can be on different versions. */
+	cancel(_number: number, _id: number, _person: number, _now: number): Promise<boolean> {
+		return Promise.resolve(false);
 	}
 
 	/** Reads one pull request again after acting on it, leaving it marked for the alarm when the read fails. */
@@ -2073,7 +1766,7 @@ export class Repository extends DurableObject<Env> {
 			spend.webhookTriggers(["runs"]);
 			if (changed) this.#changed = true;
 			const now = Date.now();
-			// While marks wait to be read, intents and passing release checks would act on rows that read may change, as
+			// While marks wait to be read, passing release checks would act on rows that read may change, as
 			// an answers push whose own read failed; the alarm reading them acts after it.
 			if (await this.ctx.storage.get<Marks>("marks")) {
 				await this.#releases(info, now, true);
@@ -2209,7 +1902,7 @@ export class Repository extends DurableObject<Env> {
 		return this.#serial(async () => {
 			const info = await this.ctx.storage.get<Info>("info");
 			if (!info || !(await this.#maintains(info.id, request.person))) return "gone";
-			const reads = await this.#runReads(info.id);
+			const reads = await this.#runReads();
 			if (request.action === "retry") {
 				if (!reads.retry(request.run, request.attempt)) return "stale";
 				await this.#schedule("runs", Date.now());
@@ -2224,30 +1917,16 @@ export class Repository extends DurableObject<Env> {
 		});
 	}
 
-	/** The run reads waiting, once the `Runs` object that kept them before the move handed them over. */
-	async #runReads(id: number): Promise<Reads> {
-		this.#taking ??= (async () => {
-			if ((await this.ctx.storage.get<boolean>("runs:taken")) === true) return;
-			// Kept here before the `Runs` object forgets them, so a handover cut short anywhere is taken again whole.
-			const from = runs(this.env, id);
-			await this.#reads.adopt(await from.take());
-			// Due for what it adopted before the old object's alarm goes, whichever caller took them.
-			const due = this.#reads.due();
-			if (due !== null) await this.#schedule("runs", due);
-			await from.forget();
-			await this.ctx.storage.put("runs:taken", true);
-		})().finally(() => {
-			this.#taking = null;
-		});
-		await this.#taking;
+	/** The run reads waiting. */
+	async #runReads(): Promise<Reads> {
 		// A parked attempt whose read code from before the give-up enqueued is read again.
 		if (this.#reads.recover()) await this.#schedule("runs", Date.now());
 		return this.#reads;
 	}
 
 	/** Keeps `reads` for a batch to read soon. */
-	async #enqueueRuns(id: number, reads: Read[]): Promise<void> {
-		if (await (await this.#runReads(id)).enqueue(reads)) await this.#schedule("runs", Date.now());
+	async #enqueueRuns(reads: Read[]): Promise<void> {
+		if (await (await this.#runReads()).enqueue(reads)) await this.#schedule("runs", Date.now());
 	}
 
 	/**
@@ -2260,7 +1939,7 @@ export class Repository extends DurableObject<Env> {
 		const info = await this.ctx.storage.get<Info>("info");
 		if (!info) return;
 		await this.#ready();
-		const reads = await this.#runReads(info.id);
+		const reads = await this.#runReads();
 		this.#runsLog ??= new raw.Writer(this.env, this.ctx.storage, stream(info.id, this.#db), "runs");
 		const log = this.#runsLog;
 		const ran = (changed: boolean) => this.#markRan(changed);
@@ -2300,9 +1979,8 @@ export class Repository extends DurableObject<Env> {
 		}, "webhook");
 	}
 
-	/** What follows a read of the marks: intents, decisions, and release checks. */
+	/** What follows a read of the marks: decisions and release checks. */
 	async #after(info: Info, now: number): Promise<void> {
-		await this.#intents(info, now, false);
 		await this.#decisions(info, now, false);
 		await this.#releases(info, now);
 	}
@@ -2316,7 +1994,7 @@ export class Repository extends DurableObject<Env> {
 				// First, so a failing read of the pull requests holds none of them.
 				const marked = (marks.heads ?? []).map((sha) => ({ kind: "head" as const, sha }));
 				if (marked.length > 0) {
-					await this.#enqueueRuns(info.id, marked);
+					await this.#enqueueRuns(marked);
 					// Handed off, so a pull request read that fails below does not hand them again on each retry.
 					const left = await this.ctx.storage.get<Marks>("marks");
 					if (left?.version === marks.version)
@@ -2920,13 +2598,6 @@ export class Repository extends DurableObject<Env> {
 			this.#db.prepare("DELETE FROM pulls WHERE repository_id = ? AND number = ?").bind(info.id, number),
 			this.#db.prepare("DELETE FROM card_skips WHERE repository_id = ? AND number = ?").bind(info.id, number),
 			this.#db.prepare("DELETE FROM card_answers WHERE repository_id = ? AND number = ?").bind(info.id, number),
-			// Kept, as the record of who merged it and how long it waited; one still waiting stops here.
-			this.#db
-				.prepare(
-					`UPDATE merge_intents SET state = 'gone', reason = 'it closed', ended_at = ?
-				WHERE repository_id = ? AND number = ? AND state = 'waiting'`,
-				)
-				.bind(fetched, info.id, number),
 		]);
 		if ((gone?.meta.changes ?? 0) > 0) this.#changed = true;
 		await this.#recorded(pull, fetched, false);
@@ -3903,7 +3574,7 @@ export class Repository extends DurableObject<Env> {
 					heads.add(pull.head_sha);
 					if (release.isRelease(releases, pull.head_ref)) releaseHeads.add(pull.head_sha);
 				}
-				const reads = releaseHeads.size > 0 ? await this.#runReads(info.id) : undefined;
+				const reads = releaseHeads.size > 0 ? await this.#runReads() : undefined;
 				const held = reads?.holding() ?? [];
 				let scheduled: release.Check | undefined;
 				let api: Api | undefined;

@@ -96,9 +96,9 @@ app.post(
 	},
 );
 
-// `quest`'s record sender's hourly sample of its person's GitHub token's REST and GraphQL limits on one host, with a token
-// from `quest login`. It is a few hundred bytes.
-app.post(
+// The sender's GitHub account headroom and hourly Quest request count, with a token from `quest login`.
+app.on(
+	["POST", "PUT"],
 	"/quota",
 	bodyLimit({ maxSize: 4 * 1024, onError: (c) => c.json({ error: "Over 4 KB: send one sample a resource." }, 413) }),
 	async (c) => {
@@ -680,11 +680,11 @@ app.get("/factory/quota", person, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const days = factory.parseSpan(c.req.query("days"));
 	const page = pageOf(c.req.query("page"));
-	const resource = QUOTA_RESOURCES.find((r) => r === c.req.query("resource"));
+	const requested = c.req.query("resource");
+	const resource = requested === "requests" ? requested : QUOTA_RESOURCES.find((r) => r === requested);
 	if (visitor(c).admin !== true || days === null || page === null || resource === undefined) return c.notFound();
 	const quotas = await quota.series(c.env, Date.now(), days);
-	if (page > 0 && page * quota.SHOWN >= quotas.series.filter((s) => s.resource === resource).length)
-		return c.notFound();
+	if (page > 0 && page >= quota.quotaPages(quotas, resource)) return c.notFound();
 	return c.html(
 		<Page c={c} title="GitHub quota">
 			<quota.QuotaPage {...quotas} resource={resource} page={page} />
@@ -1402,7 +1402,7 @@ app.get("/inbox", timing.timed, person, async (c) => {
 		only = repo.id;
 	}
 	const now = Date.now();
-	const [waiting, deferred, answered, recorded, returned, problems, ready, skipped, merging, mine] = await Promise.all([
+	const [waiting, deferred, answered, recorded, returned, problems, ready, skipped, mine] = await Promise.all([
 		timing.part("waiting", () => inbox.list(c.env, me.githubId, "waiting", { now, only })),
 		timing.part("deferred", () => inbox.list(c.env, me.githubId, "deferred", { now, only })),
 		timing.part("answered", () => inbox.list(c.env, me.githubId, "answered", { now, only })),
@@ -1411,7 +1411,6 @@ app.get("/inbox", timing.timed, person, async (c) => {
 		timing.part("problems", () => inbox.problems(c.env, me.githubId)),
 		timing.part("ready", () => cards.list(c.env, me.githubId, "waiting", { only })),
 		timing.part("skipped", () => cards.list(c.env, me.githubId, "skipped", { only })),
-		timing.part("merging", () => cards.merging(c.env, me.githubId, { now, only })),
 		// The repositories a one-repository page can switch to, named from D1 without reading their objects.
 		only === null ? [] : timing.part("switch", () => fanout.repositories(c.env, me.githubId, Access.maintain)),
 	]);
@@ -1423,13 +1422,12 @@ app.get("/inbox", timing.timed, person, async (c) => {
 		returned,
 		ready,
 		skipped,
-		merging,
 		problems: problems.filter((p) => query.repo === null || p.repository === query.repo),
 		unread: mine.filter((r) => r.id !== only).map((r) => `${r.owner}/${r.name}`),
 	};
 	return c.html(
 		<Page c={c} live>
-			<Inbox data={data} query={query} now={now} />
+			<Inbox data={data} query={query} />
 		</Page>,
 	);
 });
@@ -1775,7 +1773,7 @@ function failed(c: Ctx, what: string, err: unknown): Response {
 	return c.text(`${what}: ${err instanceof Error ? err.message : String(err)}`, 502);
 }
 
-// Merge: records the follow-ups' answers, then picks the pull request at the head the card showed, as the person.
+// Merge: lands or picks the card as the person, or pushes its follow-up answers for a second tap on an ungated base.
 app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/merge", person, async (c) => {
 	const at = tapped(c);
 	if (!at) return c.notFound();
@@ -1818,17 +1816,6 @@ app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/skip", person, async (
 	const person = c.get("person").githubId;
 	const done = await repos.repository(c.env, at.repositoryId).skip(at.number, person, head, Date.now());
 	return done ? c.redirect(returnTo(c)) : c.text(MOVED, 409);
-});
-
-// Cancel: stops the Merge tap its page showed still waiting to merge, so its card comes back.
-app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/cancel", person, async (c) => {
-	const at = tapped(c);
-	if (!at) return c.notFound();
-	const id = Number((await readForm(c)).get("id"));
-	if (!Number.isSafeInteger(id)) return c.text("Not a merge waiting.", 400);
-	if (!(await repos.repository(c.env, at.repositoryId).cancel(at.number, id, c.get("person").githubId, Date.now())))
-		return c.text("That merge is no longer waiting.", 409);
-	return c.redirect(returnTo(c));
 });
 
 app.post("/inbox/pulls/:repo{[1-9][0-9]*}/:number{[0-9]+}/lift", person, async (c) => {

@@ -1905,6 +1905,10 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   are the ones the shell was built from, so `quest run` and `quest fmt` run
   there without entering the shell again, and a shell entered from another
   checkout names none. It checks them only as the shell is entered.
+  Last, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
+  the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
+  bare `cargo` compiles through mbx; without
+  mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
 - `formatter`, the same `treefmt`, which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
@@ -1912,7 +1916,16 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   it.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
-shells and outputs.
+shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
+hook last:
+
+```nix
+pkgs.mkShell {
+  shellHook = ''
+    # The shell's own setup.
+  '' + quest.lib.mbxShellHook;
+}
+```
 
 `treefmt-nix` builds `treefmt` inside Quest's flake, so `fmt` takes any of its
 [`programs`](https://github.com/numtide/treefmt-nix) and `settings` with no
@@ -2680,7 +2693,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 - `role` is classifying when `quest review` ran it as the
   [risk classifier](#risk-tiers) or an earlier PR's `## Review` record names it
   so, reviewing when it ran it as a reviewer, such a record names it so, or
-  Codex marks it a review, advising when `quest advise` ran it, else the one the first quest skill it ran gives: planning
+  Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
@@ -2688,7 +2701,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   `/quest-finish`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
-  branch is planning; and the rest are implementing when their first request
+  branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
   came before the PR opened, else iterating.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait` with the first activity it
@@ -2803,10 +2816,15 @@ agent on macOS running `quest records sender` with the current `PATH`, and
 removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
-The same process also posts this host's GitHub quota to Kixel Quest's `/quota`
-once an hour: the `core` and `graphql` limits `GET /rate_limit` reports for your
-own token, which costs none, as `{host, at, samples}`. Each sample is queued
-under `$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
+The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
+carries `{host, at, samples}` with the `core` and `graphql` account limits from
+`GET /rate_limit`. A separate `PUT` carries `{host, at, samples: [], requests}`
+with the preceding UTC hour's direct API attempts from Quest's account client,
+including retries and conditional requests. The quota probe, Git operations,
+external tools, requests served by Kixel Quest, and the land daemon's App client
+are outside the count. The sender marks the first hour as partial if it started
+counting partway through and recorded any attempts. Each upload is queued independently under
+`$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
 an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 
@@ -2953,9 +2971,9 @@ pruned dependencies when the next turn needs them. Claude continues to run
 directly in the supplied checkout. Codex desktop threads use the desktop app's
 native archival instead.
 
-Start and resume first wait until the host can carry one more agent, before
-claiming the worktree, and a coordinator runs `quest agent admit` before it
-starts or resumes a sub-agent of its own. The host has room while its memory
+A queued turn first waits until the host can carry one more agent, before
+claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
+sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while its memory
 would admit a gated command at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
@@ -3219,6 +3237,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 
 | Skill | What it does |
 | --- | --- |
+| `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
 | `quest-import` | Bring open GitHub issues into the planning conversation. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
