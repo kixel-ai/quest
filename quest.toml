@@ -101,12 +101,14 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 [tasks.web-assets]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore"]
+inputs = ["packages/web/package.json", "packages/web/tsconfig.json"]
 cache = false
 run = "cd packages/web && bun --no-env-file scripts/assets.ts"
 
 [tasks.web-types]
 tier = "gate"
 paths = ["packages/web/wrangler.jsonc", "packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/tsconfig.json"]
+inputs = ["packages/web/package.json"]
 cache = false
 run = "cd packages/web && node ../../node_modules/wrangler/bin/wrangler.js types --strict-vars=false --env-file /dev/null"
 
@@ -118,18 +120,21 @@ run = "cd packages/web && bun --no-env-file biome check --error-on-warnings ."
 [tasks.tsc-web]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/test/", "packages/web/scripts/", "packages/web/tsconfig.json", "packages/web/wrangler.jsonc", "packages/core/"]
+inputs = ["packages/web/package.json"]
 after = ["web-assets", "web-types"]
 run = "cd packages/web && bun --no-env-file tsc -p tsconfig.json"
 
 [tasks.tsc-web-client]
 tier = "gate"
 paths = ["packages/web/src/client/", "packages/web/tsconfig.json"]
+inputs = ["packages/web/package.json"]
 run = "cd packages/web && bun --no-env-file tsc -p src/client/tsconfig.json"
 
 # The merge base is not part of the pass digest, so every selected skew check compares the two trees.
 [tasks.web-skew]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/core/"]
+inputs = ["packages/web/package.json"]
 exclude = ["packages/web/src/client/"]
 cache = false
 after = ["web-assets", "web-types"]
@@ -137,20 +142,25 @@ run = "cd packages/web && bun --no-env-file scripts/check-skew.ts"
 
 [tasks.test-web-unit]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/web/.gitignore", ".gitignore", "packages/core/"]
+inputs = ["packages/web/package.json", "packages/web/tsconfig.json", "packages/web/vitest.config.ts"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project unit"
 
 [tasks.test-web-integration]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+inputs = ["packages/web/package.json"]
 exclude = ["packages/web/test/unit/", "packages/web/test/workers/"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers --exclude 'test/workers/**'"
 
 [tasks.test-web-workerd]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/workers/", "packages/web/test/browser.ts", "packages/web/test/fake-github.ts", "packages/web/test/issue.ts", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+inputs = ["packages/web/package.json"]
+# Shared test helpers affect both suites. The integration test files sit directly under test/.
+exclude = ["packages/web/test/unit/", "packages/web/test/*.test.ts"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers test/workers/"
 
