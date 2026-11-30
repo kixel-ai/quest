@@ -887,7 +887,9 @@ export class Repository extends DurableObject<Env> {
 			if (anew) await this.#clear(true);
 			// Stored only once its row is, so a failed write is tracked again in full.
 			await this.ctx.storage.put("info", info);
-			coverage.begin(this.ctx.storage, Date.now());
+			if (old !== undefined && old.installationId !== info.installationId)
+				coverage.restart(this.ctx.storage, Date.now());
+			else coverage.begin(this.ctx.storage, Date.now());
 			if (written && written.meta.changes > 0) {
 				this.#changed = true;
 				await notify(this.env, before);

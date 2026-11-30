@@ -11,11 +11,15 @@ import type { Holder } from "./store";
 export const SOURCES = ["pulls", "runs", "posts"] as const;
 export type Source = (typeof SOURCES)[number];
 
-/** A span the index read a source over, epoch ms; `until` is null while it still reads it. */
+/**
+ * A span the index read a source over, epoch ms; `until` is null while it still reads it. An `unread` span is instead
+ * a moment it failed to read, such as a run attempt whose read was given up, so no period holding it is whole.
+ */
 export interface Span {
 	source: Source;
 	since: number;
 	until: number | null;
+	unread: 0 | 1;
 }
 
 /** A period a comparison reads, epoch ms, `until` exclusive. */
@@ -41,8 +45,13 @@ export const SCHEMA = `CREATE TABLE IF NOT EXISTS coverage (
 	PRIMARY KEY (source, since)
 )`;
 
-/** The statement reading a repository's spans. */
-export const READ = "SELECT source, since, until FROM coverage";
+/**
+ * The statement reading a repository's spans, and the run attempts it has not read: each given up, at when GitHub last
+ * updated it, and each whose read is failing, at its first failure, which follows the attempt's end.
+ */
+export const READ = `SELECT source, since, until, 0 AS unread FROM coverage
+UNION ALL SELECT 'runs', at, at, 1 FROM (SELECT coalesce(unixepoch(updated_at) * 1000, given_up_at) AS at FROM run_unread)
+UNION ALL SELECT 'runs', failed_at, failed_at, 1 FROM run_reads WHERE failed_at IS NOT NULL`;
 
 /**
  * Repository `id`'s spans. Asked beside SQL that finds nothing, which is all an object from before the spans runs, so
@@ -51,7 +60,11 @@ export const READ = "SELECT source, since, until FROM coverage";
 export async function spans(env: Env, id: number): Promise<Span[]> {
 	const holder: Holder = repository(env, id);
 	const [read] = await holder.sql([
-		{ sql: "SELECT NULL AS source, NULL AS since, NULL AS until WHERE 0", params: [], coverage: true },
+		{
+			sql: "SELECT NULL AS source, NULL AS since, NULL AS until, NULL AS unread WHERE 0",
+			params: [],
+			coverage: true,
+		},
 	]);
 	return (read?.results ?? []) as unknown as Span[];
 }
@@ -69,9 +82,20 @@ export function begin(storage: DurableObjectStorage, now: number): void {
 		);
 }
 
-/** Whether `spans` hold `period` whole for `source`, joining spans that touch. */
+/**
+ * Forgets every span and opens new ones from `now`, as when another installation takes the repository over: the index
+ * may have missed what happened while no installation held it.
+ */
+export function restart(storage: DurableObjectStorage, now: number): void {
+	storage.sql.exec("DELETE FROM coverage");
+	begin(storage, now);
+}
+
+/** Whether `spans` hold `period` whole for `source`, joining spans that touch, with no moment in it unread. */
 function holds(spans: Span[], source: Source, period: Period): boolean {
-	const sorted = spans.filter((s) => s.source === source).sort((a, b) => a.since - b.since);
+	const mine = spans.filter((s) => s.source === source);
+	if (mine.some((s) => s.unread === 1 && s.since >= period.since && s.since < period.until)) return false;
+	const sorted = mine.filter((s) => s.unread === 0).sort((a, b) => a.since - b.since);
 	let start: number | null = null;
 	let end = Number.NEGATIVE_INFINITY;
 	for (const span of sorted) {

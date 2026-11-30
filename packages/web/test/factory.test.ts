@@ -163,7 +163,7 @@ async function run(id: number, startedAt: number, ms: number, pulls: number[], c
 async function indexed(
 	repository: number,
 	since: number | null,
-	spans: Omit<coverage.Span, "source">[] = [],
+	spans: { since: number; until: number | null }[] = [],
 ): Promise<void> {
 	const db = fanout.index(env, repository);
 	const all = [...(since === null ? [] : [{ since, until: null }]), ...spans];
@@ -394,7 +394,7 @@ test("the index's history of a repository begins when it starts indexing it", as
 	await deliver("installation", { action: "created", installation: { id: INSTALLATION } });
 	const { results } = await index().prepare(coverage.READ).all<coverage.Span>();
 	expect(results.sort((a, b) => a.source.localeCompare(b.source))).toEqual(
-		[...coverage.SOURCES].sort().map((source) => ({ source, since: NOW, until: null })),
+		[...coverage.SOURCES].sort().map((source) => ({ source, since: NOW, until: null, unread: 0 })),
 	);
 	// Tracked again, it keeps the span it opened.
 	vi.setSystemTime(NOW + DAY);
@@ -402,6 +402,46 @@ test("the index's history of a repository begins when it starts indexing it", as
 	expect((await index().prepare(coverage.READ).all()).results).toHaveLength(coverage.SOURCES.length);
 	expect((await factory.report(env, ALICE, WEEK, NOW + DAY)).shipped.history).toBe(false);
 	expect((await factory.report(env, ALICE, WEEK, NOW + 14 * DAY)).shipped.history).toBe(true);
+
+	// Another installation taking it over starts it again, since the index may have missed what happened between.
+	vi.setSystemTime(NOW + 20 * DAY);
+	github.installations.set(INSTALLATION, { account: "moq-dev", repositories: new Set(), suspended: false });
+	github.installations.set(INSTALLATION + 2, {
+		account: "moq-dev",
+		repositories: new Set([EXAMPLE]),
+		suspended: false,
+	});
+	await deliver("installation", { action: "created", installation: { id: INSTALLATION + 2 } });
+	expect((await index().prepare(coverage.READ).all<coverage.Span>()).results.map((s) => s.since)).toEqual(
+		coverage.SOURCES.map(() => NOW + 20 * DAY),
+	);
+});
+
+test("a run attempt the index failed to read leaves its period without the history of runs", async () => {
+	await indexed(EXAMPLE, NOW - 30 * DAY);
+	// Given up on, last updated in the week before.
+	await index()
+		.prepare(
+			`INSERT INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at)
+			VALUES (5, 1, 'main', 'ci', 1, 'GitHub failed', ?, 'completed', 'failure', ?)`,
+		)
+		.bind(NOW - 8 * DAY, iso(NOW - 9 * DAY))
+		.run();
+	const report = await factory.report(env, ALICE, WEEK, NOW);
+	expect(report.shipped.history).toBe(true);
+	expect(report.broke.history).toBe(false);
+	expect(report.cost.find((row) => row.id === "runner")?.history).toBe(false);
+	expect(report.cost.find((row) => row.id === "price")?.history).toBe(true);
+	// The day before holds no unread attempt.
+	expect((await factory.report(env, ALICE, { days: 1, repository: null }, NOW)).broke.history).toBe(true);
+	// Nor does a week whose read is failing still, once its first failure falls outside it.
+	await index().prepare("DELETE FROM run_unread").run();
+	await index()
+		.prepare("INSERT INTO run_reads (key, read, due, failed_at) VALUES ('k', '{}', ?, ?)")
+		.bind(NOW + DAY, NOW - 3 * DAY)
+		.run();
+	expect((await factory.report(env, ALICE, WEEK, NOW)).broke.history).toBe(true);
+	expect((await factory.report(env, ALICE, { days: 7, repository: null }, NOW + 5 * DAY)).broke.history).toBe(false);
 });
 
 test("a period after a lone backfilled row, which the index never read, has no history to compare", async () => {
