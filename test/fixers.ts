@@ -26,7 +26,7 @@ export function track(path: string): string {
 /** The leader of each running fixer group of one of `tracked`, and whether anything besides it still runs. */
 function groups(tracked: string[]): { leader: number; running: boolean }[] {
 	if (!tracked.length) return [];
-	// The leader runs `sh -c <script> quest-fixer <exit> <wrapper> <log> <numbers...>` (src/cli/land-fixer.ts).
+	// The leader runs `sh -c <script> quest-fixer <exit> <wrapper> <log> <numbers...>` (packages/cli/src/land-fixer.ts).
 	// pgrep prints only PIDs: every process's arguments, on a busy host, would overflow a buffer.
 	const escaped = tracked.map((wrapper) => wrapper.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 	const found = spawnSync("pgrep", ["-f", "--", ` quest-fixer .* (${escaped.join("|")}) `], { encoding: "utf8" });

@@ -13,7 +13,7 @@ import {
 	waiting,
 	waitLine,
 	withoutHandBack,
-} from "../src/core";
+} from "../packages/core/src/core";
 import { TODAY } from "./fixture";
 
 /** A tree of two milestones and their quests. */

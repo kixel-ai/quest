@@ -1,0 +1,488 @@
+// `quest iterate`, `ready`, `merge`, and `release`: one session works on a PR at
+// a time. It holds the `quest:active` label, and the ID of the timeline event
+// that added the label is its hold token, since sessions often share an account.
+// `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
+import { REVIEW_CONTEXT, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import {
+	ACTIVE_LABEL,
+	formatFinding,
+	handedBack,
+	heldToken,
+	latestHold,
+	type Hold,
+	type Method,
+	type PullRequest,
+	Refusal,
+	withoutHandBack,
+} from "@kixel-ai/quest-core/core";
+import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-core/github/merge";
+import {
+	currentChecks,
+	GitHub,
+	type GitHubDependencies,
+	GitHubGraphQLError,
+	object,
+	type ObjectValue,
+	requirements,
+	string,
+	repositoryPath,
+} from "@kixel-ai/quest-core/github/client";
+import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
+import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
+import { QUEUE_CHECK } from "./land-queue";
+import type { LandingCheck } from "./landed";
+import { classifyCheck } from "@kixel-ai/quest-core/github/status";
+import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-core/github/hold";
+import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
+
+/** Take `pr`, keep the hold `token` names, or skip the label for a fork author who cannot set it. */
+export async function take(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold | null> {
+	const labels = new Labels(pr, deps);
+	const snapshot = await labels.read();
+	open(snapshot);
+	if (token !== null) return keep(snapshot, token, deps.now());
+	unheld(snapshot, undefined, deps.now());
+	if (snapshot.forkAuthorWithoutLabels) {
+		deps.warn(`${snapshot.url}: you cannot label your fork PR upstream, so you are continuing without a hold`);
+		return null;
+	}
+
+	await labels.add(ACTIVE_LABEL);
+	const after = await labels.read();
+	const ours = latestHold(after.events, ACTIVE_LABEL);
+	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
+	return { label: ACTIVE_LABEL, token: ours.id };
+}
+
+/**
+ * While `token` holds `pr`, hand it to reviewers: drop its `## Waiting` section
+ * and mark a draft ready for review. The hold stays. Without a token, mark a draft
+ * ready only while no session holds it.
+ */
+export async function finish(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold | null> {
+	const labels = new Labels(pr, deps);
+	const snapshot = await labels.read();
+	open(snapshot);
+	const markReady = () =>
+		snapshot.draft
+			? labels.github.graphql(
+					`mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }`,
+					{ id: snapshot.id },
+				)
+			: undefined;
+	if (token === null) {
+		const label = snapshot.labels[0];
+		if (label !== undefined) throw new Refusal(holder(snapshot, label, deps.now()));
+		await markReady();
+		return null;
+	}
+	const hold = keep(snapshot, token, deps.now());
+	return holding(hold, async () => {
+		if (handedBack(snapshot.body)) {
+			await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`, {
+				method: "PATCH",
+				body: { body: withoutHandBack(snapshot.body) },
+			});
+		}
+		await markReady();
+	});
+}
+
+/**
+ * The method an ungated landing uses: the one `named`, which the repository must allow, else the
+ * only one it allows, else a merge commit. Settings hidden from the token leave GitHub to refuse.
+ */
+function mergeMethod(repository: ObjectValue, named: Method | undefined, url: string): Method {
+	const methods = Object.keys(ALLOWS) as Method[];
+	if (methods.some((method) => typeof repository[ALLOWS[method]] !== "boolean")) return named ?? "merge";
+	const allowed = methods.filter((method) => repository[ALLOWS[method]] === true);
+	if (named !== undefined) {
+		if (allowed.includes(named)) return named;
+		throw new Refusal(
+			`${url} repository does not allow ${METHOD_NAMES[named]}; it allows ${allowed.map((method) => METHOD_NAMES[method]).join(", ") || "none"}`,
+		);
+	}
+	if (allowed.length === 1) return allowed[0];
+	if (allowed.includes("merge")) return "merge";
+	if (allowed.length === 0) throw new Refusal(`${url} repository allows no merge method`);
+	throw new Refusal(
+		`${url} repository does not allow merge commits; pass --${allowed.join(" or --")}, as its landing instructions in CONTRIBUTING.md or AGENTS.md name`,
+	);
+}
+
+/**
+ * The method of the auto-merge that queues a PR for `quest land`, which only signals the queue: the
+ * one `named`, else squash, else any method both the repository and the base's rulesets allow.
+ * Settings hidden from the token count as allowed, leaving GitHub to refuse.
+ */
+function signalMethod(
+	repository: ObjectValue,
+	rules: ObjectValue[],
+	named: Method | undefined,
+	url: string,
+	base: string,
+): Method {
+	const ruled = rules.flatMap((rule) => {
+		const methods =
+			rule.type === "pull_request" && rule.parameters != null && object(rule.parameters).allowed_merge_methods;
+		return Array.isArray(methods) ? [methods] : [];
+	});
+	const allows = (method: Method) =>
+		repository[ALLOWS[method]] !== false && ruled.every((methods) => methods.includes(method));
+	if (named !== undefined) {
+		if (allows(named)) return named;
+		throw new Refusal(
+			`${url} cannot land with ${METHOD_NAMES[named]} on ${base}, by its repository settings or rulesets`,
+		);
+	}
+	const method = (["squash", "merge", "rebase"] as const).find(allows);
+	if (method === undefined)
+		throw new Refusal(`${url} has no merge method its repository and ${base}'s rulesets both allow`);
+	return method;
+}
+
+/** What `quest merge` lands, and how. */
+export interface LandRequest {
+	/** The full head SHA to land, which must still be the PR's head. */
+	sha: string;
+	/** The method the caller asked for; otherwise {@link mergeMethod} picks one on an ungated base. */
+	method?: Method;
+	/** Merge at once on an ungated base with auto-merge disabled. */
+	direct?: boolean;
+	check: LandingCheck;
+}
+
+/**
+ * Land `sha`, which must still be the head of `pr`, while no session holds it:
+ * enable auto-merge bound to it, or merge at once when GitHub would refuse auto-merge because
+ * nothing is left to wait for. A base with a merge queue gets {@link pick} instead.
+ * A base that requires the `quest land` check queues it for `quest land` instead:
+ * auto-merge whose commit body pins `sha`, with a method {@link signalMethod} picks.
+ * That request only signals the queue: `quest land` lands with its own method. It takes no label.
+ * It first refuses a head whose quest check finds anything, so the refusal comes before a queue
+ * build is spent, even on a base whose gate checks it again, and a high head no `quest review` status covers.
+ */
+export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<void> {
+	const { sha, method: named, direct = false } = request;
+	const labels = new Labels(pr, deps);
+	const current = (snapshot: Snapshot) => headAt(snapshot, sha);
+	const snapshot = await labels.read();
+	open(snapshot);
+	current(snapshot);
+	unheld(snapshot, undefined, deps.now());
+	// The policy below is decided for the base read above; reread before landing, since a retarget decides nothing.
+	const unchanged = async () => {
+		const fresh = await labels.read();
+		open(fresh);
+		current(fresh);
+		unheld(fresh, undefined, deps.now());
+		if (fresh.base !== snapshot.base) {
+			throw new Refusal(`${snapshot.url} was retargeted from ${snapshot.base} to ${fresh.base}; land it again`);
+		}
+		// An approval dismissed or a change requested since the first read decides how it may land.
+		return { ...snapshot, unapproved: fresh.unapproved };
+	};
+	await passing(labels.github, pr, snapshot.url, sha);
+	await unsignaled(labels.github, pr, snapshot.url, sha);
+	const unreviewed = await unreviewedHigh(labels.github, { ...pr, base: snapshot.base }, sha);
+	if (unreviewed !== null)
+		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
+	const findings = await request.check({
+		remote: `https://github.com/${pr.owner}/${pr.repo}.git`,
+		base: snapshot.base,
+		baseSha: snapshot.baseSha,
+		branch: snapshot.branch,
+		sha,
+		token: deps.token,
+	});
+	if (findings.length > 0)
+		throw new Refusal(
+			`${snapshot.url} head ${sha} fails quest check against ${snapshot.base}:\n${findings.map(formatFinding).join("\n")}\nfix the PR, then land it again`,
+		);
+	const needs = await requirements(labels.github, pr, snapshot.base);
+	if (needs.checks.some((check) => check.name === LAND_CHECK)) {
+		if (named !== undefined)
+			deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
+		const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
+		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
+		await unchanged();
+		// A finding or decision posted during the quest check above would otherwise ride into the queue.
+		await unsignaled(labels.github, pr, snapshot.url, sha);
+		await enqueue(labels.github, snapshot.id, snapshot.head, method);
+		return;
+	}
+	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
+	if (snapshot.queue) {
+		if (named !== undefined && named !== "merge")
+			deps.warn(`${snapshot.url} lands through a merge queue, which applies its own merge method`);
+		const fresh = await unchanged();
+		await unsignaled(labels.github, pr, snapshot.url, sha);
+		await pick(labels, fresh, named ?? "merge");
+		return;
+	}
+	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
+	const method = mergeMethod(repository, named, snapshot.url);
+	if (!direct) {
+		// Otherwise auto-merge must be on.
+		// GitHub shows the merge settings only to writers; fail closed, with a next step.
+		if (typeof repository.allow_auto_merge !== "boolean")
+			throw new Refusal(
+				`${snapshot.url} repository's auto-merge setting is not visible to this token, so a direct merge cannot be ruled out; follow its landing instructions in CONTRIBUTING.md or AGENTS.md`,
+			);
+		if (!repository.allow_auto_merge)
+			throw new Refusal(
+				`${snapshot.url} repository has auto-merge disabled; follow its landing instructions in CONTRIBUTING.md or AGENTS.md (for example, its label queue). Only use --direct if the user explicitly asks`,
+			);
+	}
+	// A merge queue tests the current base itself. Here nothing does, so the head must contain it.
+	const comparison = object(
+		await (
+			await labels.github.request(
+				`${repositoryPath(pr)}/compare/${encodeURIComponent(snapshot.base)}...${snapshot.head}?per_page=1`,
+			)
+		).json(),
+	);
+	if (comparison.status !== "ahead" && comparison.status !== "identical") {
+		const base = string(object(comparison.base_commit).sha);
+		throw new Refusal(
+			`${snapshot.url} head ${snapshot.head} does not contain ${snapshot.base} at ${base}; merge the base and rerun the repository's checks before landing`,
+		);
+	}
+	const { unapproved } = await unchanged();
+	// A decision posted since the check above leaves the head as it was, so `expectedHeadOid` would not refuse it.
+	await unsignaled(labels.github, pr, snapshot.url, sha);
+	if (unapproved && repository.allow_auto_merge !== true)
+		throw new Refusal(
+			`${snapshot.url} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
+		);
+	const submit = (mutation: "mergePullRequest" | "enablePullRequestAutoMerge") =>
+		labels.github.graphql(
+			`mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) {
+				${mutation}(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }) { clientMutationId }
+			}`,
+			{ id: snapshot.id, sha: snapshot.head, method: method.toUpperCase() },
+		);
+	// Only --direct reaches here without auto-merge on; it merges at once rather than arm what GitHub refuses.
+	if (!unapproved && (repository.allow_auto_merge !== true || immediateMerge(snapshot.mergeState, snapshot.queue))) {
+		await submit("mergePullRequest");
+		return;
+	}
+	try {
+		await submit("enablePullRequestAutoMerge");
+	} catch (error) {
+		if (!cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;
+		// GitHub may finish computing UNKNOWN while it handles auto-merge. Reread once, without polling.
+		const fresh = await labels.read();
+		current(fresh);
+		unheld(fresh, undefined, deps.now());
+		if (
+			fresh.state !== "OPEN" ||
+			fresh.draft ||
+			fresh.unapproved ||
+			fresh.base !== snapshot.base ||
+			!immediateMerge(fresh.mergeState, fresh.queue) ||
+			(await requirements(labels.github, pr, fresh.base)).checks.some((check) => check.name === LAND_CHECK)
+		)
+			throw error;
+		await unsignaled(labels.github, pr, snapshot.url, sha);
+		await submit("mergePullRequest");
+	}
+}
+
+/**
+ * Refuse a head on which any current check failed, required or not, naming each: landing it
+ * would spend a queue build on a known failure. Pending and absent checks do not block, nor does the
+ * own queue's informational check, which reports how a past pick ended rather than the head.
+ */
+async function passing(github: GitHub, pr: PullRequest, url: string, sha: string): Promise<void> {
+	const failed = (await currentChecks(github, pr, sha, await contexts(github, pr, sha))).checks
+		.filter((context) => context.name !== QUEUE_CHECK)
+		.map(classifyCheck)
+		.filter(({ outcome }) => outcome === "failing");
+	const failing = failed.map(({ check }) => (check.url === null ? check.name : `${check.name} (${check.url})`));
+	// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
+	const reviewed = failed.some(({ check }) => check.name === REVIEW_CONTEXT)
+		? "; a failing quest review needs another quest review round or quest review --accept"
+		: "";
+	if (failing.length > 0)
+		throw new Refusal(
+			`${url} head ${sha} failed ${failing.length === 1 ? "a check" : "checks"}: ${failing.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,
+		);
+}
+
+/**
+ * Refuse a head that an unanswered finding from an online reviewer the base requires, or a newer maintainer decision,
+ * holds, naming each: the review a pick relied on predates them, so landing would skip them.
+ */
+async function unsignaled(github: GitHub, pr: PullRequest, url: string, sha: string): Promise<void> {
+	const read = (await readSignals(github, pr, [pr.number])).get(pr.number)!;
+	if (read.head.toLowerCase() !== sha.toLowerCase())
+		throw new Refusal(`${url} head moved to ${read.head}; check the new head before landing it`);
+	if (read.signals.length > 0)
+		throw new Refusal(
+			`${url} head ${sha} is held by ${describe(read.signals)}; push a fix, or answer each: reply in a finding's thread, or link its review or the decision in a comment that answers it; then land it again`,
+		);
+}
+
+/** GraphQL error types that fault the token or the request, not the PR GitHub would enqueue. */
+export const UNREFUSED = ["FORBIDDEN", "NOT_FOUND", "INSUFFICIENT_SCOPES", "INTERNAL"];
+
+/**
+ * Pick `snapshot`'s head to land through the base's merge queue, as {@link land} checked it, with
+ * `queueHead`. The queue builds each PR on the current base, so a head behind it is enqueued
+ * as is. GitHub's queue events and auto-merge request record the pick, naming who made it.
+ * A pick GitHub refuses, such as one that conflicts or fails its required checks, fails:
+ * the PR needs a fix before it can land.
+ */
+async function pick(labels: Labels, snapshot: Snapshot, method: Method): Promise<void> {
+	try {
+		await queueHead((query, variables) => labels.github.graphql(query, variables), {
+			id: snapshot.id,
+			head: snapshot.head,
+			mergeState: snapshot.mergeState,
+			unapproved: snapshot.unapproved,
+			method,
+		});
+	} catch (error) {
+		if (!(error instanceof GitHubGraphQLError) || error.types.some((type) => UNREFUSED.includes(type ?? "")))
+			throw error;
+		// A head that moved since is no longer the one being landed; say so rather than ask for a fix.
+		const fresh = await labels.read();
+		open(fresh);
+		headAt(fresh, snapshot.head);
+		// Already queued, as when this repeats an earlier landing: GitHub refused nothing that matters.
+		if (fresh.queued) return;
+		throw new Refusal(
+			`${snapshot.url}: GitHub refused to enqueue ${snapshot.head} (${error.message}); fix the PR, for example with /quest-iterate, and land it again`,
+		);
+	}
+}
+
+/**
+ * Finish `work` under `hold`, which may be a label just swapped in for the caller's.
+ * A failure names the hold, so the caller keeps the token it needs to release or retry.
+ */
+async function holding(hold: Hold, work: () => Promise<void>): Promise<Hold> {
+	try {
+		await work();
+	} catch (error) {
+		const message = `${error instanceof Error ? error.message : String(error)}; this session holds ${hold.label} as token ${hold.token}`;
+		throw error instanceof Refusal ? new Refusal(message) : new Error(message, { cause: error });
+	}
+	return hold;
+}
+
+/** Remove the label `token` holds. A label already gone is released; one added again since is not ours. */
+export async function release(pr: PullRequest, token: string, deps: GitHubDependencies): Promise<Hold> {
+	const labels = new Labels(pr, deps);
+	const snapshot = await labels.read();
+	const event = snapshot.events.find((candidate) => candidate.id === token && candidate.label !== null);
+	if (!event?.label) throw new Refusal(unknown(snapshot, token));
+	if (!snapshot.labels.includes(event.label)) {
+		deps.warn(`${event.label} is already off ${snapshot.url}`);
+		return { label: event.label, token };
+	}
+	held(snapshot, token);
+	await labels.remove(event.label);
+	return { label: event.label, token };
+}
+
+/** Keep the active hold only while the token still names it and no other session holds the PR. */
+function keep(snapshot: Snapshot, token: string, now: number): Hold {
+	const mine = held(snapshot, token);
+	unheld(snapshot, mine, now);
+	if (mine !== ACTIVE_LABEL) {
+		throw new Refusal(`${token} names the ${mine} hold on ${snapshot.url}, which this session does not own`);
+	}
+	return { label: mine, token };
+}
+
+/** Refuse once the head is no longer `sha`, the head being landed. */
+function headAt(snapshot: Snapshot, sha: string): void {
+	if (snapshot.head.toLowerCase() !== sha.toLowerCase()) {
+		throw new Refusal(`${snapshot.url} head moved to ${snapshot.head}; check the new head before landing it`);
+	}
+}
+
+function open(snapshot: Snapshot): void {
+	if (snapshot.state !== "OPEN") {
+		throw new Refusal(`${snapshot.url} is ${snapshot.state.toLowerCase()}; a push now would bring its branch back`);
+	}
+}
+
+/**
+ * Refuse while another session holds the PR: a hold label other than `mine`,
+ * or, when this session holds none, a draft its starter still holds.
+ */
+function unheld(snapshot: Snapshot, mine: string | undefined, now: number): void {
+	const other = snapshot.labels.find((name) => name !== mine);
+	if (other !== undefined) throw new Refusal(holder(snapshot, other, now));
+	if (mine === undefined && starterHeld(snapshot)) {
+		throw new Refusal(
+			`${snapshot.url} is a draft its starter still holds: its body has no ## Waiting section, so taking it over is the user's choice`,
+		);
+	}
+}
+
+/** The label `token` holds on the PR, or a refusal when it holds none. */
+function held(snapshot: Snapshot, token: string): string {
+	const event = snapshot.events.find((candidate) => candidate.id === token && candidate.label !== null);
+	if (!event?.label) throw new Refusal(unknown(snapshot, token));
+	if (!snapshot.labels.includes(event.label)) {
+		throw new Refusal(
+			`${event.label} is off ${snapshot.url} since ${token} added it, so this session no longer holds it`,
+		);
+	}
+	if (heldToken(snapshot, event.label) !== token) {
+		throw new Refusal(
+			`${event.label} was added to ${snapshot.url} again after ${token}, so another session holds it`,
+		);
+	}
+	return event.label;
+}
+
+function unknown(snapshot: Snapshot, token: string): string {
+	return `${token} is not an event that added a label to ${snapshot.url} among its last 100`;
+}
+
+/**
+ * Who holds `label`, for a person deciding whether to wait or take over a stale hold.
+ * It never prints the holder's token: a refused session that has it in hand reads
+ * it as permission to continue. `quest status` shows it to whoever takes over.
+ */
+function holder(snapshot: Snapshot, label: string, now: number): string {
+	const added = latestHold(snapshot.events, label);
+	const since = added ? `, added ${ago(now, added.time)}` : "";
+	return `${snapshot.url} is held by ${label}${since}, so stop and report it; taking over a stale hold is the user's choice`;
+}
+
+/** One PR's labels on GitHub. */
+class Labels {
+	readonly github: GitHub;
+	/** The PR's REST path as an issue, where its labels live. */
+	readonly issue: string;
+
+	constructor(
+		private readonly pr: PullRequest,
+		deps: GitHubDependencies,
+	) {
+		this.github = new GitHub(deps);
+		this.issue = `${repositoryPath(pr)}/issues/${pr.number}`;
+	}
+
+	read(): Promise<Snapshot> {
+		return readSnapshot(this.github, this.pr);
+	}
+
+	async add(label: string): Promise<void> {
+		await this.github.request(`${this.issue}/labels`, { body: { labels: [label] } });
+	}
+
+	/** Remove `label`; one already gone is fine. */
+	async remove(label: string): Promise<void> {
+		await this.github.request(`${this.issue}/labels/${encodeURIComponent(label)}`, {
+			method: "DELETE",
+			allow: [404],
+		});
+	}
+}

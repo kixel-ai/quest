@@ -1,0 +1,124 @@
+// Typechecks each side of a deploy against the other side's Durable Object classes, as scripts/rpc.ts explains.
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { bound, rebind } from "./rpc";
+import { wrangler } from "./wrangler";
+
+export const WORKER_PATH = "packages/web";
+
+/** Runs `command` in `cwd`, resolving to its status and combined output. */
+function run(cwd: string, ...command: string[]): Promise<{ status: number | null; output: string }> {
+	const [bin = "", ...args] = command;
+	return new Promise((done, fail) => {
+		const child = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+		let output = "";
+		child.stdout.on("data", (chunk) => {
+			output += chunk;
+		});
+		child.stderr.on("data", (chunk) => {
+			output += chunk;
+		});
+		child.on("error", fail);
+		child.on("close", (status) => done({ status, output }));
+	});
+}
+
+/** The type errors in `callers`' own sources with its bindings typed as `env` says, as tsc prints them. */
+async function errors(dir: string, callers: string, env: string): Promise<Set<string>> {
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "env.ts"), env);
+	const config = {
+		extends: join(callers, "tsconfig.json"),
+		include: [join(callers, "src"), join(dir, "env.ts")],
+		exclude: [join(callers, "src/client")],
+	};
+	writeFileSync(join(dir, "tsconfig.json"), JSON.stringify(config));
+	const { status, output } = await run(callers, "bun", "tsc", "-p", join(dir, "tsconfig.json"), "--pretty", "false");
+	if (status !== 0 && !/\): error /.test(output)) throw new Error(`tsc failed:\n${output}`);
+	// A binding that names no class would type every call on it as `any`, passing whatever it calls. The bindings are a
+	// .ts file so tsc reports that: skipLibCheck keeps it from checking a .d.ts.
+	const unresolved = output.split("\n").filter((line) => /env\.ts\(\d+,\d+\): error /.test(line));
+	if (unresolved.length > 0) throw new Error(`the rebound bindings do not typecheck:\n${unresolved.join("\n")}`);
+	// Errors in the other tree's files come from its code seeing the callers' bindings, which no deploy mixes.
+	return new Set(output.split("\n").filter((line) => /^src\/.+\(\d+,\d+\): error /.test(line)));
+}
+
+/**
+ * The type errors in `callers`' sources once its bindings are typed by `objects`' classes, less those it has with its
+ * own classes: those come from installed packages newer than an old tree's, or from errors of the callers' own that
+ * its typecheck reports, not from the objects.
+ */
+async function typecheck(
+	work: string,
+	name: string,
+	trees: { callers: string; objects: string },
+	missing: "own" | "none",
+): Promise<string[]> {
+	const env = readFileSync(join(trees.callers, "worker-configuration.d.ts"), "utf8");
+	const own = { callers: trees.callers, objects: trees.callers };
+	const has = bound(readFileSync(join(trees.objects, "worker-configuration.d.ts"), "utf8"));
+	const [control, mixed] = await Promise.all([
+		errors(join(work, `${name}-control`), trees.callers, rebind(env, own, new Set(), "own")),
+		errors(join(work, name), trees.callers, rebind(env, trees, has, missing)),
+	]);
+	return [...mixed].filter((line) => !control.has(line));
+}
+
+// The generated modules a tree's sources import, typed as scripts/assets.ts writes them: the typecheck needs only
+// their types, so the base skips a second stylesheet and browser bundle.
+const GENERATED = {
+	"src/ui/assets.gen.ts": "export const ASSETS: { css: string; js: string } = { css: '', js: '' };\n",
+	"src/reread.gen.ts": "export const SCHEMA: string = '';\n",
+	// Wrangler runs the tree's custom build before it generates types, and an old tree's build would bundle again.
+	"scripts/assets.ts": "",
+};
+
+/**
+ * Extracts commit `ref`'s Worker into `dir` with its generated modules and bindings, beside `root`'s node_modules,
+ * unless an earlier run already did: a commit's tree never changes, so `dir` should name it.
+ */
+export async function extract(root: string, ref: string, dir: string): Promise<string> {
+	const worker = join(dir, WORKER_PATH);
+	const done = join(dir, ".extracted");
+	if (existsSync(done)) return worker;
+	rmSync(dir, { recursive: true, force: true });
+	mkdirSync(dir, { recursive: true });
+	const tar = join(dir, "tree.tar");
+	const archive = await run(root, "git", "archive", `--output=${tar}`, ref, "packages/core", WORKER_PATH);
+	if (archive.status !== 0) throw new Error(`git archive ${ref} failed:\n${archive.output}`);
+	const unpacked = await run(dir, "tar", "-xf", tar);
+	if (unpacked.status !== 0) throw new Error(`extracting ${ref} failed:\n${unpacked.output}`);
+	rmSync(tar);
+	// Registry dependencies come from the installed lockfile as before. The workspace source must come
+	// from each archived commit, since shared types can alter a Durable Object's RPC surface.
+	const modules = join(dir, "node_modules");
+	const installed = resolve(root, "node_modules");
+	mkdirSync(join(modules, "@kixel-ai"), { recursive: true });
+	for (const name of readdirSync(installed))
+		if (name !== "@kixel-ai") symlinkSync(join(installed, name), join(modules, name));
+	symlinkSync(join(dir, "packages/core"), join(modules, "@kixel-ai/quest-core"));
+	for (const [path, module] of Object.entries(GENERATED)) {
+		mkdirSync(dirname(join(worker, path)), { recursive: true });
+		writeFileSync(join(worker, path), module);
+	}
+	const types = await run(worker, "node", wrangler(worker), "types", "--strict-vars=false");
+	if (types.status !== 0) throw new Error(`wrangler types for ${ref} failed:\n${types.output}`);
+	writeFileSync(done, "");
+	return worker;
+}
+
+/**
+ * Why deploying tree `now` over tree `old` would fail calls while objects run the other version; empty when it would
+ * not. Each tree holds its sources, generated worker-configuration.d.ts, and node_modules; `work` is scratch space.
+ */
+export async function skew(work: string, old: string, now: string): Promise<string[]> {
+	const [newCallsOld, oldCallsNew] = await Promise.all([
+		typecheck(work, "new-calls-old", { callers: now, objects: old }, "own"),
+		typecheck(work, "old-calls-new", { callers: old, objects: now }, "none"),
+	]);
+	return [
+		...newCallsOld.map((line) => `new code calling an object still on the old version: ${line}`),
+		...oldCallsNew.map((line) => `old code calling an object already on the new version: ${line}`),
+	];
+}

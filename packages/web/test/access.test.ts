@@ -1,0 +1,551 @@
+import { applyD1Migrations, env, SELF } from "cloudflare:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import * as auth from "../src/auth";
+import * as login from "../src/login";
+import * as members from "../src/members";
+import { disallow } from "../src/repos";
+import type { BreakageRecord, SessionRecord } from "../src/schema";
+import * as transcripts from "../src/transcripts";
+import { Browser, ORIGIN } from "./browser";
+import { FakeGitHub } from "./fake-github";
+import { issue } from "./issue";
+import { expectRebuilt, resetRaw, viewsOf } from "./raw";
+import { elapse } from "./runs";
+
+// Who may read, post, and spend the App's quota, checked against a model of the rules written apart from the code:
+// members of an allowed account read and act on its repositories, its owners maintain them, and everyone else, signed
+// in or not, gets nothing, through every surface a person or their `quest` reaches.
+
+const KIXEL_AI = 355263551;
+const MOQ_DEV = 248218914;
+/** `moq-dev`'s public and private repositories, and `kixel-ai`'s private one. */
+const OPEN = 300;
+const CLOSED = 301;
+const INTERNAL = 302;
+const NOW = Date.parse("2030-03-04T12:00:00Z");
+const NAMES: Record<number, string> = {
+	[OPEN]: "moq-dev/open",
+	[CLOSED]: "moq-dev/closed",
+	[INTERNAL]: "kixel-ai/internal",
+};
+
+/**
+ * The people: `owner` owns moq-dev, `member` belongs to it, `other` belongs to kixel-ai alone, and `outsider` belongs to
+ * neither, though they run this deployment.
+ */
+const ROLES = ["owner", "member", "other", "outsider"] as const;
+type Role = (typeof ROLES)[number];
+const IDS: Record<Role | "stranger", number> = { owner: 1, member: 2, other: 3, outsider: 4, stranger: 6 };
+
+/** The rules: which repositories each person reads and acts on, and which they maintain. */
+function may(role: Role | "signed-out", repository: number) {
+	const org = repository === INTERNAL ? "kixel-ai" : "moq-dev";
+	const read =
+		((role === "owner" || role === "member") && org === "moq-dev") || (role === "other" && org === "kixel-ai");
+	return { read, write: read, maintain: role === "owner" && org === "moq-dev" };
+}
+
+const TREE = {
+	"quest/README.md": "# Repo\n\n## Goal\n\nShip it.\n",
+	"quest/m0/README.md": "# m0\n\n## Goal\n\nFirst.\n",
+	"quest/m0/asks.md": "# [S] Asks\n\n## Goal\n\nDecide.\n\n## Waiting\n\n- Maintainer: pick a name\n",
+};
+
+let github: FakeGitHub;
+let deliveries = 0;
+const browsers = new Map<Role, Browser>();
+const tokens = new Map<Role, string>();
+
+async function deliver(event: string, payload: object): Promise<void> {
+	const body = JSON.stringify({ sender: { login: "owner" }, ...payload });
+	const res = await SELF.fetch(`${ORIGIN}/github/webhook`, {
+		method: "POST",
+		body,
+		headers: {
+			"X-GitHub-Event": event,
+			"X-GitHub-Delivery": `access-${++deliveries}`,
+			"X-Hub-Signature-256": await github.sign(body),
+		},
+	});
+	expect(res.status).toBe(200);
+}
+
+/** Asks for the status of `repository`'s pull request 1 with `token`, as a host's `quest` asks a forge read. */
+function ask(repository: string, token: string): Promise<Response> {
+	const [owner, repo] = repository.split("/");
+	return post("/forge/status", { pull: { owner, repo, number: 1 } }, token);
+}
+
+function post(path: string, body: unknown, token?: string): Promise<Response> {
+	return SELF.fetch(`${ORIGIN}${path}`, {
+		method: "POST",
+		body: typeof body === "string" ? body : JSON.stringify(body),
+		headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+	});
+}
+
+const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+
+/** A session in `repository` that worked on `pulls`. */
+function session(id: string, repository: number, pulls: number[]): SessionRecord {
+	return {
+		harness: "claude",
+		session: id,
+		parent: null,
+		repository: NAMES[repository] ?? "",
+		branch: "quest/m0/asks",
+		quest: "quest/m0/asks.md",
+		pulls,
+		role: "implementing",
+		models: [
+			{
+				model: "claude-opus-5-5",
+				effort: "high",
+				input: 1,
+				cacheWrite: 0,
+				cacheRead: 0,
+				output: 1,
+				cost: 1,
+				complete: true,
+			},
+		],
+		cost: 1,
+		complete: true,
+		start: at(0),
+		end: at(1),
+		waits: [],
+		gated: null,
+		shell: null,
+	};
+}
+
+/** A breakage in `repository`, of PR 2 fixed by PR 9. */
+function breakage(repository: number, found: string): BreakageRecord {
+	return {
+		repository: NAMES[repository] ?? "",
+		culprit: { number: 2, merged: at(-60), tier: "low", size: "S", writers: [], reviewers: [] },
+		fix: 9,
+		incident: null,
+		found,
+		at: at(0),
+	} as BreakageRecord;
+}
+
+/**
+ * What an upload of one record or breakage says became of it: "stored" or "refused" when it was accepted, or the
+ * status of a refusal of the whole.
+ */
+async function _outcome(res: Response): Promise<"stored" | "refused" | number> {
+	if (res.status !== 200) return res.status;
+	const { records, breakages, refused } = (await res.json()) as {
+		records: number;
+		breakages: number;
+		refused: string[];
+	};
+	expect(records + breakages + refused.length).toBe(1);
+	return refused.length === 0 ? "stored" : "refused";
+}
+
+beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
+
+beforeEach(async () => {
+	vi.useFakeTimers({ toFake: ["Date"], now: new Date(NOW) });
+	github = new FakeGitHub();
+	for (const [name, id] of Object.entries(IDS)) github.users.set(name, id);
+	await github.useAppKey();
+	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
+	for (const id of [OPEN, CLOSED, INTERNAL])
+		await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))).remove(id, id === INTERNAL ? 31 : 30);
+	await env.DB.batch(
+		[
+			"deliveries",
+			"repositories",
+			"installations",
+			"sessions",
+			"tokens",
+			"org_memberships",
+			"record_tokens",
+			"session_records",
+			"session_owners",
+			"session_pulls",
+			"session_models",
+			"session_times",
+			"breakages",
+			"logins",
+			"people",
+			"app",
+		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+	);
+	await auth.storeApp(
+		env,
+		{
+			id: 42,
+			owner: { login: "kixel-ai", type: "Organization" },
+			client_id: github.clientId,
+			client_secret: github.clientSecret,
+			webhook_secret: github.webhookSecret,
+			pem: github.pem,
+		},
+		NOW,
+	);
+	for (const [id, owner, name, isPrivate] of [
+		[OPEN, "moq-dev", "open", false],
+		[CLOSED, "moq-dev", "closed", true],
+		[INTERNAL, "kixel-ai", "internal", true],
+	] as const) {
+		const repo = await github.createRepo(id, owner, name, TREE);
+		repo.private = isPrivate;
+		// PR 1 is a member's, PR 2 the owner's, and PR 3 a stranger's from a fork.
+		github.setPull(id, { number: 1, user: "member" });
+		github.setPull(id, { number: 2, user: "owner" });
+		github.setPull(id, { number: 3, user: "stranger" });
+	}
+	// Who belongs to what, as GitHub says: the outsider and the stranger belong to neither account.
+	for (const [who, org, role] of [
+		["owner", "moq-dev", "admin"],
+		["member", "moq-dev", "member"],
+		["other", "kixel-ai", "member"],
+	] as const)
+		github.memberships.set(`${org}/${who}`, role);
+	for (const who of ["owner", "member", "other", "outsider", "stranger"])
+		for (const org of ["moq-dev", "kixel-ai"])
+			if (!github.memberships.has(`${org}/${who}`)) github.memberships.set(`${org}/${who}`, "none");
+	github.installations.set(30, { account: "moq-dev", repositories: new Set([OPEN, CLOSED]), suspended: false });
+	github.installations.set(31, { account: "kixel-ai", repositories: new Set([INTERNAL]), suspended: false });
+	for (const installation of [30, 31])
+		await deliver("installation", { action: "created", installation: { id: installation } });
+	for (const id of [OPEN, CLOSED, INTERNAL]) await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))));
+	browsers.clear();
+	tokens.clear();
+	for (const role of ROLES) {
+		const browser = new Browser();
+		// An outsider is refused at sign-in, so only their row, as one from before this site was internal, is made.
+		if (role === "outsider") await auth.join(env, { id: IDS.outsider, login: role }, NOW);
+		else expect((await browser.signIn(github, role)).headers.get("Location")).toBe("/");
+		browsers.set(role, browser);
+		tokens.set(role, await issue(IDS[role], "host", NOW));
+	}
+	// Running this deployment grants nothing in a repository.
+	await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = ?").bind(IDS.outsider).run();
+	await resetRaw();
+});
+
+afterEach(async () => {
+	try {
+		await expectRebuilt();
+	} finally {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	}
+});
+
+const browser = (role: Role | "signed-out") =>
+	role === "signed-out" ? new Browser() : (browsers.get(role) as Browser);
+const token = (role: Role) => tokens.get(role) ?? "";
+
+describe.each([OPEN, CLOSED, INTERNAL])("repository %s", (repository) => {
+	const name = NAMES[repository] ?? "";
+
+	test.each(["signed-out", ...ROLES] as const)("%s reads its pages as their accounts allow", async (role) => {
+		const { read, maintain } = may(role, repository);
+		const visitor = browser(role);
+		// Signed out, and signed in as someone who belongs to no allowed account, are sent to sign in.
+		const list = await visitor.fetch(`/list?kind=quest&state=waiting&repo=${name}`);
+		expect(list.status).toBe(read ? 200 : role === "member" || role === "owner" || role === "other" ? 404 : 302);
+		if (read) expect((await visitor.page("/")).includes(name)).toBe(true);
+		// The inbox, its prompts, and the queue are an owner's.
+		const inbox = await visitor.fetch(`/inbox?repo=${name}`);
+		expect(inbox.status).toBe(role === "signed-out" || role === "outsider" ? 302 : maintain ? 200 : 404);
+		if (maintain) expect(await inbox.text()).toContain("pick a name");
+	});
+
+	test.each(ROLES)("%s's quest spends the App's quota only where their account is", async (role) => {
+		const { write } = may(role, repository);
+		const info = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token(role)}` } });
+		if (role === "outsider") return expect(info.status).toBe(401);
+		expect(info.status).toBe(200);
+		expect(((await info.json()) as { repositories: string[] }).repositories.includes(name)).toBe(write);
+		const [owner, repo] = name.split("/");
+		const status = await post("/forge/status", { pull: { owner, repo, number: 1 } }, token(role));
+		expect(status.status, await status.clone().text()).toBe(write ? 200 : 404);
+		// A refusal reads as one for a repository not indexed at all, so it tells no one a private one exists.
+		if (!write) {
+			const missing = { owner: "moq-dev", repo: "missing", number: 1 };
+			const unread = await post("/forge/status", { pull: missing }, token(role));
+			const blank = async (res: Response, named: string) => (await res.text()).replace(named, "?");
+			expect(await blank(status, name)).toBe(await blank(unread, "moq-dev/missing"));
+		}
+	});
+
+	test.each(ROLES)("%s posts sessions and breakages only into their accounts' repositories", async (role) => {
+		const { write } = may(role, repository);
+		const id = `${role}-${repository}`;
+		const sent = await post(
+			"/records",
+			{ records: [session(`${id}-own`, repository, [1])], breakages: [breakage(repository, "check")] },
+			token(role),
+		);
+		if (role === "outsider") return expect(sent.status).toBe(401);
+		expect(sent.status).toBe(write ? 200 : 404);
+		if (write) expect(await sent.json()).toMatchObject({ records: 1, breakages: 1, refused: [] });
+	});
+});
+
+test("a pre-cutover session and token of someone in no allowed account serve nothing, and a member's are read again", async () => {
+	const stranger = new Browser();
+	await auth.join(env, { id: IDS.stranger, login: "stranger" }, NOW);
+	await env.DB.prepare("INSERT INTO tokens (github_id, access_token, updated_at) VALUES (?, 'x', ?)")
+		.bind(IDS.stranger, NOW)
+		.run();
+	const session = await auth.startSession(env, IDS.stranger, NOW);
+	const held = await issue(IDS.stranger, "host", NOW);
+	const res = await SELF.fetch(`${ORIGIN}/`, { headers: { Cookie: `__Host-session=${session}` }, redirect: "manual" });
+	expect(res.status).toBe(302);
+	expect(res.headers.get("Location")).toBe("/sign-in");
+	expect((await ask("moq-dev/closed", held)).status).toBe(401);
+	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${held}` } })).status).toBe(401);
+	expect(stranger.fetch).toBeDefined();
+	// A member whose row from before the cutover holds no membership yet gets it from GitHub at their next request.
+	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
+	await env.DB.prepare("UPDATE people SET members_at = NULL WHERE github_id = ?").bind(IDS.member).run();
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+});
+
+test.each(["/", "/inbox", "/factory", "/queue", "/list?kind=quest&state=ready"])(
+	"signed out, %s redirects to sign-in",
+	async (path) => {
+		const res = await new Browser().fetch(path);
+		expect(res.status).toBe(302);
+		expect(res.headers.get("Location")).toMatch(/^\/sign-in(\?back=|$)/);
+		// A signed-in outsider's old session is sent the same way, with nothing of the page.
+		const outsider = await browser("outsider").fetch(path);
+		expect(outsider.status).toBe(302);
+		expect(await outsider.text()).not.toContain("moq-dev");
+	},
+);
+
+test("signing in is refused with a 403 to someone in no allowed account, and stores nothing of them", async () => {
+	const visitor = new Browser();
+	const res = await visitor.signIn(github, "stranger");
+	expect(res.status).toBe(403);
+	expect(await res.text()).toContain("Not a member");
+	expect(
+		(await env.DB.prepare("SELECT 1 FROM people WHERE github_id = ?").bind(IDS.stranger).first()) ?? null,
+	).toBeNull();
+	expect(
+		(await env.DB.prepare("SELECT 1 FROM sessions WHERE github_id = ?").bind(IDS.stranger).first()) ?? null,
+	).toBeNull();
+	expect((await visitor.fetch("/")).status).toBe(302);
+});
+
+test("an invitation not yet accepted is no membership", async () => {
+	github.memberships.set("moq-dev/stranger", "pending");
+	const res = await new Browser().signIn(github, "stranger");
+	expect(res.status).toBe(403);
+});
+
+test("a person is an owner of their own user account and nothing else", async () => {
+	github.users.set("kixelated", 432854);
+	const repo = await github.createRepo(310, "kixelated", "personal-example", TREE);
+	repo.private = true;
+	github.installations.set(32, { account: "kixelated", repositories: new Set([310]), suspended: false });
+	await deliver("installation", { action: "created", installation: { id: 32 } });
+	await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName("310")));
+	const owner = new Browser();
+	expect((await owner.signIn(github, "kixelated")).headers.get("Location")).toBe("/");
+	expect((await owner.fetch("/list?kind=quest&state=waiting&repo=kixelated/personal-example")).status).toBe(200);
+	expect(await env.DB.prepare("SELECT role FROM org_memberships WHERE github_id = 432854").first<string>("role")).toBe(
+		"admin",
+	);
+	// Nobody else reads it, though they belong to other accounts.
+	expect((await browser("owner").fetch("/list?kind=quest&state=waiting&repo=kixelated/personal-example")).status).toBe(
+		404,
+	);
+	await env.REPOSITORY.get(env.REPOSITORY.idFromName("310")).remove(310, 32);
+});
+
+test("a member removed on GitHub stops acting once their membership is read again, and an owner demoted loses the inbox", async () => {
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+	expect((await browser("owner").fetch("/inbox?repo=moq-dev/closed")).status).toBe(200);
+	github.memberships.set("moq-dev/member", "none");
+	github.memberships.set("moq-dev/owner", "member");
+	// Still trusted within ACCESS_AGE.
+	vi.setSystemTime(NOW + auth.ACCESS_AGE - 1);
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
+	expect((await browser("owner").fetch("/inbox?repo=moq-dev/closed")).status).toBe(404);
+	expect((await browser("owner").fetch("/list?kind=quest&state=waiting&repo=moq-dev/closed")).status).toBe(200);
+});
+
+test("while GitHub cannot say, the membership last read stands for a bounded time, then ends", async () => {
+	github.installationsDown = true;
+	// One attempt a minute, never one a request.
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+	const attempts = github.listings.get("member") ?? 0;
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+	expect(github.listings.get("member") ?? 0).toBe(attempts);
+	// Nothing left on record and nothing read in time is not a refusal: `quest` stops sending after a 401, and asks
+	// again after a 503.
+	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + 1);
+	const unknown = await ask("moq-dev/closed", token("member"));
+	expect(unknown.status).toBe(503);
+	expect(unknown.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	// GitHub answering again restores it.
+	github.installationsDown = false;
+	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + auth.ACCESS_RETRY + 2);
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+});
+
+test("a `quest login` code approved by someone who left every account issues no token", async () => {
+	const approver = { githubId: IDS.member, session: await auth.startSession(env, IDS.member, NOW) };
+	const device = await login.start(env, JSON.stringify({ label: "laptop" }), ORIGIN, NOW);
+	expect(device).not.toBeNull();
+	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
+	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
+	const body = JSON.stringify({ device_code: device?.device_code });
+	const collected = await login.collect(env, body, NOW + 1);
+	expect(collected.status).toBe(400);
+});
+
+test("a `quest login` code collected after its approver lapsed keeps the host's old token", async () => {
+	const approver = { githubId: IDS.member, session: await auth.startSession(env, IDS.member, NOW) };
+	const device = await login.start(env, JSON.stringify({ label: "host", transcripts: true }), ORIGIN, NOW);
+	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
+	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
+	const body = JSON.stringify({ device_code: device?.device_code });
+	expect((await login.collect(env, body, NOW + 1)).status).toBe(400);
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
+	// Nor is their agreement to share transcripts taken from a code that issued nothing.
+	expect(
+		await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?")
+			.bind(IDS.member)
+			.first<number | null>("transcripts_at"),
+	).toBeNull();
+	// The same code, once they belong again, replaces it.
+	await env.DB.prepare(
+		"INSERT INTO org_memberships (github_id, account_id, role, checked_at) VALUES (?, ?, 'member', ?)",
+	)
+		.bind(IDS.member, MOQ_DEV, NOW)
+		.run();
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+	const again = await login.collect(env, body, NOW + 2);
+	expect(again).toEqual({ status: 200, body: expect.anything() });
+});
+
+test("an account taken off the allow-list holds none of its members, at once", async () => {
+	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
+	try {
+		await disallow(env, MOQ_DEV, NOW);
+		expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
+		expect((await browser("member").fetch("/")).status).toBe(302);
+		// Someone in another allowed account is untouched.
+		expect((await ask("kixel-ai/internal", token("other"))).status).toBe(200);
+	} finally {
+		await env.DB.prepare("INSERT OR IGNORE INTO accounts (github_id, login, added_at) VALUES (?, 'moq-dev', 0)")
+			.bind(MOQ_DEV)
+			.run();
+	}
+});
+
+test("a transcript read for someone else, or a run posted by a writer, needs a membership read just now", async () => {
+	github.installationsDown = true;
+	vi.setSystemTime(NOW + 2 * 60_000);
+	const read = transcripts.read(
+		env,
+		{ authorization: `Bearer ${token("owner")}`, harness: "claude", session: "x" },
+		Date.now(),
+	);
+	await expect(read).rejects.toBeInstanceOf(auth.Unknown);
+	github.installationsDown = false;
+});
+
+test("a person's membership is each allowed account's, with owners as admins", async () => {
+	const user = { id: IDS.owner, login: "owner" };
+	expect((await members.lookup(env, user, NOW)).found).toEqual([{ accountId: MOQ_DEV, role: "admin" }]);
+	expect((await members.lookup(env, { id: IDS.other, login: "other" }, NOW)).found).toEqual([
+		{ accountId: KIXEL_AI, role: "member" },
+	]);
+	const outsider = await members.lookup(env, { id: IDS.outsider, login: "outsider" }, NOW);
+	expect([outsider.found, outsider.failed]).toEqual([[], []]);
+});
+
+test("one account GitHub cannot read leaves the person's other memberships standing", async () => {
+	github.memberships.set("moq-dev/other", "down");
+	const read = await members.lookup(env, { id: IDS.other, login: "other" }, NOW);
+	expect(read.found).toEqual([{ accountId: KIXEL_AI, role: "member" }]);
+	expect(read.failed.map((f) => f.accountId)).toEqual([MOQ_DEV]);
+	// A row it holds for the account it could not read stays, with the time it was confirmed.
+	await env.DB.prepare(
+		"INSERT INTO org_memberships (github_id, account_id, role, checked_at) VALUES (?, ?, 'member', ?)",
+	)
+		.bind(IDS.other, MOQ_DEV, NOW - 1000)
+		.run();
+	await env.DB.batch(members.record(env, IDS.other, read, NOW + 5000, NOW + 65_000));
+	const { results } = await env.DB.prepare(
+		"SELECT account_id, checked_at FROM org_memberships WHERE github_id = ? ORDER BY account_id",
+	)
+		.bind(IDS.other)
+		.all();
+	expect(results).toEqual([
+		{ account_id: MOQ_DEV, checked_at: NOW - 1000 },
+		{ account_id: KIXEL_AI, checked_at: NOW + 5000 },
+	]);
+	// A read that did not answer in full is not a current one.
+	const row = await env.DB.prepare("SELECT members_at, members_retry_at FROM people WHERE github_id = ?")
+		.bind(IDS.other)
+		.first<{ members_at: number; members_retry_at: number }>();
+	expect(row?.members_retry_at).toBe(NOW + 65_000);
+	expect(row?.members_at).toBe(NOW);
+});
+
+test("a person who renamed is read by their id, and a membership of another account with their old login is not theirs", async () => {
+	github.users.delete("member");
+	github.users.set("member-renamed", IDS.member);
+	github.memberships.set("moq-dev/member-renamed", "member");
+	github.memberships.set("kixel-ai/member-renamed", "none");
+	const read = await members.lookup(env, { id: IDS.member, login: "member" }, NOW);
+	expect(read.login).toBe("member-renamed");
+	expect(read.found).toEqual([{ accountId: MOQ_DEV, role: "member" }]);
+	// Someone else now bears the old login.
+	github.users.set("member", 99);
+	github.memberships.set("moq-dev/member", "member");
+	github.memberships.set("moq-dev/member-renamed", "none");
+	github.memberships.set("kixel-ai/member", "none");
+	expect((await members.lookup(env, { id: IDS.member, login: "member" }, NOW)).found).toEqual([]);
+});
+
+test("what an upload leaves out never reaches the raw store, and a session sent by one person is never replaced by another", async () => {
+	const sent = session("shared", OPEN, [1]);
+	expect((await post("/records", { records: [sent], breakages: [] }, token("member"))).status).toBe(200);
+	expect((await post("/records", { records: [sent], breakages: [] }, token("owner"))).status).toBe(409);
+	expect(viewsOf(OPEN)).toBeDefined();
+});
+
+test("an account GitHub cannot read holds up only what depends on it", async () => {
+	github.memberships.set("moq-dev/other", "down");
+	const other = { authorization: `Bearer ${token("other")}` };
+	const later = NOW + auth.ACCESS_AGE + 1;
+	vi.setSystemTime(later);
+	// A step about kixel-ai's repository stands on kixel-ai's own answer; one about moq-dev's does not.
+	expect(await auth.reread(env, IDS.other, later - 1, later, [INTERNAL])).toBe(true);
+	expect(await auth.reread(env, IDS.other, later - 1, later, [CLOSED])).toBe(false);
+	expect(await auth.reread(env, IDS.other, later - 1, later)).toBe(false);
+	// A listing missing the account would have `quest` drop its queued records, so it waits for a whole read.
+	const unsure = await SELF.fetch(`${ORIGIN}/forge`, { headers: other });
+	expect(unsure.status).toBe(503);
+	expect(unsure.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	github.memberships.set("moq-dev/other", "none");
+	vi.setSystemTime(later + auth.ACCESS_RETRY + 1);
+	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: other })).status).toBe(200);
+});
+
+test("one installation that cannot mint a token does not stop another from naming the person", async () => {
+	github.nameFailures = 1;
+	const read = await members.lookup(env, { id: IDS.other, login: "other" }, NOW);
+	expect(github.nameFailures).toBe(0);
+	expect(read.login).toBe("other");
+	expect(read.found).toEqual([{ accountId: KIXEL_AI, role: "member" }]);
+	expect(read.failed).toEqual([]);
+});

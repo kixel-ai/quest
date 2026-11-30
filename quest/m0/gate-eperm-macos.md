@@ -10,7 +10,7 @@ Non-goal: the Linux cgroup paths, which [#1024](https://github.com/kixel-ai/ques
 ## Plan
 
 - Reproduce under full-suite load first (the suite runs files in parallel since `bun test` replaced vitest).
-- Then find which signal call throws, and whether its target group still has live members when it does. The gate already treats Darwin's `EPERM` for a group of only zombies as gone (`src/cli/gate.ts`, beside `process.kill(-child.pid!, name)`), so the remaining throw is likely elsewhere, such as the test's `group`, `just`, or `gate` helpers in `test/gate.test.ts`. Those must deliver a signal to a live process, so swallowing `EPERM` there would hide a failed delivery; fix why the target is gone or foreign at that moment instead.
+- Then find which signal call throws, and whether its target group still has live members when it does. The gate already treats Darwin's `EPERM` for a group of only zombies as gone (`packages/cli/src/gate.ts`, beside `process.kill(-child.pid!, name)`), so the remaining throw is likely elsewhere, such as the test's `group`, `just`, or `gate` helpers in `test/gate.test.ts`. Those must deliver a signal to a live process, so swallowing `EPERM` there would hide a failed delivery; fix why the target is gone or foreign at that moment instead.
 - Name the culprit under `## Caused by` only if a diff confirms one.
 
 ## Hosts

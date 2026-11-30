@@ -21,7 +21,7 @@ usage() {
 # build, check, and publish it, and the shared action and workflows other
 # repositories call at a release.
 ships() {
-    grep -E '^(src/|assets/|nix/|scripts/|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github/workflows/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github/actions/)' >/dev/null
+    grep -E '^(packages/(cli|core)/(src/|package\.json$)|assets/|nix/|scripts/|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|flake\.(nix|lock)$|\.github/workflows/(release|gate-macos|install-check|platform|npm-publish)\.yml$|\.github/actions/)' >/dev/null
 }
 
 next() {

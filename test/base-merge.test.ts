@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { BaseMerges, merge, render } from "../src/core";
-import { GitHubReader } from "../src/github/client";
-import { history } from "../src/github/history";
+import { BaseMerges, merge, render } from "../packages/core/src/core";
+import { GitHubReader } from "../packages/core/src/github/client";
+import { history } from "../packages/core/src/github/history";
 import { commit, git, gitHistory, gitRoutes, repository } from "./git-history";
 
 /** Numbered lines, with `edits` replacing some by number. */

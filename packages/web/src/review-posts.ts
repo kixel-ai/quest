@@ -1,0 +1,149 @@
+import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
+import { Access } from "./access";
+import { reread, Unknown } from "./auth";
+import * as raw from "./raw";
+import { bearer, check, derived, POSTS, readable } from "./records";
+import { repository } from "./repos";
+import { type Context, findingId, KIND, outcomeRound, POST, roundId } from "./rounds";
+import type { Query } from "./store";
+
+// `POST /reviews`: what `quest review` posts of each run and each finding's outcome, appended to the `posts` stream
+// as sent once it is accepted; `rounds` derives its rows.
+
+/** What became of a review post. */
+export type Outcome =
+	| { status: 200; runs: number; outcomes: number }
+	| { status: 400 | 401 | 404 | 409; error: string };
+
+/**
+ * Stores a review post sent with `authorization`, whole or not at all: a malformed run or outcome, a repository the
+ * sender cannot read here, a round another person posted, or an outcome for a finding that is not the sender's
+ * refuses all of it, and while what the sender may do is unknown, it is asked again later. Whether the sender can push
+ * is read from GitHub again for any run their last listing says they may push for, and is kept with the post.
+ */
+export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
+	const held = await bearer(env, authorization, now);
+	if (held === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
+	const sender = held.githubId;
+	let upload: ReviewUpload;
+	try {
+		upload = parseReviews(JSON.parse(body));
+	} catch (err) {
+		return { status: 400, error: err instanceof Error ? err.message : String(err) };
+	}
+	const done: Outcome = { status: 200, runs: upload.runs.length, outcomes: upload.outcomes.length };
+	if (upload.runs.length === 0 && upload.outcomes.length === 0) return done;
+	const names = [...new Set([...upload.runs, ...upload.outcomes].map((p) => p.repository))];
+	let found = await readable(env, sender, names);
+	// A writer's run can govern merges for as long as it stands, so one is stored only on a membership read as this post
+	// arrived, never one up to ACCESS_AGE old; when GitHub cannot say, it is asked again later (503), not stored.
+	const ran = new Set(upload.runs.map((run) => run.repository));
+	const governing = found.filter((row) => row.level >= Access.write && ran.has(row.name));
+	if (governing.length > 0) {
+		if (
+			!(await reread(
+				env,
+				sender,
+				now - 1,
+				now,
+				governing.map((row) => row.id),
+			))
+		)
+			throw new Unknown();
+		found = await readable(env, sender, names);
+	}
+	const ids = new Map(found.map((row) => [row.name, row.id]));
+	const unread = names.filter((name) => !ids.has(name));
+	if (unread.length > 0)
+		return { status: 404, error: `Not indexed here, or not readable by its sender: ${unread.join(", ")}.` };
+	const context: Context = {
+		sender,
+		repositories: Object.fromEntries(ids),
+		writers: found.filter((row) => row.level >= Access.write).map((row) => row.id),
+	};
+	const entry: raw.Entry = { kind: KIND, at: now, context, body };
+	const named = [...new Set(ids.values())];
+	let appended: string | null = null;
+	while (appended === null) {
+		const checked = await check(env, entry, named, asked(sender, upload, ids));
+		if (checked === null) continue;
+		if (checked.refusal !== null)
+			return { status: 400, error: `The database would refuse its rows: ${checked.refusal}` };
+		const conflict = conflicts(upload, ids, checked.results as unknown as Found[][]);
+		if (conflict !== "") return { status: 409, error: conflict };
+		appended = await raw.append(env, POSTS, entry, checked.key);
+	}
+	await derived(env, named);
+	// A writer's run may change a PR's review, which its repository reads again soon, as when a webhook names it.
+	const runs = new Map<number, number[]>();
+	for (const run of upload.runs) {
+		const id = ids.get(run.repository) as number;
+		if (!context.writers.includes(id)) continue;
+		runs.set(id, [...(runs.get(id) ?? []), run.number]);
+	}
+	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)] });
+	return done;
+}
+
+/** A posted round or finding a conflict check found. */
+interface Found {
+	repository_id: number;
+	number: number;
+	id: string;
+}
+
+/**
+ * The queries each repository the upload names answers before it is appended: the rounds it sends that another
+ * person posted, and the findings its outcomes settle that the sender posted.
+ */
+function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): Query[] {
+	const rounds = upload.runs.flatMap((run) =>
+		run.rounds.map((r) => [ids.get(run.repository), run.number, roundId(r.harness, r.session, r.round)]),
+	);
+	const settled = upload.outcomes.map((o) => [ids.get(o.repository), o.number, findingId(outcomeRound(o), o.finding)]);
+	return [
+		{
+			sql: `SELECT o.repository_id, o.number, o.id FROM review_rounds o
+				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
+				JOIN json_each(?1) j ON o.repository_id = j.value ->> '$[0]' AND o.number = j.value ->> '$[1]'
+					AND o.id = j.value ->> '$[2]'
+				WHERE o.origin = '${POST}' AND d.sender <> ?2`,
+			params: [JSON.stringify(rounds), sender],
+		},
+		{
+			sql: `SELECT f.repository_id, f.number, f.id FROM review_findings f
+				JOIN review_rounds o ON o.repository_id = f.repository_id AND o.number = f.number AND o.id = f.round_id
+				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
+				JOIN json_each(?1) j ON f.repository_id = j.value ->> '$[0]' AND f.number = j.value ->> '$[1]'
+					AND f.id = j.value ->> '$[2]'
+				WHERE f.origin = '${POST}' AND d.sender = ?2`,
+			params: [JSON.stringify(settled), sender],
+		},
+	];
+}
+
+/**
+ * Why the upload conflicts with what the repositories' views hold, as `found` read them: a round it sends that another
+ * person posted, or an outcome for a finding that is neither the sender's stored one nor one the upload raises; `""`
+ * for none.
+ */
+function conflicts(upload: ReviewUpload, ids: Map<string, number>, found: Found[][]): string {
+	const [theirs = [], mine = []] = found;
+	if (theirs.length > 0)
+		return `Posted by another person, so only they may replace it: ${theirs.map((r) => `#${r.number} ${r.id}`).join(", ")}.`;
+	const known = new Set(mine.map((f) => `${f.repository_id}\0${f.number}\0${f.id}`));
+	// A finding this upload raises is the sender's too, since a round another person posted was refused above, so an
+	// outcome may settle it in the same post, as arbitration refuting a passed run's finding does.
+	for (const run of upload.runs)
+		for (const r of run.rounds)
+			for (const n of r.findings.keys())
+				known.add(
+					`${ids.get(run.repository)}\0${run.number}\0${findingId(roundId(r.harness, r.session, r.round), n + 1)}`,
+				);
+	const unknown = upload.outcomes.filter(
+		(o) => !known.has(`${ids.get(o.repository)}\0${o.number}\0${findingId(outcomeRound(o), o.finding)}`),
+	);
+	if (unknown.length > 0)
+		return `Settles a finding the sender never posted: ${unknown.map((o) => `#${o.number} ${findingId(outcomeRound(o), o.finding)}`).join(", ")}.`;
+	return "";
+}

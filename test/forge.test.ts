@@ -18,12 +18,12 @@ import {
 	parseForgeAnswer,
 	parseForgeInfo,
 	parseForgeRequest,
-} from "../src/core";
-import { type ForgeDependencies, forgeFor, KixelQuest, KixelQuestForge } from "../src/cli/forge";
-import { waitForActivity, WaitTimeout } from "../src/cli/wait";
-import { type GitHubReadDependencies } from "../src/github/client";
-import { GitHubForge } from "../src/github/forge";
-import { tokensPath } from "../src/cli/tokens";
+} from "../packages/core/src/core";
+import { type ForgeDependencies, forgeFor, KixelQuest, KixelQuestForge } from "../packages/cli/src/forge";
+import { waitForActivity, WaitTimeout } from "../packages/cli/src/wait";
+import { type GitHubReadDependencies } from "../packages/core/src/github/client";
+import { GitHubForge } from "../packages/core/src/github/forge";
+import { tokensPath } from "../packages/cli/src/tokens";
 import { writeTokens } from "./kixel-fakes";
 import * as status from "./status-fakes";
 import * as wait from "./wait-fakes";

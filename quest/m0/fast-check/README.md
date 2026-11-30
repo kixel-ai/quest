@@ -6,9 +6,11 @@ Cut `kixel-ai/quest`'s local and merge-queue `just check` and `just test` loop f
 
 Non-goals: dropping test coverage or removing the compiled-binary lifecycle check from local or merge-queue verification.
 
+The CLI gate and the Worker task split share the same root task manifest and cache. The Worker-specific speedups below keep their own measurements.
+
 ## Plan
 
-Decided 2026-11-28 (maintainer, `/quest-plan`, follow-up from [kixel-ai/kixel.quest#287](https://github.com/kixel-ai/kixel.quest/pull/287)):
+Decided 2026-11-28 (maintainer, `/quest-plan`, follow-up from the earlier change):
 
 - ✅ **Milestone `m0`:** slow checks and tests drag every PR, review round, and merge-queue build on `kixel-ai/quest` today, and adopting `quest.toml` here dogfoods `quest run --tier gate` on Quest itself.
 - ✅ **Test runner and critical path:** migrate from `vitest` to Bun 1.4.4's native `bun test --parallel` (deleting `vitest`, unlocking native `--changed=<base>`, `--timings`, and `--no-orphans`) AND split the giant critical-path test files (`test/review.test.ts` at 27.3s and `test/land.test.ts` at 23.8s, out of a 28.3s wall-clock run) into parallel files (rejected: `bun test` without splitting giant files; staying on `vitest` and splitting giant files; dropping compiled-binary `lifecycle-check` from default local `just test`).

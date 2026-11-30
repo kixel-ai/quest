@@ -46,11 +46,11 @@ import {
 	SETTLE_MS,
 	job,
 	scope,
-} from "../src/cli/gate";
-import { forwards, foregroundStat, statProcess } from "../src/cli/interrupt";
-import { argumentBoundary, main } from "../src/cli/main";
-import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../src/cli/supervise";
-import { readWaits } from "../src/cli/waits";
+} from "../packages/cli/src/gate";
+import { forwards, foregroundStat, statProcess } from "../packages/cli/src/interrupt";
+import { argumentBoundary, main } from "../packages/cli/src/main";
+import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../packages/cli/src/supervise";
+import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -774,7 +774,7 @@ test("concurrent processes never admit past the headroom, and admit every caller
 	const directory = tempDir();
 	const ledger = join(directory, "ledger");
 	const go = join(directory, "go");
-	const gate = fileURLToPath(new URL("../src/cli/gate.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
 	// Each caller waits for the others, then races for one of 4 CPUs' headroom. Their shared clock
 	// runs 20 times faster from the start, so spacing the other 8 takes seconds rather than a minute.
 	// The last version a caller publishes ends with its own admission, which it reports.
@@ -965,7 +965,7 @@ test("every caller on this host shares one ledger, whatever its environment or s
 	expect(claimDirectory("/home/u", "a", 1, "/tmp", "7")).toBe(join("/home/u", ".cache", "quest", ledger, "a-pid7"));
 	// A login session's runtime directory comes and goes; an overridden HOME is still this
 	// account. Runtimes may read both once at startup, so each caller is a new process.
-	const gate = fileURLToPath(new URL("../src/cli/gate.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
 	const script = `const { claimDirectory } = await import(${JSON.stringify(gate)}); console.log(claimDirectory());`;
 	const directory = (env: NodeJS.ProcessEnv) =>
 		spawnSync(process.execPath, ["-e", script], {
@@ -1147,7 +1147,7 @@ const owners: [string, Owner][] =
 			? []
 			: [["a process group", group]];
 
-const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
+const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 // Bun reads the checkout's config only from its working directory, which Just changes.
 const config = `--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`;
 const quote = (word: string) => JSON.stringify(word);
@@ -1279,8 +1279,8 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 function outermostUnderJust(dir: string, command: string[]) {
 	const script = join(dir, "outermost.ts");
 	const pid = join(dir, "gate");
-	const gate = fileURLToPath(new URL("../src/cli/gate.ts", import.meta.url));
-	const interrupt = fileURLToPath(new URL("../src/cli/interrupt.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+	const interrupt = fileURLToPath(new URL("../packages/cli/src/interrupt.ts", import.meta.url));
 	writeFileSync(
 		script,
 		`import { writeFileSync } from "node:fs";
@@ -1529,7 +1529,7 @@ async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) =
 	const dir = tempDir();
 	const script = join(dir, "inside.ts");
 	const result = join(dir, "result.json");
-	const gate = fileURLToPath(new URL("../src/cli/gate.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
 	writeFileSync(
 		script,
 		`import { spawnSync } from "node:child_process";
@@ -1595,8 +1595,8 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 	 */
 	function nestedGate(dir: string, command: string[], abort?: string): string[] {
 		const script = join(dir, "nested.ts");
-		const gate = fileURLToPath(new URL("../src/cli/gate.ts", import.meta.url));
-		const interrupt = fileURLToPath(new URL("../src/cli/interrupt.ts", import.meta.url));
+		const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+		const interrupt = fileURLToPath(new URL("../packages/cli/src/interrupt.ts", import.meta.url));
 		writeFileSync(
 			script,
 			`import { existsSync } from "node:fs";
@@ -2081,7 +2081,7 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 		const dir = tempDir();
 		const file = join(dir, "record.jsonl");
 		const script = join(dir, "gates.ts");
-		const gatePath = fileURLToPath(new URL("../src/cli/gate.ts", import.meta.url));
+		const gatePath = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
 		// Long arguments make each line span many pages, so an interleaved write would show.
 		writeFileSync(
 			script,

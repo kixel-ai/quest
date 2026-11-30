@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { track } from "./fixers";
-import { readRemote } from "../src/cli/land";
-import { pin } from "../src/github/land";
-import { QUEUE_CHECK } from "../src/cli/land-queue";
-import type { FixContext } from "../src/cli/land-watch-fix";
+import { readRemote } from "../packages/cli/src/land";
+import { pin } from "../packages/core/src/github/land";
+import { QUEUE_CHECK } from "../packages/cli/src/land-queue";
+import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { tempDir } from "./fixture";
 import { git, eventFile, queued, report, shown, queueSetup, behind } from "./land-shared";
 

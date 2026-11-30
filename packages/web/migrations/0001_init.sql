@@ -1,0 +1,1 @@
+-- D1 starts empty; the first feature that stores state adds its tables in the next migration.

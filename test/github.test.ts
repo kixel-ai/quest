@@ -1,6 +1,11 @@
 import { describe, expect, test, vi } from "bun:test";
 
-import { GitHub, GitHubDeadline, type GitHubDependencies, GitHubGraphQLError } from "../src/github/client";
+import {
+	GitHub,
+	GitHubDeadline,
+	type GitHubDependencies,
+	GitHubGraphQLError,
+} from "../packages/core/src/github/client";
 
 const repo = "/repos/example/project";
 const HEAD = "a".repeat(40);

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
-import { review, sessionFile } from "../src/cli/review";
+import { review, sessionFile } from "../packages/cli/src/review";
 import { CLAUDE_LOGGED_OUT, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 

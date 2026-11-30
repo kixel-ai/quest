@@ -17,8 +17,8 @@ import {
 	sessionFile,
 	tallied,
 	verdict,
-} from "../src/cli/review";
-import { runsFromCheckout, runsFromHead } from "../src/cli/own-build";
+} from "../packages/cli/src/review";
+import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
 import { FINDING, KIXEL, at, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";

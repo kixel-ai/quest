@@ -11,7 +11,7 @@ import {
 	sessionGroup,
 	sessionSample,
 	shellGroups,
-} from "../src/cli/calls";
+} from "../packages/cli/src/calls";
 import { tempDir } from "./fixture";
 
 describe.skipIf(process.platform !== "linux")("sessionSample", () => {

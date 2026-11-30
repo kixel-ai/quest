@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { GitHub } from "../src/github/client";
-import { ownQueue, watchPermissions } from "../src/cli/land-watch";
-import type {} from "../src/cli/land-watch-fix";
+import { GitHub } from "../packages/core/src/github/client";
+import { ownQueue, watchPermissions } from "../packages/cli/src/land-watch";
+import type {} from "../packages/cli/src/land-watch-fix";
 import { REPOSITORY, git, QUEST, LAUNCH, Forge, queued, report, shown, queueSetup, behind } from "./land-shared";
 
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {

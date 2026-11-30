@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { REFERENCE_LINE } from "../src/core";
-import { ReviewLimitError, UnansweredError, ask, classed, review } from "../src/cli/review";
+import { REFERENCE_LINE } from "../packages/core/src/core";
+import { ReviewLimitError, UnansweredError, ask, classed, review } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { type Call, at, fakes, git, quest, setup, write } from "./review-fakes";

@@ -1,0 +1,19 @@
+{
+	"compilerOptions": {
+		"target": "esnext",
+		"module": "esnext",
+		"moduleResolution": "bundler",
+		"lib": ["esnext"],
+		"types": ["@cloudflare/vitest-plugin/types"],
+		"jsx": "react-jsx",
+		"jsxImportSource": "hono/jsx",
+		"strict": true,
+		"noEmit": true,
+		"allowImportingTsExtensions": true,
+		"verbatimModuleSyntax": true,
+		"skipLibCheck": true
+	},
+	"include": ["src", "test", "worker-configuration.d.ts"],
+	// The browser script has its own, typed against the DOM. The skew test imports scripts/, which needs Node's types.
+	"exclude": ["src/client", "test/unit/skew.test.ts"]
+}

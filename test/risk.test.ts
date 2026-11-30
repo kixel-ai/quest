@@ -9,8 +9,8 @@ import {
 	patternError,
 	recordedRisk,
 	riskier,
-} from "../src/core";
-import { markdown } from "../src/core/doc";
+} from "../packages/core/src/core";
+import { markdown } from "../packages/core/src/core/doc";
 
 test("a pattern is a path from the root whose * stays in a segment and whose ** spans segments", () => {
 	const cases: [string, string, boolean][] = [

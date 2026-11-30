@@ -11,7 +11,7 @@ import { basename } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { collect } from "../src/cli/tree";
+import { collect } from "../packages/cli/src/tree";
 import { EPIC_README, M0_README, ONE, TWO, Tree } from "./fixture";
 
 const tree = Tree.baseline;

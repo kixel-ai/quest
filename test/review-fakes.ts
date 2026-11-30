@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
 
-import { type Output, main } from "../src/cli/main";
-import { grokUnconfinable, sessionFile } from "../src/cli/review";
+import { type Output, main } from "../packages/cli/src/main";
+import { grokUnconfinable, sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { stubEnv } from "./stubs";

@@ -5,10 +5,10 @@ import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import type { History, TreeEntry } from "../src/core";
+import type { History, TreeEntry } from "../packages/core/src/core";
 import { onTestEnd, tempDir } from "./fixture";
 
-const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
+const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
 export function git(dir: string, ...args: string[]): string {

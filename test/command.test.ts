@@ -3,8 +3,8 @@ import { join, posix } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { COMMAND_LIMIT, argvName, commandName, isCommandName } from "../src/core";
-import { runs } from "../src/cli/program";
+import { COMMAND_LIMIT, argvName, commandName, isCommandName } from "../packages/core/src/core";
+import { runs } from "../packages/cli/src/program";
 import { tempDir } from "./fixture";
 
 /** The programs a host in these tests can run, by name or path. */

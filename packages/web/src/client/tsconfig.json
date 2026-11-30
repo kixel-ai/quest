@@ -1,0 +1,7 @@
+{
+	// The browser script, typed against the DOM rather than the Worker's runtime.
+	"extends": "../../tsconfig.json",
+	"compilerOptions": { "lib": ["esnext", "dom", "dom.iterable"], "types": [] },
+	"include": ["."],
+	"exclude": []
+}

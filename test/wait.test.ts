@@ -4,10 +4,10 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { main } from "../src/cli/main";
-import { InputError } from "../src/core";
-import { pullRequest } from "../src/cli/github";
-import { WaitTimeout } from "../src/cli/wait";
+import { main } from "../packages/cli/src/main";
+import { InputError } from "../packages/core/src/core";
+import { pullRequest } from "../packages/cli/src/github";
+import { WaitTimeout } from "../packages/cli/src/wait";
 import {
 	A,
 	B,

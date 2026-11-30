@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { QUOTA_AGE, type QuotaUpload, parseQuota } from "../src/core";
+import { QUOTA_AGE, type QuotaUpload, parseQuota } from "../packages/core/src/core";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const AT = NOW / 1000;

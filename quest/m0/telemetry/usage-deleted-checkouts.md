@@ -6,7 +6,7 @@
 
 ## Plan
 
-Found 2026-11-24 in [kixel-ai/dotfiles#262](https://github.com/kixel-ai/dotfiles/pull/262): kixel-ai/quest#831's session, costed at $10.411062 by both Kixel Quest and token-max, was missing from `quest usage` because its worktree had been deleted. Kept by the maintainer at #262's merge pick. It matters more since kixel-ai/dotfiles#273 deletes worktrees idle a day on every host.
+Found 2026-11-24 in the earlier change: kixel-ai/quest#831's session, costed at $10.411062 by both Kixel Quest and token-max, was missing from `quest usage` because its worktree had been deleted. Kept by the maintainer at #262's merge pick. It matters more since the host-configuration change deletes worktrees idle a day on every host.
 
 Measured 2026-11-28 by the agent audit in [routing evidence](/quest/m0/routing-evidence/README.md): of about $67k of spend since 2026-11-01 on the maintainer's hosts but the laptop, `quest usage` traced about $12.6k (19%) to a PR across eight repositories. On the busiest agent host, sessions with no resolved repository held 86% of Claude spend, every one with a deleted checkout and a recorded branch. 43% of merged non-bot PRs had any session cost attributed.
 

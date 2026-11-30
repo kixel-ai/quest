@@ -17,17 +17,17 @@ expect() {
     [[ $got == "$want" ]] || fail "$* printed '${got//$'\n'/ }', not '${want//$'\n'/ }'"
 }
 
-for path in src/cli/main.ts assets/skills/x/SKILL.md nix/package.nix scripts/installer.sh package.json \
+for path in packages/cli/src/main.ts packages/core/package.json assets/skills/x/SKILL.md nix/package.nix scripts/installer.sh package.json \
     bun.lock bunfig.toml tsconfig.json flake.nix flake.lock .github/workflows/release.yml \
     .github/workflows/install-check.yml .github/workflows/gate-macos.yml .github/workflows/platform.yml \
     .github/workflows/npm-publish.yml .github/actions/setup-nix/action.yml; do
     bash "$plan" ships <<<"$path" || fail "$path should ship"
 done
-for path in README.md quest/m0/x.md test/cli.test.ts docs/windows.md .github/workflows/check.yml \
+for path in packages/web/src/index.tsx packages/web/package.json README.md quest/m0/x.md test/cli.test.ts docs/windows.md .github/workflows/check.yml \
     package.json.bak srcs/x.ts; do
     if bash "$plan" ships <<<"$path"; then fail "$path should not ship"; fi
 done
-printf 'README.md\nsrc/cli/main.ts\n' | bash "$plan" ships || fail 'a list with one shipping path should ship'
+printf 'README.md\npackages/cli/src/main.ts\n' | bash "$plan" ships || fail 'a list with one shipping path should ship'
 
 git init --quiet "$work/repo"
 cd "$work/repo"
@@ -46,7 +46,7 @@ commit() {
 # Nothing released or tagged yet.
 commit README.md 'docs: start'
 expect $'version=0.0.1\nrelease=false' next '' HEAD
-commit src/a.ts 'feat: ship'
+commit packages/cli/src/a.ts 'feat: ship'
 expect $'version=0.0.1\nrelease=true' next '' HEAD
 
 git tag v0.1.0
@@ -61,9 +61,9 @@ git tag v0.2.0
 git tag v0.9.0-rc.1
 git tag vnext
 expect $'version=0.3.0\nrelease=true' next v0.1.0 HEAD
-commit src/b.ts 'fix: patch'
+commit packages/cli/src/b.ts 'fix: patch'
 expect $'version=0.2.1\nrelease=true' next v0.2.0 HEAD
-commit src/b.ts 'refactor!: break'
+commit packages/cli/src/b.ts 'refactor!: break'
 expect $'version=0.3.0\nrelease=true' next v0.1.0 HEAD
 
 # A release at or past the head leaves nothing to release.
@@ -73,14 +73,14 @@ expect $'version=0.3.1\nrelease=false' next v0.3.0 HEAD~1
 
 # A subject merely mentioning `!` is not breaking; after 1.0, `!` bumps the major.
 git tag v1.4.2
-commit src/c.ts 'fix: handle "a!: b"'
+commit packages/cli/src/c.ts 'fix: handle "a!: b"'
 expect $'version=1.4.3\nrelease=true' next v1.4.2 HEAD
 commit nix/package.nix 'build(nix)!: change'
 expect $'version=2.0.0\nrelease=true' next v1.4.2 HEAD
 
 # Moving a file out of a shipping path ships, though git would report only the destination.
 git tag v2.0.0
-mkdir -p docs && git mv src/c.ts docs/c.ts
+mkdir -p docs && git mv packages/cli/src/c.ts docs/c.ts
 git commit --quiet -m 'docs: move'
 expect $'version=2.0.1\nrelease=true' next v2.0.0 HEAD
 

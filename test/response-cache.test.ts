@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { diskResponseCache } from "../src/cli/response-cache";
-import { type CachedResponse, GitHub, type ResponseCache } from "../src/github/client";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
+import { type CachedResponse, GitHub, type ResponseCache } from "../packages/core/src/github/client";
 
 const repo = "/repos/example/project";
 const directories: string[] = [];

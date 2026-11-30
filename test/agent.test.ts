@@ -16,14 +16,14 @@ import {
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "bun:test";
 
-import { admission } from "../src/cli/admission";
-import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../src/cli/agent";
-import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../src/cli/program";
-import { type Output, main } from "../src/cli/main";
+import { admission } from "../packages/cli/src/admission";
+import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../packages/cli/src/agent";
+import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../packages/cli/src/program";
+import { type Output, main } from "../packages/cli/src/main";
 import { tempDir } from "./fixture";
-import { type Scopes, systemdScopes } from "../src/cli/supervise";
-import { TrackedScopes } from "../src/cli/tracked";
-import { Worktrees } from "../src/cli/worktree";
+import { type Scopes, systemdScopes } from "../packages/cli/src/supervise";
+import { TrackedScopes } from "../packages/cli/src/tracked";
+import { Worktrees } from "../packages/cli/src/worktree";
 import { mocked, stubEnv, unstubAllEnvs, waitFor } from "./stubs";
 
 // The process-ownership backend the registry uses on this host, whose methods the managed tests replace.

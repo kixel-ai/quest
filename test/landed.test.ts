@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { landingCheck } from "../src/cli/landed";
+import { landingCheck } from "../packages/cli/src/landed";
 import { Tree, initRepository, tempDir } from "./fixture";
 
 const FINDING = "neither deletes nor edits its quest since main";

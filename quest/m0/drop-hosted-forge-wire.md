@@ -4,7 +4,7 @@
 
 `quest/core` stops exporting the forge wire that only a repository Kixel Quest hosts itself needed: the write calls (`open`, `close`, `edit`, `comment`, `resolve`, `hold`, `ready`, `release`, `pick`, their `FORGE_WRITES` list, request and answer parsers, and `ForgeCalls` entries) and the reads only hosted repositories used (`updated` and `writers`).
 `ForgeWrites` and `Opening` stay as the types `GitHubWrites` implements, without a wire.
-The README's forge section and the `src/core/forge.ts` header describe only what remains.
+The README's forge section and the `packages/core/src/core/forge.ts` header describe only what remains.
 
 ## Plan
 
@@ -16,4 +16,4 @@ Tests: the wire round-trip tests for the removed calls go with them; the reads t
 
 ## Waiting
 
-- kixel-ai/kixel.quest: [drop hosted forge](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m0/drop-hosted-forge.md) lands and its `quest` pin moves past this repository's drop of hosted support; check that its source imports none of the exports above.
+- Worker rollout: deploy the GitHub-only Worker. Check that it imports none of the retired exports.

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 
-import { lockFile } from "../src/cli/lock";
+import { lockFile } from "../packages/cli/src/lock";
 
 // quest advise and the land daemon, which lock, refuse native Windows.
 test.skipIf(process.platform === "win32")(
@@ -26,7 +26,7 @@ test.skipIf(process.platform === "win32")(
 				process.execPath,
 				[
 					"-e",
-					`const { lockFile } = await import(${JSON.stringify(join(import.meta.dirname, "../src/cli/lock.ts"))}); await lockFile(${JSON.stringify(path)}); console.log("held"); setInterval(() => {}, 1e6);`,
+					`const { lockFile } = await import(${JSON.stringify(join(import.meta.dirname, "../packages/cli/src/lock.ts"))}); await lockFile(${JSON.stringify(path)}); console.log("held"); setInterval(() => {}, 1e6);`,
 				],
 				{ stdio: ["ignore", "pipe", "inherit"] },
 			);

@@ -1,7 +1,7 @@
 // A fake GitHub for `quest wait`: scripted REST pages and GraphQL answers, and a clock that advances as it sleeps.
-import { type CachedResponse, type GitHubReadDependencies } from "../src/github/client";
-import { GitHubForge } from "../src/github/forge";
-import { waitForActivity, type WaitOptions } from "../src/cli/wait";
+import { type CachedResponse, type GitHubReadDependencies } from "../packages/core/src/github/client";
+import { GitHubForge } from "../packages/core/src/github/forge";
+import { waitForActivity, type WaitOptions } from "../packages/cli/src/wait";
 
 export const A = "a".repeat(40);
 export const B = "b".repeat(40);

@@ -7,8 +7,8 @@
 	"private": true,
 	"type": "module",
 	"exports": {
-		"./core": "./src/core/index.ts",
-		"./github": "./src/github/index.ts"
+		"./core": "./packages/core/src/core/index.ts",
+		"./github": "./packages/core/src/github/index.ts"
 	},
 	"bin": {
 		"quest": "dist/quest.js"
@@ -16,22 +16,12 @@
 	"packageManager": "bun@1.4.4",
 	"scripts": {
 		"build": "bun run bundle && bun scripts/executable.mjs dist/quest.js",
-		"bundle": "bun build src/cli/bin.ts --target=bun --banner \"#!/usr/bin/env -S bun --no-env-file\" --outfile dist/quest.js",
-		"compile": "bun build src/cli/bin.ts --compile --no-compile-autoload-dotenv --outfile dist/quest",
-		"quest": "bun src/cli/bin.ts",
-		"check": "tsc && tsc -p src/core && tsc -p src/github && prettier --check .",
+		"bundle": "bun build packages/cli/src/bin.ts --target=bun --banner \"#!/usr/bin/env -S bun --no-env-file\" --outfile dist/quest.js",
+		"compile": "bun build packages/cli/src/bin.ts --compile --no-compile-autoload-dotenv --outfile dist/quest",
+		"quest": "bun packages/cli/src/bin.ts",
+		"check": "tsc && tsc -p packages/core/src/core && tsc -p packages/core/src/github && prettier --check .",
 		"test": "bun scripts/test.ts",
 		"fix": "prettier --write ."
-	},
-	"dependencies": {
-		"commander": "15.1.0",
-		"mdast-util-from-markdown": "2.1.0",
-		"mdast-util-gfm-strikethrough": "2.0.1",
-		"mdast-util-gfm-table": "2.0.1",
-		"micromark-extension-gfm-strikethrough": "2.1.0",
-		"micromark-extension-gfm-table": "2.1.2",
-		"saxes": "6.0.0",
-		"smol-toml": "1.9.1"
 	},
 	"devDependencies": {
 		"@types/bun": "1.4.5",
@@ -40,5 +30,17 @@
 		"prettier": "3.10.1",
 		"typescript": "7.0.2"
 	},
-	"trustedDependencies": []
+	"trustedDependencies": [],
+	"workspaces": [
+		"packages/*"
+	],
+	"dependencies": {
+		"mdast-util-from-markdown": "2.1.0",
+		"mdast-util-gfm-strikethrough": "2.0.1",
+		"mdast-util-gfm-table": "2.0.1",
+		"micromark-extension-gfm-strikethrough": "2.1.0",
+		"micromark-extension-gfm-table": "2.1.2",
+		"saxes": "6.0.0",
+		"smol-toml": "1.9.1"
+	}
 }

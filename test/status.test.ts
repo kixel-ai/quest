@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { REVIEW_MARK } from "../src/core";
-import { GitHubReader } from "../src/github/client";
-import { main } from "../src/cli/main";
-import { statusLines } from "../src/cli/status";
-import { pullRequestStatus, requiredOf } from "../src/github/status";
-import { attestation, reviewTarget } from "../src/github/review-trust";
+import { REVIEW_MARK } from "../packages/core/src/core";
+import { GitHubReader } from "../packages/core/src/github/client";
+import { main } from "../packages/cli/src/main";
+import { statusLines } from "../packages/cli/src/status";
+import { pullRequestStatus, requiredOf } from "../packages/core/src/github/status";
+import { attestation, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,

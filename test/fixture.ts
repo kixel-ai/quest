@@ -20,10 +20,10 @@ import { dirname, join } from "node:path";
 
 import { afterAll, afterEach, expect } from "bun:test";
 
-import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../src/core";
-import { type Output, main } from "../src/cli/main";
-import { type Terminal } from "../src/cli/theme";
-import { checkout, load } from "../src/cli/tree";
+import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src/core";
+import { type Output, main } from "../packages/cli/src/main";
+import { type Terminal } from "../packages/cli/src/theme";
+import { checkout, load } from "../packages/cli/src/tree";
 
 /** The date tests read readiness on, so a `## Scheduled` date never depends on the wall clock. */
 export const TODAY = "2026-11-10";

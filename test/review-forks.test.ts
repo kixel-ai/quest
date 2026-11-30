@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Round, authored, sessionFile } from "../src/cli/review";
-import { implementer, recorded, sameModel } from "../src/cli/models-record";
+import { type Round, authored, sessionFile } from "../packages/cli/src/review";
+import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
 import { FINDING, KIXEL, at, agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { OVERRIDDEN, type FakePull, onGitHub } from "./review-shared";

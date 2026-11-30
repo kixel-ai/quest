@@ -16,11 +16,11 @@ import { dirname, join, relative } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { AUDITS, check, formatFinding, ready } from "../src/core";
-import { CONTEXT_LIMIT, hook } from "../src/cli/hooks";
-import { REFERENCE_LINE, init, stubFindings, uninstall } from "../src/cli/setup";
-import { CONTEXT, SKILLS } from "../src/cli/skills";
-import { checkout, load } from "../src/cli/tree";
+import { AUDITS, check, formatFinding, ready } from "../packages/core/src/core";
+import { CONTEXT_LIMIT, hook } from "../packages/cli/src/hooks";
+import { REFERENCE_LINE, init, stubFindings, uninstall } from "../packages/cli/src/setup";
+import { CONTEXT, SKILLS } from "../packages/cli/src/skills";
+import { checkout, load } from "../packages/cli/src/tree";
 import { tempDir } from "./fixture";
 
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");

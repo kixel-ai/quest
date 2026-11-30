@@ -9,7 +9,7 @@ went, and the reviewers still run nothing from a reviewed head.
 
 ## Plan
 
-Decided 2026-11-22 (maintainer, `/quest-plan` in [kixel-ai/kixel.quest#104](https://github.com/kixel-ai/kixel.quest/pull/104)): ✅ Kixel Quest reads experiments out itself, putting a decision prompt in the inbox when one reaches its sample, with the tally and its routing chart (rejected: a recurring agent quest; the view only). Once its [readouts](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m0/insight/readouts.md) land, trim this quest to what they do not do, bumping stale model ids and running `just review-sandbox` with the installed CLIs, and delete its tallies and charts (amended 2026-11-23, review of kixel-ai/kixel.quest#104; rejected: deleting it whole, which would leave the sandbox test with no owner); until then, run as below.
+Decided 2026-11-22 (maintainer, `/quest-plan` in the earlier change): ✅ Kixel Quest reads experiments out itself, putting a decision prompt in the inbox when one reaches its sample, with the tally and its routing chart (rejected: a recurring agent quest; the view only). Once its [readouts](/quest/m0/insight/readouts.md) land, trim this quest to what they do not do, bumping stale model ids and running `just review-sandbox` with the installed CLIs, and delete its tallies and charts (amended 2026-11-23, review of the earlier Worker change; rejected: deleting it whole, which would leave the sandbox test with no owner); until then, run as below.
 
 Recurring, decided 2026-10-28 (user, /quest-plan of the follow-ups from
 [kixel-ai/quest#271](https://github.com/kixel-ai/quest/pull/271)) as the
@@ -17,7 +17,7 @@ review harness check. The m0 run was
 [kixel-ai/quest#426](https://github.com/kixel-ai/quest/pull/426). Extended on
 2026-11-04 (user, /quest-plan follow-up of
 [kixel-ai/quest#487](https://github.com/kixel-ai/quest/pull/487)) to audit
-the size tables of model routing (`src/cli/models.ts`):
+the size tables of model routing (`packages/cli/src/models.ts`):
 
 - Should the routing audit be its own recurring quest?
   - ✅ Merge it into this check, so one quest owns the tables
@@ -43,7 +43,7 @@ checkpoints and outages to count by hand:
   outages that skipped quests by harness.
 - Move a size to a stronger model or effort where its PRs needed clearly
   more rounds or fixes than the size above, and to a cheaper one where its
-  reviews come back clean. Do the same for the review efforts in `src/cli/models.ts`
+  reviews come back clean. Do the same for the review efforts in `packages/cli/src/models.ts`
   from what later reviews and follow-ups found that a review missed: the
   `## Caused by` escapes `quest usage` lists against each culprit's
   reviewers. Record the tallies in the next run's Plan as its baseline.
@@ -198,7 +198,7 @@ checkpoints and outages to count by hand:
     writer A/B ([kixel-ai/quest#720](https://github.com/kixel-ai/quest/pull/720)) tests each change
     against its alternative, Fable medium on XL included; tally the S cell
     fresh.
-- Compare both tables' models (in `src/cli/models.ts`) with each vendor's current models: the newest
+- Compare both tables' models (in `packages/cli/src/models.ts`) with each vendor's current models: the newest
   model of each tier the tables pin. Bump any that are stale, and check that both CLIs
   accept the new ids and the pinned efforts. `--deep` and its strongest-model
   tier were dropped in
@@ -243,7 +243,7 @@ checkpoints and outages to count by hand:
     planted `statusLine` has no control. Check whether print mode runs it now.
   - Codex reads a linked worktree's hooks from the main checkout's
     `.codex/hooks.json`. In m0 `quest agent` used no Codex hooks, the land
-    fixer (`src/cli/land-fix.ts`) runs Claude Code, not Codex, and
+    fixer (`packages/cli/src/land-fix.ts`) runs Claude Code, not Codex, and
     `quest init` installs none. Recheck if either starts to.
 - The PR that finishes this run creates the next milestone's run the same
   way: in that milestone's directory, requiring this milestone's README,

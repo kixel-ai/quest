@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOG_RETENTION, pruneLogs } from "../src/cli/land-prune";
+import { LOG_RETENTION, pruneLogs } from "../packages/cli/src/land-prune";
 
 test("prunes expired logs of both daemons and keeps every cited or unrelated file", () => {
 	const state = mkdtempSync(join(tmpdir(), "land-prune-"));
