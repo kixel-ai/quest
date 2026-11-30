@@ -553,6 +553,13 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 	expect(JSON.parse(edit("run.md", { session_id: "s-edit-rel-skill", cwd: join(cwd, "assets", "skills") }))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
 	});
+	// Ancestor directories outside the checkout root do not trigger directory-based packs like uniffi.
+	const ffiAncestor = join(tempDir(), "ffi", "site");
+	mkdirSync(join(ffiAncestor, ".git"), { recursive: true });
+	writeFileSync(join(ffiAncestor, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	expect(JSON.parse(edit("src/app.ts", { session_id: "s-ffi-ancestor", cwd: ffiAncestor }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
+	});
 	// A UniFFI Rust edit injects only the unseen uniffi pack.
 	expect(JSON.parse(edit("rs/moq-ffi/src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["uniffi"]) },
