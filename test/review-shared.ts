@@ -4,7 +4,7 @@
 import { join } from "node:path";
 import { expect } from "bun:test";
 
-import { type ReviewUpload, parseReviews } from "../src/core";
+import { type ReviewUpload, parseReviews } from "../packages/core/src/core";
 import { KIXEL, type Call, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
 

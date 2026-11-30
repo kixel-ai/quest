@@ -5,8 +5,15 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { DIRTY, cargoWorkspace, inputFiles, nixSystem, treeFiles, workspaceManifest } from "../src/cli/task-cache";
-import type { ManifestTask } from "../src/core";
+import {
+	DIRTY,
+	cargoWorkspace,
+	inputFiles,
+	nixSystem,
+	treeFiles,
+	workspaceManifest,
+} from "../packages/cli/src/task-cache";
+import type { ManifestTask } from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
 const posix = process.platform !== "win32";

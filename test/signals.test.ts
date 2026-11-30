@@ -1,7 +1,7 @@
 import { describe as group, expect, test } from "bun:test";
 
-import type { Activity } from "../src/github/online-review";
-import { signals } from "../src/github/signals";
+import type { Activity } from "../packages/core/src/github/online-review";
+import { signals } from "../packages/core/src/github/signals";
 
 const HEAD = "h".repeat(40);
 const OLD = "o".repeat(40);

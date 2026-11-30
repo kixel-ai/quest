@@ -17,6 +17,8 @@ let
     )
   );
   packages = lock.packages;
+  dependencies = workspace: (lib.importJSON (workspace + "/package.json")).dependencies;
+  coreName = "@kixel-ai/quest-core";
 
   # A lock key is the chain of package names from the root, so `a/@s/b` is
   # `@s/b` nested under `a`.
@@ -45,7 +47,10 @@ let
     );
   reach = from: deps: lib.filter (key: key != null) (map (resolve from) (lib.attrNames deps));
   closure = builtins.genericClosure {
-    startSet = map (key: { inherit key; }) (reach "" manifest.dependencies);
+    startSet = map (key: { inherit key; }) (
+      reach "@kixel-ai/quest-cli" (builtins.removeAttrs (dependencies ../packages/cli) [ coreName ])
+      ++ reach coreName (dependencies ../packages/core)
+    );
     operator =
       { key }:
       let
@@ -90,7 +95,8 @@ stdenvNoCC.mkDerivation {
       ../package.json
       ../bunfig.toml
       ../tsconfig.json
-      ../src
+      ../packages/cli
+      ../packages/core
       ../assets
     ];
   };
@@ -102,6 +108,9 @@ stdenvNoCC.mkDerivation {
 
   configurePhase = ''
     runHook preConfigure
+    mkdir -p node_modules/@kixel-ai
+    ln -s ../../packages/core node_modules/@kixel-ai/quest-core
+    ln -s ../../packages/cli node_modules/@kixel-ai/quest-cli
     ${lib.concatMapStrings unpack closure}
     runHook postConfigure
   '';

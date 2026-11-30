@@ -88,7 +88,7 @@ Tests, with a mocked clock and fetch:
 
 ## Waiting
 
-- kixel-ai/kixel.quest: `POST /reviews` accepts a client run ID and answers
+- Worker rollout: `POST /reviews` accepts a client run ID and answers
   an exact replay of a stored run with success. It stores no second record
   and doesn't reorder the first. Check that a repeated upload with the same
   run ID leaves one run in `GET` for that PR.

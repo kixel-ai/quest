@@ -1,0 +1,10 @@
+.tmp/
+node_modules/
+.wrangler/
+.direnv/
+worker-configuration.d.ts
+/wrangler.production.json
+.dev.vars
+/dist/
+src/ui/assets.gen.ts
+src/reread.gen.ts

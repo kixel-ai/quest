@@ -11,15 +11,17 @@ to the maintainer as a decision, and the end of the writer A/B.
 
 Non-goal: catching runtime escapes, such as nightly-only lanes, platform
 builds, and races, in each repository's gate. Each repository's quest tree
-owns that work. [The mistake audit](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m0/mistake-audit.md) files it
+owns that work. [The mistake audit](/quest/m0/mistake-audit.md) files it
 there.
+
+The CLI's evidence and experiment design live here. The [routing view](/quest/m0/insight/routing-view.md) owns the operator charts and uses the same cohorts and measurement rules.
 
 ## Plan
 
-Decided 2026-11-22 (maintainer, `/quest-plan` in [kixel-ai/kixel.quest#104](https://github.com/kixel-ai/kixel.quest/pull/104)): ✅ Kixel Quest reads experiments out itself, putting a decision prompt in the inbox when one reaches its sample, with the tally and its routing chart (rejected: a recurring agent quest; the view only). Delete this quest once its [readouts](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m0/insight/readouts.md) land; until then, run as below.
+Decided 2026-11-22 (maintainer, `/quest-plan` in the earlier change): ✅ Kixel Quest reads experiments out itself, putting a decision prompt in the inbox when one reaches its sample, with the tally and its routing chart (rejected: a recurring agent quest; the view only). Delete this quest once its [readouts](/quest/m0/insight/readouts.md) land; until then, run as below.
 
 Decided 2026-11-11 (user, /quest-plan, from an audit of PRs merged
-2026-11-01 to 11-11 in moq-dev/moq, moq-dev/moq.pro and kixel-ai/quest):
+2026-11-01 to 11-11 in moq-dev/moq, a private deployment repository and kixel-ai/quest):
 
 - Scope?
   - ✅ Records, experiments, and runtime escapes, the last in the
@@ -60,7 +62,7 @@ Readout, the agent's choices for the implementer to revisit:
   with every session's spend on it. Escapes are too rare to separate the
   arms (about 2% of PRs): report them alongside, not as the measure.
 - For each writer arm, compare first-round findings from the fixed efforts in
-  `src/cli/models.ts`, review rounds, hand-backs, later `## Caused by` culprits, and cost
+  `packages/cli/src/models.ts`, review rounds, hand-backs, later `## Caused by` culprits, and cost
   per merged PR. For each shadow pair, compare findings the routed reviewer
   raised that the shadow missed, and the reverse, along with fixed and
   refuted findings and cost per PR. A shadow finding that matches a routed
@@ -99,8 +101,8 @@ Readout, the agent's choices for the implementer to revisit:
   record a first round, so count first rounds only over those.
 
 Readout of 2026-11-22, from `quest usage --since 2026-11-14 --json` over
-moq-dev/moq, moq-dev/moq.pro, and kixel-ai/quest, with this host's, the CI
-host's, and the Fedora host's sessions (the laptop was offline), and the
+moq-dev/moq, a private deployment repository, and kixel-ai/quest, with this host's, the CI
+host's, and the a development laptop host's sessions (the laptop was offline), and the
 three hosts' saved review rounds:
 
 - Shadow reviewer, Sol each time: first-round findings per PR on the PRs
@@ -170,9 +172,9 @@ three hosts' saved review rounds:
   - Goal? ✅ Every writer and reviewer choice, Fable included, is set from
     measured quality per dollar, with reviewer and risk-tier spend in scope
     too (rejected: Fable only; without the reviewer seats).
-  - Where? ✅ Table changes land in `src/cli/models.ts` now, since agents
+  - Where? ✅ Table changes land in `packages/cli/src/models.ts` now, since agents
     route through it until kixel.quest's
-    [runner CLI tools](https://github.com/kixel-ai/kixel.quest/blob/main/quest/m1/runner-cli.md)
+    runner CLI tools
     port it; record fixes are planned in kixel.quest, where records and
     eval move under its 2026-11-21 decision (rejected: all here, building
     what the port strips; all in kixel.quest, waiting weeks for the port).
@@ -224,7 +226,7 @@ three hosts' saved review rounds:
     the Sol and Opus seats match it, with its tally. The gate retired first: on 2026-11-24
     its review quota ran out, and the maintainer removed the `Pullfrog
     approval` ruleset in
-    [kixel-ai/dotfiles#297](https://github.com/kixel-ai/dotfiles/pull/297), so only a maintainer's local `quest review` record
+    the earlier change, so only a maintainer's local `quest review` record
     gates a merge. Where it still runs, its findings are suggestions like
     any online reviewer's, and this comparison decides whether it keeps
     running.
@@ -243,8 +245,8 @@ three hosts' saved review rounds:
     again.
 
 Agent audit of 2026-11-28, from `quest usage --since 2026-11-01 --json`
-over moq-dev/moq, moq-dev/moq.pro, kixel-ai/quest, kixel-ai/kixel.quest,
-kixel-ai/dotfiles, kixel-ai/kixel.ai, kixel-ai/token-max, and
+over moq-dev/moq, a private deployment repository, kixel-ai/quest, the Worker,
+host configuration, the host service, kixel-ai/token-max, and
 moq-dev/hang.live, with the sessions of every maintainer host but the laptop,
 whose token-max refused the SSH audit. 5,038 non-bot PRs merged
 2026-11-01 to 11-28. An escape is a later PR naming it under `## Caused by`,
@@ -336,9 +338,9 @@ Baseline from the 2026-11-11 audit, at API list price:
   | Reviewer | Coverage of merged PRs | Findings accepted |
   |---|---|---|
   | CodeRabbit, moq | 44% (hourly cap) | 74%, 17% declined |
-  | CodeRabbit, moq.pro | 0% (summaries only on the free plan) | none |
+  | CodeRabbit, a private deployment | 0% (summaries only on the free plan) | none |
   | Pullfrog DeepSeek, moq | 88% | 89% |
-  | Pullfrog GLM, moq.pro and quest | under 30% | mostly nits; removed |
+  | Pullfrog GLM, a private deployment and quest | under 30% | mostly nits; removed |
   | The Dot (OpenAI, posts as the maintainer), moq | 95% | not measured |
 
   The Dot's model is undisclosed. About 11% of the PRs it reviews get

@@ -11,3 +11,6 @@ paths:
   .github/workflows/npm-publish.yml:
     ignore:
       - 'specifying action "\$/\.github/actions/setup-nix" in invalid format'
+  .github/workflows/deploy.yml:
+    ignore:
+      - 'specifying action "\$/\.github/actions/setup-nix" in invalid format'

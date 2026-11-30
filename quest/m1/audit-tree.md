@@ -6,8 +6,7 @@ Run the `tree` audit: `quest audit tree` prints what it checks, what each findin
 
 ## Plan
 
-Check m1's public-release quests first, since they predate the 2026-11-13
-decision in [the root README](/quest/README.md).
+Check that the imported Worker and CLI quests share dependencies only where their work requires them.
 
 ## Audit
 

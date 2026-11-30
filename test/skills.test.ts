@@ -5,11 +5,11 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { SKILL_DIRS } from "../src/core";
-import { CONTEXT_LIMIT } from "../src/cli/hooks";
-import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/cli/context";
-import { reportPrompt } from "../src/cli/review";
-import { CONTEXT, GUIDE, GUIDE_SECTIONS, INLINE_LIMIT, SKILLS, guideSections, skill } from "../src/cli/skills";
+import { SKILL_DIRS } from "../packages/core/src/core";
+import { CONTEXT_LIMIT } from "../packages/cli/src/hooks";
+import { CONTEXT_PACKS, contextPack, contextPacks } from "../packages/cli/src/context";
+import { reportPrompt } from "../packages/cli/src/review";
+import { CONTEXT, GUIDE, GUIDE_SECTIONS, INLINE_LIMIT, SKILLS, guideSections, skill } from "../packages/cli/src/skills";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
 	expect(skill.description).not.toBe("");

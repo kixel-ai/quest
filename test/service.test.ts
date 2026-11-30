@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 // A Windows path's drive colon breaks the colon-separated PATH of POSIX directories these definitions are built from.
 const posix = test.skipIf(process.platform === "win32");
 
-import { installSender, serviceDefinition, uninstallSender } from "../src/cli/service";
+import { installSender, serviceDefinition, uninstallSender } from "../packages/cli/src/service";
 import { tempDir } from "./fixture";
 
 /** A user whose PATH holds an executable `quest` in a directory named `bin`, with a `%` and `$` to escape. */

@@ -3,8 +3,8 @@ import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { type LoginDependencies, TRANSCRIPTS_QUESTION, login, logout } from "../src/cli/login";
-import { kixelUrl, tokenFor, tokensPath } from "../src/cli/tokens";
+import { type LoginDependencies, TRANSCRIPTS_QUESTION, login, logout } from "../packages/cli/src/login";
+import { kixelUrl, tokenFor, tokensPath } from "../packages/cli/src/tokens";
 import { tempDir } from "./fixture";
 import { FakeLogin, KIXEL, writeTokens } from "./kixel-fakes";
 

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { REFERENCE_LINE } from "../src/core";
+import { REFERENCE_LINE } from "../packages/core/src/core";
 import {
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_ENV,
@@ -22,15 +22,15 @@ import {
 	setup,
 	startContext,
 	targets,
-} from "../src/cli/hooks";
-import { RULES } from "../src/cli/rules";
-import { init } from "../src/cli/setup";
-import { CONTEXT } from "../src/cli/skills";
-import { contextPacks, discoverRules, parseRule } from "../src/cli/context";
-import { readCalls } from "../src/cli/calls";
-import { logDirectory } from "../src/cli/waits";
+} from "../packages/cli/src/hooks";
+import { RULES } from "../packages/cli/src/rules";
+import { init } from "../packages/cli/src/setup";
+import { CONTEXT } from "../packages/cli/src/skills";
+import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
+import { readCalls } from "../packages/cli/src/calls";
+import { logDirectory } from "../packages/cli/src/waits";
 import { run, tempDir } from "./fixture";
-import { git } from "../src/cli/git";
+import { git } from "../packages/cli/src/git";
 
 const ours = { type: "command", command: HOOK_COMMAND };
 const codexOurs = { type: "command", command: CODEX_HOOK_COMMAND };

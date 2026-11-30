@@ -1,0 +1,684 @@
+// `quest review` posts each run to Kixel Quest and attests it with a `quest review` commit status on GitHub, on its
+// branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote, which `quest usage`
+// still reads from merged PRs.
+import {
+	type FindingOutcome,
+	REVIEW_MARK,
+	type ReviewRun,
+	type ReviewUpload,
+	type RunOutcome,
+	parseReviews,
+	reviewSection,
+	riskFileId,
+} from "@kixel-ai/quest-core/core";
+import { recorded } from "./models-record";
+import { type ClaimDependencies, same, upstream } from "./claims";
+import { pullsFrom } from "@kixel-ai/quest-core/github/claims";
+import { GitHub, object, repositoryPath } from "@kixel-ai/quest-core/github/client";
+import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
+import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
+import { git } from "./git";
+import { contains } from "./land";
+import { requireRemote } from "./github";
+import { type ForgeDependencies, KixelQuest } from "./forge";
+import { kixelUrl, requireToken, tokenFor } from "./tokens";
+import {
+	type Contributor,
+	type PostedOn,
+	type PullModels,
+	type Reviewed,
+	type Round,
+	SEVERITIES,
+	type Tally,
+	parseBase,
+} from "./review";
+
+/** The name a PR body's review record gives each reviewer's CLI. */
+export const HARNESSES: Record<Round["reviewer"], string> = {
+	claude: "Claude Code",
+	codex: "Codex",
+	agy: "Antigravity",
+	grok: "Grok Build",
+};
+
+/** A tally's counts, as the record's `Rounds:` line and `quest usage` write them. */
+export interface Counts {
+	rounds: number;
+	/** The first round's findings, null when the tally began before rounds kept them. */
+	first: Tally["findings"] | null;
+	findings: Tally["findings"];
+	fixed: number;
+	refuted: number;
+	/** Findings the maintainer accepted, or open ones of a merged PR's last all-low round, which the review rule once settled before merge. */
+	settled: number;
+	open: number;
+}
+
+/** Findings as their total, then each severity found, such as `3 (high 1, low 2)`. */
+export function severityText(findings: Tally["findings"]): string {
+	const total = SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0);
+	const severities = SEVERITIES.filter((severity) => findings[severity] > 0)
+		.map((severity) => `${severity} ${findings[severity]}`)
+		.join(", ");
+	return `${total}${severities && ` (${severities})`}`;
+}
+
+/** The counts as the record's `Rounds:` line ends, after the rounds. */
+export function findingsText(counts: Omit<Counts, "rounds">): string {
+	return `${counts.first === null ? "" : `first round ${severityText(counts.first)}; `}findings ${severityText(counts.findings)}: fixed ${counts.fixed}, refuted ${counts.refuted}${counts.settled > 0 ? `, settled ${counts.settled}` : ""}, open ${counts.open}`;
+}
+
+/** A tally's counts, where a finding neither fixed nor refuted is open. */
+const counted = ({ first, ...tally }: Tally): Counts => ({
+	...tally,
+	first: first ?? null,
+	settled: 0,
+	open: SEVERITIES.reduce((sum, severity) => sum + tally.findings[severity], 0) - tally.fixed - tally.refuted,
+});
+
+/** What a PR body's `## Review` record says of one reviewer, as `reviewRecord` writes it. */
+export interface ReviewSummary {
+	/** The reviewer's harness as the record names it, such as `Codex`. */
+	harness: string;
+	model: string;
+	effort: string;
+	/** Whether it is the shadow: the size's pick one effort away, beside it on the same heads. */
+	shadow: boolean;
+	/** Whether it is the second reviewer of a level with two seats or more. */
+	second: boolean;
+	/** Its latest session, null when the record names none; its round, null when the latest run left it out. */
+	session: string | null;
+	round: number | null;
+	/** Null when the latest run left it out, or on a record written before rounds were scored. */
+	score: number | null;
+	/** Its findings across every round on the branch, null on a record written before tallies. */
+	tally: Counts | null;
+	/** The severity of each finding its latest round left open. */
+	open: Tally["findings"];
+}
+
+/**
+ * The reviewer sessions `body`'s `## Review` record names, read from its `Session:` lines alone, so a record whose
+ * other lines this version cannot parse, as one a newer `quest review` wrote, still names them.
+ */
+export function reviewSessions(body: string): string[] {
+	const section = reviewSection(body);
+	if (!section) return [];
+	const all = body.slice(section.start, section.end);
+	const at = all.indexOf(REVIEW_MARK);
+	if (at < 0) return [];
+	return [...all.slice(at).matchAll(/^- Session: (`+) ?(.*?) ?\1(?:, round \d+)?\r?$/gm)].map((found) => found[2]!);
+}
+
+/**
+ * The risk classifier session `body`'s `## Review` record names, read from its `Classified:` line alone, as
+ * `reviewSessions` reads reviewers.
+ */
+export function classifierSessions(body: string): string[] {
+	const section = reviewSection(body);
+	if (!section) return [];
+	const found = /^- Classified: \S+ by .*, session (`+) ?(.*?) ?\1\r?$/m.exec(body.slice(section.start, section.end));
+	return found ? [found[2]!] : [];
+}
+
+/**
+ * Each reviewer's latest round `body`'s `## Review` section records, or none when `quest review` wrote none
+ * there, as for an older low head's record or a section with only the land fixer's fixes.
+ */
+export function parseReview(body: string): ReviewSummary[] {
+	const section = reviewSection(body);
+	if (!section) return [];
+	const all = body.slice(section.start, section.end);
+	const at = all.indexOf(REVIEW_MARK);
+	if (at < 0) return [];
+	// Findings the maintainer accepted are settled, not open.
+	const accepted = /^- Accepted by the maintainer: /m.test(all);
+	// Each reviewer's block starts at its Reviewer line.
+	const blocks = all
+		.slice(at)
+		.split(/^(?=- Reviewer: )/m)
+		.slice(1);
+	return blocks.map((text) => {
+		const match = (pattern: RegExp) => {
+			const found = pattern.exec(text);
+			if (!found) throw new Error(`the ## Review record has no line matching ${pattern.source}`);
+			return found;
+		};
+		const reviewer = match(/^- Reviewer: (.+?), (\S+), (\S+) effort(?:(, shadow)|(, second))?\r?$/m);
+		const counts = parseCounts(text);
+		const tally =
+			accepted && counts !== null ? { ...counts, settled: counts.settled + counts.open, open: 0 } : counts;
+		// A reviewer the latest run left out has its tally, and its session with no round once tallies name it.
+		const session =
+			tally !== null && !/^- Session: /m.test(text)
+				? null
+				: match(
+						tally === null
+							? /^- Session: (`+) ?(.*?) ?\1, round (\d+)\r?$/m
+							: /^- Session: (`+) ?(.*?) ?\1(?:, round (\d+))?\r?$/m,
+					);
+		const score = /^- Score: (\d+)\/10,/m.exec(text);
+		const open = { high: 0, medium: 0, low: 0 };
+		if (!accepted)
+			for (const [, severity] of text.matchAll(/^  - (High|Medium|Low), /gm))
+				open[severity!.toLowerCase() as keyof typeof open]++;
+		return {
+			harness: reviewer[1]!,
+			model: reviewer[2]!,
+			effort: reviewer[3]!,
+			shadow: reviewer[4] !== undefined,
+			second: reviewer[5] !== undefined,
+			session: session && session[2]!,
+			round: session?.[3] === undefined ? null : Number(session[3]),
+			score: score ? Number(score[1]) : null,
+			tally,
+			open,
+		};
+	});
+}
+
+/** A block's `Rounds:` line, or null without one; malformed or inconsistent counts fail. */
+function parseCounts(text: string): Counts | null {
+	const line = /^- Rounds: (.*?)\r?$/m.exec(text);
+	if (!line) return null;
+	const found =
+		/^(\d+); (?:first round (\d+)(?: \(([^)]*)\))?; )?findings (\d+)(?: \(([^)]*)\))?: fixed (\d+), refuted (\d+)(?:, settled (\d+))?, open (\d+)$/.exec(
+			line[1]!,
+		);
+	const malformed = () => new Error(`the ## Review record's Rounds line is malformed: ${line[1]}`);
+	if (!found) throw malformed();
+	// Each severity's count, checked against the total the line states.
+	const severities = (total: string, list: string | undefined) => {
+		const findings = { high: 0, medium: 0, low: 0 };
+		for (const part of list?.split(", ") ?? []) {
+			const [severity, count] = part.split(" ");
+			if (!SEVERITIES.includes(severity as keyof typeof findings) || !/^\d+$/.test(count ?? ""))
+				throw malformed();
+			findings[severity as keyof typeof findings] = Number(count);
+		}
+		if (SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) !== Number(total))
+			throw new Error(`the ## Review record's Rounds line does not add up: ${line[1]}`);
+		return findings;
+	};
+	const findings = severities(found[4]!, found[5]);
+	const counts = {
+		rounds: Number(found[1]),
+		first: found[2] === undefined ? null : severities(found[2], found[3]),
+		findings,
+		fixed: Number(found[6]),
+		refuted: Number(found[7]),
+		settled: Number(found[8] ?? 0),
+		open: Number(found[9]),
+	};
+	if (counts.fixed + counts.refuted + counts.settled + counts.open !== Number(found[4]))
+		throw new Error(`the ## Review record's Rounds line does not add up: ${line[1]}`);
+	return counts;
+}
+
+/** Whether a run passed its head: no finding open, including a reviewer's the run left out, or the maintainer accepted them. */
+export const passed = ({ rounds, tallies, accepted }: Pick<Reviewed, "rounds" | "tallies" | "accepted">) =>
+	accepted !== undefined ||
+	(rounds.every((round) => round.findings.length === 0) && tallies.every((tally) => counted(tally).open === 0));
+
+/**
+ * Where a run's record went: the PR it was posted for, and why its status was not set, skipped for a token that cannot
+ * push, whose status would count for nothing, else refused; or why nothing was posted.
+ */
+export type Recorded =
+	| {
+			url: string;
+			status?: Unattested;
+			/** Why nothing was posted, so the status alone records the run. */
+			post?: { skipped: string };
+			/** The fork, as `owner/repo`, when the PR is its own rather than upstream's. */
+			fork?: string;
+			/** The outcomes left out of the post, for repositories Kixel Quest does not serve, to keep for a later one. */
+			left?: FindingOutcome[];
+	  }
+	| { skipped: string };
+
+/** Why `quest review` set no status on the head it recorded. */
+type Unattested = { skipped: string } | { refused: string };
+
+/**
+ * The open PR from `branch` into the base `<remote>/<branch>` names, or why there is none: the one from the repository
+ * the base's remote pushes to, else the only one from any repository whose head `HEAD` contains, as a maintainer's
+ * checkout of a contributor's fork PR finds it. The list comes from the forge, and the body from the PR itself.
+ */
+async function openPull(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<
+	| {
+			url: string;
+			/** The base repository as lowercase `owner/repo`, and the PR's number, as Kixel Quest names it. */
+			repository: string;
+			number: number;
+			/** The PR's base branch. */
+			base: string;
+			/** Whether the PR is the head fork's own, found there when its upstream has none. */
+			fork: boolean;
+			/** The PR's body as it is now. */
+			body(): Promise<string>;
+			/** The tip of the PR's base branch on GitHub; null when GitHub does not name it. */
+			baseTip(): Promise<string | null>;
+			/** The merge base GitHub finds for `head` with the PR's base, as the land gate binds the status to; null when it cannot compare them. */
+			mergeBase(head: string): Promise<string | null>;
+			/** The PR author as the forge shows them now, with their push access; throws where the forge does not say. */
+			author(): Promise<{ login: string; writer: boolean; body: string }>;
+			/** Set the `quest review` status on `head`, for its diff from the merge base `from`, or say why not. */
+			attest(status: {
+				head: string;
+				from: string;
+				state: "success" | "failure";
+				description: string;
+			}): Promise<Unattested | null>;
+	  }
+	| { skipped: string }
+> {
+	// The checkout's top level: a subdirectory would look for the quest tree below it.
+	const top = git(root, ["rev-parse", "--show-toplevel"]);
+	const { remote, branch: base } = parseBase(top, baseRef);
+	const up = await upstream(top, requireRemote(top, remote), deps);
+	const github = up.github;
+	if (github === null) return { skipped: `${remote} is not on GitHub` };
+	const { head } = github;
+	let repository = github.repository;
+	const name = `${head.owner}/${head.repo}`.toLowerCase();
+	const candidates = pullsFrom((await (await github.forge()).pulls(repository)).value, branch).filter(
+		(each) => each.base === base,
+	);
+	const own = candidates.find((each) => each.head?.toLowerCase() === name);
+	// Another repository's PR counts only when this checkout holds its pushed head, so a stranger's PR from a
+	// branch of the same name neither sets the round's size nor receives its record.
+	const held = candidates.filter((each) => each.sha !== undefined && contains(top, each.sha, "HEAD"));
+	let pull = own ?? (held.length === 1 ? held[0] : undefined);
+	// A fork that works on itself opens its PRs there, never upstream: with none upstream, the head repository's own
+	// PR from the branch into the same base takes the record, as `quest merge` on that fork reads it.
+	let fork = false;
+	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
+	const fetchesHead = same(github.fetched, head);
+	if (pull === undefined && held.length === 0 && !same(head, repository) && fetchesHead) {
+		pull = pullsFrom((await (await deps.forge(head)).pulls(head)).value, branch).find(
+			(each) => each.base === base && each.head?.toLowerCase() === name,
+		);
+		if (pull !== undefined) {
+			repository = head;
+			fork = true;
+		}
+	}
+	if (pull === undefined)
+		return {
+			skipped:
+				candidates.length === 0
+					? `no open PR from ${branch} into ${base}${
+							same(head, repository)
+								? ""
+								: fetchesHead
+									? ` in ${repository.owner}/${repository.repo} or ${head.owner}/${head.repo}`
+									: ` in ${repository.owner}/${repository.repo}; for a PR into ${head.owner}/${head.repo}, pass a base on a remote that fetches from it`
+						}`
+					: held.length === 0
+						? `no open PR from ${branch} into ${base} from ${head.owner} or with a head this checkout holds: ${candidates.map((each) => each.url).join(", ")}`
+						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
+		};
+	return {
+		url: pull.url,
+		repository: `${repository.owner}/${repository.repo}`.toLowerCase(),
+		number: pull.number,
+		base,
+		fork,
+		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
+		// GitHub the body comes fresh from the PR itself, on the person's token.
+		body: async () =>
+			(object(await (await github.client.request(`${repositoryPath(repository)}/pulls/${pull.number}`)).json())
+				.body as string | null) ?? "",
+		baseTip: async () => {
+			const response = await github.client.request(
+				`${repositoryPath(repository)}/branches/${encodeURIComponent(base)}`,
+				{ allow: [404] },
+			);
+			if (!response.ok) return null;
+			return String(object(object(await response.json()).commit).sha);
+		},
+		mergeBase: async (sha) => {
+			const response = await github.client.request(
+				`${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}?per_page=1`,
+				{ allow: [404, 422] },
+			);
+			if (!response.ok) return null;
+			return String(object(object(await response.json()).merge_base_commit).sha);
+		},
+		author: () => pullAuthor(github.client, repository, pull.number),
+		// The status goes on the person's own token, which the land gate counts only when it can push.
+		attest: async ({ head: sha, from, state, description }) => {
+			const { client } = github;
+			const response = await client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
+				body: { state, context: REVIEW_CONTEXT, description, target_url: reviewTarget(repository, from, sha) },
+				allow: [403, 404, 422],
+				// The latest status per context wins, so setting it again leaves the same state.
+				repeat: true,
+			});
+			if (response.ok) return null;
+			const message = String(object(await response.json()).message);
+			if (response.status === 422)
+				return { refused: `GitHub refused the status on ${sha}: ${message}; push it, then review it again` };
+			const name = `${repository.owner}/${repository.repo}`;
+			const permissions = object(await (await client.request(repositoryPath(repository))).json()).permissions;
+			return permissions != null && object(permissions).push === true
+				? {
+						refused: `GitHub refused the status (HTTP ${response.status}: ${message}); the token needs write access to ${name}'s commit statuses`,
+					}
+				: { skipped: `you cannot push to ${name}, so only a maintainer's round counts` };
+		},
+	};
+}
+
+/**
+ * Whether `pull`, as Kixel Quest names it, merged, read from the PR itself on the person's token, as its body is, since
+ * the forge's list holds only open PRs; it throws where GitHub cannot say.
+ */
+export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
+	const [owner, repo] = pull.repository.split("/");
+	const response = await new GitHub(deps.github()).request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
+	return typeof object(await response.json()).merged_at === "string";
+}
+
+/** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
+export async function pullModels(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<PullModels | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull) return null;
+	return recorded(await pull.body());
+}
+
+/** `branch`'s open PR into `baseRef`, or null when it has none, for a run that posts nothing to name it by. */
+export async function pullOn(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<PostedOn | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+}
+
+/**
+ * The author and body of `branch`'s open PR into `baseRef` when the author cannot push to its base, or null when they
+ * can or the branch has no PR. Throws where the forge cannot say, so no failure makes an author a writer.
+ */
+export async function pullContributor(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<Contributor | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull) return null;
+	const { login, writer, body } = await pull.author();
+	return writer ? null : { login, body };
+}
+
+/**
+ * The URL, body, repository, and number of `branch`'s open PR into `baseRef`, with the fork when it is a fork's own,
+ * or null when it has none.
+ */
+export async function pullBody(
+	root: string,
+	baseRef: string,
+	branch: string,
+	deps: ClaimDependencies,
+): Promise<{ url: string; body: string; repository: string; number: number; fork?: string } | null> {
+	const pull = await openPull(root, baseRef, branch, deps);
+	return "skipped" in pull
+		? null
+		: {
+				url: pull.url,
+				body: await pull.body(),
+				repository: pull.repository,
+				number: pull.number,
+				...(pull.fork && { fork: pull.repository }),
+			};
+}
+
+/**
+ * Fail unless this host can record a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it
+ * must be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it
+ * does not. A fork's own PR needs only its GitHub status once `baseRef` is at the fork's base. A branch with no
+ * open PR needs only the sign-in. Returns the PR, or null without one.
+ */
+export async function requirePosting(
+	root: string,
+	baseRef: string,
+	branch: string,
+	baseSha: string,
+	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
+): Promise<PostedOn | null> {
+	const url = kixelUrl(deps.env);
+	const pull = await openPull(root, baseRef, branch, deps);
+	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : null;
+	if ("skipped" in pull) return null;
+	const at = { repository: pull.repository, number: pull.number };
+	if (token === null) {
+		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
+		// the fork, so the risk file the head is classified against could be one the fork's land gate no longer holds.
+		const tip = await pull.baseTip();
+		if (tip !== null && tip !== baseSha)
+			throw new Error(
+				`${baseRef} is at ${baseSha}, but ${pull.repository}'s ${pull.base} is at ${tip}; fetch ${pull.base} from ${pull.repository} itself, then review again`,
+			);
+		// A fork's own PR that Kixel Quest does not serve records its status alone.
+		return at;
+	}
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	if (!(await new KixelQuest(url, token, deps).serves({ owner, repo })))
+		throw new Error(
+			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
+		);
+	return at;
+}
+
+/**
+ * Attest a run with a `quest review` status on its head, which the land gate counts only when the token's user can push,
+ * and post it to Kixel Quest for its branch's open PR, which counts it only when its poster can push. Either failing
+ * fails the run. The status goes first as a failure, which a passing run turns to success only once the post is stored,
+ * so a post that fails leaves the head failing, never an earlier pass or a pending status the land gate would pass over.
+ * A fork's own PR that Kixel Quest does not serve gets no post, so its status, set once as the run ends, records it.
+ */
+export async function recordRounds(
+	root: string,
+	reviewed: Reviewed,
+	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
+): Promise<Recorded> {
+	// Checked first, so a host that cannot post sets no status for a run it never records.
+	const url = kixelUrl(deps.env);
+	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
+	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : tokenFor(url, deps.env);
+	if ("skipped" in pull) return pull;
+	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
+	// review than it got.
+	if (
+		reviewed.pull !== undefined &&
+		(reviewed.pull.repository !== pull.repository || reviewed.pull.number !== pull.number)
+	)
+		throw new Error(
+			`the round was sized for ${reviewed.pull.repository}#${reviewed.pull.number}, but ${reviewed.branch}'s open PR is now ${pull.url}; review it again`,
+		);
+	// A fork's own PR posts only where Kixel Quest serves the fork; elsewhere its status alone records the run, which
+	// is all the fork's land gate reads.
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const unservedFork =
+		token !== null && pull.fork && !(await new KixelQuest(url, token, deps).serves({ owner, repo }));
+	const outcome = runOutcome(reviewed);
+	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
+	const attest = (state: "success" | "failure") =>
+		pull.attest({
+			head: reviewed.head,
+			from: mergeBase,
+			state,
+			description: attestation(
+				{
+					tier: reviewed.risk.tier,
+					class: reviewed.risk.classified.class,
+					riskFile: riskFileId(reviewed.risk.classified.riskFile),
+				},
+				outcome,
+			),
+		});
+	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
+	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
+	if (pull.fork) {
+		const theirs = await pull.mergeBase(reviewed.head);
+		if (theirs !== null && theirs !== mergeBase)
+			return {
+				url: pull.url,
+				fork: pull.repository,
+				status: {
+					refused: `GitHub's merge base of ${reviewed.head} with ${pull.repository}'s ${pull.base} is ${theirs}, but this checkout reviewed it from ${mergeBase}; fetch ${pull.base} from ${pull.repository} itself, then review it again`,
+				},
+			};
+	}
+	const at = { repository: pull.repository, number: pull.number };
+	const on = { url: pull.url, ...(pull.fork && { fork: pull.repository }) };
+	// With nothing to post, the run's status is set once, as it ends.
+	if (token === null || unservedFork) {
+		const unposted =
+			token === null ? `this host is not signed in to ${url}` : `${url} does not serve ${pull.repository}`;
+		const status = await attest(outcome === "findings open" ? "failure" : "success");
+		// A token that cannot push sets no status, which leaves nothing at all recording the run.
+		if (status !== null && "skipped" in status)
+			return { skipped: `nothing recorded on ${pull.url}: ${status.skipped}, and ${unposted}` };
+		const post = { post: { skipped: unposted } };
+		return status === null ? { ...on, ...post } : { ...on, status, ...post };
+	}
+	const status = await attest("failure");
+	// An acceptance no status records has not happened, so nothing posts it.
+	if (status !== null && reviewed.accepted !== undefined) return { ...on, status };
+	// Kixel Quest refuses a whole upload naming a repository it does not serve, so an outcome kept for a PR there, as a
+	// fork's no longer served, is left out rather than failing this post and every later one, and kept for a post once
+	// that repository is served again.
+	const kixel = new KixelQuest(url, token, deps);
+	const outcomes = reviewed.outcomes(at);
+	const unserved = new Set<string>();
+	for (const other of new Set(outcomes.map((each) => each.repository))) {
+		if (other === at.repository) continue;
+		const [owner, repo] = other.split("/") as [string, string];
+		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
+	}
+	await postReviews(url, token, deps.fetch, {
+		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
+		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
+	});
+	const left = outcomes.filter((each) => unserved.has(each.repository));
+	reviewed.posted?.(at, left);
+	const sent = { ...on, ...(left.length > 0 && { left }) };
+	// A status the token could not set before would fail the same way again.
+	if (status === null && outcome !== "findings open") {
+		const passed = await attest("success");
+		if (passed !== null) return { ...sent, status: passed };
+	}
+	return status === null ? sent : { ...sent, status };
+}
+
+/** How a run left its head, as its status and post name it. */
+function runOutcome(reviewed: Reviewed): RunOutcome {
+	if (!passed(reviewed)) return "findings open";
+	if (reviewed.accepted !== undefined) return "findings accepted";
+	return "passed";
+}
+
+/** A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`. */
+export function reviewRun(
+	reviewed: Reviewed,
+	pull: { repository: string; number: number; base: string; mergeBase: string },
+): ReviewRun {
+	const { risk } = reviewed;
+	const by = risk.classified.by;
+	return {
+		repository: pull.repository,
+		number: pull.number,
+		head: reviewed.head,
+		base: { ref: pull.base, sha: pull.mergeBase },
+		risk: {
+			tier: risk.tier,
+			reason: risk.reason,
+			classified: risk.classified.tier,
+			class: risk.classified.class,
+			classifier:
+				by.kind === "model"
+					? { harness: by.harness, model: by.model, effort: by.effort, session: by.session }
+					: null,
+			riskFile: riskFileId(risk.classified.riskFile),
+		},
+		outcome: runOutcome(reviewed),
+		rounds: reviewed.rounds.map((round) => ({
+			harness: round.reviewer,
+			model: round.model,
+			effort: round.effort,
+			seat: round.seat ?? "pick",
+			session: round.session,
+			round: round.round,
+			score: round.score,
+			rationale: round.rationale,
+			findings: round.findings.map((finding) => ({
+				path: finding.file,
+				start: finding.line,
+				end: finding.line,
+				severity: finding.severity,
+				title: finding.title,
+			})),
+		})),
+	};
+}
+
+/** POST `upload` to Kixel Quest at `url` with `token`, after checking it is one its own `parseReviews` takes. */
+async function postReviews(
+	url: string,
+	token: string,
+	fetch: typeof globalThis.fetch,
+	upload: ReviewUpload,
+): Promise<void> {
+	try {
+		parseReviews(upload);
+	} catch (error) {
+		throw new Error(`this quest built a review post its own parseReviews refuses: ${(error as Error).message}`);
+	}
+	const endpoint = `${url}/reviews`;
+	let response: Response;
+	let text: string;
+	try {
+		response = await fetch(endpoint, {
+			method: "POST",
+			// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
+			redirect: "error",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: "application/json",
+				"Content-Type": "application/json",
+				"User-Agent": "quest",
+			},
+			body: JSON.stringify(upload),
+		});
+		text = await response.text();
+	} catch (error) {
+		throw new Error(
+			`posting the run to ${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (response.ok) return;
+	let why = text.slice(0, 500);
+	try {
+		const error = (JSON.parse(text) as { error?: unknown } | null)?.error;
+		if (typeof error === "string") why = error;
+	} catch {}
+	const retry = response.headers.get("retry-after");
+	throw new Error(
+		`${endpoint} answered HTTP ${response.status}: ${why}${retry === null ? "" : `; try again in ${retry} seconds`}`,
+	);
+}

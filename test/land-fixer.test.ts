@@ -27,13 +27,13 @@ import {
 	outputTail,
 	wrapperError,
 	redactTokens,
-} from "../src/cli/land-fixer";
-import { importFixer } from "../src/cli/land-fixer-repository";
+} from "../packages/cli/src/land-fixer";
+import { importFixer } from "../packages/cli/src/land-fixer-repository";
 import fixerPrompt from "../assets/land-fix.md";
-import { COMMENT_LIMIT, FLAKY_INPUT, fix, parseFixResult } from "../src/cli/land-fix";
-import { resolveQueue } from "../src/cli/land";
-import { EJECTED } from "../src/github/land";
-import type {} from "../src/cli/land-watch-fix";
+import { COMMENT_LIMIT, FLAKY_INPUT, fix, parseFixResult } from "../packages/cli/src/land-fix";
+import { resolveQueue } from "../packages/cli/src/land";
+import { EJECTED } from "../packages/core/src/github/land";
+import type {} from "../packages/cli/src/land-watch-fix";
 import { initRepository, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { REPOSITORY, SQUASH, git, Forge, fixerFixture, fixedScript } from "./land-shared";

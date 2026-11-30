@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
-import type { GitHub } from "../src/github/client";
-import type { Repository } from "../src/core";
-import { type Activity, bodyFindings, classify, onlineReviews, readActivity } from "../src/github/online-review";
-import { readSignals } from "../src/github/signals";
+import type { GitHub } from "../packages/core/src/github/client";
+import type { Repository } from "../packages/core/src/core";
+import {
+	type Activity,
+	bodyFindings,
+	classify,
+	onlineReviews,
+	readActivity,
+} from "../packages/core/src/github/online-review";
+import { readSignals } from "../packages/core/src/github/signals";
 
 const HEAD = "h".repeat(40);
 const bot = (login: string) => ({ __typename: "Bot", login });

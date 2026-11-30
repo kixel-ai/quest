@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
 
-import { type Doc, blockers, check, owner, parse, ready, renderBlocker, unblocked, waiting } from "../src/core";
+import {
+	type Doc,
+	blockers,
+	check,
+	owner,
+	parse,
+	ready,
+	renderBlocker,
+	unblocked,
+	waiting,
+} from "../packages/core/src/core";
 import { TODAY } from "./fixture";
 
 /** A valid tree: each spec quest with its blockers, and the READMEs its directories need as epics. */

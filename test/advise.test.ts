@@ -18,12 +18,12 @@ import {
 	unavailable,
 	untrackedSession,
 	type AdviseDependencies,
-} from "../src/cli/advise";
-import { lockFile } from "../src/cli/lock";
-import { LEVELS } from "../src/core";
-import { ADVICE as LADDER, explores } from "../src/cli/models";
-import { ReviewInputError, UnansweredError, UnrunError, review } from "../src/cli/review";
-import { type Pull, sessionRecords } from "../src/cli/usage";
+} from "../packages/cli/src/advise";
+import { lockFile } from "../packages/cli/src/lock";
+import { LEVELS } from "../packages/core/src/core";
+import { ADVICE as LADDER, explores } from "../packages/cli/src/models";
+import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
+import { type Pull, sessionRecords } from "../packages/cli/src/usage";
 import { type Setup, agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv } from "./stubs";
 

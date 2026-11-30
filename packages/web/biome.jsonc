@@ -1,0 +1,9 @@
+{
+	"$schema": "../../node_modules/@biomejs/biome/configuration_schema.json",
+	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+	"formatter": { "indentStyle": "tab", "lineWidth": 120 },
+	// Biome's Markdown formatter breaks the YAML frontmatter in skills; leave Markdown and YAML to editorconfig.
+	"markdown": { "formatter": { "enabled": false } },
+	"css": { "parser": { "tailwindDirectives": true } },
+	"yaml": { "formatter": { "enabled": false } }
+}

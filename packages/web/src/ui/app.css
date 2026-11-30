@@ -1,0 +1,270 @@
+/* The one stylesheet every page loads, compiled by scripts/assets.ts. Only src/ is scanned for classes. */
+@import "tailwindcss" source("..");
+
+/*
+ * Only semantic colors exist, so a page can't reach for a raw palette shade that ignores the theme. Each is one
+ * `light-dark()` pair: the root's `color-scheme` picks the side, following the system unless the account menu's theme
+ * sets `data-theme` on <html>.
+ */
+@theme {
+	--color-*: initial;
+	--color-white: #fff;
+	--color-black: #000;
+	--color-transparent: transparent;
+	--color-current: currentColor;
+
+	/* The page, a card on it, a recessed fill such as code or a hovered row, and their borders. */
+	--color-canvas: light-dark(#f6f7f9, #07090d);
+	--color-surface: light-dark(#ffffff, #0e1117);
+	--color-sunken: light-dark(#eff1f4, #161b23);
+	--color-line: light-dark(#e1e4e9, #222833);
+	--color-line-strong: light-dark(#c8cdd5, #343b48);
+
+	/* Text: body, secondary, and least. */
+	--color-fg: light-dark(#0d1117, #e6e9ef);
+	--color-muted: light-dark(#566070, #9ba3b2);
+	--color-faint: light-dark(#848b98, #6a7282);
+
+	--color-link: light-dark(#1f5bd8, #84a9ff);
+	/* The favicon's amber, for the brand mark and the active route. */
+	--color-brand: #ffb020;
+	--color-brand-ink: #07090d;
+
+	/* Tones: a solid fill, ink for text on a soft fill, the soft fill, and its border. */
+	--color-success: light-dark(#1a7f37, #2ea043);
+	--color-success-ink: light-dark(#116329, #56d364);
+	--color-success-soft: light-dark(#e8f6ec, rgb(46 160 67 / 0.14));
+	--color-success-line: light-dark(#b4e2c1, rgb(46 160 67 / 0.4));
+
+	--color-warning: light-dark(#9a6700, #bb8009);
+	--color-warning-ink: light-dark(#7a4f00, #e3b341);
+	--color-warning-soft: light-dark(#fff6dc, rgb(187 128 9 / 0.15));
+	--color-warning-line: light-dark(#f0d78a, rgb(187 128 9 / 0.4));
+
+	--color-danger: light-dark(#cf222e, #da3633);
+	--color-danger-ink: light-dark(#a40e26, #ff7b72);
+	--color-danger-soft: light-dark(#ffebe9, rgb(248 81 73 / 0.13));
+	--color-danger-line: light-dark(#ffc1bd, rgb(248 81 73 / 0.4));
+
+	--color-info: light-dark(#0969da, #1f6feb);
+	--color-info-ink: light-dark(#0550ae, #79c0ff);
+	--color-info-soft: light-dark(#e7f1fd, rgb(56 139 253 / 0.14));
+	--color-info-line: light-dark(#b0d0f7, rgb(56 139 253 / 0.4));
+
+	/* Flagged follow-ups, distinct from every status tone. */
+	--color-accent: light-dark(#8250df, #8957e5);
+	--color-accent-ink: light-dark(#6639ba, #d2a8ff);
+	--color-accent-soft: light-dark(#f3edfd, rgb(163 113 247 / 0.14));
+	--color-accent-line: light-dark(#d5c4f5, rgb(163 113 247 / 0.4));
+
+	/*
+	 * Chart series, only for telling a chart's series apart, never for status: eight categorical hues in a fixed
+	 * order, validated for color-blind separation against the surface in both modes, and an ordered blue ramp for
+	 * quest sizes, light to dark from XS (dark to light in dark mode).
+	 */
+	--color-series-1: light-dark(#2a78d6, #3987e5);
+	--color-series-2: light-dark(#eb6834, #d95926);
+	--color-series-3: light-dark(#1baf7a, #199e70);
+	--color-series-4: light-dark(#eda100, #c98500);
+	--color-series-5: light-dark(#e87ba4, #d55181);
+	--color-series-6: light-dark(#008300, #0ca30c);
+	--color-series-7: light-dark(#6250d6, #9085e9);
+	--color-series-8: light-dark(#e34948, #e66767);
+	--color-size-1: light-dark(#86b6ef, #184f95);
+	--color-size-2: light-dark(#5598e7, #256abf);
+	--color-size-3: light-dark(#2a78d6, #3987e5);
+	--color-size-4: light-dark(#1c5cab, #6da7ec);
+	--color-size-5: light-dark(#104281, #9ec5f4);
+
+	--font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+}
+
+@layer base {
+	:root {
+		color-scheme: light dark;
+		/* Live updates keep the reader's place themselves, the same in every browser (src/client/app.ts). */
+		overflow-anchor: none;
+	}
+	:root[data-theme="light"] {
+		color-scheme: light;
+	}
+	:root[data-theme="dark"] {
+		color-scheme: dark;
+	}
+
+	html {
+		/* A link to an anchor stops below the sticky header: its bar, and on a phone the nav row under it. */
+		@apply scroll-pt-32 bg-canvas text-fg antialiased sm:scroll-pt-18;
+		-webkit-text-size-adjust: 100%;
+	}
+	body {
+		@apply min-h-dvh text-[0.9375rem] leading-relaxed;
+	}
+	:focus-visible {
+		@apply outline-2 outline-offset-2 outline-link;
+	}
+
+	/* Plain HTML reads well on its own, so a page needs classes only for layout and emphasis. */
+	main h2 {
+		@apply mt-2 mb-4 text-2xl font-semibold tracking-tight text-balance;
+	}
+	main h3 {
+		@apply mt-8 mb-3 text-lg font-semibold tracking-tight;
+	}
+	main h4 {
+		@apply mt-6 mb-2 text-sm font-semibold text-muted;
+	}
+	main p {
+		@apply my-2;
+	}
+	main ul {
+		@apply my-2 list-disc ps-5;
+	}
+	main ol {
+		@apply my-2 list-decimal ps-5;
+	}
+	main li {
+		@apply my-0.5;
+	}
+	a {
+		@apply text-link underline-offset-2 hover:underline;
+	}
+	strong,
+	b {
+		@apply font-semibold;
+	}
+	code {
+		@apply rounded border border-line bg-sunken px-1 py-px font-mono text-[0.85em] break-words;
+	}
+	pre {
+		@apply my-3 overflow-x-auto rounded-lg border border-line bg-sunken p-3 font-mono text-[0.8125rem] leading-normal;
+	}
+	pre code {
+		@apply border-0 bg-transparent p-0 text-[1em] break-normal;
+	}
+	blockquote {
+		@apply my-3 border-s-2 border-line-strong ps-3 text-muted;
+	}
+	hr {
+		@apply my-6 border-line;
+	}
+	table {
+		/* Words wrap whole, so a narrow card scrolls its table rather than cutting each column to a letter. */
+		@apply w-full border-collapse text-sm tabular-nums wrap-break-word;
+	}
+	th {
+		@apply border-b border-line-strong px-3 py-2 text-start align-bottom text-xs font-medium text-muted;
+	}
+	td {
+		@apply border-b border-line px-3 py-2 align-top;
+	}
+	:where(th, td):first-child {
+		@apply ps-0;
+	}
+	:where(th, td):last-child {
+		@apply pe-0;
+	}
+	button {
+		@apply inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-sm font-medium text-fg shadow-xs transition-colors select-none hover:bg-sunken disabled:cursor-not-allowed disabled:opacity-50;
+	}
+	:where(input:not([type="radio"], [type="checkbox"], [type="hidden"]), textarea, select) {
+		/* 16px on a phone, below which iOS zooms into a focused field. */
+		@apply rounded-md border border-line-strong bg-surface px-3 py-2 text-base text-fg placeholder:text-faint sm:text-sm;
+	}
+	textarea {
+		@apply block w-full;
+	}
+	:where(input[type="radio"], input[type="checkbox"]) {
+		@apply size-4 accent-link;
+	}
+	fieldset {
+		@apply my-3 min-w-0 rounded-lg border border-line p-3;
+	}
+	legend {
+		@apply px-1 text-sm font-medium;
+	}
+	summary {
+		@apply cursor-pointer;
+	}
+	/* A phone's tap needs 44px. */
+	@media (pointer: coarse) {
+		button {
+			@apply min-h-11;
+		}
+	}
+}
+
+@layer components {
+	/* Secondary text beside an item, from the pages that predate the kit. */
+	.meta,
+	.note {
+		@apply text-sm text-muted;
+	}
+	.problem,
+	.error {
+		@apply text-danger-ink;
+	}
+	main ul.items {
+		@apply list-none divide-y divide-line ps-0;
+	}
+	main ul.items > li {
+		@apply my-0 py-3 wrap-anywhere;
+	}
+
+	/* Rendered Markdown (src/ui/markdown.tsx), sized for a card rather than a document. */
+	.md {
+		@apply wrap-anywhere;
+	}
+	.md > :first-child {
+		@apply mt-0;
+	}
+	.md > :last-child {
+		@apply mb-0;
+	}
+	.md :where(h4, h5, h6) {
+		@apply mt-4 mb-1 text-[1em] font-semibold text-fg;
+	}
+	.md a {
+		@apply underline decoration-link/40 hover:decoration-link;
+	}
+	.md li > p {
+		@apply my-1;
+	}
+	.md :where(input[type="checkbox"]) {
+		@apply me-1.5 align-[-0.125em];
+	}
+}
+
+@layer components {
+	/* A unified diff (src/ui/diff.tsx): long lines wrap rather than scroll, so a phone never overflows sideways. */
+	.diff {
+		@apply table-fixed font-mono text-xs leading-5 wrap-anywhere;
+	}
+	.diff td {
+		@apply border-0 p-0 align-top;
+	}
+	.diff td.n {
+		@apply ps-1 pe-2 text-end text-faint select-none;
+	}
+	.diff td.n a {
+		@apply text-faint;
+	}
+	.diff td.c {
+		@apply ps-2 pe-3 whitespace-pre-wrap;
+	}
+	.diff tr.add td {
+		@apply bg-success-soft;
+	}
+	.diff tr.del td {
+		@apply bg-danger-soft;
+	}
+	.diff tr.hunk td {
+		@apply bg-info-soft px-3 py-1 text-info-ink;
+	}
+	.diff tr.eol td {
+		@apply text-faint italic;
+	}
+	.diff tr.note > td {
+		@apply border-y border-line bg-canvas px-3 py-3 whitespace-normal;
+	}
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { QUOTA_AGE, type QuotaUpload, parseQuota } from "../src/core";
+import { QUOTA_AGE, type QuotaUpload, parseQuota } from "../packages/core/src/core";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const AT = NOW / 1000;
@@ -31,6 +31,10 @@ describe("parseQuota", () => {
 		};
 		expect(parseQuota(JSON.parse(JSON.stringify(sent)), NOW)).toEqual(sent);
 		expect(parseQuota(upload({ host: "  fedora " }), NOW).host).toBe("fedora");
+		expect(parseQuota(upload({ requests: 0 }), NOW).requests).toBe(0);
+		expect(parseQuota(upload({ samples: [], requests: 419 }), NOW).requests).toBe(419);
+		expect(parseQuota(upload({ samples: [], requests: 1, partial: true }), NOW).partial).toBe(true);
+		expect(parseQuota(upload(), NOW)).not.toHaveProperty("requests");
 		// The oldest and newest times a sample may claim, and the widest reset around it.
 		const oldest = Math.ceil((NOW - QUOTA_AGE) / 1000);
 		expect(parseQuota(upload({ at: oldest, samples: [sample("core", 1, { reset: oldest - 300 })] }), NOW).at).toBe(
@@ -44,11 +48,17 @@ describe("parseQuota", () => {
 	test.each([
 		["a non-object", [], "not an object"],
 		["an unknown field", upload({ extra: 1 }), "unknown field extra"],
-		["no samples", upload({ samples: [] }), "one to 2 samples"],
+		["a negative request count", upload({ requests: -1 }), "requests"],
+		["a fractional request count", upload({ requests: 0.5 }), "requests"],
+		["an oversized request count", upload({ requests: 2 ** 32 }), "requests"],
+		["a textual request count", upload({ requests: "9" }), "requests"],
+		["partial coverage without a count", upload({ partial: true }), "partial"],
+		["partial coverage that claims zero", upload({ requests: 0, partial: true }), "partial"],
+		["neither samples nor a count", upload({ samples: [] }), "no samples or requests"],
 		[
 			"too many samples",
 			upload({ samples: [sample("core", 1), sample("graphql", 1), sample("core", 2)] }),
-			"one to 2",
+			"at most 2",
 		],
 		["a resource sampled twice", upload({ samples: [sample("core", 1), sample("core", 2)] }), "sampled twice"],
 		["an unknown resource", upload({ samples: [sample("search", 1)] }), "neither core nor graphql"],

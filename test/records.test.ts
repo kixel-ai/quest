@@ -10,11 +10,11 @@ import {
 	parseBreakage,
 	parseRecord,
 	parseUpload,
-} from "../src/core";
-import { buildRecords } from "../src/cli/records";
-import { transcriptFacts } from "../src/cli/transcript";
-import type { Pull, Session } from "../src/cli/usage";
-import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../src/cli/waits";
+} from "../packages/core/src/core";
+import { buildRecords } from "../packages/cli/src/records";
+import { transcriptFacts } from "../packages/cli/src/transcript";
+import type { Pull, Session } from "../packages/cli/src/usage";
+import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
 
 const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({

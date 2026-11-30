@@ -1,6 +1,7 @@
 # Prettier formats the root package's code; prose and the Worker are checked elsewhere.
 /*
-!/src
+!/packages
+/packages/web
 !/test
 !/package.json
 !/tsconfig.json

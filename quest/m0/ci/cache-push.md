@@ -10,15 +10,15 @@
 - It sends a request again, at most twice, when Kixel Quest's `/push` answers 500 or B2 answers an upload with 500 or 503, then fails loud naming the request and the last answer.
 - The Worker picks the bucket from the exchange: a public repository's `main` or tag run writes the public CI or release cache, a private repository only the private one, and anything else is refused, which the command reports as is.
 
-`quest check` verifies that a repository opting into Kixel Quest trusts the cache's public key in its `nixConfig`, alongside the `https://nix.kixel.quest` substituter it already requires (`cacheProblem` in `src/cli/run.ts`).
+`quest check` verifies that a repository opting into Kixel Quest trusts the cache's public key in its `nixConfig`, alongside the `https://nix.kixel.quest` substituter it already requires (`cacheProblem` in `packages/cli/src/run.ts`).
 
 ## Plan
 
 Decided 2026-11-27 (maintainer, kixel.quest `/quest-run`): ✅ the Worker copies each reused object onto itself in B2, an S3 copy of each path's NAR and `.narinfo` so neither expires before the other; the client only names reused paths and uploads nothing twice (rejected: the client re-uploads paths older than 20 days; the client re-uploads every reused path). kixel.quest's `nix-cache.md` changes to match.
 
-Decided 2026-11-27 (maintainer, `/quest-run` in kixel-ai/kixel.quest, its `quest/m0/nix-cache.md`): ✅ CI writes through a GitHub Actions OIDC exchange at `kixel.quest`, so no repository or organization holds a write key or signing key (rejected: per-repository environments limited to `main` and tags; organization secrets, which any workflow on a same-repository branch can read). This supersedes the [CI epic](/quest/m0/ci/README.md)'s 2026-11-26 note of separate public and private bucket credentials and a `$NIX_SIGNING_KEY` here.
+Decided 2026-11-27 (maintainer, `/quest-run` in the Worker, its `quest/m0/nix-cache.md`): ✅ CI writes through a GitHub Actions OIDC exchange at `kixel.quest`, so no repository or organization holds a write key or signing key (rejected: per-repository environments limited to `main` and tags; organization secrets, which any workflow on a same-repository branch can read). This supersedes the [CI epic](/quest/m0/ci/README.md)'s 2026-11-26 note of separate public and private bucket credentials and a `$NIX_SIGNING_KEY` here.
 
-Decided 2026-11-28 (maintainer, /quest-plan from kixel.quest's /quest-run): ✅ resend a `/push` 500 and an upload's B2 500 or 503, at most twice, then fail loud (rejected: drop). Both B2 and the Worker's `/push` ask for the same request again on those answers, and about 0.6% of B2 writes failed that way during kixel.quest's cache re-sign ([kixel-ai/kixel.quest#272](https://github.com/kixel-ai/kixel.quest/pull/272)). Any other answer fails at once.
+Decided 2026-11-28 (maintainer, /quest-plan from kixel.quest's /quest-run): ✅ resend a `/push` 500 and an upload's B2 500 or 503, at most twice, then fail loud (rejected: drop). Both B2 and the Worker's `/push` ask for the same request again on those answers, and about 0.6% of B2 writes failed that way during kixel.quest's cache re-sign (the earlier change). Any other answer fails at once.
 
 Split out of the `quest.lib.mkFlake` quest on 2026-11-27 (agent's choice), since this half waits on Kixel Quest's Worker and that half does not.
 
@@ -34,4 +34,4 @@ Tests: against a local Worker and a mocked S3 store, a push from a `main` OIDC t
 
 ## Waiting
 
-- kixel-ai/kixel.quest: its nix-cache quest (`quest/m0/nix-cache.md`) deploys the exchange, the presigned uploads, `.narinfo` signing, and the refresh request above at `kixel.quest`; its plan gains the refresh to match the 2026-11-27 decision. Check that the file is gone from that repository's tree.
+- Worker rollout: its nix-cache quest (`quest/m0/nix-cache.md`) deploys the exchange, the presigned uploads, `.narinfo` signing, and the refresh request above at `kixel.quest`; its plan gains the refresh to match the 2026-11-27 decision. Check that the file is gone from that repository's tree.

@@ -14,9 +14,9 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Class, DEFAULT_CLASSES, REFERENCE_LINE, type Size } from "../src/core";
-import { type Round, review, savedLanded, savedRounds, sessionFile } from "../src/cli/review";
-import { passed } from "../src/cli/review-record";
+import { type Class, DEFAULT_CLASSES, REFERENCE_LINE, type Size } from "../packages/core/src/core";
+import { type Round, review, savedLanded, savedRounds, sessionFile } from "../packages/cli/src/review";
+import { passed } from "../packages/cli/src/review-record";
 import { tempDir } from "./fixture";
 import {
 	FINDING,

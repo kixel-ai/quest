@@ -3,12 +3,12 @@ import { execFileSync } from "node:child_process";
 
 import { describe, expect, test } from "bun:test";
 
-import { InputError, forgeJson, parseForgeAnswer, parseForgeRequest } from "../src/core";
-import { upstream } from "../src/cli/claims";
-import { originRepository, pullRequest } from "../src/cli/github";
-import { main } from "../src/cli/main";
-import { GitHubWrites } from "../src/cli/writes";
-import type { GitHubDependencies } from "../src/github/client";
+import { InputError, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import { upstream } from "../packages/cli/src/claims";
+import { originRepository, pullRequest } from "../packages/cli/src/github";
+import { main } from "../packages/cli/src/main";
+import { GitHubWrites } from "../packages/cli/src/writes";
+import type { GitHubDependencies } from "../packages/core/src/github/client";
 import { HEAD, KIXEL, REPOSITORY } from "./kixel-fakes";
 import { tempDir } from "./fixture";
 

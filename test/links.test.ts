@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { resolve, rooted } from "../src/core";
+import { resolve, rooted } from "../packages/core/src/core";
 import { ONE, Tree } from "./fixture";
 
 function linked(name: string, target: string): Tree {

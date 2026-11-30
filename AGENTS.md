@@ -2,7 +2,7 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 
 - Keep always-loaded rules in `assets/CONTEXT.md` (within Claude Code's 10,000-char hook limit), shared workflow sections in `assets/AGENTS.md`, and per-workflow skills in `assets/skills/`.
 - Installing or running a skill never authorizes remote writes or merges beyond the user's request.
-- Plan work on the maintainer's own hosts (services, runners, deploys) in `kixel-ai/dotfiles`, not here; refer to hosts here only by role.
+- Plan work on the maintainer's own hosts (services, runners, deploys) in the host-configuration repository, not here; refer to hosts here only by role.
 - Ask before editing `CONTRIBUTING.md`, `assets/CONTEXT.md`, `assets/AGENTS.md`, or `assets/skills/` unless the user or quest explicitly asks for it.
 
 ## Development

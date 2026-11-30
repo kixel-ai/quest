@@ -11,7 +11,7 @@ Found 2026-11-26 by the review of [kixel-ai/quest#931](https://github.com/kixel-
 
 Decided 2026-11-26 (maintainer, /quest-run): ✅ keep it (rejected: drop it, leaving `quest usage` without reviews posted after #931).
 
-- Read the posted runs and outcomes of the window's PRs from Kixel Quest, and keep the body reader (`parseReview`, `recordedRisk`, `reviewSessions`, `classifierSessions` in `src/cli/review-record.ts`) for PRs reviewed before the posts, preferring a posted run where a PR has both.
+- Read the posted runs and outcomes of the window's PRs from Kixel Quest, and keep the body reader (`parseReview`, `recordedRisk`, `reviewSessions`, `classifierSessions` in `packages/cli/src/review-record.ts`) for PRs reviewed before the posts, preferring a posted run where a PR has both.
 - Take the reviewer and classifier session ids from the posted runs' rounds and classifier, so `sessionRecords` names their role in `quest usage` as it does in the sender.
 - Count the `third` seat on levels `XL` and `XXL` beside `pick` and `second`, and price its `agy` reviewer sessions and level `XXS`'s `grok` ones, which token-max cannot read, from the tokens `quest review` keeps in the branch's review state (`spent`) and queues to the sender, as `savedAdvice` does for `quest advise`.
 - Agent's recommendation: read through the existing `/forge` client with the person's token, failing loud without it, as the instructions audit and routing readouts depend on these numbers.
@@ -20,4 +20,4 @@ Tests: a PR with a posted run and no body record reports its tier, reviewers, fi
 
 ## Waiting
 
-- kixel-ai/kixel.quest: an endpoint answers a repository's posted review runs and outcomes for a window of PRs, which today only `/forge/status` reads one head at a time. Check that kixel.quest's `src/` routes a read of posted runs.
+- Worker rollout: an endpoint answers a repository's posted review runs and outcomes for a window of PRs, which today only `/forge/status` reads one head at a time. Check that kixel.quest's `src/` routes a read of posted runs.

@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { GitHub } from "../src/github/client";
-import { ownQueue, watchPermissions } from "../src/cli/land-watch";
-import type {} from "../src/cli/land-watch-fix";
+import { GitHub } from "../packages/core/src/github/client";
+import { ownQueue, watchPermissions } from "../packages/cli/src/land-watch";
+import type {} from "../packages/cli/src/land-watch-fix";
 import { REPOSITORY, git, QUEST, LAUNCH, Forge, queued, report, shown, queueSetup, behind } from "./land-shared";
 
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
@@ -38,8 +38,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		},
 	);
 
-	// kixel-ai/dotfiles#358: GitHub answered the merge of the queue's own base merge "not mergeable" for
-	// seconds, and the PR read after it already showed settled mergeability.
+	// GitHub can refuse the merge while recomputing mergeability for a newly prepared head.
 	test("a prepared head's 405 not mergeable while GitHub recomputes is retried until it merges", async () => {
 		const context = setup();
 		const { forge, pass, pauses } = context;

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "bun:test";
 
-import { fetchBase } from "../src/cli/review";
+import { fetchBase } from "../packages/cli/src/review";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => unstubAllEnvs());

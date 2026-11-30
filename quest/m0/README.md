@@ -1,86 +1,22 @@
-# moq-dev adoption
+# m0: see, decide, merge
 
 ## Goal
 
-moq-dev and kixel-ai plan and run their own work through Quest: moq-dev/moq,
-kixel-ai/quest, and moq-dev/moq.pro plan in quests, maintainers' own agent
-sessions implement them through the skills, and PRs land through GitHub's
-merge queue, with the host's watcher fixing what it drops. moq-bot is the one
-GitHub App the host's daemons act as. The standalone CLI (v0.1.0 shipped on
-2026-10-07) serves the same repositories locally on macOS and Linux.
+The maintainer signs in at kixel.quest (restricted to `kixelated`, `kixel-ai`, and `moq-dev`), on a desktop or a phone, and lands on a fast, distilled decision-first operator inbox and pulse summary: answering decisions interactively like `quest-run`/`quest-plan`, landing PRs with a tap (or batch-merging green low-risk PRs) through Kixel Quest's own queue, and linking PRs via agent-usable short URLs (`https://kixel.quest/<repo>/<number>` with content-negotiated Markdown/JSON and inline instructions).
+Every `quest-*` session's telemetry, host resource stats, review calibration, and human vs AI decision outcomes land in the immutable R2 raw store and are distilled into operator summaries, costs, reviewer ROI, and convergence metrics ([factory insight](/quest/m0/insight/README.md)).
+`kixel.quest` folds into the `kixel-ai/quest` Bun workspace monorepo so client and server changes land together.
+Agents still start from T3 and terminals: nothing in this milestone runs one.
 
-Work that only third-party repositories need, native Windows, and the public
-launch belong to [m1](/quest/m1/README.md).
+The public CLI continues to serve repository workflows, with the hosted dashboard running in the same workspace.
 
 ## Plan
 
-Decided 2026-11-08 (user): Quest serves moq-dev only, so kix goes. Its
-Worker at quest.moq.dev, `quest runner`, the `quest:kix` hold, kix's
-sessions comment, the quests that built on them, and its GitHub App,
-kixel-quest, are deleted. moq-bot is the only GitHub App used by the host's daemons.
+Decided 2026-11-10 (maintainer, `/quest-plan`, see the [questline](/quest/README.md)): ✅ see, decide, and merge come first (rejected: everything needed to turn T3 off in one milestone; hosts and the scheduler first).
+The backlog nobody can see and the merge picks that hold threads for hours are the two largest costs in the transcripts, and both are fixed without running a single agent.
 
-- Does kix go, or only its App?
-  - ✅ Delete kix entirely (recommended): it had never run on a real
-    repository, since kixel-quest was installed nowhere
-  - Keep kix, run as moq-bot: the Worker would hold a key with moq-bot's
-    workflow and runner access
-  - Keep kix, move it to the host
+Sessions outside Kixel Quest keep working through this milestone, so everything here reads and writes the places they already use: quest files, PR bodies and comments, and the pick `quest merge` sets.
 
-Decided 2026-11-03 (user, /quest-complete, on
-[kixel-ai/quest#455](https://github.com/kixel-ai/quest/pull/455)), after the
-native Windows suite moved to m1 with nightly-only coverage:
+This milestone owns the end-to-end test, against a fake GitHub that serves the App's API and sends its webhooks: a repository with a quest tree is added and its counts appear; a handed-back draft's `## Waiting` item shows in the inbox, and answering it posts a comment in the person's name; an answer to a quest's `Maintainer:` item lands as a commit in that quest; a reviewed, green PR shows a merge card, and a tap lands it through the queue and moves the counts; and a PR that fails in the queue is dropped with its failing check shown.
 
-- Should m0's Goal drop native Windows?
-  - ✅ Narrow m0's Goal (recommended)
-  - Leave it
-
-Decided 2026-10-30 (user, /quest-plan), replacing "First public release":
-
-- Should m0 serve moq-dev's repositories before third parties?
-  - ✅ Yes: m0 is adoption on moq-dev/moq, kixel-ai/quest, and moq-dev/moq.pro;
-    a new m1 holds the public release, and the old m1 became m2
-  - Fold third-party work into the existing later milestone
-
-  No resources go into a public service before it works for moq-dev.
-- Where the Worker lived, which kix work left m0, and where kix ranked
-  were decided 2026-10-30 and 2026-11-01; kix's deletion on 2026-11-08
-  supersedes them. Ranking was already superseded 2026-11-05 (user, /quest-plan, the
-  token waste audit): an epic's children
-  are its directory, so list order no longer ranks work within m0;
-  `quest unblocked` ranks by milestone, then downstream impact, then path.
-- How do moq-dev's repositories land? Decided 2026-11-01 (maintainer,
-  /quest-plan), reversing the 2026-10-26 move to a batched gate:
-  - ✅ Through GitHub's merge queue again, one PR at a time, with no batching
-    and no pre-checks. A host watcher runs the land fixer on each PR the
-    queue drops and re-enqueues it, so only decisions reach a person. The
-    batched gate was left for GitHub's inability to resolve quest-file
-    conflicts (71% of moq's 246 removals); the async fixer now absorbs those.
-  - Keep the host queue, serial
-
-  The queue watcher epic recorded the full interview: moq first, self-hosted
-  `merge_group` runners, host-gate work frozen, build concurrency 1,
-  re-enqueue at the back, unlimited attempts while progressing, and flaky
-  re-enqueues. Its git history keeps it; the epic finished once its first
-  flaky-test disable, moq-dev/moq#9195, landed through the queue.
-
-Decided while planning m0 (2026-09-26), replacing the earlier copied-files and
-ownership-manifest design:
-
-- The binary carries the skills, the quest contract, and all hook logic.
-  `quest init` installs only static stubs into a repository: one-line skill
-  stubs, one reference line in its root instructions, and one
-  `.gitattributes` line. Upgrading never rewrites repository files. (Amended
-  2026-11-01 (user, /quest-plan): `quest init` also rewrites a Quest-written
-  stub nobody edited when its text is out of date. Amended 2026-11-03
-  (maintainer, /quest-unblock): `quest init` writes no Claude hook entries;
-  Quest's worktree hooks are a user-level opt-in. Amended 2026-11-15 (user,
-  /quest-plan): `quest init` also plants each missing, unskipped base-pack
-  audit stub once and never edits it afterwards.)
-- The repository's own tool manager pins the version: mise (release binaries)
-  or a nix flake input (any rev, built from source). Quest ships no launcher
-  and no pin file; an install outside either is simply unpinned.
-- The CLI may call GitHub (amended 2026-10-07, replacing "offline except
-  `quest run`" after agents' hand-rolled polling tripped GitHub's rate
-  limits). Prefer offline, deterministic commands, and keep GitHub calls in
-  the CLI rather than skill prose.
-- Repository-specific rules stay in the repository's own root instructions.
+Moving each repository onto the queue is that repository's own change, since it changes its CI triggers and branch rules: the queue serves a base whose ruleset requires the `quest land` check and lets the Kixel Quest App bypass it, and tests candidates pushed to `quest-queue/<base>/candidate`, which a repository on Quest's own queue already builds.
+The host daemons in host configuration (`nixos/`, `quest land`) and Quest's queue-watcher quests retire as repositories move.

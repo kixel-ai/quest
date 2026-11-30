@@ -2,10 +2,10 @@
 // answers, and the wire it travels in.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { type PullView, forgeJson, parseForgeAnswer, parseForgeRequest } from "../src/core";
-import { type Output, main } from "../src/cli/main";
-import type { GitHub } from "../src/github/client";
-import { pullView } from "../src/github/view";
+import { type PullView, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import { type Output, main } from "../packages/cli/src/main";
+import type { GitHub } from "../packages/core/src/github/client";
+import { pullView } from "../packages/core/src/github/view";
 import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 

@@ -14,8 +14,8 @@ import {
 	forgeJson,
 	handedBack,
 	parseForgeRequest,
-} from "../src/core";
-import { tokensPath } from "../src/cli/tokens";
+} from "../packages/core/src/core";
+import { tokensPath } from "../packages/cli/src/tokens";
 
 export const KIXEL = "http://localhost:8787";
 export const KIXEL_TOKEN = "kq-token";

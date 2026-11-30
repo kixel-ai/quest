@@ -11,11 +11,11 @@ import { afterEach, beforeEach, expect } from "bun:test";
 
 import { checkFixers, track } from "./fixers";
 import { type Pull, type World, fakeGitHub } from "./github";
-import { type GitHubDependencies } from "../src/github/client";
-import { type Target, readRemote } from "../src/cli/land";
-import { pin } from "../src/github/land";
-import { type OwnQueue, ownPass, QUEUE_CHECK, queueBranch } from "../src/cli/land-queue";
-import type { FixContext } from "../src/cli/land-watch-fix";
+import { type GitHubDependencies } from "../packages/core/src/github/client";
+import { type Target, readRemote } from "../packages/cli/src/land";
+import { pin } from "../packages/core/src/github/land";
+import { type OwnQueue, ownPass, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { GIT_SETTINGS, configure, eventFile, initRepository, template, tempDir } from "./fixture";
 
 export { eventFile } from "./fixture";
@@ -31,7 +31,7 @@ beforeEach(() => {
 	process.env.PATH = `${tools}:${PATH}`;
 });
 
-export const bin = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
+export const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 
 export const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 

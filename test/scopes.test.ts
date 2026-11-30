@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { alive, startTime, systemdScopes } from "../src/cli/supervise";
+import { alive, startTime, systemdScopes } from "../packages/cli/src/supervise";
 import { created, tempDir } from "./fixture";
 import { RUN, sweep } from "./scopes";
 

@@ -6,10 +6,10 @@ import { delimiter, dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, mock, test, vi } from "bun:test";
 
-import { GitHub, type GitHubDependencies, requirements } from "../src/github/client";
-import { land } from "../src/cli/hold";
-import { Refusal } from "../src/core";
-import { readRemote } from "../src/cli/land";
+import { GitHub, type GitHubDependencies, requirements } from "../packages/core/src/github/client";
+import { land } from "../packages/cli/src/hold";
+import { Refusal } from "../packages/core/src/core";
+import { readRemote } from "../packages/cli/src/land";
 import {
 	BUMP_BRANCH,
 	type BumpContext,
@@ -23,11 +23,11 @@ import {
 	pullRequestTriggered,
 	questInput,
 	unpin,
-} from "../src/cli/land-bump";
+} from "../packages/cli/src/land-bump";
 import { configure, eventFile, GIT_SETTINGS, tempDir } from "./fixture";
 import { mocked } from "./stubs";
 
-mock.module("../src/cli/hold", () => ({ land: vi.fn(async () => {}) }));
+mock.module("../packages/cli/src/hold", () => ({ land: vi.fn(async () => {}) }));
 const landed = mocked(land);
 
 const SOURCE = { owner: "moq-dev", repo: "quest" };
@@ -376,8 +376,13 @@ describe("requirements", () => {
 	test("reads no rules from a private repository on GitHub Free", async () => {
 		const free = world({ rules: "free" });
 		expect(
-			(await requirements(new (await import("../src/github/client")).GitHub(deps(free)), free.target, "main"))
-				.rules,
+			(
+				await requirements(
+					new (await import("../packages/core/src/github/client")).GitHub(deps(free)),
+					free.target,
+					"main",
+				)
+			).rules,
 		).toEqual([]);
 	});
 });
@@ -720,7 +725,7 @@ describe("bumpPass with a gate", () => {
 	}
 
 	/**
-	 * A landed pre-push hook that, as kixel-ai/kixel.quest's does, passes at once on empty stdin and otherwise
+	 * A landed pre-push hook that passes at once on empty stdin and otherwise
 	 * checks the head against `origin/main`, then exits `status`.
 	 */
 	const hook = (status: number) =>

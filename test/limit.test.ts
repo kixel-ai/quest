@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { AGY_LIMIT, EXHAUSTED, GROK_LIMIT, LIMIT, agyReset, codexReset } from "../src/cli/limit";
+import { AGY_LIMIT, EXHAUSTED, GROK_LIMIT, LIMIT, agyReset, codexReset } from "../packages/cli/src/limit";
 
 test("usage limits and spent balances match, and other limits do not", () => {
 	for (const message of [
