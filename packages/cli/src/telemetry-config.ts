@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
 import { kixelUrl, loginFor, saveLogin } from "./tokens";
+import { transcriptsRefused } from "./transcripts";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
 
@@ -48,7 +49,7 @@ export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 	return readConfig(env).telemetry?.hostMetrics ?? false;
 }
 
-/** The effective local choices for this host's metrics and this origin's transcripts. */
+/** The local choices, including a pre-login transcript choice. Uploads also need a current, unrefused token. */
 export function telemetryConfig(url: string, env: NodeJS.ProcessEnv = process.env) {
 	return { hostMetrics: hostMetricsEnabled(env), transcripts: loginFor(url, env)?.transcripts ?? false };
 }
@@ -63,39 +64,56 @@ export async function setupTelemetry(
 	},
 ): Promise<void> {
 	const { env, ask, say } = deps;
-	const url = kixelUrl(env);
-	const savedHost = readConfig(env).telemetry?.hostMetrics;
-	const savedTranscripts = loginFor(url, env)?.transcripts;
-	let { hostMetrics, transcripts } = options;
+	// A decline must take effect even if setup later waits at a prompt or fails in the other store.
+	if (options.transcripts === false) setTranscripts(kixelUrl(env), false, deps);
 	const unresolved: string[] = [];
-	if (hostMetrics === undefined && (savedHost === undefined || options.reconfigure)) {
-		const answer = await ask?.(
-			"Upload this host's hardware specs, periodic CPU/RAM/PSI/disk/network-byte rollups, per-command CPU/RAM/IO " +
-				"and unwrapped program/task/recipe names, and cache hit/miss savings to Kixel Quest? " +
-				"(No file contents, secrets, or command arguments.) [y/N] ",
-		);
-		if (answer != null) hostMetrics = answeredYes(answer);
-		else if (savedHost === undefined) unresolved.push("Host metrics");
+	if (options.hostMetrics !== undefined) {
+		setHostMetrics(options.hostMetrics, env);
+	} else {
+		const savedHost = readConfig(env).telemetry?.hostMetrics;
+		if (savedHost === undefined || options.reconfigure) {
+			const answer = await ask?.(
+				"Upload this host's hardware specs, periodic CPU/RAM/PSI/disk/network-byte rollups, per-command CPU/RAM/IO " +
+					"and unwrapped program/task/recipe names, and cache hit/miss savings to Kixel Quest? " +
+					"(No file contents, secrets, or command arguments.) [y/N] ",
+			);
+			if (answer != null) setHostMetrics(answeredYes(answer), env);
+			else if (savedHost === undefined) unresolved.push("host metrics");
+		}
 	}
-	if (transcripts === undefined && (savedTranscripts === undefined || options.reconfigure)) {
-		const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
-		if (answer != null) transcripts = answeredYes(answer);
-		else if (savedTranscripts === undefined) unresolved.push("Transcript uploads");
-	}
-	if (hostMetrics !== undefined) setHostMetrics(hostMetrics, env);
-	if (transcripts !== undefined) {
-		// A sign-in may have finished while setup waited for answers. Keep its token and check its current consent.
-		const current = loginFor(url, env);
-		if (transcripts && current?.token != null && !current.transcripts) {
-			say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
-		} else if (transcripts !== current?.transcripts) {
-			saveLogin(url, { token: current?.token ?? null, transcripts }, env);
+	if (options.transcripts !== false) {
+		const url = kixelUrl(env);
+		if (options.transcripts === true) {
+			setTranscripts(url, true, deps);
+		} else {
+			const saved = loginFor(url, env);
+			if (saved === null || options.reconfigure) {
+				const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
+				if (answer != null) setTranscripts(url, answeredYes(answer), deps);
+				else if (saved === null) unresolved.push("transcript uploads");
+			}
 		}
 	}
 	if (unresolved.length > 0)
-		say(
-			`${unresolved.join(" and ").toLowerCase()} stay off until opted in via interactive \`quest setup\` or its flags.`,
-		);
+		say(`${unresolved.join(" and ")} stay off until opted in via interactive \`quest setup\` or its flags.`);
+}
+
+function setTranscripts(
+	url: string,
+	transcripts: boolean,
+	{ env, say }: { env: NodeJS.ProcessEnv; say(line: string): void },
+) {
+	// A sign-in may have finished while setup waited for answers. Keep its token and check its current consent.
+	const current = loginFor(url, env);
+	if (
+		transcripts &&
+		current?.token != null &&
+		(!current.transcripts || transcriptsRefused(url, current.token, env))
+	) {
+		say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
+	} else if (transcripts !== current?.transcripts) {
+		saveLogin(url, { token: current?.token ?? null, transcripts }, env);
+	}
 }
 
 function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): void {

@@ -1,6 +1,6 @@
 // `quest login`: this host gets a token to post with once a person signed in at Kixel Quest approves the code it shows,
 // as OAuth's device authorization grant (RFC 8628) does, which Kixel Quest's `/login/device` and `/login/token` serve.
-import { kixelUrl, loginFor, removeLogin, saveLogin, tokenFor } from "./tokens";
+import { type Login, kixelUrl, loginFor, removeLogin, saveLogin, tokenFor } from "./tokens";
 
 /** What signing in needs from its host. */
 export interface LoginDependencies {
@@ -37,7 +37,8 @@ export interface SignedIn {
  */
 export async function login(deps: LoginDependencies, transcriptsOverride?: boolean): Promise<SignedIn> {
 	const url = kixelUrl(deps.env);
-	const transcripts = await chooseTranscripts(deps, url, transcriptsOverride);
+	const previous = loginFor(url, deps.env);
+	const transcripts = transcriptsOverride ?? (await chooseTranscripts(deps, url, previous));
 	const label = deps.hostname;
 	const code = parseCode(await post(deps, url, "/login/device", { label, transcripts }), url);
 	deps.say(`Open ${code.verification_uri}, sign in with GitHub, and enter the code ${code.user_code}.`);
@@ -49,8 +50,14 @@ export async function login(deps: LoginDependencies, transcriptsOverride?: boole
 		const answer = await post(deps, url, "/login/token", { device_code: code.device_code });
 		const token = issued(answer, url);
 		if (token === null) continue;
-		saveLogin(url, { token, transcripts }, deps.env);
-		return { url, label, transcripts };
+		const current = loginFor(url, deps.env);
+		const declinedSince =
+			current?.transcripts === false && (previous?.transcripts !== false || previous.token !== current.token);
+		const enabled = transcripts && !declinedSince;
+		saveLogin(url, { token, transcripts: enabled }, deps.env);
+		if (transcripts && declinedSince)
+			deps.say(`Keeping transcript uploads disabled for ${url} after a decline during login.`);
+		return { url, label, transcripts: enabled };
 	}
 }
 
@@ -80,9 +87,7 @@ export async function logout(
 const expired = "the code expired before anyone approved it; run `quest login` again for a new one";
 
 /** Reuse a pre-login choice or ask for consent anew when replacing a token. */
-async function chooseTranscripts(deps: LoginDependencies, url: string, override?: boolean): Promise<boolean> {
-	const saved = loginFor(url, deps.env);
-	if (override !== undefined) return override;
+async function chooseTranscripts(deps: LoginDependencies, url: string, saved: Login | null): Promise<boolean> {
 	if (saved?.token === null) {
 		deps.say(
 			`Using the transcript choice saved by \`quest setup\` for ${url} (${saved.transcripts ? "yes" : "no"}).`,

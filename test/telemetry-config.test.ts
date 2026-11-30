@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
-import { hostMetricsEnabled, telemetryConfig } from "../packages/cli/src/telemetry-config";
-import { loginFor, tokenFor, tokensPath } from "../packages/cli/src/tokens";
+import { hostMetricsEnabled, setupTelemetry, telemetryConfig } from "../packages/cli/src/telemetry-config";
+import { loginFor, saveLogin, tokenFor, tokensPath } from "../packages/cli/src/tokens";
 import { onTestEnd, tempDir } from "./fixture";
 
 // Only this fixture needs Bun's PTY. Keep the project's shared Node types for fetch and the CLI.
@@ -152,6 +152,26 @@ test("setup can disable an active token's transcript uploads, and re-enabling as
 	expect(result.code).toBe(0);
 	expect(result.out).toContain(`To enable transcript uploads for ${origin}, run \`quest login --transcripts\`.`);
 	expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: false });
+});
+
+test("explicit transcript opt-out takes effect before the host-metrics prompt", async () => {
+	const env = user();
+	saveLogin(origin, { token: "active", transcripts: true }, env);
+	let asked = false;
+	await setupTelemetry(
+		{ transcripts: false },
+		{
+			env,
+			ask: async (question) => {
+				asked = true;
+				expect(question).toContain("hardware specs");
+				expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: false });
+				return null;
+			},
+			say: () => {},
+		},
+	);
+	expect(asked).toBe(true);
 });
 
 test("malformed telemetry config fails and changing consent preserves other settings", () => {

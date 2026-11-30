@@ -20,6 +20,7 @@ import { createGzip } from "node:zlib";
 
 import { loginFor } from "./tokens";
 import type { Session } from "./usage";
+import { logDirectory } from "./waits";
 
 /** The most Kixel Quest takes gzipped: Cloudflare's limit on a request body. */
 export const TRANSCRIPT_LIMIT = 100 * 1024 * 1024;
@@ -42,6 +43,13 @@ export interface TranscriptUploads {
 }
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+const refusalPath = (state: string, url: string, token: string) =>
+	join(state, "transcripts-refused", digest(`${url}\0${token}`));
+
+/** Whether the sender has seen the origin refuse transcript uploads for this token. */
+export function transcriptsRefused(url: string, token: string, env: NodeJS.ProcessEnv): boolean {
+	return existsSync(refusalPath(logDirectory("records", env), url, token));
+}
 
 /**
  * Upload each of `sessions`' transcripts not yet sent as they stand, when the person signed in with `token` agreed,
@@ -57,7 +65,7 @@ export async function sendTranscripts(uploads: TranscriptUploads): Promise<strin
 		return login?.token === token && login.transcripts;
 	};
 	if (!allowed()) return [];
-	const refused = join(state, "transcripts-refused", digest(`${url}\0${token}`));
+	const refused = refusalPath(state, url, token);
 	if (existsSync(refused)) return [];
 	const refusedRecords = refusedOf(await uploads.acknowledged.json(), url);
 	const notes: string[] = [];

@@ -366,6 +366,9 @@ test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-i
 	]);
 	expect(refused.transcripts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
+	const notices: string[] = [];
+	await setupTelemetry({ transcripts: true }, { env, say: (line) => notices.push(line) });
+	expect(notices).toContain(`To enable transcript uploads for ${URL_}, run \`quest login --transcripts\`.`);
 	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("uploads none until `quest login`")]);
 	await sendPass(refused.deps);
 	expect(refused.uploads).toHaveLength(2);

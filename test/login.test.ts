@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { type LoginDependencies, TRANSCRIPTS_QUESTION, login, logout } from "../packages/cli/src/login";
-import { kixelUrl, saveLogin, tokenFor, tokensPath } from "../packages/cli/src/tokens";
+import { setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { kixelUrl, loginFor, saveLogin, tokenFor, tokensPath } from "../packages/cli/src/tokens";
 import { tempDir } from "./fixture";
 import { FakeLogin, KIXEL, writeTokens } from "./kixel-fakes";
 
@@ -168,6 +169,21 @@ test("explicit consent overrides both a setup choice and an active token's conse
 		expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))[KIXEL].transcripts).toBe(choice);
 	}
 	expect(server.transcripts).toEqual([true, false]);
+});
+
+test("a decline made while a device code is pending keeps local uploads disabled on the new token", async () => {
+	const env = user();
+	saveLogin(KIXEL, { token: null, transcripts: true }, env);
+	const server = new FakeLogin();
+	const { deps, said } = host(server, null, env);
+	deps.sleep = async () => {
+		await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		server.approve();
+	};
+	expect((await login(deps)).transcripts).toBe(false);
+	expect(server.transcripts).toEqual([true]);
+	expect(loginFor(KIXEL, env)).toEqual({ token: "issued-1", transcripts: false });
+	expect(said.at(-1)).toContain("after a decline during login");
 });
 
 test("logout revokes the token, then removes it, after which a command needing Kixel Quest names quest login", async () => {
