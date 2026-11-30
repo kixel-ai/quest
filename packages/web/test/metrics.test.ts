@@ -133,8 +133,8 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	await object().remove(EXAMPLE, INSTALLATION);
 	await env.DB.batch(
-		["deliveries", "repositories", "installations", "sessions", "tokens", "runs", "run_pulls", "people", "app"].map(
-			(t) => env.DB.prepare(`DELETE FROM ${t}`),
+		["deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
 		),
 	);
 	// The previous test's logs, which the setup's reads would otherwise replay into the views it just emptied.
@@ -162,7 +162,6 @@ beforeEach(async () => {
 	alice = new Browser();
 	await alice.signIn(github, "alice");
 	// The setup's own daily quest counts, so each test's log holds only the reads it makes.
-	await env.DB.prepare("DELETE FROM quest_days").run();
 	await resetRaw();
 });
 

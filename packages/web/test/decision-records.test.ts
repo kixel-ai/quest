@@ -64,12 +64,7 @@ beforeEach(async () => {
 			"sessions",
 			"tokens",
 			"record_tokens",
-			"session_records",
 			"session_owners",
-			"session_pulls",
-			"session_models",
-			"session_times",
-			"closed_pulls",
 			"own_stretches",
 			"people",
 			"app",
@@ -100,7 +95,6 @@ beforeEach(async () => {
 		await deliver("installation", { action: "created", installation: { id } });
 	for (const id of [EXAMPLE, OTHER]) await alarm(id);
 	for (const login of ["alice", "bob"]) await new Browser().signIn(github, login);
-	await env.DB.prepare("DELETE FROM quest_days").run();
 	await resetRaw();
 });
 

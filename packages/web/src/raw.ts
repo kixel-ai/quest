@@ -37,6 +37,11 @@ export interface Table {
 	 * only a log seeded while it did has any.
 	 */
 	fresh?: true;
+	/**
+	 * Whether D1 drops it, after which only a seed written before then holds its rows from before the log: a log begun
+	 * since has none to copy, and seeding one begun before that lacks the seed fails.
+	 */
+	gone?: true;
 }
 
 /** A statement on a stream's views, as D1 and a repository object's database (src/store.ts) both prepare one. */
@@ -300,6 +305,13 @@ export async function seed(env: Env, stream: Stream): Promise<void> {
 	const has = await columns(env.DB, logged(stream));
 	for (const table of missing) {
 		if (table.fresh) continue;
+		// Once D1 drops it, a log begun since has none of its rows from before, and one begun before without its seed
+		// lost them for good.
+		if (table.gone && (has.get(table.name)?.size ?? 0) === 0) {
+			if (have.length > 0)
+				throw new Error(`the raw store's ${stream.name} log lacks the seed of ${table.name}, which D1 dropped`);
+			continue;
+		}
 		const where = { sql: table.where?.sql ?? "true", bind: table.where?.bind ?? [] };
 		const bytes = [...(has.get(table.name) ?? [])]
 			.map((column) => `coalesce(length(cast("${column}" AS BLOB)), 0)`)

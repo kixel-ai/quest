@@ -6,6 +6,9 @@ import { repository } from "./repos";
 // repository's object its closed PRs, Actions runs, open quests a day, and what their metrics artifacts held, and the
 // sessions, breakages, and review posts that name it.
 
+/** The D1 tables a repository's rows from before the raw store may be in, until they are dropped. */
+const LEGACY = ["closed_pulls", "runs", "run_pulls", "quest_days"];
+
 /**
  * Rebuilds every view from the raw store, a stream at a time, yielding each as it finishes with how many entries it
  * derived and skipped. A rebuild gives the rows the log derives, which are the views' own once they have caught up with
@@ -13,11 +16,15 @@ import { repository } from "./repos";
  * never shows one in part. One that fails leaves the rows of the stream it was on, and of those after it, as they were.
  */
 export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entries: number; skipped: number }> {
-	// A repository with rows from before the raw store has no log until its first read: its rebuild seeds one.
-	const { results: found } = await env.DB.prepare(
-		`SELECT id FROM repositories UNION SELECT repository_id FROM closed_pulls UNION SELECT repository_id FROM runs
-		UNION SELECT repository_id FROM run_pulls UNION SELECT repository_id FROM quest_days`,
-	).all<{ id: number }>();
+	// A repository with rows from before the raw store has no log until its first read: its rebuild seeds one. Only the
+	// tables D1 still has, so a rebuild on the Worker a deploy back works once a later one drops them.
+	const { results: kept } = await env.DB.prepare(
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${LEGACY.map((name) => `'${name}'`).join(", ")})`,
+	).all<{ name: string }>();
+	const found = await env.DB.batch<{ id: number }>([
+		env.DB.prepare("SELECT id FROM repositories"),
+		...kept.map(({ name }) => env.DB.prepare(`SELECT DISTINCT repository_id AS id FROM ${name}`)),
+	]);
 	const logged = (await raw.streams(env, "repository/")).map((name) => {
 		const id = Number(name.slice("repository/".length));
 		if (!Number.isSafeInteger(id) || name !== `repository/${id}` || id === 0)
@@ -25,7 +32,9 @@ export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entri
 		return id;
 	});
 	// The retired forge used negative IDs for repository rows and log cursors, including in R2.
-	const ids = [...new Set([...found.map((row) => row.id), ...logged])].filter((id) => id > 0).sort((a, b) => a - b);
+	const ids = [...new Set([...found.flatMap(({ results }) => results.map((row) => row.id)), ...logged])]
+		.filter((id) => id > 0)
+		.sort((a, b) => a - b);
 	// The entries of the posts log an admin named skipped, handed to every repository's object before D1's rebuild
 	// replaces them with its own: D1 derives no upload, so it skips none, while those objects must, a retry included.
 	const { results: skipped } = await env.DB.prepare("SELECT key, error FROM raw_skipped WHERE stream = ?")

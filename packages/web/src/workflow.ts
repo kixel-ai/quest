@@ -389,41 +389,6 @@ WHERE culprit <> fix GROUP BY culprit, fix`;
 const PAGE_NUMBERS = "(SELECT value FROM json_each(?2))";
 
 /**
- * Copies repository `id`'s daily snapshots from D1 into `storage`, the repository's object, where its series derive
- * now: no log holds them, while the rest of the series derive again from the views. A day's snapshot it took already
- * stays. The copy goes with D1's tables.
- */
-export async function copySnapshots(env: Env, storage: DurableObjectStorage, id: number): Promise<void> {
-	const { results } = await env.DB.prepare(
-		`SELECT s.axis, s.measure, s.unit, s.grouping, p.subject, p.at, p.value FROM workflow_points p
-		JOIN workflow_series s ON s.id = p.series_id WHERE p.repository_id = ? AND s.axis = 'ship' AND p.pull IS NULL`,
-	)
-		.bind(id)
-		.all();
-	if (results.length === 0) return;
-	const rows = JSON.stringify(results);
-	const field = (name: string) => `json_extract(j.value, '$.${name}')`;
-	storage.transactionSync(() => {
-		storage.sql.exec(
-			`INSERT INTO workflow_series (repository_id, axis, measure, unit, grouping)
-			SELECT DISTINCT ?1, ${field("axis")}, ${field("measure")}, ${field("unit")}, ${field("grouping")}
-			FROM json_each(?2) j WHERE true ON CONFLICT DO NOTHING`,
-			id,
-			rows,
-		);
-		storage.sql.exec(
-			`INSERT INTO workflow_points (series_id, repository_id, subject, pull, at, value)
-			SELECT s.id, ?1, ${field("subject")}, NULL, ${field("at")}, ${field("value")} FROM json_each(?2) j
-			JOIN workflow_series s ON s.repository_id = ?1 AND s.axis = ${field("axis")} AND s.measure = ${field("measure")}
-				AND s.unit = ${field("unit")} AND s.grouping = ${field("grouping")}
-			WHERE true ON CONFLICT DO NOTHING`,
-			id,
-			rows,
-		);
-	});
-}
-
-/**
  * Derives the repository's series again where its marks say something changed, and takes today's snapshot. Each PR's
  * points are replaced whole; a PR that is no longer merged loses them. A failure leaves the marks for the next sweep.
  * True when marks changed what it derived, beyond the snapshot.
