@@ -254,6 +254,8 @@ function setup(options: { manifest?: string; claims?: Record<string, unknown>; c
 			return Response.json({ uploads });
 		}
 		if (path === "/push/narinfo") {
+			// Like the Worker, which stores a batch in parallel: only paths stored before this request count as held.
+			const before = new Set(Object.values(fake.held).flatMap((hashes) => [...hashes]));
 			for (const text of body.narinfos as string[]) {
 				const fields = Object.fromEntries(
 					text
@@ -264,6 +266,12 @@ function setup(options: { manifest?: string; claims?: Record<string, unknown>; c
 				const nar = fake.nars.get(fields.URL ?? "");
 				if (nar === undefined)
 					return Response.json({ error: "Upload each NAR first.", missing: [fields.URL] }, { status: 409 });
+				const self = hashOf(fields.StorePath ?? "");
+				const early = (fields.References ?? "")
+					.split(" ")
+					.filter((ref) => ref !== "" && ref.slice(0, 32) !== self && !before.has(ref.slice(0, 32)));
+				if (early.length > 0)
+					throw new Error(`${fields.StorePath} stored before its references ${early.join(" ")}`);
 				fake.narinfos.set(fields.StorePath ?? "", fields);
 				fake.held[cache].add(hashOf(fields.StorePath ?? ""));
 			}
@@ -318,7 +326,9 @@ test("a main push uploads only the missing paths, references first, and refreshe
 		"POST /push/upload public-ci 2",
 		expect.stringMatching(/^PUT nar\//),
 		expect.stringMatching(/^PUT nar\//),
-		"POST /push/narinfo public-ci 2",
+		// The shell references A, so its narinfo waits for A's to be stored.
+		"POST /push/narinfo public-ci 1",
+		"POST /push/narinfo public-ci 1",
 		"POST /push/refresh 2",
 	]);
 	// Each narinfo names its uploaded NAR, which holds the path's NAR compressed with zstd.
@@ -353,7 +363,7 @@ test("a tag push uploads every path the release lacks, even those the CI cache h
 	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([
 		"POST /push/missing public-release 4",
 		"POST /push/upload public-release 4",
-		"POST /push/narinfo public-release 4",
+		...Array(4).fill("POST /push/narinfo public-release 1"),
 	]);
 	expect(fake.held["public-release"].size).toBe(4);
 });
@@ -365,7 +375,7 @@ test("a private push writes only nix-private and names no reused path", async ()
 	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([
 		"POST /push/missing private 4",
 		"POST /push/upload private 3",
-		"POST /push/narinfo private 3",
+		...Array(3).fill("POST /push/narinfo private 1"),
 	]);
 });
 

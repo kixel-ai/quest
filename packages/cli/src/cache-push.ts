@@ -358,18 +358,25 @@ async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]):
 	});
 }
 
-/** Has Kixel Quest sign and store each dumped path's narinfo, in batches under its request bound. */
+/**
+ * Has Kixel Quest sign and store each dumped path's narinfo, in batches under its request bound. The Worker stores a
+ * batch's narinfos in parallel, so a path referencing another in the batch starts the next one: no narinfo is stored
+ * before its references', and a failed batch stops the push before any path referencing it.
+ */
 async function narinfos(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]): Promise<void> {
 	let batch: string[] = [];
+	const paths = new Set<string>();
 	let bytes = 0;
 	const flush = async () => {
 		if (batch.length > 0) await post(io, token, "/push/narinfo", { cache, narinfos: batch });
 		batch = [];
+		paths.clear();
 		bytes = 0;
 	};
-	for (const { narinfo } of dumped) {
-		if (bytes + narinfo.length > NARINFO_BYTES) await flush();
+	for (const { info, narinfo } of dumped) {
+		if (bytes + narinfo.length > NARINFO_BYTES || info.references.some((ref) => paths.has(ref))) await flush();
 		batch.push(narinfo);
+		paths.add(info.path);
 		bytes += narinfo.length;
 	}
 	await flush();

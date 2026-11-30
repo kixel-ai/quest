@@ -1708,7 +1708,9 @@ A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
 sets `nix = false`, whose `nixConfig` substitutes from Kixel Quest's binary
 cache and trusts the key that signs it. Nix reads `nixConfig` only from the
 top of `flake.nix`, and asks before using it unless the user trusts flake
-configuration (`accept-flake-config = true`):
+configuration (`accept-flake-config = true`). A `substituters` or
+`trusted-public-keys` setting replaces what its `extra-` form adds, so when
+`nixConfig` sets one, the cache or key must be listed there:
 
 ```nix
 nixConfig = {

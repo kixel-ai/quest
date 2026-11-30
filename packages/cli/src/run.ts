@@ -209,11 +209,12 @@ function nixTokens(source: string): NixToken[] {
 }
 
 /**
- * The values flake.nix's `nixConfig` lists under `setting` and `extra-<setting>`, such as `substituters`, as a block or
- * dotted keys and as lists or space-separated strings. Nix reads `nixConfig` only at the top of the file's attribute
- * set, so one anywhere else counts for nothing.
+ * The values flake.nix's `nixConfig` lists for `setting`, such as `substituters`, as a block or dotted keys and as lists
+ * or space-separated strings, and the key Nix keeps them under. Nix applies `nixConfig` in key order, so `<setting>`,
+ * when present, replaces what `extra-<setting>` added; otherwise `extra-<setting>`'s values count. Nix reads
+ * `nixConfig` only at the top of the file's attribute set, so one anywhere else counts for nothing.
  */
-function nixSetting(flake: string, setting: string): string[] {
+function nixSetting(flake: string, setting: string): { key: string; values: string[] } {
 	const tokens = nixTokens(flake);
 	let p = 0;
 	const at = (text: string) => tokens[p]?.kind === "punct" && tokens[p]!.text === text;
@@ -250,10 +251,14 @@ function nixSetting(flake: string, setting: string): string[] {
 		p++;
 		return names;
 	};
-	const found: string[] = [];
+	let base: string[] | null = null;
+	const extra: string[] = [];
+	const effective = () =>
+		base === null ? { key: `extra-${setting}`, values: extra } : { key: setting, values: base };
 	/** A binding's value, if it is the setting's list, then the rest of the binding. */
 	const value = (key: string | undefined) => {
 		if (key === setting || key === `extra-${setting}`) {
+			const found = key === setting ? (base ??= []) : extra;
 			if (tokens[p]?.kind === "string") found.push(...tokens[p]!.text.split(/\s+/));
 			else if (at("[")) {
 				for (p++; p < tokens.length && !at("]"); p++)
@@ -263,7 +268,7 @@ function nixSetting(flake: string, setting: string): string[] {
 		}
 		skip();
 	};
-	if (!at("{")) return found;
+	if (!at("{")) return effective();
 	p++;
 	while (p < tokens.length && !at("}")) {
 		const names = path();
@@ -282,15 +287,17 @@ function nixSetting(flake: string, setting: string): string[] {
 			skip();
 		}
 	}
-	return found;
+	return effective();
 }
 
 /** Why `flake` does not substitute from Kixel Quest's cache, or null when its `nixConfig` lists it and trusts its key. */
 function cacheProblem(flake: string): string | null {
-	if (!nixSetting(flake, "substituters").some((url) => url.replace(/\/$/, "") === NIX_CACHE))
-		return `${MANIFEST_FILE}: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${NIX_CACHE} in extra-substituters`;
-	if (!nixSetting(flake, "trusted-public-keys").includes(NIX_CACHE_KEY))
-		return `${MANIFEST_FILE}: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${NIX_CACHE_KEY} in extra-trusted-public-keys`;
+	const substituters = nixSetting(flake, "substituters");
+	if (!substituters.values.some((url) => url.replace(/\/$/, "") === NIX_CACHE))
+		return `${MANIFEST_FILE}: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${NIX_CACHE} in ${substituters.key}`;
+	const keys = nixSetting(flake, "trusted-public-keys");
+	if (!keys.values.includes(NIX_CACHE_KEY))
+		return `${MANIFEST_FILE}: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${NIX_CACHE_KEY} in ${keys.key}`;
 	return null;
 }
 

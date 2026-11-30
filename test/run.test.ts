@@ -543,6 +543,21 @@ test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's 
 		`nixConfig.extra-substituters2 = [ "${KEY}" ];`,
 	])
 		expect(problems(`{ ${listed} ${keys} }`), keys).toEqual(untrusted);
+	// Nix applies the base setting after extra-<setting>, replacing what it added.
+	expect(
+		problems(
+			`{ ${listed} nixConfig.extra-trusted-public-keys = [ "${KEY}" ]; nixConfig.trusted-public-keys = [ "cache.nixos.org-1:x" ]; }`,
+		),
+	).toEqual([
+		`quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${KEY} in trusted-public-keys`,
+	]);
+	expect(
+		problems(
+			'{ nixConfig = { substituters = [ "https://cache.nixos.org" ]; extra-substituters = [ "https://nix.kixel.quest" ]; }; }',
+		),
+	).toEqual([
+		"quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in substituters",
+	]);
 	for (const flake of [
 		"{ outputs = _: { }; }",
 		'{\n  # nixConfig.extra-substituters = [ "https://nix.kixel.quest" ];\n}',

@@ -746,14 +746,34 @@ async function missing(env: Env, pusher: Pusher, body: Record<string, unknown>):
 	const hashes = storeHashes(body);
 	if (hashes instanceof Response) return hashes;
 	const held = await each(hashes, async (hash) => {
-		for (const holder of HOLDERS[cache]) {
-			const key = `${hash}.narinfo`;
-			const res = await reader(env, holder).fetch(objectUrl(holder, key), { method: "HEAD" });
-			await discard(res);
-			if (res.status === 200) return true;
-			if (res.status !== 404) throw new Error(`${BUCKET[holder]} answered ${res.status} to HEAD ${key}`);
-		}
+		for (const holder of HOLDERS[cache]) if (await serves(env, holder, hash)) return true;
 		return false;
 	});
 	return json({ missing: hashes.filter((_, i) => !held[i]) });
+}
+
+/**
+ * Whether `cache` holds the narinfo of the path `hash` names, and in nix-public-ci the NAR it names too: every write
+ * stores or copies a NAR before its narinfo, so the lifecycle can hide the NAR a day before the narinfo, and a push
+ * skipping that path would then fail its refresh until the narinfo expires too.
+ */
+async function serves(env: Env, cache: Cache, hash: string): Promise<boolean> {
+	const b2 = reader(env, cache);
+	const key = `${hash}.narinfo`;
+	const res = await b2.fetch(objectUrl(cache, key), { method: cache === "public-ci" ? "GET" : "HEAD" });
+	if (res.status !== 200) {
+		await discard(res);
+		if (res.status === 404) return false;
+		throw new Error(`${BUCKET[cache]} answered ${res.status} to ${cache === "public-ci" ? "GET" : "HEAD"} ${key}`);
+	}
+	if (cache !== "public-ci") {
+		await discard(res);
+		return true;
+	}
+	const { url } = parseNarInfo(await res.text());
+	const nar = await b2.fetch(objectUrl(cache, url), { method: "HEAD" });
+	await discard(nar);
+	if (nar.status !== 200 && nar.status !== 404)
+		throw new Error(`${BUCKET[cache]} answered ${nar.status} to HEAD ${url}`);
+	return nar.status === 200;
 }

@@ -622,6 +622,9 @@ describe("pushes", () => {
 		expect(await ask("public-ci")).toEqual([HASH_A, HASH_B]);
 		put("nix-public-ci", `${HASH_A}.narinfo`, narinfo());
 		put("nix-public-release", `${HASH_B}.narinfo`, "released");
+		// nix-public-ci's lifecycle may hide a NAR before the narinfo naming it, which is then pushed anew.
+		expect(await ask("public-ci")).toEqual([HASH_A]);
+		put("nix-public-ci", NAR_KEY, NAR_BODY);
 		expect(await ask("public-ci")).toEqual([]);
 		// A tag build of a path main already pushed still uploads it, so the release keeps it once CI's copy expires.
 		expect(await ask("public-release", { ref: "refs/tags/v1" })).toEqual([HASH_A]);
@@ -632,7 +635,7 @@ describe("pushes", () => {
 		put("nix-private", `${HASH_A}.narinfo`, narinfo());
 		expect(await ask("private", closed)).toEqual([HASH_B]);
 		// Only reads, signed by each bucket's read key.
-		expect(requests.every((r) => r.startsWith("HEAD "))).toBe(true);
+		expect(requests.every((r) => r.startsWith("HEAD ") || r.startsWith("GET "))).toBe(true);
 	});
 
 	test("a missing query names a cache the job may write and a bounded list of store path hashes", async () => {
