@@ -1706,13 +1706,14 @@ manifest straight from a git tree.
 A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
 `quest check` also requires a regular root `flake.nix`, even when every task
 sets `nix = false`, whose `nixConfig` substitutes from Kixel Quest's binary
-cache. Nix reads `nixConfig` only from the top of `flake.nix`,
-and asks before using it unless the user trusts flake configuration
-(`accept-flake-config = true`):
+cache and trusts the key that signs it. Nix reads `nixConfig` only from the
+top of `flake.nix`, and asks before using it unless the user trusts flake
+configuration (`accept-flake-config = true`):
 
 ```nix
 nixConfig = {
   extra-substituters = [ "https://nix.kixel.quest" ];
+  extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];
 };
 ```
 
@@ -1830,6 +1831,42 @@ the task ran, so the cache is trusted only as far as the user account that
 holds it, and `quest run` refuses a directory another user owns or can write.
 A host's merge queue keeps its passes under its runner's own user, and runs
 `--no-cache` when that user also runs code no one reviewed.
+
+### Publish to the Nix cache
+
+`quest cache push` builds the flake outputs `[repo] cache` lists, each named
+without its system (`devShells.default` builds
+`devShells.<system>.default`, through `nix develop --profile` so the closure
+holds everything the dev shell needs), and publishes every path of their
+closures that `nix.kixel.quest` lacks. It holds no storage key and no signing
+key: each request carries the job's GitHub Actions OIDC token for the audience
+`kixel.quest`, each NAR goes straight to storage through a URL Kixel Quest
+presigns, and Kixel Quest signs each narinfo.
+
+```yaml
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token quest cache push authenticates with
+    steps:
+      - uses: actions/checkout@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
+      - run: nix develop --command quest cache push
+```
+
+Kixel Quest picks the cache from the token, and refuses every other run:
+
+- a public repository's protected `main` run writes the CI cache, which drops a
+  path 30 days after its last push, so each push also keeps every path it
+  reused another 30 days, and fails if the cache no longer holds one;
+- its protected `v*` tag run writes the release cache, which keeps every path,
+  uploading each one the release lacks even when the CI cache holds it;
+- a private repository's run writes only the private cache.
+
+A request Kixel Quest answers `500`, or an upload storage answers `500` or
+`503`, is sent again at most twice; any other failure fails the push at once.
 
 ### Shared GitHub Actions
 

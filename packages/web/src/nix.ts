@@ -17,7 +17,8 @@
 // CI writes with its GitHub Actions OIDC token instead of a stored key (src/oidc.ts): `POST /push/upload` presigns a
 // B2 `PUT` for each NAR, bound to the hash its key names, which the job uploads directly, since a Worker request body caps at 100 MB, then
 // `POST /push/narinfo` has the Worker sign each path's metadata with the cache's key and store it, so no job ever
-// holds a B2 write key or a signing key. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
+// holds a B2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
+// closure uploads nothing. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
 // copying each object onto itself, which B2 stores as a new upload. A public repository's `main` or tag run writes the
 // public buckets; a private repository's writes only nix-private.
 
@@ -66,8 +67,8 @@ const UPLOAD_AGE = 60 * 60;
 /** The largest push request: a list of keys or narinfos, never a NAR, which goes straight to B2. */
 const PUSH_LIMIT = 1024 * 1024;
 
-/** The most store path hashes one refresh names: each costs up to three B2 requests, six at a time. */
-const REFRESH_LIMIT = 1000;
+/** The most store path hashes one refresh or missing query names: each costs up to three B2 requests, six at a time. */
+const HASH_LIMIT = 1000;
 
 /** How long a token's holder is trusted to read a private repository before their access is checked again. */
 const GRANT_AGE = 60 * 1000;
@@ -113,6 +114,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext): 
 		if (path === "/push/upload") return push(request, env, now, upload);
 		if (path === "/push/narinfo") return push(request, env, now, narinfo);
 		if (path === "/push/refresh") return push(request, env, now, refresh);
+		if (path === "/push/missing") return push(request, env, now, missing);
 		return json({ error: "Not a push endpoint." }, 404);
 	}
 	if (request.method !== "GET" && request.method !== "HEAD") {
@@ -683,15 +685,10 @@ async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>):
 	if (!pusher.caches.includes("public-ci")) {
 		return json({ error: `${pusher.claims.repository} may push only to nix-private, which keeps every path.` }, 403);
 	}
-	const hashes = body.hashes;
-	if (!Array.isArray(hashes) || !hashes.every((hash) => typeof hash === "string" && NARINFO.test(`${hash}.narinfo`))) {
-		return json({ error: 'Expected "hashes": a list of store path hashes.' }, 400);
-	}
-	if (hashes.length > REFRESH_LIMIT) {
-		return json({ error: `A refresh names at most ${REFRESH_LIMIT} paths; send the rest in another.` }, 413);
-	}
+	const hashes = storeHashes(body);
+	if (hashes instanceof Response) return hashes;
 	const b2 = writer(env, "public-ci");
-	const outcomes = await each([...new Set(hashes as string[])], async (hash) => {
+	const outcomes = await each(hashes, async (hash) => {
 		const key = `${hash}.narinfo`;
 		const res = await b2.fetch(objectUrl("public-ci", key));
 		if (res.status === 200) {
@@ -714,4 +711,49 @@ async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>):
 		return json({ error: "The cache no longer holds these paths; push them anew.", missing }, 409);
 	}
 	return json({ hashes: Object.fromEntries(outcomes) });
+}
+
+/** The distinct store path hashes `body.hashes` names, at most {@link HASH_LIMIT}, else the refusal. */
+function storeHashes(body: Record<string, unknown>): string[] | Response {
+	const hashes = body.hashes;
+	if (!Array.isArray(hashes) || !hashes.every((hash) => typeof hash === "string" && NARINFO.test(`${hash}.narinfo`))) {
+		return json({ error: 'Expected "hashes": a list of store path hashes.' }, 400);
+	}
+	if (hashes.length > HASH_LIMIT) {
+		return json({ error: `A request names at most ${HASH_LIMIT} paths; send the rest in another.` }, 413);
+	}
+	return [...new Set(hashes as string[])];
+}
+
+/**
+ * The buckets whose copy of a path spares a push to `cache` from uploading it: each bucket its readers ask, except that
+ * a release asks only its own, since nix-public-ci expires. A private push names no reused path to refresh, so a path
+ * it leaves to nix-public-ci is uploaded to nix-private by its first push after no public push keeps it any longer.
+ */
+const HOLDERS: Record<Cache, Cache[]> = {
+	"public-release": ["public-release"],
+	"public-ci": PUBLIC,
+	private: PRIVATE,
+};
+
+/**
+ * `{cache, hashes: ["<store path hash>", ...]}`: answers `{missing: [...]}`, the hashes whose narinfo no bucket in
+ * {@link HOLDERS} for `cache` holds, in the order asked, which the push then uploads.
+ */
+async function missing(env: Env, pusher: Pusher, body: Record<string, unknown>): Promise<Response> {
+	const cache = target(pusher, body);
+	if (cache instanceof Response) return cache;
+	const hashes = storeHashes(body);
+	if (hashes instanceof Response) return hashes;
+	const held = await each(hashes, async (hash) => {
+		for (const holder of HOLDERS[cache]) {
+			const key = `${hash}.narinfo`;
+			const res = await reader(env, holder).fetch(objectUrl(holder, key), { method: "HEAD" });
+			await discard(res);
+			if (res.status === 200) return true;
+			if (res.status !== 404) throw new Error(`${BUCKET[holder]} answered ${res.status} to HEAD ${key}`);
+		}
+		return false;
+	});
+	return json({ missing: hashes.filter((_, i) => !held[i]) });
 }

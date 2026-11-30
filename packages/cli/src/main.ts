@@ -61,6 +61,7 @@ import { GitHubWrites } from "./writes";
 import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
 import { type ForgeDependencies, forgeFor } from "./forge";
 import { PENDING_MS } from "./admission";
+import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, run as runTasks, workingTree } from "./run";
@@ -420,6 +421,48 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("cache")
+		.summary("Publish to Kixel Quest's Nix binary cache")
+		.command("push")
+		.summary("Build the flake outputs quest.toml's [repo] cache lists and publish them to nix.kixel.quest")
+		.description(
+			"Build the flake outputs quest.toml's [repo] cache lists, each named without its system, such as " +
+				"devShells.default or packages.default, for this host's system: a dev shell through nix develop " +
+				"--profile, whose closure holds everything nix develop needs, and anything else through nix build. " +
+				"Then publish every path of their closures that Kixel Quest's Nix cache at https://nix.kixel.quest " +
+				"lacks, holding no storage key and no signing key.\n\n" +
+				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
+				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
+				"Kixel Quest picks the cache from the token: a public repository's protected main run writes the CI " +
+				"cache, which expires a path 30 days after its last push, and its protected v* tag run the release " +
+				"cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
+				"refuses any other run, and quest reports its reason.\n\n" +
+				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
+				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
+				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
+				"after the paths it references. A public main run then names every path it reused, and Kixel Quest " +
+				"keeps each one the CI cache holds another 30 days; a path the cache no longer holds fails the push. " +
+				"A request Kixel Quest answers 500, or an upload B2 answers 500 or 503, is sent again at most twice, " +
+				"after 1 and 5 seconds; any other failure fails the push at once.",
+		)
+		.action(() => {
+			pending = cachePush(root(), {
+				env: process.env,
+				stderr: out.stderr,
+				fetch: (url, init) => fetch(url, init),
+				sleep: (ms) => sleep(ms),
+				now: Date.now,
+				nix: realNix,
+			}).then(
+				() => 0,
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
+		});
+
+	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
@@ -442,7 +485,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"backticked class name, an optional scope of backticked path patterns joined by `, ` in parentheses, " +
 				"` - `, and a rule. It also reads the repository's quest.toml, if any, as quest run does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
-				"does not list https://nix.kixel.quest in extra-substituters.\n\n" +
+				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
+				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys.\n\n" +
 				"With --fix, first drop every Required, Related, or Closes entry that links to a quest deleted in " +
 				"the history of HEAD, and of MERGE_HEAD during a merge, that the working tree lacks, as quest rm " +
 				"does, such as the quests a merged base finished, and every epic's Required entry naming a quest in " +

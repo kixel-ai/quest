@@ -608,6 +608,45 @@ describe("pushes", () => {
 		expect(requests).toEqual([]);
 	});
 
+	test("a push asks which paths to upload: each bucket its readers ask, but a release only its own", async () => {
+		const ask = async (cache: string, claims?: Record<string, unknown>) => {
+			const res = await push("missing", { cache, hashes: [HASH_A, HASH_B, HASH_A] }, claims);
+			expect(res.status).toBe(200);
+			return ((await res.json()) as { missing: string[] }).missing;
+		};
+		const closed = {
+			repository: "moq-dev/closed",
+			repository_id: String(PRIVATE_REPO),
+			repository_visibility: "private",
+		};
+		expect(await ask("public-ci")).toEqual([HASH_A, HASH_B]);
+		put("nix-public-ci", `${HASH_A}.narinfo`, narinfo());
+		put("nix-public-release", `${HASH_B}.narinfo`, "released");
+		expect(await ask("public-ci")).toEqual([]);
+		// A tag build of a path main already pushed still uploads it, so the release keeps it once CI's copy expires.
+		expect(await ask("public-release", { ref: "refs/tags/v1" })).toEqual([HASH_A]);
+		expect(await ask("private", closed)).toEqual([]);
+		buckets.delete("nix-public-ci");
+		buckets.delete("nix-public-release");
+		expect(await ask("private", closed)).toEqual([HASH_A, HASH_B]);
+		put("nix-private", `${HASH_A}.narinfo`, narinfo());
+		expect(await ask("private", closed)).toEqual([HASH_B]);
+		// Only reads, signed by each bucket's read key.
+		expect(requests.every((r) => r.startsWith("HEAD "))).toBe(true);
+	});
+
+	test("a missing query names a cache the job may write and a bounded list of store path hashes", async () => {
+		expect((await push("missing", { cache: "private", hashes: [HASH_A] })).status).toBe(403);
+		expect((await push("missing", { cache: "public-ci", hashes: [PATH_A] })).status).toBe(400);
+		expect((await push("missing", { hashes: [HASH_A] })).status).toBe(400);
+		expect((await push("missing", { cache: "public-ci", hashes: Array(1001).fill(HASH_A) })).status).toBe(413);
+		expect(
+			(await push("missing", { cache: "public-ci", hashes: [HASH_A] }, { event_name: "pull_request" })).status,
+		).toBe(403);
+		down.add("nix-public-release");
+		expect((await push("missing", { cache: "public-ci", hashes: [HASH_A] })).status).toBe(500);
+	});
+
 	test("a release keeps its own build of a path nix-public-ci serves with other contents", async () => {
 		const other = narinfo().replace(/NarHash: .*/, `NarHash: sha256:1${"4".repeat(51)}`);
 		put("nix-public-ci", `${HASH_A}.narinfo`, other);
