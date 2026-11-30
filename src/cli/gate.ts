@@ -25,7 +25,17 @@ import { availableParallelism, constants, cpus, hostname, loadavg, totalmem, use
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Cancellation, cancelled, follow, forwards, GROUP, interrupts, received, requested } from "./interrupt";
+import {
+	type Cancellation,
+	cancelled,
+	follow,
+	forwards,
+	GROUP,
+	interrupts,
+	received,
+	requested,
+	signalGroup,
+} from "./interrupt";
 import { stubbed } from "./job";
 import { argvName } from "../core";
 import { runs } from "./program";
@@ -1057,31 +1067,15 @@ export const group: Owner = (command, env, cancel) =>
 			token.once("error", () => resolve());
 		});
 		token.resume(); // Holders' writes are discarded; only the end matters.
-		const signal = (name: NodeJS.Signals) => {
-			try {
-				process.kill(-child.pid!, name);
-			} catch (error) {
-				const code = (error as NodeJS.ErrnoException).code;
-				if (code === "ESRCH") return;
-				// macOS refuses a group of only zombies with EPERM, where Linux signals them.
-				if (code !== "EPERM" || process.platform !== "darwin") throw error;
-				const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
-				if (ps.status !== 0) throw error;
-				const live = ps.stdout.split("\n").some((line) => {
-					const [pgid, stat] = line.trim().split(/\s+/);
-					return Number(pgid) === child.pid && !stat!.startsWith("Z");
-				});
-				if (live) throw error;
-			}
-		};
+		child.once("error", reject);
+		const pid = child.pid;
+		if (pid === undefined) return; // It never started.
 		let signalled = false;
 		const stop = () => {
 			signalled = true;
-			signal(requested(cancel.signal));
+			signalGroup(pid, requested(cancel.signal));
 		};
-		const terminate = () => signal("SIGKILL");
-		child.once("error", reject);
-		if (child.pid === undefined) return; // It never started.
+		const terminate = () => signalGroup(pid, "SIGKILL");
 		const cleanup = follow(cancel, stop, terminate);
 		const killed = new Promise<void>((resolve) => {
 			if (cancel.kill.aborted) resolve();

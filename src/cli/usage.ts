@@ -2,9 +2,11 @@
 // the work went by the PR's own record. token-max reads and prices the sessions, on this host and any SSH host
 // named; quest ties each to a PR by the branches and repositories token-max exports for it.
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import {
 	breakageKey,
 	type BreakageRecord,
+	type DecisionRecord,
 	handedBack,
 	questBranch,
 	type RecordedRisk,
@@ -25,6 +27,16 @@ import {
 	WAIT_KINDS,
 } from "../core";
 import { savedAdvice } from "./advise";
+import {
+	type Asked,
+	type BodyVersion,
+	type DecisionRow,
+	askedDecisions,
+	bodyHistory,
+	decisionRows,
+	firstSent,
+	sessionAnswers,
+} from "./decisions";
 import type { Arm } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
@@ -290,6 +302,10 @@ export interface Usage {
 	online: OnlineRow[];
 	/** Where each role's time went. */
 	splits: SplitRow[];
+	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
+	decisions: DecisionRow[];
+	/** The sessions whose transcripts quest could not read for decisions, which `decisions` leaves out. */
+	unreadDecisions: { harness: string; session: string | null; error: string }[];
 	/**
 	 * What the merged PRs in the window name under `## Caused by`, with each culprit as its body records it, wherever
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
@@ -1417,6 +1433,60 @@ function order(
 	return 0;
 }
 
+/** What `reportedDecisions` reads. */
+interface DecisionReport {
+	client: GitHub;
+	repository: Repository;
+	pulls: Pull[];
+	since: number;
+	records: Map<Session, SessionRecord>;
+	/** The PRs a narrowed report keeps decisions on, or null for every decision. */
+	only: Set<number> | null;
+	/** Where the sessions whose decisions cannot be read are listed. */
+	unread: Usage["unreadDecisions"];
+}
+
+/**
+ * The decisions this host's sessions of `records` asked since the window opened, each as the sender first sent it
+ * where it has, else with its PR's body at the answer and an `unknown` rules version, since the quest a past session
+ * ran is not known here.
+ */
+async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
+	const { client, repository, pulls, since, records, only, unread } = report;
+	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
+	for (const [session, record] of records) {
+		if (session.host !== null) continue;
+		if (session.skippedLines > 0 && session.id !== null) {
+			unread.push({
+				harness: session.harness,
+				session: session.id,
+				error: `token-max could not read ${session.skippedLines} of its lines`,
+			});
+			continue;
+		}
+		try {
+			const answers = sessionAnswers(session, key(repository));
+			if (answers?.length) asked.push({ session, record, answers });
+		} catch (error) {
+			unread.push({
+				harness: session.harness,
+				session: session.id,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+	const build = (history: Map<number, BodyVersion[]>) =>
+		asked.map((each) =>
+			askedDecisions({ repository: key(repository), ...each, pulls, history, rulesVersion: "unknown" }),
+		);
+	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
+	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
+	const kept = join(stateDirectory(process.env), "decisions");
+	return build(history)
+		.flatMap((list) => firstSent(list, kept, false))
+		.filter((d) => Date.parse(d.at) >= since && (only === null || (d.number !== null && only.has(d.number))));
+}
+
 /** The usage report for the GitHub repository of the checkout at `root`'s `origin`. */
 export async function usage(root: string, options: UsageOptions, deps: UsageDependencies): Promise<Usage> {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
@@ -1442,6 +1512,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let unattributed: Usage["unattributed"] = null;
 	let incomplete: Session[] = [];
 	let folded: Session[] = dropped;
+	let decisions: DecisionRow[] = [];
+	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
 		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
 		const advised = savedAdvice(top, key(up.github.head), since);
@@ -1472,6 +1544,46 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			else if (!record?.pulls.length) left.push(session);
 		}
 		const reported = narrowed ? attributed : [...attributed, ...left];
+		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
+		// as the sender sends them.
+		const planned = narrowed
+			? []
+			: left.filter((session) => session.host === null && (session.repositories ?? []).includes(key(repository)));
+		const unplaced =
+			planned.length === 0
+				? new Map<Session, SessionRecord>()
+				: sessionRecords({
+						repository: key(repository),
+						sessions,
+						pins: advised.pins,
+						evidence: exported,
+						pulls: all,
+						waits: [],
+						calls: [],
+						emit: new Set(planned),
+						since,
+					});
+		decisions = decisionRows(
+			await reportedDecisions({
+				client,
+				repository,
+				pulls: all,
+				since,
+				// A session's earlier decisions may concern a PR it no longer works on, so a narrowed report reads every
+				// session on a PR, keeping only the decisions on the PRs it reports.
+				records: new Map([...records, ...unplaced]),
+				only: narrowed ? new Set(byNumber.keys()) : null,
+				unread: unreadDecisions,
+			}),
+			// `pullRows` keeps `all`'s order, so each row is its PR's.
+			new Map(
+				all.flatMap((each, i) =>
+					each.state === "merged" && each.closed !== null
+						? [[each.number, { merged: each.closed, escaped: allRows[i]!.escaped[7] }]]
+						: [],
+				),
+			),
+		);
 		if (!narrowed) {
 			unattributed = { sessions: left.length, ...zero() };
 			for (const session of left) for (const spent of session.models) add(unattributed, spent);
@@ -1511,6 +1623,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		classes: classRows(rows),
 		online: onlineRows(rows),
 		splits: splitRows(rows),
+		decisions,
+		unreadDecisions,
 		breakages,
 		unattributed,
 		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
@@ -1856,6 +1970,40 @@ export function usageLines(report: Usage): string[] {
 						.join(", ") || "nothing"
 				}`,
 			]),
+		);
+	if (report.decisions.length)
+		lines.push(
+			"",
+			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation, and escaped the share of the PRs they were answered on by a merge a week or more ago that a fix opened within 7 days names under ## Caused by:",
+			...table(
+				report.decisions.map((d) => [
+					" ",
+					d.rulesVersion,
+					d.category,
+					d.role,
+					d.harness,
+					d.model,
+					d.effort,
+					d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
+					`${d.asked} asked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
+						d.agreement === null
+							? ""
+							: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
+					}, ${d.otherOption} other option, ${d.override} overridden; median answer ${
+						d.medianAnswerMs === null ? "-" : duration(d.medianAnswerMs)
+					}; escaped ${d.escaped}/${d.judged}${
+						d.escape === null
+							? ""
+							: ` (${Math.round(100 * d.escape.low)}-${Math.round(100 * d.escape.high)}%)`
+					}`,
+				]),
+			),
+		);
+	if (report.unreadDecisions.length)
+		lines.push(
+			"",
+			`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts quest cannot read for decisions, left out above:`,
+			...report.unreadDecisions.map((u) => `  ${u.harness} ${u.session ?? "-"}: ${u.error}`),
 		);
 	if (report.breakages.length)
 		lines.push(

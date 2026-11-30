@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -10,6 +10,7 @@ import type { Risk, Round, Tally } from "../src/cli/review";
 import { classifierSessions, parseReview, reviewSessions } from "../src/cli/review-record";
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../src/cli/breakage";
+import { wilson } from "../src/cli/decisions";
 import {
 	type Pull,
 	type Session,
@@ -1100,6 +1101,144 @@ describe("usage", () => {
 			(s) => s.role === "implementing" && s.model === spent.model && s.effort === (spent.effort ?? "unknown"),
 		)!;
 		expect([row.sessions, row.cost]).toEqual([3, 3 * known.cost]);
+	});
+
+	test("rolls up the decisions each local session asked in the window by rules, category, and asker", async () => {
+		const { root, deps, sessions } = setup();
+		const questions = [
+			{ question: "Which store?", header: "Store", options: [{ label: "R2 (Recommended)" }, { label: "D1" }] },
+		];
+		const ask = (id: string, at: string, answeredAt: string, pick: string) => [
+			{
+				type: "assistant",
+				timestamp: at,
+				message: { content: [{ type: "tool_use", id, name: "AskUserQuestion", input: { questions } }] },
+			},
+			{
+				type: "user",
+				timestamp: answeredAt,
+				cwd: "/w",
+				message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
+				toolUseResult: { questions, answers: { "Which store?": pick } },
+			},
+		];
+		const path = join(tempDir(), `${CLAUDE}.jsonl`);
+		writeFileSync(
+			path,
+			[
+				// Asked before the window, so left out of the report though it keeps its index.
+				...ask("q0", "2026-11-01T10:00:00Z", "2026-11-01T10:01:00Z", "D1"),
+				...ask("q1", "2026-11-06T10:05:00Z", "2026-11-06T10:06:00Z", "R2 (Recommended)"),
+				...ask("q2", "2026-11-06T10:07:00Z", "2026-11-06T10:10:00Z", "D1"),
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n") + "\n",
+		);
+		const local = sessions.map((s) => (s.id === CLAUDE ? { ...s, files: [path] } : s));
+		const report = await usage(root, { since: "2026-11-05" }, deps(local));
+		expect(report.decisions).toEqual([
+			{
+				// No send kept the quest the session ran, so its rules are unknown here.
+				rulesVersion: "unknown",
+				category: "scope",
+				role: "implementing",
+				harness: "claude",
+				model: "claude-opus-5-5",
+				effort: "high",
+				arm: null,
+				cohort: null,
+				asked: 2,
+				pulls: 1,
+				answered: 2,
+				agreed: 1,
+				otherOption: 1,
+				override: 0,
+				agreement: expect.objectContaining({ low: expect.any(Number), high: expect.any(Number) }),
+				medianAnswerMs: 120_000,
+				// #11 names #10 under `## Caused by`, but opened before #10 merged, so it found no escape; #10 counts once
+				// for its two decisions.
+				judged: 1,
+				escaped: 0,
+				escape: wilson(0, 1),
+			},
+		]);
+		expect(usageLines(report).join("\n")).toMatch(
+			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/1 \(0-79%\)/,
+		);
+		// Narrowed, each decision counts on the PR it was answered on.
+		expect((await usage(root, { since: "2026-11-05", pr: 10 }, deps(local))).decisions).toHaveLength(1);
+		expect((await usage(root, { since: "2026-11-05", pr: 11 }, deps(local))).decisions).toEqual([]);
+	});
+
+	test("reports a planning session's decisions before its PR opens, and the sessions it cannot read", async () => {
+		const PLANNER = "55555555-5555-5555-5555-555555555555";
+		const { root, deps, sessions } = setup({
+			sessions: [
+				exported(PLANNER, "claude-opus-5-5", "high", 1, {
+					branches: [{ name: "quest-plan/x", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }],
+				}),
+			],
+		});
+		const questions = [{ question: "Split it?", header: "Split", options: [{ label: "Yes (Recommended)" }] }];
+		const planned = join(tempDir(), `${PLANNER}.jsonl`);
+		writeFileSync(
+			planned,
+			[
+				{
+					type: "user",
+					isMeta: true,
+					timestamp: "2026-11-06T10:04:00Z",
+					cwd: "/w",
+					message: {
+						role: "user",
+						content: [{ type: "text", text: "Base directory for this skill: /s/quest-plan" }],
+					},
+				},
+				{
+					type: "assistant",
+					timestamp: "2026-11-06T10:05:00Z",
+					message: {
+						content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions } }],
+					},
+				},
+				{
+					type: "user",
+					timestamp: "2026-11-06T10:06:00Z",
+					cwd: "/w",
+					message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "ok" }] },
+					toolUseResult: { questions, answers: { "Split it?": "Yes (Recommended)" } },
+				},
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n") + "\n",
+		);
+		const broken = join(tempDir(), `${CLAUDE}.jsonl`);
+		writeFileSync(broken, '{"type":"user","human"\n');
+		const local = sessions.map((s) =>
+			s.id === PLANNER
+				? { ...s, files: [planned] }
+				: s.id === CLAUDE
+					? { ...s, files: [broken] }
+					: s.id === ITERATE && s.host === null
+						? { ...s, skippedLines: 3 }
+						: s,
+		);
+		const report = await usage(root, { since: "2026-11-05" }, deps(local));
+		expect(report.decisions.map((d) => [d.category, d.role, d.asked, d.pulls, d.agreed])).toEqual([
+			["plan", "planning", 1, 0, 1],
+		]);
+		expect(report.unreadDecisions).toEqual(
+			expect.arrayContaining([
+				{ harness: "claude", session: CLAUDE, error: expect.stringContaining("not JSON") },
+				{ harness: "codex", session: ITERATE, error: "token-max could not read 3 of its lines" },
+			]),
+		);
+		expect(usageLines(report).join("\n")).toContain(
+			`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts`,
+		);
+		// Narrowed to a PR, a session on no PR is not reported.
+		const narrowed = await usage(root, { since: "2026-11-05", pr: 10 }, deps(local));
+		expect(narrowed.decisions).toEqual([]);
 	});
 
 	test("sums each local session's time split per PR and per role, with its notes and check", async () => {

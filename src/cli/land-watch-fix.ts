@@ -538,9 +538,15 @@ async function take(
 			...(conflict ? {} : { runs: removal.jobs.map((item) => item.url) }),
 		};
 		const name = `job-${basename(checkout)}`;
-		await launch(join(state, `watch-${name}.json`), job, context.fixer, log, [number], {
-			[EFFORT_VARIABLE]: context.effort,
-		});
+		await launch(
+			join(state, `watch-${name}.json`),
+			job,
+			"the fixer wrapper",
+			[context.fixer, log, String(number)],
+			{
+				env: { [EFFORT_VARIABLE]: context.effort },
+			},
+		);
 		mark(`fixer watch-${name}.json`);
 		return `fixing ${number}`;
 	} catch (error) {

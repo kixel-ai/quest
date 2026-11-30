@@ -1,5 +1,5 @@
-// `quest pr list`: each open PR's changed paths, read from a fake Kixel Quest that never lets a request reach GitHub,
-// from GitHub's GraphQL and REST answers, and the wire they travel in.
+// `quest pr list`: each open PR's changed paths, read through a fake Kixel Quest, from GitHub's GraphQL and REST
+// answers, and the wire they travel in.
 import { execFileSync } from "node:child_process";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -8,7 +8,7 @@ import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "
 import { type Output, main } from "../src/cli/main";
 import type { GitHub } from "../src/github/client";
 import { openPullFiles } from "../src/github/files";
-import { Tree, tempDir, template } from "./fixture";
+import { tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -33,64 +33,27 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 	return { code, stdout, stderr };
 }
 
-/** A bare repository with a default branch, which a checkout reads from the Kixel Quest URL it routes there. */
-const hostedBare = template((dir) => {
-	execFileSync("git", ["clone", "-q", "--bare", Tree.committed().path, "."], { cwd: dir, stdio: "ignore" });
-});
-
-/** A checkout whose origin is `url`, fetched from `bare` when given, as Kixel Quest's repository is. */
-function checkout(url: string, bare?: string): string {
+/** A checkout whose origin is `url`. */
+function checkout(url: string): string {
 	const work = tempDir();
 	const run = (...args: string[]) => execFileSync("git", args, { cwd: work, stdio: "ignore" });
 	run("init", "-q");
 	run("remote", "add", "origin", url);
-	if (bare) run("config", `url.${bare}.insteadOf`, url);
 	return work;
 }
 
-describe("quest pr list on a repository Kixel Quest hosts", () => {
-	test("prints a file line per path of each open PR, and --json every PR", async () => {
-		const work = checkout(`${KIXEL}/example/project.git`, hostedBare());
-		const one = kixel.add({ branch: "quest/m0/one", files: ["quest/m0/one.md", "src/a file.ts"] });
-		kixel.add({ branch: "closed", state: "closed", files: ["src/closed.ts"] });
-		const empty = kixel.add({ branch: "empty" });
-		const two = kixel.add({ branch: "two", files: ["src/b.ts"] });
-
-		const plain = await cli("--root", work, "pr", "list");
-		expect(plain).toEqual({
-			code: 0,
-			stdout: [
-				`file ${kixel.url(one.number)} quest/m0/one.md`,
-				`file ${kixel.url(one.number)} src/a file.ts`,
-				`file ${kixel.url(two.number)} src/b.ts`,
-				"",
-			].join("\n"),
-			stderr: "",
-		});
-
-		const json = await cli("--root", work, "pr", "list", "--json");
-		expect(JSON.parse(json.stdout)).toEqual([
-			{ number: one.number, url: kixel.url(one.number), files: ["quest/m0/one.md", "src/a file.ts"] },
-			{ number: empty.number, url: kixel.url(empty.number), files: [] },
-			{ number: two.number, url: kixel.url(two.number), files: ["src/b.ts"] },
-		]);
-		expect(kixel.calls.map(({ call }) => call)).toEqual(["files", "files"]);
-	});
-
-	test("a failure fails the command, and nothing reaches GitHub", async () => {
-		const work = checkout(`${KIXEL}/example/project.git`, hostedBare());
-		kixel.fail = { status: 503, error: "down", call: "files" };
-		expect(await cli("--root", work, "pr", "list")).toEqual({
-			code: 1,
-			stdout: "",
-			stderr: `quest: Kixel Quest (${KIXEL}) failed POST /forge/files: HTTP 503, down\n`,
-		});
-	});
-
-	test("outside a checkout, or with an origin on neither forge, fails", async () => {
+describe("quest pr list off GitHub", () => {
+	test("outside a checkout, or with an origin on another forge, Kixel Quest's included, fails", async () => {
 		expect((await cli("--root", tempDir(), "pr", "list")).code).toBe(1);
-		const elsewhere = checkout("https://example.com/example/project.git");
-		expect((await cli("--root", elsewhere, "pr", "list")).stderr).toContain("neither a github.com repository");
+		for (const url of ["https://example.com/example/project.git", `${KIXEL}/example/project.git`]) {
+			const elsewhere = checkout(url);
+			expect(await cli("--root", elsewhere, "pr", "list")).toEqual({
+				code: 2,
+				stdout: "",
+				stderr: "quest: origin does not name a github.com repository\n",
+			});
+		}
+		expect(kixel.requests).toEqual([]);
 	});
 });
 

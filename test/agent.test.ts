@@ -10,13 +10,14 @@ import {
 	renameSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../src/cli/admission";
-import { boundedLines, spawnDirectory, strippedEnvironment } from "../src/cli/agent";
+import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../src/cli/agent";
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../src/cli/program";
 import { type Output, main } from "../src/cli/main";
 import { tempDir } from "./fixture";
@@ -28,12 +29,22 @@ import { mocked, stubEnv, unstubAllEnvs, waitFor } from "./stubs";
 // The process-ownership backend the registry uses on this host, whose methods the managed tests replace.
 const hostScopes: Scopes = process.platform === "darwin" ? TrackedScopes.prototype : systemdScopes;
 
-// Launches here are admitted at once, whatever the host running the tests carries.
+// Launches here are admitted at once, whatever the host running the tests carries, and run their turn in this
+// process, so the backends a test replaces apply to it; one test runs the real detached process.
+const turns: Promise<unknown>[] = [];
 beforeEach(() => {
 	vi.spyOn(admission, "admit").mockResolvedValue();
+	// The suite itself runs inside a quest gate.
+	vi.spyOn(runner, "enclosed").mockReturnValue(false);
+	vi.spyOn(runner, "detach").mockImplementation((run, deps) => {
+		turns.push(runTurn(run, deps).catch(() => {}));
+		return process.pid;
+	});
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// A turn a test left behind, as one whose start reported it lost, ends before the next test.
+	await Promise.all(turns.splice(0));
 	unstubAllEnvs();
 	vi.restoreAllMocks();
 });
@@ -243,6 +254,18 @@ async function quest(...args: string[]): Promise<{ code: number; stdout: string;
 	return { code, stdout, stderr };
 }
 
+/**
+ * Start or resume a turn as `quest(...args)` does, then wait for it, returning the wait's result; a launch that
+ * ends before its session is known returns its own.
+ */
+async function turn(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const started = await quest(...args);
+	if (started.code !== 0) return started;
+	const worktree = args.at(args.includes("resume") ? -3 : -2)!;
+	expect(started.stdout).toMatch(/^queued; `quest agent wait .+` reports its session and outcome\n$/);
+	return quest("agent", "wait", worktree);
+}
+
 const launch = (harness: string) => [
 	"--harness",
 	harness,
@@ -309,14 +332,14 @@ test("on Windows, the agent environment drops credentials whatever their case", 
 
 test("start refuses max effort before launching anything", async () => {
 	const args = launch("claude").map((arg) => (arg === "high" ? "max" : arg));
-	const result = await quest("agent", "start", ...args, ".", "go");
+	const result = await turn("agent", "start", ...args, ".", "go");
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("max is never run");
 });
 
 test("start runs claude with every launch setting on its own login", async () => {
 	const s = setup();
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "/quest-start quest/m0/a.md");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "/quest-start quest/m0/a.md");
 	expect(result.code).toBe(0);
 	const [call] = s.calls();
 	const argv = call.argv as string[];
@@ -351,32 +374,6 @@ test("start runs claude with every launch setting on its own login", async () =>
 	expect(result.stdout).toBe(`session ${session}\noutcome finished\n\ndone\n`);
 });
 
-test("an advisor reaches claude with the variable that turns its tool on, and codex refuses one", async () => {
-	const s = setup();
-	const advised = [...launch("claude"), "--advisor", "claude-fable-5-2"];
-	expect((await quest("agent", "start", ...advised, s.worktree, "go")).code).toBe(0);
-	const [call] = s.calls();
-	const argv = call.argv as string[];
-	expect(argv.slice(argv.indexOf("--settings") + 2, argv.indexOf("--session-id"))).toEqual([
-		"--advisor",
-		"claude-fable-5-2",
-	]);
-	expect(call.env).toMatchObject({ CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL: "1" });
-	// A resume keeps the advisor too, as the iterate that resumes it passes the same options.
-	const session = argv[argv.indexOf("--session-id") + 1]!;
-	expect((await quest("agent", "resume", ...advised, s.worktree, session, "next")).code).toBe(0);
-	const resumed = s.calls()[1]!.argv as string[];
-	expect(resumed.slice(resumed.indexOf("--advisor"), resumed.indexOf("--advisor") + 2)).toEqual([
-		"--advisor",
-		"claude-fable-5-2",
-	]);
-	// Codex has no advisor tool, so it refuses before launching anything.
-	const codex = await quest("agent", "start", ...launch("codex"), "--advisor", "claude-opus-5-5", s.worktree, "go");
-	expect(codex.code).toBe(2);
-	expect(codex.stderr).toContain("--advisor runs only on claude, not codex");
-	expect(s.calls()).toHaveLength(2);
-});
-
 test("a launch that died leaves no record that blocks the next launch", async () => {
 	const s = setup();
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
@@ -389,14 +386,14 @@ test("a launch that died leaves no record that blocks the next launch", async ()
 		join(records, `${worktree}.stale.json`),
 		JSON.stringify({ pid: dead, child: dead, worktree: s.worktree }),
 	);
-	expect((await quest("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
 	expect(readdirSync(records)).toEqual([]);
 });
 
 test("an account at its usage limit exits 3, and the session resumes once it resets", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "limited");
-	const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const started = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(started.code).toBe(3);
 	const session = /^session (\S+)$/m.exec(started.stdout)![1];
 	expect(started.stdout).toBe(
@@ -404,7 +401,7 @@ test("an account at its usage limit exits 3, and the session resumes once it res
 	);
 
 	stubEnv("FAKE_MODE", "");
-	const resumed = await quest("agent", "resume", ...launch("claude"), s.worktree, session, "continue");
+	const resumed = await turn("agent", "resume", ...launch("claude"), s.worktree, session, "continue");
 	expect(resumed.code).toBe(0);
 	const call = s.calls()[1];
 	expect(call.argv).toContain("--resume");
@@ -426,7 +423,7 @@ test("a launch waits for admission before it claims the worktree", async () => {
 		expect(readdirSync(join(state, readdirSync(state)[0], "agents"))).toEqual([]);
 		deps.notice("waiting for free memory before starting an agent");
 	});
-	const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const started = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(started).toMatchObject({
 		code: 0,
 		stderr: "quest: waiting for free memory before starting an agent\n",
@@ -443,7 +440,7 @@ test("agent admit exits 0 once admitted", async () => {
 test("a spent free usage allowance exits 3 as limited", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "free-limited");
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(3);
 	expect(result.stdout).toMatch(/^session \S+\noutcome limited\n\nFree usage exceeded\n$/);
 });
@@ -451,7 +448,7 @@ test("a spent free usage allowance exits 3 as limited", async () => {
 test("a logged-out claude exits 4 and names its login command", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "logged-out");
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(4);
 	expect(result.stdout).toMatch(/^session \S+\noutcome logged-out\n\nNot logged in · Please run \/login\n$/);
 	expect(result.stderr).toBe("quest: claude is logged out; run `claude auth login`\n");
@@ -459,7 +456,7 @@ test("a logged-out claude exits 4 and names its login command", async () => {
 
 posix("codex runs on its own login and reports its thread, last message, limit, and logout", async () => {
 	const s = await managed();
-	const started = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const started = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(started).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
 	expect(s.calls()[0].argv).toEqual([
 		"exec",
@@ -479,13 +476,13 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 		QUEST_WORKTREE_HOME: process.env.QUEST_WORKTREE_HOME,
 	});
 
-	const resumed = await quest("agent", "resume", ...launch("codex"), s.worktree, "thread-1", "answer");
+	const resumed = await turn("agent", "resume", ...launch("codex"), s.worktree, "thread-1", "answer");
 	expect(resumed.code).toBe(0);
 	expect((s.calls()[1].argv as string[]).slice(0, 3)).toEqual(["exec", "resume", "--json"]);
 	expect((s.calls()[1].argv as string[]).slice(-2)).toEqual(["thread-1", "-"]);
 
 	stubEnv("FAKE_MODE", "limited");
-	const limited = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const limited = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(limited).toEqual({
 		code: 3,
 		stdout: "session thread-1\noutcome limited\n\nYou've hit your usage limit. Try again at 3:15 PM.\n",
@@ -493,7 +490,7 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 	});
 
 	stubEnv("FAKE_MODE", "logged-out");
-	const loggedOut = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const loggedOut = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(loggedOut.code).toBe(4);
 	expect(loggedOut.stdout).toContain("outcome logged-out\n");
 	expect(loggedOut.stderr).toBe("quest: codex is logged out; run `codex login`\n");
@@ -502,7 +499,7 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 test("stop ends a live agent, which reports it as stopped", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "sleep");
-	const running = quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const running = turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	const records = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "agents");
 	await waitFor(() => {
 		expect(readdirSync(records)).toHaveLength(1);
@@ -510,7 +507,7 @@ test("stop ends a live agent, which reports it as stopped", async () => {
 	});
 
 	// A second agent in the same worktree is refused while the first runs.
-	const second = await quest("agent", "start", ...launch("claude"), s.worktree, "again");
+	const second = await turn("agent", "start", ...launch("claude"), s.worktree, "again");
 	expect(second.code).toBe(1);
 	expect(second.stderr).toContain("an agent is already running");
 
@@ -530,7 +527,7 @@ test("stop ends a live agent, which reports it as stopped", async () => {
 test("stop --all ends every agent in the repository and deletes the spawn's state", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "sleep");
-	const running = quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const running = turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
 	await waitFor(() => expect(s.calls()).toHaveLength(1));
 	const stopped = await quest("--root", s.worktree, "agent", "stop", "--all");
@@ -551,8 +548,8 @@ test("stop --all ends every agent in the repository and deletes the spawn's stat
 test("concurrent launches in one worktree run only one agent", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "sleep");
-	const first = quest("agent", "start", ...launch("claude"), s.worktree, "one");
-	const second = quest("agent", "start", ...launch("claude"), s.worktree, "two");
+	const first = turn("agent", "start", ...launch("claude"), s.worktree, "one");
+	const second = turn("agent", "start", ...launch("claude"), s.worktree, "two");
 	// The refused launch returns first; the other runs until stopped.
 	const refused = await Promise.race([first, second]);
 	expect(refused.code).toBe(1);
@@ -564,10 +561,121 @@ test("concurrent launches in one worktree run only one agent", async () => {
 	expect(s.calls().filter((call) => "argv" in call)).toHaveLength(1);
 });
 
+test("wait reports a worktree's last turn again until the next launch there replaces it", async () => {
+	const s = setup();
+	const none = await quest("agent", "wait", s.worktree);
+	expect(none.code).toBe(1);
+	expect(none.stderr).toContain("no agent has run in");
+
+	const finished = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	expect(finished.code).toBe(0);
+	expect(await quest("agent", "wait", s.worktree)).toEqual(finished);
+
+	stubEnv("FAKE_MODE", "limited");
+	const limited = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	expect(limited.code).toBe(3);
+	expect(await quest("agent", "wait", s.worktree)).toEqual(limited);
+	const runs = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "runs");
+	// The previous turn stays retired, for a wait still following it; the one before is gone.
+	expect(readdirSync(runs).map((name) => name.endsWith(".retired"))).toEqual(expect.arrayContaining([true, false]));
+	expect(readdirSync(runs)).toHaveLength(2);
+});
+
+test("stop ends a turn still queued for admission, and wait reports it stopped", async () => {
+	const s = setup();
+	vi.spyOn(admission, "admit").mockImplementation(
+		(_deps, signal) =>
+			new Promise((_resolve, reject) => {
+				signal.addEventListener("abort", () => reject(signal.reason));
+			}),
+	);
+	const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	expect(started.code).toBe(0);
+	const waiting = quest("agent", "wait", s.worktree);
+	expect(await quest("agent", "stop", s.worktree)).toEqual({
+		code: 0,
+		stdout: `stopped ${realpathSync(s.worktree)} before it started\n`,
+		stderr: "",
+	});
+	// Reported as a stopped agent is, not as an interrupt.
+	const waited = await waiting;
+	expect(waited.code).toBe(1);
+	expect(waited.stdout).toBe("outcome stopped\n");
+	expect(s.calls()).toEqual([]);
+});
+
+test("a wait follows its turn after the next launch retires it", async () => {
+	const s = setup();
+	stubEnv("FAKE_MODE", "sleep");
+	expect((await quest("agent", "start", ...launch("claude"), s.worktree, "one")).code).toBe(0);
+	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	const first = quest("agent", "wait", s.worktree);
+	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
+	stubEnv("FAKE_MODE", "");
+	const second = await turn("agent", "start", ...launch("claude"), s.worktree, "two");
+	expect(second.stdout).toMatch(/outcome finished\n/);
+	expect((await first).stdout).toMatch(/outcome stopped\n$/);
+});
+
+test("a run whose process died, its pid since reused, holds nothing", async () => {
+	const s = setup();
+	const runs = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "runs");
+	const worktree = createHash("sha256").update(realpathSync(s.worktree)).digest("hex").slice(0, 16);
+	const run = join(runs, `${worktree}.stale`);
+	mkdirSync(run, { recursive: true });
+	// A live pid, but not the process that started the run.
+	writeFileSync(join(run, "runner"), JSON.stringify({ pid: process.pid, start: "another process" }));
+	writeFileSync(join(run, "turn.json"), JSON.stringify({ at: 0 }));
+	const waited = await quest("agent", "wait", s.worktree);
+	expect(waited.code).toBe(1);
+	expect(waited.stderr).toContain("exited without reporting");
+	// Where the host reports no start time, a runner whose heartbeat went stale holds nothing either.
+	writeFileSync(join(run, "runner"), JSON.stringify({ pid: process.pid }));
+	const stale = new Date(Date.now() - 10 * 60_000);
+	utimesSync(join(run, "runner"), stale, stale);
+	expect((await quest("agent", "wait", s.worktree)).stderr).toContain("exited without reporting");
+	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+});
+
+test("start refuses inside a quest gate, which would end the detached run with it", async () => {
+	const s = setup();
+	mocked(runner.enclosed).mockRestore();
+	stubEnv("QUEST_GATE_ADMITTED", "1");
+	const refused = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	expect(refused.code).toBe(2);
+	expect(refused.stderr).toContain("start it outside them");
+	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
+});
+
+posix("the detached run is quest's own command in a process group of its own, its stderr kept", async () => {
+	const s = setup();
+	mocked(runner.detach).mockRestore();
+	const run = join(s.runtime, "run");
+	mkdirSync(run);
+	// Stands in for quest's entry script, as a bundle or source file runs under Bun.
+	const script = join(s.runtime, "entry.js");
+	writeFileSync(
+		script,
+		`const { pid } = process; require("node:fs").writeFileSync(${JSON.stringify(join(run, "argv"))}, JSON.stringify(process.argv.slice(2))); console.error("crashed"); require("node:fs").writeFileSync(${JSON.stringify(join(run, "group"))}, require("node:child_process").execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim());`,
+	);
+	const pid = runner.detach(run, {
+		env: process.env,
+		base: s.runtime,
+		stdout: () => {},
+		stderr: () => {},
+		admit: async () => {},
+		entry: [script, process.execPath],
+	});
+	await waitFor(() => expect(existsSync(join(run, "group"))).toBe(true));
+	expect(JSON.parse(readFileSync(join(run, "argv"), "utf8"))).toEqual(["agent", "run", run]);
+	expect(readFileSync(join(run, "group"), "utf8")).toBe(String(pid));
+	await waitFor(() => expect(readFileSync(join(run, "err"), "utf8")).toBe("crashed\n"));
+});
+
 test("a finished turn whose reply mentions a usage limit is not limited", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "limit-reply");
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain("outcome finished\n");
 });
@@ -575,14 +683,14 @@ test("a finished turn whose reply mentions a usage limit is not limited", async 
 posix("a retried codex stream error does not fail a completed turn", async () => {
 	const s = await managed();
 	stubEnv("FAKE_MODE", "reconnect");
-	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
 });
 
 test("an agent that prints no result fails, showing its stderr and the end of its output", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "noisy");
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(1);
 	expect(result.stdout).toMatch(/^session \S+\noutcome failed\n$/);
 	expect(result.stderr).toBe("warning\nquest: claude printed no result; its output ended with:\nnot json\n\n");
@@ -590,7 +698,7 @@ test("an agent that prints no result fails, showing its stderr and the end of it
 
 test("a prompt starting with a dash is the prompt, not an option", async () => {
 	const s = setup();
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "- A: yes");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "- A: yes");
 	expect(result.code).toBe(0);
 	expect(s.calls()[0].stdin).toBe("- A: yes");
 });
@@ -600,7 +708,7 @@ test("a launch refuses while stop --all is ending the spawn", async () => {
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
 	// A live `stop --all` marks the spawn before listing its records.
 	writeFileSync(join(dir, "ending"), String(process.pid));
-	const refused = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const refused = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(refused.code).toBe(1);
 	expect(refused.stderr).toContain("the spawn is ending");
 	expect(s.calls()).toEqual([]);
@@ -608,19 +716,19 @@ test("a launch refuses while stop --all is ending the spawn", async () => {
 
 	// A mark left by a `stop --all` that died does not block the next spawn.
 	writeFileSync(join(dir, "ending"), String(spawnSync(process.execPath, ["-e", ""]).pid));
-	expect((await quest("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
 });
 
 posix("an agent whose record is lost is killed rather than left running untracked", async () => {
 	const s = await managed();
 	stubEnv("FAKE_MODE", "late-thread");
-	const running = quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	await waitFor(() => expect(s.calls()).toHaveLength(1));
 	// The state disappears before the agent announces its thread.
 	rmSync(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), { recursive: true, force: true });
 	const result = await running;
 	expect(result.code).toBe(1);
-	expect(result.stderr).toContain("ENOENT");
+	expect(result.stderr).toContain("the turn's record was deleted");
 });
 
 posix("every command refuses a state directory that is a symlink", async () => {
@@ -658,7 +766,7 @@ test("the agent CLI is found on PATH, never in the worktree it runs in", async (
 	const planted = join(s.worktree, "planted.log");
 	fake(s.worktree, "claude", `require("node:fs").writeFileSync(${JSON.stringify(planted)}, "ran");`);
 	stubEnv("PATH", `.${delimiter}${process.env.PATH}`);
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
 	expect(existsSync(planted)).toBe(false);
 	expect(s.calls()).toHaveLength(1);
@@ -668,7 +776,7 @@ test("a missing agent CLI fails before any agent state is written", async () => 
 	const s = setup();
 	const admit = vi.spyOn(admission, "admit");
 	stubEnv("PATH", join(s.runtime, "empty"));
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("claude is not installed");
 	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
@@ -689,7 +797,7 @@ posix("a launcher replaced during the admission wait runs as the new target", as
 		renameSync(join(bin, "claude-next"), join(bin, "claude"));
 		rmSync(v1);
 	});
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("v2");
 });
@@ -700,7 +808,7 @@ test("launch settings reach the agent unchanged, whatever characters they hold",
 	const model = 'a&b|c<d>e^f "g" (h) !i! \\"j\\ k,l;m=n [o]';
 	const args = launch("claude");
 	args[args.indexOf("--model") + 1] = model;
-	const result = await quest("agent", "start", ...args, s.worktree, "go");
+	const result = await turn("agent", "start", ...args, s.worktree, "go");
 	expect(result.code).toBe(0);
 	const argv = s.calls()[0].argv as string[];
 	expect(argv[argv.indexOf("--model") + 1]).toBe(model);
@@ -718,7 +826,7 @@ test.if(windows)("a batch shim's own program search never reaches the worktree",
 	writeFileSync(join(s.worktree, "interpreter.cmd"), `@echo ran> "${planted}"\r\n`);
 	// PATH names the worktree relatively, too.
 	stubEnv("PATH", `.${delimiter}${shim}${delimiter}${process.env.PATH}`);
-	const result = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	expect(result.code).toBe(0);
 	expect(existsSync(planted)).toBe(false);
 	expect(s.calls()).toHaveLength(1);
@@ -782,7 +890,7 @@ for (const mode of ["finished", "decision", "crash"]) {
 		writeFileSync(join(s.worktree, "cache", "build"), "scratch");
 		writeFileSync(join(s.worktree, "source"), "local source survives");
 		writeFileSync(join(s.worktree, "untracked"), "new source survives");
-		const run = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+		const run = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 		expect(run.code).toBe(mode === "crash" ? 1 : 0);
 		if (mode === "decision") expect(run.stdout).toContain("Which option?");
 		expect(s.worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
@@ -796,7 +904,7 @@ for (const mode of ["finished", "decision", "crash"]) {
 			return runScope(...args);
 		});
 		stubEnv("FAKE_MODE", "finished");
-		const resumed = await quest("agent", "resume", ...launch("codex"), s.worktree, "thread-1", "answer");
+		const resumed = await turn("agent", "resume", ...launch("codex"), s.worktree, "thread-1", "answer");
 		expect(resumed.code).toBe(0);
 		expect(s.worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
 		expect(s.calls()[1].stdin).toBe("answer");
@@ -807,7 +915,7 @@ posix("Codex refuses an unmanaged checkout before writing agent state", async ()
 	const s = setup();
 	stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
 	vi.spyOn(hostScopes, "check").mockImplementation(() => {});
-	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("registered Quest checkout");
 	expect(s.calls()).toEqual([]);
@@ -819,7 +927,7 @@ posix("Codex refuses unsupported supervision before writing agent state", async 
 	mocked(hostScopes.check).mockImplementation(() => {
 		throw new Error("unsupported host");
 	});
-	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("unsupported host");
 	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
@@ -830,7 +938,7 @@ posix("Codex rejects a registered path whose Git ownership was replaced before i
 	const s = await managed();
 	rmSync(join(s.worktree, ".git"));
 	execFileSync("git", ["-C", s.worktree, "init", "-q"]);
-	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("checkout ownership/lock changed");
 	expect(s.calls()).toEqual([]);
@@ -841,7 +949,7 @@ posix("a Codex release failure is reported instead of a finished outcome", async
 	mkdirSync(join(s.worktree, "cache"));
 	writeFileSync(join(s.worktree, "cache", "tracked"), "keep");
 	execFileSync("git", ["-C", s.worktree, "add", "-f", "cache/tracked"]);
-	const result = await quest("agent", "start", ...launch("codex"), s.worktree, "go");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("release failed");
 	expect(result.stdout).not.toContain("outcome finished");

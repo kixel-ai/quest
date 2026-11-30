@@ -12,7 +12,7 @@ Each round (at start and when an agent reports): queue all non-decision PR work,
 
 - Run `quest unblocked --unclaimed --json` (list stale claims from stderr in the summary; ask once per contributor it groups whether to take over the quests it lists, naming their PRs, an answer that also settles those PRs' takeover offers; a takeover of a draft they still hold first adds `## Waiting` with the takeover decision to its body, so `quest iterate` can take it) and fetch open PRs with changed files once to skip already-implemented quests (name file-overlapping PRs by URL in briefs).
 - Queue every well-planned, non-conflicting ready quest without asking, in the argument's order, else `quest unblocked` order (check outside waits first); skip dubious quests and list them in the summary recommending `/quest-plan` or deletion.
-- Dispatch `/quest-start` on the first runnable entry in each quest's `models`; pass `arm`, `cohort`, and `advisor` (so the agent appends them to `Implementer:`) only when running the first entry (`models[0]`), never on fallback writers. Fall through only if a CLI is missing/logged-out/unsupported before work beyond the claim is pushed; keep worktree/session to wait out usage limits. If all writers fail with no work beyond the claim pushed or in its checkout, run `quest start --release <quest>` from that checkout; report outages once (noting `explore` skips).
+- Dispatch `/quest-start` on the first runnable entry in each quest's `models`; pass `arm` and `cohort` (so the agent appends them to `Implementer:`) only when running the first entry (`models[0]`), never on fallback writers. Fall through only if a CLI is missing/logged-out/unsupported before work beyond the claim is pushed; keep worktree/session to wait out usage limits. If all writers fail with no work beyond the claim pushed or in its checkout, run `quest start --release <quest>` from that checkout; report outages once (noting `explore` skips).
 
 ## Pull requests
 
@@ -38,6 +38,6 @@ Each round (at start and when an agent reports): queue all non-decision PR work,
 
 ## Loop
 
-- Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, block with `quest wait` only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
+- Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, wait with `quest wait`, as context directs, only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
 - Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then `/quest-plan` unowned follow-ups (including cross-repo follow-ups from this run's picks) and write the final summary (plan PRs, settled/remaining waits with options + recommendations).
 - Extra controls: `"decisions"` (batch-ask all pending questions now, then continue) and `"finish up"` (run `/quest-finish`).

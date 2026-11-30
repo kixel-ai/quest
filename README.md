@@ -132,7 +132,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"arm":"B","cohort":"advisor-2026-11","models":[{"harness":"claude","model":"claude-sonnet-5-5","effort":"high","advisor":"claude-opus-5-5"},{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -693,7 +693,6 @@ Upload this host's agent transcripts with its session records? A transcript hold
 Open https://kixel.quest/login, sign in with GitHub, and enter the code BCDF-GHJK.
 Waiting for its approval; the code expires in 10 minutes.
 signed in to https://kixel.quest as workstation; transcript uploads declined
-signed git in to https://kixel.quest's repositories: credential.https://kixel.quest/.helper = "", credential.https://kixel.quest/.helper = !quest git-credential
 ```
 
 Kixel Quest issues the host a token named after its hostname, which `quest`
@@ -709,25 +708,9 @@ Signing in again and answering no stops uploads, and so does Kixel Quest
 answering 403, as after turning transcripts off on its Tokens page, until the
 next `quest login`.
 Signing in again replaces the host's token.
-`quest login` also signs git in to the repositories Kixel Quest hosts, as
-`gh auth setup-git` does for GitHub: it writes two `credential.<url>/.helper`
-entries to the global git config for that Kixel Quest's URL alone, an empty one
-that masks any helper listed before it for that URL, such as `osxkeychain`,
-without deleting it, then `!quest git-credential`. That hidden command answers
-git with user `quest` and the token in `login.json`, read on every call, so
-signing in again rotates it; without a token it names `quest login` and git
-fails. Git finds `quest` on `PATH`, so an upgrade keeps working. A helper
-listed after quest's, such as a global `credential.helper` defined later in the
-file, still runs and may store the token. A global git config quest cannot
-write, such as one home-manager manages, fails the command naming both entries,
-to declare there instead; one that already holds just them is left alone.
-Git matches `<url>/` to the same remotes as `<url>`, but as a key of quest's
-own, so a helper the person lists under `<url>` is never moved or removed.
 `quest logout` revokes the token at Kixel Quest, so it stops working at once,
-then removes those two entries, failing on a config it cannot write while they
-are there, then the token from the host; a refused revoke fails it and keeps the
-token and the entries, so running it again retries. `QUEST_KIXEL_URL` must be a bare origin,
-since git's credential requests name only the protocol and host. A
+then removes it from the host; a refused revoke fails it and keeps the token,
+so running it again retries. An earlier `quest login` also wrote git credential entries for the Kixel Quest URL; `git config --global --unset-all credential.https://kixel.quest/.helper` removes them (for another `QUEST_KIXEL_URL`, use the origin you signed in to). `QUEST_KIXEL_URL` must be a bare origin. A
 `records.json` beside it, where earlier versions read a pasted token, is moved
 into `login.json` on the first read, uploading no transcripts.
 
@@ -767,26 +750,11 @@ status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
 `{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it.
 
-### Work on a repository Kixel Quest hosts
+### Work on pull requests with `quest pr`
 
-A repository can move off GitHub with Kixel Quest as its whole forge. Its
-remote is then a Kixel Quest URL, `https://kixel.quest/<owner>/<repo>.git`,
-and its PRs are `https://kixel.quest/<owner>/<repo>/pull/<number>`; that alone
-tells `quest` the repository lives there, so every read and write goes to
-Kixel Quest, with the token `quest login` stored for it, and never to GitHub;
-without one, they fail naming `quest login`. Git's own `clone`, `fetch`, and
-`push` there use the same token through the credential helper `quest login`
-configures.
-`QUEST_FORGE=github` cannot reach such a repository, and a failure there names
-no override. `quest start` claims with a draft PR there, `quest iterate`,
-`ready`, and `release` take and give back holds that Kixel Quest records rather
-than labels, and `quest merge --land <sha>` records a pick of that head, which
-Kixel Quest's queue lands by fast-forwarding the base and drops once the head
-moves, so it takes no `--squash`, `--rebase`, or `--direct`. `quest review`
-records its rounds in the PR body there too.
-
-Where `gh` cannot reach, `quest pr` reads, opens, edits, and comments on PRs
-and resolves review threads, with `gh pr`'s flags; it works on GitHub too.
+`quest pr` reads, opens, edits, and comments on PRs and resolves review
+threads, with `gh pr`'s flags. It takes a GitHub PR URL or a PR number in
+`origin`, which must be on GitHub, and writes to GitHub as `gh` does.
 `quest pr view` prints a PR's body, comments, reviews, and every review thread
 with its comments, read from the forge itself rather than an index:
 
@@ -806,15 +774,9 @@ changes, so a search for a path names the PRs changing it, and `--json` prints
 at 100. It fails on a PR of 3,000 files or more, GitHub's REST limit, rather
 than print a possibly incomplete list.
 
-Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`. The
-writes are `POST /forge/<write>`, beside the reads: `open`, `close`,
-`edit`, `comment`, `resolve`, `hold`, `ready`, `release`, and `pick`, each
-answering `{"value", "asOf"}` with `asOf` null. A 409 with `{"error"}` refuses
-the write as things stand, such as a PR another session holds, a second open
-PR on a claimed quest branch, or a pick of a head that moved, and `quest`
-reports it as a refusal; a 400 refuses a malformed argument as a usage error.
+Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types and
-parsers, and the CLI's `GitHubWrites` makes the same writes to GitHub.
+parsers, and the CLI's `GitHubWrites` implements it on GitHub.
 
 ## Own a pull request
 
@@ -909,12 +871,10 @@ GitHub keeps auto-merge across a writer's push, so disable it before pushing
 to the PR; `quest status` and `quest wait` report a head that moved since.
 The commands accept the same PR argument and authentication as
 `quest wait`, and exit 0 when done, 3 when refused, 2 for invalid arguments,
-and 1 for other failures. On a repository
-[Kixel Quest hosts](#work-on-a-repository-kixel-quest-hosts), they write there
-instead.
+and 1 for other failures.
 
 This repository lands through GitHub's merge queue. Its required `Queue` check
-passes a merge group only when the group's build, `just check` and `just test`
+passes a merge group only when the group's build, `just gate`
 on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
 re-enqueues healthy heads at the back of the queue.
 
@@ -1309,7 +1269,7 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
 1. It reads the target's `flake.lock` on its default branch for the one root
    input that locks the watched repository on GitHub; a target already at the
    release's commit gets nothing, and an open bump PR there is closed.
-2. In a fresh shallow checkout, which it refuses when a tracked symlink leaves
+2. In a fresh checkout of the base, which it refuses when a tracked symlink leaves
    the checkout or dangles, since the tools write through symlinks, it drops a
    revision or tag from that input's URL in
    `flake.nix`, so `flake.lock` alone pins it from then on and a later
@@ -1323,18 +1283,38 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    base, so the branch never rewinds; any other `quest-bump` branch, left by a
    merged or closed PR, is replaced. Auto-merge on the open PR is disarmed
    before the push. The PR body links the comparison and says it lands with
-   no review, since a pin bump changes no repository code and the target's CI is
-   the gate. Its title and body name the release.
+   no review, since a pin bump changes no repository code and the target's gate,
+   its CI or its landed pre-push hook, checks it. Its title and body name the release.
 5. Findings `quest check --fix` cannot resolve leave the PR a draft with a
    `## Waiting` item quoting them. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
    auto-merge. A base that requires no check would merge at once, so there the
-   bump first waits for every check and workflow run on its head to pass, and
-   for every other app's check suite that ran a check to complete, then merges
-   directly
+   bump waits a minute after its push, then for every check and
+   workflow run on its head to pass, and for every other app's check suite that
+   ran a check to complete, then merges directly
    when the repository has no auto-merge, as on a private repository on GitHub
    Free, whose rules GitHub does not serve. A failed check, or a landing
    `quest merge` refuses, is commented on and left for a maintainer.
+6. With `--gate <launcher>`, such an ungated bump also runs the target's landed
+   pre-push hook, `.githooks/pre-push` on its default branch, on the bump head,
+   since a repository between dropping pull-request CI and its merge queue
+   going live reports no checks for the bump to wait for. The watcher starts the
+   launcher in the background, so a long `just ci` never holds up its pass, in a
+   checkout of the head with `base` and `origin/<default branch>` at the
+   default branch's tip, with Git's pre-push arguments (`origin` and the
+   target's URL) and the branch-update record on stdin, without which landed
+   hooks pass at once. The launcher runs the hook from `base`, never from the
+   head, somewhere code from the target's `nix develop` cannot read the App's
+   key. Its exit status is the verdict, 124 for its own runtime limit, and its
+   output the log a failure quotes. Checks that do report still count, and a
+   `pull_request` workflow on the default branch whose `types`, branch, and path
+   filters match the bump holds the bump until its run reports. A base that
+   moved past the bump's head gets a fresh bump onto it first, since the head
+   could not land, and a gate the watcher's restart stopped runs again; a
+   launcher that reports its own failure on descriptor 3 is logged and retried
+   rather than blamed on the bump. A target with no landed hook waits for its checks as without
+   `--gate`, unless its head reports no checks at all, which it comments on once
+   and leaves for a maintainer.
 
 From there the target's own gate and fixer take the PR, as any other; a newer
 release replaces it with a fresh bump. `bump.json` in the state directory
@@ -1792,7 +1772,7 @@ and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the shell `nix develop` enters, from `nix eval`, which pins every tool
+- the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - each Cargo configuration file above the repository and in the Cargo home
@@ -1981,30 +1961,10 @@ with a decision open runs the next size's list the same way. It runs no writer
 A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
 each quest to the writer that ran, as it does every other.
 
-While the writer A/B runs, every size's quests split 50/50 between two arms,
-to measure whether Claude Code's advisor tool, a stronger model the writer
-consults mid-task, pays for itself: arm A runs the table's writer, and arm B
-pairs a writer with an advisor.
-
-| Size | Arm B |
-|---|---|
-| XS | `claude-sonnet-5-5` high, advised by `claude-opus-5-5` |
-| S | `claude-sonnet-5-5` high, advised by `claude-opus-5-5` |
-| M | `claude-sonnet-5-5` high, advised by `claude-opus-5-5` |
-| L | `claude-opus-5-5` high, advised by `claude-fable-5-2` |
-| XL | `claude-opus-5-5` xhigh, advised by `claude-fable-5-2` |
-
-A hash of the quest's path picks the arm among quests that do not explore, so a restart or respawn keeps it;
-`quest unblocked --json` names it as `arm`, `A` or `B`, with the A/B's
-`cohort`, `advisor-2026-11`, and puts its entry first in `models`, an advised
-entry naming its `advisor`. Arm B falls to the size's own writer when its entry
-cannot run, and either arm to Sol, whose agent records no arm, so the A/B never counts a Codex writer. A quest with a `Maintainer:` decision open runs no arm, since it
-runs the next size's list, so an arm always runs at its PR's size; its `arm`
-and `cohort` are `null`. An entry with an advisor runs through
-`quest agent --advisor`, since no native sub-agent takes one. The agent that
-runs the arm's entry ends its `Implementer:` line with the arm, cohort, and advisor, as
-`Implementer: Claude Code, claude-sonnet-5-5, high effort (arm B, cohort advisor-2026-11, advisor claude-opus-5-5)`,
-so the readout never mixes this cohort's PRs with an earlier A/B's.
+While a writer A/B runs, each armed size's quests that do not explore split
+50/50 by path hash between arm A (the table's first writer) and arm B;
+`quest unblocked --json` names `arm` and `cohort`, putting the arm's entry
+first in `models`. No writer A/B is running, so `arm` and `cohort` are `null`.
 
 A `/quest-iterate` stays on the PR's writer, the model its `## Models`
 record's first `Implementer:` line names, so the other model can always
@@ -2025,14 +1985,11 @@ claude	claude-opus-5-5	medium
 nearest size that lists it, the larger on a tie. A model no list names, such
 as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on its
 size's first entry that can run. An iterate on a PR whose first
-`Implementer:` line names an arm runs the model, effort, and advisor that line
-records instead, even after the PR is resized, and records it as
-`(iterate, XS, arm B, cohort advisor-2026-11, advisor claude-opus-5-5)`. An
-effort the line leaves out comes from the arm's entry at the PR's size, as
-`quest models S --arm B --cohort advisor-2026-11` prints, while that size and
-cohort run the arm; `--arm` refuses an ended cohort.
-Plain output adds the advisor as a fourth column for an entry that pairs one,
-and `--json` prints an array of `{harness, model, effort, advisor?}` objects. The
+`Implementer:` line names an arm runs the model and effort that line
+records instead, even after the PR is resized; `--arm` with `--cohort`
+prints that arm's entry while its cohort runs, and refuses an ended cohort.
+Plain output prints harness, model, and effort per line, tab-separated,
+and `--json` prints an array of `{harness, model, effort}` objects. The
 iterate records the size it was given in its `Implementer:` line, as
 `Implementer: Claude Code, claude-opus-5-5, medium effort (iterate, XS)`, so
 the model check can audit the routing. `quest review` still reviews the
@@ -2077,7 +2034,7 @@ names it on an `explored` line. A branch with no PR yet draws none.
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push, as for a repository Kixel Quest hosts until its server sends the `author` line; a PR's own build,
+reviewer runs when the forge cannot say whether the author can push; a PR's own build,
 which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model
@@ -2315,7 +2272,7 @@ upstream's PR, or, with none there, on the fork's own open PR from the branch
 into the same base, which posts only where Kixel Quest serves the fork; else it
 prints `; post skipped: <why>` after the record's URL and the status alone
 records the run, or, for a token that cannot push, nothing does and it prints
-`record skipped: <why>`. With no such PR, or a remote off GitHub and Kixel Quest, it
+`record skipped: <why>`. With no such PR, or a remote off GitHub, it
 posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
 after the round was sized, as by one opening upstream mid-round, records nothing
 and fails. A post Kixel Quest refuses, or a
@@ -2686,6 +2643,11 @@ sessions' waits by kind, a shared session's in its share, and its `time:` line
 their [time splits](#time-splits) the same way, with each note on what went
 wrong; a `Time by role` rollup sums each role's splits, how much of the time a
 checker labeled again it labeled differently, and what labeling took.
+A `Decisions asked` rollup reads the [decisions](#session-records) this host's reported sessions put to a
+person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
+many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
+the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
+typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago, each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
 
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
 the token-max installed there, matching each through the repositories resolved
@@ -2793,7 +2755,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
 are read from the transcript on this host, and only their names and times
-leave it. The split's notes are lines a model wrote, told to name no one and
+leave it, as no question's words or option labels leave it with the decisions posted beside it. The split's notes are lines a model wrote, told to name no one and
 quote no message.
 
 Records go to [Kixel Quest](https://kixel.quest), the same one the
@@ -2846,6 +2808,13 @@ agent on macOS running `quest records sender` with the current `PATH`, and
 removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
+The same process also posts this host's GitHub quota to Kixel Quest's `/quota`
+once an hour: the `core` and `graphql` limits `GET /rate_limit` reports for your
+own token, which costs none, as `{host, at, samples}`. Each sample is queued
+under `$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
+an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
+stops posting until `quest login` signs in again.
+
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a fix merged after its
@@ -2863,6 +2832,28 @@ Any other failure keeps them queued, and the next stop says so once. A failing
 repository backs off, waiting a minute and doubling up to six
 hours, and sits out the passes meanwhile, so it never widens the others'
 window. token-max missing is retried each pass.
+
+After a repository's records, the sender posts the decisions its sessions put to a person to Kixel Quest's
+`/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
+first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
+this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
+role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
+whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
+or was typed instead; and the minutes the person took. It names the PR the session's branch headed when the person
+answered (the session's one PR where it ran detached, none on a branch heading no PR yet), and that PR's open
+`## Waiting` items and the writer's A/B arm and cohort from its `Implementer:` line as its body stood then, read from
+GitHub's record of the body's edits, with the prompts the session had asked on that PR. Its `rulesVersion` is the
+version of the `quest` whose stop hook queued the session, `unknown` for a stop queued before quest recorded it.
+These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
+rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
+the category, and the recommended and picked labels are left empty. A pass reads GitHub's body history only for
+decisions not yet kept, before the group's records are posted, so a failed read backs the group off as any failed
+GitHub read does, with nothing sent twice. A forked Codex session
+leaves out the answers it copied from its parent. A 5xx or 429 keeps the repository's sessions queued and backs off
+as a failed upload does, sending records and decisions again. Any other refusal, a token refusal included, or a
+transcript quest cannot read for decisions, drops them and is said once, without holding back the records or
+refusing the token. Kixel Quest keeps only the decisions of people who can push to their repository, and the next
+stop says once when it left some out.
 
 A deploy or alert reports what it found with `quest records incident`, which
 posts one breakage at once to Kixel Quest and fails loud on any
@@ -2934,8 +2925,7 @@ $ quest messages --since 2026-11-10
 ```
 
 Each message shows its time, harness, repository (the checkout's `origin` on
-GitHub as `owner/name`, or on Kixel Quest as `<host>/owner/name`, compared
-without case, else its
+GitHub as `owner/name`, compared without case, else its
 directory; a removed worktree under a checkout's `.worktrees/` or
 `.claude/worktrees/` takes that checkout's, one T3 Code removed takes its
 project's; a Codex session takes the origin Codex recorded unless that is
@@ -2964,12 +2954,18 @@ stdout only; nothing is stored or posted.
 
 ## Headless agents
 
-`quest agent` runs one headless agent turn per call on the agent CLI's own
-login, so a session can start the other vendor's agents, which its own
+Coordinators dispatch entries from `quest`'s ranked lists through async
+worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
+can set the entry's provider, model, and effort, else as native subagents on
+the same harness, else through `quest agent`.
+
+`quest agent` runs one headless agent turn per `start` or `resume` on the agent
+CLI's own login, so a session can start the other vendor's agents, which its own
 sub-agents cannot run, with one command whose arguments name the whole launch:
 
 ```sh
 quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo "/quest-start quest/m0/foo.md"
+quest agent wait .worktrees/foo
 quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
 quest agent stop .worktrees/foo
 quest agent stop --all
@@ -2992,14 +2988,14 @@ pruned dependencies when the next turn needs them. Claude continues to run
 directly in the supplied checkout. Codex desktop threads use the desktop app's
 native archival instead.
 
-Start and resume first wait until the host can carry one more agent, before
+A queued turn first waits until the host can carry one more agent, before
 claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
 sub-agent, before each start or resume of a native sub-agent. The host has room while its memory
 would admit a gated command at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
-at all reach it by then. An agent `start` or `resume` runs stops counting when it
-exits. On Linux, where the gate runs commands in the user's `background.slice`, that
+at all reach it by then. An agent `start` or `resume` runs stops counting when its
+turn ends. On Linux, where the gate runs commands in the user's `background.slice`, that
 slice counts too, as it does for the gate, so a slice at its cap holds agents back however much memory the host has
 free. CPU load and commands queued for the gate do not hold agents back: an
 agent mostly waits on its model, and its builds wait in the gate. On macOS,
@@ -3010,8 +3006,7 @@ agent admitted in the last 5 minutes as one recent admission; as in the gate, a
 host loaded only by work no gate holds still starts one agent at a time.
 
 Admission only delays the next agent: none already running is paused or
-stopped, and `quest agent stop` does not see a launch still waiting, which ends
-when its command is cancelled.
+stopped, and `quest agent stop` ends a turn still waiting.
 
 Options go before the worktree, and the prompt or message follows it, so text
 starting with `-` is never read as an option. The agent runs in the worktree
@@ -3019,22 +3014,29 @@ with the user's environment minus the coordinating session's harness variables
 and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
 tokens, and any `quest gate` admission or priority, so it uses the CLI's stored
 login rather than the session's. `--permission-mode` is Claude Code's
-permission mode, or Codex's sandbox mode; the agent cannot prompt.
-`--advisor <model>` turns on Claude Code's advisor tool with that model and
-sets `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1`, without which Claude
-Code drops the tool silently on an account its rollout has not reached; Codex
-refuses it. Each
+permission mode, or Codex's sandbox mode; the agent cannot prompt. Each
 repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
 deletes after stopping them.
 
-It prints `session <id>` as soon as the id is known, then
+The turn runs in a detached `quest` process, so it outlives the command that
+started it: a harness ends a background command after a fixed time, such as
+Claude Code's two hours, and an agent's turn can take longer. `start` and
+`resume` check the launch, queue the turn, and return at once, printing the
+`quest agent wait` that reports it; they refuse while the worktree's last turn
+still runs, and inside a `quest gate` or `quest worktree run`, which would end
+the detached process with its command. `wait` blocks until the turn ends, then
+prints the last 64 KiB of the turn's stderr, `session <id>`,
 `outcome finished|failed|limited|logged-out|stopped`, a blank line, and the
-agent's final reply. It exits 0 when the agent finished, 3 when its account hit
-a usage limit or ran out of credit, 4 when the CLI is logged out (printing its
-login command), 2 for invalid arguments, 128 plus the signal number when
-interrupted, and 1 otherwise, so a spawn can skip a harness that cannot run.
-`stop` signals the agent and waits until its `start` or `resume` has reported.
+agent's final reply. Ending a `wait` leaves the agent running, so a coordinator
+whose harness ended it waits again. A `wait` after the turn ended reports it
+again, and one already following a turn still reports it once the next `start`
+or `resume` in the worktree retires it. `wait` exits 0 when the agent finished,
+3 when its account hit a usage limit or ran out of credit, 4 when the CLI is
+logged out (printing its login command), 2 for invalid arguments, 128 plus the
+signal number when interrupted, and 1 otherwise, so a spawn can skip a harness
+that cannot run. `stop` signals the agent, or ends a turn still queued for
+admission, and waits until its turn has reported.
 
 The agent CLI runs from its absolute path on `PATH`, skipping relative entries,
 so a worktree can never supply its own `claude`. It also runs with only
@@ -3276,7 +3278,8 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 The [getting started guide](docs/getting-started.md) covers what happens next.
 
 `quest context` prints the rules agents follow in every task, `quest context <pack...>`
-prints on-demand topic packs (`pr`, `review`, `rust`, `ts`, `uniffi`; `--list` lists them), and `quest guide`
+prints on-demand topic packs and `quest context rule:<name>` standard rule files
+(`--list` lists both), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
@@ -3298,10 +3301,13 @@ It also loads the rules once. The repository's `Quests: ` line has agents run
 `quest context` before any work, which costs a turn and is summarized away
 when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
-`SubagentStart` hook, each running `quest hook`, which adds `quest context` to
+`SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 `Quests: ` line, and nothing elsewhere. Codex holds the rules in full, rather
 than spilling them to a file, through the hook's `additionalContextLimit`.
+The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
+`~/.claude/rules/*.md`) that Claude Code loads itself; `quest context --help`
+says when.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 
@@ -3320,32 +3326,31 @@ as the reason:
 - a scratch file written under `/tmp`, outside the checkout, by a redirection,
   `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
-- running `quest agent start` or `resume` in a shell call that uses the `&`
-  background operator, under `nohup` or `setsid`, or using `tail --pid` on
-  `/dev/null` as a process wait. Give each worker its own harness-managed task
-  and collect its completion notification or use the harness's wait.
+- running `quest agent start`, `resume`, or `wait` in a shell call that uses
+  the `&` background operator, under `nohup` or `setsid`, or using `tail --pid`
+  on `/dev/null` as a process wait. Run each worker's `quest agent wait` as its
+  own harness-managed task and collect its completion notification or use the
+  harness's wait.
 - loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
   which starves sibling agents;
 - `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
   workspace whose `.config/nextest.toml` kills hung tests with
   `terminate-after`, since plain `cargo test` skips it, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- in a checkout whose origin is on [Kixel Quest](#work-on-a-repository-kixel-quest-hosts),
-  a `gh pr` or `gh api` call aimed at that repository, which `gh` cannot reach:
-  one naming no repository, through `--repo`, `GH_REPO`, a PR URL, or an
-  endpoint's `repos/<owner>/<repo>`, or naming that one by its owner and name
-  or on Kixel Quest; a URL or host elsewhere, such as github.com, names
-  another repository. The reason names the `quest` command to run, such as
-  `quest pr view`;
 - a question dialog, Claude Code's `AskUserQuestion` or Codex's
   `request_user_input`, with a question of two or more options none of which
   ends with `(Recommended)`.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
-while a `quest gate`, `quest agent start` or `resume`, or `quest wait` command
+while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
 it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
-the result. Claude Code stops a subagent's background commands when it ends.
+the result. Claude Code stops a subagent's background commands when it ends,
+and a print-mode or Agent SDK session's when its turn ends. A session someone
+attends (`CLAUDE_CODE_ENTRYPOINT` of `cli`, `claude-desktop`, `claude-vscode`,
+or `t3-code`) keeps them and wakes when each ends, so its `Stop` hook refuses
+only on gates: an orchestrator can wait on agents and PRs in the background
+while the user keeps talking to it.
 A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are

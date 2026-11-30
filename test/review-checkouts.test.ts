@@ -237,7 +237,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"1. high src/lib.ts:2 Off by one",
 			"  average([3]) is 0.",
 			// The fixture's origin is a local path, which can have no PR.
-			"record skipped: origin is not on GitHub or Kixel Quest",
+			"record skipped: origin is not on GitHub",
 			"next respond: fix each finding as its body recommends, or refute it with evidence the reviewer cannot rebut, commit, rerun the checks, push, then run the next round with --responses, one response per finding by its number",
 			"",
 		].join("\n"),

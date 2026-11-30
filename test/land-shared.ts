@@ -3,7 +3,7 @@
 // are one suite split so `bun test --parallel` runs it on every core.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,7 +16,9 @@ import { type Target, readRemote } from "../src/cli/land";
 import { pin } from "../src/github/land";
 import { type OwnQueue, ownPass, QUEUE_CHECK, queueBranch } from "../src/cli/land-queue";
 import type { FixContext } from "../src/cli/land-watch-fix";
-import { GIT_SETTINGS, configure, initRepository, template, tempDir } from "./fixture";
+import { GIT_SETTINGS, configure, eventFile, initRepository, template, tempDir } from "./fixture";
+
+export { eventFile } from "./fixture";
 
 afterEach(checkFixers);
 
@@ -513,19 +515,6 @@ ${options.raw ? `exec '${agent}' "$@"` : options.pipe ? `quest land fix --agent 
 	/** One pass `minutes` after the fixer started, which collects it once it finished. */
 	const collect = (minutes = 0) => pass(minutes, fix);
 	return { forge, pull, head, base, queue, finished, ready, fifo, jobs, collect, wrapper };
-}
-
-export function eventFile(dir: string, matches: (name: string) => boolean): Promise<void> & { cancel: () => void } {
-	let watcher: ReturnType<typeof watch>;
-	const promise = new Promise<void>((done) => {
-		watcher = watch(dir, (_event, filename) => {
-			if (filename && matches(String(filename)) && existsSync(join(dir, String(filename)))) {
-				watcher.close();
-				done();
-			}
-		});
-	});
-	return Object.assign(promise, { cancel: () => watcher.close() });
 }
 
 export const fixedScript = (path = "code.txt") => `git checkout -q pr-1

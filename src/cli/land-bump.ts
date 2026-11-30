@@ -16,10 +16,11 @@ import {
 } from "../github/client";
 import type { Repository } from "../core";
 import { land } from "./hold";
-import { commandEnvironment, contexts, git, type RemoteRead } from "./land";
+import { commandEnvironment, contexts, git, type RemoteRead, tryGit } from "./land";
 import { push, remoteHead } from "./land-head";
 import { Refusal } from "../core";
 import { excerpt, save } from "./land-daemon";
+import { identity, launch, outputTail, prepare, type Process, redactTokens, wrapperError } from "./land-fixer";
 
 /** The one branch each target's bump PR uses. */
 export const BUMP_BRANCH = "quest-bump";
@@ -37,11 +38,16 @@ interface Bump {
 	pr?: number;
 	/** The head the bump pushed. */
 	head?: string;
+	/** When the push of `head` and its PR's creation or update finished. */
+	pushed?: number;
+	/** The pull request event the push raised: `opened` for a new PR, `synchronize` for an open one. */
+	event?: "opened" | "synchronize";
 	/**
 	 * `done`: the target pins `sha`, or its PR is in the target's queue and the target's own gate and fixer
 	 * take it from here. `waiting`: findings `quest check --fix` cannot resolve, left for a maintainer.
 	 * `checking`: no check is required on the target's base, so the bump waits for every check on its
-	 * head to pass before landing. `failed`: such a check failed, left for a maintainer.
+	 * head, and the gate where there is one, to pass before landing. `failed`: such a check or the gate
+	 * failed, or nothing gates the bump, left for a maintainer.
 	 */
 	status: "done" | "waiting" | "checking" | "failed";
 }
@@ -76,6 +82,12 @@ export interface BumpContext {
 	/** A read-only token for the source, which the tools fetch from GitHub. */
 	reader: () => Promise<string>;
 	tools: BumpTools;
+	now: () => number;
+	/**
+	 * The credential-free launcher that runs an ungated target's landed `.githooks/pre-push` on a bump head, as
+	 * `quest land watch --gate` describes; without one, an ungated bump waits for pull-request checks alone.
+	 */
+	gate?: string;
 }
 
 /** The installation permissions a target's bump API calls need: `land` reads the base's protection, and an ungated bump the head's checks and workflow runs. */
@@ -286,7 +298,7 @@ export function bumpBody(options: {
 		);
 	lines.push(
 		"",
-		"The watcher lands it with no review once CI's quest check passes, since no repository code changed; a maintainer's fix on this branch needs a `quest review` round.",
+		"The watcher lands it with no review once the repository's gate passes, its CI or, where the base requires no check, its landed pre-push hook, since no repository code changed; a maintainer's fix on this branch needs a `quest review` round.",
 		"",
 		"Opened by `quest land watch`, which replaces this branch with each newer bump.",
 	);
@@ -318,6 +330,7 @@ export async function latestRelease(github: GitHub, source: Repository): Promise
 export async function bumpPass(context: BumpContext, release: Release): Promise<string[]> {
 	const { sha } = release;
 	const bumps = readBumps(context.state);
+	const started = context.now();
 	const output: string[] = [];
 	const failures: string[] = [];
 	let targets = context.discovered?.sha === sha ? context.discovered.targets : undefined;
@@ -334,12 +347,19 @@ export async function bumpPass(context: BumpContext, release: Release): Promise<
 			const connection = context.connect(target);
 			// Each step is recorded before the next, so a failed landing never pushes the bump again.
 			if (bumps[key]?.sha !== sha) {
-				bumps[key] = await bump(context, target, release, connection, output);
+				dropGate(context.state, target);
+				const pushed = await bump(context, target, release, connection, output);
+				// Timed once the PR shows the head, however long the bump took to prepare.
+				bumps[key] = { ...pushed, pushed: context.now() };
 				save(join(context.state, "bump.json"), bumps);
 			}
 			if (bumps[key].status === "checking") {
-				bumps[key] = await settle(target, bumps[key], connection, output);
+				const settled = await settle(context, target, bumps[key], connection, output, started);
+				// A head its base moved past cannot land; the next pass bumps again onto the new base.
+				if (settled === undefined) delete bumps[key];
+				else bumps[key] = settled;
 				save(join(context.state, "bump.json"), bumps);
+				if (settled?.status !== "checking") dropGate(context.state, target);
 			}
 		} catch (error) {
 			failures.push(`${key}: ${error instanceof Error ? error.message : String(error)}`);
@@ -395,11 +415,7 @@ async function bump(
 	mkdirSync(join(context.state, "bump"), { recursive: true, mode: 0o700 });
 	// A bare cache per target keeps the base's whole history, which `quest check --fix` reads for deleted
 	// quests, and makes each later bump's fetch incremental. Its refs keep the fetched commits.
-	const cache = join(context.state, "bump", "repos", `${target.owner}-${target.repo}.git`);
-	if (!existsSync(join(cache, "HEAD"))) {
-		mkdirSync(cache, { recursive: true, mode: 0o700 });
-		git(cache, ["init", "--quiet", "--bare"]);
-	}
+	const cache = bumpCache(context.state, target);
 	const checkout = mkdtempSync(join(context.state, "bump", "checkout-"));
 	try {
 		await connection.read(cache, ["fetch", "--quiet", "--no-tags", remote, `+${baseSha}:refs/bump/base`]);
@@ -498,10 +514,27 @@ async function bump(
 			number = Number(object(await pull.json()).number);
 		}
 		output.push(`bump ${name(target)} ${number} ${tag} ${sha}${draft ? " waiting" : ""}`);
-		return { sha, tag, pr: number, head: commit, status: draft ? "waiting" : "checking" };
+		return {
+			sha,
+			tag,
+			pr: number,
+			head: commit,
+			event: open ? "synchronize" : "opened",
+			status: draft ? "waiting" : "checking",
+		};
 	} finally {
 		rmSync(checkout, { recursive: true, force: true });
 	}
+}
+
+/** The target's bare cache of fetched commits, created on first use. */
+function bumpCache(state: string, target: Repository): string {
+	const cache = join(state, "bump", "repos", `${target.owner}-${target.repo}.git`);
+	if (!existsSync(join(cache, "HEAD"))) {
+		mkdirSync(cache, { recursive: true, mode: 0o700 });
+		git(cache, ["init", "--quiet", "--bare"]);
+	}
+	return cache;
 }
 
 const IDENTITY = {
@@ -514,10 +547,21 @@ const IDENTITY = {
 /**
  * Land a bump whose head is `record.head`. A base that requires checks, or has a merge queue, gates the
  * PR itself, so it is queued at once. Nothing gates any other base, where landing would merge at once,
- * so the bump first waits for every check on its head to pass, and then merges directly when the
- * repository has no auto-merge, as on a private repository on GitHub Free.
+ * so the bump first waits for every check on its head to pass, and, with a gate launcher, for the
+ * target's landed pre-push hook to pass on it, and then merges directly when the repository has no
+ * auto-merge, as on a private repository on GitHub Free. Such a bump is settled only by a pass that
+ * `started` at least {@link SETTLE_DELAY} after its push and PR update finished, so GitHub has time
+ * to register the head's checks. Undefined when the gate path finds the base moved past the head,
+ * before or on landing, since such a head cannot land.
  */
-async function settle(target: Repository, record: Bump, connection: BumpConnection, output: string[]): Promise<Bump> {
+async function settle(
+	context: BumpContext,
+	target: Repository,
+	record: Bump,
+	connection: BumpConnection,
+	output: string[],
+	started: number,
+): Promise<Bump | undefined> {
 	const github = new GitHub(connection.deps);
 	const path = `/repos/${name(target)}`;
 	const pr = record.pr!;
@@ -530,17 +574,39 @@ async function settle(target: Repository, record: Bump, connection: BumpConnecti
 		const comparison = object(await (await github.request(`${path}/compare/${shown}...${head}`)).json());
 		return comparison.status === "ahead" ? record : { ...record, status: "done" };
 	}
-	const needs = await requirements(github, target, string(object(pull.base).ref));
+	const into = string(object(pull.base).ref);
+	const needs = await requirements(github, target, into);
 	const gated = needs.checks.length > 0 || needs.rules.some((rule) => rule.type === "merge_queue");
 	let direct = false;
-	const fail = async (why: string) => {
+	const fail = async (why: string, log?: string) => {
+		const quoted = log ? `\n\n<pre>${excerpt(redactTokens(log.trimEnd()))}</pre>` : "";
 		await github.request(`${path}/issues/${pr}/comments`, {
-			body: { body: `quest land watch: ${why}, so this bump waits for a maintainer to fix and land it.` },
+			body: {
+				body: `quest land watch: ${why}, so this bump waits for a maintainer to fix and land it.${quoted}`,
+			},
 		});
 		output.push(`bump failed ${name(target)} ${pr}`);
 		return { ...record, status: "failed" as const };
 	};
+	const cache = bumpCache(context.state, target);
+	/** The default branch's tip, fetched with the head, and whether the head lacks it. */
+	const baseTip = async (branch: string) => {
+		const ref = object(await (await github.request(`${path}/git/ref/heads/${encodeURIComponent(branch)}`)).json());
+		const tip = string(object(ref.object).sha);
+		await connection.read(cache, [
+			"fetch",
+			"--quiet",
+			"--no-tags",
+			connection.remote,
+			`+${tip}:refs/bump/base`,
+			`+${head}:refs/bump/head`,
+		]);
+		return { tip, behind: tryGit(cache, ["merge-base", "--is-ancestor", tip, head]).status !== 0 };
+	};
+	// The default branch, once the gate path read it.
+	let branch: string | undefined;
 	if (!gated) {
+		if (started - (record.pushed ?? 0) < SETTLE_DELAY) return record;
 		// A workflow's later jobs report only once they start, and a queued workflow may have no check run yet,
 		// so Actions is judged by its workflow runs. Another app's suite that never ran a check stays queued
 		// forever, and counts for nothing.
@@ -563,18 +629,239 @@ async function settle(target: Repository, record: Bump, connection: BumpConnecti
 					Number(suite.latest_check_runs_count) > 0 &&
 					suite.status !== "completed",
 			);
-		if (state === "PENDING" || running) return record;
-		direct = object(await (await github.request(path)).json()).allow_auto_merge !== true;
+		if (context.gate === undefined && (state === "PENDING" || running)) return record;
+		const repository = object(await (await github.request(path)).json());
+		if (context.gate !== undefined) {
+			branch = string(repository.default_branch);
+			const { tip, behind } = await baseTip(branch);
+			// The gate checks the head against the tip, and `land` refuses a head missing it.
+			if (behind) {
+				output.push(`bump behind ${name(target)} ${pr}`);
+				return undefined;
+			}
+			// A pull_request workflow whose run GitHub has not registered on the head yet must not be outrun
+			// by the gate. GitHub runs it as the PR's merge has it, whose workflows are the base's.
+			const files = git(cache, ["diff", "--name-only", "-z", tip, head]).split("\0").filter(Boolean);
+			const unreported = pullRequestWorkflows(cache, tip, { base: into, event: record.event!, files }).filter(
+				(file) => !all.some((run) => run.event === "pull_request" && run.path === file),
+			);
+			// Checks that do report still count beside the gate.
+			const waiting = running || unreported.length > 0 || (found.length > 0 && state === "PENDING");
+			if (tryGit(cache, ["cat-file", "-e", `${tip}:${HOOK}`]).status === 0) {
+				const verdict = await gate(context, target, connection, { head, branch, tip, cache });
+				if (verdict === undefined) return record;
+				if (verdict.status !== "0")
+					return fail(
+						`the landed pre-push gate, ${HOOK} on ${branch}, ${verdict.status === "124" ? "timed out" : "failed"} (exit ${verdict.status}) on its head ${head}`,
+						verdict.log,
+					);
+				if (waiting) return record;
+			} else {
+				const suiteChecks = listed.some((suite) => Number(suite.latest_check_runs_count) > 0);
+				if (found.length === 0 && all.length === 0 && !suiteChecks && unreported.length === 0)
+					return fail(
+						`nothing gates this bump: ${into} requires no check, ${branch} has no ${HOOK}, and its head ${head} reports no checks`,
+					);
+				if (state === "PENDING" || waiting) return record;
+			}
+		}
+		direct = repository.allow_auto_merge !== true;
 	}
 	try {
 		// The bump PR is this process's own commit of version files, so it has no quest to check.
 		await land({ ...target, number: pr }, { sha: head, direct, check: async () => [] }, connection.deps);
 	} catch (error) {
 		if (!(error instanceof Refusal)) throw error;
+		// The base may have moved since the gate path read it: a fresh bump onto it can land.
+		if (branch !== undefined && (await baseTip(branch)).behind) {
+			output.push(`bump behind ${name(target)} ${pr}`);
+			return undefined;
+		}
 		return fail(`landing it was refused: ${error.message}`);
 	}
 	output.push(`bump landing ${name(target)} ${pr}`);
 	return { ...record, status: "done" };
+}
+
+/** How long after its push an ungated bump waits before reading its checks: the daemon's time between passes. */
+const SETTLE_DELAY = 60_000;
+
+/** The pre-push hook a target's default branch lands, which its gate runs. */
+const HOOK = ".githooks/pre-push";
+
+/** A target's gate run on one bump head, kept across passes and restarts. */
+interface GateJob extends Process {
+	head: string;
+}
+
+const gateDirectory = (state: string, target: Repository) =>
+	join(state, "bump", "gate", `${target.owner}-${target.repo}`);
+
+/** Stop the target's gate run, if any, and remove its checkout and records. */
+function dropGate(state: string, target: Repository): void {
+	const directory = gateDirectory(state, target);
+	const path = join(directory, "job.json");
+	if (existsSync(path)) {
+		const job = JSON.parse(readFileSync(path, "utf8")) as GateJob;
+		if (job.pid && job.identity && identity(job.pid) === job.identity)
+			try {
+				process.kill(-job.pid, "SIGKILL");
+			} catch {}
+	}
+	rmSync(directory, { recursive: true, force: true });
+}
+
+/**
+ * The gate's verdict on `head`, its exit status and log, or undefined while it runs. The first call starts it
+ * in the background, so a long `just ci` never holds up the watcher's pass: the launcher gets a checkout of
+ * the head with `base` and `origin/<branch>` at the default branch's `tip`, Git's pre-push arguments, and the
+ * branch-update record on stdin, without which landed hooks pass at once. A run a restart lost starts again.
+ */
+async function gate(
+	context: BumpContext,
+	target: Repository,
+	connection: BumpConnection,
+	at: { head: string; branch: string; tip: string; cache: string },
+): Promise<{ status: string; log: string } | undefined> {
+	const directory = gateDirectory(context.state, target);
+	const path = join(directory, "job.json");
+	if (existsSync(path)) {
+		const job = JSON.parse(readFileSync(path, "utf8")) as GateJob;
+		if (job.head === at.head) {
+			if (existsSync(`${path}.exit`)) {
+				const status = readFileSync(`${path}.exit`, "utf8");
+				const fault = status === "0" ? undefined : wrapperError(path);
+				// A restart stops the daemon's unit, gate included, which is no verdict on the head: run it again.
+				const restarted = status !== "0" && job.daemon !== undefined && job.daemon !== identity(process.pid);
+				if (fault === undefined && !restarted) return { status, log: outputTail(path) };
+				dropGate(context.state, target);
+				// The launcher's own failure is the host's to fix, not the PR's: the pass reports it and retries.
+				if (fault !== undefined) throw new Error(`the gate launcher failed: ${fault}`);
+			}
+			// Without a launch identity (an unreadable /proc), only its exit status ends the run.
+			else if (!job.identity || identity(job.pid!) === job.identity) return undefined;
+		}
+		dropGate(context.state, target);
+	}
+	const checkout = join(directory, "checkout");
+	mkdirSync(checkout, { recursive: true, mode: 0o700 });
+	prepare(at.cache, checkout, [`${at.head}:refs/heads/${BUMP_BRANCH}`], { ref: at.branch, sha: at.tip });
+	git(checkout, ["checkout", "--quiet", "--detach", at.head]);
+	const job: GateJob = { head: at.head, checkout, started: Date.now(), daemon: identity(process.pid) };
+	const ref = `refs/heads/${BUMP_BRANCH}`;
+	// The bump is pushed already; to the hook it is a new branch, so it checks the head against the base.
+	const record = `${ref} ${at.head} ${ref} ${"0".repeat(at.head.length)}\n`;
+	await launch(path, job, "the gate launcher", [context.gate!, "origin", connection.remote], { input: record });
+	if (job.wrapperError) {
+		dropGate(context.state, target);
+		throw new Error(`the gate launcher's ${job.wrapperError}`);
+	}
+	return undefined;
+}
+
+/** Bun's YAML 1.2 parser, which reads `on` as a key rather than YAML 1.1's boolean; the source types only Node's globals. */
+const yaml = () => (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun.YAML;
+
+/** The workflow files on `tip` in `cache` that GitHub runs for `pull`. */
+function pullRequestWorkflows(cache: string, tip: string, pull: PullRequestEvent): string[] {
+	if (tryGit(cache, ["cat-file", "-e", `${tip}:.github/workflows`]).status !== 0) return [];
+	return git(cache, ["ls-tree", "-z", "--name-only", `${tip}:.github/workflows`])
+		.split("\0")
+		.filter((file) => /\.ya?ml$/.test(file))
+		.map((file) => `.github/workflows/${file}`)
+		.filter((file) => {
+			try {
+				return pullRequestTriggered(git(cache, ["show", `${tip}:${file}`]), pull);
+			} catch (error) {
+				throw new Error(`${file} on ${tip}: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		});
+}
+
+/** A pull request event as a workflow's `pull_request` filters see it. */
+export interface PullRequestEvent {
+	/** The branch the pull request merges into. */
+	base: string;
+	event: string;
+	/** The paths the pull request changes from its merge base. */
+	files: string[];
+}
+
+/** The activity types a `pull_request` trigger runs on when it lists none. */
+const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
+
+/**
+ * Whether the workflow `text` runs for `pull`, by its `pull_request` trigger's `types`, `branches` or
+ * `branches-ignore`, and `paths` or `paths-ignore` filters, as GitHub matches them.
+ */
+export function pullRequestTriggered(text: string, pull: PullRequestEvent): boolean {
+	const map = (value: unknown, what: string): Record<string, unknown> => {
+		if (typeof value !== "object" || value === null || Array.isArray(value))
+			throw new Error(`${what} is not a map`);
+		return value as Record<string, unknown>;
+	};
+	const on = map(yaml().parse(text), "the workflow").on;
+	if (typeof on === "string") return on === "pull_request" && DEFAULT_TYPES.includes(pull.event);
+	if (Array.isArray(on)) return on.includes("pull_request") && DEFAULT_TYPES.includes(pull.event);
+	const triggers = map(on, "on");
+	if (!("pull_request" in triggers)) return false;
+	const trigger = triggers.pull_request === null ? {} : map(triggers.pull_request, "on.pull_request");
+	const list = (key: string): string[] | undefined => {
+		const value = trigger[key];
+		if (value === undefined || value === null) return undefined;
+		const items = Array.isArray(value) ? value : [value];
+		if (!items.every((item) => typeof item === "string"))
+			throw new Error(`on.pull_request.${key} holds an item that is not a string`);
+		return items;
+	};
+	if (!(list("types") ?? DEFAULT_TYPES).includes(pull.event)) return false;
+	const ignoredBranches = list("branches-ignore");
+	const branches = list("branches");
+	if (ignoredBranches && ignoredBranches.some((pattern) => filterPattern(pattern).test(pull.base))) return false;
+	if (branches && !lastMatch(branches, pull.base)) return false;
+	const ignoredPaths = list("paths-ignore");
+	const paths = list("paths");
+	// GitHub runs it unless every changed path is ignored, or, with `paths`, when any changed path is kept.
+	if (ignoredPaths && pull.files.every((file) => ignoredPaths.some((pattern) => filterPattern(pattern).test(file))))
+		return false;
+	if (paths && !pull.files.some((file) => lastMatch(paths, file))) return false;
+	return true;
+}
+
+/** Whether `patterns` keep `name`: a later pattern overrides an earlier one, and a `!` pattern excludes. */
+function lastMatch(patterns: string[], name: string): boolean {
+	let matched = false;
+	for (const pattern of patterns) {
+		const negated = pattern.startsWith("!");
+		if (filterPattern(negated ? pattern.slice(1) : pattern).test(name)) matched = !negated;
+	}
+	return matched;
+}
+
+/** GitHub's branch or path filter pattern as a regular expression: `*` stops at `/`, `**` does not, and `?` and `+` repeat what precedes them. */
+function filterPattern(pattern: string): RegExp {
+	const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+	let source = "";
+	for (let index = 0; index < pattern.length; index++) {
+		const char = pattern[index];
+		if (char === "\\" && index + 1 < pattern.length) source += literal(pattern[++index]);
+		else if (pattern.startsWith("**/", index)) {
+			// Any directories, none included, so `**/*.lock` matches a root `flake.lock`.
+			source += "(?:.*/)?";
+			index += 2;
+		} else if (char === "*" && pattern[index + 1] === "*") {
+			source += ".*";
+			index++;
+		} else if (char === "*") source += "[^/]*";
+		else if (char === "?" || char === "+") source += char;
+		else if (char === "[") {
+			const end = pattern.indexOf("]", index + 1);
+			if (end < 0) throw new Error(`filter pattern ${pattern} has an unclosed [`);
+			source += pattern.slice(index, end + 1);
+			index = end;
+		} else source += literal(char);
+	}
+	return new RegExp(`^${source}$`);
 }
 
 /**

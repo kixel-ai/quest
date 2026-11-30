@@ -360,18 +360,17 @@ export function prepare(root: string, checkout: string, refs: string[], base: { 
 }
 
 /**
- * Save `job`, then start the fixer wrapper on it under a supervisor that survives a daemon restart
- * and atomically records the wrapper's exit status. Its state path is never passed to the wrapper
- * or mounted in its container; the wrapper reports its own failure on descriptor 3, as does the
- * supervisor for a wrapper it cannot run.
+ * Save `job`, then start `command`, a wrapper and its arguments, on it under a supervisor that survives
+ * a daemon restart and atomically records the wrapper's exit status. Its state path is never passed to
+ * the wrapper or mounted in its container; the wrapper reports its own failure on descriptor 3, as does
+ * the supervisor for a wrapper it cannot run, naming it as `name`. `input`, when given, is its stdin.
  */
 export async function launch(
 	path: string,
 	job: Process,
-	fixer: string,
-	log: string,
-	numbers: number[],
-	env: NodeJS.ProcessEnv = {},
+	name: string,
+	command: string[],
+	options: { env?: NodeJS.ProcessEnv; input?: string } = {},
 ): Promise<void> {
 	const output = openSync(
 		`${path}.log`,
@@ -390,30 +389,34 @@ export async function launch(
 		closeSync(output);
 		throw failure;
 	}
+	let input: number | "ignore" = "ignore";
 	let child: ReturnType<typeof spawn>;
 	try {
+		if (options.input !== undefined) {
+			writeFileSync(`${path}.in`, options.input, { mode: 0o600 });
+			input = openSync(`${path}.in`, constants.O_RDONLY | constants.O_NOFOLLOW);
+		}
 		save(path, job);
 		child = spawn(
 			"sh",
 			[
 				"-c",
-				`trap ':' TERM; status=$1; shift; if [ -x "$1" ]; then "$@"; code=$?; else echo "the fixer wrapper is missing or not executable" >&3; code=127; fi; printf "%s" "$code" > "$status.new"; mv "$status.new" "$status"`,
-				"quest-fixer",
+				`trap ':' TERM; status=$1; shift; if [ -x "$1" ]; then "$@"; code=$?; else echo "$0 is missing or not executable" >&3; code=127; fi; printf "%s" "$code" > "$status.new"; mv "$status.new" "$status"`,
+				name,
 				`${path}.exit`,
-				fixer,
-				log,
-				...numbers.map(String),
+				...command,
 			],
 			{
 				cwd: job.checkout,
 				detached: true,
-				env: { ...commandEnvironment(), ...env },
-				stdio: ["ignore", output, output, channel],
+				env: { ...commandEnvironment(), ...options.env },
+				stdio: [input, output, output, channel],
 			},
 		);
 	} finally {
 		closeSync(output);
 		closeSync(channel);
+		if (input !== "ignore") closeSync(input);
 	}
 	try {
 		await new Promise<void>((done, reject) => {
