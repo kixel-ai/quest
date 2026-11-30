@@ -710,7 +710,7 @@ next `quest login`.
 Signing in again replaces the host's token.
 `quest logout` revokes the token at Kixel Quest, so it stops working at once,
 then removes it from the host; a refused revoke fails it and keeps the token,
-so running it again retries. `QUEST_KIXEL_URL` must be a bare origin. A
+so running it again retries. An earlier `quest login` also wrote git credential entries for the Kixel Quest URL; `git config --global --unset-all credential.https://kixel.quest/.helper` removes them. `QUEST_KIXEL_URL` must be a bare origin. A
 `records.json` beside it, where earlier versions read a pasted token, is moved
 into `login.json` on the first read, uploading no transcripts.
 
@@ -735,7 +735,7 @@ person's own token, so they are made in their name.
 Its read API lives under `/forge`, with the token as a bearer token:
 `GET /forge` answers `{"login", "repositories"}`, the person the token names
 and the lowercase `owner/repo` of each repository served to them, and
-`POST /forge/<read>` takes one of `status`, `pulls`, `updated` (a repository's recently updated PRs, which only Kixel Quest answers), `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
+`POST /forge/<read>` takes one of `status`, `pulls`, `updated` (a hosted repository's recently updated PRs, which only Kixel Quest answers), `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
 answers `{"value", "asOf"}`, the read's value and the time of the newest
 webhook behind it. Kixel Quest and a repository's pinned `quest` may each be
 newer than the other, so a client ignores answer fields it does not know and
@@ -776,7 +776,7 @@ than print a possibly incomplete list.
 
 Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types and
-parsers, and the CLI's `GitHubWrites` makes the same writes to GitHub.
+parsers, and the CLI's `GitHubWrites` implements it on GitHub.
 
 ## Own a pull request
 
@@ -2275,7 +2275,7 @@ upstream's PR, or, with none there, on the fork's own open PR from the branch
 into the same base, which posts only where Kixel Quest serves the fork; else it
 prints `; post skipped: <why>` after the record's URL and the status alone
 records the run, or, for a token that cannot push, nothing does and it prints
-`record skipped: <why>`. With no such PR, or a remote off GitHub and Kixel Quest, it
+`record skipped: <why>`. With no such PR, or a remote off GitHub, it
 posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
 after the round was sized, as by one opening upstream mid-round, records nothing
 and fails. A post Kixel Quest refuses, or a

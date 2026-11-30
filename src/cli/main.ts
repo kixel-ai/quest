@@ -1017,9 +1017,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new UsageError(OWN_MERGE);
 			const { pull, writes } = located(value);
 			const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
-			// Kixel Quest's wire takes a lowercase SHA; GitHub compares either case.
-			const head = options.land.toLowerCase();
-			settle(writes.pick(pull, { head, method, direct: options.direct ?? false }), () => undefined);
+			settle(writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }), () => undefined);
 		});
 
 	const landCommand = program.command("land").summary("Land queued PRs through a host daemon");
@@ -1884,7 +1882,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Claude Code marks as a human's; other Codex sessions, from $CODEX_HOME (or ~/.codex), count the " +
 				"content Codex marks as the user's (before 0.162, which marks none, the parts but its environment, shell commands, and " +
 				"AGENTS.md instructions), outside headless and sub-agent sessions. The repository is the " +
-				"checkout's configured origin, as owner/name on GitHub or <host>/owner/name on Kixel Quest, else the directory; a removed worktree under a checkout's .worktrees/ " +
+				"checkout's configured origin, as owner/name on GitHub, else the directory; a removed worktree under a checkout's .worktrees/ " +
 				"or .claude/worktrees/ is named by that checkout, and one T3 Code removed by its project. A Codex session takes the origin " +
 				"Codex recorded unless that is the directory's configured origin or the URL git fetches it from, after insteadOf rewrites, and any other session keeps its directory. It prints only the repository of the checkout it runs in, " +
 				"comparing names without case: it reads every repository's sessions as --all does, which prints them all, " +
@@ -2072,7 +2070,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"when none classified and reviewed it, when a level lacks its second or third reviewer's round, or when no finding is open; sets the status to failure " +
 				"described `findings accepted`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
-				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub and Kixel Quest, it prints `record skipped: <why>` and changes nothing.\n\n" +
+				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, or no classifier could, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +

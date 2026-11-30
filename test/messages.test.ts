@@ -793,6 +793,15 @@ describe("messages", () => {
 				codexTurn("2026-11-06T11:30:00Z", [["old work", "user"]]),
 			),
 		);
+		const moved = "66666666-7777-8888-9999-000000000000";
+		writeFileSync(
+			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${moved}.jsonl`),
+			lines(
+				// The directory held a checkout on Kixel Quest, which names no repository, before it held this one.
+				codexMeta({ id: moved, cwd: other, git: { repository_url: "https://kixel.quest/acme/other" } }),
+				codexTurn("2026-11-06T11:40:00Z", [["hosted work", "user"]]),
+			),
+		);
 		const state = join(home, ".t3", "userdata", "statev2.sqlite");
 		mkdirSync(dirname(state), { recursive: true });
 		t3State(state, proj, [], join(home, "t3-gone"));
@@ -814,12 +823,13 @@ describe("messages", () => {
 			["message", "codex", "acme/proj", "and test"],
 		]);
 		expect(notes).toEqual([
-			"printed acme/proj's entries only, leaving out 3 other repositories', 2 of them directories no GitHub origin names",
+			"printed acme/proj's entries only, leaving out 4 other repositories', 3 of them directories no GitHub origin names",
 		]);
 		const all = messages({ since: "2026-11-01", repository: null }, { env: {}, home });
 		expect(all.map((m) => m.kind === "message" && [m.repository, m.text]).filter(Boolean)).toEqual([
 			["acme/proj", "and test"],
 			["Acme/Old", "old work"],
+			[other, "hosted work"],
 		]);
 		// A provider row SQLite cannot read, with no message of its own, maps no session and fails no read.
 		const broken = new DatabaseSync(state);
@@ -831,7 +841,7 @@ describe("messages", () => {
 		`);
 		broken.close();
 		expect(read()).toEqual(mine);
-		expect(messages({ since: "2026-11-01", repository: null }, { env: {}, home })).toHaveLength(5);
+		expect(messages({ since: "2026-11-01", repository: null }, { env: {}, home })).toHaveLength(6);
 	});
 
 	test("names each GitHub repository from the configured origin of the physical directory", () => {

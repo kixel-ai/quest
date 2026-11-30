@@ -116,7 +116,7 @@ export type Entry = Message | Answer;
 /** Which messages `messages` returns: those since a local `YYYY-MM-DD`, from one repository or, when null, every one. */
 export interface MessagesQuery {
 	since: string;
-	/** A repository as the output names it, `owner/name` on GitHub, `<host>/owner/name` on Kixel Quest, else its directory; null for all. */
+	/** A repository as the output names it, `owner/name` on GitHub, else its directory; null for all. */
 	repository: string | null;
 }
 
@@ -124,13 +124,15 @@ export interface MessagesQuery {
 export interface Repositories {
 	/** The repository the directory `dir`, where `session` ran, belongs to, as the output names it. */
 	name(dir: string, session?: string): string;
-	/** The repository a recorded origin URL names on either forge, as `name` would, or null for neither. */
+	/** The GitHub repository a recorded origin URL names, as `name` would, or null for none. */
 	origin(url: string): string | null;
 	/**
 	 * Whether `repository` is the one the checkout naming `dir`, where `session` ran, names by its configured origin
 	 * or by the URL git fetches that origin from, after `insteadOf` rewrites.
 	 */
 	names(dir: string, session: string | undefined, repository: string): boolean;
+	/** Whether `url` is the configured origin of the checkout naming `dir`, or the URL git fetches it from. */
+	fetches(dir: string, session: string | undefined, url: string): boolean;
 }
 
 export interface MessagesDependencies {
@@ -186,7 +188,7 @@ const folded = (name: string) => (isAbsolute(name) ? name : name.toLowerCase());
 export function repositories(projects: ReadonlyMap<string, T3Project> = new Map()): Repositories {
 	// By checkout, so its subdirectories and removed worktrees share one lookup: the repository its origin names, as
 	// `remoteRepository` picks it, and the names of its configured URL and of the URL git uses, case-folded.
-	const origins = new Map<string, { name: string | null; aliases: string[] }>();
+	const origins = new Map<string, { name: string | null; aliases: string[]; urls: string[] }>();
 	const origin = (checkout: string) => {
 		let found = origins.get(checkout);
 		if (found === undefined) {
@@ -202,6 +204,7 @@ export function repositories(projects: ReadonlyMap<string, T3Project> = new Map(
 			}
 			const urls = remote === null || used === null ? [] : [remote.configured.fetch, used];
 			found = {
+				urls,
 				name: remote === null ? null : forgeName(remoteRepository(remote).repository),
 				aliases: urls.flatMap((url) => {
 					const one = forgeName(githubRepository(url));
@@ -247,6 +250,11 @@ export function repositories(projects: ReadonlyMap<string, T3Project> = new Map(
 		names(dir, session, repository) {
 			const own = checkout(source(dir, session));
 			return own !== null && origin(own).aliases.includes(folded(repository));
+		},
+		fetches(dir, session, url) {
+			const own = checkout(source(dir, session));
+			const bare = (each: string) => each.replace(/\/?(?:\.git)?\/?$/, "");
+			return own !== null && origin(own).urls.some((each) => bare(each) === bare(url));
 		},
 	};
 }
@@ -461,8 +469,16 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			const url = (payload.git as Record<string, unknown> | undefined)?.repository_url;
 			const recorded = typeof url === "string" ? repositories.origin(url) : null;
 			const current = cwd !== null && dir !== null && !isAbsolute(dir);
-			const repository =
-				current && (recorded === null || repositories.names(cwd, payload.id, recorded))
+			// A recorded URL that names no GitHub repository and is not the checkout's own, such as a Kixel Quest one the
+			// directory held before, is another repository's, so the directory stands for it.
+			const foreign =
+				recorded === null &&
+				typeof url === "string" &&
+				url !== "" &&
+				!(cwd !== null && repositories.fetches(cwd, payload.id, url));
+			const repository = foreign
+				? (cwd ?? dir)
+				: current && (recorded === null || repositories.names(cwd, payload.id, recorded))
 					? dir
 					: (recorded ?? dir);
 			if (repository === null) throw new Error(`${path} names no directory`);

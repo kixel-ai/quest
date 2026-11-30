@@ -452,7 +452,7 @@ function shell(
 		const wrappers = new Set<string>();
 		const words = simple.argv.map((word, i) => (simple.expanded?.includes(i) ? `${word}${OPAQUE}` : word));
 		const argv = ungate(unwrap([...words], env, wrappers), env, wrappers);
-		// From a `cd` on, gh may run in another checkout than the one the hook reads.
+		// From a `cd` on, a command may run in another checkout than the one the hook reads.
 		elsewhere ||= ["cd", "pushd", "popd"].includes(argv?.[0] ?? "");
 		for (const { op, target } of simple.redirects)
 			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target)) found.add("tmp");

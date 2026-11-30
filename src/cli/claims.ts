@@ -191,8 +191,8 @@ export async function claims(
 }
 
 /**
- * The upstream of `remote` for reading claims, warning when off GitHub and
- * GitHub that only branches count. Without the remote it warns and returns `null`.
+ * The upstream of `remote` for reading claims, warning, when off GitHub,
+ * that only branches count. Without the remote it warns and returns `null`.
  */
 export async function reach(root: string, name: string, deps: ClaimDependencies): Promise<Upstream | null> {
 	const remote = readRemote(root, name);

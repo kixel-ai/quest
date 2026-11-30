@@ -354,7 +354,7 @@ export async function releaseQuest(
 	}
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);
-	for (const pull of pulls) await hosting!.writes().close({ ...hosting!.repository, number: pull.number });
+	if (hosting) for (const pull of pulls) await hosting.writes().close({ ...hosting.repository, number: pull.number });
 	return { branch, closed: pulls.map((pull) => pull.url) };
 }
 
