@@ -1683,28 +1683,34 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toEqual([]);
 });
 
-test("a failed read of the PRs' body history leaves out the unkept decisions, never sending the records again", async () => {
+test("a failed read of the PRs' body history backs the group off before anything is sent, so nothing goes twice", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	const { deps, uploads, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
 	const github = deps.github;
+	let history = 422;
 	deps.github = () => {
 		const base = github();
 		return {
 			...base,
 			fetch: (async (input: string | URL | Request, init?: RequestInit) =>
-				new URL(String(input)).pathname === "/graphql"
-					? new Response("", { status: 422 })
+				new URL(String(input)).pathname === "/graphql" && history !== 200
+					? new Response("", { status: history })
 					: (base.fetch as typeof fetch)(input, init)) as typeof fetch,
 		};
 	};
 	const posts = decisionsAnswer(deps, [{ refused: [] }]);
-	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 0, refused: false })]);
-	expect(uploads).toHaveLength(1);
+	await expect(sendPass(deps)).rejects.toThrow();
+	expect(uploads).toHaveLength(0);
 	expect(posts).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
+	history = 200;
+	clock.now += 60_000;
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
+	expect(uploads).toHaveLength(1);
+	expect(posts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
-	expect(queue(stopped(root), env).notices.join("\n")).toContain("GitHub's body history failed");
 });
 
 test("decisions never hold back records or refuse the token: what they fail on is said once and dropped", async () => {

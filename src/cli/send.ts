@@ -617,6 +617,16 @@ async function sendTo(
 				records: [...records.values()],
 				breakages: await fixBreakages({ client, repository, pulls }),
 			};
+			const decisions = await groupDecisions({
+				env: deps.env,
+				now: deps.now(),
+				repository,
+				client,
+				records,
+				pulls,
+				queued: bySession(group),
+				notes,
+			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
 			const response = await post(deps.fetch, endpoint, token, upload);
@@ -639,16 +649,6 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
-			const decisions = await groupDecisions({
-				env: deps.env,
-				now: deps.now(),
-				repository,
-				client,
-				records,
-				pulls,
-				queued: bySession(group),
-				notes,
-			});
 			if (decisions.length > 0)
 				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
 			clearBackoff(deps.env, id);
@@ -822,28 +822,12 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const numbers = build(new Map()).flatMap((decisions) =>
 		unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.number])),
 	);
-	let history = new Map<number, BodyVersion[]>();
-	let failed = false;
-	try {
-		if (numbers.length) history = await bodyHistory(read.client, repository, numbers);
-	} catch (error) {
-		// The records are already stored, so a failed read never sends them again. Their unkept decisions on a PR are
-		// left out rather than kept with a load the body may no longer show, and a later resend reads them afresh.
-		failed = true;
-		notes.push(
-			`${name}'s decisions on PRs not sent before were left out, since GitHub's body history failed: ${error instanceof Error ? error.message : String(error)}`,
-		);
-	}
-	return build(history).flatMap((decisions) => {
-		const unread = new Set(
-			failed ? unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.index])) : [],
-		);
-		return firstSent(
-			decisions.filter((d) => !unread.has(d.index)),
-			dir,
-			true,
-		);
-	});
+	// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
+	// does, with nothing sent yet to send again.
+	const history = numbers.length
+		? await bodyHistory(read.client, repository, numbers)
+		: new Map<number, BodyVersion[]>();
+	return build(history).flatMap((decisions) => firstSent(decisions, dir, true));
 }
 
 /** The most a decision post carries, under Kixel Quest's 1 MB limit on one. */
