@@ -412,6 +412,7 @@ test.each([
 		],
 	};
 	// A user's own state, so a sender's failure on this host is never said here; this checkout has no origin.
+	// No CLAUDE_CODE_ENTRYPOINT, as an Agent SDK session, so agent turns and waits hold its Stop too.
 	const deps = sampled();
 	const output = JSON.parse(hook(stop, deps));
 	expect(output.decision).toBe("block");
@@ -450,6 +451,20 @@ test.each([
 	);
 	expect(hook({ ...stop, cwd: checkout(null) }, deps)).toBe("");
 	expect(() => hook({ hook_event_name: event, cwd }, deps)).toThrow("background_tasks");
+	// Print mode (`quest agent`'s workers) holds like any unattended session.
+	const entry = (CLAUDE_CODE_ENTRYPOINT: string) => ({ ...deps, env: { ...deps.env, CLAUDE_CODE_ENTRYPOINT } });
+	expect(JSON.parse(hook(ungated, entry("sdk-cli"))).reason).toContain(wait.command);
+	for (const attended of ["cli", "t3-code"].map(entry)) {
+		if (event === "SubagentStop") {
+			expect(JSON.parse(hook(ungated, attended)).reason).toContain(wait.command);
+			continue;
+		}
+		// An attended session's Stop ends on agent turns and waits, since the harness wakes it when each ends.
+		const ends = JSON.parse(hook(stop, attended)).reason;
+		expect(ends).toContain(gate.command);
+		for (const task of [agent, wait, rooted, login, collect]) expect(ends).not.toContain(task.command);
+		expect(hook(ungated, attended)).toBe("");
+	}
 });
 
 test("PreToolUse lazily injects matching topic packs once per session and resets on compact", () => {
