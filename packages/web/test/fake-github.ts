@@ -1306,8 +1306,8 @@ export class FakeGitHub {
 					},
 				});
 			}
-			// Quest's status reads the `quest review` status on the head a body record names, which nothing sets here: a
-			// head's review is a posted run alone.
+			// Quest's status reads the `quest review` status on the head a body record names, which nothing sets here: a body
+			// record counts for nothing.
 			if (query.includes("query ReviewStatus(") || query.includes("query ReviewAttested(")) {
 				return c.json({ data: { repository: { object: { status: null } } } });
 			}

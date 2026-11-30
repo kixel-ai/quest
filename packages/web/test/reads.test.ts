@@ -7,6 +7,7 @@ import {
 	REVIEW_MARK,
 	type Status,
 } from "@kixel-ai/quest-core/core";
+import { pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
@@ -226,75 +227,110 @@ test("an indexed status answers polls with no GitHub call, as GitHub would answe
 	expect(Date.parse(again.asOf ?? "")).toBeGreaterThan(NOW);
 });
 
-test("a status counts a posted run's review and risk and a body's record for nothing, from either source", async () => {
+test("a status answers the review, risk, and author GitHub attests from either source, whatever runs were posted", async () => {
 	const token = await issue(ALICE, "fedora", NOW);
 	const repo = github.repos.get(EXAMPLE);
 	const sha = repo?.pulls.get(1)?.sha;
 	if (repo === undefined || sha === undefined) throw new Error("the fake GitHub has no pull 1");
 	// A commit on the base, so a run can name its merge base.
 	github.commits.set(sha, { files: new Map(repo.files), parents: [repo.commit], message: "change" });
-	const record = `Changes it.\n\n## Review\n\n${REVIEW_MARK}\n\n`;
 	const file = github.riskFileLine(EXAMPLE);
+	const riskFile = file.replace(/^- Risk file: (\S+)\n$/, "$1");
+	// What quest's own GitHub backend reads, on the installation's token.
+	const direct = () =>
+		pullRequestStatus(PULL, {
+			fetch: ((input, init) => github.fetch(input, init)) as typeof fetch,
+			now: () => Date.now(),
+			sleep: async () => {},
+			readToken: github.installationToken(INSTALLATION),
+			warn: () => {},
+			quota: "fail" as const,
+		});
+	// Read live after a webhook, then from the index once it reads again: both answer what GitHub does.
+	const both = async (): Promise<Status> => {
+		await edited(1);
+		const expected = await direct();
+		const live = await answer(token, "status", { pull: PULL });
+		expect(live.source).toBe("github");
+		expect(live.value).toEqual(expected);
+		await settle();
+		const indexed = await answer(token, "status", { pull: PULL });
+		expect(indexed.source).toBe("index");
+		expect(indexed.value).toEqual(expected);
+		return expected;
+	};
+	const attest = (state: "SUCCESS" | "FAILURE", verdict: string) => {
+		vi.setSystemTime(Date.now() + 1);
+		github.reviewStatuses.set(sha, {
+			state,
+			description: `Risk medium, risk file ${riskFile}: ${verdict}`,
+			targetUrl: `https://github.com/moq-dev/example/compare/${repo.commit}...${sha}`,
+			createdAt: new Date(Date.now()).toISOString(),
+			creator: "alice",
+		});
+	};
+
 	// A record, even a malformed one, is its author's text and counts for nothing: the status holds no review or risk.
+	const record = `Changes it.\n\n## Review\n\n${REVIEW_MARK}\n\n`;
 	for (const body of [
 		`${record}- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${sha}\n${file}`,
 		`${record}- Risk:dire\n- Head: ${sha}\n`,
 	]) {
 		github.setPull(EXAMPLE, { number: 1, body });
-		await edited(1);
-		const live = await answer(token, "status", { pull: PULL });
-		expect(live.source).toBe("github");
-		expect([live.value.reviewRecord, live.value.risk]).toEqual([null, null]);
-		await settle();
-		const indexed = await answer(token, "status", { pull: PULL });
-		expect(indexed.source).toBe("index");
-		expect([indexed.value.reviewRecord, indexed.value.risk]).toEqual([null, null]);
+		const read = await both();
+		expect([read.reviewRecord, read.risk]).toEqual([null, null]);
 	}
 
-	// A writer's run counts, read live or from the index alike.
-	// A millisecond on, as the repository's object keeps its clock from test to test.
-	const post = async (outcome: string, findings: unknown[]) => {
-		vi.setSystemTime(Date.now() + 1);
-		const round = { harness: "codex", model: "m", effort: "high", seat: "pick", session: "s", round: 1 };
-		const run = {
-			repository: "moq-dev/example",
-			number: 1,
-			head: sha,
-			base: { ref: "main", sha: repo.commit },
-			risk: { tier: "medium", reason: "posted", classified: "medium", class: null, classifier: null },
-			outcome,
-			rounds: [{ ...round, score: 5, rationale: "Hm.", findings }],
-		};
-		const res = await SELF.fetch(`${ORIGIN}/reviews`, {
-			method: "POST",
-			headers: { Authorization: `Bearer ${token}` },
-			body: JSON.stringify({ runs: [run], outcomes: [] }),
-		});
-		expect(res.status).toBe(200);
-		await edited(1);
-	};
-	const posted = { tier: "medium", reason: "posted", classified: "medium", class: null, state: "current" };
-	await post("findings open", [{ path: "a", start: 1, end: 1, severity: "low", title: "Nit" }]);
-	for (const source of ["github", "index"]) {
-		const read = await answer(token, "status", { pull: PULL });
-		expect(read.source).toBe(source);
-		expect([read.value.reviewRecord, read.value.risk]).toEqual([null, null]);
-		await settle();
-	}
-	await post("passed", []);
-	for (const source of ["github", "index"]) {
-		const read = await answer(token, "status", { pull: PULL });
-		expect(read.source).toBe(source);
-		expect(read.value.reviewRecord).toEqual({ state: "current", head: sha, localReview: true });
-		expect(read.value.risk).toEqual(posted);
-		await settle();
-	}
+	// A passing \`quest review\` status with no run posted counts as GitHub reads it.
+	attest("SUCCESS", "passed");
+	const passed = await both();
+	expect(passed.reviewRecord).toEqual({ state: "current", head: sha, localReview: true });
+	expect(passed.risk).toMatchObject({ tier: "medium", state: "current" });
 
 	// A row an older Worker wrote, without a field Quest's status now requires, is read from GitHub instead.
 	await index().prepare("UPDATE pulls SET status = json_remove(status, '$.reviewRecord.head') WHERE number = 1").run();
 	const legacy = await answer(token, "status", { pull: PULL });
 	expect(legacy.source).toBe("github");
 	expect(legacy.value.reviewRecord?.head).toBe(sha);
+
+	// A posted pass never stands in for a newer failing status: the classifier tier it posted is not GitHub's answer.
+	vi.setSystemTime(Date.now() + 1);
+	const run = {
+		repository: "moq-dev/example",
+		number: 1,
+		head: sha,
+		base: { ref: "main", sha: repo.commit },
+		risk: { tier: "low", reason: "posted", classified: "low", class: null, classifier: null },
+		outcome: "passed",
+		rounds: [
+			{
+				harness: "codex",
+				model: "m",
+				effort: "high",
+				seat: "pick",
+				session: "s",
+				round: 1,
+				score: 9,
+				rationale: "Ok.",
+				findings: [],
+			},
+		],
+	};
+	const res = await SELF.fetch(`${ORIGIN}/reviews`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${token}` },
+		body: JSON.stringify({ runs: [run], outcomes: [] }),
+	});
+	expect(res.status).toBe(200);
+	attest("FAILURE", "failed");
+	const failed = await both();
+	expect(failed.risk === null || !("tier" in failed.risk) || failed.risk.tier !== "low").toBe(true);
+
+	// An author who cannot push is named as GitHub names them.
+	repo.writers = new Set(["alice"]);
+	github.setPull(EXAMPLE, { number: 1, user: "bob" });
+	const outside = await both();
+	expect(outside.author).toEqual({ login: "bob", access: "read" });
 });
 
 test("a status the index read too long ago is read from GitHub and read again", async () => {

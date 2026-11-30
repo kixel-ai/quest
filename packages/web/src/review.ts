@@ -6,7 +6,7 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 
 // A PR body's `## Review` record, which `quest review` wrote before it posted each run to Kixel Quest. It counts for
-// nothing: a head's review comes from posted rounds alone (`counted` in `src/rounds.ts`), and this reads the body only for
+// nothing: a card's and the queue's review comes from posted rounds alone (`counted` in `src/rounds.ts`), and this reads the body only for
 // the reviewers it names, which a merge card and a closed PR's row show until the backfill gives them rows.
 
 /** Markdown's tree as GitHub renders a PR body, which parses tables and strikethrough, and no other GFM syntax. */
