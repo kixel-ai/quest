@@ -108,6 +108,7 @@ import {
 	type Recorded,
 	pullBody,
 	pullContributor,
+	pullMerged,
 	pullModels,
 	pullOn,
 	recordRounds,
@@ -751,8 +752,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`quest worktree` owns. Whether a checkout is on the default branch is read from the repository the " +
 				"claim was pushed to, a fork's own when it differs from its upstream's. Any other " +
 				"checkout switches to the claim on a new local branch, or fast-forwards that branch when it is " +
-				"checked out. A local branch left from an earlier attempt is not moved: the claim still succeeds, " +
-				"with a warning to merge the claim commit into it.\n\n" +
+				"checked out. A local branch the base holds, or whose tip a merged PR from it landed (a squash merge " +
+				"leaves the base without its commits), starts over at the claim, keeping uncommitted changes; one " +
+				"with commits past a merged PR's head is refused before the claim, rather than discarded. Any other " +
+				"local branch left from an earlier attempt is not moved: the claim still succeeds, with a warning to " +
+				"merge the claim commit into it.\n\n" +
 				"Readiness comes from the fetched upstream default branch's tree, not the checkout. Fails on a tree " +
 				"quest check rejects, which can hide a blocker. Refuses a blocked quest, one missing from the " +
 				"upstream default branch, and one already held: a branch upstream or an open PR from that branch in " +
@@ -2254,6 +2258,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						posting,
+						// A PR's own build reads no forge, so it takes no PR for merged.
+						merged: own ? undefined : (pull) => pullMerged(pull, github),
 						// A PR's own build reads no forge, so it can tell no contributor.
 						contributor: own
 							? undefined
@@ -2427,6 +2433,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						pull: (dir, base, branch) => pullBody(dir, base, branch, github),
+						merged: (pull) => pullMerged(pull, github),
 						signal: interrupted.signal,
 						queue: (session) => {
 							// Only the dashboard loses a session that is not queued, so it never fails the call.

@@ -132,6 +132,20 @@ async function canPush(github: GitHubReader, repository: Repository, login: stri
 	return WRITE.includes(string(object(await response.json()).permission));
 }
 
+/** The head commit and URL of each PR from `head`'s `branch` that merged into `repository`. */
+export async function mergedPulls(
+	github: GitHubReader,
+	repository: Repository,
+	head: Repository,
+	branch: string,
+): Promise<{ head: string; url: string }[]> {
+	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
+	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
+	return rows
+		.filter((row) => typeof row.merged_at === "string")
+		.map((row) => ({ head: string(object(row.head).sha), url: string(row.html_url) }));
+}
+
 /** The URL of the PR from `head`'s `branch` that merged into `repository` with `tip` as its head, or `null`. */
 export async function mergedPull(
 	github: GitHubReader,
@@ -140,15 +154,10 @@ export async function mergedPull(
 	branch: string,
 	tip: string,
 ): Promise<string | null> {
-	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
-	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
+	const pulls = await mergedPulls(github, repository, head, branch);
 	const pull = landed(
 		tip,
-		rows.map((row) => ({
-			head: string(object(row.head).sha),
-			merged: typeof row.merged_at === "string",
-			url: string(row.html_url),
-		})),
+		pulls.map(({ head, url }) => ({ head, merged: true, url })),
 	);
 	return pull?.url ?? null;
 }

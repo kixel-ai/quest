@@ -633,6 +633,12 @@ export interface ReviewDependencies {
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
 	identify?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
 	/**
+	 * Whether `pull` merged, asked only of a saved review's PR that is not the run's own, so a branch name a merged PR
+	 * left reviews its next PR afresh. It throws where the forge cannot say; without it, as in a build that reads no
+	 * forge, no PR counts as merged.
+	 */
+	merged?: (pull: PostedOn) => Promise<boolean>;
+	/**
 	 * The author and body of the open PR from `branch` into `base` when its author cannot push to the base, or null when
 	 * they can or there is no PR; it throws where the forge cannot say. Without it, no reviewer is told of a contributor.
 	 */
@@ -749,19 +755,56 @@ const sameFinding = (a: FindingOutcome, b: FindingOutcome) =>
 const continued = (root: string, floor: State["floor"], head: string, baseSha: string): boolean =>
 	descends(root, floor.head, head) && !descends(root, floor.head, baseSha);
 
-/** Whether the state `floor` heads belongs to the PR `pull` and `head` stand for: its head continues, its PR is `pull`, or neither names one. */
+/**
+ * Whether the state `floor` heads belongs to the PR `pull` and `head` stand for: its head continues, its PR is `pull`, or
+ * neither names one. A state whose PR `landed`, that is merged and is not `pull`, belongs to no other PR, whatever its
+ * ancestry, since a squash merge leaves the base without its commits.
+ */
 const holds = (
 	root: string,
 	floor: State["floor"],
 	head: string,
 	baseSha: string,
 	pull: PostedOn | undefined,
+	landed: boolean,
 ): boolean =>
-	continued(root, floor, head, baseSha) ||
+	(!landed && continued(root, floor, head, baseSha)) ||
 	(pull !== undefined && floor.pull !== undefined && samePull(pull, floor.pull)) ||
 	(floor.pull === undefined && pull === undefined);
 
-/** The level the branch's saved reviews reached for `pull` and `head`, or null when none belongs to them, as before the first review. */
+/** Whether the PR of the review saved for `floor` is not `pull` and merged, as `merged` says; false when either names no PR. */
+const landedFor = async (
+	floor: State["floor"] | undefined,
+	pull: PostedOn | undefined,
+	merged: ReviewDependencies["merged"],
+): Promise<boolean> =>
+	floor?.pull !== undefined &&
+	pull !== undefined &&
+	!samePull(pull, floor.pull) &&
+	(await merged?.(floor.pull)) === true;
+
+/** Whether the PR of the review saved for `branch` is not `pull` and merged, so none of its state carries over to `pull`. */
+export async function savedLanded(
+	common: string,
+	branch: string,
+	pull: PostedOn | undefined,
+	merged: ReviewDependencies["merged"],
+): Promise<boolean> {
+	let state: State | undefined;
+	try {
+		state = savedState(sessionFile(common, branch), undefined);
+	} catch (error) {
+		// Its caller reads the rounds next, which words this for a command with no `--new`.
+		if (error instanceof ReviewInputError) return false;
+		throw error;
+	}
+	return landedFor(state?.floor, pull, merged);
+}
+
+/**
+ * The level the branch's saved reviews reached for `pull` and `head`, or null when none belongs to them, as before the
+ * first review. `landed` is {@link savedLanded}'s answer.
+ */
 export function reviewedLevel(
 	root: string,
 	common: string,
@@ -769,6 +812,7 @@ export function reviewedLevel(
 	head: string,
 	baseSha: string,
 	pull: PostedOn | undefined,
+	landed: boolean,
 ): Level | null {
 	let state: State | undefined;
 	try {
@@ -778,7 +822,7 @@ export function reviewedLevel(
 		if (error instanceof ReviewInputError) return null;
 		throw error;
 	}
-	return state !== undefined && holds(root, state.floor, head, baseSha, pull) ? state.floor.level : null;
+	return state !== undefined && holds(root, state.floor, head, baseSha, pull, landed) ? state.floor.level : null;
 }
 
 /**
@@ -2996,9 +3040,16 @@ export function sessionFile(common: string, branch: string, own = false): string
 /**
  * The review rounds saved for `branch` under the clone's common Git directory `common`, as prompt text: each
  * reviewer's rounds with their findings, then the findings refuted or accepted; null when none are saved on `head`'s
- * history.
+ * history, or when their PR `landed` ({@link savedLanded}).
  */
-export function savedRounds(root: string, common: string, branch: string, head: string): string | null {
+export function savedRounds(
+	root: string,
+	common: string,
+	branch: string,
+	head: string,
+	landed: boolean,
+): string | null {
+	if (landed) return null;
 	const value = load(sessionFile(common, branch));
 	if (value === undefined) return null;
 	let state: State;
@@ -3590,8 +3641,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const head = git(root, ["rev-parse", "HEAD"]);
 	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
 	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
-	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post.
+	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post, and so does
+	// any PR after one that merged, whose squashed commits the base never holds.
 	const earned = saved?.floor;
+	const landed = await landedFor(earned, pull, deps.merged);
 	const continues = earned !== undefined && continued(root, earned, head, baseSha);
 	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
 	// unrelated work under a reused name: only the author can say which, with --responses or --new.
@@ -3602,7 +3655,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		);
 	const prior =
 		earned !== undefined &&
-		(holds(root, earned, head, baseSha, pull) ||
+		(holds(root, earned, head, baseSha, pull, landed) ||
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;

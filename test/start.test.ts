@@ -337,7 +337,9 @@ describe("start on GitHub", () => {
 	test("a local branch from an earlier attempt gets a worktree, with a warning to merge the claim", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
-		git(work, "branch", BRANCH);
+		git(work, "switch", "-q", "-c", BRANCH);
+		git(work, "commit", "-q", "--allow-empty", "-m", "unpushed attempt");
+		git(work, "switch", "-q", "main");
 		const before = git(work, "rev-parse", BRANCH);
 		const warnings: string[] = [];
 		const started = await start(work, new FakeGitHub(), warnings);
@@ -473,6 +475,87 @@ describe("start on GitHub", () => {
 		expect(started.sha).not.toBe(landed);
 		expect(tip(bare)).toBe(started.sha);
 		expect(github.open_("example/project")).toMatchObject([{ head: { ref: BRANCH } }]);
+	});
+
+	/** A local `BRANCH` with two commits past main, as an earlier PR left it, checked out nowhere. */
+	function leftover(work: string): { first: string; last: string } {
+		git(work, "switch", "-q", "-c", BRANCH);
+		git(work, "commit", "-q", "--allow-empty", "-m", "earlier one");
+		const first = git(work, "rev-parse", "HEAD");
+		git(work, "commit", "-q", "--allow-empty", "-m", "earlier two");
+		const last = git(work, "rev-parse", "HEAD");
+		git(work, "switch", "-q", "main");
+		return { first, last };
+	}
+
+	test("a remainder starts from the base, not from the earlier PR's squash-merged local branch", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const { last } = leftover(work);
+		const github = new FakeGitHub();
+		// GitHub deleted the remote branch when the earlier PR merged.
+		github.closed("example/project", BRANCH, last, true);
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
+		expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+		expect(git(started.worktree!, "rev-parse", "HEAD")).toBe(started.sha);
+		expect(git(work, "rev-list", "--count", `main..${BRANCH}`)).toBe("1");
+	});
+
+	test("a remainder takes over a stale branch another worktree has checked out, keeping its uncommitted changes", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const elsewhere = join(tempDir(), "mine");
+		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
+		git(elsewhere, "commit", "-q", "--allow-empty", "-m", "earlier");
+		writeFileSync(join(elsewhere, "scratch.txt"), "mine\n");
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(realpathSync.native(started.worktree!)).toBe(realpathSync.native(elsewhere));
+		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(started.sha);
+		expect(existsSync(join(elsewhere, "scratch.txt"))).toBe(true);
+	});
+
+	test("a remainder takes over a stale branch the current checkout is on", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const { last } = leftover(work);
+		git(work, "switch", "-q", BRANCH);
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, last, true);
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(started.worktree).toBeNull();
+		expect(git(work, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+		expect(git(work, "rev-parse", "HEAD")).toBe(started.sha);
+	});
+
+	test("a local branch the base already holds restarts at the claim with no warning", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		git(work, "branch", BRANCH);
+		const warnings: string[] = [];
+		const started = await start(work, new FakeGitHub(), warnings);
+		expect(warnings).toEqual([]);
+		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
+	});
+
+	test("a local branch with commits past its merged PR is refused before any claim is pushed", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const { first, last } = leftover(work);
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, first, true);
+		await expect(start(work, github)).rejects.toThrow(/has commits after .* merged, which no merged PR covers/);
+		expect(tip(bare)).toBe("");
+		expect(github.open_("example/project")).toEqual([]);
+		expect(git(work, "rev-parse", BRANCH)).toBe(last);
 	});
 
 	test("a branch whose PR closed unmerged, or that moved on after merging, still holds its quest", async () => {

@@ -21,7 +21,7 @@ import { GitError, git } from "./git";
 import { requireRemote } from "./github";
 import { ago } from "../github/hold";
 import { Worktrees, canonical, derivedDefaults, mainCheckout, waiting } from "./worktree";
-import { mergedPull, pullsFrom } from "../github/claims";
+import { mergedPull, mergedPulls, pullsFrom } from "../github/claims";
 
 export interface Started {
 	branch: string;
@@ -58,6 +58,8 @@ export async function startQuest(
 	const { claims, landed } = await held(root, up, [branch], branches);
 	const [claim] = claims;
 	if (claim) throw new Refusal(`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`);
+	// Decided before the push, so a refusal leaves no claim behind.
+	const stale = await staleLocal(root, up, base, branch);
 	// A nonce keeps two claimers on the same base, identity, and second from building the same commit.
 	const nonce = randomBytes(8).toString("hex");
 	const sha = git(root, [
@@ -93,6 +95,7 @@ export async function startQuest(
 
 	let worktree: string | null;
 	try {
+		if (stale !== null) restart(root, branch, stale, sha);
 		// The repository the claim was pushed to, such as a fork, names the default branch; it may differ from the upstream's.
 		const top = await place(root, defaultBranch(root, up.push), branch, sha, deps.warn);
 		// A quest tree below the repository root is found again at the same place in the worktree.
@@ -104,6 +107,43 @@ export async function startQuest(
 		);
 	}
 	return { branch, sha, url, worktree };
+}
+
+/**
+ * The tip of a local `branch` left by an earlier PR that landed, which the claim starts over from the base
+ * instead of resuming, or `null` when there is none or it is an earlier attempt to resume. A tip the base
+ * holds, or that a merged PR from the branch had as its head or below it, has nothing the base lacks; a squash
+ * merge leaves the base without the PR's commits, so only the forge says. A tip with commits past a merged
+ * PR's head holds work no PR landed, and is refused rather than discarded.
+ */
+async function staleLocal(root: string, up: Upstream, base: string, branch: string): Promise<string | null> {
+	const ref = `refs/heads/${branch}`;
+	if (!succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) return null;
+	const tip = git(root, ["rev-parse", ref]);
+	if (succeeds(root, ["merge-base", "--is-ancestor", tip, base])) return tip;
+	const github = up.github;
+	if (github === null) return null;
+	const merged = (await mergedPulls(github.client, github.repository, github.head, branch)).filter(({ head }) =>
+		succeeds(root, ["cat-file", "-e", `${head}^{commit}`]),
+	);
+	if (merged.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
+	const beyond = merged.find(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", head, tip]));
+	if (beyond) {
+		throw new Refusal(
+			`local branch ${branch} has commits after ${beyond.url} merged, which no merged PR covers; ` +
+				`push or save them elsewhere, then delete the branch and run quest start again`,
+		);
+	}
+	return null;
+}
+
+/** Move the stale local `branch`, at `tip`, onto the claim `sha`, in the worktree that has it checked out or else in place. */
+function restart(root: string, branch: string, tip: string, sha: string): void {
+	const ref = `refs/heads/${branch}`;
+	const holder = checkedOut(root).get(ref);
+	// Keeps uncommitted changes, or fails rather than lose them.
+	if (holder !== undefined) git(holder, ["reset", "--keep", "--quiet", sha]);
+	else git(root, ["update-ref", ref, sha, tip]);
 }
 
 /**
@@ -194,11 +234,13 @@ async function place(
 	if (succeeds(path, ["rev-parse", "--verify", "--quiet", ref])) {
 		// The branch is checked out nowhere, so this worktree can take it; its tip is not moved.
 		const switched = succeeds(path, ["switch", "--quiet", branch]);
-		warn(
-			`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
-				`${switched ? `it is checked out in ${path}; ` : `switch ${path} to it, `}` +
-				`merge the claim commit ${sha} into it, and resume that work before pushing`,
-		);
+		// A stale branch the claim already restarted holds nothing to resume.
+		if (git(path, ["rev-parse", ref]) !== sha)
+			warn(
+				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
+					`${switched ? `it is checked out in ${path}; ` : `switch ${path} to it, `}` +
+					`merge the claim commit ${sha} into it, and resume that work before pushing`,
+			);
 	} else if (!succeeds(path, ["switch", "--quiet", "-c", branch, sha])) {
 		throw new Error(`could not switch ${path} to a new ${branch}`);
 	}
@@ -238,7 +280,11 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 		if (!succeeds(root, ["merge", "--ff-only", "--quiet", sha])) {
 			warn(`${branch} has diverged from the claim commit; merge ${sha} into it before pushing`);
 		}
-	} else if (succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) {
+	} else if (
+		succeeds(root, ["rev-parse", "--verify", "--quiet", ref]) &&
+		// A stale branch the claim already restarted holds nothing to resume.
+		git(root, ["rev-parse", ref]) !== sha
+	) {
 		warn(
 			`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
 				`switch to it, merge the claim commit ${sha} into it, and resume that work before pushing`,

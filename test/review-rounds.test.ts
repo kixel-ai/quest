@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "bun:test";
 
 import { type Class, DEFAULT_CLASSES, REFERENCE_LINE, type Size } from "../src/core";
-import { type Round, review, sessionFile } from "../src/cli/review";
+import { type Round, review, savedLanded, savedRounds, sessionFile } from "../src/cli/review";
 import { passed } from "../src/cli/review-record";
 import { tempDir } from "./fixture";
 import {
@@ -413,6 +413,58 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	expect(next.rounds.map((r) => r.round)).toEqual([1]);
 	// The earlier PR's open findings left with its sessions, so the remainder passes on its own reviewers' word.
 	expect(passed(next)).toBe(true);
+});
+
+fakes("a merged PR's review state belongs to no other PR, though the next head descends from it", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const merged = new Set<number>();
+	const asked: number[] = [];
+	const merge = async (pull: { number: number }) => {
+		asked.push(pull.number);
+		return merged.has(pull.number);
+	};
+	const at = async (size: Size, number: number) =>
+		(
+			await review(
+				{ root: s.repo, size },
+				{
+					env: process.env,
+					queue: () => {},
+					posting: async () => ({ repository: "acme/widget", number }),
+					merged: merge,
+				},
+			)
+		).level;
+	const common = join(s.repo, ".git");
+	const pull = (number: number) => ({ repository: "acme/widget", number });
+	expect(await at("L", 7)).toBe("L");
+	// The same PR never asks the forge, and one that replaced an unmerged PR continues its state.
+	expect(asked).toEqual([]);
+	expect(await at("S", 8)).toBe("L");
+	expect(asked).toEqual([7]);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	expect(
+		savedRounds(s.repo, common, "feature", head, await savedLanded(common, "feature", pull(9), merge)),
+	).not.toBeNull();
+	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
+	merged.add(8);
+	expect(await savedLanded(common, "feature", pull(8), merge)).toBe(false);
+	const landed = await savedLanded(common, "feature", pull(9), merge);
+	expect(landed).toBe(true);
+	expect(savedRounds(s.repo, common, "feature", head, landed)).toBeNull();
+	const next = await review(
+		{ root: s.repo, size: "S" },
+		{
+			env: process.env,
+			queue: () => {},
+			posting: async () => pull(9),
+			merged: merge,
+		},
+	);
+	expect(next.level).toBe("S");
+	expect(next.rounds.map((r) => r.round)).toEqual([1]);
 });
 
 fakes(

@@ -14,7 +14,7 @@ import {
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
 import { pullsFrom } from "../github/claims";
-import { object, repositoryPath } from "../github/client";
+import { GitHub, object, repositoryPath } from "../github/client";
 import { pullAuthor } from "../github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "../github/review-trust";
 import { git } from "./git";
@@ -374,6 +374,16 @@ async function openPull(
 				: { skipped: `you cannot push to ${name}, so only a maintainer's round counts` };
 		},
 	};
+}
+
+/**
+ * Whether `pull`, as Kixel Quest names it, merged, read from the PR itself on the person's token, as its body is, since
+ * the forge's list holds only open PRs; it throws where GitHub cannot say.
+ */
+export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
+	const [owner, repo] = pull.repository.split("/");
+	const response = await new GitHub(deps.github()).request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
+	return typeof object(await response.json()).merged_at === "string";
 }
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
