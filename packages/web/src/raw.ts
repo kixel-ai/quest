@@ -32,7 +32,7 @@ export interface Table {
 	 * their own, before the first append that may derive into it.
 	 */
 	late?: true;
-	/** Whether every row of it derives from the log, none predating it, so no seed copies its rows. */
+	/** Whether this table's own rows are never written to a seed. */
 	fresh?: true;
 	/** The log's seed of another view that supplies this table's initial rows. */
 	seedFrom?: string;
@@ -502,18 +502,11 @@ async function advance(db: Database, name: string, from: string, to: string, sta
 type Read = (Location & { entry: Entry | Error }) | { key: string; entry: null };
 
 /** Reads the next page and includes a cursor advance over any indexed gap after its last object. */
-async function entries(
-	env: Env,
-	stream: Stream,
-	at: string,
-	until?: string,
-): Promise<{ page: Read[]; sparse: boolean }> {
-	if (until !== undefined && at >= until) return { page: [], sparse: false };
+async function entries(env: Env, stream: Stream, at: string): Promise<{ page: Read[]; sparse: boolean }> {
 	const seeds = stream.index !== undefined && at < seeded(stream);
 	const indexed = seeds ? null : await stream.index?.(env, at);
 	const listed = indexed ?? (await env.RAW.list({ prefix: prefix(stream), startAfter: at }));
-	const covered = seeds ? seeded(stream) : indexed?.through;
-	const through = covered === undefined || (until !== undefined && until < covered) ? until : covered;
+	const through = seeds ? seeded(stream) : indexed?.through;
 	const objects: Location[] = [];
 	let held = 0;
 	let complete = !("truncated" in listed) || !listed.truncated;
@@ -547,8 +540,7 @@ async function entries(
 			}
 		}),
 	);
-	if (covered !== undefined && through !== undefined && complete && (page.at(-1)?.key ?? at) < through)
-		page.push({ key: through, entry: null });
+	if (through !== undefined && complete && (page.at(-1)?.key ?? at) < through) page.push({ key: through, entry: null });
 	return { page, sparse: indexed != null };
 }
 
@@ -612,9 +604,9 @@ export interface Replayed {
  * hold back every entry after it: its object is not JSON, deriving its statements throws, or D1 refuses them, alone
  * in their batch, for the values they bind. Any other failure of D1, which may be D1's own, stops the replay for the
  * next to retry. An entry's batches written ahead are written once every entry before it has committed. It reads only
- * through `until` if set, advancing the cursor across entries its index says derive nothing.
+ * relevant objects in its index's range, advancing the cursor across entries its index says derive nothing.
  */
-async function follow(env: Env, stream: Stream, to: Target, until?: string): Promise<Replayed | null> {
+async function follow(env: Env, stream: Stream, to: Target): Promise<Replayed | null> {
 	const db = dbOf(env, stream);
 	const others = new Set((stream.others ?? []).map((table) => table.name));
 	let derived = 0;
@@ -623,7 +615,7 @@ async function follow(env: Env, stream: Stream, to: Target, until?: string): Pro
 	for (;;) {
 		let at = await cursor(db, to.cursor);
 		if (at === null) return null;
-		const { page, sparse } = await entries(env, stream, at, until);
+		const { page, sparse } = await entries(env, stream, at);
 		if (page.length === 0) return { key: at, entries: derived, shown: seen, skipped };
 		const has = page.some(({ entry }) => entry !== null && !(entry instanceof Error) && entry.kind === ROWS)
 			? await columns(db, stream.tables)
@@ -763,12 +755,12 @@ async function before(
  * any say in which entries its rows hold: its views are then rebuilt from the whole log. D1 restored from an older
  * copy holds that copy's rows and its cursor, so the entries since derive as they first did.
  */
-export async function replay(env: Env, stream: Stream, until?: string): Promise<Replayed> {
+export async function replay(env: Env, stream: Stream): Promise<Replayed> {
 	for (;;) {
-		const done = await follow(env, stream, views(stream), until);
+		const done = await follow(env, stream, views(stream));
 		if (done !== null) return done;
 		await seed(env, stream);
-		if ((await cursor(dbOf(env, stream), own(stream))) === null) await rebuild(env, stream, until);
+		if ((await cursor(dbOf(env, stream), own(stream))) === null) await rebuild(env, stream);
 	}
 }
 
@@ -896,15 +888,15 @@ async function kept(db: Database, stream: Stream, to: Target): Promise<void> {
  * shadows' cursor until the next rebuild. A rebuild that starts while another runs starts its tables over: both then fill
  * them, and either swaps.
  */
-export async function rebuild(env: Env, stream: Stream, until?: string): Promise<{ entries: number; skipped: number }> {
+export async function rebuild(env: Env, stream: Stream): Promise<{ entries: number; skipped: number }> {
 	await seed(env, stream);
 	const to = shadows(stream);
 	await shadow(env, stream, to);
 	let entries = 0;
 	for (;;) {
 		// The views first: whatever they hold by then, the shadows are then seen to hold too, or an append came between.
-		const held = await follow(env, stream, views(stream), until);
-		const built = await follow(env, stream, to, until);
+		const held = await follow(env, stream, views(stream));
+		const built = await follow(env, stream, to);
 		// Another rebuild swapped these in.
 		if (built === null) break;
 		entries += built.entries;

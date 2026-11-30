@@ -374,9 +374,19 @@ export async function sweep(env: Env, now: number, indexed?: Promise<void>): Pro
 		`SELECT id FROM installations WHERE id > 0 UNION SELECT id FROM pending_installations`,
 	).all<{ id: number }>();
 	const ids = new Set([...listed.items.map((i) => i.id), ...results.map((row) => row.id)]);
+	const known = new Set(indexed === undefined ? [] : (await list(env)).map((repo) => repo.id));
 	await settle([...ids].map((id) => installation(env, id).refresh(id, now)));
+	const repositories = await list(env);
+	const reconcile = settle(
+		repositories.map(async (repo) => {
+			// A newly discovered repository's first sweep initializes its views. Avoid scanning an unfinished backfill.
+			if (!known.has(repo.id)) await indexed;
+			await repository(env, repo.id).sweep(now);
+		}),
+	);
+	// Owed posts use the index once it settles, without holding up GitHub reconciliation for existing repositories.
 	await indexed;
-	await settle((await list(env)).map((repo) => repository(env, repo.id).sweep(now)));
+	await Promise.all([reconcile, settle(repositories.map(({ id }) => repository(env, id).replayPosts()))]);
 	if (failures.length > 0) throw new AggregateError(failures, `the sweep failed for ${failures.length} of its reads`);
 }
 

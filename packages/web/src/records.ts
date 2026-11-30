@@ -240,18 +240,42 @@ const INDEX: raw.Stream = {
 /** Brings the post index up to the log, resuming where a sweep cut short stopped. */
 export async function indexPosts(env: Env): Promise<void> {
 	await raw.seed(env, POSTS);
-	await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES (?, 'log/posts/') ON CONFLICT DO NOTHING")
-		.bind(INDEXED_AT)
-		.run();
+	if (!(await hasPostIndex(env))) {
+		// The cursor and its projection start empty together. The log may take several sweeps to index.
+		await env.DB.batch([
+			...INDEX.tables.map(({ name }) =>
+				env.DB.prepare(`DELETE FROM ${name} WHERE NOT EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?)`).bind(
+					INDEXED_AT,
+				),
+			),
+			env.DB.prepare(
+				"DELETE FROM raw_skipped WHERE stream = ?1 AND NOT EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?1)",
+			).bind(INDEXED_AT),
+			env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES (?, 'log/posts/') ON CONFLICT DO NOTHING").bind(
+				INDEXED_AT,
+			),
+		]);
+	}
 	await raw.replay(env, INDEX);
 }
 
-/** The last key indexed for a repository sweep, or undefined before the index first runs. */
-export async function indexedThrough(env: Env): Promise<string | undefined> {
-	const row = await env.DB.prepare("SELECT key FROM raw_cursors WHERE stream = ?")
-		.bind(INDEXED_AT)
-		.first<{ key: string }>();
-	return row?.key;
+async function hasPostIndex(env: Env): Promise<boolean> {
+	return (await env.DB.prepare("SELECT key FROM raw_cursors WHERE stream = ?").bind(INDEXED_AT).first()) !== null;
+}
+
+/** Rebuilds the index for the repository views after the shared posts rebuild has checked for intentional losses. */
+export async function rebuildPostIndex(env: Env, skipped: { key: string; error: string }[]): Promise<void> {
+	// With no index yet, each repository rebuild reads the raw log directly.
+	if (!(await hasPostIndex(env))) return;
+	for (const part of chunks(skipped)) {
+		await env.DB.prepare(
+			`INSERT INTO raw_skipped (stream, key, error)
+			SELECT ?2, value ->> 'key', value ->> 'error' FROM json_each(?1) WHERE true ON CONFLICT DO NOTHING`,
+		)
+			.bind(part, INDEXED_AT)
+			.run();
+	}
+	await raw.rebuild(env, INDEX);
 }
 
 /**

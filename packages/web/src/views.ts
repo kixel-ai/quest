@@ -1,5 +1,5 @@
 import * as raw from "./raw";
-import { POSTS } from "./records";
+import { POSTS, rebuildPostIndex } from "./records";
 import { repository } from "./repos";
 
 // The tables that are views of the raw store, rebuilt whole: the heartbeats `quest` sends, in D1, and in each
@@ -39,5 +39,6 @@ export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entri
 		.all<{ key: string; error: string }>();
 	if (skipped.length > 0) await Promise.all(ids.map((id) => repository(env, id).skipPosts(skipped)));
 	yield { stream: POSTS.name, ...(await raw.rebuild(env, POSTS)) };
+	await rebuildPostIndex(env, skipped);
 	for (const id of ids) yield { stream: `repository/${id}`, ...(await repository(env, id).rebuild(id)) };
 }

@@ -1919,7 +1919,7 @@ export default {
 		// The posts log is replayed for an upload whose derive failed after it was appended.
 		const now = Date.now();
 		const indexed = alert.checked(records.indexPosts(env));
-		// Let GitHub reconciliation run even when indexing fails. The objects can use any committed progress.
+		// When indexing fails, repository replay reads the unindexed tail directly.
 		const postsIndexed = indexed.catch(() => undefined);
 		const sweeps = [
 			indexed,

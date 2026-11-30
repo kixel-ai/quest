@@ -2441,6 +2441,46 @@ test("the Worker sweep fetches each post only for D1, its index, and the reposit
 		});
 });
 
+test("a stalled post index does not hold back an owed session move", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	await sweep();
+	await owedPost(session("moving", { repository: "moq-dev/other" }), OTHER);
+
+	const restore = await failing("posts_by_repository", env.DB);
+	try {
+		await expect(sweep()).rejects.toThrow("d1_is_down");
+	} finally {
+		await restore();
+	}
+	expect(await sql("SELECT session FROM session_records")).toEqual([]);
+	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
+});
+
+test("an admin rebuild of an indexed log removes a session after an earlier move stops deriving", async () => {
+	await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = ?").bind(ALICE).run();
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	const moved = session("moving", { repository: "moq-dev/other" });
+	const lost = await owedPost(moved, OTHER);
+	const resent = await owedPost(moved, OTHER);
+	await sweep();
+	expect(await sql("SELECT key FROM posts_by_repository WHERE repository_id = ? AND key = ?", EXAMPLE, resent)).toEqual(
+		[],
+	);
+
+	// An older copy stops deriving and the admin means to lose it. The resend now removes the original copy.
+	const text = await (await env.RAW.get(lost))?.text();
+	if (text === undefined) throw new Error("the move was not logged");
+	await env.RAW.put(lost, JSON.stringify({ ...JSON.parse(text), body: "{" }));
+	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('posts', ?, 'retired')").bind(lost).run();
+	expect((await rebuild(alice)).lines.at(-1)).toMatch(/^rebuilt /);
+	expect(await sql("SELECT session FROM session_records")).toEqual([]);
+	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
+	await env.RAW.put(lost, text);
+	behindTheLog();
+});
+
 test("indexed rebuild matches full replay, including a move from a seeded session and an unfinished index", async () => {
 	const alice = await issue(ALICE, "host", NOW);
 	expect((await send(alice, { records: [session("seeded")], breakages: [] })).status).toBe(200);
