@@ -1,6 +1,5 @@
 import type { Child } from "hono/jsx";
 import * as cards from "../cards";
-import { ago } from "../dashboard";
 import { GITHUB } from "../github";
 import { question, TEXT_LIMIT } from "../inbox";
 import type { LocalReview } from "../review";
@@ -38,7 +37,7 @@ function Commit(props: { repository: string; commit: string }) {
 	);
 }
 
-/** The pull request a card or a merge intent is for, as one line. */
+/** The pull request a card is for, as one line. */
 function PullLine(props: { repository: string; number: number; title: string; url: string }) {
 	return (
 		<>
@@ -252,8 +251,12 @@ export function LocalReviewers(props: { reviews: LocalReview[]; rounds?: ShownRo
 function landing(card: cards.Card): string {
 	if (card.landing.kind === "unread")
 		return `${card.base}'s rules are not read yet, so Merge reads them first, then pins this head where the queue's gate holds ${card.base}, or merges it directly.`;
-	if (card.landing.kind === "direct")
-		return `As last read, no queue gates ${card.base}, so Merge merges this head directly once GitHub allows and it holds ${card.base}'s tip, and never a later push.`;
+	if (card.landing.kind === "direct") {
+		const ready = "Merge requires GitHub to be ready to merge this head now.";
+		return cards.asked(card).length === 0
+			? ready
+			: `${ready} If Merge records follow-up answers, tap again when their commit is ready.`;
+	}
 	return card.landing.error
 		? `As last read, ${card.base} requires the queue's gate, so Merge pins this head for the queue, which lands it once it runs again.`
 		: `As last read, ${card.base} requires the queue's gate, so Merge pins this head for the queue.`;
@@ -543,35 +546,5 @@ function Explain(props: { card: cards.Card; from: string }) {
 				<p class="text-muted">Its body has no review record.</p>
 			)}
 		</details>
-	);
-}
-
-/**
- * A Merge tap waiting for GitHub to allow its merge, with why and a Cancel that brings its card back; or one that
- * stopped unmerged, with why, so whoever tapped it knows to look again.
- */
-export function MergingItem(props: { merging: cards.Merging; now: number }) {
-	const { merging } = props;
-	return (
-		<li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-			<span>
-				{merging.gone && (
-					<>
-						<Badge tone="warning">Stopped</Badge>{" "}
-					</>
-				)}
-				<PullLine {...merging} /> at <Commit repository={merging.repository} commit={merging.head} />
-				<span class="block text-sm text-muted">
-					{merging.gone ? "Stopped waiting on" : "Waiting since"} {merging.by}'s tap {ago(props.now, merging.at)}:{" "}
-					{merging.reason}
-				</span>
-			</span>
-			{!merging.gone && (
-				<form method="post" action={`/inbox/pulls/${merging.repositoryId}/${merging.number}/cancel`}>
-					<input type="hidden" name="id" value={merging.id} />
-					<button type="submit">Cancel</button>
-				</form>
-			)}
-		</li>
 	);
 }

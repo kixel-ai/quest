@@ -8,7 +8,7 @@ import { type BranchRule, baseRules, GATE, requiredChecks, TOLD } from "./queue"
 import { RELEASE } from "./release";
 import { type LocalReview, section } from "./review";
 import { type ShownRound, shownRounds } from "./rounds";
-import { type Db, people, standIn } from "./store";
+import { type Db, standIn } from "./store";
 
 /** How a follow-up's quest stands at the head against the base: added, edited, or as the base has it. */
 export type Change = "new" | "edit" | "same";
@@ -93,7 +93,7 @@ function cut(text: string): string | null {
  * disarmed, and the review that counts now is known to have come after. Whatever queue its base has, broken or none:
  * how a tap lands it is decided when it is tapped. The repository's object decides it all, over its index and queue.
  */
-export const LANDABLE = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.merge_queue IS NULL AND u.signals = 0
+export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.merge_queue IS NULL AND u.signals = 0
 	AND json_array_length(u.checks, '$.failing') = 0
 	AND NOT EXISTS (SELECT 1 FROM json_each(u.checks, '$.pending') WHERE json_extract(value, '$.name') IS NOT '${GATE}'
 		AND NOT (json_extract(value, '$.required') AND json_extract(value, '$.name') IS NOT '${RELEASE}' AND EXISTS (SELECT 1
@@ -113,11 +113,6 @@ export const LANDABLE = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND
 			AND NOT coalesce(e.reason = 'unreviewed' AND e.told = ${TOLD} AND json_extract(u.review_record, '$.at') > (SELECT
 				max(d.at) FROM queue_drops d WHERE d.repository_id = e.repository_id AND d.number = e.number AND d.base = e.base
 				AND d.head = e.head), 0))))`;
-
-/** Which pull requests, as `u`, get a card: those {@link LANDABLE} that no tap left waiting to merge at this head. */
-export const READY = `${LANDABLE}
-	AND NOT EXISTS (SELECT 1 FROM merge_intents i WHERE i.repository_id = u.repository_id AND i.number = u.number
-		AND i.state = 'waiting' AND i.head = u.head_sha)`;
 
 /** A merge card, as the inbox shows it. */
 export interface Card {
@@ -231,14 +226,6 @@ export type Which = "waiting" | "skipped" | "any";
 /** The pull request's card in repository `repositoryId`, whose index `db` is, when it has one of `which`. */
 export async function find(env: Env, db: Db, repositoryId: number, number: number, which: Which): Promise<Card | null> {
 	return (await read(env, db, `${READY} AND ${SKIPPED[which]}`, repositoryId, number))[0] ?? null;
-}
-
-/**
- * The pull request's card as it would stand were no tap waiting to merge it: what a merge intent checks before it
- * merges, so it lands only what a tap at that moment could; null when it is not {@link LANDABLE}.
- */
-export async function landable(env: Env, db: Db, repositoryId: number, number: number): Promise<Card | null> {
-	return (await read(env, db, LANDABLE, repositoryId, number))[0] ?? null;
 }
 
 /**
@@ -362,93 +349,6 @@ function readFollowUps(json: string): FollowUps {
 			mergeBase: null,
 		};
 	return read;
-}
-
-/** A Merge tap waiting for GitHub to allow its merge, or one that stopped waiting unmerged, as the inbox lists it. */
-export interface Merging {
-	/** The merge intent's own id, so a Cancel ends only the one its page showed. */
-	id: number;
-	repositoryId: number;
-	repository: string;
-	number: number;
-	title: string;
-	url: string;
-	head: string;
-	/** Who tapped it, as GitHub names them. */
-	by: string;
-	at: number;
-	/** Why it waits, or why it stopped. */
-	reason: string;
-	/** It stopped waiting without merging, so its card is back if the pull request still qualifies. */
-	gone: boolean;
-}
-
-/** How long a merge intent that stopped unmerged stays listed, so whoever tapped it sees why. */
-export const STOPPED_FOR = 24 * 60 * 60 * 1000;
-
-/**
- * The open pull requests' taps waiting to merge, and those that stopped unmerged within {@link STOPPED_FOR}, oldest
- * first, in each repository person `person` maintains, or in repository `only` alone, where they may cancel any
- * waiting one.
- */
-export async function merging(
-	env: Env,
-	person: number,
-	{ now, only = null }: { now: number; only?: number | null },
-): Promise<Merging[]> {
-	const repos = await fanout.repositories(env, person, Access.maintain, only);
-	const parts = await fanout.each(env, repos, async (db, repo) => {
-		const { results } = await db
-			.prepare(
-				`SELECT i.id, i.repository_id, i.number, u.title, u.url, i.head, i.github_id, i.created_at, i.state, i.reason
-				FROM merge_intents i
-				JOIN pulls u ON u.repository_id = i.repository_id AND u.number = i.number
-				WHERE i.repository_id = ?1 AND (i.state = 'waiting' OR (i.state = 'gone' AND i.ended_at > ?2
-					AND i.reason IS NOT 'cancelled' AND NOT EXISTS (SELECT 1 FROM merge_intents j
-						WHERE j.repository_id = i.repository_id AND j.number = i.number AND j.id > i.id)))`,
-			)
-			.bind(repo.id, now - STOPPED_FOR)
-			.all<{
-				id: number;
-				repository_id: number;
-				number: number;
-				title: string;
-				url: string;
-				head: string;
-				github_id: number;
-				created_at: number;
-				state: string;
-				reason: string | null;
-			}>();
-		return results.map((row) => ({ ...row, repository: `${repo.owner}/${repo.name}` }));
-	});
-	const rows = parts.flat();
-	const tappers = await people(
-		env,
-		rows.map((row) => row.github_id),
-	);
-	// Oldest first across repositories; one whose tapper left kixel.quest went with them.
-	return rows
-		.sort((a, b) => a.created_at - b.created_at || a.id - b.id)
-		.flatMap((row) => {
-			const tapper = tappers.get(row.github_id);
-			if (!tapper) return [];
-			return [
-				{
-					id: row.id,
-					repositoryId: row.repository_id,
-					repository: row.repository,
-					number: row.number,
-					title: row.title,
-					url: row.url,
-					head: row.head,
-					by: tapper.login,
-					at: row.created_at,
-					reason: row.reason ?? "",
-					gone: row.state === "gone",
-				},
-			];
-		});
 }
 
 /**
@@ -606,22 +506,6 @@ export function followUpAnswers(
 	return { answers, message };
 }
 
-/**
- * What a merge intent holds each later read of its card to: what its tap showed but the review record's state, which
- * a push of the tap's own answers moves as the record carries to their commit, and with no follow-ups once `answered`,
- * as that commit's card asks none.
- */
-export function consent(card: Card, answered: boolean): string {
-	return JSON.stringify({
-		reviewed: card.reviewed?.head ?? null,
-		tier: card.risk?.tier ?? null,
-		reason: card.risk?.reason ?? null,
-		review: card.review,
-		followUps: answered ? [] : asked(card).map((f) => [f.path, f.change, f.decisions]),
-		...posted(card),
-	});
-}
-
 /** A tap's answer on one follow-up: whether to keep it, and its decisions' answers in order. */
 export interface Answered {
 	path: string;
@@ -746,16 +630,6 @@ export async function unqueued(api: Api, target: Target): Promise<void> {
 }
 
 /**
- * How a tap's pick stands: auto-merge pinned for the queue, with when GitHub says it was made (null when someone
- * else's pick already pinned the head, or GitHub names no time); merged at once; or waiting until GitHub allows it, and
- * why, `soon` when GitHub is only still working out whether it can.
- */
-export type Landing =
-	| { kind: "pinned"; at: string | null }
-	| { kind: "merged" }
-	| { kind: "waiting"; why: string; soon: boolean };
-
-/**
  * What a base's rules decide of a pick, read now, as the queue reads them: whether it requires the `quest land` gate,
  * by classic protection or a ruleset; whether it uses GitHub's own merge queue; and the merge methods its rulesets
  * allow, null where none limits them.
@@ -819,7 +693,7 @@ export function pin(head: string): string {
 	return `Quest-Land-Head: ${head}`;
 }
 
-/** Why a tap cannot act, which a retry would meet again. */
+/** Why a tap cannot act at the head its card showed. */
 export class Refused extends Error {}
 
 /**
@@ -864,21 +738,20 @@ export async function move(
  * Picks a pull request at the head its card showed, with the person's own token so the pick is theirs. Into a base the
  * `quest land` gate holds, it pins auto-merge to that head as `quest merge` does, disabling any older request first,
  * since GitHub keeps an existing request's commit body, by a method both the repository and the base's rules allow,
- * which GitHub checks when it is enabled. Into any other base it never arms auto-merge, which there would land a commit
- * pushed after the tap: it says why GitHub will not merge the head yet, or hands back the merge ({@link land}).
+ * which GitHub checks when it is enabled. Returns the time GitHub put on this tap's pick, or null when another pick
+ * already pinned the head or GitHub supplied no time.
  */
-export async function pick(api: Api, target: Target, base: Rules): Promise<Landing | Ready> {
+export async function pick(api: Api, target: Target, base: Rules): Promise<string | null> {
 	const pull = await readPick(api, target);
 	// GitHub's own flag, which classic protection can set where no ruleset says so.
 	if (pull.isMergeQueueEnabled) throw new Refused(native(target.base));
-	if (!base.gated) return land(api, target, base, pull);
 	const { owner, name, head } = target;
 	if (!pull.autoMergeAllowed) throw new Refused(`${owner}/${name} has auto-merge disabled, which a pick needs`);
 	// Chosen first, so a pick no method serves leaves an older request in place.
 	const method = landBy(pull, target, base);
 	if (pull.autoMergeRequest) {
 		// Someone's pick already pins the head: it stands, but it is not this tap's.
-		if (pull.autoMergeRequest.commitBody?.split("\n").includes(pin(head))) return { kind: "pinned", at: null };
+		if (pull.autoMergeRequest.commitBody?.split("\n").includes(pin(head))) return null;
 		await api.graphql(
 			"mutation CardUnpick($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 			{ id: pull.id },
@@ -893,19 +766,15 @@ export async function pick(api: Api, target: Target, base: Rules): Promise<Landi
 		{ id: pull.id, sha: head, method, body: pin(head) },
 	);
 	// The pick stands either way; one GitHub names no time for is counted as a tap that landed nothing.
-	return { kind: "pinned", at: enabled?.pullRequest?.autoMergeRequest?.enabledAt ?? null };
+	return enabled?.pullRequest?.autoMergeRequest?.enabledAt ?? null;
 }
-
-/** How a merge without a queue stands: merged, or waiting until GitHub allows it. */
-export type Direct = Exclude<Landing, { kind: "pinned" }>;
 
 /**
  * A pull request GitHub would merge now, as {@link land} read it, whose `merge` lands it, so its caller can check what
  * GitHub does not enforce, such as a hold, as late as it can before.
  */
-export interface Ready {
-	kind: "ready";
-	merge(): Promise<Direct>;
+interface Ready {
+	merge(): Promise<void>;
 }
 
 /**
@@ -921,18 +790,16 @@ function landBy(read: Read, target: Target, base: Rules): string {
 
 /**
  * Why GitHub will not merge the pull request now, by its merge state and review decision, as Quest's `immediateMerge`
- * and `lacksApproval` read them; null when it will. It refuses a state only a push mends. A lacking approval waits even where GitHub would merge, since a
- * token that may bypass the base's rules, as an admin's may, would merge past it.
+ * and `lacksApproval` read them. A lacking approval is refused even where an admin's token could bypass it.
  */
-function unmergeable(pull: Read): { why: string; soon: boolean } | null {
-	if (pull.reviewDecision === "CHANGES_REQUESTED") return { why: "a reviewer requested changes", soon: false };
-	if (pull.reviewDecision === "REVIEW_REQUIRED") return { why: "it lacks an approval its base requires", soon: false };
+function checkMergeable(pull: Read): void {
+	if (pull.reviewDecision === "CHANGES_REQUESTED") throw new Refused("a reviewer requested changes");
+	if (pull.reviewDecision === "REVIEW_REQUIRED") throw new Refused("it lacks an approval its base requires");
 	switch (pull.mergeStateStatus) {
 		case "CLEAN":
 		case "HAS_HOOKS":
 		case "UNSTABLE":
-			return null;
-		// Only a push mends these, which ends any intent, so a tap is refused rather than left waiting.
+			return;
 		case "DIRTY":
 			throw new Refused(
 				`it conflicts with ${pull.baseRefName}; merge ${pull.baseRefName} into its branch, then tap again`,
@@ -940,9 +807,9 @@ function unmergeable(pull: Read): { why: string; soon: boolean } | null {
 		case "BEHIND":
 			throw new Refused(behind(pull.baseRefName));
 		case "UNKNOWN":
-			return { why: "GitHub is still working out whether it can merge", soon: true };
+			throw new Refused("GitHub is still working out whether it can merge; tap again once it knows");
 		default:
-			return { why: "GitHub is waiting on a check or rule its base requires", soon: false };
+			throw new Refused("GitHub is waiting on a check or rule its base requires");
 	}
 }
 
@@ -973,23 +840,15 @@ async function mergedBy(api: Api, target: Target): Promise<boolean> {
 /**
  * Readies the pull request at `target.head` to land as the person whose token `api` holds, when GitHub would merge it
  * now, with `mergePullRequest` and an `expectedHeadOid` that refuses any other head, by a method both the repository
- * and `base`'s rules allow. Else it says why not, for a merge intent to wait on. A refusal of the mutation itself waits
- * too, unless the head or base moved, which no wait mends. A base in GitHub's own merge queue is refused: that queue
- * is the factory's other queue, which a tap does not drive. `pull` is the pull request as the caller just read it; it
- * is read now without one. The base is checked only at that read: `mergePullRequest` takes no expected base, so a
+ * and `base`'s rules allow. If the head cannot land immediately, or the base uses GitHub's own merge queue, it refuses
+ * with the reason. The base is checked only at that read: `mergePullRequest` takes no expected base, so a
  * retarget between the read and the mutation lands in the new base, which only someone who may write here can make.
  */
-export async function land(
-	api: Api,
-	target: Target,
-	base: Rules,
-	pull?: Read,
-): Promise<Extract<Direct, { kind: "waiting" }> | Ready> {
-	const read = pull ?? (await readPick(api, target));
+export async function land(api: Api, target: Target, base: Rules): Promise<Ready> {
+	const read = await readPick(api, target);
 	if (read.isMergeQueueEnabled) throw new Refused(native(target.base));
 	const method = landBy(read, target, base);
-	const blocked = unmergeable(read);
-	if (blocked !== null) return { kind: "waiting", ...blocked };
+	checkMergeable(read);
 	// GitHub calls a head merely behind its base mergeable unless the base requires it be up to date, so nothing would
 	// have built what lands; as `quest merge` does, only a head holding the base's tip lands directly. The tip is the one
 	// read now: `mergePullRequest` binds no base commit, so a base that moves in the round trip before the merge is
@@ -1000,7 +859,6 @@ export async function land(
 	);
 	if (!["ahead", "identical"].includes(compare.status)) throw new Refused(behind(target.base));
 	return {
-		kind: "ready",
 		merge: async () => {
 			let merged: { mergePullRequest: { clientMutationId: string | null } | null };
 			try {
@@ -1022,20 +880,16 @@ export async function land(
 				// GitHub words a moved head several ways; reading it again says, refusing then.
 				await readPick(api, target);
 				const why = err.errors.map((e) => e.message).join("; ");
-				// A token that may not merge here meets the same refusal on every retry.
-				if (err.errors.some((e) => e.type === "FORBIDDEN")) throw new Refused(`GitHub refused the merge: ${why}`);
-				return { kind: "waiting", why: `GitHub refused the merge: ${why}`, soon: false };
+				throw new Refused(`GitHub refused the merge: ${why}`);
 			}
-			return merged?.mergePullRequest
-				? { kind: "merged" }
-				: unconfirmed(api, target, "answered the merge with nothing");
+			if (!merged?.mergePullRequest) await unconfirmed(api, target, "answered the merge with nothing");
 		},
 	};
 }
 
 /** GitHub may have taken a merge it did not confirm: asked now, it says whether this token merged this head. */
-async function unconfirmed(api: Api, target: Target, what: string): Promise<Direct> {
-	if (await mergedBy(api, target)) return { kind: "merged" };
+async function unconfirmed(api: Api, target: Target, what: string): Promise<void> {
+	if (await mergedBy(api, target)) return;
 	await readPick(api, target);
-	return { kind: "waiting", why: `GitHub ${what}, and it has not merged`, soon: false };
+	throw new Refused(`GitHub ${what}, and it has not merged`);
 }
