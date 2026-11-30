@@ -341,9 +341,14 @@ the one that already has the branch checked out, else a new one under
 `.worktrees/` that `quest worktree` owns. The default branch is the one of the
 repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
-that branch if it is already checked out. A local branch left from an earlier
-attempt is not moved: the claim still succeeds, with a warning to merge the
-claim commit into it. A fork pushes to itself and opens the PR on its upstream, found
+that branch if it is already checked out; when another worktree has the branch
+checked out, the checkout stays as it is and the second line prints that
+worktree's directory to work in. A local branch the base holds, or
+whose tip a merged PR from it landed (a squash merge leaves the base without its
+commits), starts over at the claim, keeping uncommitted changes; one with
+commits past a merged PR's head is refused before the claim, rather than
+discarded. Any other local branch left from an earlier attempt is not moved:
+the claim still succeeds, with a warning to merge the claim commit into it. A fork pushes to itself and opens the PR on its upstream, found
 as for `unblocked --unclaimed`, so a fork with its own quests claims on
 itself. It reads
 readiness from the upstream default branch it builds on, not your checkout. It
@@ -2065,7 +2070,7 @@ and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
 those steps reach them. A PR's level never lowers: a later head that
 classifies lower, a smaller `--size`, an override, or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
-later PR that reuses the branch's name from the base starts over, and the report's `level` line ends in
+later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the risk classifier and the diffs it writes for
 reviewers, and is a usage error

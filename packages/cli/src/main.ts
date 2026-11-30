@@ -106,6 +106,7 @@ import {
 	type Recorded,
 	pullBody,
 	pullContributor,
+	pullMerged,
 	pullModels,
 	pullOn,
 	recordRounds,
@@ -792,8 +793,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`quest worktree` owns. Whether a checkout is on the default branch is read from the repository the " +
 				"claim was pushed to, a fork's own when it differs from its upstream's. Any other " +
 				"checkout switches to the claim on a new local branch, or fast-forwards that branch when it is " +
-				"checked out. A local branch left from an earlier attempt is not moved: the claim still succeeds, " +
-				"with a warning to merge the claim commit into it.\n\n" +
+				"checked out; when another worktree has the branch checked out, the checkout stays as it is and the " +
+				"second line prints that worktree's directory to work in. A local branch the base holds, or whose tip a merged PR from it landed (a squash merge " +
+				"leaves the base without its commits), starts over at the claim, keeping uncommitted changes; one " +
+				"with commits past a merged PR's head is refused before the claim, rather than discarded. Any other " +
+				"local branch left from an earlier attempt is not moved: the claim still succeeds, with a warning to " +
+				"merge the claim commit into it.\n\n" +
 				"Readiness comes from the fetched upstream default branch's tree, not the checkout. Fails on a tree " +
 				"quest check rejects, which can hide a blocker. Refuses a blocked quest, one missing from the " +
 				"upstream default branch, and one already held: a branch upstream or an open PR from that branch in " +
@@ -2050,7 +2055,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
+				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
 				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
@@ -2306,6 +2311,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						posting,
+						// A PR's own build reads no forge, so it takes no PR for merged.
+						merged: own ? undefined : (pull) => pullMerged(pull, github),
 						// A PR's own build reads no forge, so it can tell no contributor.
 						contributor: own
 							? undefined
@@ -2479,6 +2486,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						pull: (dir, base, branch) => pullBody(dir, base, branch, github),
+						merged: (pull) => pullMerged(pull, github),
 						signal: interrupted.signal,
 						queue: (session) => {
 							// Only the dashboard loses a session that is not queued, so it never fails the call.

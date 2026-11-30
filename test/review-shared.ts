@@ -149,8 +149,11 @@ export function onGitHub(
 			return json({}, 201);
 		}
 		if (patched && (init?.method ?? "GET") === "GET") {
-			const pull = holding.find((p) => p.number === Number(patched[1]))!;
+			const pull = holding.find((p) => p.number === Number(patched[1]));
+			// A PR that left the open list closed unmerged, as one replaced by another.
+			if (pull === undefined) return json({ merged_at: null, state: "closed" });
 			return json({
+				merged_at: null,
 				body: pull.body,
 				user: { login: pull.author?.login ?? "acme", type: "User" },
 				author_association: pull.author?.association ?? "OWNER",
