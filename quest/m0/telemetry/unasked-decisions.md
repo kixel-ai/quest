@@ -11,9 +11,14 @@ Non-goals: storage and views, which the Worker owns; the entries' words, which n
 
 Split 2026-11-30 from the decision telemetry quest, whose asked decisions landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053) and whose escape readout landed in the PR that deleted it.
 
-Why it waits: the store keys a decision by `[repository, harness, session, index]` (`decisionKey` in `src/core/decisions.ts`, which the Worker's `/decisions` rows already key by), and a session's asked decisions number 1, 2, ... in answer order, so an unasked entry has no index of its own without a key change or renumbering.
+The store keys a decision by `[repository, harness, session, index]` (`decisionKey` in `src/core/decisions.ts`, which the Worker's `/decisions` rows key by too), and a session's asked decisions number 1, 2, ... in answer order, so an unasked entry has no index of its own under that key.
 
-Agent's choices, whichever key is picked:
+Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)):
+
+- Key? ✅ Add `surfaced` to the decision key, so a session numbers its unasked entries 1, 2, ... by introduction apart from its asked ones. The key change lands expand-then-contract in this repository once the Worker folds in as `packages/web` ([decision schema](/quest/m0/telemetry/decision-schema.md)) (rejected: one index sequence shared with asked decisions, which renumbers those already sent; keying by PR and entry, with the actor read from `Implementer:` lines planned to leave PR bodies; dropping the quest).
+- Consent? ✅ Unasked decision records, like asked ones, are sent only under the default-off opt-in ([decision record opt-in](/quest/m0/telemetry/decision-opt-in.md)) (rejected: leaving them outside the opt-in).
+
+Agent's choices:
 
 - **Who claims an entry:** the body edit that first holds its text, read from the same GitHub `userContentEdits` history the asked decisions read, and the session on this host that was on the PR's branch when that edit landed, within `CLOCK_SKEW`. Each host's sender claims only its own sessions, so a later session that carries the entry verbatim claims nothing, wherever it ran.
 - **Ambiguous edits claim nothing, and say so:** two sessions on the branch at the edit; an edit that removes an entry and adds one in its place, which rewords it; and, on a PR with more than the 100 edits read, an entry already in the oldest edit read.
@@ -21,12 +26,10 @@ Agent's choices, whichever key is picked:
 
 Tests: an entry counts once across sessions that rewrite the body; a reworded entry adds none; `quest usage --json` reports the surfaced share per category and seat with N and its interval.
 
-## Waiting
+## Required
 
-- Maintainer: How should an unasked `Agent:` choice be keyed in Kixel Quest's decision store, which keys every decision by repository, harness, session, and index, with a session's asked decisions numbered 1, 2, ... in answer order?
-  - Add surfaced to the key (Recommended) - `decisionKey` and the Worker's row key become repository, harness, session, surfaced, and index, so a session numbers its unasked entries by introduction apart from its asked ones; a key change the Worker ships first, as the telemetry epic orders every post
-  - Number both in one sequence - no key change: a session's answers and introduced entries share one index in time order, renumbering the asked decisions already sent, whose stored rows mismatch until each session resends
-  - Key by PR and entry - the session field holds the PR and the entry's digest, and every sender derives the actor from the PR's `Implementer:` lines alone, which the telemetry epic plans to move out of PR bodies
+- [Decision schema for unasked choices](/quest/m0/telemetry/decision-schema.md) - keys decisions by `surfaced` in the Worker first, so an unasked entry never replaces an asked decision of the same index
+- [Decision record opt-in](/quest/m0/telemetry/decision-opt-in.md) - sends decision records only from hosts that opted in, so unasked ones start gated
 
 ## Related
 

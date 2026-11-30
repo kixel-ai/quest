@@ -10,20 +10,16 @@ Non-goals: the Worker's storage and views.
 
 Split 2026-11-30 from the decision telemetry quest, whose asked decisions landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053).
 
+Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)): ✅ derive rulings from the `/reviews` posts, sending nothing new: `quest usage` joins each run's disputes to the rulings posted after them, as the Worker does on its side, and the decision schema drops its dispute fields ([decision schema](/quest/m0/telemetry/decision-schema.md)) (rejected: a `review-dispute` decision posted per ruling, duplicating the run under a writer session `quest review` does not know; dropping the quest).
+
 Nothing rules on a dispute yet: [stall detection](/quest/m0/advise-stop.md) adds the `disputes[]` entries a run posts to `/reviews` and the binding arbitration that closes a finding as `refuted` in the same post, while an attested `--accept` already posts its run as `findings accepted`.
 
 Agent's choices:
 
-- **Attribution:** each ruling names the disputed finding's round as `harness:session:round` and both seats, the reviewer's from its round and the writer's from the PR's newest `Implementer:` line at the ruling.
+- **Attribution:** each ruling, as `quest usage` derives it, names the disputed finding's round as `harness:session:round` and both seats, the reviewer's from its round and the writer's from the PR's newest `Implementer:` line at the ruling.
 - **Stall escalations count too:** a step-up that adds no seat rules on nothing, and a hand-back the maintainer then answers is ruled by the maintainer.
 
 Tests: each ruling links to its round and both seats; `quest usage --json` reports writer-vs-reviewer win rates per reviewer seat model with N and their intervals.
-
-## Waiting
-
-- Maintainer: Where should dispute rulings come from, given that once stall detection lands `quest review` posts each run's disputes and each finding's `refuted` outcome to Kixel Quest's `/reviews`?
-  - Derive them from the review posts (Recommended) - the Worker and `quest usage` join a run's disputes to the rulings posted after them, sending nothing new; `DecisionRecord.disputes` and the `review-dispute` category then have no producer, so the schema drops them
-  - Send a review-dispute decision per ruling - `quest review` posts each ruling it makes to `/decisions` beside its run, duplicating what the run carries, under a session key it must choose for a writer session it does not know
 
 ## Required
 
