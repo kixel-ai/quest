@@ -192,7 +192,8 @@ function decisionRecord(value: unknown): DecisionRecord {
 		rulesVersion: text(value.rulesVersion, "a decision's rules version"),
 	};
 	if (value.outcome !== undefined)
-		record.outcome = value.outcome === null ? null : oneOf(value.outcome, DECISION_OUTCOMES, "a decision's outcome");
+		record.outcome =
+			value.outcome === null ? null : oneOf(value.outcome, DECISION_OUTCOMES, "a decision's outcome");
 	if (value.disputes !== undefined) {
 		if (!Array.isArray(value.disputes)) return fail("a decision's disputes");
 		record.disputes = value.disputes.map(dispute);

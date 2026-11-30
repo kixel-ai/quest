@@ -264,7 +264,11 @@ test("an asked and an unasked decision of one index are two rows, each replaced 
 	const alice = await issue(ALICE, "host", NOW);
 	const unasked = (title: string) => {
 		// A post without the fields nothing produces, as the sender will send once every Worker takes it.
-		const { outcome: _, disputes: __, ...rest } = decision({
+		const {
+			outcome: _,
+			disputes: __,
+			...rest
+		} = decision({
 			title,
 			surfaced: false,
 			recommended: null,

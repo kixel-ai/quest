@@ -518,9 +518,7 @@ test("an object made before a decision's key held whether it was asked rekeys it
 	const id = await seeded();
 	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
 	const declared = (state: DurableObjectState) =>
-		state.storage.sql
-			.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = 'decision_records'")
-			.one().sql;
+		state.storage.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = 'decision_records'").one().sql;
 	await runInDurableObject(object, (_, state) => {
 		// The table as it was declared before, less the columns this leaves at their defaults.
 		state.storage.sql.exec("DROP INDEX decision_records_pull");
@@ -546,9 +544,7 @@ test("an object made before a decision's key held whether it was asked rekeys it
 		store.open(state.storage);
 		expect(declared(state)).toContain("UNIQUE (repository_id, harness, session, surfaced, idx)");
 		insert(8, 0);
-		expect(
-			state.storage.sql.exec("SELECT id, surfaced FROM decision_records ORDER BY id").toArray(),
-		).toEqual([
+		expect(state.storage.sql.exec("SELECT id, surfaced FROM decision_records ORDER BY id").toArray()).toEqual([
 			{ id: 7, surfaced: 1 },
 			{ id: 8, surfaced: 0 },
 		]);
