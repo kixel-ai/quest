@@ -2964,12 +2964,13 @@ stdout only; nothing is stored or posted.
 
 ## Headless agents
 
-`quest agent` runs one headless agent turn per call on the agent CLI's own
-login, so a session can start the other vendor's agents, which its own
+`quest agent` runs one headless agent turn per `start` or `resume` on the agent
+CLI's own login, so a session can start the other vendor's agents, which its own
 sub-agents cannot run, with one command whose arguments name the whole launch:
 
 ```sh
 quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo "/quest-start quest/m0/foo.md"
+quest agent wait .worktrees/foo
 quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
 quest agent stop .worktrees/foo
 quest agent stop --all
@@ -2998,8 +2999,8 @@ starts or resumes a sub-agent of its own. The host has room while its memory
 would admit a gated command at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
-at all reach it by then. An agent `start` or `resume` runs stops counting when it
-exits. On Linux, where the gate runs commands in the user's `background.slice`, that
+at all reach it by then. An agent `start` or `resume` runs stops counting when its
+turn ends. On Linux, where the gate runs commands in the user's `background.slice`, that
 slice counts too, as it does for the gate, so a slice at its cap holds agents back however much memory the host has
 free. CPU load and commands queued for the gate do not hold agents back: an
 agent mostly waits on its model, and its builds wait in the gate. On macOS,
@@ -3010,8 +3011,7 @@ agent admitted in the last 5 minutes as one recent admission; as in the gate, a
 host loaded only by work no gate holds still starts one agent at a time.
 
 Admission only delays the next agent: none already running is paused or
-stopped, and `quest agent stop` does not see a launch still waiting, which ends
-when its command is cancelled.
+stopped, and `quest agent stop` ends a turn still waiting.
 
 Options go before the worktree, and the prompt or message follows it, so text
 starting with `-` is never read as an option. The agent runs in the worktree
@@ -3028,13 +3028,24 @@ repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
 deletes after stopping them.
 
-It prints `session <id>` as soon as the id is known, then
+The turn runs in a detached `quest` process, so it outlives the command that
+started it: a harness ends a background command after a fixed time, such as
+Claude Code's two hours, and an agent's turn can take longer. `start` and
+`resume` check the launch, queue the turn, and return at once, printing the
+`quest agent wait` that reports it; they refuse while the worktree's last turn
+still runs, and inside a `quest gate` or `quest worktree run`, which would end
+the detached process with its command. `wait` blocks until the turn ends, then
+prints the last 64 KiB of the turn's stderr, `session <id>`,
 `outcome finished|failed|limited|logged-out|stopped`, a blank line, and the
-agent's final reply. It exits 0 when the agent finished, 3 when its account hit
-a usage limit or ran out of credit, 4 when the CLI is logged out (printing its
-login command), 2 for invalid arguments, 128 plus the signal number when
-interrupted, and 1 otherwise, so a spawn can skip a harness that cannot run.
-`stop` signals the agent and waits until its `start` or `resume` has reported.
+agent's final reply. Ending a `wait` leaves the agent running, so a coordinator
+whose harness ended it waits again. A `wait` after the turn ended reports it
+again, and one already following a turn still reports it once the next `start`
+or `resume` in the worktree retires it. `wait` exits 0 when the agent finished,
+3 when its account hit a usage limit or ran out of credit, 4 when the CLI is
+logged out (printing its login command), 2 for invalid arguments, 128 plus the
+signal number when interrupted, and 1 otherwise, so a spawn can skip a harness
+that cannot run. `stop` signals the agent, or ends a turn still queued for
+admission, and waits until its turn has reported.
 
 The agent CLI runs from its absolute path on `PATH`, skipping relative entries,
 so a worktree can never supply its own `claude`. It also runs with only
@@ -3320,10 +3331,11 @@ as the reason:
 - a scratch file written under `/tmp`, outside the checkout, by a redirection,
   `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
-- running `quest agent start` or `resume` in a shell call that uses the `&`
-  background operator, under `nohup` or `setsid`, or using `tail --pid` on
-  `/dev/null` as a process wait. Give each worker its own harness-managed task
-  and collect its completion notification or use the harness's wait.
+- running `quest agent start`, `resume`, or `wait` in a shell call that uses
+  the `&` background operator, under `nohup` or `setsid`, or using `tail --pid`
+  on `/dev/null` as a process wait. Run each worker's `quest agent wait` as its
+  own harness-managed task and collect its completion notification or use the
+  harness's wait.
 - loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
   which starves sibling agents;
 - `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
@@ -3342,7 +3354,7 @@ as the reason:
   ends with `(Recommended)`.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
-while a `quest gate`, `quest agent start` or `resume`, or `quest wait` command
+while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
 it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
 the result. Claude Code stops a subagent's background commands when it ends.
