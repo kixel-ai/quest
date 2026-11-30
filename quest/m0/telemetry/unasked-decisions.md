@@ -11,7 +11,7 @@ Non-goals: storage and views, which the Worker owns; the entries' words, which n
 
 Split 2026-11-30 from the decision telemetry quest, whose asked decisions landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053) and whose escape readout landed in the PR that deleted it.
 
-The store keys a decision by `[repository, harness, session, index]` (`decisionKey` in `src/core/decisions.ts`, which the Worker's `/decisions` rows key by too), and a session's asked decisions number 1, 2, ... in answer order, so an unasked entry has no index of its own under that key.
+The store keys a decision by `[repository, harness, session, surfaced, index]` (`decisionKey` in `packages/core/src/core/decisions.ts`, which the Worker's `/decisions` rows in `packages/web` key by too), and a session's asked decisions number 1, 2, ... in answer order, so its unasked entries number 1, 2, ... by introduction apart from them.
 
 Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)):
 

@@ -26,14 +26,21 @@ export type Outcome =
 	| { status: 200; decisions: number; refused: string[] }
 	| { status: 400 | 401 | 404; error: string };
 
-/** A decision's place in the table: its repository, its actor's harness, its session, and its index. */
-const place = (id: number, d: DecisionRecord) => [id, d.actor.harness, d.session, d.index];
+/**
+ * A decision's place in the table: its repository, its actor's harness, its session, whether it was asked, and its
+ * index, since asked and unasked decisions number apart.
+ */
+const place = (id: number, d: DecisionRecord) => [id, d.actor.harness, d.session, d.surfaced ? 1 : 0, d.index];
+
+/** The columns {@link place} fills, in its order. */
+const KEY = ["repository_id", "harness", "session", "surfaced", "idx"];
 
 /** How a decision is named in `refused`, without its title, which only people who may post it should hold. */
-const named = (d: DecisionRecord) => `${d.repository} ${d.actor.harness} ${d.session}#${d.index}`;
+const named = (d: DecisionRecord) =>
+	`${d.repository} ${d.actor.harness} ${d.session}#${d.index}${d.surfaced ? "" : " (unasked)"}`;
 
 const v = (i: number) => `j.value ->> '$[${i}]'`;
-const PLACE = [0, 1, 2, 3].map(v);
+const PLACE = KEY.map((_, i) => v(i));
 
 /**
  * The statements that write the decisions and disputes of post `entry` that name repository `repositoryId` into tables
@@ -50,10 +57,7 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 		return id === repositoryId ? [d] : [];
 	});
 	const rows = decisions.map((d) => [
-		repositoryId,
-		d.actor.harness,
-		d.session,
-		d.index,
+		...place(repositoryId, d),
 		d.number,
 		Date.parse(d.at),
 		d.title,
@@ -63,11 +67,10 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 		d.actor.arm,
 		d.actor.cohort,
 		d.category,
-		d.surfaced ? 1 : 0,
 		d.recommended,
 		d.picked,
 		d.answer,
-		d.outcome,
+		d.outcome ?? null,
 		d.load.prompts,
 		d.load.waiting,
 		d.load.answerMs,
@@ -76,13 +79,10 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 	// Each decision's key once, then its disputes, which SQL expands: a dispute row names its decision by id, so a long
 	// session name is stored and bound once however many disputes follow, and a post cannot grow past what it carries.
 	const ruled = decisions
-		.filter((d) => d.disputes.length > 0)
+		.filter((d) => (d.disputes ?? []).length > 0)
 		.map((d) => [
-			repositoryId,
-			d.actor.harness,
-			d.session,
-			d.index,
-			d.disputes.map((x) => [
+			...place(repositoryId, d),
+			(d.disputes ?? []).map((x) => [
 				x.roundId,
 				x.finding,
 				x.reviewer.harness,
@@ -95,12 +95,9 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 				x.sidedWith,
 			]),
 		]);
-	const keyed = (alias: string) =>
-		[0, 1, 2, 3]
-			.map((i) => `d.${["repository_id", "harness", "session", "idx"][i]} = ${alias}.value ->> '$[${i}]'`)
-			.join(" AND ");
+	const keyed = (alias: string) => KEY.map((column, i) => `d.${column} = ${alias}.value ->> '$[${i}]'`).join(" AND ");
 	// Disputes first out and last in: a resend's replace the earlier set, and only for a decision that stays its sender's.
-	const dropped = chunks(rows.map((r) => r.slice(0, 4))).map((part) =>
+	const dropped = chunks(rows.map((r) => r.slice(0, KEY.length))).map((part) =>
 		env.DB.prepare(
 			`DELETE FROM ${shadow}decision_record_disputes WHERE sender = ?2 AND decision IN
 			(SELECT d.id FROM json_each(?1) j JOIN ${shadow}decision_records d ON ${keyed("j")})`,
@@ -108,14 +105,13 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 	);
 	const written = chunks(rows).map((part) =>
 		env.DB.prepare(
-			`INSERT INTO ${shadow}decision_records AS d (repository_id, harness, session, idx, number, at, title, role, model,
-				effort, arm, cohort, category, surfaced, recommended, picked, answer, outcome, prompts, waiting, answer_ms,
-				rules_version, sender, received_at)
+			`INSERT INTO ${shadow}decision_records AS d (${KEY.join(", ")}, number, at, title, role, model, effort, arm,
+				cohort, category, recommended, picked, answer, outcome, prompts, waiting, answer_ms, rules_version, sender,
+				received_at)
 			SELECT ${Array.from({ length: 22 }, (_, i) => v(i)).join(", ")}, ?2, ?3 FROM json_each(?1) j WHERE true
-			ON CONFLICT (repository_id, harness, session, idx) DO UPDATE SET number = excluded.number, at = excluded.at,
+			ON CONFLICT (${KEY.join(", ")}) DO UPDATE SET number = excluded.number, at = excluded.at,
 				title = excluded.title, role = excluded.role, model = excluded.model, effort = excluded.effort,
-				arm = excluded.arm, cohort = excluded.cohort, category = excluded.category, surfaced = excluded.surfaced,
-				recommended = excluded.recommended, picked = excluded.picked, answer = excluded.answer,
+				arm = excluded.arm, cohort = excluded.cohort, category = excluded.category, recommended = excluded.recommended, picked = excluded.picked, answer = excluded.answer,
 				outcome = excluded.outcome, prompts = excluded.prompts, waiting = excluded.waiting,
 				answer_ms = excluded.answer_ms, rules_version = excluded.rules_version, received_at = excluded.received_at
 			WHERE d.sender = excluded.sender`,
@@ -128,7 +124,7 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 				reviewer_model, reviewer_effort, writer_harness, writer_model, writer_effort, ruled_by, sided_with, sender)
 			SELECT d.id, x.key + 1, ${Array.from({ length: 10 }, (_, i) => x(i)).join(", ")}, ?2
 			FROM json_each(?1) j JOIN ${shadow}decision_records d ON ${keyed("j")} AND d.sender = ?2,
-				json_each(j.value -> '$[4]') x`,
+				json_each(j.value -> '$[${KEY.length}]') x`,
 		).bind(part, sender),
 	);
 	return [...dropped, ...written, ...settled];
@@ -137,8 +133,8 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 /** The query reading the places the post names that another person's decision holds. */
 function claimed(decisions: DecisionRecord[], ids: Map<string, number>, sender: number): Query {
 	return {
-		sql: `SELECT repository_id, harness, session, idx FROM decision_records
-			WHERE sender <> ?2 AND (repository_id, harness, session, idx) IN (SELECT ${PLACE.join(", ")} FROM json_each(?1) j)`,
+		sql: `SELECT ${KEY.join(", ")} FROM decision_records
+			WHERE sender <> ?2 AND (${KEY.join(", ")}) IN (SELECT ${PLACE.join(", ")} FROM json_each(?1) j)`,
 		params: [JSON.stringify(decisions.map((d) => place(ids.get(d.repository) as number, d))), sender],
 	};
 }
@@ -199,8 +195,8 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		if (checked.refusal !== null)
 			return { status: 400, error: `The database would refuse its rows: ${checked.refusal}` };
 		const theirs = new Set(
-			(checked.results[0] as unknown as { repository_id: number; harness: string; session: string; idx: number }[]).map(
-				(row) => JSON.stringify([row.repository_id, row.harness, row.session, row.idx]),
+			(checked.results[0] as unknown as Record<string, unknown>[]).map((row) =>
+				JSON.stringify(KEY.map((column) => row[column])),
 			),
 		);
 		kept = decisions.map(

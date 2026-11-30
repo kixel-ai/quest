@@ -513,3 +513,50 @@ test("an object made before the review views gained their calibration columns ga
 		store.open(state.storage);
 	});
 });
+
+test("an object made before a decision's key held whether it was asked rekeys it, keeping its rows and their ids", async () => {
+	const id = await seeded();
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
+	const declared = (state: DurableObjectState) =>
+		state.storage.sql
+			.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = 'decision_records'")
+			.one().sql;
+	await runInDurableObject(object, (_, state) => {
+		// The table as it was declared before, less the columns this leaves at their defaults.
+		state.storage.sql.exec("DROP INDEX decision_records_pull");
+		state.storage.sql.exec("DROP TABLE decision_records");
+		state.storage.sql.exec(`CREATE TABLE decision_records (id INTEGER PRIMARY KEY, repository_id INTEGER NOT NULL,
+			harness TEXT NOT NULL, session TEXT NOT NULL, idx INTEGER NOT NULL, number INTEGER, at INTEGER NOT NULL,
+			title TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, arm TEXT, cohort TEXT,
+			category TEXT NOT NULL, surfaced INTEGER NOT NULL, recommended TEXT, picked TEXT, answer TEXT, outcome TEXT,
+			prompts INTEGER NOT NULL, waiting INTEGER NOT NULL, answer_ms INTEGER, rules_version TEXT NOT NULL,
+			sender INTEGER NOT NULL, received_at INTEGER NOT NULL, UNIQUE (repository_id, harness, session, idx))`);
+		state.storage.sql.exec("CREATE INDEX decision_records_pull ON decision_records (repository_id, number)");
+		const insert = (rowId: number, surfaced: number) =>
+			state.storage.sql.exec(
+				`INSERT INTO decision_records (id, repository_id, harness, session, idx, at, title, role, model, effort,
+					category, surfaced, prompts, waiting, rules_version, sender, received_at)
+				VALUES (?, ?, 'claude', 's-1', 1, 0, 't', 'implementing', 'm', 'high', 'plan', ?, 0, 0, 'r', 1, 0)`,
+				rowId,
+				id,
+				surfaced,
+			);
+		insert(7, 1);
+		expect(() => insert(8, 0)).toThrow(/UNIQUE/);
+		store.open(state.storage);
+		expect(declared(state)).toContain("UNIQUE (repository_id, harness, session, surfaced, idx)");
+		insert(8, 0);
+		expect(
+			state.storage.sql.exec("SELECT id, surfaced FROM decision_records ORDER BY id").toArray(),
+		).toEqual([
+			{ id: 7, surfaced: 1 },
+			{ id: 8, surfaced: 0 },
+		]);
+		expect(
+			state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'decision_records_pull'").toArray(),
+		).toHaveLength(1);
+		// Opening again rebuilds nothing.
+		store.open(state.storage);
+		expect(state.storage.sql.exec("SELECT count(*) AS n FROM decision_records").one().n).toBe(2);
+	});
+});
