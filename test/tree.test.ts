@@ -501,8 +501,7 @@ describe("Required", () => {
 			.rejects("Required cycle:");
 	});
 
-	// moq-dev/moq.pro#1170: a customer-gate sentence that happens to link an
-	// epic mid-sentence reads as context but IS a dependency edge.
+	// A sentence mentioning an epic mid-line may look like context and still add a dependency.
 	test("a link mid-sentence", () => {
 		tree()
 			.append(

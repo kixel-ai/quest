@@ -41,7 +41,7 @@ export interface DecisionActor extends Seat {
 
 /** The maintainer's load when it was decided, so an agreement rate never hides rubber-stamping or prompt volume. */
 export interface MaintainerLoad {
-	/** The prompts the PR has put to the maintainer so far. */
+	/** The prompts the deciding session has put to the maintainer on the PR so far, this one included. */
 	prompts: number;
 	/** The `## Waiting` items open on the PR. */
 	waiting: number;

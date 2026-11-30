@@ -330,9 +330,8 @@ function links(found: Finding[], exists: (path: string) => boolean, known: Set<s
 			});
 		}
 
-		// A `Required` entry opens with its quest link. moq-dev/moq.pro#1170
-		// shipped a customer-gate sentence mentioning an epic mid-line, which
-		// reads as context but IS a blocker, and so silently required all of m2.
+		// A `Required` entry opens with its quest link. A sentence mentioning
+		// an epic mid-line looks like context and can silently require the whole epic.
 		if (link.section === "Required" && known.has(path) && link.position !== "entry") {
 			found.push({
 				path: doc.path,

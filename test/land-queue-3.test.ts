@@ -38,8 +38,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		},
 	);
 
-	// kixel-ai/dotfiles#358: GitHub answered the merge of the queue's own base merge "not mergeable" for
-	// seconds, and the PR read after it already showed settled mergeability.
+	// GitHub can refuse the merge while recomputing mergeability for a newly prepared head.
 	test("a prepared head's 405 not mergeable while GitHub recomputes is retried until it merges", async () => {
 		const context = setup();
 		const { forge, pass, pauses } = context;
