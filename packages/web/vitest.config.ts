@@ -9,6 +9,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig(async () => {
 	const migrations = await readD1Migrations(fileURLToPath(new URL("./migrations", import.meta.url)));
 	return {
+		envDir: false,
 		test: {
 			// Tests fake the clock and never wait on real time, so a wall-clock limit would measure only the host's
 			// load: vitest's 5 s default failed tests that take 0.3 s alone. This one only catches a test awaiting what
@@ -55,9 +56,10 @@ export default defineConfig(async () => {
 								// tests, so a report kept under that instant would outlive its test. A test that needs one
 								// fakes `caches.default`.
 								cache: false,
-								// A fixed key, so tests never depend on a developer's .dev.vars.
+								// Fixed test bindings override local .env and .dev.vars values.
 								bindings: {
 									TEST_MIGRATIONS: migrations,
+									GITHUB_ORG: "kixel-ai",
 									TOKEN_KEY: btoa("test-key-test-key-test-key-test!"),
 									ALERT_WEBHOOK: "https://discord.test/api/webhooks/1/alert",
 									// Test-only B2 keys, each naming itself, and Nix signing keys made for these tests.

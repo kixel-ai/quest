@@ -13,15 +13,27 @@ wrangler := "node ../../node_modules/wrangler/bin/wrangler.js"
 # Run the gate tasks whose names match a regex and that the change affects: `--all` runs them whatever changed, and
 # `--base <ref>` diffs against another base. Without Nix, the contributor's own tools run each task uncached.
 [private]
+[positional-arguments]
 _run pattern *args:
     #!/usr/bin/env bash
     set -euo pipefail
+    shift # The first positional argument is the task filter.
+    args=("$@")
+    if [[ ${1:-} && $1 != -* ]]; then
+        args=(--base "$@")
+    elif [[ -n ${GITHUB_BASE_REF:-} ]]; then
+        use_ci_base=true
+        for arg in "$@"; do
+            case "$arg" in --all|--base|--base=*) use_ci_base=false ;; esac
+        done
+        if "$use_ci_base"; then args=(--base "origin/$GITHUB_BASE_REF" "$@"); fi
+    fi
     # Script-mode Bun puts a Bun-backed node on PATH. The Worker requires Node for Wrangler and Vitest.
     quest() { bun --no-env-file packages/cli/src/bin.ts "$@"; }
     # `quest run` gates each task through the `quest` on PATH, which must be this checkout's, not the dev shell's pinned one.
     mkdir -p .tmp/shim
     # Written aside and renamed, so a run beside this one never executes a half-written shim.
-    printf '#!/bin/sh\nexec bun "%s/packages/cli/src/bin.ts" "$@"\n' "$PWD" >.tmp/shim/quest.$$
+    printf '#!/bin/sh\nexec bun --no-env-file "%s/packages/cli/src/bin.ts" "$@"\n' "$PWD" >.tmp/shim/quest.$$
     chmod +x .tmp/shim/quest.$$
     mv -f .tmp/shim/quest.$$ .tmp/shim/quest
     export PATH=$PWD/.tmp/shim:$PATH
@@ -31,25 +43,31 @@ _run pattern *args:
         extra=(--no-cache)
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected task.
-    picked=$(quest run --tier gate --query {{args}})
+    picked=$(quest run --tier gate --query ${args[@]+"${args[@]}"})
     # Assigned first too, since a failed jq inside a process substitution would read as no task.
     names=$(jq -r '.include[].task | select(test("{{pattern}}"))' <<<"$picked")
     only=()
     while read -r task; do [[ -z $task ]] || only+=(--only "$task"); done <<<"$names"
     if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} task is affected"; exit 0; fi
-    quest run --tier gate "${only[@]}" ${extra[@]+"${extra[@]}"} {{args}}
+    quest run --tier gate "${only[@]}" ${extra[@]+"${extra[@]}"} ${args[@]+"${args[@]}"}
 
 # Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.
+[positional-arguments]
 gate *args:
-    @just _run '.' {{args}}
+    @just _run '.' "$@"
 
-# Check code, repository tooling, and the quest tree.
+# Alias for the merge gate.
+alias ci := gate
+
+# Check code, repository tooling, the quest tree, and affected Worker suites.
+[positional-arguments]
 check *args:
-    @just _run '^(format|tsc|quest-check|actionlint|shellcheck)' {{args}}
+    @just _run '^(format|tsc|quest-check|actionlint|shellcheck|web-|test-web-)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
+[positional-arguments]
 test *args:
-    @just _run '^(test|shell-tests|lifecycle)' {{args}}
+    @just _run '^(test|shell-tests|lifecycle)' "$@"
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
 # plants, with the real Codex and Claude Code CLIs, Grok Build's for
@@ -77,18 +95,6 @@ compile:
 # Run the local CLI, for example `just run ready`.
 run *args:
     bun --no-env-file packages/cli/src/bin.ts {{args}}
-
-# Typecheck the Worker, check its Durable Object RPC against the base, and run affected tests.
-[working-directory: "packages/web"]
-web-check *args:
-    bun scripts/assets.ts
-    {{wrangler}} types --strict-vars=false
-    bun scripts/check.ts {{args}}
-
-[working-directory: "packages/web"]
-_web-test:
-    bun scripts/assets.ts
-    node ../../node_modules/vitest/vitest.mjs run
 
 [working-directory: "packages/web"]
 _web-fix:

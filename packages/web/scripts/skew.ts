@@ -1,6 +1,16 @@
 // Typechecks each side of a deploy against the other side's Durable Object classes, as scripts/rpc.ts explains.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { bound, rebind } from "./rpc";
 import { wrangler } from "./wrangler";
@@ -82,29 +92,39 @@ export async function extract(root: string, ref: string, dir: string): Promise<s
 	const worker = join(dir, WORKER_PATH);
 	const done = join(dir, ".extracted");
 	if (existsSync(done)) return worker;
-	rmSync(dir, { recursive: true, force: true });
-	mkdirSync(dir, { recursive: true });
-	const tar = join(dir, "tree.tar");
-	const archive = await run(root, "git", "archive", `--output=${tar}`, ref, "packages/core", WORKER_PATH);
-	if (archive.status !== 0) throw new Error(`git archive ${ref} failed:\n${archive.output}`);
-	const unpacked = await run(dir, "tar", "-xf", tar);
-	if (unpacked.status !== 0) throw new Error(`extracting ${ref} failed:\n${unpacked.output}`);
-	rmSync(tar);
-	// Registry dependencies come from the installed lockfile as before. The workspace source must come
-	// from each archived commit, since shared types can alter a Durable Object's RPC surface.
-	const modules = join(dir, "node_modules");
-	const installed = resolve(root, "node_modules");
-	mkdirSync(join(modules, "@kixel-ai"), { recursive: true });
-	for (const name of readdirSync(installed))
-		if (name !== "@kixel-ai") symlinkSync(join(installed, name), join(modules, name));
-	symlinkSync(join(dir, "packages/core"), join(modules, "@kixel-ai/quest-core"));
-	for (const [path, module] of Object.entries(GENERATED)) {
-		mkdirSync(dirname(join(worker, path)), { recursive: true });
-		writeFileSync(join(worker, path), module);
+	// Publish only a complete extraction. Concurrent checks can reuse the winner's tree.
+	mkdirSync(dirname(dir), { recursive: true });
+	const staging = mkdtempSync(`${resolve(dir)}-`);
+	try {
+		const tar = join(staging, "tree.tar");
+		const archive = await run(root, "git", "archive", `--output=${tar}`, ref, "packages/core", WORKER_PATH);
+		if (archive.status !== 0) throw new Error(`git archive ${ref} failed:\n${archive.output}`);
+		const unpacked = await run(staging, "tar", "-xf", tar);
+		if (unpacked.status !== 0) throw new Error(`extracting ${ref} failed:\n${unpacked.output}`);
+		rmSync(tar);
+		// Use each archived commit's workspace sources, since shared types can alter a Durable Object's RPC surface.
+		const modules = join(staging, "node_modules");
+		const installed = resolve(root, "node_modules");
+		mkdirSync(join(modules, "@kixel-ai"), { recursive: true });
+		for (const name of readdirSync(installed))
+			if (name !== "@kixel-ai") symlinkSync(join(installed, name), join(modules, name));
+		symlinkSync("../../packages/core", join(modules, "@kixel-ai/quest-core"));
+		const stagedWorker = join(staging, WORKER_PATH);
+		for (const [path, module] of Object.entries(GENERATED)) {
+			mkdirSync(dirname(join(stagedWorker, path)), { recursive: true });
+			writeFileSync(join(stagedWorker, path), module);
+		}
+		const types = await run(stagedWorker, "node", wrangler(stagedWorker), "types", "--strict-vars=false");
+		if (types.status !== 0) throw new Error(`wrangler types for ${ref} failed:\n${types.output}`);
+		writeFileSync(join(staging, ".extracted"), "");
+		try {
+			renameSync(staging, dir);
+		} catch (error) {
+			if (!existsSync(done)) throw error;
+		}
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
 	}
-	const types = await run(worker, "node", wrangler(worker), "types", "--strict-vars=false");
-	if (types.status !== 0) throw new Error(`wrangler types for ${ref} failed:\n${types.output}`);
-	writeFileSync(done, "");
 	return worker;
 }
 

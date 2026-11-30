@@ -1,9 +1,9 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { ASSETS } from "../src/ui/assets.gen";
-import { type Browser, createApp, ORIGIN } from "./browser";
-import { FakeGitHub } from "./fake-github";
-import { issue } from "./issue";
+import { ASSETS } from "../../src/ui/assets.gen";
+import { type Browser, createApp, ORIGIN } from "../browser";
+import { FakeGitHub } from "../fake-github";
+import { issue } from "../issue";
 
 let github: FakeGitHub;
 let alice: Browser;

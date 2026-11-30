@@ -18,5 +18,4 @@ This epic's own work, once every child lands: run paired wall-time and CPU-secon
 
 ## Related
 
-- [Add Worker tasks to the shared gate](/quest/m0/quest-toml.md) - skips unchanged check tasks across runs and queue rebuilds
 - [Content-addressed task and test result cache](/quest/m0/task-cache.md) - shares passing task results across hosts

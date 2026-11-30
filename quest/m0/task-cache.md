@@ -30,6 +30,5 @@ Tests: against a local Worker and mocked B2 store, verify a protected OIDC `main
 
 ## Related
 
-- [Adopt quest.toml and content-addressed task caching in kixel.quest](/quest/m0/quest-toml.md) - uses this cache on `kixel.quest` itself
 - [Native Linux CI runner](/quest/m1/ci/runner.md) - later extends write auth to dispatched `quest host` runner credentials
 - [Unified Nix-backed CI, caching, and release pipeline](/quest/m1/ci/README.md) - the full `m1` CI epic
