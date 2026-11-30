@@ -146,6 +146,21 @@ export async function mergedPulls(
 		.map((row) => ({ head: string(object(row.head).sha), url: string(row.html_url) }));
 }
 
+/** Whether commit `head` is `tip` or descends from it, as `repository` compares them; false when it does not hold `tip`. */
+export async function reaches(
+	github: GitHubReader,
+	repository: Repository,
+	tip: string,
+	head: string,
+): Promise<boolean> {
+	const response = await github.request(`${repositoryPath(repository)}/compare/${tip}...${head}?per_page=1`, {
+		allow: [404, 422],
+	});
+	if (!response.ok) return false;
+	const status = string(object(await response.json()).status);
+	return status === "ahead" || status === "identical";
+}
+
 /** The URL of the PR from `head`'s `branch` that merged into `repository` with `tip` as its head, or `null`. */
 export async function mergedPull(
 	github: GitHubReader,

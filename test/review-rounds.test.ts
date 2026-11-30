@@ -446,12 +446,18 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	expect(asked).toEqual([7]);
 	const head = git(s.repo, "rev-parse", "HEAD");
 	expect(
-		savedRounds(s.repo, common, "feature", head, await savedLanded(common, "feature", pull(9), merge)),
+		savedRounds(
+			s.repo,
+			common,
+			"feature",
+			head,
+			await savedLanded(s.repo, common, "feature", head, pull(9), merge),
+		),
 	).not.toBeNull();
 	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
 	merged.add(8);
-	expect(await savedLanded(common, "feature", pull(8), merge)).toBe(false);
-	const landed = await savedLanded(common, "feature", pull(9), merge);
+	expect(await savedLanded(s.repo, common, "feature", head, pull(8), merge)).toBe(false);
+	const landed = await savedLanded(s.repo, common, "feature", head, pull(9), merge);
 	expect(landed).toBe(true);
 	expect(savedRounds(s.repo, common, "feature", head, landed)).toBeNull();
 	const next = await review(
@@ -465,6 +471,13 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	);
 	expect(next.level).toBe("S");
 	expect(next.rounds.map((r) => r.round)).toEqual([1]);
+	// A head the saved state cannot carry over to needs no forge lookup of its PR.
+	asked.length = 0;
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 6;\n");
+	git(s.repo, "commit", "-qam", "unrelated");
+	expect(await at("S", 10)).toBe("S");
+	expect(asked).toEqual([]);
 });
 
 fakes(

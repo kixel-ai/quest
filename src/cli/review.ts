@@ -772,12 +772,17 @@ const holds = (
 	(pull !== undefined && floor.pull !== undefined && samePull(pull, floor.pull)) ||
 	(floor.pull === undefined && pull === undefined);
 
-/** Whether the PR of the review saved for `floor` is not `pull` and merged, as `merged` says; false when either names no PR. */
+/**
+ * Whether the PR of the review saved for `floor` is not `pull` and merged, as `merged` says; false when either names no
+ * PR, or when `carries` says the state could not carry over anyway, so the forge is asked only when the answer matters.
+ */
 const landedFor = async (
 	floor: State["floor"] | undefined,
 	pull: PostedOn | undefined,
+	carries: boolean,
 	merged: ReviewDependencies["merged"],
 ): Promise<boolean> =>
+	carries &&
 	floor?.pull !== undefined &&
 	pull !== undefined &&
 	!samePull(pull, floor.pull) &&
@@ -785,8 +790,10 @@ const landedFor = async (
 
 /** Whether the PR of the review saved for `branch` is not `pull` and merged, so none of its state carries over to `pull`. */
 export async function savedLanded(
+	root: string,
 	common: string,
 	branch: string,
+	head: string,
 	pull: PostedOn | undefined,
 	merged: ReviewDependencies["merged"],
 ): Promise<boolean> {
@@ -798,7 +805,7 @@ export async function savedLanded(
 		if (error instanceof ReviewInputError) return false;
 		throw error;
 	}
-	return landedFor(state?.floor, pull, merged);
+	return landedFor(state?.floor, pull, state !== undefined && descends(root, state.floor.head, head), merged);
 }
 
 /**
@@ -3644,8 +3651,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post, and so does
 	// any PR after one that merged, whose squashed commits the base never holds.
 	const earned = saved?.floor;
-	const landed = await landedFor(earned, pull, deps.merged);
 	const continues = earned !== undefined && continued(root, earned, head, baseSha);
+	const landed = await landedFor(earned, pull, continues, deps.merged);
 	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
 	// unrelated work under a reused name: only the author can say which, with --responses or --new.
 	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !continues;

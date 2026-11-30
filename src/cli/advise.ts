@@ -414,7 +414,7 @@ async function adviseLocked(
 	// medium risk, sized as a review sizes it.
 	const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
 	// Rounds a merged PR left on this branch name belong to no later PR, whatever the ancestry.
-	const landed = await untilAborted(savedLanded(common, branch, at, deps.merged), deps.signal);
+	const landed = await untilAborted(savedLanded(root, common, branch, head, at, deps.merged), deps.signal);
 	const held = at === undefined ? null : reviewedLevel(root, common, branch, head, base.sha, at, landed);
 	const mergeBase = git(root, ["merge-base", base.sha, head]);
 	const level =

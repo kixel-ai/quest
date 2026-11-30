@@ -21,7 +21,7 @@ import { GitError, git } from "./git";
 import { requireRemote } from "./github";
 import { ago } from "../github/hold";
 import { Worktrees, canonical, derivedDefaults, mainCheckout, waiting } from "./worktree";
-import { mergedPull, mergedPulls, pullsFrom } from "../github/claims";
+import { mergedPull, mergedPulls, pullsFrom, reaches } from "../github/claims";
 
 export interface Started {
 	branch: string;
@@ -123,11 +123,15 @@ async function staleLocal(root: string, up: Upstream, base: string, branch: stri
 	if (succeeds(root, ["merge-base", "--is-ancestor", tip, base])) return tip;
 	const github = up.github;
 	if (github === null) return null;
-	const merged = (await mergedPulls(github.client, github.repository, github.head, branch)).filter(({ head }) =>
-		succeeds(root, ["cat-file", "-e", `${head}^{commit}`]),
-	);
-	if (merged.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
-	const beyond = merged.find(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", head, tip]));
+	const merged = await mergedPulls(github.client, github.repository, github.head, branch);
+	const local = merged.filter(({ head }) => succeeds(root, ["cat-file", "-e", `${head}^{commit}`]));
+	if (local.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
+	// A head this clone never fetched, as when the queue pushed a fix before merging, is compared on the forge.
+	for (const { head } of merged) {
+		if (!local.some((each) => each.head === head) && (await reaches(github.client, github.repository, tip, head)))
+			return tip;
+	}
+	const beyond = local.find(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", head, tip]));
 	if (beyond) {
 		throw new Refusal(
 			`local branch ${branch} has commits after ${beyond.url} merged, which no merged PR covers; ` +
@@ -141,9 +145,10 @@ async function staleLocal(root: string, up: Upstream, base: string, branch: stri
 function restart(root: string, branch: string, tip: string, sha: string): void {
 	const ref = `refs/heads/${branch}`;
 	const holder = checkedOut(root).get(ref);
-	// Keeps uncommitted changes, or fails rather than lose them.
-	if (holder !== undefined) git(holder, ["reset", "--keep", "--quiet", sha]);
-	else git(root, ["update-ref", ref, sha, tip]);
+	// A two-way merge keeps staged and unstaged changes, and fails rather than lose a conflicting one.
+	if (holder !== undefined) git(holder, ["read-tree", "-m", "-u", tip, sha]);
+	// Fails when a session moved the branch since the lookup, which verified only this tip.
+	git(root, ["update-ref", ref, sha, tip]);
 }
 
 /**
@@ -235,7 +240,7 @@ async function place(
 		// The branch is checked out nowhere, so this worktree can take it; its tip is not moved.
 		const switched = succeeds(path, ["switch", "--quiet", branch]);
 		// A stale branch the claim already restarted holds nothing to resume.
-		if (git(path, ["rev-parse", ref]) !== sha)
+		if (!switched || git(path, ["rev-parse", ref]) !== sha)
 			warn(
 				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
 					`${switched ? `it is checked out in ${path}; ` : `switch ${path} to it, `}` +
@@ -280,18 +285,18 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 		if (!succeeds(root, ["merge", "--ff-only", "--quiet", sha])) {
 			warn(`${branch} has diverged from the claim commit; merge ${sha} into it before pushing`);
 		}
-	} else if (
-		succeeds(root, ["rev-parse", "--verify", "--quiet", ref]) &&
-		// A stale branch the claim already restarted holds nothing to resume.
-		git(root, ["rev-parse", ref]) !== sha
-	) {
-		warn(
-			`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
-				`switch to it, merge the claim commit ${sha} into it, and resume that work before pushing`,
-		);
-	} else if (!succeeds(root, ["switch", "--quiet", "-c", branch, sha])) {
-		git(root, ["update-ref", ref, sha, ""]);
-		warn(`created ${branch} but could not switch to it; run git switch ${branch}`);
+	} else {
+		const exists = succeeds(root, ["rev-parse", "--verify", "--quiet", ref]);
+		// A stale branch the claim already restarted is at the claim, holding nothing to resume.
+		if (exists && git(root, ["rev-parse", ref]) !== sha) {
+			warn(
+				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
+					`switch to it, merge the claim commit ${sha} into it, and resume that work before pushing`,
+			);
+		} else if (!succeeds(root, ["switch", "--quiet", ...(exists ? [branch] : ["-c", branch, sha])])) {
+			if (!exists) git(root, ["update-ref", ref, sha, ""]);
+			warn(`created ${branch} but could not switch to it; run git switch ${branch}`);
+		}
 	}
 }
 

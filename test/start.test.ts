@@ -4,7 +4,16 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -89,6 +98,8 @@ class FakeGitHub {
 	readonly pulls: Pull[] = [];
 	/** The status of each `owner/repo/path` contents lookup on a default branch; any other path is a 404. */
 	readonly files = new Map<string, number>([["example/project/quest/README.md", 200]]);
+	/** The `tip...head` comparisons the forge answers `ahead` to, as for a head this clone never fetched. */
+	readonly compares = new Set<string>();
 	/** Runs after each PR is created, as when another claimer opens one at the same moment. */
 	onCreate?: () => void;
 	private clock = Date.now();
@@ -205,6 +216,11 @@ class FakeGitHub {
 			this.onCreate?.();
 			return json(201, { ...pull, title: body.title, baseRef: body.base });
 		}
+		match = /^\/repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+		if (match && method === "GET")
+			return this.compares.has(`${match[2]}...${match[3]}`)
+				? json(200, { status: "ahead" })
+				: json(404, { message: "Not Found" });
 		match = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(url.pathname);
 		if (match && method === "GET") {
 			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
@@ -534,6 +550,52 @@ describe("start on GitHub", () => {
 		expect(started.worktree).toBeNull();
 		expect(git(work, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 		expect(git(work, "rev-parse", "HEAD")).toBe(started.sha);
+	});
+
+	test("a remainder from a checkout on another branch switches to the restarted branch", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const { last } = leftover(work);
+		git(work, "switch", "-q", "-c", "other");
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, last, true);
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(git(work, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+		expect(git(work, "rev-parse", "HEAD")).toBe(started.sha);
+	});
+
+	test("restarting a checked-out branch keeps a staged edit whose file is restored in the working copy", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const elsewhere = join(tempDir(), "mine");
+		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
+		git(elsewhere, "commit", "-q", "--allow-empty", "-m", "earlier");
+		const file = git(elsewhere, "ls-files").split("\n")[0];
+		const original = readFileSync(join(elsewhere, file), "utf8");
+		writeFileSync(join(elsewhere, file), `${original}staged\n`);
+		git(elsewhere, "add", file);
+		writeFileSync(join(elsewhere, file), original);
+		const github = new FakeGitHub();
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
+		await start(work, github);
+		expect(git(elsewhere, "diff", "--cached", "--name-only")).toBe(file);
+	});
+
+	test("a merged PR head this clone never fetched still proves the local tip landed, by the forge's comparison", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const { last } = leftover(work);
+		const github = new FakeGitHub();
+		// The queue pushed a fix before squash-merging, so the final head is not in this clone.
+		const fetched = "f".repeat(40);
+		github.closed("example/project", BRANCH, fetched, true);
+		github.compares.add(`${last}...${fetched}`);
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
 	});
 
 	test("a local branch the base already holds restarts at the claim with no warning", async () => {
