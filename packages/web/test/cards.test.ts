@@ -2358,6 +2358,17 @@ async function otherInstallation(): Promise<number> {
 	return other;
 }
 
+/** The other account's indexed repository. */
+async function indexOtherRepository(installationId: number): Promise<number> {
+	const id = REPO + 1;
+	await env.DB.prepare(
+		`INSERT INTO repositories (id, installation_id, owner, name, default_branch) VALUES (?, ?, 'kixel-ai', 'elsewhere', 'main')`,
+	)
+		.bind(id, installationId)
+		.run();
+	return id;
+}
+
 describe("posted review rounds", () => {
 	test("a review upload waits for its repository to confirm it can store verification", async () => {
 		const base = repo().commit;
@@ -2459,12 +2470,7 @@ describe("posted review rounds", () => {
 			if (expired) {
 				await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
 			}
-			const known = REPO + 1;
-			await env.DB.prepare(
-				`INSERT INTO repositories (id, installation_id, owner, name, default_branch) VALUES (?, ?, 'kixel-ai', 'elsewhere', 'main')`,
-			)
-				.bind(known, other)
-				.run();
+			await indexOtherRepository(other);
 			vi.setSystemTime(Date.now() + (expired ? auth.MEMBERSHIP_GRACE : auth.ACCESS_AGE) + 60_000);
 			const now = Date.now();
 			const hour = Math.floor(now / 3_600_000);
@@ -2484,6 +2490,50 @@ describe("posted review rounds", () => {
 			).toBeNull();
 		},
 	);
+
+	test("a quota refusal does not block an outcome for another readable repository", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		const other = await otherInstallation();
+		const id = await indexOtherRepository(other);
+		const repository = "kixel-ai/elsewhere";
+		const finding = { path: "widget-1.txt", start: 1, end: 1, severity: "medium", title: "Off by one" };
+		const earlier = {
+			...posted(head, base, { outcome: "findings open", rounds: [seat({ findings: [finding] })] }),
+			repository,
+		};
+		await raw.append(env, records.POSTS, {
+			kind: "reviews",
+			at: Date.now(),
+			context: { sender: 1, repositories: { [repository]: id }, writers: [] },
+			body: JSON.stringify({ runs: [earlier], outcomes: [] }),
+		});
+		await records.derived(env, [id]);
+		await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
+		vi.setSystemTime(Date.now() + 60_000);
+		await spendReviewBudget(other, Math.floor(Date.now() / 3_600_000));
+		await review(
+			[posted(head, base)],
+			[
+				{
+					repository,
+					number: 1,
+					harness: "codex",
+					session: "s1",
+					round: 1,
+					finding: 1,
+					outcome: "fixed",
+					reason: "Fixed.",
+				},
+			],
+		);
+		expect(await cards()).toEqual({ 1: head });
+		expect(
+			await viewsOf(id)
+				.prepare("SELECT outcome FROM review_findings WHERE id = 'post:codex:s1:1:1'")
+				.first<string>("outcome"),
+		).toBe("fixed");
+	});
 
 	test("a legacy writer's run stays as telemetry without governing, including on replay", async () => {
 		const base = repo().commit;

@@ -58,11 +58,12 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			throw new Unknown();
 		found = await readable(env, sender, names);
 	}
-	await retryForOwners(env, names, membership.result?.refused ?? []);
 	const ids = new Map(found.map((row) => [row.name, row.id]));
 	const unread = names.filter((name) => !ids.has(name));
-	if (unread.length > 0)
+	if (unread.length > 0) {
+		await retryForOwners(env, unread, membership.result?.refused ?? []);
 		return { status: 404, error: `Not indexed here, or not readable by its sender: ${unread.join(", ")}.` };
+	}
 	let writers: number[];
 	try {
 		writers = await pushAccess(
@@ -116,7 +117,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	return done;
 }
 
-/** An owner with an unanswered membership makes the upload retry regardless of which repository name it used. */
+/** An unreadable name under an owner whose lookup was refused is retryable, regardless of whether that repository exists. */
 async function retryForOwners(env: Env, names: string[], refused: ReviewMembership["refused"]): Promise<void> {
 	if (refused.length === 0) return;
 	const owners = names.map((name) => name.split("/", 1)[0]);
