@@ -366,9 +366,11 @@ test("start runs claude with every launch setting on its own login", async () =>
 			execFileSync("git", ["-C", s.worktree, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim(),
 		),
 	);
-	// No session credentials, harness markers, or secret-manager token, so the CLI uses its stored login.
+	// No session credentials, harness markers, or secret-manager token, so the CLI uses its stored login;
+	// Quest's hooks read the headless marker.
 	expect(call.env).toEqual({
 		CODEX_HOME: process.env.CODEX_HOME,
+		QUEST_HEADLESS: "1",
 		QUEST_WORKTREE_HOME: process.env.QUEST_WORKTREE_HOME,
 	});
 	expect(result.stdout).toBe(`session ${session}\noutcome finished\n\ndone\n`);
@@ -499,6 +501,7 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 	]);
 	expect(s.calls()[0].env).toEqual({
 		CODEX_HOME: process.env.CODEX_HOME,
+		QUEST_HEADLESS: "1",
 		QUEST_WORKTREE_HOME: process.env.QUEST_WORKTREE_HOME,
 	});
 

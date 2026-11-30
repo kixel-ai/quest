@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { version } from "./version";
-import { type StopInput, broken, questRoot, runningTasks, usesQuest } from "./rules";
+import { HEADLESS, type StopInput, broken, questRoot, runningTasks, usesQuest } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import { claimSessionPacks, contextPacks, packsForToolCall, resetSessionPacks } from "./context";
@@ -428,7 +428,9 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					},
 					deps.env,
 				);
-			const tasks = runningTasks(value as StopInput);
+			// A subagent's or headless agent's background commands end with it; an attended session is woken when they end.
+			const waits = event === "SubagentStop" || deps.env[HEADLESS] === "1";
+			const tasks = runningTasks(value as StopInput, waits);
 			if (tasks.length === 0) return event === "Stop" ? stopped(value, "claude", deps) : "";
 			const named = tasks.map((command) => `- ${command}`).join("\n");
 			return JSON.stringify({

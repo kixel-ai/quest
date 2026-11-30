@@ -69,6 +69,9 @@ export function questRoot(cwd: string): string | null {
 	}
 }
 
+/** Set to "1" in the environment of an agent `quest agent` runs, which no one attends. */
+export const HEADLESS = "QUEST_HEADLESS";
+
 /** The fields of a Claude Code `Stop` or `SubagentStop` hook's JSON input that `runningTasks` reads. */
 export interface StopInput {
 	hook_event_name: string;
@@ -92,9 +95,11 @@ export interface StopInput {
  * hold this one for hours. Claude Code stops a subagent's background commands
  * when it ends, so ending on one loses its result, and it lists a command only
  * while it runs, so a refusal lasts no longer than the command. Input without
- * the list, from a Claude Code older than it, has none.
+ * the list, from a Claude Code older than it, has none. Agent turns and waits
+ * count only when `waits` is set: a session someone attends keeps its own
+ * background commands across turns and is woken when each ends.
  */
-export function runningTasks(input: StopInput): string[] {
+export function runningTasks(input: StopInput, waits: boolean): string[] {
 	const held = (input.background_tasks ?? []).flatMap((task) => {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
@@ -103,7 +108,7 @@ export function runningTasks(input: StopInput): string[] {
 			(call) =>
 				call[0] === "wait" || (call[0] === "agent" && ["start", "resume", "wait"].includes(call[1] ?? "")),
 		);
-		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
+		return gate || (waits && blocking) ? [{ id: task.id, command: task.command, gate }] : [];
 	});
 	if (held.length === 0 || !usesQuest(input.cwd)) return [];
 	const path = input.hook_event_name === "SubagentStop" ? input.agent_transcript_path : input.transcript_path;

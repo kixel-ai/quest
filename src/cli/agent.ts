@@ -39,6 +39,7 @@ import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
+import { HEADLESS } from "./rules";
 import { questScope } from "./supervise";
 import { MARKER } from "./tracked";
 import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
@@ -655,6 +656,7 @@ export async function runAgent(
 				const env = {
 					...discoveryEnv(programEnvironment(strippedEnvironment(deps.env))),
 					...advisorEnvironment(launch),
+					[HEADLESS]: "1",
 				};
 				if (command === undefined) {
 					supervised = checkouts!.run(checkout!, [program, ...args], { env, spawned: connect });
