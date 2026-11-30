@@ -8,9 +8,18 @@ import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-import { type BreakageRecord, type Finder, type RecordUpload, type Repository, parseUpload } from "../core";
+import {
+	type BreakageRecord,
+	type DecisionRecord,
+	type Finder,
+	type RecordUpload,
+	type Repository,
+	parseDecisions,
+	parseUpload,
+} from "../core";
 import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
+import { askedDecisions } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "../github/client";
 import { baseRepository } from "./claims";
 import { KixelQuest, Refused } from "./forge";
@@ -38,6 +47,7 @@ import {
 } from "./usage";
 import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
 import { sendTranscripts } from "./transcripts";
+import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
 
@@ -245,6 +255,7 @@ export interface Sent {
 	repository: string;
 	records: number;
 	breakages: number;
+	decisions: number;
 	/** The endpoint refused the token, so the records were dropped. */
 	refused: boolean;
 }
@@ -287,7 +298,7 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 				log(
 					each.refused
 						? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
-						: `sent ${each.records} records and ${each.breakages} breakages of ${each.repository} to ${each.endpoint}`,
+						: `sent ${each.records} records, ${each.breakages} breakages, and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
 				);
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
@@ -403,7 +414,7 @@ async function sendTo(
 		notes.push(
 			`${url} refused this host's token (${status}), so it is sent no more session records until \`quest login\` signs in again`,
 		);
-		sent.push({ endpoint: `${url}/records`, repository, records, breakages, refused: true });
+		sent.push({ endpoint: `${url}/records`, repository, records, breakages, decisions: 0, refused: true });
 	};
 	const bases = new Map<string, Repository>();
 	for (const [id, group] of [...groups]) {
@@ -615,6 +626,27 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
+			// The rules a session ran under are read as this sender's, since one install runs both.
+			const decisions = [...records].flatMap(([session, record]) =>
+				askedDecisions({ repository: key(repository), session, record, pulls, rulesVersion: version }),
+			);
+			if (decisions.length > 0) {
+				const answer = await postDecisions(deps.fetch, `${url}/decisions`, token, decisions);
+				if (answer.status === 401 || answer.status === 403) {
+					refuseAll(answer.status, key(repository), upload.records.length, upload.breakages.length);
+					break;
+				}
+				// Kixel Quest keeps only the decisions of people who can push to their repository, so a contributor's
+				// are left out every time, said once.
+				if (answer.refused.length > 0) {
+					const left = once(
+						deps.env,
+						`refused-decisions:${url}:${key(repository)}`,
+						`${url} left out ${answer.refused.length} decisions of ${key(repository)}: ${answer.refused[0]}`,
+					);
+					if (left !== null) notes.push(left);
+				}
+			}
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
 			for (const path of due.forget) rmSync(path, { force: true });
@@ -627,6 +659,7 @@ async function sendTo(
 				repository: key(repository),
 				records: upload.records.length,
 				breakages: upload.breakages.length,
+				decisions: decisions.length,
 				refused: false,
 			});
 		} catch (error) {
@@ -737,6 +770,37 @@ async function post(
 		// that settles records the endpoint never received.
 		redirect: "error",
 	});
+}
+
+/**
+ * POST `decisions` to `endpoint` with `token`, after checking the store's own `parseDecisions` takes them. Returns a
+ * refusal of the token, for the caller to drop the queue on, else the decisions the store left out; any other failure
+ * throws, so the group's records and decisions are sent again after its backoff.
+ */
+async function postDecisions(
+	fetch: typeof globalThis.fetch,
+	endpoint: string,
+	token: string,
+	decisions: DecisionRecord[],
+): Promise<{ status: number; refused: string[] }> {
+	try {
+		parseDecisions({ decisions });
+	} catch (error) {
+		throw new Error(`this quest built decisions its own parseDecisions refuses: ${(error as Error).message}`);
+	}
+	const response = await fetch(endpoint, {
+		method: "POST",
+		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+		body: JSON.stringify({ decisions }),
+		redirect: "error",
+	});
+	if (response.status === 401 || response.status === 403) return { status: response.status, refused: [] };
+	if (!response.ok)
+		throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+	const { refused } = (await response.json()) as { refused?: unknown };
+	if (!Array.isArray(refused) || !refused.every((each) => typeof each === "string"))
+		throw new Error(`${endpoint} answered a decision post without its refused list`);
+	return { status: response.status, refused };
 }
 
 /** The longest a failing group waits between tries. */

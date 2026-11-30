@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -1100,6 +1100,64 @@ describe("usage", () => {
 			(s) => s.role === "implementing" && s.model === spent.model && s.effort === (spent.effort ?? "unknown"),
 		)!;
 		expect([row.sessions, row.cost]).toEqual([3, 3 * known.cost]);
+	});
+
+	test("rolls up the decisions each local session asked in the window by rules, category, and asker", async () => {
+		const { root, deps, sessions } = setup();
+		const questions = [
+			{ question: "Which store?", header: "Store", options: [{ label: "R2 (Recommended)" }, { label: "D1" }] },
+		];
+		const ask = (id: string, at: string, answeredAt: string, pick: string) => [
+			{
+				type: "assistant",
+				timestamp: at,
+				message: { content: [{ type: "tool_use", id, name: "AskUserQuestion", input: { questions } }] },
+			},
+			{
+				type: "user",
+				timestamp: answeredAt,
+				cwd: "/w",
+				message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
+				toolUseResult: { questions, answers: { "Which store?": pick } },
+			},
+		];
+		const path = join(tempDir(), `${CLAUDE}.jsonl`);
+		writeFileSync(
+			path,
+			[
+				// Asked before the window, so left out of the report though it keeps its index.
+				...ask("q0", "2026-11-01T10:00:00Z", "2026-11-01T10:01:00Z", "D1"),
+				...ask("q1", "2026-11-06T10:05:00Z", "2026-11-06T10:06:00Z", "R2 (Recommended)"),
+				...ask("q2", "2026-11-06T10:07:00Z", "2026-11-06T10:10:00Z", "D1"),
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n") + "\n",
+		);
+		const local = sessions.map((s) => (s.id === CLAUDE ? { ...s, files: [path] } : s));
+		const report = await usage(root, { since: "2026-11-05" }, deps(local));
+		expect(report.decisions).toEqual([
+			{
+				rulesVersion: "dev",
+				category: "scope",
+				role: "implementing",
+				harness: "claude",
+				model: "claude-opus-5-5",
+				effort: "high",
+				arm: null,
+				cohort: null,
+				asked: 2,
+				pulls: 1,
+				answered: 2,
+				agreed: 1,
+				otherOption: 1,
+				override: 0,
+				agreement: expect.objectContaining({ low: expect.any(Number), high: expect.any(Number) }),
+				medianAnswerMs: 120_000,
+			},
+		]);
+		expect(usageLines(report).join("\n")).toMatch(
+			/dev\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m/,
+		);
 	});
 
 	test("sums each local session's time split per PR and per role, with its notes and check", async () => {

@@ -5,7 +5,7 @@ import { gunzipSync } from "node:zlib";
 
 import { expect, test } from "bun:test";
 
-import { REFERENCE_LINE, parseUpload } from "../src/core";
+import { REFERENCE_LINE, parseDecisions, parseUpload } from "../src/core";
 import { hook } from "../src/cli/hooks";
 import {
 	type Pending,
@@ -250,7 +250,7 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 	];
 	const { deps, uploads, windows } = sender(env, 200, sessions);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, breakages: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, breakages: 0, decisions: 0, refused: false },
 	]);
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	expect(uploads).toHaveLength(1);
@@ -342,7 +342,7 @@ test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-i
 	const refused = sender(env, 200, sessions, () => {}, [], ["acme/proj"], 403);
 	queue(stopped(root), env);
 	expect(await sendPass(refused.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
 	]);
 	expect(refused.transcripts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
@@ -617,7 +617,7 @@ test("a token Kixel Quest refuses at GET /forge drops the queue and stops sendin
 			? new Response("", { status: 401 })
 			: fetch(input, init)) as typeof globalThis.fetch;
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, breakages: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, breakages: 0, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -680,7 +680,7 @@ test("the sender labels each session's steps and sends its split; one no model c
 	// Labeling never holds the record back: it is sent unsplit, the queue settles, and the next stop says why.
 	const failing = sender(env, 200, sessions);
 	expect(await sendPass(failing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
 	]);
 	expect(parseUpload(failing.uploads[0]!.body).records[0]!.split).toBeNull();
 	expect(pending(env)).toEqual([]);
@@ -719,7 +719,7 @@ test("a failed upload stays queued and is said once; a refused token stops sendi
 
 	const refusing = sender(env, 403, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -820,7 +820,7 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	queue({ ...stopped(root), session: "gone" }, env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
 	]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
 	expect(pending(env)).toEqual([]);
@@ -919,7 +919,7 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
 		expect.stringContaining("answered 500"),
-		`sent 1 records and 0 breakages of acme/proj to ${ENDPOINT}`,
+		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
 });
@@ -990,7 +990,7 @@ test("the sender sends the breakages a merged fix in its window names, reading a
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, decisions: 0, refused: false },
 	]);
 	expect(parseUpload(uploads[0]!.body).breakages).toEqual([
 		{
@@ -1586,4 +1586,112 @@ test("an agy reviewer queued after two rounds is priced from its later running t
 		expect(more).toEqual([]);
 		expect(record!.models[0]!.input).toBe(2900);
 	}
+});
+
+/** A transcript in which the session asked one question and the person took the recommendation a minute later. */
+function askedTranscript(): string {
+	const questions = [
+		{
+			question: "Which store?",
+			header: "Store",
+			multiSelect: false,
+			options: [{ label: "R2 (Recommended)" }, { label: "D1" }],
+		},
+	];
+	return transcriptFile(
+		[
+			{
+				type: "assistant",
+				timestamp: "2026-11-06T10:05:00Z",
+				message: { content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions } }] },
+			},
+			{
+				type: "user",
+				timestamp: "2026-11-06T10:06:00Z",
+				cwd: "/w",
+				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }] },
+				toolUseResult: { questions, answers: { "Which store?": "R2 (Recommended)" } },
+			},
+		]
+			.map((line) => JSON.stringify(line))
+			.join("\n") + "\n",
+	);
+}
+
+/** `deps` with Kixel Quest's `POST /decisions` answering each status of `answers` in turn, the last one repeating. */
+function decisionsAnswer(deps: SendDependencies, answers: (number | { refused: string[] })[]) {
+	const posts: { token: string; body: unknown }[] = [];
+	const fetch = deps.fetch;
+	deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+		if (String(input) !== `${URL_}/decisions`) return fetch(input, init);
+		expect(init?.redirect).toBe("error");
+		posts.push({
+			token: String((init?.headers as Record<string, string>).authorization),
+			body: parseDecisions(JSON.parse(String(init?.body))),
+		});
+		const answer = answers[Math.min(posts.length - 1, answers.length - 1)]!;
+		return typeof answer === "number"
+			? new Response("", { status: answer })
+			: new Response(JSON.stringify({ decisions: 1, refused: answer.refused }), { status: 200 });
+	}) as typeof globalThis.fetch;
+	return posts;
+}
+
+test("the sender posts each session's asked decisions after its records, retrying a failure with the records", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const { deps, uploads, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	const posts = decisionsAnswer(deps, [503, { refused: [] }]);
+	await expect(sendPass(deps)).rejects.toThrow(`${URL_}/decisions answered 503`);
+	expect(pending(env)).toHaveLength(1);
+	clock.now += 60_000;
+	expect(await sendPass(deps)).toEqual([
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 1, refused: false },
+	]);
+	expect(uploads).toHaveLength(2);
+	expect(posts).toHaveLength(2);
+	expect(posts[1]).toEqual({
+		token: "Bearer secret",
+		body: {
+			decisions: [
+				expect.objectContaining({
+					repository: "acme/proj",
+					number: 7,
+					session: "s1",
+					index: 1,
+					actor: expect.objectContaining({
+						role: "implementing",
+						harness: "claude",
+						model: "m",
+						effort: "high",
+					}),
+					recommended: "R2",
+					picked: "R2",
+					answer: "agreed",
+					load: { prompts: 1, waiting: 0, answerMs: 60_000 },
+				}),
+			],
+		},
+	});
+	expect(pending(env)).toEqual([]);
+});
+
+test("decisions the store leaves out are said once, and a refused token drops the queue", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const first = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	decisionsAnswer(first.deps, [{ refused: ["decision acme/proj claude s1#1: only people who can push"] }]);
+	await sendPass(first.deps);
+	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("left out 1 decisions of acme/proj")]);
+	const second = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	decisionsAnswer(second.deps, [{ refused: ["decision acme/proj claude s1#1: only people who can push"] }]);
+	await sendPass(second.deps);
+	expect(queue(stopped(root), env).notices.join("\n")).not.toContain("left out");
+	const third = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+	decisionsAnswer(third.deps, [401]);
+	expect(await sendPass(third.deps)).toEqual([
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: true },
+	]);
+	expect(pending(env)).toEqual([]);
 });

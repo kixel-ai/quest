@@ -25,6 +25,8 @@ import {
 	WAIT_KINDS,
 } from "../core";
 import { savedAdvice } from "./advise";
+import { type DecisionRow, askedDecisions, decisionRows } from "./decisions";
+import { version } from "./version";
 import type { Arm } from "./models";
 import { type Implementer, canonicalModel, recorded } from "./models-record";
 import { type ClaimDependencies, upstream } from "./claims";
@@ -290,6 +292,8 @@ export interface Usage {
 	online: OnlineRow[];
 	/** Where each role's time went. */
 	splits: SplitRow[];
+	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
+	decisions: DecisionRow[];
 	/**
 	 * What the merged PRs in the window name under `## Caused by`, with each culprit as its body records it, wherever
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
@@ -1442,6 +1446,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let unattributed: Usage["unattributed"] = null;
 	let incomplete: Session[] = [];
 	let folded: Session[] = dropped;
+	let decisions: DecisionRow[] = [];
 	if (exported !== null) {
 		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
 		const advised = savedAdvice(top, key(up.github.head), since);
@@ -1472,6 +1477,19 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			else if (!record?.pulls.length) left.push(session);
 		}
 		const reported = narrowed ? attributed : [...attributed, ...left];
+		decisions = decisionRows(
+			reported.flatMap((session) => {
+				const record = records.get(session);
+				if (!record) return [];
+				return askedDecisions({
+					repository: key(repository),
+					session,
+					record,
+					pulls: all,
+					rulesVersion: version,
+				}).filter((d) => Date.parse(d.at) >= since);
+			}),
+		);
 		if (!narrowed) {
 			unattributed = { sessions: left.length, ...zero() };
 			for (const session of left) for (const spent of session.models) add(unattributed, spent);
@@ -1511,6 +1529,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		classes: classRows(rows),
 		online: onlineRows(rows),
 		splits: splitRows(rows),
+		decisions,
 		breakages,
 		unattributed,
 		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
@@ -1856,6 +1875,30 @@ export function usageLines(report: Usage): string[] {
 						.join(", ") || "nothing"
 				}`,
 			]),
+		);
+	if (report.decisions.length)
+		lines.push(
+			"",
+			"Decisions asked, by rules, category, and asker; agreement is the 95% Wilson interval of picks matching the recommendation:",
+			...table(
+				report.decisions.map((d) => [
+					" ",
+					d.rulesVersion,
+					d.category,
+					d.role,
+					d.harness,
+					d.model,
+					d.effort,
+					d.arm === null ? "-" : `arm ${d.arm}${d.cohort === null ? "" : ` ${d.cohort}`}`,
+					`${d.asked} asked on ${d.pulls} PRs; agreed ${d.agreed}/${d.answered}${
+						d.agreement === null
+							? ""
+							: ` (${Math.round(100 * d.agreement.low)}-${Math.round(100 * d.agreement.high)}%)`
+					}, ${d.otherOption} other option, ${d.override} overridden; median answer ${
+						d.medianAnswerMs === null ? "-" : duration(d.medianAnswerMs)
+					}`,
+				]),
+			),
 		);
 	if (report.breakages.length)
 		lines.push(
