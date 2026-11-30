@@ -2,7 +2,7 @@
 
 ## Goal
 
-`/`, `/inbox`, `/factory`, and `/queue` stop running redundant fan-outs, sequential waterfalls, broken cache keys, and unindexed SQLite full-table scans, cutting current 2.9s-7.1s page loads sharply ahead of [ReadHub](/quest/m0/fast-pages/read-hub.md) and lowering the write-side cost of building per-repo snapshots.
+`/`, `/inbox`, `/factory`, and `/queue` stop running redundant fan-outs, sequential waterfalls, broken cache keys, and unindexed SQLite full-table scans, speeding up page loads ahead of [ReadHub](/quest/m0/fast-pages/read-hub.md) and lowering the write-side cost of building per-repo snapshots.
 
 ## Plan
 
@@ -23,11 +23,10 @@ Found by 2026-11-28 and 2026-11-29 code audits of `src/index.tsx`, `src/auth.ts`
   - Stop wrapping pure read-only `SELECT` calls in `storage.transactionSync` (`src/store.ts`).
   - Add missing indexes in `src/store.ts`: `closed_pulls (closed_at)` / `(base, merged_at)`, `review_findings (repository_id, number, round_id)`, `runs (repository_id, started_at)`, and `prompts (repository_id, present, answered_at)`.
 
-Measure before and after on production using [page timing](/quest/m0/page-timing.md)'s `Server-Timing` header and record the numbers in the PR body.
+Measure before and after on production using the `Server-Timing` header, compare against the [production baseline](https://github.com/kixel-ai/quest/pull/1077), and record the numbers in the PR body.
 
 Tests: unit/integration tests covering `/factory` cache hit without millisecond drift, single-tab `/inbox` loading, non-blocking `/repos`, and preserved page outputs.
 
 ## Related
 
-- [Record where the slow pages' time goes on production](/quest/m0/page-timing.md) - measures before and after
 - [Keep the factory page to metrics, with each list a drill-down](/quest/m0/factory-drilldowns.md) - removes moved-out `/factory` sections
