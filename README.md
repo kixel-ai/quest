@@ -1905,6 +1905,10 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   are the ones the shell was built from, so `quest run` and `quest fmt` run
   there without entering the shell again, and a shell entered from another
   checkout names none. It checks them only as the shell is entered.
+  Last, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
+  the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
+  bare `cargo` compiles through mbx; without
+  mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
 - `formatter`, the same `treefmt`, which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
@@ -1912,7 +1916,16 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   it.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
-shells and outputs.
+shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
+hook last:
+
+```nix
+pkgs.mkShell {
+  shellHook = ''
+    # The shell's own setup.
+  '' + quest.lib.mbxShellHook;
+}
+```
 
 `treefmt-nix` builds `treefmt` inside Quest's flake, so `fmt` takes any of its
 [`programs`](https://github.com/numtide/treefmt-nix) and `settings` with no
