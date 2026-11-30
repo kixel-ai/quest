@@ -289,9 +289,11 @@ export class FakeGitHub {
 	whileListing: (() => Promise<void>) | null = null;
 	/** Each user's membership lookups, by login. */
 	readonly listings = new Map<string, number>();
-	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
+	/** Each user's membership lookups, by `org/login`. */
+	readonly asked = new Map<string, number>();
 	/** How many of the next lookups of a user by id fail, as an installation that cannot read them does. */
 	nameFailures = 0;
+	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
 	readonly memberships = new Map<string, "admin" | "member" | "pending" | "none" | "down">();
 	/** Commit statuses by commit, newest first, each from the app with that slug. */
 	readonly statuses = new Map<string, { context: string; state: string; app: string }[]>();
@@ -577,6 +579,7 @@ export class FakeGitHub {
 			const org = c.req.param("org");
 			const login = c.req.param("login");
 			this.listings.set(login, (this.listings.get(login) ?? 0) + 1);
+			this.asked.set(`${org}/${login}`, (this.asked.get(`${org}/${login}`) ?? 0) + 1);
 			const during = this.whileListing;
 			this.whileListing = null;
 			await during?.();

@@ -302,7 +302,10 @@ test("a pre-cutover session and token of someone in no allowed account serve not
 	expect(stranger.fetch).toBeDefined();
 	// A member whose row from before the cutover holds no membership yet gets it from GitHub at their next request.
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
-	await env.DB.prepare("UPDATE people SET members_at = NULL WHERE github_id = ?").bind(IDS.member).run();
+	await env.DB.batch([
+		env.DB.prepare("UPDATE people SET members_at = NULL WHERE github_id = ?").bind(IDS.member),
+		env.DB.prepare("DELETE FROM membership_reads WHERE github_id = ?").bind(IDS.member),
+	]);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
 });
 
@@ -540,6 +543,50 @@ test("an account GitHub cannot read holds up only what depends on it", async () 
 	github.memberships.set("moq-dev/other", "none");
 	vi.setSystemTime(later + auth.ACCESS_RETRY + 1);
 	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: other })).status).toBe(200);
+});
+
+test("an account GitHub cannot read backs off alone, so a step about another account still reads it", async () => {
+	github.memberships.set("moq-dev/other", "down");
+	const asked = () => [github.asked.get("moq-dev/other") ?? 0, github.asked.get("kixel-ai/other") ?? 0];
+	const later = NOW + auth.ACCESS_AGE + 1;
+	vi.setSystemTime(later);
+	expect(await auth.reread(env, IDS.other, later - 1, later)).toBe(false);
+	const [moq, kixel] = asked();
+	// Within moq-dev's minute, a step about kixel-ai's repository reads kixel-ai again, and only it, as does a review
+	// upload's charged read.
+	const soon = later + 30_000;
+	vi.setSystemTime(soon);
+	expect(await auth.reread(env, IDS.other, soon - 1, soon, [INTERNAL])).toBe(true);
+	expect(asked()).toEqual([moq, kixel + 1]);
+	const review: auth.ReviewCheck = {};
+	expect(await auth.reread(env, IDS.other, soon, soon + 1, [INTERNAL], review)).toBe(true);
+	expect(review.result).toEqual({ answered: [KIXEL_AI], refused: [] });
+	expect(asked()).toEqual([moq, kixel + 2]);
+	// A step about moq-dev's waits out its backoff, whoever asks, and no read is whole meanwhile.
+	expect(await auth.reread(env, IDS.other, soon, soon + 1, [CLOSED])).toBe(false);
+	expect(await auth.reread(env, IDS.other, soon, soon + 1)).toBe(false);
+	expect(asked()).toEqual([moq, kixel + 2]);
+	// A Worker one deploy back reads the person-wide backoff, which still says moq-dev is in doubt.
+	const legacy = await env.DB.prepare("SELECT members_retry_at, members_answered FROM people WHERE github_id = ?")
+		.bind(IDS.other)
+		.first<{ members_retry_at: number; members_answered: string }>();
+	expect(legacy?.members_retry_at).toBe(later + auth.ACCESS_RETRY);
+	expect(JSON.parse(legacy?.members_answered ?? "null")).toMatchObject({ retry: later + auth.ACCESS_RETRY });
+	expect(JSON.parse(legacy?.members_answered ?? "null").accounts).not.toContain(MOQ_DEV);
+	// Once it passes, moq-dev is asked once more, and its answer makes the membership whole again.
+	github.memberships.set("moq-dev/other", "none");
+	const retry = later + auth.ACCESS_RETRY + 1;
+	vi.setSystemTime(retry);
+	expect(await auth.reread(env, IDS.other, retry - 1, retry, [CLOSED])).toBe(false);
+	expect(asked()).toEqual([moq + 1, kixel + 2]);
+	expect(await auth.reread(env, IDS.other, soon, retry)).toBe(true);
+	expect(asked()).toEqual([moq + 1, kixel + 2]);
+	const person = await env.DB.prepare(
+		"SELECT members_at, members_retry_at, members_answered FROM people WHERE github_id = ?",
+	)
+		.bind(IDS.other)
+		.first();
+	expect(person).toEqual({ members_at: soon + 1, members_retry_at: null, members_answered: null });
 });
 
 test("an account GitHub cannot read lists as it stands while the person's membership of it is on record", async () => {

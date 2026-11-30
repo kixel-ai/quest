@@ -12,7 +12,10 @@ export interface Membership {
 	role: "member" | typeof ADMIN;
 }
 
-/** What reading a person's memberships found: each account GitHub answered for on its own, and each it could not. */
+/**
+ * What reading a person's memberships found: each account GitHub answered for on its own, and each it could not. An
+ * installed account the read was not asked about is in none of these.
+ */
 export interface Read {
 	/** The accounts the person belongs to, with their role. */
 	found: Membership[];
@@ -27,19 +30,27 @@ export interface Read {
 /**
  * The person's membership in each allowed account: an organization's active members and owners, and the person whose
  * own account it is, as its owner. Each account is settled on its own, so one that cannot be read leaves the others'
- * answers standing. Empty for no one this site serves.
+ * answers standing. Empty for no one this site serves. Given `only`, asks no other installed account; an account without an
+ * installation needs no asking, so it is always settled.
  */
-export async function lookup(env: Env, user: { id: number; login: string }, now: number, review?: true): Promise<Read> {
-	const { results } = await env.DB.prepare(
+export async function lookup(
+	env: Env,
+	user: { id: number; login: string },
+	now: number,
+	review?: true,
+	only?: readonly number[],
+): Promise<Read> {
+	const { results: all } = await env.DB.prepare(
 		`SELECT a.github_id, a.login, (SELECT MIN(i.id) FROM installations i WHERE i.account_id = a.github_id) AS installation
 		FROM accounts a`,
 	).all<{ github_id: number; login: string; installation: number | null }>();
+	const results = all.filter((a) => a.installation === null || only === undefined || only.includes(a.github_id));
 	return charged(env, review ? { asker: user.id, review } : "members", async () => {
 		// Asked for by id, since a person's stored login is the one they signed in with, which they may have renamed, and
 		// another account may bear it now.
 		const named = async (): Promise<string> => {
 			let last: unknown = null;
-			for (const account of results) {
+			for (const account of all) {
 				if (account.installation === null || account.github_id === user.id) continue;
 				try {
 					const api = await installationClient(env, account.installation, now);
@@ -100,9 +111,10 @@ export async function lookup(env: Env, user: { id: number; login: string }, now:
 
 /**
  * The statements recording what a read found: each account it answered for is made exactly what it said, confirmed now,
- * and an account it could not read keeps its row and when it was confirmed. Only once every account answered is the read
- * current; otherwise the next attempt waits until `retryAt`, and the accounts it did read are kept, tagged with `retryAt`, to
- * say which stand in doubt meanwhile. A null `retryAt` keeps that backoff untouched. An account no longer allowed holds no one.
+ * and an account it could not read, or did not ask, keeps its row and when it was confirmed. An account that failed waits
+ * until `retryAt` before it is asked again, and stays in doubt until one answers; a null `retryAt` leaves its backoff
+ * untouched. The membership is current, `members_at`, once every installed account's last answer stands, as of the oldest
+ * of them. An account no longer allowed holds no one.
  */
 export function record(
 	env: Env,
@@ -111,12 +123,14 @@ export function record(
 	now: number,
 	retryAt: number | null,
 ): D1PreparedStatement[] {
+	const answered = JSON.stringify(read.answered);
 	const failed = JSON.stringify(read.failed.map((f) => f.accountId));
 	return [
 		env.DB.prepare(
-			`DELETE FROM org_memberships WHERE github_id = ?1 AND (account_id NOT IN (SELECT value FROM json_each(?2))
+			`DELETE FROM org_memberships WHERE github_id = ?1 AND (account_id IN (SELECT value FROM json_each(?2))
+				OR NOT EXISTS (SELECT 1 FROM installations i WHERE i.account_id = org_memberships.account_id)
 				OR account_id NOT IN (SELECT github_id FROM accounts))`,
-		).bind(githubId, failed),
+		).bind(githubId, answered),
 		// Only while the account is still allowed, so a read that raced its removal restores nothing.
 		...read.found.map((m) =>
 			env.DB.prepare(
@@ -126,18 +140,53 @@ export function record(
 			).bind(githubId, m.accountId, m.role, now),
 		),
 		env.DB.prepare(
+			`DELETE FROM membership_reads WHERE github_id = ? AND account_id NOT IN (SELECT github_id FROM accounts)`,
+		).bind(githubId),
+		env.DB.prepare(
+			`INSERT INTO membership_reads (github_id, account_id, read_at, retry_at)
+			SELECT ?1, value, ?3, NULL FROM json_each(?2) WHERE value IN (SELECT github_id FROM accounts)
+			ON CONFLICT (github_id, account_id) DO UPDATE SET read_at = ?3, retry_at = NULL`,
+		).bind(githubId, answered, now),
+		env.DB.prepare(
+			`INSERT INTO membership_reads (github_id, account_id, read_at, retry_at)
+			SELECT ?1, value, NULL, ?3 FROM json_each(?2) WHERE ?3 IS NOT NULL AND value IN (SELECT github_id FROM accounts)
+			ON CONFLICT (github_id, account_id) DO UPDATE SET retry_at = ?3`,
+		).bind(githubId, failed, retryAt),
+		env.DB.prepare(
 			`UPDATE people SET login = coalesce(?2, login),
-				members_at = CASE WHEN ?3 = 0 THEN ?4 ELSE members_at END,
-				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
-				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?6, members_answered) END
+				members_at = CASE WHEN NOT EXISTS (${unsettled}) THEN coalesce((${oldest}), ?3) ELSE members_at END
 			WHERE github_id = ?1`,
-		).bind(
-			githubId,
-			read.login,
-			read.failed.length,
-			now,
-			retryAt,
-			retryAt === null ? null : JSON.stringify({ retry: retryAt, accounts: read.answered }),
-		),
+		).bind(githubId, read.login, now),
+		...legacy(env, githubId),
+	];
+}
+
+/** An installed account whose last answer for person `?1` does not stand: never read, or failed since. */
+const unsettled = `SELECT 1 FROM accounts a WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
+	AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?1 AND r.account_id = a.github_id
+		AND r.read_at IS NOT NULL AND r.retry_at IS NULL)`;
+
+/** When the installed account that answered for person `?1` least recently did. */
+const oldest = `SELECT MIN(r.read_at) FROM membership_reads r WHERE r.github_id = ?1
+	AND EXISTS (SELECT 1 FROM installations i WHERE i.account_id = r.account_id)
+	AND r.account_id IN (SELECT github_id FROM accounts)`;
+
+/**
+ * The statement keeping the person-wide `members_retry_at` and `members_answered` that a Worker one deploy back reads,
+ * from `membership_reads`: the latest pending retry, and the installed accounts not in doubt, tagged with it.
+ */
+export function legacy(env: Env, githubId: number): D1PreparedStatement[] {
+	return [
+		env.DB.prepare(
+			`UPDATE people SET
+				members_retry_at = (SELECT MAX(r.retry_at) FROM membership_reads r WHERE r.github_id = ?1
+					AND r.account_id IN (SELECT github_id FROM accounts)),
+				members_answered = (SELECT json_object('retry', MAX(r.retry_at), 'accounts', json((
+						SELECT json_group_array(a.github_id) FROM accounts a WHERE NOT EXISTS (SELECT 1 FROM membership_reads d
+							WHERE d.github_id = ?1 AND d.account_id = a.github_id AND d.retry_at IS NOT NULL))))
+					FROM membership_reads r WHERE r.github_id = ?1 AND r.account_id IN (SELECT github_id FROM accounts)
+					HAVING MAX(r.retry_at) IS NOT NULL)
+			WHERE github_id = ?1`,
+		).bind(githubId),
 	];
 }

@@ -17,7 +17,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { GitHubDeadline, GitHubForge, type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-core/github";
 import { Access, holds } from "./access";
-import { doubted, reread, Unknown } from "./auth";
+import { doubted, refresh, Unknown } from "./auth";
 import { base64url, fromBase64, sha256 } from "./crypto";
 import * as fanout from "./fanout";
 import type { Api } from "./github";
@@ -87,16 +87,24 @@ export async function info(
 ): Promise<{ status: 200; info: ForgeInfo } | { status: 401; error: string }> {
 	const asker = await bearer(env, authorization, now);
 	if (asker === null) return { status: 401, error: REFUSED };
-	const person = await env.DB.prepare("SELECT login, members_retry_at FROM people WHERE github_id = ?")
+	const person = await env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
 		.bind(asker.githubId)
-		.first<{ login: string; members_retry_at: number | null }>();
+		.first<{ login: string }>();
 	// A token outlives no person: blocking one deletes their tokens.
 	if (person === null) return { status: 401, error: REFUSED };
 	const login = person.login;
 	// A listing missing an account GitHub could not confirm yet would have `quest` drop that account's queued records
-	// as unserved, so it is asked again once that account answers. One still on record lists as it stands. Both are
-	// read in one batch, so a row a concurrent read removes is never missing from the listing alone.
-	if (person.members_retry_at !== null) await reread(env, asker.githubId, now - 1, now);
+	// as unserved, so that account alone is asked again, once its backoff allows. One still on record lists as it stands.
+	// Both are read in one batch, so a row a concurrent read removes is never missing from the listing alone.
+	const { results: unsure } = await doubted(env, asker.githubId).all<{ account_id: number }>();
+	if (unsure.length > 0)
+		await refresh(
+			env,
+			asker.githubId,
+			now - 1,
+			now,
+			unsure.map((row) => row.account_id),
+		);
 	const [doubt, listing] = await env.DB.batch([
 		doubted(env, asker.githubId),
 		env.DB.prepare(
