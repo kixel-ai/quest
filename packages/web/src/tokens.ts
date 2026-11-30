@@ -85,7 +85,7 @@ export class Tokens extends DurableObject<Env> {
 	 * Reads the person's membership, as {@link readable} does, unless a read since `after` already did. A failed read is
 	 * recorded, never thrown: the membership last read stands until it lapses.
 	 */
-	fresh(githubId: number, after: number, now: number): Promise<void> {
+	fresh(githubId: number, after: number, now: number, review?: true): Promise<void> {
 		return this.#serial(async () => {
 			// Requests that found it stale together queue here; the first one's read serves the rest.
 			const state = await this.env.DB.prepare("SELECT members_at, members_retry_at FROM people WHERE github_id = ?")
@@ -95,7 +95,7 @@ export class Tokens extends DurableObject<Env> {
 			// A failed read is not asked again until its retry, whoever asks meanwhile.
 			if (state?.members_retry_at != null && state.members_retry_at > now) return;
 			try {
-				await this.#members(githubId, now);
+				await this.#members(githubId, now, review);
 			} catch (err) {
 				console.error("reading membership failed:", err);
 			}
@@ -111,7 +111,7 @@ export class Tokens extends DurableObject<Env> {
 		return this.#serial(() => this.#members(githubId, now));
 	}
 
-	async #members(githubId: number, now: number): Promise<void> {
+	async #members(githubId: number, now: number, review?: true): Promise<void> {
 		const held = () =>
 			this.env.DB.prepare(
 				"SELECT json_group_array(json_array(account_id, role)) AS held FROM org_memberships WHERE github_id = ?",
@@ -124,7 +124,7 @@ export class Tokens extends DurableObject<Env> {
 				.bind(githubId)
 				.first<{ login: string }>();
 			if (!person) throw new Error(`person ${githubId} never signed in`);
-			const read = await members.lookup(this.env, { id: githubId, ...person }, now);
+			const read = await members.lookup(this.env, { id: githubId, ...person }, now, review);
 			await this.env.DB.batch([
 				...members.record(this.env, githubId, read, now, now + ACCESS_RETRY),
 				...(read.failed.length > 0 ? lapse(this.env, githubId, now) : []),

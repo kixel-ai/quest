@@ -76,7 +76,7 @@ compile:
 
 # Run the local CLI, for example `just run ready`.
 run *args:
-    bun run --silent quest {{args}}
+    bun --no-env-file packages/cli/src/bin.ts {{args}}
 
 # Typecheck the Worker, check its Durable Object RPC against the base, and run affected tests.
 [working-directory: "packages/web"]

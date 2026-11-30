@@ -738,7 +738,7 @@ const HARNESSES: Record<string, string> = { claude: "Claude Code", codex: "Codex
 
 /** A posted round's seat as a body's review record names it. */
 export const seatName = (r: Pick<ShownRound, "harness" | "model" | "effort" | "seat">) =>
-	`${HARNESSES[r.harness] ?? r.harness}, ${r.model}, ${r.effort} effort${r.seat === "second" ? ", second" : ""}`;
+	`${HARNESSES[r.harness] ?? r.harness}, ${r.model}, ${r.effort} effort${r.seat === "second" || r.seat === "third" ? `, ${r.seat}` : ""}`;
 
 /**
  * The body record's reviewers as shown beside the posted rounds: a reviewer whose latest round, the one the record

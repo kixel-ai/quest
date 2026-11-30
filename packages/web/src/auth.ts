@@ -1,6 +1,7 @@
 import { Access, ELIGIBLE, holds } from "./access";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import type * as github from "./github";
+import type { Tokens } from "./tokens";
 
 /** How long a session lasts: about the refresh token's six months, and it ends sooner if the token does. */
 export const SESSION_AGE = 180 * 24 * 60 * 60 * 1000;
@@ -231,9 +232,15 @@ export function readable(env: Env, githubId: number, now: number): Promise<void>
  * A failed read is tried again after {@link ACCESS_RETRY}, so a GitHub outage costs one attempt per person a minute,
  * never one per request. True when it tried.
  */
-export async function current(env: Env, githubId: number, membersAt: number | null, now: number): Promise<boolean> {
+export async function current(
+	env: Env,
+	githubId: number,
+	membersAt: number | null,
+	now: number,
+	review?: true,
+): Promise<boolean> {
 	if (membersAt !== null && membersAt > now - ACCESS_AGE) return false;
-	await reread(env, githubId, now - ACCESS_AGE, now);
+	await reread(env, githubId, now - ACCESS_AGE, now, [], review);
 	return true;
 }
 
@@ -249,9 +256,11 @@ export async function reread(
 	after: number,
 	now: number,
 	repositories: number[] = [],
+	review?: true,
 ): Promise<boolean> {
 	try {
-		await tokens(env, githubId).fresh(githubId, after, now);
+		const reader: Pick<Tokens, "fresh"> = tokens(env, githubId);
+		await reader.fresh(githubId, after, now, review);
 	} catch (err) {
 		console.error("reading membership failed:", err);
 		await env.DB.batch(lapse(env, githubId, now));

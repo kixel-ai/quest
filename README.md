@@ -2233,10 +2233,10 @@ branch's rounds, `risk`, the head's tier with its classification, `skipped`,
 `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
-Every run that records needs the host signed in to Kixel Quest with
-[`quest login`](#read-through-kixel-quest), and Kixel Quest serving the
-repository of the branch's open PR, since it stores no post for one it does
-not: both are checked before any reviewer runs.
+Before any reviewer runs, `quest review` checks that the host signed in with
+[`quest login`](#read-through-kixel-quest) and that Kixel Quest serves the
+repository of the branch's open PR. A run on a fork's own PR can record on
+GitHub alone.
 After each run, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes
 to, else the only one from another repository whose pushed head the
@@ -2538,8 +2538,6 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
      reviewing     local  codex   gpt-6.1-sol       medium  in 14.7k, cache 0 written 39.8k read, out 421, ~$0.04
      classifying   local  claude  claude-haiku-5-5  low     in 9.2k, cache 0 written 0 read, out 38, ~$0.00
   waits: gate-run 4m, pull 12m
-  time: writing 9m (41%), understanding 6m (27%), testing 4m (18%), reporting 3m (14%), idle 2m
-  went wrong (implementing): the first test run failed on a stale build and was rerun after rebuilding
 ```
 
 [token-max](https://github.com/kixel-ai/token-max)'s `sessions` reads and

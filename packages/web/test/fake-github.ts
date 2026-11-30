@@ -486,6 +486,17 @@ export class FakeGitHub {
 			if (!found) return c.json({ message: "Not Found" }, 404);
 			return c.json({ id: found.id, full_name: `${found.owner}/${found.name}`, private: found.private });
 		});
+		const permission = (c: Context, repo: FakeRepo, login: string) => {
+			if (this.down !== null && c.req.path.includes(this.down)) return this.#outage(c);
+			const pushes = repo.writers === null || repo.writers.has(login);
+			const permission = pushes && repo.maintainers.has(login) ? "admin" : pushes ? "write" : "read";
+			return c.json({ permission, user: { login, id: this.users.get(login) } });
+		};
+		this.app.get("/repositories/:id/collaborators/:login/permission", (c) => {
+			const repo = this.repos.get(Number(c.req.param("id")));
+			const found = repo ? this.#reaches(c, repo) : null;
+			return found ? permission(c, found, c.req.param("login")) : c.json({ message: "Not Found" }, 404);
+		});
 		this.app.get("/app", async (c) => {
 			if (!(await this.#app(c.req.header("Authorization")))) return c.json({ message: "Bad JWT" }, 401);
 			return c.json({ id: 42, slug: this.slug, events: this.events });
@@ -591,14 +602,7 @@ export class FakeGitHub {
 			if (sha === undefined) return c.json({ message: "Not Found" }, 404);
 			return this.#conditional(c, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } });
 		});
-		repo.get("/collaborators/:login/permission", (c) => {
-			const r = this.#repo(c) as FakeRepo;
-			const login = c.req.param("login");
-			if (this.down !== null && c.req.path.includes(this.down)) return this.#outage(c);
-			const pushes = r.writers === null || r.writers.has(login);
-			const permission = pushes && r.maintainers.has(login) ? "admin" : pushes ? "write" : "read";
-			return c.json({ permission, user: { login, id: this.users.get(login) } });
-		});
+		repo.get("/collaborators/:login/permission", (c) => permission(c, this.#repo(c) as FakeRepo, c.req.param("login")));
 		repo.post("/git/refs", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const { ref, sha } = await c.req.json<{ ref: string; sha: string }>();

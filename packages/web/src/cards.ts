@@ -99,6 +99,7 @@ export const LANDABLE = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND
 		AND NOT (json_extract(value, '$.required') AND json_extract(value, '$.name') IS NOT '${RELEASE}' AND EXISTS (SELECT 1
 			FROM queues g WHERE g.repository_id = u.repository_id AND g.base = u.base AND g.gated = 1 AND g.refusal IS NULL)))
 	AND json_extract(u.review_record, '$.source') = 'post'
+	AND json_extract(u.review_record, '$.pushVerified') = 1
 	AND (json_extract(u.review_record, '$.state') IN ('current', 'diff-identical') OR EXISTS (SELECT 1 FROM card_answers a
 		WHERE a.repository_id = u.repository_id AND a.number = u.number AND a.head = u.head_sha
 		AND a.reviewed = json_extract(u.review_record, '$.head')))

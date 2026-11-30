@@ -496,6 +496,14 @@ export class Repository extends DurableObject<Env> {
 		const unmoved = store.open(this.ctx.storage);
 		if (unmoved.index) await store.copy(this.env, this.ctx.storage, id, Date.now());
 		if (unmoved.metrics) await store.copyMetrics(this.env, this.ctx.storage, id, Date.now());
+		const unverified = this.ctx.storage.sql
+			.exec<{ number: number }>(
+				`SELECT number FROM pulls WHERE repository_id = ? AND json_extract(review_record, '$.source') = 'post'
+				AND json_extract(review_record, '$.pushVerified') IS NOT 1`,
+				id,
+			)
+			.toArray();
+		if (unverified.length > 0) await this.#mark({ pulls: unverified.map((row) => row.number) });
 		if (!store.openQueue(this.ctx.storage)) return;
 		// A base's first pass writes its row only once it has read the base's rules; an open pull request's event began it.
 		const open = await this.#db
@@ -714,7 +722,7 @@ export class Repository extends DurableObject<Env> {
 					key,
 					queries.map((query) => this.#views.prepare(query.sql).bind(...query.params)),
 				);
-				if (found !== null) return { key, refusal, results: found };
+				if (found !== null) return { key, refusal, results: found, reviewVerification: true };
 			}
 		});
 	}
@@ -2937,6 +2945,7 @@ export class Repository extends DurableObject<Env> {
 						...status.reviewRecord,
 						source: head.source,
 						at: head.at,
+						pushVerified: true,
 						...(head.carried && { carried: true }),
 					},
 				),

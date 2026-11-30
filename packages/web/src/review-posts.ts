@@ -26,7 +26,7 @@ export type Outcome =
  * repository makes its runs governing, and that answer is kept with the post.
  */
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
-	const held = await bearer(env, authorization, now);
+	const held = await bearer(env, authorization, now, true);
 	if (held === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	const sender = held.githubId;
 	let upload: ReviewUpload;
@@ -50,6 +50,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 				now - 1,
 				now,
 				governing.map((row) => row.id),
+				true,
 			))
 		)
 			throw new Unknown();
@@ -88,6 +89,12 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	while (appended === null) {
 		const checked = await check(env, entry, named, asked(sender, upload, ids));
 		if (checked === null) continue;
+		if (writers.length > 0 && checked.reviewVerification !== true)
+			return {
+				status: 503,
+				error: "The review index is updating. Try again shortly.",
+				retryAfter: ACCESS_RETRY / 1000,
+			};
 		if (checked.refusal !== null)
 			return { status: 400, error: `The database would refuse its rows: ${checked.refusal}` };
 		const conflict = conflicts(upload, ids, checked.results as unknown as Found[][]);
@@ -117,7 +124,7 @@ async function pushAccess(env: Env, sender: number, targets: RepositoryAccess[],
 		const writers: number[] = [];
 		for (const target of targets) {
 			const api = await installationClient(env, target.installationId, now);
-			const first = await permission(api, target.name, login, sender);
+			const first = await permission(api, target.id, login, sender);
 			if (first === "granted") {
 				writers.push(target.id);
 				continue;
@@ -129,21 +136,22 @@ async function pushAccess(env: Env, sender: number, targets: RepositoryAccess[],
 			const latest =
 				current.login.toLowerCase() === login.toLowerCase()
 					? first
-					: await permission(api, target.name, current.login, sender);
+					: await permission(api, target.id, current.login, sender);
 			if (latest === "granted") writers.push(target.id);
-			if (latest === "mismatch") throw new Error("GitHub did not return the uploader's repository permission");
+			if (latest === "mismatch" || latest === "missing")
+				throw new Error("GitHub did not return the uploader's repository permission");
 		}
 		return writers;
 	});
 }
 
 /** A positive grant must identify the token's holder, since another user may have taken the old login. */
-async function permission(api: Api, repository: string, login: string, sender: number) {
-	const path = `/repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`;
+async function permission(api: Api, repositoryId: number, login: string, sender: number) {
+	const path = `/repositories/${repositoryId}/collaborators/${encodeURIComponent(login)}/permission`;
 	const answer = await api.send("GET", path, undefined, [404]);
 	if (answer.status === 404) {
 		await answer.body?.cancel();
-		return "denied";
+		return "missing";
 	}
 	const { permission, user } = await answer.json<{ permission?: unknown; user?: { id?: unknown } }>();
 	if (user?.id !== undefined && user.id !== sender) return "mismatch";

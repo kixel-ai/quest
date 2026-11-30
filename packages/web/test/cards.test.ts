@@ -7,6 +7,7 @@ import { settle as settleAnswers } from "../src/decisions";
 import * as fanout from "../src/fanout";
 import * as raw from "../src/raw";
 import * as records from "../src/records";
+import { Repository } from "../src/repository";
 import { linked } from "../src/review";
 import { postedRuns } from "../src/rounds";
 import * as store from "../src/store";
@@ -1266,6 +1267,17 @@ test("a row an earlier Worker wrote from a body's record gets no card until it i
 	expect(await cards()).toEqual({});
 });
 
+test("a cached review from before push verification stays out of the inbox until its PR is read again", async () => {
+	const head = await open(1);
+	expect(await cards()).toEqual({ 1: head });
+	await index()
+		.prepare("UPDATE pulls SET review_record = json_remove(review_record, '$.pushVerified') WHERE number = 1")
+		.run();
+	expect(await cards()).toEqual({});
+	await edited(1);
+	expect(await cards()).toEqual({ 1: head });
+});
+
 test("follow-ups the head cannot settle show why, and Merge picks nothing", async () => {
 	const head = await open(1, undefined, { followUps: ["- [Missing](/quest/m0/missing.md) - never added"] });
 	expect(await cards()).toEqual({ 1: head });
@@ -2320,6 +2332,59 @@ async function review(runs: unknown[], outcomes: unknown[] = [], githubId = 1): 
 }
 
 describe("posted review rounds", () => {
+	test("a review upload waits for its repository to confirm it can store verification", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		const posting = Repository.prototype.posting;
+		const legacy = vi.spyOn(Repository.prototype, "posting").mockImplementation(async function (
+			this: Repository,
+			entry,
+			queries,
+		) {
+			const { key, refusal, results } = await posting.call(this, entry, queries);
+			return { key, refusal, results };
+		});
+		const runs = [posted(head, base)];
+		const token = await issue(1, "rollout host", Date.now());
+		const response = await SELF.fetch("https://kixel.quest/reviews", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ runs, outcomes: [] }),
+		});
+		expect(response.status).toBe(503);
+		expect(response.headers.get("Retry-After")).toBeTruthy();
+		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+		legacy.mockRestore();
+		await review(runs);
+		expect(await cards()).toEqual({ 1: head });
+	});
+
+	test("a reviewer with no budget left cannot charge a membership refresh to internal work", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		vi.setSystemTime(Date.now() + 60_000);
+		const hour = Math.floor(Date.now() / 3_600_000);
+		const gate = env.INSTALLATION.get(env.INSTALLATION.idFromName(String(INSTALLATION)));
+		await runInDurableObject(gate, (_, state) => {
+			state.storage.sql.exec(
+				`INSERT OR REPLACE INTO gate_spend (github_id, resource, hour, points, review_points)
+				VALUES (1, 'core', ?, 50, 50)`,
+				hour,
+			);
+		});
+		const listings = github.listings.get("alice");
+		const token = await issue(1, "budget host", Date.now());
+		const response = await SELF.fetch("https://kixel.quest/reviews", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ runs: [posted(head, base)], outcomes: [] }),
+		});
+		expect(response.status).toBe(503);
+		expect(response.headers.get("Retry-After")).toBeTruthy();
+		expect(github.listings.get("alice")).toBe(listings);
+		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+	});
+
 	test("a legacy writer's run stays as telemetry without governing, including on replay", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
@@ -2409,6 +2474,19 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({});
 	});
 
+	test("push access to a repository that takes the indexed repository's old name cannot govern it", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		repo().name = "renamed";
+		repo().writers = new Set();
+		const replacement = await github.createRepo(REPO + 1, "moq-dev", "example", TREE);
+		replacement.writers = new Set(["alice"]);
+		github.installations.get(INSTALLATION)?.repositories.add(replacement.id);
+		await review([posted(head, base)]);
+		expect(await postedRuns(index(), REPO, 1)).toHaveLength(1);
+		expect(await cards()).toEqual({});
+	});
+
 	test("of one post's runs on a head, the last sent counts, past the tenth", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
@@ -2463,6 +2541,7 @@ describe("posted review rounds", () => {
 			head,
 			localReview: true,
 			source: "post",
+			pushVerified: true,
 			at: expect.any(Number),
 		});
 
@@ -2573,6 +2652,7 @@ describe("posted review rounds", () => {
 			head,
 			localReview: false,
 			source: "post",
+			pushVerified: true,
 			at: expect.any(Number),
 		});
 	});

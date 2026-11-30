@@ -9,6 +9,12 @@ to `main` ships in the next release, which contributors and the maintainer's
 hosts install, and a revert ships in the one after. Once production deploys are enabled,
 main also deploys the Worker.
 
+Changes to who can read or write a repository, page, or route (including the
+middleware in `packages/web/src/index.tsx`) are high. Changes to how the queue
+merges or pushes to installed repositories' base branches (`packages/web/src/queue.ts`)
+are high too. Credential leaks, private data exposure, and stored record loss
+can outlast the deploy that caused them.
+
 Who relies on what here:
 
 - Every agent session in those repositories loads the rules and skills under
@@ -60,11 +66,13 @@ person.
 - `test` (`test/**`, `scripts/*.test.sh`, `scripts/*-bench.sh`) - only
   tests, their fixtures, or benchmarks change; the other check scripts stay
   out, since the release workflows run them before or after publishing
-- `refactor` - code changes that keep every behavior and output the same,
+- `refactor` (`packages/cli/**`, `scripts/**`, `test/**`) - code changes that keep every behavior and output the same,
   such as a rename inside a module, a simplification, or a comment-only
   change
-- `chore` - a dependency or pin bump at any tier, or another change as
-  small that is not high, from any author
+- `chore` (`packages/cli/**`, `scripts/**`, `nix/**`, `flake.nix`, `flake.lock`, `package.json`, `bun.lock`) - a
+  CLI dependency or pin bump at any tier, or another change as small that is
+  not high, from any author. A shared lockfile change must leave the Worker's
+  resolved dependencies unchanged.
 
 ## High
 

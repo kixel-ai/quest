@@ -219,6 +219,10 @@ test("metrics count a seat only posted rounds name, beside the body record's own
 	const third = shown({ round: 3, score: 9, rationale: "Lands." });
 	const second = shown({ round: 2, score: 4, rationale: "Rework.", findings: [finding("fixed")] });
 	expect(withPosted([], [third, second])).toMatchObject([{ rounds: 2, fixed: 1, score: 9, rationale: "Lands." }]);
+	expect(withPosted([], [third, { ...second, seat: "third" }])).toMatchObject([
+		{ seat: "Claude Code, claude-opus-5-5, high effort", rounds: 1, score: 9 },
+		{ seat: "Claude Code, claude-opus-5-5, high effort, third", rounds: 1, score: 4 },
+	]);
 	expect(withPosted([recorded], posted)).toEqual([
 		recorded,
 		{

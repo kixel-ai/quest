@@ -95,7 +95,12 @@ export interface Bearer {
  * account, so a token from before this site was internal serves its holder only while they belong to one. Throws
  * {@link Unknown} when that could not be confirmed, which is a 503 to retry, never a 401.
  */
-export async function bearer(env: Env, authorization: string | undefined, now: number): Promise<Bearer | null> {
+export async function bearer(
+	env: Env,
+	authorization: string | undefined,
+	now: number,
+	review?: true,
+): Promise<Bearer | null> {
 	const token = /^Bearer ([A-Za-z0-9_-]+)$/.exec(authorization ?? "")?.[1];
 	if (token === undefined) return null;
 	const row = await env.DB.prepare(
@@ -105,7 +110,7 @@ export async function bearer(env: Env, authorization: string | undefined, now: n
 		.bind(now, await sha256(token))
 		.first<{ id: number; github_id: number; label: string; members_at: number | null }>();
 	if (!row) return null;
-	await current(env, row.github_id, row.members_at, now);
+	await current(env, row.github_id, row.members_at, now, review);
 	const state = await env.DB.prepare(
 		`SELECT ${ELIGIBLE} AS eligible, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at`,
 	)
@@ -520,6 +525,8 @@ export interface Checked {
 	refusal: string | null;
 	/** What each query read. */
 	results: Record<string, Value>[][];
+	/** Whether the objects checking the post can derive its GitHub push proof. */
+	reviewVerification?: true;
 }
 
 /**
@@ -544,12 +551,13 @@ export async function check(
 		shared.map((query) => env.DB.prepare(query.sql).bind(...query.params)),
 	);
 	if (read === null) return null;
-	const each = await Promise.all(ids.map((id) => repository(env, id).posting(entry, queries)));
+	const each: Checked[] = await Promise.all(ids.map((id) => repository(env, id).posting(entry, queries)));
 	if (each.some((checked) => !raw.sameKey(POSTS, checked.key, key))) return null;
 	return {
 		key,
 		refusal: refusal ?? each.find((checked) => checked.refusal !== null)?.refusal ?? null,
 		results: queries.map((_, i) => each.flatMap((checked) => checked.results[i] ?? [])),
+		...(each.every((checked) => checked.reviewVerification === true) && { reviewVerification: true }),
 		shared: read,
 	};
 }

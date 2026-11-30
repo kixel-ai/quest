@@ -461,13 +461,17 @@ async function fromIndex(env: Env, repo: Indexed, pull: PullRequest, now: number
 	const row = await fanout
 		.index(env, repo.id)
 		.prepare(
-			"SELECT status, status_at, marked_at, json_extract(review_record, '$.source') AS source FROM pulls WHERE repository_id = ? AND number = ?",
+			`SELECT status, status_at, marked_at, CASE json_extract(review_record, '$.source')
+				WHEN 'body' THEN 1
+				WHEN 'post' THEN json_extract(review_record, '$.pushVerified') IS NOT 1
+				ELSE 0 END AS stale_review
+			FROM pulls WHERE repository_id = ? AND number = ?`,
 		)
 		.bind(repo.id, pull.number)
-		.first<{ status: string | null; status_at: number | null; marked_at: number | null; source: string | null }>();
+		.first<{ status: string | null; status_at: number | null; marked_at: number | null; stale_review: number }>();
 	if (row?.status == null || row.status_at === null) return null;
-	// A row an earlier Worker wrote from a PR body's review record: its status still carries that review.
-	if (row.source === "body") {
+	// An older Worker's status can still carry a review that would not count now.
+	if (row.stale_review === 1) {
 		await repos.repository(env, repo.id).reread({ pulls: [pull.number] });
 		return null;
 	}

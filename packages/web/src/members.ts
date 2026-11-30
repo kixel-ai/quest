@@ -29,12 +29,12 @@ export interface Read {
  * own account it is, as its owner. Each account is settled on its own, so one that cannot be read leaves the others'
  * answers standing. Empty for no one this site serves.
  */
-export async function lookup(env: Env, user: { id: number; login: string }, now: number): Promise<Read> {
+export async function lookup(env: Env, user: { id: number; login: string }, now: number, review?: true): Promise<Read> {
 	const { results } = await env.DB.prepare(
 		`SELECT a.github_id, a.login, (SELECT MIN(i.id) FROM installations i WHERE i.account_id = a.github_id) AS installation
 		FROM accounts a`,
 	).all<{ github_id: number; login: string; installation: number | null }>();
-	return charged(env, "members", async () => {
+	return charged(env, review ? { asker: user.id, review } : "members", async () => {
 		// Asked for by id, since a person's stored login is the one they signed in with, which they may have renamed, and
 		// another account may bear it now.
 		const named = async (): Promise<string> => {

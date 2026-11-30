@@ -154,3 +154,7 @@ Worker and applying D1 migrations.
    the expected domains, cron, and bindings, and that a signed-in operator
    can open the factory. Clear the baseline environment variables and set
    the repository variable `QUEST_DEPLOY_ENABLED=true` for subsequent pushes.
+
+After the first deploy, rerun `quest review` on any open PR whose existing
+review still needs to govern unattended merges. Earlier reviews remain in
+telemetry.
