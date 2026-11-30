@@ -126,8 +126,8 @@ Worker and applying D1 migrations.
 1. Keep `QUEST_DEPLOY_ENABLED` unset and pause the previous deploy workflow.
    Verify the current production Worker serves one version. Read its version
    ID and commit tag in Cloudflare and check out that exact commit in the
-   previous checkout. Check out the first Worker commit on public `main`
-   separately. Keep the previous checkout and its Git history private.
+   previous checkout. Separately check out the tip of public `main` that you
+   intend to deploy. Keep the previous checkout and its Git history private.
 2. Install the locked dependencies and generate Worker types in both
    checkouts. Run `bun scripts/assets.ts` and
    `node node_modules/wrangler/bin/wrangler.js types --strict-vars=false` in
@@ -145,12 +145,14 @@ Worker and applying D1 migrations.
    ```
 
    A skew finding or incompatible surface blocks the handoff. Repeat the
-   verification if production changes before dispatch.
+   verification if production or the tip of `main` changes before dispatch.
 3. Set `DEPLOY_BASELINE_VERSION` and `DEPLOY_BASELINE_COMMIT` in the public
    repository's protected `production` environment to the verified Cloudflare
    version ID and full public commit SHA. Dispatch `deploy.yml` on `main`.
-   The deploy waits for other unknown live versions and checks live public
-   commits before applying migrations.
+   Only manual runs can use those variables. If the serving version has no
+   public commit tag, the deploy requires its version ID and the checked-out
+   commit to match the verified pair. The deploy waits for other unknown live
+   versions and checks live public commits before applying migrations.
 4. Verify the successful run names the uploaded version in the smoke checks
    on both hostnames. Verify the Worker version has the public commit tag,
    the expected domains, cron, and bindings, and that a signed-in operator
