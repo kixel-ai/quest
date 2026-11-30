@@ -57,7 +57,7 @@ const waits: Record<Waiting, string> = {
  * agents (see `AdmissionDependencies.load`), the host has room while the gate would admit a command
  * at once instead (see `room`), counting each such agent as one recent admission.
  *
- * `held` is the process that runs the agent, as `quest agent start` does; without it, as for a
+ * `held` is the process that runs the agent, as `quest agent run` does; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
  */
 export async function admit(deps: AdmissionDependencies, signal: AbortSignal, held?: number): Promise<void> {

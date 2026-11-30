@@ -5,10 +5,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import { REFERENCE_MARKER, type Repository, lines } from "../core";
-import { originHost } from "./forge";
+import { REFERENCE_MARKER, lines } from "../core";
 import { parse } from "./shell";
-import { kixelPath, kixelUrl } from "./tokens";
 
 const EM_DASH = String.fromCharCode(0x2014);
 
@@ -26,13 +24,12 @@ export const RULES = {
 	tmp: "Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.",
 	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	agentWait:
-		"Launch each `quest agent start` or `resume` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`. Collect completion notifications or use the harness's wait. `tail --pid` on `/dev/null` blocks incoming messages.",
+		"Run `quest agent start` or `resume` in the foreground: it returns once the turn is queued. Collect each outcome with `quest agent wait <worktree>` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`, and run it again if the harness ends it: the agent keeps running. `tail --pid` on `/dev/null` blocks incoming messages.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	nextest:
 		"Where a repository's `.config/nextest.toml` kills hung tests (`terminate-after`), run Rust tests through its test recipe or `cargo nextest run`, not plain `cargo test`, which skips that config, so a hung test never ends and holds the host's test slots. `cargo test --doc` runs the doctests nextest cannot.",
 	recommend:
 		"In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.",
-	kixel: "On a repository Kixel Quest hosts, `gh` cannot reach its PRs: use `quest pr view`, `list`, `create`, `edit`, `comment`, and `resolve`, and `quest status`, `ready`, and `merge`.",
 } as const;
 
 /**
@@ -72,6 +69,19 @@ export function questRoot(cwd: string): string | null {
 	}
 }
 
+/**
+ * The `CLAUDE_CODE_ENTRYPOINT` values of Claude Code sessions someone attends,
+ * which keep their background commands across turns and wake when each ends.
+ * Print mode (`sdk-cli`, as `quest agent` runs), the Agent SDK, and any other
+ * entrypoint end with the turn.
+ */
+const ATTENDED = new Set(["cli", "claude-desktop", "claude-vscode", "t3-code"]);
+
+/** Whether a Claude Code hook running in `env` belongs to a session someone attends (see `ATTENDED`). */
+export function attended(env: NodeJS.ProcessEnv): boolean {
+	return ATTENDED.has(env.CLAUDE_CODE_ENTRYPOINT ?? "");
+}
+
 /** The fields of a Claude Code `Stop` or `SubagentStop` hook's JSON input that `runningTasks` reads. */
 export interface StopInput {
 	hook_event_name: string;
@@ -85,7 +95,7 @@ export interface StopInput {
 }
 
 /**
- * The `quest gate`, `quest agent start` or `resume`, and `quest wait` commands
+ * The `quest gate`, `quest agent start`, `resume`, or `wait`, and `quest wait` commands
  * still running in the background that the agent ending its turn started, in
  * a repository that uses Quest. Claude Code lists the whole session's
  * background work, subagents' included, so a command counts as this agent's
@@ -95,17 +105,20 @@ export interface StopInput {
  * hold this one for hours. Claude Code stops a subagent's background commands
  * when it ends, so ending on one loses its result, and it lists a command only
  * while it runs, so a refusal lasts no longer than the command. Input without
- * the list, from a Claude Code older than it, has none.
+ * the list, from a Claude Code older than it, has none. Agent turns and waits
+ * count only when `waits` is set: a session someone attends keeps its own
+ * background commands across turns and is woken when each ends.
  */
-export function runningTasks(input: StopInput): string[] {
+export function runningTasks(input: StopInput, waits: boolean): string[] {
 	const held = (input.background_tasks ?? []).flatMap((task) => {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
 		const gate = calls.some((call) => call[0] === "gate");
 		const blocking = calls.some(
-			(call) => call[0] === "wait" || (call[0] === "agent" && ["start", "resume"].includes(call[1] ?? "")),
+			(call) =>
+				call[0] === "wait" || (call[0] === "agent" && ["start", "resume", "wait"].includes(call[1] ?? "")),
 		);
-		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
+		return gate || (waits && blocking) ? [{ id: task.id, command: task.command, gate }] : [];
 	});
 	if (held.length === 0 || !usesQuest(input.cwd)) return [];
 	const path = input.hook_event_name === "SubagentStop" ? input.agent_transcript_path : input.transcript_path;
@@ -172,9 +185,9 @@ export interface ToolCall {
 	cwd: string;
 }
 
-/** The rules `call` breaks, each said once, in the order of `RULES`; `env` names the Kixel Quest a remote may be on. */
-export function broken(call: ToolCall, env: NodeJS.ProcessEnv = process.env): string[] {
-	const state = check(call.cwd, env);
+/** The rules `call` breaks, each said once, in the order of `RULES`. */
+export function broken(call: ToolCall): string[] {
+	const state = check(call.cwd);
 	const { found, scratch } = state;
 	const text = (key: string) => (typeof call.input[key] === "string" ? (call.input[key] as string) : undefined);
 	const path = text("file_path");
@@ -212,13 +225,7 @@ export function broken(call: ToolCall, env: NodeJS.ProcessEnv = process.env): st
 	}
 	return (Object.keys(RULES) as Rule[])
 		.filter((key) => found.has(key))
-		.map((key) =>
-			key === "rewrite" || key === "nextest"
-				? RULES[key] + ASKED
-				: key === "kixel" && state.instead
-					? `${RULES[key]} Run \`${state.instead}\` instead.`
-					: RULES[key],
-		);
+		.map((key) => (key === "rewrite" || key === "nextest" ? RULES[key] + ASKED : RULES[key]));
 }
 
 /** Em dashes outside `>` quote lines. */
@@ -244,28 +251,14 @@ interface Check {
 	 * A `$TMPDIR` path is unknown, since `TMPDIR` may name the checkout itself.
 	 */
 	scratch: (path: string) => boolean;
-	/** The hook's environment, which names the Kixel Quest a remote may be on. */
-	env: NodeJS.ProcessEnv;
-	/** The repository Kixel Quest hosts that the checkout's origin names, or null; read from git on first use. */
-	hosted: () => Repository | null;
-	/** The `quest` command to run in place of a denied `gh` call, when one does what it asked. */
-	instead?: string;
 }
 
-function check(cwd: string, env: NodeJS.ProcessEnv): Check {
+function check(cwd: string): Check {
 	const root = checkoutRoot(cwd);
-	let hosted: Repository | null | undefined;
 	return {
 		found: new Set(),
 		cwd,
-		env,
 		scratch: (path) => /^\/tmp(\/|$)/.test(path) && !`${path}/`.startsWith(`${root}/`),
-		hosted: () => {
-			if (hosted !== undefined) return hosted;
-			// Outside a checkout, gh has no repository of its own to reach either.
-			const host = originHost(cwd, env);
-			return (hosted = host?.forge === "kixel" ? host.repository : null);
-		},
 	};
 }
 
@@ -393,17 +386,20 @@ function dropXargsOptions(args: string[]): string[] {
 	return args.slice(i);
 }
 
-/** Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`. */
-export function shellCommands(line: string): string[][] {
+/**
+ * Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`,
+ * adding the names of the wrappers peeled off (`env`, `nix`, ...) to `wrappers` when given.
+ */
+export function shellCommands(line: string, wrappers?: Set<string>): string[][] {
 	const out: string[][] = [];
 	for (const simple of parse(line).commands) {
 		const env = new Set<string>();
-		const argv = ungate(unwrap([...simple.argv], env), env);
+		const argv = ungate(unwrap([...simple.argv], env, wrappers), env, wrappers);
 		if (argv === null) continue;
 		const [name, ...args] = argv;
 		if (SHELLS.has(basename(name!))) {
 			const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
-			if (flag !== -1 && args[flag + 1] !== undefined) out.push(...shellCommands(args[flag + 1]!));
+			if (flag !== -1 && args[flag + 1] !== undefined) out.push(...shellCommands(args[flag + 1]!, wrappers));
 			continue;
 		}
 		out.push(argv);
@@ -475,7 +471,7 @@ function shell(
 		const wrappers = new Set<string>();
 		const words = simple.argv.map((word, i) => (simple.expanded?.includes(i) ? `${word}${OPAQUE}` : word));
 		const argv = ungate(unwrap([...words], env, wrappers), env, wrappers);
-		// From a `cd` on, gh may run in another checkout than the one the hook reads.
+		// From a `cd` on, a command may run in another checkout than the one the hook reads.
 		elsewhere ||= ["cd", "pushd", "popd"].includes(argv?.[0] ?? "");
 		for (const { op, target } of simple.redirects)
 			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target)) found.add("tmp");
@@ -528,16 +524,12 @@ function shell(
 			const manifest = !elsewhere && !moved && !asked ? libtest(args) : null;
 			if (manifest !== null && nextestKills(check.cwd, manifest)) found.add("nextest");
 		} else if (name === "git") git(args, asked, input, check);
-		else if (name === "gh") {
-			const command = ghCommand(args);
-			gh(command, input, check);
-			if (!elsewhere && !moved) kixel({ args: command, env }, check);
-		}
-		// `quest pr` posts as `gh pr` does, to GitHub or Kixel Quest, with the same flags, after any `--root`.
+		else if (name === "gh") gh(ghCommand(args), input, check);
+		// `quest pr` posts as `gh pr` does, with the same flags, after any `--root`.
 		else if (basename(name!) === "quest") {
 			const command = questCommand(args);
 			if (name === "quest" && command[0] === "pr") gh(command, input, check);
-			if (detached && command[0] === "agent" && ["start", "resume"].includes(command[1] ?? ""))
+			if (detached && command[0] === "agent" && ["start", "resume", "wait"].includes(command[1] ?? ""))
 				found.add("agentWait");
 		}
 	}
@@ -753,185 +745,6 @@ export function questCommand(args: string[]): string[] {
 	let i = 0;
 	while (args[i] === "--root" || args[i]?.startsWith("--root=")) i += args[i] === "--root" ? 2 : 1;
 	return args.slice(i);
-}
-
-/** The `quest` command doing what a `gh pr` subcommand does, on a repository Kixel Quest hosts. */
-const QUEST_PR: Record<string, string> = {
-	view: "quest pr view",
-	list: "quest pr list",
-	create: "quest pr create",
-	edit: "quest pr edit",
-	comment: "quest pr comment",
-	review: "quest pr comment",
-	checks: "quest status",
-	status: "quest status",
-	ready: "quest ready",
-	merge: "quest merge",
-};
-
-/**
- * `gh pr` options that take the next word, so a URL in one, such as a body, is not taken for the PR. Short forms that
- * are a boolean in another subcommand, such as `review -a` and `merge -r`, `-m`, and `-s`, are left out: their values
- * there, an assignee, reviewer, milestone, or state, are never a URL.
- */
-const PR_VALUE_OPTIONS = new Set([
-	"-R",
-	"--repo",
-	"-b",
-	"--body",
-	"-F",
-	"--body-file",
-	"-t",
-	"--title",
-	"--subject",
-	"-T",
-	"--template",
-	"-B",
-	"--base",
-	"-H",
-	"--head",
-	"--assignee",
-	"-A",
-	"--author",
-	"-l",
-	"--label",
-	"--milestone",
-	"-p",
-	"--project",
-	"--reviewer",
-	"-q",
-	"--jq",
-	"--json",
-	"-S",
-	"--search",
-	"--state",
-	"-L",
-	"--limit",
-	"--app",
-	"--add-assignee",
-	"--remove-assignee",
-	"--add-label",
-	"--remove-label",
-	"--add-reviewer",
-	"--remove-reviewer",
-	"--add-project",
-	"--remove-project",
-	"--match-head-commit",
-	"--author-email",
-	"--color",
-]);
-
-/** `gh api` options that take the next word. */
-const API_VALUE_OPTIONS = new Set([
-	"-X",
-	"--method",
-	"-f",
-	"--raw-field",
-	"-F",
-	"--field",
-	"-H",
-	"--header",
-	"--hostname",
-	"-q",
-	"--jq",
-	"-t",
-	"--template",
-	"--input",
-	"--cache",
-	"-p",
-	"--preview",
-]);
-
-/** A `gh` call: its arguments and the line's assignments. */
-interface GhCall {
-	args: string[];
-	env: ReadonlySet<string>;
-}
-
-/** gh's placeholders for the base repository's owner and name, which it fills in an endpoint or a `-F` field. */
-const PLACEHOLDER = /\{(owner|repo)\}|:(owner|repo)\b/g;
-
-/**
- * Deny a `gh pr` or `gh api` call aimed at the repository the checkout's origin names on Kixel Quest, which gh
- * cannot reach: one that names no repository, so gh takes the checkout's, or names that one. A call naming another
- * repository, or none the line settles, such as `gh api graphql` or `gh pr view "$URL"`, passes. The line's
- * `GH_REPO` assignment wins over the process's own.
- */
-function kixel({ args, env }: GhCall, check: Check) {
-	const [group, command, ...rest] = args;
-	if ((group !== "pr" && group !== "api") || args.some((arg) => arg === "--help" || arg === "-h")) return;
-	const assigned = [...env].filter((each) => each.startsWith("GH_REPO=")).at(-1);
-	if (assigned !== undefined && literal(assigned) === undefined) return;
-	const ghRepo =
-		assigned === undefined ? check.env.GH_REPO || undefined : assigned.slice("GH_REPO=".length) || undefined;
-	// Whether the shell expands any of `words`, so only it knows which repository they name.
-	const opaque = (...words: (string | undefined)[]) =>
-		words.some((word) => word !== undefined && literal(word) === undefined);
-	// The repository the call names, or null for the checkout's.
-	let named: string | null;
-	if (group === "pr") {
-		const flag = values(rest, ["-R", "--repo"], { attached: ["-R"] }).at(-1);
-		const selectors = positionals(rest, PR_VALUE_OPTIONS);
-		if (opaque(flag, ...selectors)) return;
-		const url = selectors.find((arg) => /^https?:\/\//.test(arg));
-		// A PR URL names its repository before `--repo` or `GH_REPO` do.
-		named = url ?? flag ?? ghRepo ?? null;
-	} else {
-		const words = [command ?? "", ...rest];
-		const endpoint = positionals(words, API_VALUE_OPTIONS)[0];
-		const host = values(words, ["--hostname"]).at(-1);
-		const fields = values(words, ["-F", "--field"], { attached: ["-F"] });
-		if (endpoint === undefined || opaque(endpoint, host)) return;
-		const placeholders = [endpoint, ...fields].some((word) => word.search(PLACEHOLDER) !== -1);
-		// gh fills placeholders from `GH_REPO`, or else the checkout's repository: on Kixel Quest, it fails there.
-		if (placeholders && ghRepo === undefined) named = null;
-		else {
-			const [owner, repo] = ghRepo?.split("/").slice(-2) ?? [];
-			// `--hostname` picks the host the repository is on; filled placeholders also carry `GH_REPO`'s own.
-			const on =
-				host ?? (placeholders ? /^(?:[a-z]+:\/\/)?([^/]+)\/[^/]+\/[^/]+$/i.exec(ghRepo!)?.[1] : undefined);
-			const at = (slug: string) => (on === undefined ? slug : `${on}/${slug}`);
-			const path = endpoint.replace(PLACEHOLDER, (_, braced, bare) =>
-				(braced ?? bare) === "owner" ? owner! : repo!,
-			);
-			const match = /^\/?repos\/([^/?#]+\/[^/?#]+)/.exec(path);
-			// A full URL names its host, which is GitHub's API or another forge, never Kixel Quest's.
-			if (match !== null && !/^https?:\/\//.test(endpoint)) named = at(match[1]!);
-			// A `-F` field, as in a GraphQL query, names the repository `GH_REPO` does.
-			else if (placeholders) named = at(`${owner}/${repo}`);
-			else return;
-		}
-	}
-	const hosted = check.hosted();
-	if (hosted === null) return;
-	if (named !== null && !namesHosted(named, hosted, kixelUrl(check.env))) return;
-	check.found.add("kixel");
-	// The first denied call's pointer stands, so a later one without a pointer does not erase it.
-	if (group === "pr") check.instead ??= QUEST_PR[command ?? ""];
-}
-
-/**
- * Whether `value`, as `--repo`, `GH_REPO`, a PR URL, or an endpoint's `OWNER/REPO` gives it, names `hosted` on the
- * Kixel Quest at `base`: a URL there, `HOST/OWNER/REPO` with its host, or `OWNER/REPO` without one, which an agent in
- * that checkout means for its own. A URL or host elsewhere, such as github.com, names another forge's repository.
- */
-function namesHosted(value: string, hosted: Repository, base: string): boolean {
-	let parts: string[];
-	if (/^https?:\/\//i.test(value)) {
-		const path = kixelPath(value, base);
-		if (path === null) return false;
-		parts = path.split(/[/?#]/).slice(0, 2);
-	} else {
-		parts = value.split("/").filter(Boolean);
-		if (parts.length === 3 && parts.shift()!.toLowerCase() !== new URL(base).host.toLowerCase()) return false;
-	}
-	return (
-		parts.length === 2 &&
-		parts
-			.join("/")
-			.replace(/\.git$/, "")
-			.toLowerCase() === `${hosted.owner}/${hosted.repo}`.toLowerCase()
-	);
 }
 
 /** `gh` and `quest pr` subcommands that post text, by group and command, and whether each authors a new post. */

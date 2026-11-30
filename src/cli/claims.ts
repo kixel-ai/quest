@@ -2,7 +2,7 @@
 // `src/github/claims.ts` decides them. Commands that must not disturb held work look here first,
 // and `quest start` records a claim the same way, judging readiness by the upstream tree.
 import { git } from "./git";
-import { type Remote, readRemote, remoteHost, remoteRepository, requireRemote } from "./github";
+import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";
 import { type GitHubDependencies, GitHub, object, repositoryPath, string } from "../github/client";
 import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "../core";
 import { questBranches } from "../github/claims";
@@ -15,17 +15,10 @@ export interface ClaimDependencies {
 	github(): GitHubDependencies;
 	/** The forge answering reads of a repository on GitHub, such as its claims and open PRs. */
 	forge(repository: Repository): Promise<Forge>;
-	/** Kixel Quest, for remotes on it; without it, no remote is. */
-	kixel?: {
-		/** The repository `url` on Kixel Quest names, or null for none. */
-		hosted(url: string): Repository | null;
-		/** Kixel Quest's backend for a repository it hosts, which both reads and writes there. */
-		forge(repository: Repository): Forge & ForgeWrites;
-	};
 	warn(message: string): void;
 }
 
-/** The forge an upstream's PRs and claims live on, GitHub or Kixel Quest. */
+/** The GitHub repository an upstream's PRs and claims live on. */
 export interface Hosting {
 	/** Where PRs open and claims are checked. */
 	repository: Repository;
@@ -38,8 +31,8 @@ export interface Hosting {
 	forge(): Promise<Forge>;
 	/** The forge taking writes to `repository`, created on first use. */
 	writes(): ForgeWrites;
-	/** A link to `path` on the default branch, where the forge shows files. */
-	link(path: string): string | null;
+	/** A link to `path` on the default branch. */
+	link(path: string): string;
 }
 
 /**
@@ -52,11 +45,9 @@ export interface Upstream {
 	git: string;
 	/** The URL the remote pushes to, where a claim branch is pushed. Read from git on first use. */
 	readonly push: string;
-	/** The forge PRs open on, or null off GitHub and Kixel Quest. */
-	hosting: Hosting | null;
 	/**
-	 * `hosting` on GitHub, with its client for what only GitHub answers and the repository the remote fetches from, as
-	 * GitHub names it now; null elsewhere.
+	 * Where PRs open and claims are checked, with the GitHub client and the repository the remote fetches from, as
+	 * GitHub names it now; null off GitHub, where the claim branch is pushed without a PR.
 	 */
 	github: (Hosting & { client: GitHub; fetched: Repository }) | null;
 }
@@ -66,34 +57,17 @@ export interface Upstream {
  * up to each parent whose default branch holds the quest tree's README, and
  * stops at the first parent without one; a failed lookup fails rather than
  * stops the walk. An ancestor is reached with the same URL scheme as the
- * remote. Off GitHub, the remote is its own upstream, and on Kixel Quest, which
- * keeps no forks, it is the repository there. The head repository is where the
+ * remote. Off GitHub, the remote is its own upstream. The head repository is where the
  * remote pushes, which may be a fork even when it fetches from upstream.
  */
 export async function upstream(root: string, remote: Remote, deps: ClaimDependencies): Promise<Upstream> {
-	const kixel = deps.kixel;
-	const source = remoteHost(remote, kixel ? (url) => kixel.hosted(url) : null);
-	if (source?.forge !== "github") {
-		const repository = source?.repository ?? null;
-		let hosted: (Forge & ForgeWrites) | undefined;
-		const forge = () => (hosted ??= kixel!.forge(repository!));
+	const source = remoteRepository(remote);
+	if (source.repository === null) {
 		return {
 			git: remote.name,
 			get push() {
 				return remote.used().push;
 			},
-			hosting:
-				repository === null
-					? null
-					: {
-							repository,
-							head: repository,
-							defaultBranch: defaultBranch(root, remote.name),
-							prefix: git(root, ["rev-parse", "--show-prefix"]),
-							forge: async () => forge(),
-							writes: forge,
-							link: () => null,
-						},
 			github: null,
 		};
 	}
@@ -131,7 +105,6 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		get push() {
 			return remote.used().push;
 		},
-		hosting: github,
 		github,
 	};
 }
@@ -205,7 +178,7 @@ function listRemote(root: string, remote: string, patterns: string[]): Map<strin
 /**
  * Which of `branches` someone holds: pushed to `remote` or its upstream, or the
  * head of an open PR in either. Without the remote it warns and checks nothing;
- * off GitHub and Kixel Quest it checks branches only.
+ * off GitHub it checks branches only.
  */
 export async function claims(
 	root: string,
@@ -218,8 +191,8 @@ export async function claims(
 }
 
 /**
- * The upstream of `remote` for reading claims, warning when off GitHub and
- * Kixel Quest that only branches count. Without the remote it warns and returns `null`.
+ * The upstream of `remote` for reading claims, warning, when off GitHub,
+ * that only branches count. Without the remote it warns and returns `null`.
  */
 export async function reach(root: string, name: string, deps: ClaimDependencies): Promise<Upstream | null> {
 	const remote = readRemote(root, name);
@@ -228,15 +201,14 @@ export async function reach(root: string, name: string, deps: ClaimDependencies)
 		return null;
 	}
 	const up = await upstream(root, remote, deps);
-	if (up.hosting === null)
-		deps.warn(`${name} is not on GitHub or Kixel Quest, so only its branches were checked for claims`);
+	if (up.github === null) deps.warn(`${name} is not on GitHub, so only its branches were checked for claims`);
 	return up;
 }
 
 /**
  * Which of `branches` someone holds, as the upstream's forge decides it. `tips` are the upstream's
- * `quest/*` branches, when already read; the fork's are read through git too. Off GitHub and Kixel
- * Quest, every branch pushed upstream holds its quest.
+ * `quest/*` branches, when already read; the fork's are read through git too. Off GitHub, every
+ * branch pushed upstream holds its quest.
  */
 export async function held(
 	root: string,
@@ -244,7 +216,7 @@ export async function held(
 	branches: string[],
 	tips: Map<string, string> = remoteBranches(root, up.git),
 ): Promise<Holdings> {
-	if (up.hosting === null)
+	if (up.github === null)
 		return {
 			claims: [...new Set(branches)]
 				.sort()
@@ -252,8 +224,8 @@ export async function held(
 				.map((branch) => ({ branch, url: null, pull: null, contributor: null })),
 			landed: new Map(),
 		};
-	const { repository, head } = up.hosting;
-	const forge = await up.hosting.forge();
+	const { repository, head } = up.github;
+	const forge = await up.github.forge();
 	const sources = {
 		upstream: { repository, tips },
 		...(same(head, repository) ? {} : { fork: { repository: head, tips: remoteBranches(root, up.push) } }),
@@ -263,8 +235,8 @@ export async function held(
 
 /**
  * The open drafts in the upstream of the remote `name`, from any head
- * repository. Reading them needs a forge, so without the remote, off GitHub
- * and Kixel Quest, or when the forge cannot be reached or refuses, it warns that they were
+ * repository. Reading them needs a forge, so without the remote, off GitHub,
+ * or when the forge cannot be reached or refuses, it warns that they were
  * skipped and returns none, leaving the caller the quest tree.
  */
 export async function openDrafts(root: string, name: string, deps: ClaimDependencies): Promise<OpenPull[]> {
@@ -275,11 +247,11 @@ export async function openDrafts(root: string, name: string, deps: ClaimDependen
 	}
 	try {
 		const up = await upstream(root, remote, deps);
-		if (up.hosting === null) {
-			deps.warn(`${name} is not on GitHub or Kixel Quest, so draft PRs were skipped`);
+		if (up.github === null) {
+			deps.warn(`${name} is not on GitHub, so draft PRs were skipped`);
 			return [];
 		}
-		const pulls = (await (await up.hosting.forge()).pulls(up.hosting.repository)).value;
+		const pulls = (await (await up.github.forge()).pulls(up.github.repository)).value;
 		return pulls.filter((pull) => pull.draft).sort((a, b) => a.number - b.number);
 	} catch (error) {
 		deps.warn(`draft PRs were skipped: ${error instanceof Error ? error.message : String(error)}`);

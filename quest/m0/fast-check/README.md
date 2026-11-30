@@ -24,4 +24,3 @@ Both children have landed. Measured 2026-11-29 on a busy Linux host (load 9-18):
 ## Related
 
 - [Unified Nix-backed CI runner, flake helper, and shared workflows](/quest/m0/ci/README.md) - `quest run` and `quest.toml` dogfooding
-- [Cut the rest of quest worktree startup and re-measure Nix shell entry](/quest/m0/dev-loop-startup.md) - the remaining `quest worktree` startup cuts, plus a Nix shell re-measurement

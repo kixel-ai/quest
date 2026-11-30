@@ -39,7 +39,7 @@ function write(dir: string, files: Record<string, string>): void {
  * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
  * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session `TMPDIR`, a Cargo home of its own in the
  * repository's `.git/cargo-home`, and `STUB_METADATA` (unless set, the repository's `.git/stub-metadata.json`), whose
- * hook prints a line before the capture of its environment, and whose `eval` prints the derivation `$STUB_SHELL` of
+ * hook prints a line before the capture of its environment, and whose `path-info --derivation` prints the derivation `$STUB_SHELL` of
  * the shell it enters, and a `cargo` whose `metadata` prints the file `$STUB_METADATA` names, each logging its
  * arguments.
  */
@@ -52,7 +52,7 @@ function stubs(): { bin: string; log: string } {
 		join(bin, "nix"),
 		script(
 			[
-				`if [ "$1" = eval ]; then printf '"%s"' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
+				`if [ "$1" = path-info ]; then printf '%s\\n' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
 				// A dev shell that sets a flag of its own.

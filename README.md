@@ -693,7 +693,6 @@ Upload this host's agent transcripts with its session records? A transcript hold
 Open https://kixel.quest/login, sign in with GitHub, and enter the code BCDF-GHJK.
 Waiting for its approval; the code expires in 10 minutes.
 signed in to https://kixel.quest as workstation; transcript uploads declined
-signed git in to https://kixel.quest's repositories: credential.https://kixel.quest/.helper = "", credential.https://kixel.quest/.helper = !quest git-credential
 ```
 
 Kixel Quest issues the host a token named after its hostname, which `quest`
@@ -709,25 +708,9 @@ Signing in again and answering no stops uploads, and so does Kixel Quest
 answering 403, as after turning transcripts off on its Tokens page, until the
 next `quest login`.
 Signing in again replaces the host's token.
-`quest login` also signs git in to the repositories Kixel Quest hosts, as
-`gh auth setup-git` does for GitHub: it writes two `credential.<url>/.helper`
-entries to the global git config for that Kixel Quest's URL alone, an empty one
-that masks any helper listed before it for that URL, such as `osxkeychain`,
-without deleting it, then `!quest git-credential`. That hidden command answers
-git with user `quest` and the token in `login.json`, read on every call, so
-signing in again rotates it; without a token it names `quest login` and git
-fails. Git finds `quest` on `PATH`, so an upgrade keeps working. A helper
-listed after quest's, such as a global `credential.helper` defined later in the
-file, still runs and may store the token. A global git config quest cannot
-write, such as one home-manager manages, fails the command naming both entries,
-to declare there instead; one that already holds just them is left alone.
-Git matches `<url>/` to the same remotes as `<url>`, but as a key of quest's
-own, so a helper the person lists under `<url>` is never moved or removed.
 `quest logout` revokes the token at Kixel Quest, so it stops working at once,
-then removes those two entries, failing on a config it cannot write while they
-are there, then the token from the host; a refused revoke fails it and keeps the
-token and the entries, so running it again retries. `QUEST_KIXEL_URL` must be a bare origin,
-since git's credential requests name only the protocol and host. A
+then removes it from the host; a refused revoke fails it and keeps the token,
+so running it again retries. An earlier `quest login` also wrote git credential entries for the Kixel Quest URL; `git config --global --unset-all credential.https://kixel.quest/.helper` removes them (for another `QUEST_KIXEL_URL`, use the origin you signed in to). `QUEST_KIXEL_URL` must be a bare origin. A
 `records.json` beside it, where earlier versions read a pasted token, is moved
 into `login.json` on the first read, uploading no transcripts.
 
@@ -767,26 +750,11 @@ status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
 `{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it.
 
-### Work on a repository Kixel Quest hosts
+### Work on pull requests with `quest pr`
 
-A repository can move off GitHub with Kixel Quest as its whole forge. Its
-remote is then a Kixel Quest URL, `https://kixel.quest/<owner>/<repo>.git`,
-and its PRs are `https://kixel.quest/<owner>/<repo>/pull/<number>`; that alone
-tells `quest` the repository lives there, so every read and write goes to
-Kixel Quest, with the token `quest login` stored for it, and never to GitHub;
-without one, they fail naming `quest login`. Git's own `clone`, `fetch`, and
-`push` there use the same token through the credential helper `quest login`
-configures.
-`QUEST_FORGE=github` cannot reach such a repository, and a failure there names
-no override. `quest start` claims with a draft PR there, `quest iterate`,
-`ready`, and `release` take and give back holds that Kixel Quest records rather
-than labels, and `quest merge --land <sha>` records a pick of that head, which
-Kixel Quest's queue lands by fast-forwarding the base and drops once the head
-moves, so it takes no `--squash`, `--rebase`, or `--direct`. `quest review`
-records its rounds in the PR body there too.
-
-Where `gh` cannot reach, `quest pr` reads, opens, edits, and comments on PRs
-and resolves review threads, with `gh pr`'s flags; it works on GitHub too.
+`quest pr` reads, opens, edits, and comments on PRs and resolves review
+threads, with `gh pr`'s flags. It takes a GitHub PR URL or a PR number in
+`origin`, which must be on GitHub, and writes to GitHub as `gh` does.
 `quest pr view` prints a PR's body, comments, reviews, and every review thread
 with its comments, read from the forge itself rather than an index:
 
@@ -806,15 +774,9 @@ changes, so a search for a path names the PRs changing it, and `--json` prints
 at 100. It fails on a PR of 3,000 files or more, GitHub's REST limit, rather
 than print a possibly incomplete list.
 
-Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`. The
-writes are `POST /forge/<write>`, beside the reads: `open`, `close`,
-`edit`, `comment`, `resolve`, `hold`, `ready`, `release`, and `pick`, each
-answering `{"value", "asOf"}` with `asOf` null. A 409 with `{"error"}` refuses
-the write as things stand, such as a PR another session holds, a second open
-PR on a claimed quest branch, or a pick of a head that moved, and `quest`
-reports it as a refusal; a 400 refuses a malformed argument as a usage error.
+Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types and
-parsers, and the CLI's `GitHubWrites` makes the same writes to GitHub.
+parsers, and the CLI's `GitHubWrites` implements it on GitHub.
 
 ## Own a pull request
 
@@ -909,9 +871,7 @@ GitHub keeps auto-merge across a writer's push, so disable it before pushing
 to the PR; `quest status` and `quest wait` report a head that moved since.
 The commands accept the same PR argument and authentication as
 `quest wait`, and exit 0 when done, 3 when refused, 2 for invalid arguments,
-and 1 for other failures. On a repository
-[Kixel Quest hosts](#work-on-a-repository-kixel-quest-hosts), they write there
-instead.
+and 1 for other failures.
 
 This repository lands through GitHub's merge queue. Its required `Queue` check
 passes a merge group only when the group's build, `just gate`
@@ -1792,7 +1752,7 @@ and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the shell `nix develop` enters, from `nix eval`, which pins every tool
+- the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - each Cargo configuration file above the repository and in the Cargo home
@@ -2077,7 +2037,7 @@ names it on an `explored` line. A branch with no PR yet draws none.
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push, as for a repository Kixel Quest hosts until its server sends the `author` line; a PR's own build,
+reviewer runs when the forge cannot say whether the author can push; a PR's own build,
 which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model
@@ -2315,7 +2275,7 @@ upstream's PR, or, with none there, on the fork's own open PR from the branch
 into the same base, which posts only where Kixel Quest serves the fork; else it
 prints `; post skipped: <why>` after the record's URL and the status alone
 records the run, or, for a token that cannot push, nothing does and it prints
-`record skipped: <why>`. With no such PR, or a remote off GitHub and Kixel Quest, it
+`record skipped: <why>`. With no such PR, or a remote off GitHub, it
 posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
 after the round was sized, as by one opening upstream mid-round, records nothing
 and fails. A post Kixel Quest refuses, or a
@@ -2846,6 +2806,13 @@ agent on macOS running `quest records sender` with the current `PATH`, and
 removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
+The same process also posts this host's GitHub quota to Kixel Quest's `/quota`
+once an hour: the `core` and `graphql` limits `GET /rate_limit` reports for your
+own token, which costs none, as `{host, at, samples}`. Each sample is queued
+under `$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
+an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
+stops posting until `quest login` signs in again.
+
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a fix merged after its
@@ -2934,8 +2901,7 @@ $ quest messages --since 2026-11-10
 ```
 
 Each message shows its time, harness, repository (the checkout's `origin` on
-GitHub as `owner/name`, or on Kixel Quest as `<host>/owner/name`, compared
-without case, else its
+GitHub as `owner/name`, compared without case, else its
 directory; a removed worktree under a checkout's `.worktrees/` or
 `.claude/worktrees/` takes that checkout's, one T3 Code removed takes its
 project's; a Codex session takes the origin Codex recorded unless that is
@@ -2964,12 +2930,13 @@ stdout only; nothing is stored or posted.
 
 ## Headless agents
 
-`quest agent` runs one headless agent turn per call on the agent CLI's own
-login, so a session can start the other vendor's agents, which its own
+`quest agent` runs one headless agent turn per `start` or `resume` on the agent
+CLI's own login, so a session can start the other vendor's agents, which its own
 sub-agents cannot run, with one command whose arguments name the whole launch:
 
 ```sh
 quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo "/quest-start quest/m0/foo.md"
+quest agent wait .worktrees/foo
 quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
 quest agent stop .worktrees/foo
 quest agent stop --all
@@ -2998,8 +2965,8 @@ starts or resumes a sub-agent of its own. The host has room while its memory
 would admit a gated command at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
-at all reach it by then. An agent `start` or `resume` runs stops counting when it
-exits. On Linux, where the gate runs commands in the user's `background.slice`, that
+at all reach it by then. An agent `start` or `resume` runs stops counting when its
+turn ends. On Linux, where the gate runs commands in the user's `background.slice`, that
 slice counts too, as it does for the gate, so a slice at its cap holds agents back however much memory the host has
 free. CPU load and commands queued for the gate do not hold agents back: an
 agent mostly waits on its model, and its builds wait in the gate. On macOS,
@@ -3010,8 +2977,7 @@ agent admitted in the last 5 minutes as one recent admission; as in the gate, a
 host loaded only by work no gate holds still starts one agent at a time.
 
 Admission only delays the next agent: none already running is paused or
-stopped, and `quest agent stop` does not see a launch still waiting, which ends
-when its command is cancelled.
+stopped, and `quest agent stop` ends a turn still waiting.
 
 Options go before the worktree, and the prompt or message follows it, so text
 starting with `-` is never read as an option. The agent runs in the worktree
@@ -3028,13 +2994,24 @@ repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
 deletes after stopping them.
 
-It prints `session <id>` as soon as the id is known, then
+The turn runs in a detached `quest` process, so it outlives the command that
+started it: a harness ends a background command after a fixed time, such as
+Claude Code's two hours, and an agent's turn can take longer. `start` and
+`resume` check the launch, queue the turn, and return at once, printing the
+`quest agent wait` that reports it; they refuse while the worktree's last turn
+still runs, and inside a `quest gate` or `quest worktree run`, which would end
+the detached process with its command. `wait` blocks until the turn ends, then
+prints the last 64 KiB of the turn's stderr, `session <id>`,
 `outcome finished|failed|limited|logged-out|stopped`, a blank line, and the
-agent's final reply. It exits 0 when the agent finished, 3 when its account hit
-a usage limit or ran out of credit, 4 when the CLI is logged out (printing its
-login command), 2 for invalid arguments, 128 plus the signal number when
-interrupted, and 1 otherwise, so a spawn can skip a harness that cannot run.
-`stop` signals the agent and waits until its `start` or `resume` has reported.
+agent's final reply. Ending a `wait` leaves the agent running, so a coordinator
+whose harness ended it waits again. A `wait` after the turn ended reports it
+again, and one already following a turn still reports it once the next `start`
+or `resume` in the worktree retires it. `wait` exits 0 when the agent finished,
+3 when its account hit a usage limit or ran out of credit, 4 when the CLI is
+logged out (printing its login command), 2 for invalid arguments, 128 plus the
+signal number when interrupted, and 1 otherwise, so a spawn can skip a harness
+that cannot run. `stop` signals the agent, or ends a turn still queued for
+admission, and waits until its turn has reported.
 
 The agent CLI runs from its absolute path on `PATH`, skipping relative entries,
 so a worktree can never supply its own `claude`. It also runs with only
@@ -3276,7 +3253,7 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 The [getting started guide](docs/getting-started.md) covers what happens next.
 
 `quest context` prints the rules agents follow in every task, `quest context <pack...>`
-prints on-demand topic packs (`pr`, `review`, `rust`, `ts`, `uniffi`; `--list` lists them), and `quest guide`
+prints on-demand topic packs (`--list` lists them), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
@@ -3320,32 +3297,31 @@ as the reason:
 - a scratch file written under `/tmp`, outside the checkout, by a redirection,
   `tee`, `mkdir`, `mktemp`, `git clone` or `worktree add`, or a file edit;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
-- running `quest agent start` or `resume` in a shell call that uses the `&`
-  background operator, under `nohup` or `setsid`, or using `tail --pid` on
-  `/dev/null` as a process wait. Give each worker its own harness-managed task
-  and collect its completion notification or use the harness's wait.
+- running `quest agent start`, `resume`, or `wait` in a shell call that uses
+  the `&` background operator, under `nohup` or `setsid`, or using `tail --pid`
+  on `/dev/null` as a process wait. Run each worker's `quest agent wait` as its
+  own harness-managed task and collect its completion notification or use the
+  harness's wait.
 - loading the CPU with `stress`, `stress-ng`, or `yes` writing to `/dev/null`,
   which starves sibling agents;
 - `cargo test` or `mbx test`, other than `--doc` or `--no-run`, in a Cargo
   workspace whose `.config/nextest.toml` kills hung tests with
   `terminate-after`, since plain `cargo test` skips it, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- in a checkout whose origin is on [Kixel Quest](#work-on-a-repository-kixel-quest-hosts),
-  a `gh pr` or `gh api` call aimed at that repository, which `gh` cannot reach:
-  one naming no repository, through `--repo`, `GH_REPO`, a PR URL, or an
-  endpoint's `repos/<owner>/<repo>`, or naming that one by its owner and name
-  or on Kixel Quest; a URL or host elsewhere, such as github.com, names
-  another repository. The reason names the `quest` command to run, such as
-  `quest pr view`;
 - a question dialog, Claude Code's `AskUserQuestion` or Codex's
   `request_user_input`, with a question of two or more options none of which
   ends with `(Recommended)`.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
-while a `quest gate`, `quest agent start` or `resume`, or `quest wait` command
+while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
 it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
-the result. Claude Code stops a subagent's background commands when it ends.
+the result. Claude Code stops a subagent's background commands when it ends,
+and a print-mode or Agent SDK session's when its turn ends. A session someone
+attends (`CLAUDE_CODE_ENTRYPOINT` of `cli`, `claude-desktop`, `claude-vscode`,
+or `t3-code`) keeps them and wakes when each ends, so its `Stop` hook refuses
+only on gates: an orchestrator can wait on agents and PRs in the background
+while the user keeps talking to it.
 A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are
