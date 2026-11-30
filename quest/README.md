@@ -88,7 +88,7 @@ make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
 so Kixel Quest pins once before ingesting structured decision/agreement telemetry
-([decision telemetry](/quest/m0/telemetry/decisions.md)).
+([unasked decisions](/quest/m0/telemetry/unasked-decisions.md), [dispute rulings](/quest/m0/telemetry/dispute-rulings.md)).
 Amended 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder
 above, the 2026-11-25 rule that a head fails as an outage while either of
 its seats cannot run, and the 2026-11-25 and 2026-11-26 writer and advisor

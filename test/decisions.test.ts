@@ -460,7 +460,7 @@ test("wilson gives the 95% score interval, none without trials", () => {
 	expect(wilson(0, 5)!.low).toBeCloseTo(0, 10);
 });
 
-test("decisionRows groups by rules, category, and asker, counting answers, PRs, and the median wait", () => {
+test("decisionRows groups by rules, category, and asker, counting answers, PRs, escapes, and the median wait", () => {
 	const decision = (index: number, extra: Partial<DecisionRecord>): DecisionRecord => ({
 		repository: "acme/proj",
 		number: 7,
@@ -480,19 +480,40 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 		rulesVersion: "v1",
 		...extra,
 	});
-	const rows = decisionRows([
-		decision(1, {}),
-		decision(2, { answer: "other-option", number: 8 }),
-		decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
-		decision(4, { answer: "override", number: null }),
-		decision(5, { category: "merge-pick" }),
-		decision(6, { rulesVersion: "v2" }),
-	]);
+	// #7 escaped its first week, and counts once for its two decisions; #8 merged too recently to judge; #10's one
+	// decision was answered after it merged, so it judges nothing.
+	const merged = Date.parse("2026-11-07T00:00:00Z");
+	const rows = decisionRows(
+		[
+			decision(1, {}),
+			decision(2, { answer: "other-option", number: 8 }),
+			decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
+			decision(4, { answer: "override", number: null }),
+			decision(5, { category: "merge-pick", number: 9 }),
+			decision(6, { rulesVersion: "v2" }),
+			decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
+		],
+		new Map([
+			[7, { merged, escaped: true }],
+			[8, { merged, escaped: null }],
+			[9, { merged, escaped: false }],
+			[10, { merged, escaped: true }],
+		]),
+	);
 	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.pulls, r.answered, r.agreed])).toEqual([
 		["v1", "merge-pick", 1, 1, 1, 1],
 		["v1", "scope", 4, 2, 3, 1],
 		["v2", "scope", 1, 1, 1, 1],
+		["v3", "scope", 1, 1, 1, 1],
 	]);
 	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
 	expect(rows[1]!.agreement).toEqual(wilson(1, 3));
+	expect(rows.map((r) => [r.judged, r.escaped])).toEqual([
+		[1, 0],
+		[1, 1],
+		[1, 1],
+		[0, 0],
+	]);
+	expect(rows[1]!.escape).toEqual(wilson(1, 1));
+	expect(rows[3]!.escape).toBeNull();
 });
