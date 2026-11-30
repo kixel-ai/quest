@@ -2307,17 +2307,29 @@ test("withdrawing transcript permission deletes every transcript its person sent
 	expect(await sql("SELECT session FROM session_records")).toEqual([{ session: "s1" }]);
 });
 
-test("a log begun after D1 dropped the record views seeds none of them, and one begun before without their seed is refused", async () => {
+test("once D1 drops a record view, a log begun since seeds none of it, and one begun before without its seed is refused", async () => {
 	await sweep();
 	const repository = stream(EXAMPLE, index());
-	expect((await logged(`repository/${EXAMPLE}`)).map((entry) => entry.context)).toEqual([]);
-	expect((await logged("posts")).filter((entry) => entry.kind === "rows").map((entry) => entry.context)).toEqual([]);
-	// As a log a Worker from before the raw store counted tables began, whose seeding was cut short.
-	await runInDurableObject(env.LOG.get(env.LOG.idFromName(repository.name)), (_, state) => state.storage.deleteAll());
-	const seed = `log/${repository.name}/${"0".repeat(16)}-closed_pulls-${"0".repeat(8)}.json`;
-	await env.RAW.put(seed, "{}");
-	await expect(raw.seed(env, repository)).rejects.toThrow(/lacks the seed of closed_pulls, which D1 dropped/);
-	await env.RAW.delete(seed);
+	const head = env.LOG.get(env.LOG.idFromName(repository.name));
+	await env.DB.prepare("ALTER TABLE quest_days RENAME TO quest_days_kept").run();
+	try {
+		// As a log seeded before the table joined its stream.
+		await runInDurableObject(head, async (_, state) => {
+			const tables = (await state.storage.get<string[]>("tables")) ?? [];
+			await state.storage.put(
+				"tables",
+				tables.filter((name) => name !== "quest_days"),
+			);
+		});
+		await expect(raw.seed(env, repository)).rejects.toThrow(/lacks the seed of quest_days, which D1 dropped/);
+		// As a log begun after the drop.
+		await runInDurableObject(head, (_, state) => state.storage.deleteAll());
+		await raw.seed(env, repository);
+		expect(await head.tables([])).toContain("quest_days");
+		expect((await logged(repository.name)).map((entry) => entry.context)).toEqual([]);
+	} finally {
+		await env.DB.prepare("ALTER TABLE quest_days_kept RENAME TO quest_days").run();
+	}
 });
 
 test("a resent session that moves repository leaves the one it left by that one's next replay, which tells its readers", async () => {

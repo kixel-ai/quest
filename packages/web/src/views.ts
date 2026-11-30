@@ -13,7 +13,7 @@ import { repository } from "./repos";
  * never shows one in part. One that fails leaves the rows of the stream it was on, and of those after it, as they were.
  */
 export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entries: number; skipped: number }> {
-	// A repository with rows from before the raw store has no log until its first read: its rebuild seeds one.
+	// A repository with metrics from before the raw store has no log until its first read: its rebuild seeds one.
 	const found = await env.DB.batch<{ id: number }>([
 		env.DB.prepare("SELECT id FROM repositories"),
 		env.DB.prepare("SELECT DISTINCT repository_id AS id FROM metric_runs"),
