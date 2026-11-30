@@ -25,7 +25,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 - Work in your own worktree (reuse one you own; read-only work needs none) and finish clean: commit and push intended changes, restore only incidental edits, and preserve unrelated changes. Before pausing or handing off, commit a checkpoint and report remaining work and check status.
 - Run CPU-heavy commands (builds, tests, model checkers) in the foreground through `quest gate <command>` without piping; leave `quest review`, servers, and formatters ungated. Don't poll host load or cap agents yourself (`quest agent admit` does that).
-- Never end a turn with background work running or poll with `sleep`; block on harness waits or `quest wait` (re-running with `--since` on timeout).
+- Never poll with `sleep` or status loops. Talking with the user directly on a harness that wakes you when background work ends, run native subagents and long waits (`quest wait`, `quest agent wait`) in the background and end the turn so the user can keep talking; `quest agent start`/`resume` stay in the foreground. As a subagent or headless agent, never end a turn with background work running: block on harness waits or `quest wait` (re-running with `--since` on timeout).
 - Subagents end only with a final result or question, reporting only what the caller acts on (PR URL, state, head, open decisions with recommendations).
 
 ## Decisions & Communication

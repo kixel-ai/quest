@@ -1,7 +1,7 @@
 // A minimal but complete quest tree on disk: root epic -> milestone ->
 // epic -> two quests, one blocking the other.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
 	appendFileSync,
@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 
 import { afterAll, afterEach, expect } from "bun:test";
 
@@ -341,9 +342,22 @@ export function created(file: string): Promise<void> {
 	});
 }
 
+/** Read one message from a POSIX pipe, even if Bun misses directory events while starting a watcher. */
+export function pipeReceipt(path: string): Promise<string> {
+	execFileSync("mkfifo", [path]);
+	const read = promisify(execFile)("cat", [path], { encoding: "utf8" });
+	const receipt = read.then(({ stdout }) => stdout);
+	const settled = receipt.catch(() => {});
+	onTestEnd(async () => {
+		read.child.kill();
+		await settled;
+	});
+	return receipt;
+}
+
 /**
  * A script for `process.execPath` that handles `signals` as a process with cleanup to do would.
- * Once its handlers are installed, it writes its PID to `ready`. Each signal it gets is appended to
+ * Once its handlers are installed, it sends its PID through `ready`. Each signal it gets is appended to
  * `received`. The cleanup after the first takes `cleanup` milliseconds, longer than wrappers that
  * exit at once on the same signal, and catches a repeated delivery; it then creates `done` and
  * exits 0. Without `cleanup`, it never finishes.
@@ -374,7 +388,7 @@ export function signalled(dir: string, signals: NodeJS.Signals[], cleanup?: numb
 	);
 	return {
 		...paths,
-		pid: () => Number(readFileSync(paths.ready, "utf8")),
+		ready: pipeReceipt(paths.ready),
 		/** The signals received so far, in order. */
 		log: () => (existsSync(paths.received) ? readFileSync(paths.received, "utf8").trim().split("\n") : []),
 	};

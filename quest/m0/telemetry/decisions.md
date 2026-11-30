@@ -16,20 +16,18 @@ Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + adopting Fable's
   - **Dispute outcomes per reviewer seat model:** whether the higher level or maintainer sided with the writer or the reviewer on every refuted finding.
   - **Pre-registered gate-removal thresholds:** any recommendation to relax or remove a gate must state a minimum sample size N and a confidence bound (e.g., Wilson 95% lower bound on agreement rate + upper bound on escape rate) per decision category, never a bare percentage.
 
-Agent's choices, for the implementer to revisit:
+Landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053): every question a session asks and a person answers is a surfaced `DecisionRecord` (`src/cli/decisions.ts`), with its category and answer kind (never the question's words or option labels), answer time, the session's prompts on the PR, and the PR's `## Waiting` depth, posted by the record sender to `/decisions` and rolled up in `quest usage`'s `Decisions asked` table (agreement with N and a Wilson 95% interval, by `rulesVersion`, category, role, harness, model, effort, and arm). Merge picks, follow-up questions, and asked `--accept` requests arrive that way, categorized by the asking skill and the question's words.
 
-- **Capture points in `quest`:**
-  - Extend `quest messages` / `quest sender` to extract asked prompt outcomes (`kind: "answer"` — skill, category, recommended vs. picked, session model/effort, time-to-answer, and prompt count per PR) and post them as `DecisionRecord`s.
-  - Capture merge picks in `quest merge` / `/quest-merge` (whether the maintainer agreed with the merge recommendation, picked `/quest-advice`, skipped, or deleted; and whether a PR that auto-merged later escaped or reverted).
-  - Capture `quest review --accept`, stall escalations, and dispute outcomes (recording which side the escalated level or maintainer backed, attributed to the reviewer seat model and writer model).
-  - Parse structured `## Decisions` bullets from PR bodies and `## Waiting` queue depth from `quest waiting` so unasked local choices and queue load are linked to the PR's writer model/effort and `rulesVersion`.
-- **`quest usage` readout:** add a `decisions` rollup (agreement rate with Wilson 95% confidence interval and N, surfaced vs. unflagged share, override rate, maintainer prompts/PR and median answer time, and dispute writer-vs-reviewer win rate per seat model) grouped by `rulesVersion`, category, role, model, effort, and arm.
+Decided 2026-11-30 (maintainer, /quest-run on [#1053](https://github.com/kixel-ai/quest/pull/1053#issuecomment-7267680753)): ✅ land the asked-decision capture first and keep the rest here (rejected: finish the whole Goal in #1053).
 
-Tests: `quest sender` queues and posts `DecisionRecord`s (retrying on 5xx, matching existing queue behavior); `quest usage --json` reports agreement rates with N and confidence bounds, maintainer load metrics, and per-seat dispute outcomes grouped by `rulesVersion`, category, model, effort, and arm; merge picks and `--accept` outcomes link cleanly to their proposing session.
+What remains, as the agent planned it, for the implementer to revisit:
 
-## Waiting
+- **Unasked local choices:** each `Agent:` entry under a PR's `## Decisions` is an unasked `local-choice` decision of the session that wrote it, so `quest usage` can report the surfaced vs. unflagged share. The open problem is attribution: a later session that rewrites the whole body also carries the earlier entries, so neither "the session whose transcript holds the entry" nor "the PR's implementing session" counts each entry once. Settle the key before sending any.
+- **Dispute rulings:** a `review-dispute` decision per refuted finding, recording whether the next round's reviewer, a higher level, or the maintainer (`quest review --accept`) sided with the writer or the reviewer, attributed to the reviewer's seat and the writer's, read from `quest review`'s saved rounds under `.git/quest/review/`; stall escalations too. `quest usage` adds writer-vs-reviewer win rates per reviewer seat model.
+- **Outcomes:** set `outcome` to `reworked` when later rounds rework a decision's work and `reverted` when a later PR names its PR under `## Caused by`, resending the decision when either is observed.
+- **`rulesVersion`:** a decision carries the version of the `quest` whose stop hook queued its session, which misattributes an answer when `quest` was upgraded between the answer and that stop; record the version at each answer, such as from a question hook, if the readout needs it exact.
 
-- kixel-ai/kixel.quest: pins the `quest/core` commit that merged [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006) and deploys `POST /decisions` ingestion and R2 raw-log derivation. Check that `kixel-ai/kixel.quest`'s `src/` routes `POST /decisions`.
+Tests: unasked choices count once per entry across sessions that rewrite the body; disputes link to their round and both seats; outcomes update on resend; `quest usage --json` reports the surfaced share and per-seat dispute outcomes with N and confidence bounds.
 
 ## Related
 
