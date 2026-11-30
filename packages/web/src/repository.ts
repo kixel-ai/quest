@@ -2322,20 +2322,31 @@ export class Repository extends DurableObject<Env> {
 			return false;
 		}
 		await this.ctx.storage.delete("marks:retrying");
-		// A webhook that marked more during the read keeps every mark for another read, which waits for the rest of the
-		// burst, longer when it is CI progress alone, unless the alarm is already due sooner.
+		// Only work marked again during the read stays due. It waits for the rest of its burst, longer for CI progress
+		// alone, unless the alarm is already due sooner.
 		const left = await this.ctx.storage.get<Marks>("marks");
-		if (left?.version === marks.version) await this.ctx.storage.delete("marks");
-		else if (left) {
-			// A newer mark keeps the read due. Only the work marked again belongs to that next pass's trigger tally.
+		if (left) {
 			const triggers = Object.fromEntries(
 				Object.entries(left.triggers ?? {}).flatMap(([key, tags]) => {
 					const newer = Object.entries(tags).filter(([, version]) => version > marks.version);
 					return newer.length === 0 ? [] : [[key, Object.fromEntries(newer)]];
 				}),
 			);
-			await this.ctx.storage.put("marks", { ...left, triggers });
-			await this.#wake(Date.now() + (activityOf(left) > marks.version ? BURST : PROGRESS));
+			if (Object.keys(triggers).length === 0) await this.ctx.storage.delete("marks");
+			else {
+				await this.ctx.storage.put("marks", {
+					...left,
+					all: triggers.all !== undefined,
+					tree: triggers.tree !== undefined,
+					claims: triggers.claims !== undefined,
+					statuses: triggers.statuses !== undefined,
+					pulls: left.pulls.filter((number) => triggers[`pull:${number}`] !== undefined),
+					checked: left.checked?.filter((number) => triggers[`check:${number}`] !== undefined),
+					heads: left.heads?.filter((head) => triggers[`head:${head}`] !== undefined),
+					triggers,
+				});
+				await this.#wake(Date.now() + (activityOf(left) > marks.version ? BURST : PROGRESS));
+			}
 		}
 		return true;
 	}
@@ -2397,7 +2408,7 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/** Marks what to read again once its burst ends; `progress` marks are only CI progress, whose read waits longer. */
-	async #mark(marks: Partial<Marks>, progress = false, trigger?: string): Promise<void> {
+	async #mark(marks: Partial<Marks>, progress = false, trigger = "index"): Promise<void> {
 		// The statuses it says may have changed stop being served from the index until a read that begins after it.
 		const info = await this.ctx.storage.get<Info>("info");
 		if (info && (marks.all || marks.statuses)) {
@@ -2426,8 +2437,7 @@ export class Repository extends DurableObject<Env> {
 		const old = pending ?? NO_MARKS;
 		const version = old.version + 1;
 		const triggers = { ...old.triggers };
-		if (trigger !== undefined)
-			for (const key of markKeys(marks)) triggers[key] = { ...triggers[key], [trigger]: version };
+		for (const key of markKeys(marks)) triggers[key] = { ...triggers[key], [trigger]: version };
 		await this.ctx.storage.put("marks", {
 			version,
 			activity: progress ? activityOf(old) : version,

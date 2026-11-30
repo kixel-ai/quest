@@ -1189,15 +1189,17 @@ test.each([
 	expect(await error()).toMatch(/asked to wait|429/);
 	const reads = () =>
 		index()
-			.prepare("SELECT number, status_at, checks FROM pulls WHERE repository_id = ? ORDER BY number")
+			.prepare("SELECT number, head_sha, status_at, checks FROM pulls WHERE repository_id = ? ORDER BY number")
 			.bind(REPO)
-			.all<{ number: number; status_at: number; checks: string }>();
-	const completed = (await reads()).results.filter((row) => JSON.parse(row.checks).pending.length > 0);
+			.all<{ number: number; head_sha: string; status_at: number; checks: string }>();
+	const first = (await reads()).results;
+	const completed = first.filter((row) => JSON.parse(row.checks).pending.length > 0);
 	expect(completed.length).toBeGreaterThan(0);
 	expect(completed.length).toBeLessThan(8);
 
 	vi.setSystemTime(Date.now() + 60 * 60 * 1000);
 	spent = 0;
+	const retry = github.log.length;
 	expect(await settle()).toBe(true);
 	expect(await error()).toBeNull();
 	const expected = { name: "build", required: true, result: "expected", url: null };
@@ -1205,6 +1207,12 @@ test.each([
 	expect(results.map((row) => JSON.parse(row.checks).pending)).toEqual(Array(8).fill([expected]));
 	for (const row of completed)
 		expect(results.find(({ number }) => number === row.number)?.status_at).toBe(row.status_at);
+	// A commit shared with an unfinished PR can still need a probe.
+	const unfinished = new Set(first.filter((row) => !completed.includes(row)).map((row) => row.head_sha));
+	const retried = github.log.slice(retry);
+	for (const { head_sha } of completed)
+		if (!unfinished.has(head_sha))
+			expect(retried.some((call) => call.path.includes(`/commits/${head_sha}/check-runs`))).toBe(false);
 	expect(await settle()).toBe(false);
 });
 

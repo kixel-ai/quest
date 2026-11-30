@@ -314,4 +314,22 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 			},
 		]),
 	});
+
+	// A PR edit after a ruleset pass lists its PRs needs a whole read of just that PR.
+	edit = undefined;
+	github.beforeRequest = (_, path) => {
+		if (!path.endsWith("/check-runs")) return false;
+		github.setPull(REPO, { number: 2, title: "Edited during a ruleset read" });
+		edit = object().changed({ pulls: [2] });
+		return true;
+	};
+	await deliver("repository_ruleset", { action: "edited", repository_ruleset: { id: 1 } });
+	await settle();
+	expect(edit).toBeDefined();
+	await edit;
+	const nextPass = github.log.length;
+	await settle();
+	const paths = github.log.slice(nextPass).map((call) => call.path);
+	expect(paths).toContain("/repos/moq-dev/example/pulls/2");
+	expect(paths.some((path) => /\/pulls\?.*state=open/.test(path))).toBe(false);
 });
