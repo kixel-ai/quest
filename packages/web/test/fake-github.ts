@@ -535,7 +535,12 @@ export class FakeGitHub {
 		});
 		const permission = (c: Context, repo: FakeRepo, login: string) => {
 			if (this.down !== null && c.req.path.includes(this.down)) return this.#outage(c);
-			const pushes = repo.writers === null || repo.writers.has(login);
+			// An outside collaborator's role decides, as their invitation says.
+			const invited = this.collaborators.get(login)?.get(repo.id);
+			const pushes =
+				invited !== undefined
+					? invited === "write" || invited === "maintain" || invited === "admin"
+					: repo.writers === null || repo.writers.has(login);
 			const permission = pushes && repo.maintainers.has(login) ? "admin" : pushes ? "write" : "read";
 			return c.json({ permission, user: { login, id: this.users.get(login) } });
 		};

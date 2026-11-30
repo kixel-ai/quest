@@ -378,10 +378,9 @@ function guard(
 					throw err;
 				}
 			}
-			return false;
 		}
-		// Not yet indexed, it may still be the installation's own and private, so only a public one is read. Whether it
-		// is public now decides what the asker may read, so it is never served from memory.
+		// Not yet indexed, or indexed but not the asker's, it may be private, so only a public one is read. Whether it is
+		// public now decides what the asker may read, so it is never served from memory.
 		const probe: GitHubReadDependencies = {
 			...reader,
 			fetch: (input, init) =>

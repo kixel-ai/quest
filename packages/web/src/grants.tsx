@@ -43,7 +43,10 @@ export interface From {
 export async function list(env: Env, person: number, from: From | null = null): Promise<Granted[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT r.id, r.owner, r.name, r.default_branch, g.level FROM repo_grants g JOIN repositories r ON r.id = g.repository_id
+		JOIN installations i ON i.id = r.installation_id AND i.account_id = g.account_id
 		WHERE g.github_id = ?1 AND (?2 IS NULL OR lower(r.owner || '/' || r.name) = lower(?2))
+			-- Not under an account they belong to, where a membership read that failed lists their own organization's.
+			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?1 AND m.account_id = g.account_id)
 		ORDER BY r.owner COLLATE NOCASE, r.name COLLATE NOCASE`,
 	)
 		.bind(person, from?.repository ?? null)

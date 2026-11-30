@@ -721,16 +721,21 @@ describe("outside collaborators", () => {
 			const head = await github.commit(id, github.repos.get(id)?.commit ?? null, { "fix.txt": "fixed\n" });
 			github.setPull(id, { number: 1, sha: head, body: body(head) });
 		}
-		const posted = async (role: Role, id: number) => {
-			const res = await post("/reviews", { runs: [reviewRun(github, id, 1)], outcomes: [] }, token(role));
+		const posted = async (role: Role, id: number, number = 1) => {
+			const res = await post("/reviews", { runs: [reviewRun(github, id, number)], outcomes: [] }, token(role));
 			expect(res.status, await res.clone().text()).toBe(200);
 			return viewsOf(id)
-				.prepare("SELECT writer FROM review_records WHERE sender = ?")
-				.bind(IDS[role])
+				.prepare("SELECT writer FROM review_records WHERE sender = ? AND number = ?")
+				.bind(IDS[role], number)
 				.first<number>("writer");
 		};
 		expect(await posted("reader", OPEN)).toBe(0);
 		expect(await posted("writer", CLOSED)).toBe(1);
+		// Promoted since their grants were last read: GitHub's answer now decides, not the cached read grant.
+		github.collaborators.get("reader")?.set(OPEN, "write");
+		const head = await github.commit(OPEN, github.repos.get(OPEN)?.commit ?? null, { "again.txt": "again\n" });
+		github.setPull(OPEN, { number: 4, sha: head, body: body(head) });
+		expect(await posted("reader", OPEN, 4)).toBe(1);
 	});
 
 	test("read a second repository they were invited to under another installation on their own token", async () => {
@@ -845,7 +850,7 @@ describe("outside collaborators", () => {
 		expect((await post("/rebuild", {}, token("writer"))).status).toBe(403);
 	});
 
-	test("post their own decisions where they work", async () => {
+	test("post their own decisions only where GitHub lets them push", async () => {
 		const decision = {
 			repository: "moq-dev/open",
 			number: 1,
@@ -871,7 +876,15 @@ describe("outside collaborators", () => {
 			disputes: [],
 			rulesVersion: "rules-1",
 		};
-		const res = await post("/decisions", { decisions: [decision] }, token("reader"));
+		// These weigh on relaxing merge gates, so a read grant posts none.
+		const read = await post("/decisions", { decisions: [decision] }, token("reader"));
+		expect(read.status, await read.clone().text()).toBe(200);
+		expect(await read.json()).toMatchObject({ decisions: 0 });
+		const res = await post(
+			"/decisions",
+			{ decisions: [{ ...decision, repository: "moq-dev/closed", session: "writer-s" }] },
+			token("writer"),
+		);
 		expect(res.status, await res.clone().text()).toBe(200);
 		expect(await res.json()).toMatchObject({ decisions: 1, refused: [] });
 		const elsewhere = await post(
@@ -1064,5 +1077,31 @@ describe("outside collaborators", () => {
 		} finally {
 			await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(added))).remove(added, 30);
 		}
+	});
+	test("keep their hosts signed in while their only repository's installation is reinstalled", async () => {
+		// The old installation goes first, so the repository leaves the index before the new one indexes it.
+		github.installations.delete(30);
+		await deliver("installation", { action: "deleted", installation: { id: 30 } });
+		const gap = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("writer")}` } });
+		expect(gap.status).toBe(200);
+		github.installations.set(33, { account: "moq-dev", repositories: new Set([OPEN, CLOSED]), suspended: false });
+		await deliver("installation", { action: "created", installation: { id: 33 } });
+		for (const id of [OPEN, CLOSED]) await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))));
+		expect((await ask("moq-dev/closed", token("writer"))).status).toBe(200);
+	});
+
+	test("read a public repository they were not invited to beside one they were", async () => {
+		const read = await post(
+			"/forge/held",
+			{
+				sources: {
+					upstream: { repository: { owner: "moq-dev", repo: "closed" } },
+					fork: { repository: { owner: "moq-dev", repo: "open" } },
+				},
+				branches: ["quest/m0/asks"],
+			},
+			token("writer"),
+		);
+		expect(read.status, await read.clone().text()).toBe(200);
 	});
 });

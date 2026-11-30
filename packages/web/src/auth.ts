@@ -310,7 +310,7 @@ export async function reread(
 		// A bearer needs one confirmed membership or grant, regardless of which other accounts could be read.
 		const eligible = await env.DB.prepare(
 			`SELECT 1 FROM org_memberships WHERE github_id = ?1 AND checked_at > ?2
-			UNION ALL SELECT 1 FROM repo_grants g JOIN repositories r ON r.id = g.repository_id
+			UNION ALL SELECT 1 FROM repo_grants g JOIN accounts a ON a.github_id = g.account_id
 				WHERE g.github_id = ?1 AND g.checked_at > ?2
 			LIMIT 1`,
 		)
@@ -328,6 +328,7 @@ export async function reread(
 			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = i.account_id
 				AND m.checked_at > ?3)
 			AND NOT EXISTS (SELECT 1 FROM repo_grants g WHERE g.github_id = ?2 AND g.repository_id = r.id
+				AND g.account_id = i.account_id
 				AND g.checked_at > ?3 AND g.level >= ?4 AND ?4 < ${Access.maintain})
 			AND NOT EXISTS (SELECT 1 FROM json_each(?5) answered WHERE answered.value = i.account_id)`,
 	)

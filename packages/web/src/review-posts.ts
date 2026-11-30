@@ -67,10 +67,12 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	}
 	let writers: number[];
 	try {
+		// Every repository it ran on, not only those its last read says it can push to: a collaborator promoted since
+		// is a writer now, as GitHub says.
 		writers = await pushAccess(
 			env,
 			sender,
-			found.filter((row) => row.level >= Access.write && ran.has(row.name)),
+			found.filter((row) => ran.has(row.name)),
 			now,
 		);
 	} catch (error) {

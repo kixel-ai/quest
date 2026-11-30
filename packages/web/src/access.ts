@@ -11,10 +11,13 @@ export const ADMIN = "admin";
 /** Whether person `?1` belongs to any allowed account, which every page but a collaborator's few asks. */
 export const ELIGIBLE = "EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ?1)";
 
-/** Whether the person `id` names is anyone this site serves: a member, or an outside collaborator on an indexed repository. */
+/**
+ * Whether the person `id` names is anyone this site serves: a member, or an outside collaborator GitHub lists a
+ * repository to under an allowed account, indexed yet or not, so an index gap such as a reinstall never signs them out.
+ */
 export function admits(id: string): string {
 	return `(EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${id}) OR EXISTS (SELECT 1 FROM repo_grants g
-		JOIN repositories r ON r.id = g.repository_id WHERE g.github_id = ${id}))`;
+		JOIN accounts a ON a.github_id = g.account_id WHERE g.github_id = ${id}))`;
 }
 
 /** {@link admits} for person `?1`. */
@@ -36,6 +39,6 @@ export function holds(level: Access): string {
  */
 export function granted(level: Access): string {
 	if (level === Access.maintain) return holds(level);
-	return `(${holds(level)} OR (r.id > 0 AND EXISTS (SELECT 1 FROM repo_grants g
-		WHERE g.github_id = ?1 AND g.repository_id = r.id AND g.level >= ${level})))`;
+	return `(${holds(level)} OR (r.id > 0 AND EXISTS (SELECT 1 FROM repo_grants g JOIN installations i ON i.account_id = g.account_id
+		WHERE g.github_id = ?1 AND g.repository_id = r.id AND i.id = r.installation_id AND g.level >= ${level})))`;
 }
