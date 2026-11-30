@@ -17,7 +17,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { GitHubDeadline, GitHubForge, type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-core/github";
 import { Access, holds } from "./access";
-import { reread, Unknown } from "./auth";
+import { doubted, reread, Unknown } from "./auth";
 import { base64url, fromBase64, sha256 } from "./crypto";
 import * as fanout from "./fanout";
 import type { Api } from "./github";
@@ -92,14 +92,18 @@ export async function info(
 	if (person === null) return { status: 401, error: REFUSED };
 	const login = person.login;
 	// A listing missing an account GitHub could not confirm yet would have `quest` drop that account's queued records
-	// as unserved, so it is asked again once the read is whole.
-	if (person.members_retry_at !== null && !(await reread(env, asker.githubId, now - 1, now))) throw new Unknown();
-	const { results: writable } = await env.DB.prepare(
-		`SELECT lower(r.owner || '/' || r.name) AS name FROM repositories r WHERE ${holds(Access.write)}
+	// as unserved, so it is asked again once that account answers. One still on record lists as it stands. Both are
+	// read in one batch, so a row a concurrent read removes is never missing from the listing alone.
+	if (person.members_retry_at !== null) await reread(env, asker.githubId, now - 1, now);
+	const [doubt, listing] = await env.DB.batch([
+		doubted(env, asker.githubId),
+		env.DB.prepare(
+			`SELECT lower(r.owner || '/' || r.name) AS name FROM repositories r WHERE ${holds(Access.write)}
 			ORDER BY name`,
-	)
-		.bind(asker.githubId)
-		.all<{ name: string }>();
+		).bind(asker.githubId),
+	]);
+	if ((doubt?.results.length ?? 0) > 0) throw new Unknown();
+	const writable = (listing?.results ?? []) as { name: string }[];
 	return { status: 200, info: { login, repositories: writable.map((row) => row.name) } };
 }
 

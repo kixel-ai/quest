@@ -18,6 +18,8 @@ export interface Read {
 	found: Membership[];
 	/** The accounts GitHub could not say, as a refused `Members: read` permission cannot, by id. */
 	failed: { accountId: number; error: unknown }[];
+	/** Every account with an installation that answered, member or not, by id. */
+	answered: number[];
 	/** The login GitHub gives the person's id now, which is not the one stored after a rename; null when not asked. */
 	login: string | null;
 }
@@ -82,19 +84,25 @@ export async function lookup(env: Env, user: { id: number; login: string }, now:
 		);
 		const found: Membership[] = [];
 		const failed: Read["failed"] = [];
+		const answered: number[] = [];
 		for (const [i, result] of settled.entries()) {
 			const accountId = results[i]?.github_id as number;
 			if (result.status === "rejected") failed.push({ accountId, error: result.reason });
-			else if (result.value !== null) found.push(result.value);
+			else {
+				// Not one without an installation, which was never asked, so one indexed later is in doubt until read.
+				if (results[i]?.installation != null) answered.push(accountId);
+				if (result.value !== null) found.push(result.value);
+			}
 		}
-		return { found, failed, login };
+		return { found, failed, answered, login };
 	});
 }
 
 /**
  * The statements recording what a read found: each account it answered for is made exactly what it said, confirmed now,
  * and an account it could not read keeps its row and when it was confirmed. Only once every account answered is the read
- * current; otherwise the next attempt waits until `retryAt`. An account no longer allowed holds no one.
+ * current; otherwise the next attempt waits until `retryAt`, and the accounts it did read are kept, tagged with `retryAt`, to
+ * say which stand in doubt meanwhile. An account no longer allowed holds no one.
  */
 export function record(env: Env, githubId: number, read: Read, now: number, retryAt: number): D1PreparedStatement[] {
 	const failed = JSON.stringify(read.failed.map((f) => f.accountId));
@@ -114,8 +122,16 @@ export function record(env: Env, githubId: number, read: Read, now: number, retr
 		env.DB.prepare(
 			`UPDATE people SET login = coalesce(?2, login),
 				members_at = CASE WHEN ?3 = 0 THEN ?4 ELSE members_at END,
-				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE ?5 END
+				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE ?5 END,
+				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE ?6 END
 			WHERE github_id = ?1`,
-		).bind(githubId, read.login, read.failed.length, now, retryAt),
+		).bind(
+			githubId,
+			read.login,
+			read.failed.length,
+			now,
+			retryAt,
+			JSON.stringify({ retry: retryAt, accounts: read.answered }),
+		),
 	];
 }

@@ -275,6 +275,23 @@ export async function reread(
 }
 
 /**
+ * The statement finding whether an allowed account may hold the person without a row saying so: one with an
+ * installation that their last membership read had no answer from, while a retry is pending, that they hold no row in.
+ * A row when so.
+ */
+export function doubted(env: Env, githubId: number): D1PreparedStatement {
+	return env.DB.prepare(
+		`SELECT 1 FROM people p JOIN accounts a
+		WHERE p.github_id = ?1 AND p.members_retry_at IS NOT NULL
+			AND EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
+			AND NOT (json_extract(p.members_answered, '$.retry') IS p.members_retry_at
+				AND a.github_id IN (SELECT value FROM json_each(p.members_answered, '$.accounts')))
+			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?1 AND m.account_id = a.github_id)
+		LIMIT 1`,
+	).bind(githubId);
+}
+
+/**
  * The statements recording that a read of the person's membership failed: it is tried again after {@link ACCESS_RETRY},
  * and a membership GitHub last confirmed more than {@link MEMBERSHIP_GRACE} ago ends.
  */

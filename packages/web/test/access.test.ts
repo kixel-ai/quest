@@ -541,6 +541,42 @@ test("an account GitHub cannot read holds up only what depends on it", async () 
 	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: other })).status).toBe(200);
 });
 
+test("an account GitHub cannot read lists as it stands while the person's membership of it is on record", async () => {
+	github.memberships.set("kixel-ai/other", "down");
+	const later = NOW + auth.ACCESS_AGE + 1;
+	vi.setSystemTime(later);
+	const res = await SELF.fetch(`${ORIGIN}/forge`, { headers: { authorization: `Bearer ${token("other")}` } });
+	expect(res.status).toBe(200);
+	expect(((await res.json()) as { repositories: string[] }).repositories).toEqual([NAMES[INTERNAL]]);
+	const doubted = async () => (await auth.doubted(env, IDS.other).first()) !== null;
+	expect(await doubted()).toBe(false);
+	// An account indexed since that read never answered for them.
+	await env.DB.batch([
+		env.DB.prepare("INSERT INTO accounts (github_id, login, added_at) VALUES (77, 'newcomer', 0)"),
+		env.DB.prepare("INSERT INTO installations (id, account, account_id, updated_at) VALUES (77, 'newcomer', 77, 0)"),
+	]);
+	expect(await doubted()).toBe(true);
+	await env.DB.prepare("DELETE FROM installations WHERE id = 77").run();
+	expect(await doubted()).toBe(false);
+	// Nor did one allowed then but installed since, which the read had no installation to ask.
+	github.memberships.set("kixel-ai/other", "down");
+	await auth.readable(env, IDS.other, later + auth.ACCESS_RETRY).catch(() => {});
+	await env.DB.prepare(
+		"INSERT INTO installations (id, account, account_id, updated_at) VALUES (77, 'newcomer', 77, 0)",
+	).run();
+	expect(await doubted()).toBe(true);
+	await env.DB.batch([
+		env.DB.prepare("DELETE FROM installations WHERE id = 77"),
+		env.DB.prepare("DELETE FROM accounts WHERE github_id = 77"),
+	]);
+	expect(await doubted()).toBe(false);
+	// A later read that fails whole leaves every account in doubt, so moq-dev's missing row holds the listing up.
+	await env.DB.batch(auth.lapse(env, IDS.other, later + 1));
+	expect(await doubted()).toBe(true);
+	const unsure = await SELF.fetch(`${ORIGIN}/forge`, { headers: { authorization: `Bearer ${token("other")}` } });
+	expect(unsure.status).toBe(503);
+});
+
 test("one installation that cannot mint a token does not stop another from naming the person", async () => {
 	github.nameFailures = 1;
 	const read = await members.lookup(env, { id: IDS.other, login: "other" }, NOW);
