@@ -18,7 +18,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Public API: change `foo` directly rather than adding `foo_with_x` or shims; let types make misuse unrepresentable (return handles over callbacks, take structs over 4+ args); use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
 - Audit code you read as you go: fix easy issues and stale docs/comments in the same PR and propose the rest as follow-ups.
-- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules, then follow `quest guide prompting`.
+- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules, then follow `quest guide prompting`, keeping each rule brief and generic.
 - In public repositories, never mention customers, partners, or prospects, or link private repos the maintainer doesn't own.
 
 ## Workspace

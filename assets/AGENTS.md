@@ -128,8 +128,8 @@ Follow this when writing or editing agent instructions (`AGENTS.md`, `CONTRIBUTI
 
 - Keep always-loaded files short; move situational context into nested `AGENTS.md`, path-scoped rules, context packs, or skills. State each rule once.
 - Ensure every harness loads the file (if a `CLAUDE.md` exists at or above cwd, import `@AGENTS.md` rather than asking in prose).
-- Steer away from real agent mistakes; don't document what code, docs, or CLI `--help` already show.
-- State goals, constraints, non-obvious boundaries, and observable outcomes; don't over-prescribe obvious steps. Separate settled decisions from recommendations and open questions.
+- Write each rule as a brief, generic principle, one line where possible: leave out the incident, tool, file, or example that prompted it, and widen an existing rule rather than add a case. Steer away from real agent mistakes; don't document what code, docs, or CLI `--help` already show.
+- State goals, constraints, non-obvious boundaries, and observable outcomes; leave steps vague when the right course is easy to infer. Separate settled decisions from recommendations and open questions.
 - Delegation briefs give task, context, user picks, scope, and expected result; don't restate repo or skill rules. Say when delegating pays instead of standing instructions to delegate.
 - Give each skill one job, a description opening with when it should and should not run, and key instructions first (for compaction survival).
 - Scope rules narrowly; write plainly without ALL CAPS; prefer "ask before X" over "never X" when exceptions exist; name routine pre-approved actions; move zero-exception rules into hooks or checks.

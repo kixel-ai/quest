@@ -17,7 +17,7 @@ Findings (high or medium) hold the head only for:
 - **Wrong direction**: patches a symptom of a design problem, will need replacing, or overbuilds what existing code, an upstream fix, or a deletion covers. Check recent `git log` on touched files: repeated patches mean the design is the finding.
 
 Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/double-failure cases, setups the project doesn't have, or challenges to settled quest Plan decisions). Notes never hold the head and need no answer; report only the ones that matter most, each once.
-For agent-instruction changes, a blocking bug is a rule an agent will misread or misapply (name the case); prefer deleting rules to adding them.
+For agent-instruction changes, a blocking bug is a rule an agent will misread or misapply (name the case), or incident-specific bloat that belongs in code, CLI help, or a brief generic principle; prefer deleting rules to adding them.
 
 ## Recommend
 
