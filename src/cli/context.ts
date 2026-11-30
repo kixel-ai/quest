@@ -167,7 +167,9 @@ function real(path: string): string | null {
 const YAML = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun.YAML;
 
 /** Split a rule file into its `paths:` globs and body, or say why its frontmatter is malformed. */
-export function parseRule(text: string): { paths: string[]; body: string } | { error: string } {
+export function parseRule(raw: string): { paths: string[]; body: string } | { error: string } {
+	// Some Windows editors start a file with a byte-order mark, which would hide its frontmatter.
+	const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
 	if (!/^---\r?\n/.test(text)) return { paths: [], body: text };
 	const match = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(text);
 	if (!match) return { error: "frontmatter has no closing `---` line" };
@@ -214,50 +216,42 @@ export function discoverRules(
 		{ top: join(home, ".agents", "rules"), native: false, repo: false },
 		...(root === null ? [] : [{ top: join(root, ".agents", "rules"), native: false, repo: true }]),
 	];
-	const seen = new Set<string>();
-	const rules: Rule[] = [];
-	// A checkout's rules reached through a link, which count only once git tracks them.
-	const linked: { index: number; target: string }[] = [];
+	// Every route to a rule file in discovery order, deduplicated only once the linked ones are vouched for.
+	type Found = { name: string; path: string; native: boolean } & (
+		{ target: string; linked: boolean } | { error: string; key: string }
+	);
+	const found: Found[] = [];
 	for (const { top, native, repo } of sources) {
 		const confine = repo ? checkout : null;
-		const failed = (path: string, error: unknown) => {
-			const name = relative(top, path).replace(/\.md$/, "").split(sep).join("/") || ".";
+		const name = (path: string) => relative(top, path).replace(/\.md$/, "").split(sep).join("/") || ".";
+		// `key` is where the entry resolves to as far as it can, so a mirror reports it once.
+		const failed = (path: string, key: string, error: unknown) => {
 			const message = error instanceof Error ? error.message : String(error);
-			rules.push({ name, path, real: path, native, error: `cannot read: ${message}` });
+			found.push({ name: name(path), path, native, key, error: `cannot read: ${message}` });
 		};
+		// Directories this walk entered, so a link back up ends instead of looping.
+		const visited = new Set<string>();
 		const walk = (dir: string, resolved: string, viaLink: boolean) => {
-			if (seen.has(resolved)) return;
-			seen.add(resolved);
+			if (visited.has(resolved)) return;
+			visited.add(resolved);
 			let names: string[];
 			try {
 				names = readdirSync(resolved).sort();
 			} catch (error) {
-				return failed(dir, error);
+				return failed(dir, resolved, error);
 			}
-			for (const name of names) {
-				const path = join(dir, name);
+			for (const entry of names) {
+				const path = join(dir, entry);
 				try {
 					const target = real(path);
-					if (target === null || seen.has(target) || (confine !== null && !inside(target, confine))) continue;
-					const link = viaLink || target !== join(resolved, name);
+					if (target === null || (confine !== null && !inside(target, confine))) continue;
+					const linked = viaLink || target !== join(resolved, entry);
 					const stat = statSync(target);
-					if (stat.isDirectory()) walk(path, target, link);
-					else if (stat.isFile() && name.endsWith(".md")) {
-						seen.add(target);
-						if (!native || withNative) {
-							const rule = relative(top, path).slice(0, -".md".length).split(sep).join("/");
-							if (confine !== null && link) linked.push({ index: rules.length, target });
-							rules.push({
-								name: rule,
-								path,
-								real: target,
-								native,
-								...parseRule(readFileSync(target, "utf8")),
-							});
-						}
-					}
+					if (stat.isDirectory()) walk(path, target, linked);
+					else if (stat.isFile() && entry.endsWith(".md"))
+						found.push({ name: name(path), path, native, target, linked: confine !== null && linked });
 				} catch (error) {
-					failed(path, error);
+					failed(path, join(resolved, entry), error);
 				}
 			}
 		};
@@ -267,17 +261,28 @@ export function discoverRules(
 			const lexical = confine === null ? resolved : join(confine, relative(root!, top));
 			if (statSync(resolved).isDirectory()) walk(top, resolved, resolved !== lexical);
 		} catch (error) {
-			failed(top, error);
+			failed(top, top, error);
 		}
 	}
-	if (checkout !== null && linked.length > 0) {
-		let tracked: Set<string> | string;
+	// A file some route reaches without a link needs no vouching; git vouches for the rest.
+	const direct = new Set(found.flatMap((route) => ("target" in route && !route.linked ? [route.target] : [])));
+	const unvouched = [
+		...new Set(
+			found.flatMap((route) =>
+				"target" in route && route.linked && !direct.has(route.target) ? [route.target] : [],
+			),
+		),
+	];
+	let tracked = new Set<string>();
+	let untrackable: string | null = null;
+	if (checkout !== null && unvouched.length > 0) {
 		try {
 			const listed = git(checkout, [
+				"--literal-pathspecs",
 				"ls-files",
 				"-z",
 				"--",
-				...linked.map(({ target }) => relative(checkout, target)),
+				...unvouched.map((target) => relative(checkout, target)),
 			]);
 			tracked = new Set(
 				listed
@@ -286,13 +291,42 @@ export function discoverRules(
 					.map((path) => join(checkout, path)),
 			);
 		} catch (error) {
-			tracked = `links to a file git cannot check: ${error instanceof Error ? error.message : String(error)}`;
+			untrackable = `links to a file git cannot check: ${error instanceof Error ? error.message : String(error)}`;
 		}
-		for (const { index, target } of linked) {
-			const { name, path, real, native } = rules[index]!;
-			if (typeof tracked === "string") rules[index] = { name, path, real, native, error: tracked };
-			else if (!tracked.has(target))
-				rules[index] = { name, path, real, native, error: "links to a file git does not track" };
+	}
+	const seen = new Set<string>();
+	const rules: Rule[] = [];
+	for (const route of found) {
+		const include = !route.native || withNative;
+		const { name, path, native } = route;
+		if ("error" in route) {
+			if (seen.has(route.key)) continue;
+			seen.add(route.key);
+			if (include) rules.push({ name, path, real: path, native, error: route.error });
+			continue;
+		}
+		const { target } = route;
+		if (route.linked && !direct.has(target) && !tracked.has(target)) {
+			if (seen.has(target)) continue;
+			seen.add(target);
+			if (include)
+				rules.push({
+					name,
+					path,
+					real: path,
+					native,
+					error: untrackable ?? "links to a file git does not track",
+				});
+			continue;
+		}
+		if (seen.has(target)) continue;
+		seen.add(target);
+		if (!include) continue;
+		try {
+			rules.push({ name, path, real: target, native, ...parseRule(readFileSync(target, "utf8")) });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			rules.push({ name, path, real: target, native, error: `cannot read: ${message}` });
 		}
 	}
 	return rules;

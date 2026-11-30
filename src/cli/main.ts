@@ -136,7 +136,7 @@ import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
 import { KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
-import { CONTEXT_PACKS, contextPacks, discoverRules, ruleBodies } from "./context";
+import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
@@ -2606,7 +2606,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--list", "List available topic packs and rule files")
 		.action((names: string[], options: { list?: boolean }) => {
 			if (options.list && names.length > 0) throw new UsageError("--list takes no names");
-			const rules = discoverRules(questRoot(resolve(root())));
+			// A bundled pack needs no rule files, so only a listing or a `rule:` name walks them.
+			const wantsRules = options.list || names.length === 0 || names.some((name) => name.startsWith("rule:"));
+			const rules = wantsRules ? discoverRules(questRoot(resolve(root()))) : [];
 			if (options.list) {
 				for (const pack of CONTEXT_PACKS) print(`${pack.name} - ${pack.description}`);
 				for (const rule of rules) {
@@ -2639,18 +2641,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						throw new UsageError(
 							`no rule named ${name} (have: ${rules.map((rule) => `rule:${rule.name}`).join(", ") || "none"})`,
 						);
-					for (const rule of matches) {
-						if ("error" in rule) throw new UsageError(`${rule.path}: ${rule.error}`);
-						named.add(rule);
-					}
+					// A namesake that cannot be read still leaves the readable ones to print.
+					const readable = matches.filter((rule) => "body" in rule);
+					if (readable.length === 0)
+						throw new UsageError(
+							matches.map((rule) => `${rule.path}: ${"error" in rule ? rule.error : ""}`).join("\n"),
+						);
+					for (const rule of readable) named.add(rule);
 					continue;
 				}
-				const pack = CONTEXT_PACKS.find((p) => p.name === name.trim().toLowerCase());
-				if (!pack)
+				try {
+					packs.add(contextPack(name).name);
+				} catch (error) {
 					throw new UsageError(
-						`no context pack named ${name} (have: ${CONTEXT_PACKS.map((p) => p.name).join(", ")}; rule files take \`rule:<name>\`)`,
+						`${error instanceof Error ? error.message : String(error)}; rule files take \`rule:<name>\``,
 					);
-				packs.add(pack.name);
+				}
 			}
 			const parts = [
 				...(packs.size > 0 ? [contextPacks([...packs])] : []),

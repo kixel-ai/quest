@@ -717,9 +717,20 @@ test("rule discovery counts a linked copy once and keeps the repository's to tra
 	const other = join(checkout(`${REFERENCE_LINE}\n`), "..", "..");
 	plant({ [join(other, ".claude", "rules")]: `-> ${join(outside, "rules")}` });
 	expect(discoverRules(other, { HOME: tempDir() })).toEqual([]);
-	// An unreadable rule never fails a hook: the start context counts it.
+	// Claude Code handles its own rule files, so their read errors go unreported there.
 	const { start } = ruled();
 	expect(start(false)).toBe(CONTEXT);
+	// A reverse mirror, `.claude/rules -> ../.agents/rules`, still loads a rule git does not track yet,
+	// since `.agents/rules` reaches it without a link; Claude Code reaches it first, so it stays its own.
+	const reverse = join(checkout(`${REFERENCE_LINE}\n`), "..", "..");
+	plant({
+		[join(reverse, ".agents", "rules", "new.md")]: "# New\n",
+		[join(reverse, ".claude", "rules")]: "-> ../.agents/rules",
+	});
+	git(reverse, ["init", "-q"]);
+	expect(discoverRules(reverse, { HOME: tempDir() }).map((rule) => [rule.name, rule.native, "body" in rule])).toEqual(
+		[["new", true, true]],
+	);
 });
 
 test("rule frontmatter takes standard paths globs and reports what it cannot read", () => {
@@ -732,6 +743,7 @@ test("rule frontmatter takes standard paths globs and reports what it cannot rea
 	expect(parseRule("---\npaths: [1]\n---\n")).toEqual({ error: "`paths` is not a glob or a list of globs" });
 	expect(parseRule("---\n- a\n---\n")).toEqual({ error: "frontmatter is not a YAML mapping" });
 	expect(parseRule("---\npaths: a\n")).toEqual({ error: "frontmatter has no closing `---` line" });
+	expect(parseRule("\uFEFF---\npaths: a\n---\nbody")).toEqual({ paths: ["a"], body: "body" });
 	// A malformed rule file is counted at session start and skipped, never failing the hook.
 	const { home, start, patch } = ruled();
 	plant({ [join(home, ".agents", "rules", "bad.md")]: "---\npaths: [\n---\n# Bad\n" });
@@ -789,6 +801,9 @@ test("quest context lists the rule files and prints one as rule:<name>, apart fr
 	expect(run("--root", root, "context").stdout).toEndWith(
 		"\nRules for every task here, which `quest context <name>` prints unless your harness loads them: rule:always.\n",
 	);
+	// A readable namesake prints even when another of the name cannot be read.
+	plant({ [join(root, ".claude", "rules", "always.md")]: "---\npaths: [\n" });
+	expect(run("--root", root, "context", "rule:always").stdout).toBe("# User always\n");
 	const bad = run("--root", root, "context", "rule:bad");
 	expect(bad.code).toBe(2);
 	expect(bad.stderr).toContain("frontmatter has no closing");
