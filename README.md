@@ -2972,8 +2972,8 @@ refuses it too.
 `start --size <size>` records what the session was routed for, which its record
 carries to Kixel Quest: the size whose list ranked the entry (`quest unblocked
 --json`'s `size`), the entry, `--arm` and `--cohort` when it runs a writer A/B
-arm, and each entry an earlier routed start in the same worktree fell past
-because its CLI was missing or its session was logged out or at its usage limit,
+arm, and each entry an earlier routed start of that size in the same worktree,
+on the branch it has checked out now, fell past because its CLI was missing or its session was logged out or at its usage limit,
 those that fell ahead of the entry when it fell itself before. A turn in the
 worktree that finishes, a resume included, clears that list. `quest review`
 records the same for each reviewer seat it opens a session for, naming the

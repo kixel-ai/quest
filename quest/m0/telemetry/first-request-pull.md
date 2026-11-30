@@ -6,6 +6,8 @@ Each session's record names the repository and the branch or PR it works toward 
 
 ## Plan
 
+Decided 2026-11-30 (maintainer, /quest-run): keep this quest.
+
 Split out of [sessions](/quest/m0/telemetry/sessions.md), whose PR made records carry routing and left this part of its Goal undone. Today a record's repository comes from resolving the session's checkout when the record is built, and its PR from the branch its transcript names, so a deleted worktree drops the session from `quest usage`'s repository totals.
 
 - Keep what the session starts in (its checkout's base repository, branch, and quest) beside its routing in the state `packages/cli/src/routing.ts` keeps, written by a session-start hook, and read it in `buildRecords` before resolving the checkout.

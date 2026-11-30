@@ -552,13 +552,24 @@ const passedPath = (deps: AgentDependencies, worktree: string) =>
 
 type Passed = Routing["passed"][number];
 
+/** The branch `worktree` has checked out, or null when its HEAD is detached. */
+function branchOf(worktree: string): string | null {
+	try {
+		return git(worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+	} catch {
+		return null;
+	}
+}
+
 /**
- * The entries routed starts of `size` in `worktree` fell past, or none: a start ranked for another size, as a quest
- * dispatched again after a decision opened, follows another ranking, so it starts afresh.
+ * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
+ * size, as a quest dispatched again after a decision opened, follows another ranking, and a start on another branch,
+ * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
+ * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
  */
 function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
-	const kept = load<{ size: Level; passed: Passed[] }>(passedPath(deps, worktree));
-	return kept?.size === size ? kept.passed : [];
+	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
 }
 
 /** Record that a routed start in `worktree` fell past its entry, for `reason`. */
@@ -572,7 +583,7 @@ function passOver(launch: Launch, worktree: string, deps: AgentDependencies, rea
 	const kept =
 		at === -1 ? [...fell, { ...entry, reason }] : fell.map((each, i) => (i === at ? { ...entry, reason } : each));
 	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), { recursive: true, mode: 0o700 });
-	save(path, { size: launch.routing.size, passed: kept });
+	save(path, { size: launch.routing.size, branch: branchOf(worktree), passed: kept });
 }
 
 const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>

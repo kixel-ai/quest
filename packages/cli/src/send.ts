@@ -34,7 +34,7 @@ import {
 	sessionAnswers,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
-import { baseRepository } from "./claims";
+import { baseRepository, destination } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
@@ -372,7 +372,10 @@ function writeBeat(env: NodeJS.ProcessEnv, beat: Beat): void {
 	renameSync(`${path}.new`, path);
 }
 
-/** Where the repository a group was last found served under is kept, so its stops are named while it backs off. */
+/**
+ * Where the repository a group was last found served under is kept, so its stops are named while it backs off; only a
+ * group whose destination cannot change has one, since a fork's may move to its upstream before its backoff ends.
+ */
 const servedPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "served", digest(id));
 
 function writeServed(env: NodeJS.ProcessEnv, id: string, repository: string): void {
@@ -542,7 +545,8 @@ async function sendTo(
 		groups.set(id, [...(groups.get(id) ?? []), q]);
 	}
 	// A group backing off sits the pass out, so it neither reruns token-max nor widens the others' window. Its stops
-	// are still named for the next heartbeat under the repository last found served for it.
+	// are still named for the next heartbeat under the repository last found served for it, if that cannot change;
+	// a fork's wait for its next attempt, which finds where they go.
 	for (const id of [...groups.keys()])
 		if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) {
 			const served = readServed(deps.env, id);
@@ -585,12 +589,12 @@ async function sendTo(
 			const [owner, repo] = origin.split("/") as [string, string];
 			// A review recorded on a fork's own PR is sent on that fork, where its PR opened.
 			const fork = reviewed?.base?.split("/") as [string, string] | undefined;
-			const repository = fork
-				? { owner: fork[0], repo: fork[1] }
-				: await baseRepository(client, { owner, repo }, prefix);
+			const { repository, fixed } = fork
+				? { repository: { owner: fork[0], repo: fork[1] }, fixed: true }
+				: await destination(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
 				bases.set(id, repository);
-				writeServed(deps.env, id, key(repository));
+				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
 				// record, so a host whose records stop reaching the store still names what it saw end.
 				noteGroup(deps.env, url, group, key(repository));

@@ -556,8 +556,15 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
 	queue(stopped(root), env);
 	const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
-	const github = pass.deps.github;
-	pass.deps.github = () => ({
+	forkOfAcme(pass.deps);
+	const [sent] = await sendPass(pass.deps);
+	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
+});
+
+/** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub. */
+function forkOfAcme(deps: SendDependencies): void {
+	const github = deps.github;
+	deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
@@ -577,8 +584,33 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
-	const [sent] = await sendPass(pass.deps);
-	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
+}
+
+test("a fork's stops are named once its next attempt finds where they go, not while it backs off", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	queue(stopped(root), env);
+	let status = 500;
+	const pass = sender(env, () => status, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
+	forkOfAcme(pass.deps);
+	await expect(sendPass(pass.deps)).rejects.toThrow("answered 500");
+	// S2 stops while the fork backs off, when where its records go may still move between the fork and its upstream.
+	queue({ ...stopped(root), session: "s2" }, env);
+	expect(await sendPass(pass.deps)).toEqual([]);
+	expect(await heartbeat(pass.deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
+	expect(pass.beats.at(-1)!.body.ended.map((e) => e.session)).toEqual(["s1"]);
+	// Its next attempt finds the repository and names S2, with S1 again, which Kixel Quest keeps once.
+	status = 200;
+	pass.clock.now += HEARTBEAT_INTERVAL;
+	await sendPass(pass.deps);
+	await heartbeat(pass.deps);
+	expect(
+		pass.beats
+			.at(-1)!
+			.body.ended.map((e) => `${e.repository} ${e.session}`)
+			.sort(),
+	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
 test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {

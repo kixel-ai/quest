@@ -1091,5 +1091,9 @@ posix(
 		const larger = await turn("agent", "start", "--size", "L", ...entry("g"), s.worktree, "go");
 		expect(routed(larger.stdout)?.passed).toEqual([]);
 		expect(routed((await start("h")).stdout)?.passed).toEqual([]);
+		// H fell on this branch; another quest's branch in the same checkout is another dispatch, so it starts afresh.
+		execFileSync("git", ["-C", s.worktree, "switch", "--quiet", "-c", "quest/other"]);
+		stubEnv("FAKE_MODE", "");
+		expect(routed((await start("i")).stdout)?.passed).toEqual([]);
 	},
 );
