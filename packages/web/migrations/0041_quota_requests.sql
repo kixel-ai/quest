@@ -1,2 +1,8 @@
--- Quest's own request attempts in the UTC clock hour preceding the sample. Older senders leave this unknown.
-ALTER TABLE github_samples ADD COLUMN requests INTEGER;
+-- Quest's direct GitHub requests on a host, bucketed by the UTC hour they occurred.
+CREATE TABLE github_request_counts (
+	github_id INTEGER NOT NULL,
+	host TEXT NOT NULL,
+	hour INTEGER NOT NULL,
+	requests INTEGER NOT NULL,
+	PRIMARY KEY (github_id, host, hour)
+);

@@ -217,7 +217,6 @@ export {
 } from "./reviews";
 export {
 	QUOTA_AGE,
-	QUOTA_REQUEST_HEADER,
 	QUOTA_REQUEST_LIMIT,
 	QUOTA_RESOURCES,
 	type QuotaResource,

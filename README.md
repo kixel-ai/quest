@@ -2803,14 +2803,14 @@ agent on macOS running `quest records sender` with the current `PATH`, and
 removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
-The sender posts GitHub account quota and this host's Quest requests to Kixel
-Quest's `/quota` once per UTC clock hour. The body `{host, at, samples}` contains
-the `core` and `graphql` account limits reported by `GET /rate_limit`.
-`X-Quest-GitHub-Requests` carries the number of direct API attempts Quest
-recorded on the host in the preceding UTC hour, including retries and conditional
-requests. The quota probe uses no quota and is outside the count, as are Git
-operations, external tools, and requests served by Kixel Quest. Each sample is queued
-under `$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
+The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
+carries `{host, at, samples}` with the `core` and `graphql` account limits from
+`GET /rate_limit`. A separate `PUT` carries `{host, at, samples: [], requests}`
+with the preceding UTC hour's direct API attempts from Quest's account client,
+including retries and conditional requests. The quota probe, Git operations,
+external tools, requests served by Kixel Quest, and the land daemon's App client
+are outside the count. Each upload is queued independently under
+`$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
 an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 

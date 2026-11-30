@@ -1,4 +1,4 @@
-import { QUOTA_REQUEST_HEADER, QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
+import { QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -97,7 +97,8 @@ app.post(
 );
 
 // The sender's GitHub account headroom and hourly Quest request count, with a token from `quest login`.
-app.post(
+app.on(
+	["POST", "PUT"],
 	"/quota",
 	bodyLimit({ maxSize: 4 * 1024, onError: (c) => c.json({ error: "Over 4 KB: send one sample a resource." }, 413) }),
 	async (c) => {
@@ -107,13 +108,7 @@ app.post(
 		} catch {
 			return c.json({ error: "Not UTF-8." }, 400);
 		}
-		const outcome = await quota.store(
-			c.env,
-			c.req.header("Authorization"),
-			body,
-			Date.now(),
-			c.req.header(QUOTA_REQUEST_HEADER),
-		);
+		const outcome = await quota.store(c.env, c.req.header("Authorization"), body, Date.now());
 		if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
 		return c.json({ samples: outcome.samples });
 	},
@@ -685,11 +680,11 @@ app.get("/factory/quota", person, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const days = factory.parseSpan(c.req.query("days"));
 	const page = pageOf(c.req.query("page"));
-	const resource = QUOTA_RESOURCES.find((r) => r === c.req.query("resource"));
+	const requested = c.req.query("resource");
+	const resource = requested === "requests" ? requested : QUOTA_RESOURCES.find((r) => r === requested);
 	if (visitor(c).admin !== true || days === null || page === null || resource === undefined) return c.notFound();
 	const quotas = await quota.series(c.env, Date.now(), days);
-	if (page > 0 && page * quota.SHOWN >= quotas.series.filter((s) => s.resource === resource).length)
-		return c.notFound();
+	if (page > 0 && page >= quota.quotaPages(quotas, resource)) return c.notFound();
 	return c.html(
 		<Page c={c} title="GitHub quota">
 			<quota.QuotaPage {...quotas} resource={resource} page={page} />

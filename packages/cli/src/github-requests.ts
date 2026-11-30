@@ -1,4 +1,14 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { QUOTA_AGE, QUOTA_REQUEST_LIMIT } from "@kixel-ai/quest-core/core";
@@ -7,6 +17,23 @@ export const REQUEST_HOUR = 3_600_000;
 
 const directory = (env: NodeJS.ProcessEnv) =>
 	join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "quest", "github-requests");
+
+function observe(dir: string, at: number): number {
+	const marker = join(dir, "started");
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	if (!existsSync(marker)) {
+		const staged = join(dir, `started.${process.pid}.new`);
+		writeFileSync(staged, String(at), { mode: 0o600 });
+		try {
+			linkSync(staged, marker);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		} finally {
+			rmSync(staged, { force: true });
+		}
+	}
+	return Number.parseInt(readFileSync(marker, "utf8"));
+}
 
 /** Count API attempts at the transport boundary, where retries and conditional requests each reach GitHub. */
 export function countGitHubRequests(
@@ -20,10 +47,11 @@ export function countGitHubRequests(
 	let warned = false;
 	return ((input, init) => {
 		try {
-			const hour = Math.floor(now() / REQUEST_HOUR);
+			const at = now();
+			const hour = Math.floor(at / REQUEST_HOUR);
 			const path = join(dir, String(hour));
 			if (lastHour !== hour) {
-				mkdirSync(dir, { recursive: true, mode: 0o700 });
+				observe(dir, at);
 				if (!existsSync(path)) {
 					for (const name of readdirSync(dir)) {
 						if (/^\d+$/.test(name) && Number(name) < hour - QUOTA_AGE / REQUEST_HOUR)
@@ -44,8 +72,10 @@ export function countGitHubRequests(
 }
 
 /** Read the completed clock hour before the sample time in epoch milliseconds. */
-export function previousGitHubRequests(env: NodeJS.ProcessEnv, at: number): number {
+export function previousGitHubRequests(env: NodeJS.ProcessEnv, at: number): number | undefined {
+	const dir = directory(env);
 	const hour = Math.floor(at / REQUEST_HOUR) - 1;
-	const bytes = statSync(join(directory(env), String(hour)), { throwIfNoEntry: false })?.size ?? 0;
+	if (!(observe(dir, at) <= hour * REQUEST_HOUR)) return undefined;
+	const bytes = statSync(join(dir, String(hour)), { throwIfNoEntry: false })?.size ?? 0;
 	return Math.min(bytes, QUOTA_REQUEST_LIMIT);
 }

@@ -25,34 +25,33 @@ export type Outcome = { status: 200; samples: number } | { status: 400 | 401; er
  * the sample's `at`, which a later sample in the hour updates, so a host's rows are bounded by time, never by what it
  * sends.
  */
-export async function store(
-	env: Env,
-	authorization: string | undefined,
-	body: string,
-	now: number,
-	requestHeader?: string,
-): Promise<Outcome> {
+export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
 	const sender = await bearer(env, authorization, now);
 	if (sender === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	let upload: QuotaUpload;
 	try {
-		upload = parseQuota(JSON.parse(body), now, requestHeader);
+		upload = parseQuota(JSON.parse(body), now);
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
 	const hour = Math.floor((upload.at * 1000) / HOUR);
-	await env.DB.batch(
-		upload.samples.map((s) =>
-			env.DB.prepare(
-				`INSERT INTO github_samples (github_id, host, resource, hour, reset, quota, used, requests)
-				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+	const writes = upload.samples.map((s) =>
+		env.DB.prepare(
+			`INSERT INTO github_samples (github_id, host, resource, hour, reset, quota, used)
+				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
 				ON CONFLICT (github_id, host, resource, hour) DO UPDATE SET
 					used = CASE WHEN ?7 * quota > used * ?6 THEN ?7 ELSE used END,
-					quota = CASE WHEN ?7 * quota > used * ?6 THEN ?6 ELSE quota END, reset = max(reset, ?5),
-					requests = coalesce(max(requests, ?8), requests, ?8)`,
-			).bind(sender.githubId, upload.host, s.resource, hour, s.reset, s.limit, s.used, upload.requests ?? null),
-		),
+					quota = CASE WHEN ?7 * quota > used * ?6 THEN ?6 ELSE quota END, reset = max(reset, ?5)`,
+		).bind(sender.githubId, upload.host, s.resource, hour, s.reset, s.limit, s.used),
 	);
+	if (upload.requests !== undefined)
+		writes.push(
+			env.DB.prepare(
+				`INSERT INTO github_request_counts (github_id, host, hour, requests) VALUES (?1, ?2, ?3, ?4)
+			ON CONFLICT (github_id, host, hour) DO UPDATE SET requests = max(requests, ?4)`,
+			).bind(sender.githubId, sender.label, hour - 1, upload.requests),
+		);
+	await env.DB.batch(writes);
 	return { status: 200, samples: upload.samples.length };
 }
 
@@ -62,8 +61,6 @@ export interface Point {
 	at: number;
 	used: number;
 	quota: number;
-	/** Quest requests recorded on the host in the preceding UTC hour, if supplied. */
-	requests: number | null;
 }
 
 /** One limit's history on one token, oldest first. */
@@ -81,6 +78,7 @@ export interface Series {
 /** The series of the last `days`, no more than is kept, and the span they are drawn between. */
 export interface Quotas {
 	series: Series[];
+	requests: { subject: string; points: { at: number; requests: number }[] }[];
 	days: number;
 	since: number;
 	until: number;
@@ -91,17 +89,16 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 	const since = now - Math.min(days * 24 * HOUR, RETENTION);
 	// An hour past now holds every window and clock hour that began by now, whole.
 	const until = now + HOUR;
-	const [windows, samples] = await env.DB.batch<{
+	const [windows, samples, counts] = await env.DB.batch<{
 		subject: string;
-		resource: QuotaResource;
+		resource: QuotaResource | null;
 		at: number;
 		quota: number;
 		used: number;
-		requests: number | null;
 	}>([
 		// A window resets an hour after it began.
 		env.DB.prepare(
-			`SELECT i.account AS subject, w.resource, (w.reset - 3600) * 1000 AS at, w.quota, w.used, NULL AS requests FROM (
+			`SELECT i.account AS subject, w.resource, (w.reset - 3600) * 1000 AS at, w.quota, w.used FROM (
 				SELECT 'core' AS resource, installation_id, reset, quota, used FROM github_windows
 				UNION ALL SELECT 'graphql', installation_id, reset, quota, used FROM github_graphql_windows) w
 			JOIN installations i ON i.id = w.installation_id
@@ -109,20 +106,27 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 		).bind(since),
 		env.DB.prepare(
 			`SELECT COALESCE(p.login, '#' || s.github_id) || ' on ' || s.host AS subject, s.resource, s.hour * ${HOUR} AS at,
-				s.quota, s.used, s.requests
+				s.quota, s.used
 			FROM github_samples s LEFT JOIN people p ON p.github_id = s.github_id
 			WHERE s.hour * ${HOUR} >= ?1 ORDER BY s.hour`,
 		).bind(since),
+		env.DB.prepare(
+			`SELECT COALESCE(p.login, '#' || r.github_id) || ' on ' || r.host AS subject,
+				NULL AS resource, r.hour * ${HOUR} AS at, 0 AS quota, r.requests AS used
+			FROM github_request_counts r LEFT JOIN people p ON p.github_id = r.github_id
+			WHERE r.hour >= ?1 ORDER BY subject, r.hour DESC`,
+		).bind(Math.ceil(since / HOUR)),
 	]);
 	const kept = new Map<string, Omit<Series, "latest">>();
 	for (const [kind, rows] of [
 		["installation", windows?.results ?? []],
 		["person", samples?.results ?? []],
 	] as const)
-		for (const { subject, resource, at, quota, used, requests } of rows) {
+		for (const { subject, resource, at, quota, used } of rows) {
+			if (resource === null) continue;
 			const key = `${kind}\0${subject}\0${resource}`;
 			const one = kept.get(key) ?? { subject, kind, resource, points: [] };
-			one.points.push({ at, used, quota, requests });
+			one.points.push({ at, used, quota });
 			kept.set(key, one);
 		}
 	// Windows of one installation may overlap, some responses reporting one with nothing used beside the busy one: an hour
@@ -148,7 +152,13 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 			Number(a.kind === "person") - Number(b.kind === "person") ||
 			a.subject.localeCompare(b.subject),
 	);
-	return { series: ranked, days, since, until };
+	const requests = new Map<string, Quotas["requests"][number]>();
+	for (const { subject, at, used } of counts?.results ?? []) {
+		const host = requests.get(subject) ?? { subject, points: [] };
+		host.points.push({ at, requests: used });
+		requests.set(subject, host);
+	}
+	return { series: ranked, requests: [...requests.values()], days, since, until };
 }
 
 // The factory page's GitHub quota: each token's use of REST `core` and GraphQL an hour, drawn against its limit, so a
@@ -167,6 +177,14 @@ const NEAR = 0.9;
 export const SHOWN = 6;
 
 const NAMES: Record<QuotaResource, string> = { core: "REST (core)", graphql: "GraphQL" };
+type QuotaView = QuotaResource | "requests";
+
+/** How many pages of series this quota view has. */
+export function quotaPages(quotas: Quotas, resource: QuotaView): number {
+	const count =
+		resource === "requests" ? quotas.requests.length : quotas.series.filter((s) => s.resource === resource).length;
+	return Math.ceil(count / SHOWN);
+}
 
 /** An amount as said: `1.2k` from a thousand. */
 const say = (n: number) => (n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n));
@@ -240,9 +258,7 @@ function Plot(props: { series: Series; since: number; until: number }) {
 						d={`M${x(p.at).toFixed(1)} ${TOP}h${(wide[i] ?? width).toFixed(1)}v${plotH}h-${(wide[i] ?? width).toFixed(1)}z`}
 						class="opacity-0 hover:opacity-10"
 					>
-						<title>{`${shortTime(p.at)}\n${p.used} of ${p.quota} used (${Math.round((p.used / p.quota) * 100)}%)${
-							p.requests === null ? "" : `\n${p.requests} Quest requests in the preceding hour`
-						}`}</title>
+						<title>{`${shortTime(p.at)}\n${p.used} of ${p.quota} used (${Math.round((p.used / p.quota) * 100)}%)`}</title>
 					</path>
 				))}
 			</g>
@@ -262,7 +278,6 @@ function Figure(props: { series: Series; since: number; until: number; table: bo
 				<span class="font-normal text-muted">
 					{series.kind === "installation" ? "App installation" : "GitHub account"}, latest {shortTime(last.at)}:{" "}
 					{say(last.used)} of {say(last.quota)}; peak {Math.round((peak.used / peak.quota) * 100)}%
-					{last.requests !== null && ` · ${last.requests} Quest requests in the preceding hour`}
 				</span>
 			</figcaption>
 			<Plot series={series} since={props.since} until={props.until} />
@@ -275,7 +290,6 @@ function Figure(props: { series: Series; since: number; until: number; table: bo
 								<th>{series.kind === "installation" ? "Window start (UTC)" : "Sample hour (UTC)"}</th>
 								<th>Used</th>
 								<th>Limit</th>
-								{series.kind === "person" && <th>Quest requests in preceding hour</th>}
 							</tr>
 						</thead>
 						<tbody class="tabular-nums">
@@ -284,7 +298,6 @@ function Figure(props: { series: Series; since: number; until: number; table: bo
 									<td class="whitespace-nowrap">{shortTime(p.at)}</td>
 									<td>{p.used}</td>
 									<td>{p.quota}</td>
-									{series.kind === "person" && <td>{p.requests ?? "Unknown"}</td>}
 								</tr>
 							))}
 						</tbody>
@@ -295,6 +308,31 @@ function Figure(props: { series: Series; since: number; until: number; table: bo
 	);
 }
 
+function RequestTable(props: { hosts: Quotas["requests"]; latest: boolean }) {
+	return (
+		<Table>
+			<thead>
+				<tr>
+					<th>Host</th>
+					<th>Hour start (UTC)</th>
+					<th>Requests</th>
+				</tr>
+			</thead>
+			<tbody class="tabular-nums">
+				{props.hosts.flatMap((host) =>
+					(props.latest ? host.points.slice(0, 1) : host.points).map((point) => (
+						<tr>
+							<td>{host.subject}</td>
+							<td>{shortTime(point.at)}</td>
+							<td>{point.requests}</td>
+						</tr>
+					)),
+				)}
+			</tbody>
+		</Table>
+	);
+}
+
 /** The quota section: a chart for each resource's first {@link SHOWN} series, those nearest their limits first. */
 export function QuotaSection(props: Quotas) {
 	return (
@@ -302,8 +340,7 @@ export function QuotaSection(props: Quotas) {
 			<h3>GitHub quota</h3>
 			<p class="meta">
 				Bars show hourly GitHub quota use for each App installation or sampled account. The dashed line marks the limit,
-				and bars at {NEAR * 100}% or more are red. Each host can also report its total Quest requests in the preceding
-				UTC hour across REST and GraphQL.
+				and bars at {NEAR * 100}% or more are red.
 			</p>
 			{QUOTA_RESOURCES.map((resource) => {
 				const shown = props.series.filter((s) => s.resource === resource);
@@ -329,29 +366,47 @@ export function QuotaSection(props: Quotas) {
 					</>
 				);
 			})}
+			<h4>Quest requests by host</h4>
+			<p class="meta">Direct GitHub API attempts across REST and GraphQL on each host.</p>
+			{props.requests.length === 0 ? (
+				<p class="text-muted">Nothing recorded in the span.</p>
+			) : (
+				<>
+					<RequestTable hosts={props.requests.slice(0, SHOWN)} latest={true} />
+					<p class="meta">
+						<a href={`/factory/quota?resource=requests&days=${props.days}`}>Hourly request counts by host</a>
+					</p>
+				</>
+			)}
 		</section>
 	);
 }
 
 /** One resource's series, {@link SHOWN} a page, each with its numbers. */
-export function QuotaPage(props: Quotas & { resource: QuotaResource; page: number }) {
+export function QuotaPage(props: Quotas & { resource: QuotaView; page: number }) {
 	const shown = props.series.filter((s) => s.resource === props.resource);
+	const from = props.page * SHOWN;
+	const to = from + SHOWN;
 	return (
 		<section>
-			<h2>GitHub quota: {NAMES[props.resource]}</h2>
+			<h2>{props.resource === "requests" ? "Quest requests by host" : `GitHub quota: ${NAMES[props.resource]}`}</h2>
 			<p class="meta">
 				<a href={`/factory?days=${props.days}#quota`}>Back to the factory</a>
 			</p>
-			<div class="grid gap-6 lg:grid-cols-2">
-				{shown.slice(props.page * SHOWN, (props.page + 1) * SHOWN).map((series) => (
-					<Figure series={series} since={props.since} until={props.until} table={true} />
-				))}
-			</div>
+			{props.resource === "requests" ? (
+				<RequestTable hosts={props.requests.slice(from, to)} latest={false} />
+			) : (
+				<div class="grid gap-6 lg:grid-cols-2">
+					{shown.slice(from, to).map((series) => (
+						<Figure series={series} since={props.since} until={props.until} table={true} />
+					))}
+				</div>
+			)}
 			<Pager
 				path="/factory/quota"
 				query={{ resource: props.resource, days: String(props.days) }}
 				page={props.page}
-				pages={Math.ceil(shown.length / SHOWN)}
+				pages={quotaPages(props, props.resource)}
 			/>
 		</section>
 	);

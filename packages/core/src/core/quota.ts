@@ -14,9 +14,6 @@ export const QUOTA_AGE = 7 * 24 * HOUR * 1000;
 /** Upper bound of the unsigned 32-bit request count. */
 export const QUOTA_REQUEST_LIMIT = 2 ** 32 - 1;
 
-/** This header lets older Workers keep accepting the unchanged quota body. */
-export const QUOTA_REQUEST_HEADER = "X-Quest-GitHub-Requests";
-
 /** How far, in seconds, the host's clock may disagree with the server's. */
 const SKEW = 5 * 60;
 
@@ -47,15 +44,11 @@ const quota = parser("quota upload");
  * A quota post's body, checked against `now` (epoch ms), or an error naming the field it malforms; it keeps all of it or
  * none. `at` is when the host sampled, so a sample queued through an outage still counts under its own hour.
  */
-export function parseQuota(value: unknown, now: number, requestHeader?: string): QuotaUpload {
+export function parseQuota(value: unknown, now: number): QuotaUpload {
 	const { fail, isObject, exact } = quota;
 	if (!isObject(value)) return fail("not an object");
 	exact(value, ["host", "at", "samples", "requests"], "the upload");
-	let requests = value.requests;
-	if (requestHeader !== undefined) {
-		if (requests !== undefined || !/^\d{1,10}$/.test(requestHeader)) fail("invalid requests header");
-		requests = Number(requestHeader);
-	}
+	const requests = value.requests;
 	if (
 		requests !== undefined &&
 		(typeof requests !== "number" || !Number.isInteger(requests) || requests < 0 || requests > QUOTA_REQUEST_LIMIT)
@@ -64,8 +57,9 @@ export function parseQuota(value: unknown, now: number, requestHeader?: string):
 	const host = typeof value.host === "string" ? value.host.trim() : "";
 	if (host === "" || host.length > HOST_LIMIT || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(host))
 		fail(`host is not one line of at most ${HOST_LIMIT} characters`);
-	if (!Array.isArray(value.samples) || value.samples.length === 0 || value.samples.length > QUOTA_RESOURCES.length)
-		fail(`samples is not one to ${QUOTA_RESOURCES.length} samples`);
+	if (!Array.isArray(value.samples) || value.samples.length > QUOTA_RESOURCES.length)
+		fail(`samples is not an array of at most ${QUOTA_RESOURCES.length} samples`);
+	if ((value.samples as unknown[]).length === 0 && requests === undefined) fail("upload has no samples or requests");
 	const at = value.at;
 	if (typeof at !== "number" || !Number.isSafeInteger(at) || at < (now - QUOTA_AGE) / 1000 || at > now / 1000 + SKEW)
 		fail("at is not a time in the last week");

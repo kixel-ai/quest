@@ -32,7 +32,7 @@ describe("parseQuota", () => {
 		expect(parseQuota(JSON.parse(JSON.stringify(sent)), NOW)).toEqual(sent);
 		expect(parseQuota(upload({ host: "  fedora " }), NOW).host).toBe("fedora");
 		expect(parseQuota(upload({ requests: 0 }), NOW).requests).toBe(0);
-		expect(parseQuota(upload(), NOW, "419").requests).toBe(419);
+		expect(parseQuota(upload({ samples: [], requests: 419 }), NOW).requests).toBe(419);
 		expect(parseQuota(upload(), NOW)).not.toHaveProperty("requests");
 		// The oldest and newest times a sample may claim, and the widest reset around it.
 		const oldest = Math.ceil((NOW - QUOTA_AGE) / 1000);
@@ -51,11 +51,11 @@ describe("parseQuota", () => {
 		["a fractional request count", upload({ requests: 0.5 }), "requests"],
 		["an oversized request count", upload({ requests: 2 ** 32 }), "requests"],
 		["a textual request count", upload({ requests: "9" }), "requests"],
-		["no samples", upload({ samples: [] }), "one to 2 samples"],
+		["neither samples nor a count", upload({ samples: [] }), "no samples or requests"],
 		[
 			"too many samples",
 			upload({ samples: [sample("core", 1), sample("graphql", 1), sample("core", 2)] }),
-			"one to 2",
+			"at most 2",
 		],
 		["a resource sampled twice", upload({ samples: [sample("core", 1), sample("core", 2)] }), "sampled twice"],
 		["an unknown resource", upload({ samples: [sample("search", 1)] }), "neither core nor graphql"],
@@ -76,9 +76,5 @@ describe("parseQuota", () => {
 		["one bad sample of two", upload({ samples: [sample("core", 1), sample("graphql", 9999)] }), "more than"],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseQuota(value, NOW)).toThrow(message);
-	});
-
-	test.each(["", "-1", "1e2", "1.5", "1, 2", "4294967296"])("refuses the request-count header %j", (header) => {
-		expect(() => parseQuota(upload(), NOW, header)).toThrow("requests");
 	});
 });

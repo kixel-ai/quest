@@ -15,7 +15,6 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { countGitHubRequests } from "./github-requests";
 import { type Entry, git, type LandMethod, type Plan } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
@@ -996,7 +995,7 @@ export async function watch(
 		accessSync(options.gate, constants.X_OK);
 	}
 	if (options.bump) checkTools();
-	const now = { fetch: countGitHubRequests(fetch, process.env, Date.now, warn), now: Date.now };
+	const now = { fetch, now: Date.now };
 	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
 	// The daemon outlasts a spent quota rather than exit, since nothing would restart its pass sooner.
 	const quota = "wait" as const;
