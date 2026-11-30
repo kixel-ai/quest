@@ -988,6 +988,7 @@ test("a read of everything that runs before the sweep rebuilds the rows it recor
 
 test("a read of everything that fails mid-tree leaves the sweep to rebuild the tree", async () => {
 	await installed();
+	await github.push(REPO, { "quest/m0/new.md": "# [S] New\n\n## Goal\n\nArrived without a webhook.\n" });
 	// A read of everything is owed, as after a changed default branch, and fails after dropping the held tree.
 	await runInDurableObject(object(), async (_, state) => {
 		await state.storage.put("marks", { version: 1, all: true, tree: false, claims: false, statuses: false, pulls: [] });
@@ -1003,7 +1004,7 @@ test("a read of everything that fails mid-tree leaves the sweep to rebuild the t
 	github.down = null;
 	await sweep();
 	expect(await error()).toBeNull();
-	expect(await rows("quests")).toBe(7);
+	expect(await rows("quests")).toBe(8);
 });
 
 test("a sweep corrects required checks within a day when the ruleset webhook never arrives", async () => {
@@ -1464,8 +1465,7 @@ test.each([
 	await installed();
 	const main = github.repos.get(REPO);
 	if (main) main.required = ["build"];
-	// A window allows `WINDOW` requests, and each pull request's status costs 7: the read needs more than one window
-	// but no more than two less one pull request's, so it finishes in the second only if it pays for nothing twice.
+	// The read needs more than one window. Reads already recorded in the first window keep their timestamps.
 	const WINDOW = 36;
 	let spent = 0;
 	github.limit = () => ++spent > WINDOW;
@@ -1480,29 +1480,32 @@ test.each([
 		(await env.DB.prepare("SELECT error FROM repositories WHERE id = ?").bind(REPO).first<{ error: string | null }>())
 			?.error;
 	expect(await error()).toMatch(/asked to wait|429/);
-	// Each pull request's read begins with its head's checks.
-	const reads = (from: number) =>
-		github.log
-			.slice(from)
-			.filter((r) => r.path.endsWith("/check-runs?per_page=100"))
-			.map((r) => r.path.split("/")[5]?.slice(-1));
-	const first = reads(0);
-	const window = github.log.length;
+	const reads = () =>
+		index()
+			.prepare("SELECT number, head_sha, status_at, checks FROM pulls WHERE repository_id = ? ORDER BY number")
+			.bind(REPO)
+			.all<{ number: number; head_sha: string; status_at: number; checks: string }>();
+	const first = (await reads()).results;
+	const completed = first.filter((row) => JSON.parse(row.checks).pending.length > 0);
+	expect(completed.length).toBeGreaterThan(0);
+	expect(completed.length).toBeLessThan(8);
 
 	vi.setSystemTime(Date.now() + 60 * 60 * 1000);
 	spent = 0;
+	const retry = github.log.length;
 	expect(await settle()).toBe(true);
 	expect(await error()).toBeNull();
-	const second = reads(window);
 	const expected = { name: "build", required: true, result: "expected", url: null };
-	const { results } = await index()
-		.prepare("SELECT checks FROM pulls WHERE repository_id = ? ORDER BY number")
-		.bind(REPO)
-		.all<{ checks: string }>();
+	const { results } = await reads();
 	expect(results.map((row) => JSON.parse(row.checks).pending)).toEqual(Array(8).fill([expected]));
-	// Only the pull request the limit cut short is read in both windows.
-	expect(second.filter((head) => first.includes(head))).toEqual([first.at(-1)]);
-	expect([...first, ...second.slice(1)].sort()).toEqual(["1", "2", "3", "4", "5", "6", "7", "8"]);
+	for (const row of completed)
+		expect(results.find(({ number }) => number === row.number)?.status_at).toBe(row.status_at);
+	// A commit shared with an unfinished PR can still need a probe.
+	const unfinished = new Set(first.filter((row) => !completed.includes(row)).map((row) => row.head_sha));
+	const retried = github.log.slice(retry);
+	for (const { head_sha } of completed)
+		if (!unfinished.has(head_sha))
+			expect(retried.some((call) => call.path.includes(`/commits/${head_sha}/check-runs`))).toBe(false);
 	expect(await settle()).toBe(false);
 });
 
@@ -1514,7 +1517,7 @@ test("a read of every status whose claim read failed reads no status again", asy
 	github.down = null;
 	github.log.length = 0;
 	expect(await settle()).toBe(true);
-	expect(github.log.filter((r) => r.path.endsWith("/check-runs?per_page=100"))).toEqual([]);
+	expect(github.log.filter((r) => r.path === "/graphql")).toEqual([]);
 	expect((await env.DB.prepare("SELECT error FROM repositories WHERE id = ?").bind(REPO).first())?.error).toBeNull();
 });
 
