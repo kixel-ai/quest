@@ -191,7 +191,10 @@ describe("quest merge's landing check", () => {
 			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
 				expect.stringContaining("flake.nix's nixConfig must list https://nix.kixel.quest"),
 			]);
-			tree.write("flake.nix", '{ nixConfig.extra-substituters = [ "https://nix.kixel.quest" ]; }\n');
+			tree.write(
+				"flake.nix",
+				'{ nixConfig.extra-substituters = [ "https://nix.kixel.quest" ]; nixConfig.extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ]; }\n',
+			);
 			commit(tree, "cached flake");
 			expect(await inspect(tree, "fix/manifest")).toEqual([]);
 			// The commit holds a symlink as its target's path, which quest check refuses too.
