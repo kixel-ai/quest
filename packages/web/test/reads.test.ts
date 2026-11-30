@@ -129,7 +129,6 @@ beforeEach(async () => {
 			"installations",
 			"sessions",
 			"tokens",
-			"readers",
 			"record_tokens",
 			"people",
 			"app",
@@ -1091,7 +1090,6 @@ test("GitHub access and names take over from a retired hosted copy", async () =>
 			`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, hosted_id)
 			VALUES (-5, 0, 'moq-dev', 'example', 'main', 1, 5), (-6, 0, 'moq-dev', 'retired', 'main', 0, 6)`,
 		),
-		env.DB.prepare("INSERT INTO readers (github_id, repository_id, access) VALUES (?, -6, 3)").bind(BOB),
 	]);
 	try {
 		expect((await ask(bob, "writers", { pull: PULL })).status).toBe(200);
