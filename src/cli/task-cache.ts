@@ -138,8 +138,9 @@ export interface DevShell {
 }
 
 /**
- * The shell `nix develop` enters for the flake at `top`, trying the outputs it tries in its order. Evaluating it costs
- * a few seconds, which a run pays once.
+ * The shell `nix develop` enters for the flake at `top`, trying the outputs it tries in its order. `path-info
+ * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
+ * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
 export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevShell {
 	const system = nixSystem();
@@ -150,7 +151,7 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const result = spawnSync(nix, ["eval", "--json", `${top}#${output}.drvPath`], {
+		const result = spawnSync(nix, ["path-info", "--derivation", `${top}#${output}`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
@@ -158,8 +159,8 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		});
 		if (result.error) throw result.error;
 		if (result.status === 0) {
-			const drv = JSON.parse(result.stdout) as unknown;
-			if (typeof drv === "string" && /^\/\S+\.drv$/.test(drv)) return { derivation: drv };
+			const drv = result.stdout.trim();
+			if (/^\/\S+\.drv$/.test(drv)) return { derivation: drv };
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
 		throw new Error(
