@@ -104,13 +104,14 @@ export async function info(
 		doubted(env, asker.githubId),
 		unsettled(env, asker.githubId, now - MEMBERSHIP_GRACE),
 		env.DB.prepare(
-			`SELECT lower(r.owner || '/' || r.name) AS name FROM repositories r WHERE ${granted(Access.read)}
+			`SELECT lower(r.owner || '/' || r.name) AS name, r.slug FROM repositories r WHERE ${granted(Access.read)}
 			ORDER BY name`,
 		).bind(asker.githubId),
 	]);
 	if ((doubt?.results.length ?? 0) > 0 || (unlisted?.results.length ?? 0) > 0) throw new Unknown();
-	const writable = (listing?.results ?? []) as { name: string }[];
-	return { status: 200, info: { login, repositories: writable.map((row) => row.name) } };
+	const writable = (listing?.results ?? []) as { name: string; slug: string | null }[];
+	const slugs = Object.fromEntries(writable.flatMap(({ name, slug }) => (slug === null ? [] : [[name, slug]])));
+	return { status: 200, info: { login, repositories: writable.map((row) => row.name), slugs } };
 }
 
 /** An indexed repository the asker can read, by the name a request gives it. */

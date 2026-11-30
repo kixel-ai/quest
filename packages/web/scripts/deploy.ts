@@ -7,7 +7,7 @@
 // invocations by version (Account Analytics Read) with CLOUDFLARE_API_TOKEN.
 //
 // Older unknown live versions drain before the next upload. An unknown serving version needs an explicit
-// version-to-commit mapping whose compatibility was checked before the workflow ran.
+// version-to-commit mapping to the exact target whose compatibility was checked before the workflow ran.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -196,16 +196,13 @@ async function production(): Promise<Production> {
 	const id = serving[0] as string;
 	let current = commitOf(id);
 	if (current === null) {
-		const version = process.env.DEPLOY_BASELINE_VERSION;
-		const baseline = process.env.DEPLOY_BASELINE_COMMIT ?? "";
-		const resolved = resolveTag(baseline.slice(0, 12));
-		if (id !== version || resolved !== baseline || !git("ls-tree", baseline, "--", WORKER_PATH)) {
+		if (id !== process.env.DEPLOY_BASELINE_VERSION || target !== process.env.DEPLOY_BASELINE_COMMIT) {
 			throw new Error(
-				`production serves version ${id}, whose commit is unknown. Verify it against a Worker commit in ` +
-					`${target}'s history and set DEPLOY_BASELINE_VERSION and DEPLOY_BASELINE_COMMIT to that exact pair.`,
+				`production serves version ${id}, whose commit is unknown. Verify its RPC compatibility with ${target}, ` +
+					`set DEPLOY_BASELINE_VERSION and DEPLOY_BASELINE_COMMIT to that exact pair, and dispatch manually.`,
 			);
 		}
-		current = resolved;
+		current = target;
 	}
 	const commits = new Set<string>();
 	let untagged = 0;

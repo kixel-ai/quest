@@ -370,7 +370,7 @@ describe("wait log", () => {
 const line = (value: object) => `${JSON.stringify(value)}\n`;
 
 describe("transcriptFacts", () => {
-	test("reads a Claude transcript's first quest skill and how long each question waited", () => {
+	test("reads a Claude transcript's quest skills in order and how long each question waited", () => {
 		const path = join(tempDir(), "s.jsonl");
 		const skill = (name: string, at: string) =>
 			line({
@@ -407,7 +407,7 @@ describe("transcriptFacts", () => {
 				}),
 		);
 		expect(transcriptFacts("claude", [path])).toEqual({
-			skill: "quest-start",
+			skills: ["quest-start", "quest-review"],
 			questions: [{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z") }],
 		});
 	});
@@ -460,7 +460,7 @@ describe("transcriptFacts", () => {
 				}),
 		);
 		expect(transcriptFacts("codex", [path])).toEqual({
-			skill: "quest-iterate",
+			skills: ["quest-iterate"],
 			questions: [
 				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z") },
 				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z") },
@@ -601,6 +601,60 @@ describe("buildRecords", () => {
 		expect(records.get(reviewer)!.waits!.map((w) => w.kind)).toEqual(["gate-run"]);
 		expect(records.get(remote)!.waits).toBeNull();
 		for (const r of records.values()) expect(parseRecord(JSON.parse(JSON.stringify(r)))).toEqual(r);
+	});
+
+	test("brainstorm-only sessions stay out of iteration spend, while follow-on skills or new PRs take their workflow role", () => {
+		const dir = tempDir();
+		const writeSkills = (name: string, skills: string[]) => {
+			const file = join(dir, `${name}.jsonl`);
+			writeFileSync(
+				file,
+				skills
+					.map((skill, i) =>
+						line({
+							type: "user",
+							isMeta: true,
+							timestamp: `2026-11-06T10:0${i}:00Z`,
+							message: {
+								content: [{ type: "text", text: `Base directory for this skill: /s/${skill}` }],
+							},
+						}),
+					)
+					.join(""),
+			);
+			return file;
+		};
+		const readonly = session("ro", { start: at("10:00:00"), files: [writeSkills("ro", ["quest-brainstorm"])] });
+		const iterated = session("it", {
+			start: at("10:00:00"),
+			files: [writeSkills("it", ["quest-brainstorm", "quest-iterate"])],
+		});
+		const started = session("st", {
+			start: at("10:00:00"),
+			files: [writeSkills("st", ["quest-brainstorm", "quest-start"])],
+		});
+		const opened = session("op", { start: at("08:00:00"), files: [writeSkills("op", ["quest-brainstorm"])] });
+		const existing = pull(3, "quest/m0/c", "09:00:00");
+		const created = pull(4, "feat/spike", "09:00:00");
+		const records = buildRecords({
+			calls: [],
+			repository: "acme/proj",
+			sessions: [readonly, iterated, started, opened],
+			own: new Map([
+				[readonly, existing],
+				[iterated, existing],
+				[started, existing],
+				[opened, created],
+			]),
+			reviewers: new Set(),
+			classifiers: new Set(),
+			waits: [],
+			since: 0,
+		});
+		expect(records.get(readonly)!.role).toBe("planning");
+		expect(records.get(iterated)!.role).toBe("iterating");
+		expect(records.get(started)!.role).toBe("implementing");
+		expect(records.get(opened)!.role).toBe("implementing");
 	});
 
 	test("a sub-agent known to be in another repository keeps out of its parent's PR", () => {

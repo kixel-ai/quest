@@ -13,6 +13,7 @@ export interface Repository {
 	owner: string;
 	name: string;
 	default_branch: string;
+	slug: string | null;
 }
 
 /** Repository `id`'s index, in its object. */
@@ -31,7 +32,7 @@ export async function repositories(
 	only: number | null = null,
 ): Promise<Repository[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT r.id, r.owner, r.name, r.default_branch FROM repositories r
+		`SELECT r.id, r.owner, r.name, r.default_branch, r.slug FROM repositories r
 		WHERE ${holds(level)} AND (?2 IS NULL OR r.id = ?2)
 		ORDER BY r.owner COLLATE NOCASE, r.name COLLATE NOCASE`,
 	)

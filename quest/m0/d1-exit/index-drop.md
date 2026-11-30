@@ -10,12 +10,8 @@ Nothing reads them from D1 any more, the one-time copy included.
 - A successful `deploy` run on `main` shipped the earlier change at 2026-11-27 05:48 UTC: the source repository Link it in `## Validation`, as `migrations/AGENTS.md` requires.
 - Start no sooner than a day after that deploy, which `## Scheduled` enforces. `store.ts`'s catch-up runs on an object's first call at least 10 minutes after its own copy, not the deploy, and an object may first copy only at a sweep up to 15 minutes in; a day of 15-minute sweeps has called every repository's object many times past its window.
 - Check first that every repository's object copied and caught up: none logged a failed copy or catch-up since the deploy.
-- Delete the copy and catch-up in `src/store.ts` (`copy`, `catchUp`, `OUTSIDE`, `WINDOW`, `SKEW`, `value`, and the `index_moved` table's use) and the `Repository` object's call to it (`#caughtUp` and `#catchingUp`); keep `open`, so a new object still creates its tables. ([metrics-drop](/quest/m0/d1-exit/metrics-drop.md) removes `metricsDue` and `catchUpMetrics`'s use of `WINDOW` and `value` first.)
+- Delete the copy and catch-up in `src/store.ts` (`copy`, `catchUp`, `OUTSIDE`, `WINDOW`, `SKEW`, `value`, and the `index_moved` table's use) and the `Repository` object's call to it (`#caughtUp` and `#catchingUp`); keep `open`, so a new object still creates its tables.
 - Add a migration dropping the 12 tables and their indexes and triggers.
-
-## Required
-
-- [Drop the metrics, judging, and detector tables from D1](/quest/m0/d1-exit/metrics-drop.md) - removes `metricsDue` and `catchUpMetrics` before deleting shared `WINDOW` and `value` helpers
 
 ## Scheduled
 

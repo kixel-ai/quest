@@ -51,7 +51,15 @@ const owns = (path: string, prefix: string) =>
  * a signed-in person, since updates come over their socket; a signed-out page shows what it read. `bare` leaves out the
  * routes and signing in, as on a deployment with no App yet.
  */
-export async function Page(props: { c: Ctx; children: Child; live?: boolean; title?: string; bare?: boolean }) {
+export async function Page(props: {
+	c: Ctx;
+	children: Child;
+	live?: boolean;
+	title?: string;
+	bare?: boolean;
+	alternate?: string;
+	canonical?: string;
+}) {
 	const { c } = props;
 	const person = c.var.person as Person | undefined;
 	const path = c.req.path;
@@ -76,13 +84,16 @@ export async function Page(props: { c: Ctx; children: Child; live?: boolean; tit
 					},
 				)
 		: 0;
-	const back = c.req.path + new URL(c.req.url).search;
+	const { pathname, search } = new URL(c.req.url);
+	const back = pathname + search;
 	return (
 		<html lang="en" data-theme={theme(c) ?? undefined}>
 			<head>
 				<meta charset="utf-8" />
 				<meta name="viewport" content="width=device-width, initial-scale=1" />
 				<title>{title ? `${title} · Kixel Quest` : "Kixel Quest"}</title>
+				{props.canonical && <link rel="canonical" href={props.canonical} />}
+				{props.alternate && <link rel="alternate" type="text/markdown" href={props.alternate} />}
 				<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 				<link rel="stylesheet" href={ASSETS.css} />
 				<script type="module" src={ASSETS.js} />
@@ -175,7 +186,8 @@ const ITEM =
 function Account(props: { c: Ctx; person: Person; current: string | undefined }) {
 	const { c, person } = props;
 	const picked = theme(c);
-	const back = c.req.path + new URL(c.req.url).search;
+	const { pathname, search } = new URL(c.req.url);
+	const back = pathname + search;
 	return (
 		<details data-menu class="group relative">
 			<summary

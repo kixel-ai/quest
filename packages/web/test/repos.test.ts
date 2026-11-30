@@ -12,10 +12,13 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import worker from "../src/index";
+import { forget, installationClient } from "../src/installation";
 import * as repos from "../src/repos";
+import { SCHEMA } from "../src/reread.gen";
 import * as store from "../src/store";
 import { Browser } from "./browser";
 import { FakeGitHub } from "./fake-github";
+import { issue } from "./issue";
 import { expectRebuilt, resetRaw } from "./raw";
 import { attest } from "./review";
 import { alarm, drainQueues } from "./runs";
@@ -140,6 +143,8 @@ beforeEach(async () => {
 		...[
 			"deliveries",
 			"repositories",
+			"repository_slug_blocks",
+			"repository_slug_choices",
 			"installations",
 			"pending_installations",
 			"sessions",
@@ -172,6 +177,241 @@ beforeEach(async () => {
 	// Only a draft hands back, so this one's leftover section counts for nothing.
 	github.setPull(REPO, { number: 3, labels: ["quest:active"], body: "## Waiting\n\n- Maintainer: stale\n" });
 	await resetRaw();
+});
+
+test("short links negotiate HTML, Markdown, and JSON for a PR, issue, quest, and prompt", async () => {
+	github.memberships.set("moq-dev/alice", "admin");
+	github.users.set("bob", 2);
+	github.memberships.set("moq-dev/bob", "member");
+	github.setPull(REPO, { number: 69, title: "Add the feature", body: "## Summary\n\nUseful change." });
+	github.issues.set(`${REPO}/70`, { title: "An issue", body: "Its description.", state: "OPEN" });
+	github.issues.set(`${REPO}/71`, {
+		title: "Transferred",
+		body: "Private issue.",
+		state: "OPEN",
+		repositoryId: REPO + 1,
+	});
+	await installed();
+	const signal = {
+		kind: "finding",
+		url: "https://github.com/moq-dev/example/pull/69#discussion_r1",
+		author: "reviewer",
+		text: "Resolve the missing check.",
+	};
+	await index()
+		.prepare("UPDATE pulls SET status = json_set(status, '$.signals', json(?)) WHERE number = 69")
+		.bind(JSON.stringify([signal]))
+		.run();
+	// This PR is only on GitHub, so the short link needs its prose summary from the fallback.
+	github.setPull(REPO, { number: 72, body: "A short summary.\n\n## Test plan\n\nCheck it." });
+	const alice = new Browser();
+	await alice.signIn(github, "alice");
+	const token = await issue(1, "test", Date.now());
+	const auth = { Authorization: `Bearer ${token}` };
+
+	for (const [url, headers] of [
+		["/example/69", { Accept: "text/markdown" }],
+		["/example/69.md", { Accept: "application/json" }],
+		["/example/69", auth],
+		["/example/69", { ...auth, Accept: "text/*" }],
+	] as const) {
+		const res = await alice.fetch(url, { headers });
+		expect(res.status).toBe(200);
+		expect(res.headers.get("Content-Type")).toContain("text/markdown");
+		expect(res.headers.get("Vary")).toContain("Authorization");
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		const markdown = await res.text();
+		expect(markdown).toContain("Add the feature");
+		expect(markdown).toContain("Resolve the missing check.");
+		expect(markdown).toContain("## Agent Instructions");
+		expect(markdown).toContain("quest status https://github.com/moq-dev/example/pull/69");
+		expect(markdown).toContain("quest pr view https://github.com/moq-dev/example/pull/69");
+		expect(markdown).toContain("quest merge https://github.com/moq-dev/example/pull/69 --land");
+	}
+	const html = await alice.page("/EXAMPLE/69");
+	expect(html).toContain('<link rel="alternate" type="text/markdown" href="/example/69.md"');
+	expect(html).toContain("Open on GitHub");
+	expect(html).toContain("Resolve the missing check.");
+	const json = await alice.fetch("/example/69.json", { headers: auth });
+	expect(await json.json()).toMatchObject({
+		kind: "pull",
+		number: 69,
+		state: "open",
+		url: "/example/69",
+		githubUrl: "https://github.com/moq-dev/example/pull/69",
+		signals: [signal],
+		agentInstructions: { heading: "## Agent Instructions" },
+	});
+	const issueJson = await alice.fetch("/example/70", { headers: { ...auth, Accept: "application/json" } });
+	expect(await issueJson.json()).toMatchObject({
+		kind: "issue",
+		title: "An issue",
+		githubUrl: "https://github.com/moq-dev/example/issues/70",
+	});
+	expect((await alice.fetch("/example/71.json", { headers: auth })).status).toBe(404);
+	const unindexed = await alice.fetch("/example/72.json", { headers: auth });
+	expect(await unindexed.json()).toMatchObject({ kind: "pull", summary: "A short summary." });
+
+	const queries = () => github.log.filter((call) => call.path === "/graphql").length;
+	const before = queries();
+	const quest = await alice.fetch("/example/q/m0/ready.json", { headers: auth });
+	expect(await quest.json()).toMatchObject({
+		kind: "quest",
+		path: "quest/m0/ready.md",
+		text: TREE["quest/m0/ready.md"],
+	});
+	expect(queries()).toBe(before);
+	expect(await alice.page("/example/q/m0/ready")).toContain("Start me.");
+	expect((await alice.fetch("/example/q/m0%2Fready.json", { headers: auth })).status).toBe(404);
+	const signIn = await new Browser().fetch("/example/q/m0/build%2Ejson?from=list");
+	expect(signIn.headers.get("Location")).toBe(
+		`/sign-in?back=${encodeURIComponent("/example/q/m0/build%2Ejson?from=list")}`,
+	);
+	expect(await alice.page("/example/q/m0/%72eady")).toContain('name="back" value="/example/q/m0/%72eady"');
+
+	const id = await index()
+		.prepare("SELECT id FROM prompts WHERE quest = ?")
+		.bind("quest/m0/asks.md")
+		.first<number>("id");
+	const prompt = `/p/${REPO}-${id}`;
+	const promptJson = await alice.fetch(`${prompt}.json`, { headers: auth });
+	expect(await promptJson.json()).toMatchObject({ kind: "prompt", message: "pick a name", waiting: true });
+	expect(await alice.page(prompt)).toContain(`action="/inbox/${REPO}/${id}"`);
+	const bob = new Browser();
+	await bob.signIn(github, "bob");
+	expect((await bob.fetch(`${prompt}.json`)).status).toBe(404);
+	expect((await new Browser().fetch("/example/69.json")).status).toBe(401);
+	expect((await alice.fetch("/example/69.json", { headers: { Authorization: "Bearer invalid" } })).status).toBe(401);
+	const docs = await new Browser().page("/llms.txt");
+	for (const text of [
+		"/<repo>/<number>",
+		"/<repo>/q/<quest-path>",
+		"/p/<id>",
+		"/llms.txt",
+		"Authorization: Bearer <quest-token>",
+	])
+		expect(docs).toContain(text);
+});
+
+test("a PR brief keeps the findings a diff-identical head carries, links the current name, and labels body scores", async () => {
+	github.memberships.set("moq-dev/alice", "admin");
+	const repo = github.repos.get(REPO);
+	if (!repo) throw new Error("no fake repository");
+	const head = (73).toString(16).padStart(40, "a");
+	github.commits.set(head, { files: new Map(repo.files), parents: [repo.commit], message: "change" });
+	const record = `Done.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n${github.riskFileLine(REPO)}`;
+	github.setPull(REPO, {
+		number: 73,
+		body: `${record}- Reviewer: claude, m, high effort\n- Session: \`body\`, round 1\n- Score: 10/10, \`Claimed.\`\n`,
+	});
+	await installed();
+	const alice = new Browser();
+	await alice.signIn(github, "alice");
+	await attest(github, REPO, 73, { outcome: "findings open" });
+	await deliver("pull_request", { action: "edited", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	// A push that only rewords the commit keeps the review, findings open, of the head before it.
+	const reworded = "b".repeat(40);
+	github.commits.set(reworded, { files: new Map(repo.files), parents: [repo.commit], message: "reworded" });
+	github.diffs.set(head, "same diff\n");
+	github.diffs.set(reworded, "same diff\n");
+	github.setPull(REPO, { number: 73, sha: reworded });
+	await deliver("pull_request", { action: "synchronize", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	expect(await status(73)).toMatchObject({ head: reworded, reviewRecord: null });
+	// The index's URL can name a repository that has since taken the old name.
+	await index().prepare("UPDATE pulls SET url = 'https://github.com/moq-dev/old/pull/73' WHERE number = 73").run();
+	const token = await issue(1, "brief", Date.now());
+	const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	const brief = await res.json<{ githubUrl: string; findings: unknown[]; reviews: unknown[] }>();
+	expect(brief.githubUrl).toBe("https://github.com/moq-dev/example/pull/73");
+	expect(brief.findings).toEqual([{ title: "Nit", severity: "low", path: "a", line: 1 }]);
+	expect(brief.reviews).toEqual([
+		{ reviewer: expect.stringContaining("gpt-6.1-sol"), rounds: 1, score: 9, claimed: false },
+		{ reviewer: "claude, m, high effort", rounds: 0, score: 10, claimed: true },
+	]);
+	// A row indexed before `review_head` was lacks it until its object's first sweep after the deploy.
+	const findings = async () => {
+		const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+		return (await res.json<{ findings: unknown[] }>()).findings;
+	};
+	await object().sweep(Date.now());
+	await index().prepare("UPDATE pulls SET review_head = NULL WHERE number = 73").run();
+	await runInDurableObject(object(), (_, state) => state.storage.put("schema", SCHEMA.replace(" review-head", "")));
+	expect(await findings()).toEqual([]);
+	await object().sweep(Date.now());
+	expect(await findings()).toEqual([{ title: "Nit", severity: "low", path: "a", line: 1 }]);
+	// A push that changes the diff leaves the earlier run's findings judging other code.
+	const changed = "c".repeat(40);
+	github.commits.set(changed, { files: new Map(repo.files), parents: [reworded], message: "changed" });
+	github.diffs.set(changed, "another diff\n");
+	github.setPull(REPO, { number: 73, sha: changed });
+	await deliver("pull_request", { action: "synchronize", installation, repository, pull_request: { number: 73 } });
+	await settle();
+	expect(await status(73)).toMatchObject({ head: changed });
+	const stale = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	expect((await stale.json<{ findings: unknown[] }>()).findings).toEqual([]);
+	expect(
+		await (await alice.fetch("/example/73.md", { headers: { Authorization: `Bearer ${token}` } })).text(),
+	).toContain("10/10 · as the PR body's review record states");
+	// An object still running the code from before `review_head`, mid-deploy, lacks the column.
+	await runInDurableObject(object(), (_, state) => state.storage.sql.exec("ALTER TABLE pulls DROP COLUMN review_head"));
+	const old = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
+	expect(old.status).toBe(200);
+	expect((await old.json<{ findings: unknown[] }>()).findings).toEqual([]);
+});
+
+test("onboarding refuses colliding and reserved slugs until an admin chooses an available one", async () => {
+	await installed();
+	const id = REPO + 1;
+	const install = INSTALLATION + 1;
+	const stranger = { id: install };
+	await github.createRepo(id, "kixel-ai", "EXAMPLE", TREE);
+	github.installations.set(install, { account: "kixel-ai", repositories: new Set([id]), suspended: false });
+	const refresh = () => repos.installation(env, install).refresh(install, Date.now());
+	const slug = () => env.DB.prepare("SELECT slug FROM repositories WHERE id = ?").bind(id).first<string>("slug");
+	await refresh();
+	expect(await repos.blockedSlugs(env)).toEqual([{ id, owner: "kixel-ai", name: "EXAMPLE" }]);
+	expect(await slug()).toBeNull();
+
+	await github.createRepo(id, "kixel-ai", "FORGE", TREE);
+	await refresh();
+	expect(await repos.blockedSlugs(env)).toEqual([{ id, owner: "kixel-ai", name: "FORGE" }]);
+	expect(await slug()).toBeNull();
+	expect(await repos.chooseSlug(env, id, "Forge")).toMatch(/unreserved/);
+	expect(await repos.chooseSlug(env, id, "eXample")).toMatch(/already assigned/);
+	expect(await repos.chooseSlug(env, id, "temporary")).toBeNull();
+	expect(await repos.releaseSlug(env, id)).toBe(true);
+	expect(await repos.chooseSlug(env, id, "Other-Example")).toBeNull();
+	expect((await deliver("installation", { action: "created", installation: stranger })).status).toBe(200);
+	expect(await slug()).toBe("other-example");
+	expect(await repos.blockedSlugs(env)).toEqual([]);
+	expect(await repos.chooseSlug(env, id, "different")).toMatch(/already has a slug/);
+	await object(id).remove(id, install);
+	expect(await repos.releaseSlug(env, id)).toBe(false);
+	expect(await repos.chooseSlug(env, id, "different")).toMatch(/already has a slug/);
+	expect(await repos.chooseSlug(env, id + 1, "other-example")).toMatch(/already assigned/);
+	await refresh();
+	expect(await slug()).toBe("other-example");
+});
+
+test("onboarding takes a free default slug when a renamed namesake keeps a different slug", async () => {
+	await installed();
+	await github.createRepo(REPO, "moq-dev", "runner", TREE);
+	await repos.installation(env, INSTALLATION).refresh(INSTALLATION, Date.now());
+
+	const id = REPO + 1;
+	const install = INSTALLATION + 1;
+	await github.createRepo(id, "kixel-ai", "Runner", TREE);
+	github.installations.set(install, { account: "kixel-ai", repositories: new Set([id]), suspended: false });
+	await repos.installation(env, install).refresh(install, Date.now());
+
+	const rows = await env.DB.prepare("SELECT id, name, slug FROM repositories ORDER BY id").all();
+	expect(rows.results).toEqual([
+		{ id: REPO, name: "runner", slug: "example" },
+		{ id, name: "Runner", slug: "runner" },
+	]);
+	expect(await repos.blockedSlugs(env)).toEqual([]);
 });
 
 afterEach(async () => {
@@ -748,6 +988,7 @@ test("a read of everything that runs before the sweep rebuilds the rows it recor
 
 test("a read of everything that fails mid-tree leaves the sweep to rebuild the tree", async () => {
 	await installed();
+	await github.push(REPO, { "quest/m0/new.md": "# [S] New\n\n## Goal\n\nArrived without a webhook.\n" });
 	// A read of everything is owed, as after a changed default branch, and fails after dropping the held tree.
 	await runInDurableObject(object(), async (_, state) => {
 		await state.storage.put("marks", { version: 1, all: true, tree: false, claims: false, statuses: false, pulls: [] });
@@ -763,7 +1004,7 @@ test("a read of everything that fails mid-tree leaves the sweep to rebuild the t
 	github.down = null;
 	await sweep();
 	expect(await error()).toBeNull();
-	expect(await rows("quests")).toBe(7);
+	expect(await rows("quests")).toBe(8);
 });
 
 test("a sweep corrects required checks within a day when the ruleset webhook never arrives", async () => {
@@ -1134,6 +1375,59 @@ test("a repository added after the cached token was minted is indexed", async ()
 	).toBe(1);
 });
 
+test("a repository created in an installation on all repositories is indexed from its repository delivery", async () => {
+	await installed();
+	// Such an installation reaches every repository on the account, and GitHub sends only a `repository` delivery.
+	await github.createRepo(REPO + 1, "moq-dev", "second", { "quest/README.md": "# Second\n\n## Goal\n\nMore.\n" });
+	github.installations.get(INSTALLATION)?.repositories.add(REPO + 1);
+	const second = { id: REPO + 1, name: "second", owner: { login: "moq-dev" }, private: false };
+	expect((await deliver("repository", { action: "created", installation, repository: second })).status).toBe(200);
+	await settle(REPO + 1);
+	expect(
+		await env.DB.prepare("SELECT name FROM repositories WHERE id = ?")
+			.bind(REPO + 1)
+			.first<{ name: string }>(),
+	).toEqual({ name: "second" });
+});
+
+test("the sweep keeps its token, and replaces one GitHub refuses", async () => {
+	await installed();
+	const mints = () => github.log.filter((r) => r.path.endsWith("/access_tokens")).length;
+	const before = mints();
+	await sweep();
+	expect(mints()).toBe(before);
+
+	github.revokeInstallation(INSTALLATION);
+	await sweep();
+	expect(mints()).toBe(before + 1);
+	expect(await rows("quests")).toBe(7);
+});
+
+test("a token minted before the installation's token was forgotten is not cached after it", async () => {
+	await installed();
+	// The cached token nears expiry, so the next client mints; the webhook forgets the token while that mint runs.
+	await env.DB.prepare("UPDATE installations SET token_expires_at = 0 WHERE id = ?").bind(INSTALLATION).run();
+	const original = github.fetch.bind(github);
+	let forgot = false;
+	const spy = vi.spyOn(github, "fetch").mockImplementation(async (input, init) => {
+		const res = await original(input, init);
+		if (!forgot && new URL(new Request(input, init).url).pathname.endsWith("/access_tokens")) {
+			forgot = true;
+			await forget(env, INSTALLATION);
+		}
+		return res;
+	});
+	try {
+		await installationClient(env, INSTALLATION, Date.now());
+	} finally {
+		spy.mockRestore();
+	}
+	expect(forgot).toBe(true);
+	expect(
+		await env.DB.prepare("SELECT token FROM installations WHERE id = ?").bind(INSTALLATION).first<{ token: null }>(),
+	).toEqual({ token: null });
+});
+
 test("a tree that replaces more files than storage deletes at once is indexed", async () => {
 	const many = Object.fromEntries(
 		Array.from({ length: 130 }, (_, i) => [`quest/m0/q${i}.md`, `# [S] Q${i}\n\n## Goal\n\nOne.\n`]),
@@ -1171,8 +1465,7 @@ test.each([
 	await installed();
 	const main = github.repos.get(REPO);
 	if (main) main.required = ["build"];
-	// A window allows `WINDOW` requests, and each pull request's status costs 7: the read needs more than one window
-	// but no more than two less one pull request's, so it finishes in the second only if it pays for nothing twice.
+	// The read needs more than one window. Reads already recorded in the first window keep their timestamps.
 	const WINDOW = 36;
 	let spent = 0;
 	github.limit = () => ++spent > WINDOW;
@@ -1187,29 +1480,32 @@ test.each([
 		(await env.DB.prepare("SELECT error FROM repositories WHERE id = ?").bind(REPO).first<{ error: string | null }>())
 			?.error;
 	expect(await error()).toMatch(/asked to wait|429/);
-	// Each pull request's read begins with its head's checks.
-	const reads = (from: number) =>
-		github.log
-			.slice(from)
-			.filter((r) => r.path.endsWith("/check-runs?per_page=100"))
-			.map((r) => r.path.split("/")[5]?.slice(-1));
-	const first = reads(0);
-	const window = github.log.length;
+	const reads = () =>
+		index()
+			.prepare("SELECT number, head_sha, status_at, checks FROM pulls WHERE repository_id = ? ORDER BY number")
+			.bind(REPO)
+			.all<{ number: number; head_sha: string; status_at: number; checks: string }>();
+	const first = (await reads()).results;
+	const completed = first.filter((row) => JSON.parse(row.checks).pending.length > 0);
+	expect(completed.length).toBeGreaterThan(0);
+	expect(completed.length).toBeLessThan(8);
 
 	vi.setSystemTime(Date.now() + 60 * 60 * 1000);
 	spent = 0;
+	const retry = github.log.length;
 	expect(await settle()).toBe(true);
 	expect(await error()).toBeNull();
-	const second = reads(window);
 	const expected = { name: "build", required: true, result: "expected", url: null };
-	const { results } = await index()
-		.prepare("SELECT checks FROM pulls WHERE repository_id = ? ORDER BY number")
-		.bind(REPO)
-		.all<{ checks: string }>();
+	const { results } = await reads();
 	expect(results.map((row) => JSON.parse(row.checks).pending)).toEqual(Array(8).fill([expected]));
-	// Only the pull request the limit cut short is read in both windows.
-	expect(second.filter((head) => first.includes(head))).toEqual([first.at(-1)]);
-	expect([...first, ...second.slice(1)].sort()).toEqual(["1", "2", "3", "4", "5", "6", "7", "8"]);
+	for (const row of completed)
+		expect(results.find(({ number }) => number === row.number)?.status_at).toBe(row.status_at);
+	// A commit shared with an unfinished PR can still need a probe.
+	const unfinished = new Set(first.filter((row) => !completed.includes(row)).map((row) => row.head_sha));
+	const retried = github.log.slice(retry);
+	for (const { head_sha } of completed)
+		if (!unfinished.has(head_sha))
+			expect(retried.some((call) => call.path.includes(`/commits/${head_sha}/check-runs`))).toBe(false);
 	expect(await settle()).toBe(false);
 });
 
@@ -1221,7 +1517,7 @@ test("a read of every status whose claim read failed reads no status again", asy
 	github.down = null;
 	github.log.length = 0;
 	expect(await settle()).toBe(true);
-	expect(github.log.filter((r) => r.path.endsWith("/check-runs?per_page=100"))).toEqual([]);
+	expect(github.log.filter((r) => r.path === "/graphql")).toEqual([]);
 	expect((await env.DB.prepare("SELECT error FROM repositories WHERE id = ?").bind(REPO).first())?.error).toBeNull();
 });
 
