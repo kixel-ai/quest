@@ -824,7 +824,7 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		expect(asked).toContain("PATCH /repos/example/project/pulls/1");
 	});
 
-	test("a checkout pushing to a fork Kixel Quest does not serve reads its claims from GitHub", async () => {
+	test("a checkout pushing to a fork Kixel Quest does not serve reads only its claims from GitHub", async () => {
 		const { bare, kixel, github, asked } = served();
 		const forkBare = upstream();
 		github.fork("me/project");
@@ -832,13 +832,9 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		const out = await cli("--root", work, "start", ONE);
 		expect(out.code, out.stderr).toBe(0);
 		expect(tip(forkBare)).not.toBe("");
-		expect(kixel.calls).toEqual([]);
-		expect(asked.some((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toBe(true);
-		// Once it serves the fork too, Kixel Quest answers.
-		kixel.served = ["example/project", "me/project"];
-		const released = await cli("--root", work, "start", "--release", ONE);
-		expect(released.code, released.stderr).toBe(0);
-		expect(kixel.calls.map(({ call }) => call)).toContain("pulls");
+		// The claim read, which reads the fork, goes to GitHub; the upstream's PR list stays on Kixel Quest.
+		expect(kixel.calls.map(({ call }) => call)).toEqual(["pulls"]);
+		expect(asked).toContain("GET /repos/example/project/pulls");
 	});
 
 	test("an earlier PR only the list after the open sees keeps the claim, closing this one", async () => {

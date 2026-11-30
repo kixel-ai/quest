@@ -116,13 +116,17 @@ export class Tokens extends DurableObject<Env> {
 				grants_retry_at: number | null;
 			}>();
 		// Memberships and grants each stand on a read since `after` or wait out their own failed read's retry, whoever
-		// asks meanwhile, so one failing never holds back reading the other.
-		const settled = (at: number | null | undefined, retry: number | null | undefined) =>
-			(at ?? 0) > after || (retry ?? 0) > now;
-		if (settled(state?.members_at, state?.members_retry_at) && settled(state?.grants_at, state?.grants_retry_at))
-			return null;
+		// asks meanwhile, and only a half that does neither is read, so one failing never holds back reading the other
+		// nor is asked again before its retry.
+		const due = (at: number | null | undefined, retry: number | null | undefined) =>
+			(at ?? 0) <= after && (retry ?? 0) <= now;
+		const halves = {
+			members: due(state?.members_at, state?.members_retry_at),
+			grants: due(state?.grants_at, state?.grants_retry_at),
+		};
+		if (!halves.members && !halves.grants) return null;
 		try {
-			return await this.#members(githubId, now, review);
+			return await this.#members(githubId, now, review, halves);
 		} catch (err) {
 			console.error("reading membership failed:", err);
 			return null;
@@ -140,7 +144,7 @@ export class Tokens extends DurableObject<Env> {
 		});
 	}
 
-	async #members(githubId: number, now: number, review?: true): Promise<ReviewMembership> {
+	async #members(githubId: number, now: number, review?: true, halves?: members.Halves): Promise<ReviewMembership> {
 		const held = () =>
 			this.env.DB.prepare(
 				`SELECT json_array((SELECT json_group_array(json_array(account_id, role)) FROM org_memberships WHERE github_id = ?1),
@@ -162,6 +166,7 @@ export class Tokens extends DurableObject<Env> {
 				now,
 				() => this.#token(githubId, now),
 				review,
+				halves,
 			);
 			// Store the answers the uploader's budget could still pay for without starting an ordinary read's backoff.
 			const refused = read.failed.flatMap(({ accountId, error }) =>
@@ -176,9 +181,9 @@ export class Tokens extends DurableObject<Env> {
 					failures.map((f) => f.error),
 					`GitHub could not say about ${failures.length} allowed account(s)`,
 				);
-			// An account whose grants could not be listed is not answered for: a grant there may be stale.
-			const unlisted = new Set(read.grantsFailed.map((f) => f.accountId));
-			refreshed = { answered: read.answered.filter((id) => !unlisted.has(id)), refused };
+			// An account is answered for only where it holds them or listed their grants in full: a grant there may be stale.
+			const settled = new Set([...read.found.map((m) => m.accountId), ...read.grantsListed]);
+			refreshed = { answered: read.answered.filter((id) => settled.has(id)), refused };
 		} catch (err) {
 			// A read that was recorded set each half's retry itself, so a grant listing that failed never delays memberships.
 			if (!recorded) await this.env.DB.batch(lapse(this.env, githubId, now));

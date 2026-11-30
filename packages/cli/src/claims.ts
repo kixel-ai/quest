@@ -27,11 +27,13 @@ export interface Hosting {
 	defaultBranch: string;
 	/** Where this checkout's tree sits in the repository: empty at the top level, else a path ending in `/`. */
 	prefix: string;
-	/**
-	 * The forge answering reads of `repository`, chosen on first use. It must serve `head` too, which a claim read reads
-	 * beside it, so a fork Kixel Quest does not serve, as a private one in the person's own account, reads GitHub.
-	 */
+	/** The forge answering reads of `repository`, chosen on first use. */
 	forge(): Promise<Forge>;
+	/**
+	 * The forge answering claim reads, which read `head` beside `repository`: one serving both, so a fork Kixel Quest
+	 * does not serve, as a private one in the person's own account, is read on GitHub. Chosen on first use.
+	 */
+	claims(): Promise<Forge>;
 	/** The forge taking writes to `repository`, created on first use. */
 	writes(): ForgeWrites;
 	/** A link to `path` on the default branch. */
@@ -88,6 +90,8 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
 	const up = await base(client, self, prefix);
 	let forge: Promise<Forge> | undefined;
+	const upstreamForge = () => (forge ??= deps.forge([up.repository]));
+	let claims: Promise<Forge> | undefined;
 	let writes: ForgeWrites | undefined;
 	const { owner, repo } = up.repository;
 	const github = {
@@ -97,7 +101,8 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		head,
 		defaultBranch: up.defaultBranch,
 		prefix,
-		forge: () => (forge ??= deps.forge(same(head, up.repository) ? [up.repository] : [up.repository, head])),
+		forge: upstreamForge,
+		claims: () => (same(head, up.repository) ? upstreamForge() : (claims ??= deps.forge([up.repository, head]))),
 		writes: () => (writes ??= new GitHubWrites(deps.github(), landingCheck(root))),
 		link: (path: string) =>
 			`https://github.com/${owner}/${repo}/blob/${up.defaultBranch}/${encodeURI(prefix + path)}`,
@@ -228,7 +233,7 @@ export async function held(
 			landed: new Map(),
 		};
 	const { repository, head } = up.github;
-	const forge = await up.github.forge();
+	const forge = await up.github.claims();
 	const sources = {
 		upstream: { repository, tips },
 		...(same(head, repository) ? {} : { fork: { repository: head, tips: remoteBranches(root, up.push) } }),
