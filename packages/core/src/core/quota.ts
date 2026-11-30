@@ -1,7 +1,6 @@
 import { parser } from "./parse";
 
-// A quota post, `POST /quota` on Kixel Quest: one host's sample of its person's own GitHub token's limits, as
-// `GET /rate_limit` reports them. Kixel Quest imports this shape and parser, so sender and store agree.
+// A quota post pairs GitHub account limits from `GET /rate_limit` with a host's own Quest request count.
 
 const HOUR = 60 * 60;
 
@@ -11,6 +10,12 @@ export type QuotaResource = (typeof QUOTA_RESOURCES)[number];
 
 /** How old a sample may be, in ms: the sender drops older ones, and Kixel Quest refuses them. */
 export const QUOTA_AGE = 7 * 24 * HOUR * 1000;
+
+/** Upper bound of the unsigned 32-bit request count. */
+export const QUOTA_REQUEST_LIMIT = 2 ** 32 - 1;
+
+/** This header lets older Workers keep accepting the unchanged quota body. */
+export const QUOTA_REQUEST_HEADER = "X-Quest-GitHub-Requests";
 
 /** How far, in seconds, the host's clock may disagree with the server's. */
 const SKEW = 5 * 60;
@@ -32,6 +37,8 @@ export interface QuotaUpload {
 	host: string;
 	at: number;
 	samples: QuotaSample[];
+	/** Direct GitHub API attempts Quest recorded in the preceding UTC clock hour. */
+	requests?: number;
 }
 
 const quota = parser("quota upload");
@@ -40,10 +47,20 @@ const quota = parser("quota upload");
  * A quota post's body, checked against `now` (epoch ms), or an error naming the field it malforms; it keeps all of it or
  * none. `at` is when the host sampled, so a sample queued through an outage still counts under its own hour.
  */
-export function parseQuota(value: unknown, now: number): QuotaUpload {
+export function parseQuota(value: unknown, now: number, requestHeader?: string): QuotaUpload {
 	const { fail, isObject, exact } = quota;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["host", "at", "samples"], "the upload");
+	exact(value, ["host", "at", "samples", "requests"], "the upload");
+	let requests = value.requests;
+	if (requestHeader !== undefined) {
+		if (requests !== undefined || !/^\d{1,10}$/.test(requestHeader)) fail("invalid requests header");
+		requests = Number(requestHeader);
+	}
+	if (
+		requests !== undefined &&
+		(typeof requests !== "number" || !Number.isInteger(requests) || requests < 0 || requests > QUOTA_REQUEST_LIMIT)
+	)
+		return fail(`requests is not a whole number from 0 to ${QUOTA_REQUEST_LIMIT}`);
 	const host = typeof value.host === "string" ? value.host.trim() : "";
 	if (host === "" || host.length > HOST_LIMIT || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(host))
 		fail(`host is not one line of at most ${HOST_LIMIT} characters`);
@@ -69,5 +86,5 @@ export function parseQuota(value: unknown, now: number): QuotaUpload {
 		return { resource, limit, used, reset };
 	});
 	if (new Set(samples.map((s) => s.resource)).size !== samples.length) fail("a resource is sampled twice");
-	return { host, at: sampled, samples };
+	return { host, at: sampled, samples, ...(requests === undefined ? {} : { requests }) };
 }

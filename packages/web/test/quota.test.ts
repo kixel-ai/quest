@@ -1,4 +1,5 @@
 import { applyD1Migrations, env, SELF } from "cloudflare:test";
+import { QUOTA_REQUEST_HEADER } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as quota from "../src/quota";
@@ -25,11 +26,14 @@ const sample = (resource: string, used: number, extra: Partial<Record<string, un
 });
 
 /** Posts an upload as `quest`'s sender does, sampled now unless it says when. */
-const send = (token: string, upload: Record<string, unknown>) =>
+const send = (token: string, upload: Record<string, unknown>, requests?: number | string) =>
 	SELF.fetch(`${ORIGIN}/quota`, {
 		method: "POST",
 		body: JSON.stringify({ at: Date.now() / 1000, ...upload }),
-		headers: { Authorization: `Bearer ${token}` },
+		headers: {
+			Authorization: `Bearer ${token}`,
+			...(requests === undefined ? {} : { [QUOTA_REQUEST_HEADER]: String(requests) }),
+		},
 	});
 
 /** Everyone's access as GitHub last listed it, at `at`: the Worker reads it again once it is old. */
@@ -165,6 +169,7 @@ test("an upload that is malformed, or sent with a token never issued, stores not
 	await refused({ host: "fedora\nlaptop", samples: [sample("core", 1)] });
 	await refused({ host: "x".repeat(101), samples: [sample("core", 1)] });
 	await refused({ host: "fedora", samples: [sample("core", 1)], extra: 1 });
+	expect((await send(token, { host: "fedora", samples: [sample("core", 1)] }, "-1")).status).toBe(400);
 	// When it was sampled: present, whole, in the last week, and not ahead of the clock; a window resets within an hour of it.
 	await refused({ host: "fedora", at: undefined, samples: [sample("core", 1)] });
 	await refused({ host: "fedora", at: "now", samples: [sample("core", 1)] });
@@ -185,6 +190,40 @@ test("an upload that is malformed, or sent with a token never issued, stores not
 		headers: { Authorization: `Bearer ${token}` },
 	});
 	expect(huge.status).toBe(413);
+});
+
+test("the factory shows two hosts' request counts beside shared headroom and accepts an older sender", async () => {
+	const fedora = await issue(BOB, "fedora", NOW);
+	const laptop = await issue(BOB, "laptop", NOW);
+	const old = await issue(BOB, "older-cli", NOW);
+	const accountSample = { samples: [sample("core", 120), sample("graphql", 35)] };
+	for (const [token, host, count] of [
+		[fedora, "fedora", 87],
+		[laptop, "laptop", 0],
+		[old, "older-cli", undefined],
+		[fedora, "fedora", 12],
+		[fedora, "fedora", undefined],
+	] as const) {
+		expect((await send(token, { host, ...accountSample }, count)).status).toBe(200);
+	}
+	const quotas = await quota.series(env, NOW, 1);
+	expect(
+		quotas.series.filter((s) => s.resource === "core").map((s) => [s.subject, s.latest.used, s.latest.requests]),
+	).toEqual([
+		["bob on fedora", 120, 87],
+		["bob on laptop", 120, 0],
+		["bob on older-cli", 120, null],
+	]);
+	const admin = new Browser();
+	await admin.signIn(github, "alice");
+	const front = main(await admin.page("/factory"));
+	expect(front).toMatch(/bob on fedora.*?87 Quest requests in the preceding hour/s);
+	expect(front).toMatch(/bob on laptop.*?0 Quest requests in the preceding hour/s);
+	expect(front).toContain("bob on older-cli");
+	const details = main(await admin.page("/factory/quota?resource=core"));
+	expect(details).toMatch(/bob on fedora.*?<td>120<\/td><td>5000<\/td><td>87<\/td>/s);
+	expect(details).toMatch(/bob on laptop.*?<td>120<\/td><td>5000<\/td><td>0<\/td>/s);
+	expect(details).toMatch(/bob on older-cli.*?<td>120<\/td><td>5000<\/td><td>Unknown<\/td>/s);
 });
 
 test("the series are every installation's and every host's, with their limits, and only an admin's factory page draws them", async () => {

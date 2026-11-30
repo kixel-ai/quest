@@ -28,7 +28,3 @@ Then cut what a 304 does not answer, such as a read whose answer the sweep alrea
 ## Waiting
 
 - Worker rollout: the route attribution has deployed and `github_routes` holds a full day of completed windows for each installation, all begun after the deploy; check with `SELECT installation_id, MIN(reset), MAX(reset) FROM github_routes WHERE caller = 'reconcile' AND reset > DEPLOYED + 3600 AND reset < strftime('%s','now') GROUP BY installation_id` that each span is at least 86,400 seconds (`DEPLOYED` is the deploy's time in epoch seconds)
-
-## Related
-
-- [GitHub quota](/quest/m0/github-quota.md) - records the limit's use over time, which shows this cut

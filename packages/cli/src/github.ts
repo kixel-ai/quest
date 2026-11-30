@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { InputError, type PullRequest, type Repository } from "@kixel-ai/quest-core/core";
 import { GitError, git } from "./git";
+import { countGitHubRequests } from "./github-requests";
 import { diskResponseCache, responseCacheDirectory } from "./response-cache";
 
 /** Accept a GitHub PR URL, or a number in the origin repository. */
@@ -152,5 +153,13 @@ export function gitHubDependencies(
 		}
 	}
 	if (!token) throw new Error("GitHub authentication returned an empty token");
-	return { fetch, now: Date.now, sleep, token, warn, quota, cache: diskResponseCache(responseCacheDirectory()) };
+	return {
+		fetch: countGitHubRequests(fetch, process.env, Date.now, warn),
+		now: Date.now,
+		sleep,
+		token,
+		warn,
+		quota,
+		cache: diskResponseCache(responseCacheDirectory()),
+	};
 }

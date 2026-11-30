@@ -1,17 +1,20 @@
-// Posting this host's GitHub quota to Kixel Quest's `/quota` once an hour, so its factory page shows a host draining
-// the person's token before agents stall. `GET /rate_limit` costs no quota. Each sample is queued on disk until Kixel
-// Quest takes it, so an outage or a 503 loses nothing, and what is older than a week is dropped, which bounds the queue
-// by time alone.
+// Posting GitHub account headroom and this host's Quest requests to Kixel Quest's `/quota` once an hour.
+// `GET /rate_limit` costs no quota. Samples stay queued on disk until sent or a week old.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel-ai/quest-core/core";
+import {
+	QUOTA_AGE,
+	QUOTA_REQUEST_HEADER,
+	QUOTA_RESOURCES,
+	type QuotaUpload,
+	parseQuota,
+} from "@kixel-ai/quest-core/core";
 import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { previousGitHubRequests, REQUEST_HOUR } from "./github-requests";
 import { refusal, refuse, stateDirectory, writeFailure } from "./send";
 import { kixelUrl, tokenFor } from "./tokens";
-
-const HOUR = 3_600_000;
 
 /** What sampling and posting need. */
 export interface QuotaDependencies {
@@ -43,10 +46,10 @@ function readInstant(path: string): number | null {
 	}
 }
 
-/** The `core` and `graphql` limits GitHub reports for the token, as an upload `parseQuota` takes, or an error. */
-async function sample(deps: QuotaDependencies): Promise<QuotaUpload> {
+/** The account limits GitHub reports for the token and the preceding clock hour's Quest requests. */
+async function sample(deps: QuotaDependencies, now: number, lines: string[]): Promise<QuotaUpload> {
 	const { token } = deps.github();
-	const at = Math.floor(deps.now() / 1000);
+	const at = Math.floor(now / 1000);
 	const response = await deps.fetch("https://api.github.com/rate_limit", {
 		headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
 		redirect: "error",
@@ -57,7 +60,13 @@ async function sample(deps: QuotaDependencies): Promise<QuotaUpload> {
 		const { limit, used, reset } = resources?.[resource] ?? {};
 		return { resource, limit, used, reset };
 	});
-	return parseQuota({ host: deps.host, at, samples }, deps.now());
+	let requests: number | undefined;
+	try {
+		requests = previousGitHubRequests(deps.env, at * 1000);
+	} catch (error) {
+		lines.push(`could not read GitHub request count: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	return parseQuota({ host: deps.host, at, samples, requests }, deps.now());
 }
 
 /** Drop every queued sample older than a week, in every destination's queue, so a Kixel Quest the host stopped posting to keeps none. */
@@ -92,11 +101,12 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const queue = join(directory(env, url), "pending");
 	mkdirSync(queue, { recursive: true, mode: 0o700 });
 	const last = readInstant(lastPath(env, url));
-	if (last === null || deps.now() - last >= HOUR) {
+	const now = deps.now();
+	if (last === null || Math.floor(now / REQUEST_HOUR) > Math.floor(last / REQUEST_HOUR)) {
 		// Set before the call, so a GitHub outage skips an hour instead of retrying every pass.
-		writeFileSync(lastPath(env, url), String(deps.now()));
+		writeFileSync(lastPath(env, url), String(now));
 		try {
-			const upload = await sample(deps);
+			const upload = await sample(deps, now, lines);
 			writeFileSync(join(queue, `${upload.at}.json`), JSON.stringify(upload));
 		} catch (error) {
 			lines.push(`quota not sampled: ${error instanceof Error ? error.message : String(error)}`);
@@ -120,10 +130,15 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		}
 		let response: Response;
 		try {
+			const { requests, ...body } = upload;
 			response = await deps.fetch(`${url}/quota`, {
 				method: "POST",
-				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-				body: JSON.stringify(upload),
+				headers: {
+					authorization: `Bearer ${token}`,
+					"content-type": "application/json",
+					...(requests === undefined ? {} : { [QUOTA_REQUEST_HEADER]: String(requests) }),
+				},
+				body: JSON.stringify(body),
 				// The token is Kixel Quest's alone, and a redirect that turns the POST into a GET could settle a sample it never took.
 				redirect: "error",
 			});

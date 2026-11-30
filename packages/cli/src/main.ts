@@ -1793,8 +1793,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled at quest login, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"Once an hour it also posts this host's GitHub quota, the core and graphql limits GET /rate_limit reports for the " +
-				"person's own token, which costs none, to Kixel Quest's /quota as {host, at, samples}, keeping each sample queued " +
+				"Once per UTC clock hour it posts GitHub account quota from GET /rate_limit and this host's direct Quest API " +
+				"attempts in the preceding hour to Kixel Quest's /quota, keeping each sample queued " +
 				"through an outage or a 503 for up to a week. " +
 				"Exactly one sender runs per user, " +
 				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",

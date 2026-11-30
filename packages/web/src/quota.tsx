@@ -9,10 +9,8 @@ import { bearer } from "./records";
 import { RETENTION } from "./spend";
 import { Pager, Table } from "./ui/kit";
 
-// GitHub's REST `core` and GraphQL quota over time, as two kinds of series beside the CI metrics: each installation's,
-// which the Worker's own responses report (src/spend.ts keeps them as `github_windows`), and each person's own token's
-// on each host, which `quest`'s record sender samples from `GET /rate_limit`, costing no quota, and posts here. The
-// token never leaves the host, and the Worker makes no GitHub request for either.
+// GitHub reports installation quota in responses the Worker already sees. Each host reports its person's account
+// quota from `GET /rate_limit`, along with the requests Quest itself made on that host.
 
 const HOUR = 60 * 60 * 1000;
 
@@ -27,12 +25,18 @@ export type Outcome = { status: 200; samples: number } | { status: 400 | 401; er
  * the sample's `at`, which a later sample in the hour updates, so a host's rows are bounded by time, never by what it
  * sends.
  */
-export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
+export async function store(
+	env: Env,
+	authorization: string | undefined,
+	body: string,
+	now: number,
+	requestHeader?: string,
+): Promise<Outcome> {
 	const sender = await bearer(env, authorization, now);
 	if (sender === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	let upload: QuotaUpload;
 	try {
-		upload = parseQuota(JSON.parse(body), now);
+		upload = parseQuota(JSON.parse(body), now, requestHeader);
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
@@ -40,12 +44,13 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	await env.DB.batch(
 		upload.samples.map((s) =>
 			env.DB.prepare(
-				`INSERT INTO github_samples (github_id, host, resource, hour, reset, quota, used)
-				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+				`INSERT INTO github_samples (github_id, host, resource, hour, reset, quota, used, requests)
+				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 				ON CONFLICT (github_id, host, resource, hour) DO UPDATE SET
 					used = CASE WHEN ?7 * quota > used * ?6 THEN ?7 ELSE used END,
-					quota = CASE WHEN ?7 * quota > used * ?6 THEN ?6 ELSE quota END, reset = max(reset, ?5)`,
-			).bind(sender.githubId, upload.host, s.resource, hour, s.reset, s.limit, s.used),
+					quota = CASE WHEN ?7 * quota > used * ?6 THEN ?6 ELSE quota END, reset = max(reset, ?5),
+					requests = coalesce(max(requests, ?8), requests, ?8)`,
+			).bind(sender.githubId, upload.host, s.resource, hour, s.reset, s.limit, s.used, upload.requests ?? null),
 		),
 	);
 	return { status: 200, samples: upload.samples.length };
@@ -57,6 +62,8 @@ export interface Point {
 	at: number;
 	used: number;
 	quota: number;
+	/** Quest requests recorded on the host in the preceding UTC hour, if supplied. */
+	requests: number | null;
 }
 
 /** One limit's history on one token, oldest first. */
@@ -90,10 +97,11 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 		at: number;
 		quota: number;
 		used: number;
+		requests: number | null;
 	}>([
 		// A window resets an hour after it began.
 		env.DB.prepare(
-			`SELECT i.account AS subject, w.resource, (w.reset - 3600) * 1000 AS at, w.quota, w.used FROM (
+			`SELECT i.account AS subject, w.resource, (w.reset - 3600) * 1000 AS at, w.quota, w.used, NULL AS requests FROM (
 				SELECT 'core' AS resource, installation_id, reset, quota, used FROM github_windows
 				UNION ALL SELECT 'graphql', installation_id, reset, quota, used FROM github_graphql_windows) w
 			JOIN installations i ON i.id = w.installation_id
@@ -101,7 +109,7 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 		).bind(since),
 		env.DB.prepare(
 			`SELECT COALESCE(p.login, '#' || s.github_id) || ' on ' || s.host AS subject, s.resource, s.hour * ${HOUR} AS at,
-				s.quota, s.used
+				s.quota, s.used, s.requests
 			FROM github_samples s LEFT JOIN people p ON p.github_id = s.github_id
 			WHERE s.hour * ${HOUR} >= ?1 ORDER BY s.hour`,
 		).bind(since),
@@ -111,10 +119,10 @@ export async function series(env: Env, now: number, days: number): Promise<Quota
 		["installation", windows?.results ?? []],
 		["person", samples?.results ?? []],
 	] as const)
-		for (const { subject, resource, at, quota, used } of rows) {
+		for (const { subject, resource, at, quota, used, requests } of rows) {
 			const key = `${kind}\0${subject}\0${resource}`;
 			const one = kept.get(key) ?? { subject, kind, resource, points: [] };
-			one.points.push({ at, used, quota });
+			one.points.push({ at, used, quota, requests });
 			kept.set(key, one);
 		}
 	// Windows of one installation may overlap, some responses reporting one with nothing used beside the busy one: an hour
@@ -232,7 +240,9 @@ function Plot(props: { series: Series; since: number; until: number }) {
 						d={`M${x(p.at).toFixed(1)} ${TOP}h${(wide[i] ?? width).toFixed(1)}v${plotH}h-${(wide[i] ?? width).toFixed(1)}z`}
 						class="opacity-0 hover:opacity-10"
 					>
-						<title>{`${shortTime(p.at)}\n${p.used} of ${p.quota} used (${Math.round((p.used / p.quota) * 100)}%)`}</title>
+						<title>{`${shortTime(p.at)}\n${p.used} of ${p.quota} used (${Math.round((p.used / p.quota) * 100)}%)${
+							p.requests === null ? "" : `\n${p.requests} Quest requests in the preceding hour`
+						}`}</title>
 					</path>
 				))}
 			</g>
@@ -250,8 +260,9 @@ function Figure(props: { series: Series; since: number; until: number; table: bo
 			<figcaption class="text-sm font-medium wrap-anywhere">
 				{series.subject}{" "}
 				<span class="font-normal text-muted">
-					{series.kind === "installation" ? "App installation" : "token"}, latest {shortTime(last.at)}: {say(last.used)}{" "}
-					of {say(last.quota)}; peak {Math.round((peak.used / peak.quota) * 100)}%
+					{series.kind === "installation" ? "App installation" : "GitHub account"}, latest {shortTime(last.at)}:{" "}
+					{say(last.used)} of {say(last.quota)}; peak {Math.round((peak.used / peak.quota) * 100)}%
+					{last.requests !== null && ` · ${last.requests} Quest requests in the preceding hour`}
 				</span>
 			</figcaption>
 			<Plot series={series} since={props.since} until={props.until} />
@@ -264,6 +275,7 @@ function Figure(props: { series: Series; since: number; until: number; table: bo
 								<th>{series.kind === "installation" ? "Window start (UTC)" : "Sample hour (UTC)"}</th>
 								<th>Used</th>
 								<th>Limit</th>
+								{series.kind === "person" && <th>Quest requests in preceding hour</th>}
 							</tr>
 						</thead>
 						<tbody class="tabular-nums">
@@ -272,6 +284,7 @@ function Figure(props: { series: Series; since: number; until: number; table: bo
 									<td class="whitespace-nowrap">{shortTime(p.at)}</td>
 									<td>{p.used}</td>
 									<td>{p.quota}</td>
+									{series.kind === "person" && <td>{p.requests ?? "Unknown"}</td>}
 								</tr>
 							))}
 						</tbody>
@@ -288,9 +301,9 @@ export function QuotaSection(props: Quotas) {
 		<section id="quota">
 			<h3>GitHub quota</h3>
 			<p class="meta">
-				What each GitHub token used of its hourly limit, bars an hour and the dashed line its limit: the App's
-				installation tokens as the Worker's own responses report them, and each person's token on each host as its{" "}
-				<code>quest</code> samples it. Bars at {NEAR * 100}% or more of the limit are red.
+				Bars show hourly GitHub quota use for each App installation or sampled account. The dashed line marks the limit,
+				and bars at {NEAR * 100}% or more are red. Each host can also report its total Quest requests in the preceding
+				UTC hour across REST and GraphQL.
 			</p>
 			{QUOTA_RESOURCES.map((resource) => {
 				const shown = props.series.filter((s) => s.resource === resource);

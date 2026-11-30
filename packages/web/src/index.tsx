@@ -1,4 +1,4 @@
-import { QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
+import { QUOTA_REQUEST_HEADER, QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -96,8 +96,7 @@ app.post(
 	},
 );
 
-// `quest`'s record sender's hourly sample of its person's GitHub token's REST and GraphQL limits on one host, with a token
-// from `quest login`. It is a few hundred bytes.
+// The sender's GitHub account headroom and hourly Quest request count, with a token from `quest login`.
 app.post(
 	"/quota",
 	bodyLimit({ maxSize: 4 * 1024, onError: (c) => c.json({ error: "Over 4 KB: send one sample a resource." }, 413) }),
@@ -108,7 +107,13 @@ app.post(
 		} catch {
 			return c.json({ error: "Not UTF-8." }, 400);
 		}
-		const outcome = await quota.store(c.env, c.req.header("Authorization"), body, Date.now());
+		const outcome = await quota.store(
+			c.env,
+			c.req.header("Authorization"),
+			body,
+			Date.now(),
+			c.req.header(QUOTA_REQUEST_HEADER),
+		);
 		if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
 		return c.json({ samples: outcome.samples });
 	},
