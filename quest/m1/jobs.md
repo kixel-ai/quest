@@ -7,7 +7,7 @@ A job names a repository, a quest, an alert, or a PR, what to do (`/quest-start`
 The host fetches into its mirror of the repository, makes a worktree with `quest worktree`, and runs `quest agent` there in the repository's dev shell, with the job's GitHub traffic on the [forwarder](/quest/m1/forwarder.md).
 A job page shows its state, checkpoints, result, token usage, total CPU and wall time, the commands it ran through `quest gate` with each one's wait, CPU, and wall time, and its transcript, and the person can stop it there.
 The agent ends with a result and nothing runs between jobs.
-A quest or PR has at most one job at a time.
+A quest, alert, or PR has at most one job at a time.
 When a host's lease lapses, its jobs start again on another of that person's hosts from their pushed branches.
 
 ## Plan
@@ -15,7 +15,7 @@ When a host's lease lapses, its jobs start again on another of that person's hos
 Decided 2026-11-10 (maintainer, `/quest-plan`, see the [questline](/quest/README.md) and [m1](/quest/m1/README.md)): ✅ short-lived agents, one per job (rejected: long-running coordinator sessions that spawn children).
 Kept from 2026-11-08: Claude Code and Codex through `quest agent`, and trusted hosts with no sandbox per job and one build cache. `agent`, `worktree`, `gate`, and model routing live in the `quest` CLI beside the Worker in the unified `kixel-ai/quest` monorepo.
 
-- One job per quest or PR is a unique row, not a convention. From 2026-11-08 to 2026-11-10, 102 of 406 PRs were worked by more than one thread.
+- One job per quest, alert, or PR is a unique row, not a convention. From 2026-11-08 to 2026-11-10, 102 of 406 PRs were worked by more than one thread.
 - A job respects Quest's holds: it takes a PR with `quest iterate` and releases it at its end, and never starts on one another session holds.
 - A host runs its owner's jobs only, with that person's own Claude Code and Codex settings, `CLAUDE.md`, and skills as they are on the host. Nothing is copied to it.
 - Fall through `quest`'s shipped routing: to the next entry when a CLI is missing or logged out (`quest agent` exits 4), or stops on a usage limit (exits 3) with nothing written beyond the claim. Once a model has written anything the PR is its, and the job resumes that session after the reset.

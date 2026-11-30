@@ -22,7 +22,4 @@ Tests: with seeded records, a day with merges, auto-fixed alerts, and a breakage
 ## Required
 
 - [Dashboard Web Push (PWA) notifications](/quest/m1/web-push.md) - delivers the daily digest and immediate breakage pushes to the operator's devices
-
-## Related
-
-- [Automated alert and nightly triage agents](/quest/m1/alert-triage.md) - produces the auto-fixed and escalated alert counts summarized here
+- [Automated alert and nightly triage agents](/quest/m1/alert-triage.md) - produces the auto-fixed and escalated alert outcomes summarized here

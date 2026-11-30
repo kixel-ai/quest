@@ -7,8 +7,9 @@ in moq-dev and kixel-ai: branch, tag and release rulesets with their bypass
 actors, merge settings, and Dependabot. It checks a repository as soon as a
 `repository_ruleset` or `repository` webhook says something changed, and once
 a day it sweeps every repository, which covers missed deliveries and new
-repositories. Drift pages the maintainer's alert channel through
-`ALERT_WEBHOOK`, once per drift until it clears.
+repositories. Drift emits a `warning` alert into Kixel Quest's [alert hub](/quest/m0/alerts/README.md)
+under the reserved `settings:<rule>` fingerprint, deduplicated until the drift
+clears (auto-resolving once a sweep or webhook confirms compliance).
 
 Non-goals:
 - Fixing drift; that is [settings-apply](/quest/m1/ci/settings-apply.md).
@@ -31,7 +32,11 @@ Decided 2026-11-27 (maintainer, /quest-plan in a host configuration /quest-run):
   table). This replaces the CI epic's earlier Rulesets decision.
 - ✅ Webhooks plus a daily sweep (rejected: the daily sweep alone).
 - ✅ Page through the existing `ALERT_WEBHOOK` (rejected: a card on Kixel
-  Quest's overview; both).
+  Quest's overview; both). Amended 2026-11-30 (maintainer, `/quest-plan`, see
+  [alerts epic](/quest/m0/alerts/README.md)): emit `warning` alerts under
+  `settings:<rule>` into the unified alert hub instead of bypassing directly to
+  `ALERT_WEBHOOK`, so drift flows through deduplication, `/alerts`, [Web Push](/quest/m1/web-push.md),
+  and [alert triage](/quest/m1/alert-triage.md) even after routine Discord forwarding is disabled.
 - ✅ Derive each repository's expected merge and release rulesets from its
   `quest.toml` `[repo]` table. This folds in host configuration'
   `quest/m0/repo-settings-toml.md`. A repository without `quest.toml` keeps
@@ -70,3 +75,7 @@ Recommendations:
   from the maintainer's login on the same day. Separately, a sweep reports
   drift in moq-dev/moq's ruleset 2420853, which `repo-settings` never checks. Edit a throwaway repository's ruleset and see a page arrive within a
   minute.
+
+## Required
+
+- [Incoming alert hub, nightly run alerts, and Discord forwarding](/quest/m0/alerts/README.md) - receives `settings:<rule>` drift alerts and routes notifications

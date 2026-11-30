@@ -2,9 +2,9 @@
 
 ## Goal
 
-`kixel.quest` accepts structured operational alerts at `POST /alerts` authenticated by per-source repo-scoped ingest keys minted and revocable in the operator UI, stores every raw event in R2, deduplicates repeated hits by `(repository, fingerprint)` into one open incident in D1 with bounded recent samples, and records `kixel.quest`'s own recoverable route errors into the same store while preserving `Pager` DO's direct-to-Discord bypass for D1 overloads and broken-ingest outages.
+`kixel.quest` accepts structured operational alerts at `POST /alerts` authenticated by per-source repo-scoped ingest keys minted and revocable in the operator UI, appends every alert hit and lifecycle state change to the immutable R2 raw log, and deduplicates repeated hits by `(repository, source, fingerprint)` into one open incident in that repository's `Repository` Durable Object SQLite (keeping only global routing lookups in D1, aligned with [d1-exit](/quest/m0/d1-exit/README.md)). Rebuilding derived views from R2 (`just rebuild`) preserves exact incident IDs and full incident state.
 
-Non-goals: accepting Discord-formatted webhook payloads as an ingest shim, dispatching agents (covered by [alert triage](/quest/m1/alert-triage.md)), or sending outbound Discord/push notifications (covered by [alert visibility and Discord forwarding](/quest/m0/alerts/visibility.md)).
+Non-goals: accepting Discord-formatted webhook payloads as an ingest shim, switching `reportRequest` (`packages/web/src/alert.ts`) off `Pager` DO before a forwarder exists (handled by [alert visibility and Discord forwarding](/quest/m0/alerts/visibility.md)), dispatching agents (covered by [alert triage](/quest/m1/alert-triage.md)), or sending outbound Discord/push notifications (covered by [visibility](/quest/m0/alerts/visibility.md) and [Web Push](/quest/m1/web-push.md)).
 
 ## Plan
 
@@ -16,24 +16,31 @@ Decided 2026-11-30 (maintainer, `/quest-plan`, see [alerts epic](/quest/m0/alert
 Implementation notes:
 
 - **Wire contract (`packages/core`):** define and strictly parse `AlertEvent`:
-  - `source` (optional override rejected if it disagrees with the key's bound source, or omitted and filled from the key)
+  - `source` (optional; rejected with `400` if present and disagreeing with the key's bound source, otherwise filled from the key)
   - `env` (short label such as `prod`, `staging`, `host`, `ci`)
   - `severity`: `"critical" | "warning" | "info"`
-  - `fingerprint`: stable dedup key (`1..200` chars)
+  - `fingerprint`: stable caller dedup key (`1..200` chars)
   - `title`: one-line summary (`1..200` chars)
   - `detail`: bounded log/error text (reject oversized payloads at the request boundary, e.g. 64 KiB total body, and truncate stored sample snippets cleanly)
   - optional `url` (`https://` only), optional `occurred_at` (ISO 8601 UTC), optional `metadata` (small flat string map)
-  - Treat all network input as hostile: strict field validation, exact-key check, bounded body size, and per-key rate limiting so a misbehaving sender cannot exhaust D1 or R2.
-- **Scoped ingest keys:**
-  - Add an `alert_keys` table storing `id`, `repository_id`, `source`, `label`, `token_hash` (SHA-256), `created_by`, `created_at`, `revoked_at`, `last_used_at`.
-  - Mint keys from the signed-in operator settings UI (showing the raw secret once, prefixed e.g. `kq_alert_...`), scoped strictly to `POST /alerts` for the bound `(repository_id, source)` and never accepted on any read, proxy, or GitHub endpoint.
-  - Revoking a key immediately rejects subsequent `POST /alerts` calls with `401`.
-- **Raw log & deduplicated incident store:**
-  - Append every accepted alert event to the immutable R2 raw log (`packages/web/src/raw.ts`) so D1 rebuilds (`just rebuild`) replay incidents deterministically.
-  - Maintain `alerts` in D1 keyed by `id` (short stable ID for `/a/<id>`), with a partial unique constraint on open incidents `(repository_id, fingerprint)` where `status != 'resolved'`.
-  - A repeat hit against an open incident increments `hit_count`, updates `last_seen_at`, raises `severity` if the new hit is higher, and retains a bounded ring of the latest N (e.g. 5) log samples/timestamps. A hit matching a previously `resolved` incident reopens it (or creates a fresh incident referencing the prior one) cleanly.
-- **Self-monitoring (`packages/web/src/alert.ts`):**
-  - Keep `Pager` DO's direct-to-Discord bypass untouched for D1 overloads (`overloaded()`) and when `POST /alerts` or alert storage itself throws.
-  - For normal unhandled route errors (`reportRequest`), also record an incident against `kixel-ai/quest` when D1 is healthy, falling back strictly to `Pager` DO if recording fails.
+  - Treat all network input as hostile: strict field validation, exact-key check, bounded body size, and per-key rate limiting so a misbehaving sender cannot exhaust storage.
+- **Server-side fingerprint namespacing:**
+  - Never dedup raw caller fingerprints across sources in the same repository. Qualify every `POST /alerts` fingerprint server-side with the key's authenticated source as `ext:<source>:<fingerprint>`, and reserve separate built-in prefixes (`ci:`, `nightly:`, `deploy:`, `worker:`, `settings:`) that external keys cannot write to. This guarantees a staging key cannot attach samples to a production incident (or a muted staging alert swallow a production failure) and cannot collide with built-in producers.
+- **Storage layout (`Repository` DO SQLite + global D1 routing only):**
+  - Keep per-repository alert state (`alerts` incidents, hit counts, bounded recent samples, lifecycle status, linked PR/quest/prompt) inside each repository's `Repository` Durable Object SQLite (`packages/web/src/store.ts`), never as a repository-keyed D1 table (matching [d1-exit](/quest/m0/d1-exit/README.md)).
+  - Keep only global lookup tables in D1 (like `record_tokens` and `session_owners`):
+    - `alert_keys`: `id`, `token_hash` (SHA-256), `repository_id`, `source`, `label`, `created_by`, `created_at`, `revoked_at`, `last_used_at` for authenticating `POST /alerts` and routing to the bound `Repository` DO.
+    - `alert_routes`: `alert_id -> repository_id` so `GET /a/<id>` routes straight to the owning `Repository` DO without scanning every repository.
+  - Mint keys from the signed-in operator settings UI (showing the raw secret once, prefixed e.g. `kq_alert_...`), scoped strictly to `POST /alerts` for the bound `(repository_id, source)` and never accepted on any read, proxy, or GitHub endpoint. Revoking a key immediately rejects subsequent `POST /alerts` calls with `401`.
+- **Raw log & deterministic R2 rebuild (`packages/web/src/raw.ts`):**
+  - Append EVERY alert hit AND lifecycle transition as an immutable entry in the R2 alerts log stream (including `alert.hit` from `POST /alerts` and built-in emitters, `alert.resolve`, `alert.mute`, `alert.reopen`, and `alert.link`, carrying the assigned `alert_id`).
+  - `Repository` DO derives its `alerts` table (with a partial unique index on open incidents by qualified `fingerprint` where `status != 'resolved'`) from these events, and `just rebuild` replays the entire alerts stream into each `Repository` DO and `alert_routes` in D1 so rebuilds preserve exact `alert_id`s, muted/resolved/linked states, and built-in CI incidents.
+  - A repeat hit against an open incident increments `hit_count`, updates `last_seen_at`, raises `severity` if the new hit is higher, and retains a bounded ring of the latest N (e.g. 5) log samples/timestamps. A hit matching a previously `resolved` incident reopens it (recording a reopen/hit entry).
+- **Self-monitoring safety:**
+  - Leave `reportRequest` (`packages/web/src/alert.ts`) paging through `Pager` DO untouched in this quest so unhandled route errors never go silent before [visibility](/quest/m0/alerts/visibility.md) ships Discord forwarding; `Pager` DO's direct-to-Discord bypass for D1 overloads (`overloaded()`) always stays independent of alert storage.
 
-Tests: valid `POST /alerts` with a repo-scoped key creates an open incident and appends to R2; a second post with the same `(repository, fingerprint)` increments `hit_count` and keeps one open incident while capping stored samples; a revoked key or key used on non-alert routes is rejected with `401`/`403`; oversized or malformed payloads fail with `400`; `just rebuild` reconstructs the `alerts` table from R2; `kixel.quest` route errors record an incident when D1 is healthy while D1 overload errors still page `Pager` DO without touching D1.
+Tests: valid `POST /alerts` with a repo-scoped key creates an open incident in the bound `Repository` DO, records `alert_routes` in D1, and appends to R2; a second post with the same source and fingerprint increments `hit_count` and keeps one open incident while capping stored samples; two keys bound to different sources in the same repo posting the same raw fingerprint create two distinct incidents (`ext:<sourceA>:<fp>` vs `ext:<sourceB>:<fp>`); a revoked key or key used on non-alert routes is rejected with `401`/`403`; oversized or malformed payloads fail with `400`; `just rebuild` replays hit, mute, resolve, link, and built-in incident entries from R2 and preserves exact incident IDs and final states; and `reportRequest` / D1 overloads continue paging `Pager` DO without silent drops.
+
+## Related
+
+- [Keep only global state in D1](/quest/m0/d1-exit/README.md) - Repository DO storage model and global-only D1 rule
