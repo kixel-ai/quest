@@ -11,7 +11,6 @@ import {
 	CLAUDE_ENV,
 	CLAUDE_HOOKS,
 	CODEX_HOOKS,
-	CODEX_HOOK_COMMAND,
 	CONTEXT_LIMIT,
 	HOOK_COMMAND,
 	type Target,
@@ -30,9 +29,9 @@ import { contextPacks, discoverRules, parseRule } from "../src/cli/context";
 import { readCalls } from "../src/cli/calls";
 import { logDirectory } from "../src/cli/waits";
 import { run, tempDir } from "./fixture";
+import { git } from "../src/cli/git";
 
 const ours = { type: "command", command: HOOK_COMMAND };
-const codexOurs = { type: "command", command: CODEX_HOOK_COMMAND };
 const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const claude = (path: string): Target => ({ name: "Claude Code", path, hooks: CLAUDE_HOOKS, claude: true });
 
@@ -127,9 +126,11 @@ test("setup widens an earlier version's tool matchers to the question dialogs", 
 	expect(setup({ name: "Codex", path: hooks, hooks: CODEX_HOOKS, claude: false })).toEqual([
 		`${hooks}: installed Quest's hooks`,
 	]);
-	// An earlier version's Codex entries ran the Claude Code command; the rerun gives them Codex's.
 	expect(read(hooks).hooks.PreToolUse).toEqual([
-		{ matcher: "Bash|apply_patch|request_user_input|request_user_input_async", hooks: [codexOurs] },
+		{
+			matcher: "Bash|apply_patch|request_user_input|request_user_input_async",
+			hooks: [{ ...ours, additionalContextLimit: CONTEXT_LIMIT }],
+		},
 	]);
 });
 
@@ -140,7 +141,7 @@ test("Codex's hooks file gets its hooks and their settings, but no timeout", () 
 	const settings = read(path);
 	expect(settings.env).toBeUndefined();
 	expect(settings.hooks.SessionStart).toEqual([
-		{ matcher: CODEX_HOOKS[0]!.matcher, hooks: [{ ...codexOurs, additionalContextLimit: CONTEXT_LIMIT }] },
+		{ matcher: CODEX_HOOKS[0]!.matcher, hooks: [{ ...ours, additionalContextLimit: CONTEXT_LIMIT }] },
 	]);
 	expect(setup(codex)).toEqual([]);
 	// A changed handler setting is an earlier version's entry, replaced.
@@ -606,7 +607,7 @@ function plant(files: Record<string, string>): void {
 	}
 }
 
-/** A checkout using Quest with the standard rule files a user and the repository keep, and a hook to call in it. */
+/** A checkout using Quest with the standard rule files a user and the repository keep, and hooks to call in it. */
 function ruled() {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const root = join(cwd, "..", "..");
@@ -620,66 +621,92 @@ function ruled() {
 		[join(root, ".agents", "rules")]: "-> ../.claude/rules",
 	});
 	const env = { ...sampled().env, HOME: home };
-	const call = (input: Record<string, unknown>, codex: boolean) => {
-		const output = hook({ cwd, session_id: "s1", tool_use_id: "t1", ...input }, { env, codex });
+	const call = (input: Record<string, unknown>) => {
+		const output = hook({ cwd, session_id: "s1", tool_use_id: "t1", ...input }, { env });
 		return output === "" ? "" : (JSON.parse(output).hookSpecificOutput.additionalContext as string);
 	};
-	const start = (codex: boolean, source = "startup") => call({ hook_event_name: "SessionStart", source }, codex);
-	const touch = (tool_name: string, tool_input: Record<string, unknown>, codex: boolean) =>
-		call({ hook_event_name: "PreToolUse", tool_name, tool_input, ...(codex ? { turn_id: "u1" } : {}) }, codex);
-	const patch = (path: string) =>
-		touch("apply_patch", { command: `*** Begin Patch\n*** Update File: ${path}\n*** End Patch` }, true);
-	return { cwd, root, home, env, start, touch, patch };
+	// Codex's SessionStart input looks like Claude Code's; its tool calls name their turn.
+	const start = (source = "startup") => call({ hook_event_name: "SessionStart", source });
+	const claude = (tool_name: string, file_path: string) =>
+		call({ hook_event_name: "PreToolUse", tool_name, tool_input: { file_path } });
+	const codex = (tool_name: string, tool_input: Record<string, unknown>) =>
+		call({ hook_event_name: "PreToolUse", tool_name, tool_input, turn_id: "u1" });
+	const patch = (header: string) =>
+		codex("apply_patch", { command: `*** Begin Patch\n*** ${header}\n*** End Patch` });
+	return { cwd, root, home, env, start, claude, codex, patch };
 }
 
-test("Codex gets every rule file: unconditional ones at session start, path-scoped ones once per session", () => {
-	const { root, start, patch } = ruled();
-	expect(start(true)).toBe(`${CONTEXT}\n# User always\n`);
+test("Codex gets every rule file: unconditional ones on its first tool call, path-scoped ones once per session", () => {
+	const { root, start, codex, patch } = ruled();
+	expect(start()).toBe(CONTEXT);
+	expect(codex("Bash", { command: "ls" })).toBe("\n# User always\n");
+	expect(codex("Bash", { command: "ls" })).toBe("");
 	// A user rule named like a built-in pack loads beside it, not instead of it.
-	expect(patch("src/lib.rs")).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
-	expect(patch("src/other.rs")).toBe("");
-	// Globs match the checkout-relative path, braces included, from a cwd below the root or an absolute path.
-	expect(patch("../app.tsx")).toBe(`${contextPacks(["ts"])}\n# Repo ts\n`);
-	expect(patch(join(root, "docs", "guide.md"))).toBe("# Agents docs\n");
-	expect(patch("../../docs/other.md")).toBe("");
+	expect(patch("Update File: src/lib.rs")).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
+	expect(patch("Update File: src/other.rs")).toBe("");
+	// Relative globs match the checkout-relative path, braces included, from a cwd below the root, deletions too.
+	expect(patch("Delete File: ../app.tsx")).toBe(`${contextPacks(["ts"])}\n# Repo ts\n`);
+	expect(patch(`Add File: ${join(root, "docs", "guide.md")}`)).toBe("# Agents docs\n");
 	// Compaction summarizes the rules away, so they load again; resuming keeps them.
-	start(true, "resume");
-	expect(patch("src/lib.rs")).toBe("");
-	start(true, "compact");
-	expect(patch("src/lib.rs")).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
+	start("resume");
+	expect(patch("Update File: src/lib.rs")).toBe("");
+	start("compact");
+	expect(patch("Update File: src/lib.rs")).toBe(`${contextPacks(["rust"])}\n# User rust\n\n# User always\n`);
 });
 
 test("Claude Code gets only the rule files outside .claude/rules, which it loads itself", () => {
-	const { home, start, touch } = ruled();
-	expect(start(false)).toBe(CONTEXT);
-	expect(touch("Read", { file_path: "src/lib.rs" }, false)).toBe(contextPacks(["rust"]));
-	expect(touch("Edit", { file_path: "../app.ts" }, false)).toBe(contextPacks(["ts"]));
-	expect(touch("Read", { file_path: "../../docs/guide.md" }, false)).toBe("# Agents docs\n");
-	plant({ [join(home, ".agents", "rules", "plain.md")]: "# Agents always\n" });
-	expect(start(false)).toBe(`${CONTEXT}\n# Agents always\n`);
+	const { home, start, claude } = ruled();
+	expect(start()).toBe(CONTEXT);
+	expect(claude("Read", "src/lib.rs")).toBe(contextPacks(["rust"]));
+	expect(claude("Edit", "../app.ts")).toBe(contextPacks(["ts"]));
+	expect(claude("Read", "../../docs/guide.md")).toBe("# Agents docs\n");
+	// A relative glob never matches a file outside the checkout.
+	expect(claude("Read", join(tempDir(), "docs", "x.md"))).toBe("");
+	plant({
+		[join(home, ".agents", "rules", "plain.md")]: "# Agents always\n",
+		// A user's `.agents/rules` file that is a copy of a Claude Code one stays Claude Code's.
+		[join(home, ".agents", "rules", "copy.md")]: `-> ${join(home, ".claude", "rules", "always.md")}`,
+	});
+	expect(start()).toBe(`${CONTEXT}\n# Agents always\n`);
+	// An absolute glob matches an absolute path anywhere.
+	const notes = tempDir();
+	plant({ [join(home, ".agents", "rules", "notes.md")]: `---\npaths: ${join(notes, "**")}\n---\n# Notes\n` });
+	expect(claude("Read", join(notes, "a.txt"))).toBe("# Notes\n");
 });
 
-test("rule discovery counts a linked copy once and keeps the repository's inside its checkout", () => {
+test("rule discovery counts a linked copy once and keeps the repository's to tracked files inside its checkout", () => {
 	const { root, home, env } = ruled();
 	const outside = tempDir();
 	plant({
 		[join(outside, "secret.md")]: "# Secret\n",
 		[join(outside, "rules", "leak.md")]: "# Leaked dir\n",
 		[join(root, "docs", "shared.md")]: "# Shared\n",
-		[join(home, ".agents", "rules", "mirror.md")]: `-> ${join(home, ".claude", "rules", "always.md")}`,
+		[join(root, "docs", "private.md")]: "# Private\n",
 		[join(home, ".agents", "rules", "dangling.md")]: `-> ${join(outside, "missing.md")}`,
 		[join(root, ".claude", "rules", "secret.md")]: `-> ${join(outside, "secret.md")}`,
 		[join(root, ".claude", "rules", "outside")]: `-> ${join(outside, "rules")}`,
 		[join(root, ".claude", "rules", "shared.md")]: "-> ../../docs/shared.md",
+		[join(root, ".claude", "rules", "private.md")]: "-> ../../docs/private.md",
 		[join(root, ".claude", "rules", "loop")]: "-> .",
+		[join(root, ".claude", "rules", "cycle-a.md")]: "-> cycle-b.md",
+		[join(root, ".claude", "rules", "cycle-b.md")]: "-> cycle-a.md",
 	});
-	const found = discoverRules(root, env).map((rule) => [rule.name, rule.native]);
+	// Until git can read the checkout, it cannot vouch for a linked rule.
+	expect(discoverRules(root, env).find((rule) => rule.name === "shared")).toMatchObject({
+		error: expect.stringContaining("links to a file git cannot check"),
+	});
+	git(root, ["init", "-q"]);
+	git(root, ["add", "docs/shared.md"]);
+	const found = discoverRules(root, env).map((rule) => [rule.name, rule.native, "error" in rule ? rule.error : "ok"]);
 	expect(found).toEqual([
-		["always", true],
-		["rust", true],
-		["docs", false],
-		["shared", true],
-		["web/ts", true],
+		["always", true, "ok"],
+		["rust", true, "ok"],
+		["cycle-a", true, expect.stringContaining("cannot read")],
+		["cycle-b", true, expect.stringContaining("cannot read")],
+		["private", true, "links to a file git does not track"],
+		["shared", true, "ok"],
+		["web/ts", true, "ok"],
+		["docs", false, "ok"],
 	]);
 	// A user's own links may leave their home: they are the user's.
 	plant({ [join(home, ".agents", "rules", "notes.md")]: `-> ${join(outside, "secret.md")}` });
@@ -688,6 +715,9 @@ test("rule discovery counts a linked copy once and keeps the repository's inside
 	const other = join(checkout(`${REFERENCE_LINE}\n`), "..", "..");
 	plant({ [join(other, ".claude", "rules")]: `-> ${join(outside, "rules")}` });
 	expect(discoverRules(other, { HOME: tempDir() })).toEqual([]);
+	// An unreadable rule never fails a hook: the start context counts it.
+	const { start } = ruled();
+	expect(start()).toBe(CONTEXT);
 });
 
 test("rule frontmatter takes standard paths globs and reports what it cannot read", () => {
@@ -700,18 +730,16 @@ test("rule frontmatter takes standard paths globs and reports what it cannot rea
 	expect(parseRule("---\npaths: [1]\n---\n")).toEqual({ error: "`paths` is not a glob or a list of globs" });
 	expect(parseRule("---\n- a\n---\n")).toEqual({ error: "frontmatter is not a YAML mapping" });
 	expect(parseRule("---\npaths: a\n")).toEqual({ error: "frontmatter has no closing `---` line" });
-	// A malformed rule file is named at session start and skipped, never failing the hook.
+	// A malformed rule file is counted at session start and skipped, never failing the hook.
 	const { home, start, patch } = ruled();
 	plant({ [join(home, ".agents", "rules", "bad.md")]: "---\npaths: [\n---\n# Bad\n" });
-	const context = start(true);
-	expect(context).toContain(
-		`Quest skipped these rule files, whose frontmatter is malformed:\n- ${join(home, ".agents", "rules", "bad.md")}: frontmatter is not YAML`,
+	expect(start()).toBe(
+		`${CONTEXT}\nQuest skipped 1 rule file it could not read; \`quest context --list\` says why.\n`,
 	);
-	expect(context).not.toContain("# Bad");
-	expect(patch("src/lib.rs")).not.toContain("# Bad");
+	expect(patch("Update File: src/lib.rs")).not.toContain("# Bad");
 });
 
-test("a start hook keeps its context within the limit, naming the unconditional rules that do not fit", () => {
+test("a start context keeps within the limit, naming the unconditional rules that do not fit", () => {
 	const rule = (name: string, size: number) => ({
 		name,
 		path: `/rules/${name}.md`,
@@ -726,33 +754,42 @@ test("a start hook keeps its context within the limit, naming the unconditional 
 	const over = startContext(head, [rule("a", 3_000), rule("big", 4_000), rule("c", 1_000)]);
 	expect(over.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
 	expect(over).toContain(`\n${"x".repeat(3_000)}\n\n${"x".repeat(1_000)}\n`);
-	expect(over).toEndWith("These rules did not fit in this context; `quest context <name>` prints one: big.\n");
+	expect(over).toEndWith("These rules did not fit in this context; `quest context <name>` prints one: rule:big.\n");
 	// When even the names do not fit, it points to the list.
 	const crowded = startContext("h".repeat(CONTEXT_LIMIT - 100), [rule("n".repeat(200), 500)]);
 	expect(crowded.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
 	expect(crowded).toEndWith("`quest context --list` lists them.\n");
 });
 
-test("quest context lists the rule files and prints one by name beside its namesake pack", () => {
+test("quest context lists the rule files and prints one as rule:<name>, apart from its namesake pack", () => {
 	const { root } = ruled();
-	plant({ [join(process.env.HOME!, ".claude", "rules", "rust.md")]: '---\npaths: ["**/*.rs"]\n---\n# User rust\n' });
-	plant({ [join(root, ".claude", "rules", "bad.md")]: "---\npaths: [\n" });
+	plant({
+		[join(process.env.HOME!, ".claude", "rules", "rust.md")]: '---\npaths: ["**/*.rs"]\n---\n# User rust\n',
+		[join(process.env.HOME!, ".claude", "rules", "always.md")]: "# User always\n",
+		[join(root, ".claude", "rules", "bad.md")]: "---\npaths: [\n",
+	});
 	const list = run("--root", root, "context", "--list");
 	expect(list.code).toBe(0);
 	expect(list.stdout).toContain("rust - Rust crate conventions");
 	expect(list.stdout).toContain(
-		`\nrust - ${join(process.env.HOME!, ".claude", "rules", "rust.md")} (paths: **/*.rs)\n`,
+		`\nrule:rust - ${join(process.env.HOME!, ".claude", "rules", "rust.md")} (paths: **/*.rs)\n`,
 	);
 	expect(list.stdout).toContain(
-		`\nweb/ts - ${join(root, ".claude", "rules", "web", "ts.md")} (paths: src/**/*.{ts,tsx})\n`,
+		`\nrule:web/ts - ${join(root, ".claude", "rules", "web", "ts.md")} (paths: src/**/*.{ts,tsx})\n`,
 	);
 	expect(list.stdout).toContain(
-		`\nbad - ${join(root, ".claude", "rules", "bad.md")} (malformed: frontmatter has no closing \`---\` line)\n`,
+		`\nrule:bad - ${join(root, ".claude", "rules", "bad.md")} (skipped: frontmatter has no closing \`---\` line)\n`,
 	);
-	expect(run("--root", root, "context", "rust").stdout).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
-	expect(run("--root", root, "context", "web/ts").stdout).toBe("# Repo ts\n");
-	const bad = run("--root", root, "context", "bad");
+	expect(run("--root", root, "context", "rust").stdout).toBe(contextPacks(["rust"]));
+	expect(run("--root", root, "context", "rust", "rule:rust").stdout).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
+	expect(run("--root", root, "context", "rule:web/ts").stdout).toBe("# Repo ts\n");
+	// Without a name, it names the unconditional rules for agents whose harness runs no hook.
+	expect(run("--root", root, "context").stdout).toEndWith(
+		"\nRules for every task here, which `quest context <name>` prints unless your harness loads them: rule:always.\n",
+	);
+	const bad = run("--root", root, "context", "rule:bad");
 	expect(bad.code).toBe(2);
 	expect(bad.stderr).toContain("frontmatter has no closing");
-	expect(run("--root", root, "context", "nope").stderr).toContain("no context pack or rule named nope");
+	expect(run("--root", root, "context", "rule:nope").stderr).toContain("no rule named rule:nope");
+	expect(run("--root", root, "context", "nope").stderr).toContain("rule files take `rule:<name>`");
 });

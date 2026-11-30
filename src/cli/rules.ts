@@ -284,14 +284,20 @@ function body(cwd: string, path: string): string | undefined {
 /** The paths that name a command's own stdin. */
 const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
 
+/** The file a line of Codex's `apply_patch` envelope names as added, updated, deleted, or moved to, or null. */
+export function patchHeader(line: string): string | null {
+	const header = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
+	return header ? header[1]!.trim() : null;
+}
+
 /** Codex's `apply_patch` envelope: its file headers and its `+`/`-` lines. */
 function applyPatch(patch: string, check: Check) {
 	let added = "";
 	let removed = "";
 	for (const line of patch.split("\n")) {
-		const header = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
-		if (header) {
-			if (check.scratch(header[1]!.trim())) check.found.add("tmp");
+		const header = patchHeader(line);
+		if (header !== null) {
+			if (check.scratch(header)) check.found.add("tmp");
 		} else if (line.startsWith("+")) added += `${line.slice(1)}\n`;
 		else if (line.startsWith("-")) removed += `${line.slice(1)}\n`;
 	}

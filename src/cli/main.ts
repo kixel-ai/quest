@@ -2591,48 +2591,66 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"each tool call, so the context they add leaves that section out.\n\n" +
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
 				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files, Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
-				"A name also prints the standard rule files of that name, their path under the rules directory without " +
-				"`.md`: the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules) and ~/.agents/rules, then, in a " +
-				"repository that uses Quest, its .claude/rules and .agents/rules, each walked recursively, counting a " +
-				"linked copy once and skipping a repository file that resolves outside the checkout. Claude Code loads " +
-				"the .claude/rules files itself, so the hooks add only the others for it, and all of them for Codex: " +
-				"those without `paths:` frontmatter at session start, within the start context's size limit, naming " +
-				"what does not fit, and those whose `paths:` globs match a file's path, relative to the checkout or " +
-				"absolute, once per session when a matching file is read or edited as above.",
+				"`rule:<name>` prints a standard rule file, named by its path under its rules directory without `.md`: " +
+				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules) and ~/.agents/rules, and in a repository " +
+				"that uses Quest its .claude/rules and .agents/rules, each walked recursively, counting a linked copy once. " +
+				"A repository's rule file must resolve inside its checkout, and one reached through a link must be a file " +
+				"git tracks. Claude Code loads the .claude/rules files itself, so the hooks add the others at session start " +
+				"(those without `paths:` frontmatter) and on reads and edits (those whose `paths:` globs match the file, " +
+				"relative to the checkout, or absolute for an absolute glob). Codex loads none, so its first tool call " +
+				"adds the .claude/rules files without `paths:`, and `apply_patch` adds matching ones, once per session. " +
+				"Unconditional rules that do not fit the hook's context limit are named instead. Without a name, this " +
+				"also names the unconditional rules for agents whose harness runs no hook.",
 		)
-		.argument("[name...]", "Topic packs and rules to print, ignoring case for packs")
-		.option("--list", "List available topic packs and rules")
+		.argument("[name...]", "Topic packs, ignoring case, and `rule:<name>` rule files to print")
+		.option("--list", "List available topic packs and rule files")
 		.action((names: string[], options: { list?: boolean }) => {
+			if (options.list && names.length > 0) throw new UsageError("--list takes no names");
 			const rules = discoverRules(questRoot(resolve(root())));
 			if (options.list) {
-				if (names.length > 0) throw new UsageError("--list takes no names");
 				for (const pack of CONTEXT_PACKS) print(`${pack.name} - ${pack.description}`);
 				for (const rule of rules) {
 					const scope =
 						"error" in rule
-							? `malformed: ${rule.error}`
+							? `skipped: ${rule.error}`
 							: rule.paths.length > 0
 								? `paths: ${rule.paths.join(", ")}`
 								: "always";
-					print(`${rule.name} - ${rule.path} (${scope})`);
+					print(`rule:${rule.name} - ${rule.path} (${scope})`);
 				}
 				return;
 			}
-			if (names.length === 0) return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+			if (names.length === 0) {
+				const always = rules.flatMap((rule) =>
+					"paths" in rule && rule.paths.length === 0 ? [`rule:${rule.name}`] : [],
+				);
+				const note =
+					always.length > 0
+						? `\nRules for every task here, which \`quest context <name>\` prints unless your harness loads them: ${always.join(", ")}.\n`
+						: "";
+				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}${note}`);
+			}
 			const packs = new Set<string>();
 			const named = new Set<(typeof rules)[number]>();
 			for (const name of names) {
-				const pack = CONTEXT_PACKS.find((p) => p.name === name.trim().toLowerCase());
-				const matches = rules.filter((rule) => rule.name === name.trim());
-				if (!pack && matches.length === 0)
-					throw new UsageError(
-						`no context pack or rule named ${name} (have: ${[...CONTEXT_PACKS, ...rules].map((p) => p.name).join(", ")})`,
-					);
-				for (const rule of matches) {
-					if ("error" in rule) throw new UsageError(`${rule.path}: ${rule.error}`);
-					named.add(rule);
+				if (name.startsWith("rule:")) {
+					const matches = rules.filter((rule) => rule.name === name.slice("rule:".length));
+					if (matches.length === 0)
+						throw new UsageError(
+							`no rule named ${name} (have: ${rules.map((rule) => `rule:${rule.name}`).join(", ") || "none"})`,
+						);
+					for (const rule of matches) {
+						if ("error" in rule) throw new UsageError(`${rule.path}: ${rule.error}`);
+						named.add(rule);
+					}
+					continue;
 				}
-				if (pack) packs.add(pack.name);
+				const pack = CONTEXT_PACKS.find((p) => p.name === name.trim().toLowerCase());
+				if (!pack)
+					throw new UsageError(
+						`no context pack named ${name} (have: ${CONTEXT_PACKS.map((p) => p.name).join(", ")}; rule files take \`rule:<name>\`)`,
+					);
+				packs.add(pack.name);
 			}
 			const parts = [
 				...(packs.size > 0 ? [contextPacks([...packs])] : []),
@@ -2706,7 +2724,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start`, `resume`, or `wait`, " +
 				"or `quest wait` command it started runs in the background. PreToolUse and the PostToolUse hooks also sample each " +
-				"shell call's CPU for the session's record. Each runs `quest hook`, or `quest hook --codex` for Codex, so `quest` must be on the PATH the agent starts " +
+				"shell call's CPU for the session's record. Each runs `quest hook`, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
 				WORKTREE_HOOKS.map((h) => h.event).join(", ") +
@@ -2738,7 +2756,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
 				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
 				"additional context, and with the PreToolUse hooks add the topic packs and rule files `quest context --help` " +
-				"describes. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
+				"describes. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
 				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
 				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
@@ -2758,9 +2776,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"does not run says so once as a system message, as does a sender's failure. Exits 1 on malformed input or an event it " +
 				"does not handle.",
 		)
-		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.action((options: { codex?: boolean }) => {
-			out.stdout(hook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }));
+		.action(() => {
+			out.stdout(hook(JSON.parse(readFileSync(0, "utf8"))));
 		});
 
 	program

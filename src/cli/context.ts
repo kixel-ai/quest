@@ -13,7 +13,8 @@ import review from "../../assets/REVIEW.md";
 import rust from "../../assets/context/rust.md";
 import ts from "../../assets/context/ts.md";
 import uniffi from "../../assets/context/uniffi.md";
-import { questCommand, shellCommands } from "./rules";
+import { git } from "./git";
+import { patchHeader, questCommand, shellCommands } from "./rules";
 import { logDirectory } from "./waits";
 
 /** Shared base review rules loaded by `quest review` before a repository's own `REVIEW.md`. */
@@ -89,14 +90,9 @@ export function toolPaths(tool: string, input: Record<string, unknown>): string[
 	}
 }
 
-/** File paths targeted by Codex's `apply_patch` command text. */
+/** File paths targeted by Codex's `apply_patch` command text, deletions included. */
 function patchPaths(patch: string): string[] {
-	const paths: string[] = [];
-	for (const line of patch.split("\n")) {
-		const header = /^\*\*\* (?:Add File|Update File|Move to): (.+)$/.exec(line);
-		if (header) paths.push(header[1]!.trim());
-	}
-	return paths;
+	return patch.split("\n").flatMap((line) => patchHeader(line) ?? []);
 }
 
 /**
@@ -193,50 +189,111 @@ export function parseRule(text: string): { paths: string[]; body: string } | { e
 
 /**
  * The rule files that apply in the checkout at `root`, or only the user's
- * without one: the user's in `$CLAUDE_CONFIG_DIR/rules` (else
- * `~/.claude/rules`) and `~/.agents/rules`, then the repository's in
- * `.claude/rules` and `.agents/rules`, each walked for `*.md` recursively in
- * name order. A file or directory reached twice, such as through an
- * `.agents/rules -> ../.claude/rules` link, counts once. The repository's
- * must resolve inside its checkout, so a committed link cannot pull in a file
- * from elsewhere on the host.
+ * without one: Claude Code's in `$CLAUDE_CONFIG_DIR/rules` (else
+ * `~/.claude/rules`) and the checkout's `.claude/rules`, then the user's
+ * `~/.agents/rules` and the checkout's `.agents/rules`, each walked for `*.md`
+ * recursively in name order. A file or directory reached twice, such as
+ * through an `.agents/rules -> ../.claude/rules` link, counts once, as Claude
+ * Code's when it reaches it. A checkout's rule must resolve inside the
+ * checkout, and one reached through a link must be a file git tracks, so a
+ * committed link cannot pull a private file into an agent's context. An entry
+ * that cannot be read is a rule with an error, never a thrown one. Without
+ * `native`, Claude Code's own rules are only walked, to count their copies.
  */
-export function discoverRules(root: string | null, env: NodeJS.ProcessEnv = process.env): Rule[] {
+export function discoverRules(
+	root: string | null,
+	env: NodeJS.ProcessEnv = process.env,
+	{ native: withNative = true } = {},
+): Rule[] {
 	const home = env.HOME || homedir();
 	const claude = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
-	const sources: { dir: string; native: boolean; confine: string | null }[] = [
-		{ dir: join(claude, "rules"), native: true, confine: null },
-		{ dir: join(home, ".agents", "rules"), native: false, confine: null },
+	const checkout = root === null ? null : realpathSync(root);
+	const sources: { top: string; native: boolean; repo: boolean }[] = [
+		{ top: join(claude, "rules"), native: true, repo: false },
+		...(root === null ? [] : [{ top: join(root, ".claude", "rules"), native: true, repo: true }]),
+		{ top: join(home, ".agents", "rules"), native: false, repo: false },
+		...(root === null ? [] : [{ top: join(root, ".agents", "rules"), native: false, repo: true }]),
 	];
-	if (root !== null) {
-		const confine = realpathSync(root);
-		sources.push(
-			{ dir: join(root, ".claude", "rules"), native: true, confine },
-			{ dir: join(root, ".agents", "rules"), native: false, confine },
-		);
-	}
 	const seen = new Set<string>();
 	const rules: Rule[] = [];
-	for (const { dir: top, native, confine } of sources) {
-		const walk = (dir: string, resolved: string) => {
+	// A checkout's rules reached through a link, which count only once git tracks them.
+	const linked: { index: number; target: string }[] = [];
+	for (const { top, native, repo } of sources) {
+		const confine = repo ? checkout : null;
+		const failed = (path: string, error: unknown) => {
+			const name = relative(top, path).replace(/\.md$/, "").split(sep).join("/") || ".";
+			const message = error instanceof Error ? error.message : String(error);
+			rules.push({ name, path, real: path, native, error: `cannot read: ${message}` });
+		};
+		const walk = (dir: string, resolved: string, viaLink: boolean) => {
 			if (seen.has(resolved)) return;
 			seen.add(resolved);
-			for (const name of readdirSync(dir).sort()) {
+			let names: string[];
+			try {
+				names = readdirSync(resolved).sort();
+			} catch (error) {
+				return failed(dir, error);
+			}
+			for (const name of names) {
 				const path = join(dir, name);
-				const target = real(path);
-				if (target === null || seen.has(target) || (confine !== null && !inside(target, confine))) continue;
-				const stat = statSync(target);
-				if (stat.isDirectory()) walk(path, target);
-				else if (stat.isFile() && name.endsWith(".md")) {
-					seen.add(target);
-					const rule = relative(top, path).slice(0, -".md".length).split(sep).join("/");
-					rules.push({ name: rule, path, real: target, native, ...parseRule(readFileSync(target, "utf8")) });
+				try {
+					const target = real(path);
+					if (target === null || seen.has(target) || (confine !== null && !inside(target, confine))) continue;
+					const link = viaLink || target !== join(resolved, name);
+					const stat = statSync(target);
+					if (stat.isDirectory()) walk(path, target, link);
+					else if (stat.isFile() && name.endsWith(".md")) {
+						seen.add(target);
+						if (!native || withNative) {
+							const rule = relative(top, path).slice(0, -".md".length).split(sep).join("/");
+							if (confine !== null && link) linked.push({ index: rules.length, target });
+							rules.push({
+								name: rule,
+								path,
+								real: target,
+								native,
+								...parseRule(readFileSync(target, "utf8")),
+							});
+						}
+					}
+				} catch (error) {
+					failed(path, error);
 				}
 			}
 		};
-		const resolved = real(top);
-		if (resolved === null || (confine !== null && !inside(resolved, confine))) continue;
-		if (statSync(resolved).isDirectory()) walk(top, resolved);
+		try {
+			const resolved = real(top);
+			if (resolved === null || (confine !== null && !inside(resolved, confine))) continue;
+			const lexical = confine === null ? resolved : join(confine, relative(root!, top));
+			if (statSync(resolved).isDirectory()) walk(top, resolved, resolved !== lexical);
+		} catch (error) {
+			failed(top, error);
+		}
+	}
+	if (checkout !== null && linked.length > 0) {
+		let tracked: Set<string> | string;
+		try {
+			const listed = git(checkout, [
+				"ls-files",
+				"-z",
+				"--",
+				...linked.map(({ target }) => relative(checkout, target)),
+			]);
+			tracked = new Set(
+				listed
+					.split("\0")
+					.filter(Boolean)
+					.map((path) => join(checkout, path)),
+			);
+		} catch (error) {
+			tracked = `links to a file git cannot check: ${error instanceof Error ? error.message : String(error)}`;
+		}
+		for (const { index, target } of linked) {
+			const { name, path, real, native } = rules[index]!;
+			if (typeof tracked === "string") rules[index] = { name, path, real, native, error: tracked };
+			else if (!tracked.has(target))
+				rules[index] = { name, path, real, native, error: "links to a file git does not track" };
+		}
 	}
 	return rules;
 }
@@ -248,17 +305,20 @@ export function ruleKey(rule: Rule): string {
 
 /**
  * The path-scoped rules among `rules` with a glob matching one of `paths`, a
- * tool call's in `cwd`, taken relative to the checkout at `root` or absolute.
+ * tool call's in `cwd`: a relative glob matches a path inside the checkout at
+ * `root`, relative to it, and an absolute glob matches any absolute path.
  */
 export function rulesForPaths(rules: readonly Rule[], paths: readonly string[], cwd: string, root: string): Rule[] {
-	const touched = paths.flatMap((path) => {
-		const absolute = resolve(cwd, path);
-		const local = relative(root, absolute);
-		const outside = local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local);
-		return outside ? [absolute] : [local.split(sep).join("/"), absolute];
+	const absolute = paths.map((path) => resolve(cwd, path));
+	const local = absolute.flatMap((path) => {
+		const within = relative(root, path);
+		const outside = within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within);
+		return outside ? [] : [within.split(sep).join("/")];
 	});
 	return rules.filter(
-		(rule) => "paths" in rule && rule.paths.some((glob) => touched.some((path) => matchesGlob(path, glob))),
+		(rule) =>
+			"paths" in rule &&
+			rule.paths.some((glob) => (isAbsolute(glob) ? absolute : local).some((path) => matchesGlob(path, glob))),
 	);
 }
 

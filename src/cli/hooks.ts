@@ -30,11 +30,8 @@ import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
 
-/** The command Claude Code's rule hooks run. */
+/** The command the rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
-
-/** The command Codex's rule hooks run, since its SessionStart input does not name the harness. */
-export const CODEX_HOOK_COMMAND = "quest hook --codex";
 
 /** The command the worktree hooks run; README-pasted entries ending in it are recognized too. */
 export const WORKTREE_COMMAND = "quest worktree hook";
@@ -84,19 +81,14 @@ export const CLAUDE_HOOKS: readonly HookEntry[] = [
  * 2,500 by default, to a file; the rules' character cap bounds their tokens.
  */
 export const CODEX_HOOKS: readonly HookEntry[] = [
-	{
-		event: "SessionStart",
-		matcher: SESSION,
-		command: CODEX_HOOK_COMMAND,
-		settings: { additionalContextLimit: CONTEXT_LIMIT },
-	},
+	{ event: "SessionStart", matcher: SESSION, settings: { additionalContextLimit: CONTEXT_LIMIT } },
 	{
 		event: "PreToolUse",
 		matcher: "Bash|apply_patch|request_user_input|request_user_input_async",
-		command: CODEX_HOOK_COMMAND,
+		settings: { additionalContextLimit: CONTEXT_LIMIT },
 	},
-	{ event: "PostToolUse", matcher: "Bash", command: CODEX_HOOK_COMMAND },
-	{ event: "Stop", command: CODEX_HOOK_COMMAND },
+	{ event: "PostToolUse", matcher: "Bash" },
+	{ event: "Stop" },
 ];
 
 /**
@@ -266,9 +258,7 @@ function isOurs(handler: unknown): handler is Json & { command: string } {
 		isObject(handler) &&
 		handler.type === "command" &&
 		typeof handler.command === "string" &&
-		(handler.command === HOOK_COMMAND ||
-			handler.command === CODEX_HOOK_COMMAND ||
-			handler.command.endsWith(WORKTREE_COMMAND))
+		(handler.command === HOOK_COMMAND || handler.command.endsWith(WORKTREE_COMMAND))
 	);
 }
 
@@ -328,8 +318,6 @@ interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
-	/** Whether Codex runs the hook (`quest hook --codex`), which loads no rule files itself. */
-	codex?: boolean;
 	/** The session's cgroup and CPU counter now (see `sessionSample`). */
 	sample?: () => Sample;
 }
@@ -375,7 +363,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
 			}
-			const context = startContext(`${CONTEXT}${note}`, harnessRules(root, deps));
+			// Neither harness loads `.agents/rules` itself; Codex's first tool call adds Claude Code's own rules.
+			const context = startContext(`${CONTEXT}${note}`, discoverRules(root, deps.env, { native: false }));
 			return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
 		}
 		case "PreToolUse": {
@@ -400,28 +389,31 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						),
 						deps.env,
 					);
+				const agent = typeof value.agent_id === "string" ? value.agent_id : null;
 				const packs = packsForToolCall(value.tool_name, value.tool_input);
 				const touched = toolPaths(value.tool_name, value.tool_input);
-				const matched =
-					touched.length > 0 ? rulesForPaths(harnessRules(root, deps), touched, value.cwd, root) : [];
+				// Codex loads no rule files itself, and its SessionStart input does not name it, unlike its tool calls.
+				const codex = typeof value.turn_id === "string";
+				const first = codex && claimSessionPacks(value.session_id, agent, [CODEX_RULES], deps.env).length > 0;
+				const found = touched.length > 0 || first ? discoverRules(root, deps.env, { native: codex }) : [];
+				const matched = touched.length > 0 ? rulesForPaths(found, touched, value.cwd, root) : [];
 				const fresh = new Set(
-					claimSessionPacks(
-						value.session_id,
-						typeof value.agent_id === "string" ? value.agent_id : null,
-						[...packs, ...matched.map(ruleKey)],
-						deps.env,
-					),
+					claimSessionPacks(value.session_id, agent, [...packs, ...matched.map(ruleKey)], deps.env),
 				);
 				const freshPacks = packs.filter((pack) => fresh.has(pack));
 				const freshRules = matched.filter((rule) => fresh.has(ruleKey(rule)));
-				if (freshPacks.length === 0 && freshRules.length === 0) return "";
-				const parts = [
+				const head = [
 					...(freshPacks.length > 0 ? [contextPacks(freshPacks)] : []),
 					...(freshRules.length > 0 ? [ruleBodies(freshRules)] : []),
-				];
-				return JSON.stringify({
-					hookSpecificOutput: { hookEventName: event, additionalContext: parts.join("\n") },
-				});
+				].join("\n");
+				const context = first
+					? startContext(
+							head,
+							found.filter((rule) => rule.native),
+						)
+					: head;
+				if (context === "") return "";
+				return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
 			}
 			const reason = rules.join("\n");
 			return JSON.stringify({
@@ -478,26 +470,23 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 	}
 }
 
-/** The rule files the harness running the hook does not load itself: all of them for Codex, else those outside `.claude/rules`. */
-function harnessRules(root: string, deps: HookDependencies): Rule[] {
-	const rules = discoverRules(root, deps.env);
-	return deps.codex ? rules : rules.filter((rule) => !rule.native);
-}
+/** The claim on a Codex session's first tool call, which adds the rules Claude Code loads at its start. */
+const CODEX_RULES = "rule:codex-start";
 
 /** Points to the rules a start hook's context had no room to name. */
 const RULES_POINTER = "\nSome rules here did not fit in this context; `quest context --list` lists them.\n";
 
 /**
- * A start hook's context: `head` (the rules and any stub note), a note naming
- * each rule file whose frontmatter is malformed, then the bodies of the
- * unconditional rules that fit within `CONTEXT_LIMIT`, naming those that do
- * not, or pointing to `quest context --list` when even their names do not fit.
+ * `head`, such as the rules and any stub note, with a count of the `rules`
+ * that cannot be read, then the bodies of the unconditional ones that fit
+ * within `CONTEXT_LIMIT`, naming those that do not, or pointing to
+ * `quest context --list` when even their names do not fit.
  */
 export function startContext(head: string, rules: readonly Rule[]): string {
-	const malformed = rules.flatMap((rule) => ("error" in rule ? [`- ${rule.path}: ${rule.error}`] : []));
+	const malformed = rules.filter((rule) => "error" in rule).length;
 	const fixed =
-		malformed.length > 0
-			? `${head}\nQuest skipped these rule files, whose frontmatter is malformed:\n${malformed.join("\n")}\n`
+		malformed > 0
+			? `${head}\nQuest skipped ${malformed} rule ${malformed === 1 ? "file" : "files"} it could not read; \`quest context --list\` says why.\n`
 			: head;
 	const always = rules.filter((rule) => "body" in rule && rule.paths.length === 0);
 	const bodies = always.map((rule) => `\n${"body" in rule ? rule.body.trim() : ""}\n`);
@@ -509,7 +498,7 @@ export function startContext(head: string, rules: readonly Rule[]): string {
 		if (text.length + bodies[i]!.length + RULES_POINTER.length <= CONTEXT_LIMIT) text += bodies[i];
 		else omitted.push(rule.name);
 	});
-	const named = `\nThese rules did not fit in this context; \`quest context <name>\` prints one: ${omitted.join(", ")}.\n`;
+	const named = `\nThese rules did not fit in this context; \`quest context <name>\` prints one: ${omitted.map((name) => `rule:${name}`).join(", ")}.\n`;
 	return text + (text.length + named.length <= CONTEXT_LIMIT ? named : RULES_POINTER);
 }
 
