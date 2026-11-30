@@ -475,8 +475,8 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Creates the index's, queue's, and measurements' tables, and the first time,
-	 * copies their rows, or the measurements' state, from D1, where they were before the move. The queue's are copied once the queue object of each base with a row or
+	 * Creates the index's, queue's, and measurements' tables, and the first time, copies the index's and queue's rows
+	 * from D1, where they were before the move. The queue's are copied once the queue object of each base with a row or
 	 * an open pull request answers, which it does only once no pass the Worker from before the move began runs there, so
 	 * none writes D1 after; each base the sweep would pass, or whose old object had a pass due, then reads GitHub again.
 	 * An alarm set before the tasks kept their own times is the index's, as every alarm was then.
@@ -486,9 +486,7 @@ export class Repository extends DurableObject<Env> {
 		if (alarm !== null && (await this.ctx.storage.list({ prefix: DUE, limit: 1 })).size === 0)
 			await this.ctx.storage.put(`${DUE}index`, alarm);
 		const id = this.#id();
-		const unmoved = store.open(this.ctx.storage);
-		if (unmoved.index) await store.copy(this.env, this.ctx.storage, id, Date.now());
-		if (unmoved.metrics) await store.copyMetrics(this.env, this.ctx.storage, id, Date.now());
+		if (store.open(this.ctx.storage)) await store.copy(this.env, this.ctx.storage, id, Date.now());
 		const unverified = this.ctx.storage.sql
 			.exec<{ number: number }>(
 				`SELECT number FROM pulls WHERE repository_id = ? AND json_extract(review_record, '$.source') = 'post'
@@ -557,17 +555,6 @@ export class Repository extends DurableObject<Env> {
 		await this.#deriving;
 	}
 
-	/**
-	 * Once the deploy window has passed, takes the measurements' state a Worker from before the move wrote to D1 during
-	 * it. The object owes a replay so it holds the artifacts those completion markers cover.
-	 */
-	async #catchUpMetrics(info: Info | undefined): Promise<void> {
-		if (store.metricsCaughtUp(this.ctx.storage)) return;
-		const now = Date.now();
-		if (info && store.metricsDue(this.ctx.storage, now)) await this.#log(info.id).owe();
-		await store.catchUpMetrics(this.env, this.ctx.storage, this.#id(), now);
-	}
-
 	/** Runs statements on the repository's index for a reader or writer outside this object, a batch in one transaction. */
 	async sql(queries: store.Query[]): Promise<store.Result[]> {
 		await this.#catchUp();
@@ -620,7 +607,6 @@ export class Repository extends DurableObject<Env> {
 				// Unless `op` drops them, the views here hold the logs before it reads them.
 				if (derived) await this.#ready();
 				const info = await this.ctx.storage.get<Info>("info");
-				await this.#catchUpMetrics(info);
 				// Before any op reads a row: the views hold every read the log does, even one whose rows a failed op or a
 				// rebuild cut short left underived. D1 restored from an older copy is behind without a note of it, so
 				// what decides an append reads through the log's `read`, which catches that.
@@ -3479,7 +3465,7 @@ export class Repository extends DurableObject<Env> {
 				const held = reads?.holding() ?? [];
 				let scheduled: release.Check | undefined;
 				let api: Api | undefined;
-				if (reads && held.length === 0 && store.metricsCaughtUp(this.ctx.storage) && !reads.pending())
+				if (reads && held.length === 0 && !reads.pending())
 					scheduled = await release.scheduled(
 						this.#db,
 						info,

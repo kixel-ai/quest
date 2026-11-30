@@ -131,7 +131,10 @@ function recorded(repositoryId: number): raw.Table[] {
 	];
 }
 
-/** The tables of a repository's log from what its runs measured. */
+/**
+ * The tables of a repository's log from what its runs measured. D1 no longer holds them, so a log begun now seeds none;
+ * an older log's seeds of them, from when it did, still derive.
+ */
 function measurements(repositoryId: number): raw.Table[] {
 	const where = { sql: "repository_id = ?", bind: [repositoryId] };
 	return [
@@ -139,12 +142,12 @@ function measurements(repositoryId: number): raw.Table[] {
 		{
 			name: "metric_points",
 			where: { sql: "series_id IN (SELECT id FROM metric_series WHERE repository_id = ?)", bind: [repositoryId] },
-			late: true as const,
+			fresh: true as const,
 		},
 		...["metric_series", "metric_runs", "test_results", "test_passes"].map((name) => ({
 			name,
 			where,
-			late: true as const,
+			fresh: true as const,
 		})),
 	];
 }

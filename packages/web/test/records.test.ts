@@ -181,7 +181,6 @@ beforeEach(async () => {
 			"breakages",
 			"closed_pulls",
 			"runs",
-			"judged_runs",
 			"run_pulls",
 			"review_rounds",
 			"review_findings",
@@ -1395,14 +1394,17 @@ test("the daily pass finds a run that GitHub's 1,000-run search cap leaves out o
 	const held = Array.from({ length: 1200 }, (_, i) => i + 2);
 	for (const id of held) repo.runs.push({ id, sha: "f".repeat(40), status: "completed", started: at(-24 * 60 + id) });
 	await env.DB.batch(
-		held.flatMap((id) => [
+		held.map((id) =>
 			env.DB.prepare(
 				`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
 					runner_ms, jobs, on_default) VALUES (?, ?, 1, 'check', 'pull_request', NULL, ?, 'success', 0, 0, '[]', 0)`,
 			).bind(EXAMPLE, id, "f".repeat(40)),
-			env.DB.prepare("INSERT INTO judged_runs (repository_id, id, attempt) VALUES (?, ?, 1)").bind(EXAMPLE, id),
-		]),
+		),
 	);
+	await index()
+		.prepare("INSERT INTO judged_runs (repository_id, id, attempt) SELECT ?, value, 1 FROM json_each(?)")
+		.bind(EXAMPLE, JSON.stringify(held))
+		.run();
 	vi.setSystemTime(NOW + 24 * 60 * 60 * 1000);
 	await sweep();
 	expect(await sql("SELECT id, runner_ms FROM runs WHERE id = 1")).toEqual([{ id: 1, runner_ms: 10 * 60_000 }]);
@@ -2349,12 +2351,12 @@ test("rows from before the raw store are copied into it by the first sweep, with
 	expect(await versions()).toEqual(written);
 	expect(await stored("log/")).toEqual(seeds);
 	// D1 notes again the late tables that joined the posts log, and how far the index of it holds once the sweep replayed
-	// it. A repository's object keeps its own cursor, and notes the late tables of its views.
+	// it. A repository's object keeps its own cursors; no table joined its log late since D1 stopped seeding measurements.
 	expect(await sql("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
 		["joined/posts", "named/posts", "posts"].map((stream) => ({ stream })),
 	);
 	expect(await indexed("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
-		[`joined/repository/${EXAMPLE}`, "posts", `repository/${EXAMPLE}`].map((stream) => ({ stream })),
+		["posts", `repository/${EXAMPLE}`].map((stream) => ({ stream })),
 	);
 	expect(await viewRows()).toEqual(rows);
 

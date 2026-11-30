@@ -32,7 +32,10 @@ export interface Table {
 	 * their own, before the first append that may derive into it.
 	 */
 	late?: true;
-	/** Whether every row of it derives from the log, none predating it, so no seed copies its rows. */
+	/**
+	 * Whether no seed copies its rows: every row derives from the log, none predating it, or D1 no longer holds them, so
+	 * only a log seeded while it did has any.
+	 */
 	fresh?: true;
 }
 

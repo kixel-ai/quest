@@ -162,7 +162,6 @@ beforeEach(async () => {
 			"breakages",
 			"closed_pulls",
 			"runs",
-			"judged_runs",
 			"run_pulls",
 			"quest_days",
 			"workflow_versions",

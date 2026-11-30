@@ -218,7 +218,6 @@ beforeEach(async () => {
 			"breakages",
 			"closed_pulls",
 			"runs",
-			"judged_runs",
 			"run_pulls",
 			"own_stretches",
 			"queue_drops",

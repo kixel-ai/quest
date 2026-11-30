@@ -974,8 +974,22 @@ const HEAD = "own_pulls head";
  */
 const UNTIED = "prompts untied";
 
-/** Notes when artifact completion markers moved from D1 and whether the deploy window was caught up. */
-const METRICS_MOVED = `CREATE TABLE IF NOT EXISTS metrics_moved (copied_at INTEGER NOT NULL, caught_up INTEGER NOT NULL)`;
+/**
+ * What an object made before the measurements stopped being copied from D1, and before the detectors were removed,
+ * may still hold.
+ */
+const RETIRED = [
+	"metrics_moved",
+	"metric_judging",
+	"metric_verdicts",
+	"metric_marks",
+	"test_unfiled",
+	"test_flakes",
+	"filings",
+	"bisects",
+	"bottleneck_reports",
+	"bottleneck_targets",
+] as const;
 
 /** The columns of `run_reads` added after it first shipped, and their definitions. */
 const RUN_READS_ADDED = [
@@ -984,8 +998,8 @@ const RUN_READS_ADDED = [
 	["known", "TEXT"],
 ] as const;
 
-/** Creates the object's tables where missing; which of the index and the measurements still have rows to copy from D1. */
-export function open(storage: DurableObjectStorage): { index: boolean; metrics: boolean } {
+/** Creates the object's tables where missing; true when the index still has rows to copy from D1. */
+export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(SCHEMA);
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
@@ -1002,11 +1016,8 @@ export function open(storage: DurableObjectStorage): { index: boolean; metrics: 
 	);
 	for (const [column, type] of RUN_READS_ADDED)
 		if (!have.has(column)) storage.sql.exec(`ALTER TABLE run_reads ADD COLUMN ${column} ${type}`);
-	storage.sql.exec(METRICS_MOVED);
-	return {
-		index: storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0,
-		metrics: storage.sql.exec("SELECT 1 FROM metrics_moved").toArray().length === 0,
-	};
+	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }
 
 /** The merge queue's tables, as each repository's object creates them; D1 kept them until they moved here. */
@@ -1179,7 +1190,7 @@ const CASCADED = [
 
 /**
  * Drops everything the object kept beside its index, queue, measurements' state, its daily workflow snapshots, alarm included. It also drops, when D1 dropped the repository's row, `removed`, the rows that went with it there.
- * An index, queue, or measurements not yet copied are noted as moved, since the rows D1 kept from before are older than
+ * An index or queue not yet copied is noted as moved, since the rows D1 kept from before are older than
  * any this drop leaves. The views of the logs go too, with how far they held them, so they derive again from the logs
  * whole once the repository is indexed again; the snapshots are in no log, so they stay.
  */
@@ -1195,7 +1206,6 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 		...QUEUE_TABLES,
 		"queue_moved",
 		"judged_runs",
-		"metrics_moved",
 		"workflow_series",
 		"workflow_points",
 	]);
@@ -1206,9 +1216,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 		.toArray();
 	storage.transactionSync(() => {
 		for (const { name } of tables) if (!kept.has(name)) storage.sql.exec(`DROP TABLE "${name}"`);
-		const unmoved = open(storage);
-		if (unmoved.index) storage.sql.exec("INSERT INTO index_moved (copied_at, caught_up) VALUES (?, 1)", now);
-		if (unmoved.metrics) storage.sql.exec("INSERT INTO metrics_moved (copied_at, caught_up) VALUES (?, 1)", now);
+		if (open(storage)) storage.sql.exec("INSERT INTO index_moved (copied_at, caught_up) VALUES (?, 1)", now);
 		if (openQueue(storage)) storage.sql.exec("INSERT INTO queue_moved (copied_at) VALUES (?)", now);
 		storage.sql.exec(
 			`DELETE FROM workflow_points WHERE pull IS NOT NULL
@@ -1376,54 +1384,6 @@ export async function catchUp(env: Env, storage: DurableObjectStorage, id: numbe
 				);
 		}
 		storage.sql.exec("UPDATE index_moved SET caught_up = 1");
-	});
-	return true;
-}
-
-/** Copies the artifact completion markers from D1 before replaying a repository's measurements. */
-export async function copyMetrics(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {
-	const rows = await metricMarkers(env, id);
-	storage.transactionSync(() => {
-		insert(storage, "judged_runs", rows);
-		storage.sql.exec("INSERT INTO metrics_moved (copied_at, caught_up) VALUES (?, 0)", now);
-	});
-}
-
-async function metricMarkers(env: Env, id: number): Promise<Record<string, unknown>[]> {
-	const { results } = await env.DB.prepare("SELECT repository_id, id, attempt FROM judged_runs WHERE repository_id = ?")
-		.bind(id)
-		.all<Record<string, unknown>>();
-	return results;
-}
-
-/** Whether the completion markers from before the move have been caught up. */
-export function metricsCaughtUp(storage: DurableObjectStorage): boolean {
-	const moved = storage.sql.exec<{ caught_up: number }>("SELECT caught_up FROM metrics_moved").toArray()[0];
-	return moved === undefined || moved.caught_up === 1;
-}
-
-/** Whether the completion-marker catch-up is due. */
-export function metricsDue(storage: DurableObjectStorage, now: number): boolean {
-	const moved = storage.sql
-		.exec<{ copied_at: number; caught_up: number }>("SELECT copied_at, caught_up FROM metrics_moved")
-		.toArray()[0];
-	return moved !== undefined && moved.caught_up === 0 && now >= moved.copied_at + WINDOW;
-}
-
-/** Copies completion markers written by a pre-move Worker during the deploy window once it ends. */
-export async function catchUpMetrics(
-	env: Env,
-	storage: DurableObjectStorage,
-	id: number,
-	now: number,
-): Promise<boolean> {
-	const moved = storage.sql.exec<{ copied_at: number; caught_up: number }>("SELECT * FROM metrics_moved").toArray()[0];
-	if (moved === undefined || moved.caught_up === 1) return true;
-	if (now < moved.copied_at + WINDOW) return false;
-	const rows = await metricMarkers(env, id);
-	storage.transactionSync(() => {
-		insert(storage, "judged_runs", rows);
-		storage.sql.exec("UPDATE metrics_moved SET caught_up = 1");
 	});
 	return true;
 }
