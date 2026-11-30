@@ -348,7 +348,9 @@ export async function bumpPass(context: BumpContext, release: Release): Promise<
 			// Each step is recorded before the next, so a failed landing never pushes the bump again.
 			if (bumps[key]?.sha !== sha) {
 				dropGate(context.state, target);
-				bumps[key] = { ...(await bump(context, target, release, connection, output)), pushed: started };
+				const pushed = await bump(context, target, release, connection, output);
+				// Timed once the PR shows the head, however long the bump took to prepare.
+				bumps[key] = { ...pushed, pushed: context.now() };
 				save(join(context.state, "bump.json"), bumps);
 			}
 			if (bumps[key].status === "checking") {
@@ -585,6 +587,23 @@ async function settle(
 		output.push(`bump failed ${name(target)} ${pr}`);
 		return { ...record, status: "failed" as const };
 	};
+	const cache = bumpCache(context.state, target);
+	/** The default branch's tip, fetched with the head, and whether the head lacks it. */
+	const baseTip = async (branch: string) => {
+		const ref = object(await (await github.request(`${path}/git/ref/heads/${encodeURIComponent(branch)}`)).json());
+		const tip = string(object(ref.object).sha);
+		await connection.read(cache, [
+			"fetch",
+			"--quiet",
+			"--no-tags",
+			connection.remote,
+			`+${tip}:refs/bump/base`,
+			`+${head}:refs/bump/head`,
+		]);
+		return { tip, behind: tryGit(cache, ["merge-base", "--is-ancestor", tip, head]).status !== 0 };
+	};
+	// The default branch, once the gate path read it.
+	let branch: string | undefined;
 	if (!gated) {
 		if (started - (record.pushed ?? 0) < SETTLE_DELAY) return record;
 		// A workflow's later jobs report only once they start, and a queued workflow may have no check run yet,
@@ -612,22 +631,10 @@ async function settle(
 		if (context.gate === undefined && (state === "PENDING" || running)) return record;
 		const repository = object(await (await github.request(path)).json());
 		if (context.gate !== undefined) {
-			const branch = string(repository.default_branch);
-			const ref = object(
-				await (await github.request(`${path}/git/ref/heads/${encodeURIComponent(branch)}`)).json(),
-			);
-			const tip = string(object(ref.object).sha);
-			const cache = bumpCache(context.state, target);
-			await connection.read(cache, [
-				"fetch",
-				"--quiet",
-				"--no-tags",
-				connection.remote,
-				`+${tip}:refs/bump/base`,
-				`+${head}:refs/bump/head`,
-			]);
+			branch = string(repository.default_branch);
+			const { tip, behind } = await baseTip(branch);
 			// The gate checks the head against the tip, and `land` refuses a head missing it.
-			if (tryGit(cache, ["merge-base", "--is-ancestor", tip, head]).status !== 0) {
+			if (behind) {
 				output.push(`bump behind ${name(target)} ${pr}`);
 				return undefined;
 			}
@@ -664,6 +671,11 @@ async function settle(
 		await land({ ...target, number: pr }, { sha: head, direct, check: async () => [] }, connection.deps);
 	} catch (error) {
 		if (!(error instanceof Refusal)) throw error;
+		// The base may have moved since the gate path read it: a fresh bump onto it can land.
+		if (branch !== undefined && (await baseTip(branch)).behind) {
+			output.push(`bump behind ${name(target)} ${pr}`);
+			return undefined;
+		}
 		return fail(`landing it was refused: ${error.message}`);
 	}
 	output.push(`bump landing ${name(target)} ${pr}`);
@@ -832,7 +844,11 @@ function filterPattern(pattern: string): RegExp {
 	for (let index = 0; index < pattern.length; index++) {
 		const char = pattern[index];
 		if (char === "\\" && index + 1 < pattern.length) source += literal(pattern[++index]);
-		else if (char === "*" && pattern[index + 1] === "*") {
+		else if (pattern.startsWith("**/", index)) {
+			// Any directories, none included, so `**/*.lock` matches a root `flake.lock`.
+			source += "(?:.*/)?";
+			index += 2;
+		} else if (char === "*" && pattern[index + 1] === "*") {
 			source += ".*";
 			index++;
 		} else if (char === "*") source += "[^/]*";

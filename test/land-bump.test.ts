@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, mock, test, vi } from "bun:test";
 
 import { GitHub, type GitHubDependencies, requirements } from "../src/github/client";
 import { land } from "../src/cli/hold";
+import { Refusal } from "../src/core";
 import { readRemote } from "../src/cli/land";
 import {
 	BUMP_BRANCH,
@@ -694,7 +695,7 @@ describe("bumpPass", () => {
 				tag: "v1.0.0",
 				pr: 7,
 				head: git(bare(good), "rev-parse", BUMP_BRANCH),
-				pushed: 60_000,
+				pushed: 120_000,
 				event: "opened",
 				status: "done",
 			},
@@ -765,7 +766,7 @@ describe("bumpPass with a gate", () => {
 		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW}`]);
 		// Neither the pass that pushed the head nor a retry within the minute reads its checks or starts the gate.
 		const clock = ctx.now;
-		ctx.now = () => 60_000 + 59_999;
+		ctx.now = () => 120_000 + 59_999;
 		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
 		ctx.now = clock;
 		expect(target.requests.some((request) => request.includes("/actions/runs"))).toBe(false);
@@ -881,6 +882,23 @@ describe("bumpPass with a gate", () => {
 		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);
 	});
 
+	test("bumps again when landing finds the base moved after the gate passed", async () => {
+		const target = world({ rules: "free" });
+		landFiles(target, { ".githooks/pre-push": hook(0) });
+		const ctx = context(target, tools(), launcher().path);
+		await bumpPass(ctx, release(NEW));
+		const done = finished(ctx, target);
+		await bumpPass(ctx, release(NEW));
+		await done;
+		landed.mockImplementationOnce(async () => {
+			landFiles(target, { "other.txt": "landed meanwhile\n" });
+			throw new Refusal("head does not contain main");
+		});
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump behind moq-dev/widget 7"]);
+		expect(target.comments).toEqual([]);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW}`]);
+	});
+
 	test("runs the gate again when a restart of the watcher stopped it", async () => {
 		const target = world({ rules: "free" });
 		landFiles(target, { ".githooks/pre-push": hook(0) });
@@ -985,6 +1003,10 @@ test("pullRequestTriggered matches a pull_request trigger's filters as GitHub do
 	expect(filter("paths", ["**", "!flake.lock"])).toBe(false);
 	expect(filter("paths-ignore", ["*.lock"])).toBe(false);
 	expect(filter("paths-ignore", ["*.lock"], { files: ["flake.lock", "flake.nix"] })).toBe(true);
+	// `**/` spans any directories, none included.
+	expect(filter("paths-ignore", ["**/*.lock"])).toBe(false);
+	expect(filter("paths-ignore", ["**/*.lock"], { files: ["nix/deps.lock"] })).toBe(false);
+	expect(filter("paths", ["docs/**/*.md"], { files: ["docs/a.md"] })).toBe(true);
 	expect(() => triggered("[")).toThrow();
 });
 
