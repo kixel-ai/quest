@@ -1230,3 +1230,40 @@ test("a fix naming a culprit but no finder is dropped before a candidate, naming
 	expect(outcome(2)).toMatchObject({ picked: true, said: [] });
 	expect(outcome(4)).toMatchObject({ picked: true, said: [] });
 });
+
+test("a pick no person made, dropped for its Caused by lines, resumes once its description is mended, its dropped time not queued", async () => {
+	const bad = "Bump.\n\n## Caused by\n\n- [moq-dev/app#9](https://github.com/moq-dev/app/pull/9) - broke it\n";
+	const bump = await open(1, "flake.lock", { head: "quest-bump", body: bad });
+	const recorded = Date.now();
+	await index()
+		.prepare(
+			"INSERT INTO own_pulls (repository_id, number, head, kind, created_at) VALUES (?, ?, ?, 'quest pin bump', ?)",
+		)
+		.bind(REPO, 1, bump, recorded)
+		.run();
+	vi.setSystemTime(recorded + 60_000);
+	await poke();
+	await drain();
+	expect(await entries()).toEqual([{ number: 1, state: "dropped", reason: "caused_by", source: "own" }]);
+	expect(outcome(1).said[0]).toContain("editing the description is enough");
+
+	// Still unmended, it stays dropped; mended an hour later, it joins again at the same head and lands.
+	vi.setSystemTime(recorded + 30 * 60_000);
+	await poke();
+	await drain();
+	expect(await entries()).toMatchObject([{ number: 1, state: "dropped" }]);
+	const mended = recorded + 60 * 60_000;
+	vi.setSystemTime(mended);
+	github.setPull(REPO, { number: 1, body: bad.replace("broke it", "broke it (found by check)") });
+	await poke();
+	await drain();
+	expect(await entries()).toEqual([{ number: 1, state: "testing", reason: null, source: "own" }]);
+	vi.setSystemTime(mended + 60_000);
+	await ci();
+	expect(outcome(1)).toMatchObject({ merged: true });
+	expect(await stretches()).toEqual([
+		{ number: 1, from_at: recorded, to_at: recorded + 60_000 },
+		{ number: 1, from_at: mended, to_at: mended },
+		{ number: 1, from_at: mended, to_at: mended + 60_000 },
+	]);
+});

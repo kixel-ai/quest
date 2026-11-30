@@ -693,6 +693,7 @@ CREATE TABLE IF NOT EXISTS breakages (
 	culprit_record TEXT,
 	-- When it was found, epoch ms.
 	at INTEGER NOT NULL,
+	-- Who sent it: a person's GitHub ID, or 0 for the index's own reading of the fix's description.
 	sender INTEGER NOT NULL,
 	received_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, key)
@@ -940,7 +941,7 @@ CREATE TABLE IF NOT EXISTS run_unread (
  * Columns the record views gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
  * is added where its table lacks it, so an object made before and one made after hold the same tables.
  */
-const ADDED: [table: (typeof RECORD_TABLES)[number], name: string, type: string][] = [
+const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, type: string][] = [
 	// A writer flag from a review recorded before GitHub push access was checked cannot govern a merge.
 	["review_records", "push_verified", "INTEGER NOT NULL DEFAULT 0"],
 	// What a posted run holds past the columns beside it, exactly as parsed, as JSON: its rounds and calibration fields
@@ -950,6 +951,14 @@ const ADDED: [table: (typeof RECORD_TABLES)[number], name: string, type: string]
 	["review_rounds", "notes", "TEXT"],
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
+	// What a fix's `## Caused by` line says past its finder: the fix's repository when it is not the culprit's, the
+	// reviewer a `reviewer` finder names, how far the regression reached, and the closed fix it redoes.
+	["breakages", "fix_repository", "TEXT"],
+	["breakages", "reviewer", "TEXT"],
+	["breakages", "severity", "TEXT"],
+	["breakages", "replaces", "INTEGER"],
+	// Why the queue would refuse its description's `## Caused by` lines now, or null when it would not.
+	["pulls", "caused_by", "TEXT"],
 ];
 
 /**

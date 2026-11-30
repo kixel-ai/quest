@@ -234,6 +234,15 @@ describe("parseBreakage", () => {
 			breakage({ incident: "deploy 42" }),
 			// A leap day is a real one.
 			breakage({ at: "2024-02-29T10:00:00Z" }),
+			// What a line says past its finder, as the index reads it, a fix in another repository included.
+			breakage({
+				found: "reviewer",
+				reviewer: "Pullfrog",
+				severity: "high",
+				replaces: 4,
+				fixRepository: "acme/app",
+			}),
+			breakage({ fixRepository: null, reviewer: null, severity: null, replaces: null }),
 		])
 			expect(parseBreakage(JSON.parse(JSON.stringify(sent)))).toEqual(sent);
 	});
@@ -252,6 +261,10 @@ describe("parseBreakage", () => {
 		],
 		["a mixed-case repository", breakage({ repository: "Acme/proj" }), "lowercase"],
 		["an impossible calendar day", breakage({ at: "2026-02-30T10:00:00Z" }), "when it was found"],
+		["an unknown severity", breakage({ severity: "huge" as never }), "its severity"],
+		["a reviewer under another finder", breakage({ found: "check", reviewer: "Pullfrog" }), "no reviewer finder"],
+		["a fix repository that is the culprit's", breakage({ fixRepository: "acme/proj" }), "is the culprit's"],
+		["a fix repository with no fix", breakage({ fix: null, incident: "i1", fixRepository: "acme/app" }), "no fix"],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseBreakage(value)).toThrow(message);
 	});

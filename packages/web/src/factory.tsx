@@ -1170,8 +1170,9 @@ const FOUND: Record<string, string> = {
 	customer: "a customer",
 };
 
-/** How a breakage was found, as a phrase. */
+/** How a breakage was found, as a phrase, naming the reviewer when its line does. */
 function foundBy(b: Breakage): string {
+	if (b.found === "reviewer" && b.reviewer !== null) return `found by reviewer ${b.reviewer}`;
 	if (b.found !== null) return `found by ${FOUND[b.found] ?? b.found}`;
 	return b.source === "revert" ? "reverted, finder not said" : "finder not said";
 }
@@ -1221,9 +1222,16 @@ function Broke(props: { b: Breakage; className: string | null; reviewers?: boole
 					<>
 						{" · "}
 						{b.source === "revert" ? "reverted in " : "fixed in "}
-						<a href={repo(b.fix)}>#{b.fix}</a>
+						{b.fixRepository === null ? (
+							<a href={repo(b.fix)}>#{b.fix}</a>
+						) : (
+							<a href={`${GITHUB}/${b.fixRepository}/pull/${b.fix}`}>
+								{b.fixRepository}#{b.fix}
+							</a>
+						)}
 					</>
 				)}
+				{b.severity !== null && ` · severity ${b.severity}`}
 				{b.run !== null && (
 					<>
 						{" · "}

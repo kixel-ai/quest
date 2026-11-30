@@ -27,6 +27,7 @@ import * as alert from "./alert";
 import * as auth from "./auth";
 import { Cache } from "./cache";
 import * as cards from "./cards";
+import { refused } from "./caused";
 import { fromBase64, randomToken } from "./crypto";
 import * as decisions from "./decisions";
 import { closed, type Reader, recordedSize, reopened, scores, stream } from "./forge";
@@ -40,7 +41,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, POSTS, posted } from "./records";
+import { type Checked, indexFix, POSTS, posted } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -2424,10 +2425,27 @@ export class Repository extends DurableObject<Env> {
 		for (const { number } of results) {
 			const pull = await client.get<Pull>(`${this.#path(info)}/pulls/${number}`);
 			// Reopened since: its next read records it open, and again when it closes.
-			if (pull.state === "closed") {
-				await closed(this.#db, this.#reader(info, client), pull);
-			}
+			if (pull.state === "closed") await this.#closed(info, client, pull);
 		}
+	}
+
+	/**
+	 * Records `pull`, read closed: a merged one's `## Caused by` lines first, appended to the posts log as the index's
+	 * own upload, so a read that fails between appends them again rather than never.
+	 */
+	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
+		if (pull.merged_at !== null)
+			await indexFix(
+				this.env,
+				{
+					repository: `${info.owner}/${info.name}`.toLowerCase(),
+					number: pull.number,
+					created: new Date(Date.parse(pull.created_at)).toISOString(),
+					body: pull.body ?? "",
+				},
+				Date.now(),
+			);
+		await closed(this.#db, this.#reader(info, client), pull);
 	}
 
 	/**
@@ -2510,7 +2528,7 @@ export class Repository extends DurableObject<Env> {
 		}
 		// Its closed row is derived before its open row goes, so a read that fails between leaves it with both, never
 		// neither, and the next read finishes.
-		await closed(this.#db, this.#reader(info, client), pull);
+		await this.#closed(info, client, pull);
 		const [gone] = await this.#db.batch([
 			this.#db.prepare("DELETE FROM pulls WHERE repository_id = ? AND number = ?").bind(info.id, number),
 			this.#db.prepare("DELETE FROM card_skips WHERE repository_id = ? AND number = ?").bind(info.id, number),
@@ -2627,10 +2645,11 @@ export class Repository extends DurableObject<Env> {
 				`INSERT INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, quest, draft, held,
 				handed_back, waits, updated_at, reviews, review_record, checks, auto_merge, merge_queue, landing_stopped, fork,
 				risk, signals, summary, review, follow_ups, status, status_at, marked_at, open_pull, merges, size,
-				local_reviews, author_id)
+				local_reviews, author_id, caused_by)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
-			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34, base = ?6,
+				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
+			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34,
+				caused_by = ?35, base = ?6,
 				head_ref = ?7, head_sha = ?8, quest = ?9, draft = ?10, held = ?11, handed_back = ?12, waits = ?13, updated_at = ?14,
 				reviews = ?15, review_record = ?16, checks = ?17, auto_merge = ?18, merge_queue = ?19, landing_stopped = ?20,
 				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25, follow_ups = ?26,
@@ -2686,6 +2705,7 @@ export class Repository extends DurableObject<Env> {
 				recordedSize(body),
 				JSON.stringify(localReviews(body)),
 				pull.user?.id ?? null,
+				refused(body),
 			);
 		await this.#db.batch([
 			open,

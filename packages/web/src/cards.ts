@@ -81,6 +81,10 @@ function cut(text: string): string | null {
 	return chars.length <= BRIEF_LIMIT ? text : `${chars.slice(0, BRIEF_LIMIT - 1).join("")}…`;
 }
 
+/** When the queue last dropped `e`'s pick at its head, as `u` in {@link READY} reads it. */
+const DROPPED = `(SELECT max(d.at) FROM queue_drops d WHERE d.repository_id = e.repository_id AND d.number = e.number
+	AND d.base = e.base AND d.head = e.head)`;
+
 /**
  * Which open pull requests, as `u` in a query, could land at their head as a tap picks it: ready for review, not held
  * by a session, reviewed at the head (or carrying the review a tap's answers were pushed on) by a run a writer posted
@@ -89,8 +93,9 @@ function cut(text: string): string | null {
  * than the release check, which the queue reads on the head (pull requests run none, so a head may report no check at all), no signal holding the head, not one the control plane opened itself, not one that
  * merges on its own through a gated queue its rules let run, which alone lands such a pull request, or already has
  * auto-merge,
- * and not queued, or dropped at this head, unless the drop was for a review a writer's post took away, its pick is
- * disarmed, and the review that counts now is known to have come after. Whatever queue its base has, broken or none:
+ * and not queued, or dropped at this head, unless its pick is disarmed and the drop was for a review a writer's post
+ * took away, and the review that counts now is known to have come after, or for its description's `## Caused by` lines,
+ * which a read since found the queue would take. Whatever queue its base has, broken or none:
  * how a tap lands it is decided when it is tapped. The repository's object decides it all, over its index and queue.
  */
 export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.merge_queue IS NULL AND u.signals = 0
@@ -110,9 +115,9 @@ export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.
 	AND NOT EXISTS (SELECT 1 FROM queues n WHERE n.repository_id = u.repository_id AND n.base = u.base AND n.native = 1)
 	AND NOT EXISTS (SELECT 1 FROM queue_entries e WHERE e.repository_id = u.repository_id AND e.base = u.base
 		AND e.number = u.number AND (e.state IN ('waiting', 'queued', 'testing') OR (e.state = 'dropped' AND e.head = u.head_sha
-			AND NOT coalesce(e.reason = 'unreviewed' AND e.told = ${TOLD} AND json_extract(u.review_record, '$.at') > (SELECT
-				max(d.at) FROM queue_drops d WHERE d.repository_id = e.repository_id AND d.number = e.number AND d.base = e.base
-				AND d.head = e.head), 0))))`;
+			AND NOT coalesce(e.told = ${TOLD} AND CASE e.reason
+				WHEN 'unreviewed' THEN json_extract(u.review_record, '$.at') > ${DROPPED}
+				WHEN 'caused_by' THEN u.caused_by IS NULL AND u.status_at > ${DROPPED} END, 0))))`;
 
 /** A merge card, as the inbox shows it. */
 export interface Card {

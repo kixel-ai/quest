@@ -2852,6 +2852,30 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({ 1: head });
 	});
 
+	test("a pick dropped for its Caused by lines gets its card back once its description alone is mended", async () => {
+		const base = repo().commit;
+		const caused = (finder: string) =>
+			`Adds the widget.\n\n## Caused by\n\n- [moq-dev/example#9](https://github.com/moq-dev/example/pull/9) - broke it${finder}\n`;
+		const head = await open(1, undefined, { body: () => caused(""), attested: false });
+		await review([posted(head, base)]);
+		expect(await cards()).toEqual({ 1: head });
+		expect((await merge(1, { head })).status).toBe(302);
+		await settle();
+		expect(await entry(1)).toMatchObject({ state: "dropped" });
+		const drop = await index().prepare("SELECT reason FROM queue_drops WHERE number = 1").first<string>("reason");
+		expect(drop).toBe("caused_by");
+		expect(pull(1).comments.at(-1)?.body).toContain("editing the description is enough");
+		expect(await cards()).toEqual({});
+
+		// An edit that still names no finder keeps it hidden; one that names one brings it back at the same head.
+		vi.setSystemTime(Date.now() + 60_000);
+		await edited(1);
+		expect(await cards()).toEqual({});
+		github.setPull(REPO, { number: 1, body: caused(" (found by check)") });
+		await edited(1);
+		expect(await cards()).toEqual({ 1: head });
+	});
+
 	test("a run whose reason fills nearly the whole post is stored and read back whole", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });

@@ -1,8 +1,10 @@
+import { SEVERITIES, type Severity } from "@kixel-ai/quest-core/core";
 import { section } from "./review";
-import { FINDERS, type Finder } from "./schema";
+import { type BreakageRecord, FINDERS, type Finder } from "./schema";
 
 // A PR body's `## Caused by` lines, as the guide writes them:
-// `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; incident <id>)`.
+// `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; severity
+// low|medium|high; replaces <PR URL>; incident <id>)`.
 // A line that does not start with its culprit explains why no single PR caused the fix, and needs no finder.
 
 /** One `## Caused by` line that names a culprit. */
@@ -16,15 +18,30 @@ export interface Caused {
 	reviewer: string | null;
 	/** The incident ID the line names, if any. */
 	incident: string | null;
+	/** How far the regression reached, when the line says. */
+	severity: Severity | null;
+	/** The earlier fix, closed unmerged, that this line's fix redoes, as its URL or a link to it names it. */
+	replaces: { repository: string; number: number } | null;
 	/** The line's number in the body, from 1. */
 	at: number;
 }
 
 /** The culprit a line starts with, as the guide's link or a bare reference, with the ` - ` that opens what it got wrong. */
 const CULPRIT = /^\[?([\w.-]+\/[\w.-]+)#(\d+)\]?(?:\([^)]*\))?(\s+[-\u2013\u2014:]\s)?/;
-/** The `(found by [a|an|the] <finder> …; incident <id>)` group that ends a line, as the records reader reads it. */
-const FOUND = /\(\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^;()]*)(?:;[^()]*)?\)\s*\.?\s*$/i;
+/**
+ * The `(found by [a|an|the] <finder> …; <field>; …)` group that ends a line, as the records reader reads it: its
+ * finder, what follows the finder before the first `;`, and the fields after it, where a Markdown link's parentheses
+ * may stand.
+ */
+const FOUND =
+	/\(\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^;()]*)((?:;(?:[^()]|\([^()]*\))*)?)\)\s*\.?\s*$/i;
 const INCIDENT = /\bincident\s+([^\s;)]+)/i;
+const SEVERITY = new RegExp(`(?:^|;)\\s*severity\\s+(${SEVERITIES.join("|")})\\s*(?=;|$)`, "i");
+const REPLACES = /(?:^|;)\s*replaces\s+([^;\s]+)\s*(?=;|$)/i;
+/** A pull request as its URL or a Markdown link to it names it. */
+const PULL_URL = /^(?:\[[^\]]*\]\()?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\)?$/i;
+/** The longest reviewer name a line keeps; anything longer is prose, not a name. */
+const NAME_LIMIT = 100;
 
 /** The list items of a body's `## Caused by` section with their line numbers, each with its continuation lines joined. */
 function items(body: string): { line: number; text: string }[] {
@@ -67,13 +84,18 @@ export function causedBy(body: string): Caused[] {
 		const word = said?.[1]?.toLowerCase();
 		const found = (FINDERS as readonly string[]).includes(word ?? "") ? (word as Finder) : null;
 		const name = found === "reviewer" ? (said?.[2]?.trim() ?? "") : "";
+		const fields = said?.[3] ?? "";
+		const replaced = PULL_URL.exec(REPLACES.exec(fields)?.[1] ?? "");
 		return [
 			{
 				repository: (culprit[1] as string).toLowerCase(),
 				culprit: Number(culprit[2]),
 				found,
-				reviewer: name === "" ? null : name,
-				incident: INCIDENT.exec(said?.[0] ?? "")?.[1] ?? null,
+				reviewer: name === "" || name.length > NAME_LIMIT ? null : name,
+				incident: INCIDENT.exec(fields)?.[1] ?? null,
+				severity: (SEVERITY.exec(fields)?.[1]?.toLowerCase() as Severity | undefined) ?? null,
+				replaces:
+					replaced === null ? null : { repository: (replaced[1] as string).toLowerCase(), number: Number(replaced[2]) },
 				at: line,
 			},
 		];
@@ -89,5 +111,47 @@ export function refused(body: string): string | null {
 	const bad = causedBy(body).filter((c) => c.found === null);
 	if (bad.length === 0) return null;
 	const lines = bad.map((c) => c.at).join(", ");
-	return `its \`## Caused by\` ${bad.length === 1 ? "line" : "lines"} ${lines} of its description ${bad.length === 1 ? "names" : "name"} a culprit with no finder from ${FINDERS.join(", ")}; end each with (found by <finder>), such as "(found by check)", push, and pick it again`;
+	return `its \`## Caused by\` ${bad.length === 1 ? "line" : "lines"} ${lines} of its description ${bad.length === 1 ? "names" : "name"} a culprit with no finder from ${FINDERS.join(", ")}; end each with (found by <finder>), such as "(found by check)", and pick it again: editing the description is enough, with no push`;
+}
+
+/** A merged fix, as the index read it. */
+export interface Fix {
+	/** Its repository as lowercase `owner/repo`. */
+	repository: string;
+	number: number;
+	/** When it opened, ISO 8601 UTC, which is when its breakages count as found. */
+	created: string;
+	body: string;
+}
+
+/**
+ * The breakages `fix`'s `## Caused by` lines record, one per culprit and incident, the first line of each kept. Its
+ * culprit record holds only the number: the index reads the rest from the culprit's own closed row. A line naming the
+ * fix itself, or a replaced fix outside the fix's repository, records none of that part.
+ */
+export function breakagesOf(fix: Fix): BreakageRecord[] {
+	const out = new Map<string, BreakageRecord>();
+	for (const line of causedBy(fix.body)) {
+		const elsewhere = line.repository !== fix.repository;
+		if (!elsewhere && line.culprit === fix.number) continue;
+		const replaces = line.replaces?.repository === fix.repository ? line.replaces.number : null;
+		// The fields a line does not say are left out, so a Worker older than them still derives the record.
+		const record: BreakageRecord = {
+			repository: line.repository,
+			culprit: { number: line.culprit, merged: null, tier: null, size: null, writers: [], reviewers: [] },
+			fix: fix.number,
+			incident: line.incident,
+			found: line.found,
+			at: fix.created,
+			...(elsewhere && { fixRepository: fix.repository }),
+			...(line.reviewer !== null && { reviewer: line.reviewer }),
+			...(line.severity !== null && { severity: line.severity }),
+			...(replaces !== null && { replaces }),
+		};
+		const key = JSON.stringify(
+			line.incident === null ? [line.repository, line.culprit] : [line.repository, line.incident],
+		);
+		if (!out.has(key)) out.set(key, record);
+	}
+	return [...out.values()];
 }

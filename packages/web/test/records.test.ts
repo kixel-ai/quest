@@ -686,8 +686,12 @@ test("an incident stays open until its culprit is known, and the fix that closes
 			source: "reported",
 			culprit: 3,
 			fix: 4,
+			fixRepository: null,
 			incident: "https://alerts.example/1",
 			found: "canary",
+			reviewer: null,
+			severity: null,
+			replaces: null,
 			at: NOW,
 			run: null,
 			// The index never saw the culprit close, so the fix's report of it stands in.
@@ -712,6 +716,72 @@ test("an incident stays open until its culprit is known, and the fix that closes
 	]);
 	const [kept] = await sql<{ culprit_record: string }>("SELECT culprit_record FROM breakages");
 	expect(JSON.parse(kept?.culprit_record ?? "")).toEqual(culprit);
+});
+
+test("a fix merged by hand records its lines from the index, across repositories, and a host's copy never replaces one", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	await merge(3);
+	// An alert a host reported against the other repository, which the fix's line closes.
+	const alert: BreakageRecord = {
+		repository: "moq-dev/other",
+		culprit: null,
+		fix: null,
+		incident: "alert-1",
+		found: "canary",
+		at: at(-5),
+	};
+	expect((await send(alice, { records: [], breakages: [alert] })).status).toBe(200);
+	const fix = [
+		"Fix.",
+		"",
+		"## Caused by",
+		"",
+		"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by reviewer Pullfrog; severity high; replaces https://github.com/moq-dev/example/pull/5)",
+		"- [moq-dev/other#7](https://github.com/moq-dev/other/pull/7) - wrong order (found by person; incident alert-1)",
+		"- [moq-dev/unknown#1](https://github.com/moq-dev/unknown/pull/1) - not indexed here (found by check)",
+		"",
+	].join("\n");
+	await merge(6, fix);
+	await sweep();
+
+	const found = await records.breakages(env, ALICE);
+	expect(
+		found.map((b) => [
+			b.repository,
+			b.culprit,
+			b.fixRepository,
+			b.fix,
+			b.incident,
+			b.found,
+			b.reviewer,
+			b.severity,
+			b.replaces,
+		]),
+	).toEqual([
+		["moq-dev/example", 3, null, 6, null, "reviewer", "Pullfrog", "high", 5],
+		// The alert keeps when it fired and who saw it; the fix's line closes it, naming its culprit.
+		["moq-dev/other", 7, "moq-dev/example", 6, "alert-1", "person", null, null, null],
+	]);
+	expect(found[0]).toMatchObject({
+		at: Date.parse(github.repos.get(EXAMPLE)?.pulls.get(6)?.created ?? ""),
+		merged: expect.any(Number),
+	});
+	expect(found[1]?.at).toBe(Date.parse(at(-5)));
+	expect(await sql("SELECT key, sender FROM breakages")).toEqual([{ key: "pull:3:6", sender: records.INDEX_SENDER }]);
+
+	// A host's copy of the same line, as `quest` parses it today, is taken and leaves the index's row as it was.
+	const copy: BreakageRecord = {
+		repository: "moq-dev/example",
+		culprit: { number: 3, merged: at(-60), tier: "low", size: "S", writers: [], reviewers: [] },
+		fix: 6,
+		incident: null,
+		found: "person",
+		at: at(1),
+	};
+	const res = await send(alice, { records: [session("s1")], breakages: [copy] });
+	expect(await res.json()).toMatchObject({ breakages: 1, refused: [] });
+	await sweep();
+	expect((await records.breakages(env, ALICE))[0]).toMatchObject({ found: "reviewer", reviewer: "Pullfrog" });
 });
 
 test("two people sending one session at once leave one copy whole, and the other is refused", async () => {
@@ -1465,9 +1535,9 @@ async function rebuild(token: string): Promise<{ status: number; lines: string[]
 	return { status: res.status, lines: (await res.text()).trim().split("\n") };
 }
 
-/** Closes PR `number` of the example repository as merged, and reads it. */
-async function merge(number: number): Promise<void> {
-	github.setPull(EXAMPLE, { number, sha: String(number).repeat(40), body: REVIEWED("medium") });
+/** Closes PR `number` of the example repository as merged, with `body`, and reads it. */
+async function merge(number: number, body = REVIEWED("medium")): Promise<void> {
+	github.setPull(EXAMPLE, { number, sha: String(number).repeat(40), body });
 	await deliver("pull_request", {
 		action: "opened",
 		installation: { id: INSTALLATION },

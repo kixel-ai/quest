@@ -3,6 +3,7 @@
 // default-branch runs are left to the store, which reads them from the forge itself.
 import { SIZES, type Size } from "./doc";
 import { parser } from "./parse";
+import { SEVERITIES, type Severity } from "./reviews";
 import { TIERS, type Tier } from "./risk";
 
 /** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
@@ -50,6 +51,14 @@ export interface BreakageRecord {
 	found: Finder | null;
 	/** When it was found, ISO 8601 UTC: the incident's report, else the fix PR's opening. */
 	at: string;
+	/** The fix's repository as lowercase `owner/repo` when it is not the culprit's; null or absent when it is. */
+	fixRepository?: string | null;
+	/** The reviewer a `reviewer` finder names, such as `Pullfrog`; null or absent when the line names none. */
+	reviewer?: string | null;
+	/** How far the regression reached, as the line says; null or absent when it does not. */
+	severity?: Severity | null;
+	/** The earlier fix, closed unmerged in the fix's repository, that this one redoes; null or absent for none. */
+	replaces?: number | null;
 }
 
 const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository } = parser("breakage record");
@@ -82,7 +91,22 @@ function culprit(value: unknown): Culprit {
 /** `value` as a breakage, failing on any missing, extra, or ill-typed field, or one naming neither fix nor incident. */
 export function parseBreakage(value: unknown): BreakageRecord {
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "culprit", "fix", "incident", "found", "at"], "the breakage");
+	exact(
+		value,
+		[
+			"repository",
+			"culprit",
+			"fix",
+			"incident",
+			"found",
+			"at",
+			"fixRepository",
+			"reviewer",
+			"severity",
+			"replaces",
+		],
+		"the breakage",
+	);
 	const incident = maybe(value.incident, "the incident");
 	if (incident !== null && /[\r\n]/.test(incident)) fail("the incident spans lines");
 	const record: BreakageRecord = {
@@ -93,12 +117,31 @@ export function parseBreakage(value: unknown): BreakageRecord {
 		found: value.found === null ? null : oneOf(value.found, FINDERS, "how it was found"),
 		at: instant(value.at, "when it was found"),
 	};
+	// Each absent from a sender older than the field, and kept absent, so a record reads back as sent.
+	if (value.fixRepository !== undefined)
+		record.fixRepository =
+			value.fixRepository === null ? null : repository(value.fixRepository, "the fix's repository");
+	if (value.reviewer !== undefined) record.reviewer = maybe(value.reviewer, "the reviewer");
+	if (value.severity !== undefined)
+		record.severity = value.severity === null ? null : oneOf(value.severity, SEVERITIES, "its severity");
+	if (value.replaces !== undefined)
+		record.replaces = value.replaces === null ? null : pull(value.replaces, "the fix it replaces");
+	const elsewhere = record.fixRepository ?? null;
 	if (record.fix === null && record.incident === null) fail("it names neither a fix nor an incident");
 	if (record.fix !== null && record.culprit === null) fail("a fix names no culprit");
-	if (record.fix !== null && record.fix === record.culprit?.number) fail("a PR fixes itself");
+	if (elsewhere !== null && record.fix === null) fail("a fix's repository names no fix");
+	if (elsewhere === record.repository) fail("the fix's repository is the culprit's");
+	if (record.fix !== null && elsewhere === null && record.fix === record.culprit?.number) fail("a PR fixes itself");
+	const reviewer = record.reviewer ?? null;
+	if (reviewer !== null && /[\r\n]/.test(reviewer)) fail("the reviewer spans lines");
+	if (reviewer !== null && record.found !== "reviewer") fail("a reviewer names no reviewer finder");
 	return record;
 }
 
 /** The identity a store replaces a breakage by. */
 export const breakageKey = (b: BreakageRecord): string =>
-	JSON.stringify(b.incident === null ? [b.repository, b.culprit?.number, b.fix] : [b.repository, b.incident]);
+	JSON.stringify(
+		b.incident === null
+			? [b.repository, b.culprit?.number, b.fix, b.fixRepository ?? null]
+			: [b.repository, b.incident],
+	);
