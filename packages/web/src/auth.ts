@@ -1,4 +1,4 @@
-import { Access, ELIGIBLE, holds } from "./access";
+import { Access, holds } from "./access";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import type * as github from "./github";
 import type { ReviewMembership, Tokens } from "./tokens";
@@ -117,26 +117,29 @@ export async function people(env: Env): Promise<{ total: number; admins: string[
 	return { total: row?.total ?? 0, admins: JSON.parse(row?.admins ?? "[]") };
 }
 
+/** The columns of person `p` a {@link Person} is read from, with whether they are in an allowed account. */
+const PERSON = `p.github_id, p.login, p.admin, EXISTS (SELECT 1 FROM org_memberships WHERE github_id = p.github_id) AS eligible,
+	(SELECT json_group_array(r.id) FROM repositories r WHERE ${holds(Access.maintain, "p.github_id")}) AS maintains`;
+
+type PersonRow = { github_id: number; login: string; admin: number; eligible: number; maintains: string };
+
+/** The person a {@link PERSON} row reads, or null for one in no allowed account. */
+function personOf(row: PersonRow | null): Person | null {
+	if (row?.eligible !== 1) return null;
+	return {
+		githubId: row.github_id,
+		login: row.login,
+		admin: row.admin === 1,
+		maintains: new Set(JSON.parse(row.maintains) as number[]),
+	};
+}
+
 /**
  * The person with this GitHub id, with the repositories they maintain as last read; null for one never signed in or in
  * no allowed account.
  */
 export async function person(env: Env, githubId: number): Promise<Person | null> {
-	const row = await env.DB.prepare(
-		`SELECT github_id, login, admin, (SELECT json_group_array(r.id) FROM repositories r
-			WHERE ${holds(Access.maintain)}) AS maintains
-		FROM people WHERE github_id = ?1 AND ${ELIGIBLE}`,
-	)
-		.bind(githubId)
-		.first<{ github_id: number; login: string; admin: number; maintains: string }>();
-	return (
-		row && {
-			githubId: row.github_id,
-			login: row.login,
-			admin: row.admin === 1,
-			maintains: new Set(JSON.parse(row.maintains) as number[]),
-		}
-	);
+	return personOf(await env.DB.prepare(`SELECT ${PERSON} FROM people p WHERE p.github_id = ?1`).bind(githubId).first());
 }
 
 // One Durable Object per person is the only writer of their token, so a refresh, a sign-in, and a
@@ -196,20 +199,23 @@ export async function startSession(env: Env, githubId: number, now: number): Pro
  * read again first when it is stale; null once they belong to no allowed account.
  */
 export async function sessionPerson(env: Env, cookie: string, now: number): Promise<Person | null> {
+	const hash = await sha256(cookie);
+	// The session and its person in one read, which an up-to-date membership needs no other.
 	const find = async () =>
 		env.DB.prepare(
-			`SELECT p.github_id, p.members_at FROM sessions s
+			`SELECT ${PERSON}, p.members_at FROM sessions s
 			JOIN people p ON p.github_id = s.github_id
 			JOIN tokens t ON t.github_id = s.github_id
 			WHERE s.id_hash = ?1 AND s.created_at > ?2 - ?3 AND (t.refresh_expires_at IS NULL OR t.refresh_expires_at > ?2)`,
 		)
-			.bind(await sha256(cookie), now, SESSION_AGE)
-			.first<{ github_id: number; members_at: number | null }>();
+			.bind(hash, now, SESSION_AGE)
+			.first<PersonRow & { members_at: number | null }>();
 	const row = await find();
 	if (!row) return null;
-	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile.
-	if ((await current(env, row.github_id, row.members_at, now)) && !(await find())) return null;
-	return person(env, row.github_id);
+	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile, and changed
+	// what they hold.
+	if (await current(env, row.github_id, row.members_at, now)) return personOf(await find());
+	return personOf(row);
 }
 
 /** The statement ending every session of the person, for a batch that ends what else they hold with it. */

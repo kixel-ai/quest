@@ -9,16 +9,20 @@ import {
 	type Breakage,
 	breakages,
 	type Closed,
+	type ClosedRead,
 	CULPRIT,
 	CULPRITS,
-	closedPulls,
-	rollup,
+	closedOnce,
+	closedWithin,
+	type Rollup,
+	rollups,
 	type Totals,
 	type Writer,
 } from "./records";
 import { covering, returning, titleType } from "./risk";
 import { WAIT_KINDS } from "./schema";
 import * as timing from "./timing";
+import type { Trends } from "./trends";
 import {
 	Badge,
 	Bar,
@@ -42,6 +46,7 @@ import {
 } from "./ui/kit";
 import { Markdown, source } from "./ui/markdown";
 import { LocalReviewers } from "./ui/merge-card";
+import type { Ctx } from "./ui/page";
 import { VISIBLE } from "./visible";
 
 // The factory page: how the work that finished went, read from the record store and the index alone. Each number is
@@ -338,16 +343,32 @@ interface Facts {
 	online: online.Work[];
 }
 
-/** One period's facts, of one repository when `repository` names its id. */
-async function facts(env: Env, person: number, period: Period, repository: number | null): Promise<Facts> {
+/** The rollups of one period's facts, of one repository when `repository` names its id, in {@link facts}' order. */
+function rollupsOf(period: Period, repository: number | null): Rollup[] {
 	const only = repository === null ? {} : { repository };
-	const [repositories, pulls, lifetime, reviewing, closed, broke, work] = await Promise.all([
-		rollup(env, person, "repository", { ...period, ...only }),
-		rollup(env, person, "pull", { ...period, ...only }),
-		rollup(env, person, "pull", { closed: period, ...only }),
-		rollup(env, person, "pull", { closed: period, role: "reviewing", ...only }),
-		closedPulls(env, person, { since: period.since, until: period.until, repository }),
-		breakages(env, person, { ...period, ...only }),
+	return [
+		{ by: "repository", filter: { ...period, ...only } },
+		{ by: "pull", filter: { ...period, ...only } },
+		{ by: "pull", filter: { closed: period, ...only } },
+		{ by: "pull", filter: { closed: period, role: "reviewing", ...only } },
+	];
+}
+
+/**
+ * One period's facts, of one repository when `repository` names its id, taking its {@link rollupsOf} from `totals`, and
+ * its closed PRs and breakages from `closed` and `found`, each read over a span holding the period.
+ */
+async function facts(
+	env: Env,
+	person: number,
+	period: Period,
+	repository: number | null,
+	{ closed: read, found, totals }: { closed: ClosedRead; found: Promise<Breakage[]>; totals: Promise<Totals[][]> },
+): Promise<Facts> {
+	const [[repositories = [], pulls = [], lifetime = [], reviewing = []], closed, broke, work] = await Promise.all([
+		totals,
+		closedWithin(read, period.since, period.until),
+		found.then((all) => all.filter((b) => b.at >= period.since && b.at < period.until)),
 		fanout
 			.repositories(env, person, Access.read, repository)
 			.then((repos) => fanout.each(env, repos, (db) => online.work(db, period.since, period.until)))
@@ -433,9 +454,12 @@ async function listed(
 class Sets {
 	readonly all = new Map<string, PullSet>();
 
+	/** Whether to keep each set's lines, which only a drill-down opens; a page showing the numbers keeps none. */
+	constructor(readonly keep: boolean) {}
+
 	/** Registers `lines` under `id`, and the number that opens them: `amount`, their count unless given, as `show` says it. */
 	add(id: string, title: string, lines: Line[], amount = lines.length, show: (n: number) => string = count): Count {
-		this.all.set(id, { title, lines });
+		if (this.keep) this.all.set(id, { title, lines });
 		return { value: show(amount), amount, set: id };
 	}
 }
@@ -598,13 +622,27 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 	);
 }
 
-/** Reads what the person's report of `scope` at `now` is made of. */
-async function read(env: Env, person: number, scope: Scope, now: number): Promise<Read> {
+/**
+ * Reads what the person's report of `scope` at `now` is made of, the closed PRs from `closed` when given, which must
+ * span both periods. Each of the periods' closed PRs and breakages are read once for both.
+ */
+async function read(env: Env, person: number, scope: Scope, now: number, closed?: ClosedRead): Promise<Read> {
 	const only = scope.repository?.id ?? null;
 	const span = scope.days * 24 * 60 * 60 * 1000;
+	const periods = { mine: { since: now - span, until: now }, before: { since: now - 2 * span, until: now - span } };
+	// Both periods' rollups in one call to each repository's object.
+	const totals = rollups(env, person, [...rollupsOf(periods.mine, only), ...rollupsOf(periods.before, only)]);
+	const shared = {
+		closed: closed ?? closedOnce(env, person, { since: now - 2 * span, until: now, repository: only }),
+		found: breakages(env, person, {
+			since: now - 2 * span,
+			until: now,
+			...(only === null ? {} : { repository: only }),
+		}),
+	};
 	const [mine, before, { lists, returning: open }] = await Promise.all([
-		facts(env, person, { since: now - span, until: now }, only),
-		facts(env, person, { since: now - 2 * span, until: now - span }, only),
+		facts(env, person, periods.mine, only, { ...shared, totals: totals.then((t) => t.slice(0, 4)) }),
+		facts(env, person, periods.before, only, { ...shared, totals: totals.then((t) => t.slice(4)) }),
 		listed(env, person, only),
 	]);
 	return { mine, before, lists, open };
@@ -612,7 +650,7 @@ async function read(env: Env, person: number, scope: Scope, now: number): Promis
 
 /** Every number of the page for the person over the last `days` of its scope, each against the `days` before. */
 export async function report(env: Env, person: number, scope: Scope, now: number): Promise<Report> {
-	return build(await read(env, person, scope, now), scope, now);
+	return build(await read(env, person, scope, now), scope, now, true);
 }
 
 /**
@@ -623,15 +661,16 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 4;
+const KEPT_SHAPE = 5;
 
 /**
- * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
+ * Where a report's reads, or its trends' sets, are kept: one entry per shape, person, scope, and end, under a path no
+ * route serves.
  */
-function keptAt(at: { origin: string; person: number; scope: Scope; now: number }): string {
+function keptAt(at: { origin: string; person: number; scope: Scope; now: number }, what: "report" | "trends"): string {
 	const { origin, person, scope, now } = at;
 	const where = `${person}/${scope.days}/${scope.repository?.id ?? "all"}/${now}`;
-	return `${origin}/.kept/factory/v${KEPT_SHAPE}/${where}`;
+	return `${origin}/.kept/factory/v${KEPT_SHAPE}/${what}/${where}`;
 }
 
 // Maps survive the round trip through JSON tagged, since nothing a report reads is otherwise shaped like one.
@@ -641,38 +680,77 @@ const untagMaps = (_: string, v: unknown) =>
 		? new Map((v as { entries: [unknown, unknown][] }).entries)
 		: v;
 
-/**
- * `report`, from the reads a request in the last hour kept for the same person, scope, and end when the data center
- * still holds them and the person can still read every repository they hold, keeping its own otherwise.
- * `origin` is the site's, which names the keys.
- */
-export async function kept(
-	env: Env,
-	at: { origin: string; person: number; scope: Scope; now: number },
-): Promise<Report> {
-	const key = keptAt(at);
-	const found = await caches.default.match(key);
-	if (found) {
-		const kept = JSON.parse(await found.text(), untagMaps) as Read;
-		// A repository the person can no longer read takes its rows out of every report, kept or not.
-		if (await stillReadable(env, at.person, kept)) return build(kept, at.scope, at.now);
-	}
-	const fresh = await read(env, at.person, at.scope, at.now);
-	await caches.default.put(
-		key,
-		new Response(JSON.stringify(fresh, tagMaps), {
-			headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEEP_SECONDS}` },
-		}),
-	);
-	return build(fresh, at.scope, at.now);
+/** How far apart the ends of the page's reports are, so its loads within one share the report kept at its start. */
+const STEP = 60 * 1000;
+
+/** The end of the page's report at `now`: the start of its minute, which its drill-downs name as their `until`. */
+export function end(now: number): number {
+	return now - (now % STEP);
+}
+
+/** What one request keeps of a person's report and trends of a scope ending at an instant, for each to read once. */
+export interface Keeper {
+	/**
+	 * `report`, from the reads a request in the last hour kept for the same person, scope, and end when the data center
+	 * still holds them and the person can still read every repository they hold, keeping its own otherwise; its sets only
+	 * when given no `closed`, which the page passes as the closed PRs it shares with its trends.
+	 */
+	report(closed?: ClosedRead): Promise<Report>;
+	/** Keeps the trends' sets under the same end, for their drill-downs to open, and returns the trends. */
+	trends(trends: Trends): Trends;
+	/** The sets of the trends kept under the same end when the person can still read each line's repository, else `read`'s. */
+	trendSets(read: () => Promise<Trends>): Promise<Map<string, PullSet>>;
+}
+
+/** The {@link Keeper} of person `person`'s page of `scope` ending at `now`, which keeps what it reads after answering. */
+export function keeper(c: Ctx, person: number, scope: Scope, now: number): Keeper {
+	const { env } = c;
+	const at = { origin: new URL(c.req.url).origin, person, scope, now };
+	const keep = (what: "report" | "trends", value: unknown) =>
+		c.executionCtx.waitUntil(
+			caches.default.put(
+				keptAt(at, what),
+				new Response(JSON.stringify(value, tagMaps), {
+					headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEEP_SECONDS}` },
+				}),
+			),
+		);
+	const found = async <T,>(what: "report" | "trends"): Promise<T | null> => {
+		const hit = await caches.default.match(keptAt(at, what));
+		return hit ? (JSON.parse(await hit.text(), untagMaps) as T) : null;
+	};
+	return {
+		async report(closed) {
+			const sets = closed === undefined;
+			const kept = await found<Read>("report");
+			// A repository the person can no longer read takes its rows out of every report, kept or not.
+			if (kept && (await stillReadable(env, person, kept))) return build(kept, scope, now, sets);
+			const fresh = await read(env, person, scope, now, closed);
+			keep("report", fresh);
+			return build(fresh, scope, now, sets);
+		},
+		trends(trends) {
+			keep("trends", trends.sets);
+			return trends;
+		},
+		async trendSets(read) {
+			const kept = await found<Map<string, PullSet>>("trends");
+			if (kept) {
+				const names = new Set(await repositories(env, person));
+				const lines = [...kept.values()].flatMap((set) => set.lines);
+				if (lines.every((l) => l.repository === null || names.has(l.repository))) return kept;
+			}
+			return (await read()).sets;
+		},
+	};
 }
 
 /** The report of `scope` at `now` from what it read. */
-function build({ mine, before, lists, open }: Read, scope: Scope, now: number): Report {
+function build({ mine, before, lists, open }: Read, scope: Scope, now: number, keep: boolean): Report {
 	const { days } = scope;
 	const span = days * 24 * 60 * 60 * 1000;
 	const current = { since: now - span, until: now };
-	const sets = new Sets();
+	const sets = new Sets(keep);
 	const both = [
 		{ prefix: "", facts: mine, when: `in the last ${days === 1 ? "day" : `${days} days`}` },
 		{ prefix: "before:", facts: before, when: `in the ${days === 1 ? "day" : `${days} days`} before` },

@@ -22,7 +22,7 @@ import * as fanout from "./fanout";
 import * as github from "./github";
 import * as heartbeats from "./heartbeats";
 import * as inbox from "./inbox";
-import { appClient, credentials } from "./installation";
+import { appClient, type Credentials, credentials } from "./installation";
 import * as live from "./live";
 import * as login from "./login";
 import * as mbx from "./mbx";
@@ -44,7 +44,7 @@ import * as trends from "./trends";
 import * as triage from "./triage";
 import { Inbox } from "./ui/inbox";
 import { Badge, BUTTON, Callout, Card, Failure, Live, Table, Tile, Tiles, type Tone } from "./ui/kit";
-import { type Ctx, Page, THEME, THEMES } from "./ui/page";
+import { type Ctx, Page, THEME, THEMES, waiting } from "./ui/page";
 import * as views from "./views";
 import { receive } from "./webhook";
 
@@ -308,6 +308,7 @@ app.post(
 
 // Every form posts to this origin; refuse a cross-site post.
 app.use(csrf());
+app.use(fanout.shared);
 
 /** The posted form, or a 400: a body that is not one is the sender's mistake, which must not page as the site's. */
 async function readForm(c: Ctx): Promise<FormData> {
@@ -374,7 +375,7 @@ app.get("/", timing.timed, async (c) => {
 		]);
 		const maintainer = person.maintains.size > 0;
 		return c.html(
-			<Page c={c} live>
+			<Page c={c} live waiting={overview.waiting(tally.total)}>
 				<Overview home={{ summary, tally, pulse, anomalies, maintainer, now }} />
 			</Page>,
 		);
@@ -649,20 +650,28 @@ app.get("/factory", timing.timed, person, async (c) => {
 	const scope = await timing.part("scope", () => factoryScope(c, c.req.query("days"), c.req.query("repo")));
 	const view = trends.parseView(c.req.query("agents"), c.req.query("quests"));
 	if (scope === null || view === null) return c.notFound();
-	const now = Date.now();
+	const now = factory.end(Date.now());
+	const header = waiting(c);
 	// Whose token spends how much of GitHub's limits is for admins, as the Repositories page's spend is, and is no
 	// repository's, so a page narrowed to one leaves it out.
 	const isAdmin = visitor(c).admin === true && scope.repository === null;
+	const kept = factory.keeper(c, me, scope, now);
+	// The report and the trends share one read of the PRs that closed, which spans both.
+	const closed = records.closedOnce(c.env, me, {
+		since: now - Math.max(2 * scope.days, trends.FEWEST) * DAY,
+		until: now,
+		repository: scope.repository?.id ?? null,
+	});
 	const [report, charts, glance, readable, quotas] = await Promise.all([
-		timing.part("report", () => factory.kept(c.env, { origin: new URL(c.req.url).origin, person: me, scope, now })),
-		timing.part("trends", () => trends.trends(c.env, me, scope, view, now)),
+		timing.part("report", () => kept.report(closed)),
+		timing.part("trends", () => trends.trends(c.env, me, scope, view, now, closed).then(kept.trends)),
 		timing.part("metrics", () => metrics.glance(c.env, me, now)),
 		timing.part("repositories", () => factory.repositories(c.env, me)),
 		isAdmin ? timing.part("quota", () => quota.series(c.env, now, scope.days)) : null,
 	]);
 	const at = { days: scope.days, until: now, repository: scope.repository?.name ?? null };
 	return c.html(
-		<Page c={c}>
+		<Page c={c} waiting={header}>
 			<Factory
 				report={report}
 				maintains={maintains}
@@ -754,14 +763,16 @@ app.get("/factory/pulls", person, async (c) => {
 	const set = c.req.query("set");
 	const page = pageOf(c.req.query("page"));
 	if (scope === null || set === undefined || page === null) return c.notFound();
-	// The end of the report the number was on, so its PRs are the ones it counted; now when none, or a later one.
+	// The end of the report the number was on, so its PRs are the ones it counted; the page's end now when none, or a
+	// later one.
 	const now = Date.now();
 	const until = Number(c.req.query("until"));
-	const at = Number.isSafeInteger(until) && until > 0 && until <= now ? until : now;
+	const at = Number.isSafeInteger(until) && until > 0 && until <= now ? until : factory.end(now);
 	// A trend's columns open sets of their own, which no split of the trends changes.
+	const kept = factory.keeper(c, me, scope, at);
 	const found = set.startsWith("trend:")
-		? (await trends.trends(c.env, me, scope, trends.DEFAULT_VIEW, at)).sets.get(set)
-		: (await factory.kept(c.env, { origin: new URL(c.req.url).origin, person: me, scope, now: at })).sets.get(set);
+		? (await kept.trendSets(() => trends.trends(c.env, me, scope, trends.DEFAULT_VIEW, at))).get(set)
+		: (await kept.report()).sets.get(set);
 	if (!found || (page > 0 && page * factory.PULLS >= found.lines.length)) return c.notFound();
 	const shown = found.lines.slice(page * factory.PULLS, (page + 1) * factory.PULLS);
 	await records.attribute(
@@ -861,7 +872,7 @@ app.get("/tokens", person, async (c) => {
 	]);
 	const date = (at: number) => new Date(at).toISOString().slice(0, 10);
 	return c.html(
-		<Page c={c}>
+		<Page c={c} waiting={false}>
 			<h2>Record tokens</h2>
 			<p>
 				<code>quest</code> sends each agent session's record here when it ends, with a token for its host.
@@ -1012,7 +1023,7 @@ app.get("/login", async (c) => {
 	if (!(await signedIn(c))) return c.redirect(`/sign-in?back=${encodeURIComponent("/login")}`);
 	c.header("Cache-Control", "no-store");
 	return c.html(
-		<Page c={c} title="Approve a host">
+		<Page c={c} title="Approve a host" waiting={false}>
 			<LoginForm code="" />
 		</Page>,
 	);
@@ -1024,7 +1035,7 @@ app.post("/login", person, async (c) => {
 	const session = getCookie(c, SESSION, "host") ?? "";
 	if (await login.approve(c.env, { githubId: c.get("person").githubId, session }, code, Date.now()))
 		return c.html(
-			<Page c={c} title="Approved">
+			<Page c={c} title="Approved" waiting={false}>
 				<h2>Approved</h2>
 				<p>
 					Back in your terminal, <code>quest login</code> finishes within a few seconds. If it keeps waiting, the code
@@ -1034,7 +1045,7 @@ app.post("/login", person, async (c) => {
 			</Page>,
 		);
 	return c.html(
-		<Page c={c} title="Approve a host">
+		<Page c={c} title="Approve a host" waiting={false}>
 			<LoginForm
 				code={typeof code === "string" ? code : ""}
 				error="That is not a code quest login shows, or someone else approved it. Run quest login again for a new one."
@@ -1051,7 +1062,7 @@ app.get("/people", admin, async (c) => {
 		repos.pending(c.env),
 	]);
 	return c.html(
-		<Page c={c}>
+		<Page c={c} waiting={false}>
 			<h2>People</h2>
 			<p>
 				Only members of the allowed accounts below sign in, and each sees the repositories of the accounts they belong
@@ -1214,29 +1225,47 @@ app.post("/pending/:id/allow", admin, async (c) => {
 
 // Which repositories are indexed is the App's installation, chosen on GitHub: its user token cannot reach a private
 // repository before the App does, so the app cannot add one itself.
+/**
+ * The App's slug as GitHub last answered it in this data center, read again after the page answers, so the page never
+ * waits on GitHub; null until it first answers. GitHub's, not one stored at creation, so renaming the App on GitHub moves
+ * the link with it.
+ */
+async function appSlug(c: Ctx, app: Credentials): Promise<string | null> {
+	const key = `${new URL(c.req.url).origin}/.kept/app/slug`;
+	c.executionCtx.waitUntil(
+		(async () => {
+			try {
+				const { slug } = await (await appClient(app, Date.now())).get<{ slug: string }>("/app");
+				await caches.default.put(key, new Response(slug, { headers: { "Cache-Control": "max-age=86400" } }));
+			} catch (err) {
+				// A GitHub error only costs the link.
+				if (!(err instanceof github.GitHubError)) throw err;
+			}
+		})(),
+	);
+	return (await caches.default.match(key))?.text() ?? null;
+}
+
 app.get("/repos", admin, async (c) => {
 	const app = await credentials(c.env);
 	if (!app) throw new Error("no GitHub App yet: open the home page to create it");
-	// GitHub's slug, not one stored at creation, so renaming the App on GitHub moves the link with it.
-	// A GitHub error only costs the link: the list comes from D1.
-	let slug: string | null = null;
-	try {
-		slug = (await (await appClient(app, Date.now())).get<{ slug: string }>("/app")).slug;
-	} catch (err) {
-		if (!(err instanceof github.GitHubError)) throw err;
-	}
 	const now = Date.now();
-	const [indexed, spent, asked] = await Promise.all([repos.list(c.env), spend.spent(c.env, now), spend.asked(c.env)]);
+	const [slug, indexed, spent, asked] = await Promise.all([
+		appSlug(c, app),
+		repos.list(c.env),
+		spend.spent(c.env, now),
+		spend.asked(c.env),
+	]);
 	const failing = indexed.filter((r) => r.error).length;
 	const utc = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 	return c.html(
-		<Page c={c}>
+		<Page c={c} waiting={false}>
 			<h2>Repositories</h2>
 			<h3>Indexed from GitHub</h3>
 			<p>
 				Kixel Quest indexes every repository the App is installed on, on the accounts <a href="/people">allowed</a>.{" "}
 				{slug === null ? (
-					"GitHub did not answer with the App's install link; reload to try again."
+					"GitHub has yet to answer with the App's install link; reload to see it."
 				) : (
 					<>
 						<a href={`${github.GITHUB}/apps/${encodeURIComponent(slug)}/installations/new`}>
@@ -1366,31 +1395,31 @@ app.get("/inbox", timing.timed, person, async (c) => {
 		only = repo.id;
 	}
 	const now = Date.now();
-	const [waiting, deferred, answered, recorded, returned, problems, ready, skipped, mine] = await Promise.all([
-		timing.part("waiting", () => inbox.list(c.env, me.githubId, "waiting", { now, only })),
-		timing.part("deferred", () => inbox.list(c.env, me.githubId, "deferred", { now, only })),
-		timing.part("answered", () => inbox.list(c.env, me.githubId, "answered", { now, only })),
-		timing.part("recorded", () => inbox.list(c.env, me.githubId, "recorded", { now, only })),
-		timing.part("returned", () => inbox.list(c.env, me.githubId, "returned", { now, only })),
+	// Every page's header counts the inbox of every repository, which a one-repository page reads beside its own.
+	const header = only === null ? null : waiting(c);
+	// Only the history tab shows what left the queues; every tab counts what waits in each.
+	const history = query.tab === "history";
+	const [prompts, problems, ready, skipped, mine] = await Promise.all([
+		timing.part("prompts", () => inbox.lists(c.env, me.githubId, history ? inbox.WHICH : ["waiting"], { now, only })),
 		timing.part("problems", () => inbox.problems(c.env, me.githubId)),
 		timing.part("ready", () => cards.list(c.env, me.githubId, "waiting", { only })),
-		timing.part("skipped", () => cards.list(c.env, me.githubId, "skipped", { only })),
+		history ? timing.part("skipped", () => cards.list(c.env, me.githubId, "skipped", { only })) : [],
 		// The repositories a one-repository page can switch to, named from D1 without reading their objects.
 		only === null ? [] : timing.part("switch", () => fanout.repositories(c.env, me.githubId, Access.maintain)),
 	]);
 	const data = {
-		waiting,
-		deferred,
-		answered,
-		recorded,
-		returned,
+		waiting: prompts.waiting,
+		deferred: prompts.deferred ?? [],
+		answered: prompts.answered ?? [],
+		recorded: prompts.recorded ?? [],
+		returned: prompts.returned ?? [],
 		ready,
 		skipped,
 		problems: problems.filter((p) => query.repo === null || p.repository === query.repo),
 		unread: mine.filter((r) => r.id !== only).map((r) => `${r.owner}/${r.name}`),
 	};
 	return c.html(
-		<Page c={c} live>
+		<Page c={c} live waiting={header ?? ready.length + prompts.waiting.length}>
 			<Inbox data={data} query={query} />
 		</Page>,
 	);
@@ -1562,6 +1591,7 @@ app.get("/queue", timing.timed, person, async (c) => {
 	const me = c.get("person");
 	if (me.maintains.size === 0) return c.notFound();
 	const now = Date.now();
+	const header = waiting(c);
 	// A broken queue leads, so its error is the first thing read.
 	const views = (await timing.part("queues", () => queues.list(c.env, me.githubId))).sort(
 		(a, b) => Number(b.error !== null) - Number(a.error !== null),
@@ -1573,7 +1603,7 @@ app.get("/queue", timing.timed, person, async (c) => {
 		0,
 	);
 	return c.html(
-		<Page c={c} live>
+		<Page c={c} live waiting={header}>
 			<h2>Queue</h2>
 			<Live id="queue-summary">
 				{views.length === 0 ? (

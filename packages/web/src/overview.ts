@@ -1,5 +1,5 @@
 import { Access } from "./access";
-import * as cards from "./cards";
+import { waiting as waitingCards } from "./cards";
 import { type Flagged, flagged, type Span } from "./factory";
 import * as fanout from "./fanout";
 import { deferred, MAINTAINED, QUEUE_OF, QUEUES, type Queue } from "./inbox";
@@ -37,25 +37,26 @@ export async function tally(env: Env, person: number, now: number): Promise<Tall
 	const total = none();
 	const repos = new Map<string, Counts>();
 	const maintained = await fanout.repositories(env, person, Access.maintain);
-	const [merge, prompts] = await Promise.all([
-		cards.counts(env, maintained),
-		fanout.each(env, maintained, async (db, repo) => {
-			const { results } = await db
+	// Each repository's cards and prompts in one call to its object.
+	const parts = await fanout.each(env, maintained, async (db, repo) => {
+		const [cards, prompts] = await db.batch<{ queue: Queue | null; n: number }>([
+			waitingCards(db, repo.id),
+			db
 				.prepare(
 					`SELECT ${QUEUE_OF} AS queue, COUNT(*) AS n FROM prompts p
 					LEFT JOIN pulls u ON u.repository_id = p.repository_id AND u.number = p.pull
 					WHERE p.repository_id = ?3 AND p.present = 1 AND p.answered_at IS NULL AND NOT ${deferred("?1", "?2")}
 					GROUP BY 1`,
 				)
-				.bind(person, now, repo.id)
-				.all<{ queue: Queue; n: number }>();
-			return results;
-		}),
-	]);
+				.bind(person, now, repo.id),
+		]);
+		return [
+			{ queue: "merge" as const, n: cards?.results[0]?.n ?? 0 },
+			...((prompts?.results ?? []) as { queue: Queue; n: number }[]),
+		];
+	});
 	for (const [i, repo] of maintained.entries()) {
-		const rows = [{ queue: "merge" as const, n: merge.get(repo.id) ?? 0 }, ...(prompts[i] ?? [])].filter(
-			(row) => row.n > 0,
-		);
+		const rows = (parts[i] ?? []).filter((row) => row.n > 0);
 		if (rows.length === 0) continue;
 		const counts = none();
 		repos.set(`${repo.owner}/${repo.name}`, counts);

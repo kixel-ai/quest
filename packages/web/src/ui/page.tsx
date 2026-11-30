@@ -45,12 +45,40 @@ const owns = (path: string, prefix: string) =>
 	prefix === "/" ? path === "/" : path === prefix || path.startsWith(`${prefix}/`);
 
 /**
+ * How many things wait in the signed-in person's inbox, as every page's header counts them, timed as its `header` part;
+ * null when one repository's object failed, so the count shows as unknown rather than failing pages that show none of
+ * its rows (/inbox itself still fails). A page starts it beside its own reads.
+ */
+export function waiting(c: Ctx): Promise<number | null> {
+	const person = c.var.person as Person | undefined;
+	if (!person) return Promise.resolve(0);
+	return timing
+		.part("header", () => overview.tally(c.env, person.githubId, Date.now()))
+		.then(
+			(tally) => overview.waiting(tally.total),
+			(err) => {
+				console.error("counting the inbox failed:", err);
+				return null;
+			},
+		);
+}
+
+/**
  * The shell every page renders in: the header with its routes and account menu, the page's own content, and the
  * confirmation dialog and live-update pill the browser script drives. `live` keeps the page's live regions current for
  * a signed-in person, since updates come over their socket; a signed-out page shows what it read. `bare` leaves out the
- * routes and signing in, as on a deployment with no App yet.
+ * routes and signing in, as on a deployment with no App yet. `waiting` is the inbox's count for the header, as
+ * {@link waiting} reads it or the page counted it itself, or false to leave it out; a page that gives none has it read
+ * once the page's own reads are done.
  */
-export async function Page(props: { c: Ctx; children: Child; live?: boolean; title?: string; bare?: boolean }) {
+export async function Page(props: {
+	c: Ctx;
+	children: Child;
+	live?: boolean;
+	title?: string;
+	bare?: boolean;
+	waiting?: number | null | false | Promise<number | null>;
+}) {
 	const { c } = props;
 	const person = c.var.person as Person | undefined;
 	const path = c.req.path;
@@ -60,19 +88,7 @@ export async function Page(props: { c: Ctx; children: Child; live?: boolean; tit
 	const route = routes.find((r) => r.owns.some((prefix) => owns(path, prefix)));
 	const account = person && ACCOUNT.find((r) => owns(path, r.href));
 	const title = props.title ?? route?.label ?? account?.label;
-	// Every page's header counts the inbox across the person's repositories, so one repository's object failing shows the
-	// count as unknown rather than failing pages that show none of its rows; /inbox itself still fails.
-	const waiting = person
-		? await timing
-				.part("header", () => overview.tally(c.env, person.githubId, Date.now()))
-				.then(
-					(tally) => overview.waiting(tally.total),
-					(err) => {
-						console.error("counting the inbox failed:", err);
-						return null;
-					},
-				)
-		: 0;
+	const count = await (props.waiting === undefined ? waiting(c) : props.waiting);
 	const back = c.req.path + new URL(c.req.url).search;
 	return (
 		<html lang="en" data-theme={theme(c) ?? undefined}>
@@ -109,7 +125,7 @@ export async function Page(props: { c: Ctx; children: Child; live?: boolean; tit
 													class={`flex items-center gap-2 border-b-2 px-2.5 py-2.5 text-sm font-medium whitespace-nowrap no-underline hover:no-underline ${r === route ? "border-brand text-fg" : "border-transparent text-muted hover:text-fg"}`}
 												>
 													{r.label}
-													{r.href === "/inbox" && <Count n={waiting} />}
+													{r.href === "/inbox" && count !== false && <Count n={count} />}
 												</a>
 											</li>
 										))}

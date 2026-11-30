@@ -1732,10 +1732,7 @@ export interface View {
  */
 export async function list(env: Env, person: number): Promise<View[]> {
 	const repos = await fanout.repositories(env, person, Access.maintain);
-	const views = await fanout.each(env, repos, async (db, repo) =>
-		Promise.all((await gated(db, repo.id)).map((q) => view(db, repo, q.base))),
-	);
-	return views.flat().filter((v) => v !== null);
+	return (await fanout.each(env, repos, (db, repo) => views(db, repo, null))).flat();
 }
 
 /**
@@ -1763,52 +1760,73 @@ export async function gated(db: Db, id: number): Promise<Gated[]> {
 
 /** One base's queue as the page shows it, or null when no gated queue serves it, from its repository's database `db`. */
 export async function view(db: Db, repo: Repo, base: string): Promise<View | null> {
-	const [queue, candidate, entries] = await db.batch([
+	return (await views(db, repo, base))[0] ?? null;
+}
+
+/**
+ * Each gated queue of the repository as the page shows it, by base, or base `base`'s alone when given, from its database
+ * `db` in one batch.
+ */
+async function views(db: Db, repo: Repo, base: string | null): Promise<View[]> {
+	const [queues, candidates, entries] = await db.batch([
 		db
 			.prepare(
-				`SELECT error, refusal, CASE WHEN error IS NULL THEN refusal END AS elsewhere FROM queues
-				WHERE repository_id = ? AND base = ? AND gated = 1`,
+				`SELECT base, error, refusal, CASE WHEN error IS NULL THEN refusal END AS elsewhere FROM queues
+				WHERE repository_id = ?1 AND (?2 IS NULL OR base = ?2) AND gated = 1 ORDER BY base`,
 			)
 			.bind(repo.id, base),
 		db
 			.prepare(
-				`SELECT n, sha, base_sha, state, checks FROM queue_candidates WHERE repository_id = ? AND base = ?
-			AND state IN ('building', 'testing') LIMIT 1`,
+				`SELECT base, n, sha, base_sha, state, checks FROM queue_candidates WHERE repository_id = ?1
+				AND (?2 IS NULL OR base = ?2) AND state IN ('building', 'testing')`,
 			)
 			.bind(repo.id, base),
 		db
 			.prepare(
-				`SELECT * FROM queue_entries WHERE repository_id = ? AND base = ?
+				`SELECT * FROM queue_entries WHERE repository_id = ?1 AND (?2 IS NULL OR base = ?2)
 			ORDER BY CASE WHEN state IN ('landed', 'dropped') THEN 1 ELSE 0 END, CASE WHEN state IN ('landed', 'dropped')
 			THEN -updated_at ELSE 0 END, picked_at, number`,
 			)
 			.bind(repo.id, base),
 	]);
-	const gated = queue?.results[0] as
-		| { error: string | null; refusal: string | null; elsewhere: string | null }
-		| undefined;
-	if (!gated) return null;
-	const c = candidate?.results[0] as
-		| { n: number; sha: string | null; base_sha: string | null; state: string; checks: string | null }
-		| undefined;
-	return {
-		repository: `${repo.owner}/${repo.name}`,
-		base,
-		error: gated.error,
-		refused: gated.error !== null && gated.error === gated.refusal,
-		elsewhere: gated.elsewhere,
-		candidate: c
-			? {
-					n: c.n,
-					sha: c.sha,
-					baseSha: c.base_sha,
-					state: c.state,
-					checks: c.checks === null ? null : (JSON.parse(c.checks) as Checks),
-				}
-			: null,
-		entries: ((entries?.results ?? []) as unknown as Entry[]).map(({ told: _, updated_at, ...entry }) => ({
-			...entry,
-			updatedAt: updated_at,
-		})),
+	type Candidate = {
+		base: string;
+		n: number;
+		sha: string | null;
+		base_sha: string | null;
+		state: string;
+		checks: string | null;
 	};
+	// A base builds one candidate at a time.
+	const candidate = new Map<string, Candidate>();
+	for (const c of (candidates?.results ?? []) as Candidate[]) if (!candidate.has(c.base)) candidate.set(c.base, c);
+	const lines = (entries?.results ?? []) as unknown as (Entry & { base: string })[];
+	const served = (queues?.results ?? []) as {
+		base: string;
+		error: string | null;
+		refusal: string | null;
+		elsewhere: string | null;
+	}[];
+	return served.map((queue) => {
+		const c = candidate.get(queue.base);
+		return {
+			repository: `${repo.owner}/${repo.name}`,
+			base: queue.base,
+			error: queue.error,
+			refused: queue.error !== null && queue.error === queue.refusal,
+			elsewhere: queue.elsewhere,
+			candidate: c
+				? {
+						n: c.n,
+						sha: c.sha,
+						baseSha: c.base_sha,
+						state: c.state,
+						checks: c.checks === null ? null : (JSON.parse(c.checks) as Checks),
+					}
+				: null,
+			entries: lines
+				.filter((entry) => entry.base === queue.base)
+				.map(({ told: _, updated_at, ...entry }) => ({ ...entry, updatedAt: updated_at })),
+		};
+	});
 }

@@ -84,9 +84,12 @@ function database(run: Runner): Db {
 	};
 }
 
-/** Runs `queries` on an object's own SQLite in one transaction. */
+/**
+ * Runs `queries` on an object's own SQLite in one transaction, but for a batch only of reads, which needs none: nothing
+ * else runs in the object meanwhile.
+ */
 export function execute(storage: DurableObjectStorage, queries: Query[]): Result[] {
-	return storage.transactionSync(() =>
+	const run = () =>
 		queries.map((query) => {
 			const cursor = storage.sql.exec(query.sql, ...query.params);
 			const results = cursor.toArray();
@@ -100,7 +103,17 @@ export function execute(storage: DurableObjectStorage, queries: Query[]): Result
 							)
 							.one();
 			return { results, meta: { changes: meta.changes, last_row_id: meta.last_row_id } };
-		}),
+		});
+	return queries.every(reads) ? run() : storage.transactionSync(run);
+}
+
+/**
+ * Whether a statement only reads: a `SELECT`, or a `WITH` leading one, naming no keyword that writes. A string or name
+ * holding such a word counts as a write, which only costs the transaction a read would not need.
+ */
+function reads(query: Query): boolean {
+	return (
+		/^\s*(SELECT|WITH)\b/i.test(query.sql) && !/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(query.sql)
 	);
 }
 
@@ -241,6 +254,8 @@ CREATE TABLE IF NOT EXISTS prompts (
 	CHECK ((quest IS NULL) <> (pull IS NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS prompts_item ON prompts (repository_id, ifnull(quest, ''), ifnull(pull, 0), message);
+-- The prompts still asked, which every page's inbox count reads.
+CREATE INDEX IF NOT EXISTS prompts_waiting ON prompts (repository_id, present, answered_at);
 -- A person's deferral of a waiting prompt, which keeps it out of their inbox and its counts until \`until\`, epoch ms.
 CREATE TABLE IF NOT EXISTS prompt_defers (
 	prompt INTEGER NOT NULL REFERENCES prompts (id) ON DELETE CASCADE,
@@ -513,6 +528,8 @@ CREATE INDEX IF NOT EXISTS closed_pulls_head_sha ON closed_pulls (repository_id,
 CREATE INDEX IF NOT EXISTS closed_pulls_merge_sha ON closed_pulls (repository_id, merge_sha);
 -- The PRs merged into a base in order, which a red run's culprit is found among.
 CREATE INDEX IF NOT EXISTS closed_pulls_base_merged ON closed_pulls (repository_id, base, merged_at);
+-- The PRs that closed in a span, which every page's counts and the factory's report read.
+CREATE INDEX IF NOT EXISTS closed_pulls_closed ON closed_pulls (closed_at);
 CREATE TABLE IF NOT EXISTS runs (
 	repository_id INTEGER NOT NULL,
 	id INTEGER NOT NULL,
@@ -539,6 +556,8 @@ CREATE INDEX IF NOT EXISTS runs_pushed ON runs (repository_id, id) WHERE event =
 CREATE INDEX IF NOT EXISTS runs_window ON runs (repository_id, workflow_id, started_at) WHERE on_default = 1;
 CREATE INDEX IF NOT EXISTS runs_scheduled ON runs (repository_id, workflow_id, id DESC, attempt DESC)
 	WHERE on_default = 1 AND event = 'schedule' AND workflow_id IS NOT NULL;
+-- The runs that started in a span, which the factory's runner time reads.
+CREATE INDEX IF NOT EXISTS runs_started ON runs (repository_id, started_at);
 CREATE TABLE IF NOT EXISTS run_pulls (
 	repository_id INTEGER NOT NULL,
 	id INTEGER NOT NULL,
@@ -610,6 +629,8 @@ CREATE TABLE IF NOT EXISTS review_findings (
 	reason TEXT,
 	PRIMARY KEY (repository_id, number, id)
 );
+-- Each round's findings, which every round's tally on a card and the factory read.
+CREATE INDEX IF NOT EXISTS review_findings_round ON review_findings (repository_id, number, round_id);
 CREATE TABLE IF NOT EXISTS quest_days (
 	repository_id INTEGER NOT NULL,
 	-- The UTC day, as \`2030-03-04\`.

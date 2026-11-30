@@ -390,7 +390,9 @@ export const deferred = (person: string, now: string) =>
  * answer is not yet in its quest or draft; quests' answers recorded in the last week; and quests' answers that could
  * not be recorded because the item changed.
  */
-export type Which = "waiting" | "deferred" | "answered" | "recorded" | "returned";
+/** Every list of prompts, in the order the history shows them. */
+export const WHICH = ["waiting", "deferred", "answered", "recorded", "returned"] as const;
+export type Which = (typeof WHICH)[number];
 
 /** Which prompts `p`, for person `?1` at `?2`. */
 const WHERE: Record<Which, string> = {
@@ -447,12 +449,24 @@ export async function list(
 	which: Which = "waiting",
 	{ now = Date.now(), only = null }: { now?: number; only?: number | null } = {},
 ): Promise<Prompt[]> {
+	return (await lists(env, person, [which], { now, only }))[which] ?? [];
+}
+
+/** Each of the lists `whiches` names, as {@link list} reads it, read in one call to each repository's object. */
+export async function lists<W extends Which>(
+	env: Env,
+	person: number,
+	whiches: readonly W[],
+	{ now, only }: { now: number; only: number | null },
+): Promise<Record<W, Prompt[]>> {
 	const repos = await fanout.repositories(env, person, Access.maintain, only);
 	const parts = await fanout.each(env, repos, async (db, repo) => {
 		// A draft's quest is the one its branch claims. `?2` is bound for every `which`, though not all of them read it.
-		const { results } = await db
-			.prepare(
-				`SELECT p.id, p.repository_id, p.quest, p.pull, p.message, p.kind, p.options, p.answer, p.decision, p.returned,
+		const read = await db.batch<Ranked>(
+			whiches.map((which) =>
+				db
+					.prepare(
+						`SELECT p.id, p.repository_id, p.quest, p.pull, p.message, p.kind, p.options, p.answer, p.decision, p.returned,
 					p.priority, p.dependents, p.ready, p.position, q.title AS quest_title, q.goal, q.plan, u.title AS pull_title,
 					u.url AS pull_url, u.quest AS pull_quest, u.summary, u.fork, q.size AS quest_size, u.size AS pull_size,
 					u.risk AS pull_risk
@@ -460,16 +474,22 @@ export async function list(
 				LEFT JOIN pulls u ON u.repository_id = p.repository_id AND u.number = p.pull
 				LEFT JOIN quests q ON q.repository_id = p.repository_id AND q.path = coalesce(p.quest, u.quest)
 				WHERE p.repository_id = ?3 AND ${WHERE[which]} AND ?2 IS NOT NULL`,
-			)
-			.bind(person, now, repo.id)
-			.all<Ranked>();
-		return results.map((row) => ({
-			...row,
-			owner: repo.owner,
-			name: repo.name,
-			default_branch: repo.default_branch,
-		}));
+					)
+					.bind(person, now, repo.id),
+			),
+		);
+		return read.map(({ results }) =>
+			results.map((row) => ({ ...row, owner: repo.owner, name: repo.name, default_branch: repo.default_branch })),
+		);
 	});
+	return Object.fromEntries(whiches.map((which, i) => [which, ordered(parts.map((part) => part[i] ?? []))])) as Record<
+		W,
+		Prompt[]
+	>;
+}
+
+/** Each repository's rows of one list, in its order, as prompts in `quest waiting`'s order across repositories. */
+function ordered(parts: (Ranked & Pick<Row, "owner" | "name" | "default_branch">)[][]): Prompt[] {
 	// `quest waiting`'s order across repositories, then each repository's own, as listed.
 	const order = (row: Ranked) => [row.priority === null ? 1 : 0, row.priority ?? 0, -row.dependents, -row.ready];
 	const results = parts

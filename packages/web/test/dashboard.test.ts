@@ -305,7 +305,9 @@ test("pages read each repository's index from its object, and one that fails fai
 	// Its Repository filter still switches straight to the other, named without reading it, so it shows no count.
 	expect(scoped).toMatch(/href="\/inbox\?[^"]*repo=kixel-ai%2Fother"[^>]*><span[^>]*>kixel-ai\/other<\/span><\/a>/);
 	expect((await alice.post("/inbox/recommended", { take: `${EXAMPLE}:999999:Yes` })).status).toBe(302);
-	expect(await alice.page("/tokens")).toContain('title="Could not be counted"');
+	expect(scoped).toContain('title="Could not be counted"');
+	// An account page counts nothing.
+	expect(await alice.page("/tokens")).not.toMatch(/Inbox<span/);
 	// The same pages without it, for a person who cannot read it, still answer.
 	const bob = await signIn("bob");
 	expect((await bob.fetch("/")).status).toBe(200);
