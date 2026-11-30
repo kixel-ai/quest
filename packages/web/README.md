@@ -144,8 +144,13 @@ Worker and applying D1 migrations.
      -- "$SERVING_WORKER_CHECKOUT" "$PUBLIC_CHECKOUT/packages/web"
    ```
 
-   A skew finding or incompatible surface blocks the handoff. Repeat the
-   verification if production changes before dispatch.
+   A skew finding or incompatible surface blocks the handoff. The serving
+   Tokens class must already refresh `org_memberships`. Its legacy `fresh`
+   method has the same signature, so the comparison also checks for the
+   membership-aware `reviewMembership` RPC. If the serving Worker predates that
+   RPC, ship the membership reader while retaining the serving authorization
+   gate, then let the older objects drain before enabling the membership gate.
+   Repeat the verification if production changes before dispatch.
 3. Set `DEPLOY_BASELINE_VERSION` and `DEPLOY_BASELINE_COMMIT` in the public
    repository's protected `production` environment to the verified Cloudflare
    version ID and full public commit SHA. Dispatch `deploy.yml` on `main`.

@@ -1,7 +1,7 @@
 import { Access, ELIGIBLE, holds } from "./access";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import type * as github from "./github";
-import type { ReviewMembership, Tokens } from "./tokens";
+import type { ReviewMembership } from "./tokens";
 
 /** How long a session lasts: about the refresh token's six months, and it ends sooner if the token does. */
 export const SESSION_AGE = 180 * 24 * 60 * 60 * 1000;
@@ -193,7 +193,7 @@ export async function startSession(env: Env, githubId: number, now: number): Pro
 
 /**
  * The person a session cookie belongs to, while they still hold a token that can be refreshed, with their membership
- * read again first when it is stale; null once they belong to no allowed account.
+ * read again first when it is stale. A confirmed nonmember returns null, and a membership still in doubt throws Unknown.
  */
 export async function sessionPerson(env: Env, cookie: string, now: number): Promise<Person | null> {
 	const find = async () =>
@@ -208,8 +208,12 @@ export async function sessionPerson(env: Env, cookie: string, now: number): Prom
 	const row = await find();
 	if (!row) return null;
 	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile.
-	if ((await current(env, row.github_id, row.members_at, now)) && !(await find())) return null;
-	return person(env, row.github_id);
+	const checked = (await current(env, row.github_id, row.members_at, now)) ? await find() : row;
+	if (!checked) return null;
+	const found = await person(env, checked.github_id);
+	// Legacy Tokens can complete fresh() without updating members_at, leaving a valid session in doubt.
+	if (!found && (checked.members_at === null || checked.members_at <= now - ACCESS_AGE)) throw new Unknown();
+	return found;
 }
 
 /** The statement ending every session of the person, for a batch that ends what else they hold with it. */
@@ -265,14 +269,13 @@ export async function reread(
 ): Promise<boolean> {
 	if (review) {
 		if (review.result === undefined) {
-			// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
-			const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "reviewMembership">> = tokens(env, githubId);
+			// Keep this RPC required in the binding type so deploy checks reject objects that still read legacy access.
+			// A runtime mismatch must never refresh a review upload on the internal budget.
 			try {
-				review.result = await reader.reviewMembership?.(githubId, after, now);
+				review.result = await tokens(env, githubId).reviewMembership(githubId, after, now);
 			} catch {
 				throw new Unknown();
 			}
-			if (review.result === undefined) throw new Unknown();
 		}
 	} else {
 		try {
@@ -353,9 +356,7 @@ export function lapse(env: Env, githubId: number, now: number, backoff = true): 
 }
 
 /**
- * What a request meets when whether its person belongs to an allowed account is not known, as GitHub could not say and
- * nothing was read in time: to be answered 503 with `Retry-After`, never 401, which `quest` takes to mean its token is
- * no one's and stops sending.
+ * Membership could not be confirmed in time. A 503 with `Retry-After` lets the caller try again with the same credentials.
  */
 export class Unknown extends Error {
 	constructor(readonly retryAfter: number = ACCESS_RETRY / 1000) {
