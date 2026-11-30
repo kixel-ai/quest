@@ -2407,8 +2407,11 @@ export class Repository extends DurableObject<Env> {
 		if (Object.keys(update).length > 0) await this.ctx.storage.put(update);
 	}
 
-	/** Marks what to read again once its burst ends; `progress` marks are only CI progress, whose read waits longer. */
-	async #mark(marks: Partial<Marks>, progress = false, trigger = "index"): Promise<void> {
+	/**
+	 * Marks what to read again once its burst ends; `progress` marks are only CI progress, whose read waits longer.
+	 * A null trigger re-marks pending work without assigning it a new source.
+	 */
+	async #mark(marks: Partial<Marks>, progress = false, trigger: string | null = "index"): Promise<void> {
 		// The statuses it says may have changed stop being served from the index until a read that begins after it.
 		const info = await this.ctx.storage.get<Info>("info");
 		if (info && (marks.all || marks.statuses)) {
@@ -2437,7 +2440,12 @@ export class Repository extends DurableObject<Env> {
 		const old = pending ?? NO_MARKS;
 		const version = old.version + 1;
 		const triggers = { ...old.triggers };
-		for (const key of markKeys(marks)) triggers[key] = { ...triggers[key], [trigger]: version };
+		for (const key of markKeys(marks)) {
+			// A newer delivery's mark already survives cleanup. Keep its version so we do not revive older marks
+			// for the same work item when the current pass finishes.
+			if (trigger === null && triggers[key] !== undefined) continue;
+			triggers[key] = { ...triggers[key], [trigger ?? "index"]: version };
+		}
 		await this.ctx.storage.put("marks", {
 			version,
 			activity: progress ? activityOf(old) : version,
@@ -3065,10 +3073,10 @@ export class Repository extends DurableObject<Env> {
 			const marked = this.#lastMark(pull.number, pull.base.ref, pull.head.sha);
 			if (marked !== null && marked >= readAt) {
 				if (Math.max(this.#markedAll, this.#marked.get(pull.number) ?? 0) >= readAt)
-					await this.#mark({ pulls: [pull.number] });
+					await this.#mark({ pulls: [pull.number] }, false, null);
 				// Only its base moving, or a check or status at its head, since, which its status alone shows; CI progress waits
 				// for the rest of its burst as it did when marked.
-				else await this.#mark({ checked: [pull.number] }, (this.#moved.get(pull.base.ref) ?? 0) < readAt);
+				else await this.#mark({ checked: [pull.number] }, (this.#moved.get(pull.base.ref) ?? 0) < readAt, null);
 			}
 			this.#changed = true;
 			if (checks) await this.ctx.storage.put(`checks:${pull.number}`, checks);
@@ -3092,8 +3100,8 @@ export class Repository extends DurableObject<Env> {
 		} catch (err) {
 			// The row is written but its read did not finish, so it stays marked: a retry neither drops it nor skips it as
 			// read since a resumed read began.
-			await this.#mark(statusOnly ? { checked: [pull.number] } : { pulls: [pull.number] }).catch((marking) =>
-				console.error(`${info.owner}/${info.name}#${pull.number}:`, marking),
+			await this.#mark(statusOnly ? { checked: [pull.number] } : { pulls: [pull.number] }, false, null).catch(
+				(marking) => console.error(`${info.owner}/${info.name}#${pull.number}:`, marking),
 			);
 			throw err;
 		}

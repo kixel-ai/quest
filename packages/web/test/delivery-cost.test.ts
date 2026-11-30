@@ -332,4 +332,16 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 	const paths = github.log.slice(nextPass).map((call) => call.path);
 	expect(paths).toContain("/repos/moq-dev/example/pulls/2");
 	expect(paths.some((path) => /\/pulls\?.*state=open/.test(path))).toBe(false);
+	const measuredAfterRules = await request();
+	expect(await measuredAfterRules.json()).toMatchObject({
+		routes: expect.arrayContaining([
+			{
+				installation_id: INSTALLATION,
+				trigger: "pull_request_activity",
+				route: "GET /repos/:owner/:repo/pulls/:x",
+				paid: 4,
+				free: 0,
+			},
+		]),
+	});
 });
