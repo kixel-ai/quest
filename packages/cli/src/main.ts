@@ -2742,7 +2742,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
 				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
 				"clears queued metrics and logs. Transcript consent is per Kixel Quest origin. To enable transcripts " +
-				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone.\n\n" +
+				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
+				"Setup fails before asking anything while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
 				"Validates each whole file, then writes it once and prints each change; settings that are not a JSON " +
 				"object, or whose env or hooks are malformed, are an error and stay unchanged. Rerun it after " +
 				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.",

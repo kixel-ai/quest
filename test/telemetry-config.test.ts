@@ -174,6 +174,33 @@ test("explicit transcript opt-out takes effect before the host-metrics prompt", 
 	expect(asked).toBe(true);
 });
 
+test("a sign-ins lock held from another host fails setup before any prompt", async () => {
+	const env = user();
+	saveLogin(origin, { token: "active", transcripts: true }, env);
+	const lock = `${tokensPath(env)}.lock`;
+	mkdirSync(lock);
+	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
+	for (const transcripts of [undefined, true, false]) {
+		let asked = false;
+		await expect(
+			setupTelemetry(
+				{ transcripts },
+				{
+					env,
+					ask: async () => {
+						asked = true;
+						return "y";
+					},
+					say: () => {},
+				},
+			),
+		).rejects.toThrow(`sign-ins file is locked by process 1 on another host (old-container); remove ${lock}`);
+		expect(asked).toBe(false);
+	}
+	expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: true });
+	expect(existsSync(configPath(env))).toBe(false);
+});
+
 test("malformed telemetry config fails and changing consent preserves other settings", () => {
 	const env = user();
 	const path = configPath(env);

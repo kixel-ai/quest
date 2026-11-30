@@ -18,7 +18,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -372,7 +372,9 @@ export function derivedDefaults(main: string): { reserve: number; scratch: strin
 /**
  * This directory lock holds one file named for its owner. It is created whole by a
  * rename, which fails while a non-empty lock exists. A dead owner's lock is reclaimed by unlinking
- * that exact owner file, so a reclaimer can never remove a lock some later owner took.
+ * that exact owner file, so a reclaimer can never remove a lock some later owner took. A lock held
+ * from another host, such as on a shared config volume, fails at once: this host cannot tell whether
+ * that owner is gone, so waiting on it could hang forever.
  */
 export function acquire(lock: string, resource = "worktree registry"): string {
 	const token = randomUUID();
@@ -409,10 +411,11 @@ export function acquire(lock: string, resource = "worktree registry"): string {
 					if (code(error) === "ENOENT") continue;
 					throw error;
 				}
-				if (alive(owner))
-					throw new Busy(
-						`${resource} is locked by process ${owner.pid} on ${owner.host ?? "an unknown host"}: ${lock}`,
+				if (owner.host !== hostname())
+					throw new Error(
+						`${resource} is locked by process ${owner.pid} on another host (${owner.host ?? "unknown"}); remove ${lock} once that process is gone`,
 					);
+				if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`);
 				try {
 					unlinkSync(join(lock, holder));
 				} catch (error) {

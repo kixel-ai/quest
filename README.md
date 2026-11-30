@@ -3134,8 +3134,8 @@ removed, then `release` drops its record. Unlock it before removing it; Git
 requires `--force` for submodules, so preserve their files and commits first. Records live in
 `$QUEST_WORKTREE_HOME`, or `$XDG_STATE_HOME/quest/worktrees` (default
 `~/.local/state/quest/worktrees`). The registry lock of a process that exited on
-this host is reclaimed; a live lock, or one held from another host, is never
-stolen. This initial interface refuses unknown or changed checkout ownership.
+this host is reclaimed and a live one is never stolen; one held from another
+host fails at once, naming its path to remove once that process is gone. This initial interface refuses unknown or changed checkout ownership.
 
 ### Claude Code checkouts
 
@@ -3270,6 +3270,8 @@ Flags work with or without a terminal.
 - `--transcripts` and `--no-transcripts` set consent for the current
   Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`. Enabling for an
   existing token with uploads disabled requires `quest login --transcripts`.
+  Setup fails before asking anything while another host holds
+  `login.json.lock`, as on a shared config volume, naming the lock and owner.
 
 It sets Claude Code's `env.BASH_MAX_TIMEOUT_MS` and
 `env.BASH_DEFAULT_TIMEOUT_MS` to 3300000, so a foreground command such as

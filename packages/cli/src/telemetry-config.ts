@@ -67,6 +67,8 @@ export async function setupTelemetry(
 	const { env, ask, say } = deps;
 	// A decline must take effect even if setup later waits at a prompt or fails in the other store.
 	if (options.transcripts === false) await setTranscripts(kixelUrl(env), false, deps);
+	// Otherwise take the sign-ins lock once up front, so one held from another host fails before any prompt.
+	else await updateLogin(kixelUrl(env), env, (current) => current);
 	const unresolved: string[] = [];
 	if (options.hostMetrics !== undefined) {
 		setHostMetrics(options.hostMetrics, env);
