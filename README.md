@@ -1792,7 +1792,7 @@ and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the shell `nix develop` enters, from `nix eval`, which pins every tool
+- the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - each Cargo configuration file above the repository and in the Cargo home
