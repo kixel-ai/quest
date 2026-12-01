@@ -78,8 +78,6 @@ export interface Info {
 	name: string;
 	defaultBranch: string;
 	private: boolean;
-	/** Ignored, and sent only because objects one deploy back type it as required; drop it a deploy after this one. */
-	generation?: number;
 }
 
 /** What a webhook says changed. */
@@ -888,7 +886,7 @@ export class Repository extends DurableObject<Env> {
 					(SELECT slug FROM repositories WHERE id = ?1),
 					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
 					(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories
-						WHERE id > 0 AND id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
+						WHERE id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
 				available(slug) AS (SELECT slug FROM chosen
 					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
 					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))
@@ -949,7 +947,7 @@ export class Repository extends DurableObject<Env> {
 	 * Answers a person's read the index could not, from GitHub, sharing what it reads with everyone else's reads here.
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
-	async forge(read: reads.Fallthrough): Promise<reads.Served> {
+	async forge(read: reads.Fallthrough): Promise<reads.Outcome> {
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);
