@@ -3,11 +3,11 @@ import { expect } from "vitest";
 import * as fanout from "../src/fanout";
 import { stream } from "../src/forge";
 import { POSTS, posted } from "../src/records";
-import { asD1, METRIC_VIEWS, RECORD_TABLES } from "../src/store";
+import { ALERT_VIEWS, asD1, METRIC_VIEWS, RECORD_TABLES } from "../src/store";
 import * as views from "../src/views";
 
 /** The tables in D1 that are views of the raw store: every one a stream derives there. */
-export const VIEWS = POSTS.tables.map((table) => table.name);
+export const VIEWS = [...POSTS.tables.map((table) => table.name), "alert_routes"];
 
 /** Repository `id`'s own database, where its record views are, as D1's API runs it. */
 export const viewsOf = (id: number) => asD1(fanout.index(env, id));
@@ -22,7 +22,7 @@ const DERIVED = RECORD_TABLES.filter((table) => !table.startsWith("workflow_"));
 
 /** The tables of each repository's object that are views of the logs: its own log's and the posts log's. */
 export const OBJECT_VIEWS = [
-	...new Set([...stream(0, fanout.index(env, 0)).tables.map((table) => table.name), ...DERIVED]),
+	...new Set([...stream(0, fanout.index(env, 0)).tables.map((table) => table.name), ...DERIVED, ...ALERT_VIEWS]),
 ];
 
 /** Every repository D1 indexes, whose objects hold views. */
@@ -90,6 +90,7 @@ export async function resetRaw(): Promise<void> {
 		env.DB.prepare("DELETE FROM raw_skipped"),
 		env.DB.prepare("DELETE FROM posts_by_repository"),
 		env.DB.prepare("DELETE FROM posts_index_holders"),
+		env.DB.prepare("DELETE FROM alert_routes"),
 	]);
 	// Each repository's views of the logs, what was judged of its measurements, and its writers' notes of where they
 	// stood, which derive again once read.
@@ -198,7 +199,15 @@ async function forgetViews(storage: DurableObjectStorage): Promise<void> {
 	for (const key of (await storage.list()).keys())
 		if (key.startsWith("raw:") || key.startsWith("runs:")) await storage.delete(key);
 	storage.transactionSync(() => {
-		for (const table of [...RECORD_TABLES, ...METRIC_VIEWS, "judged_runs", "raw_cursors", "raw_skipped", "run_reads"])
+		for (const table of [
+			...RECORD_TABLES,
+			...METRIC_VIEWS,
+			...ALERT_VIEWS,
+			"judged_runs",
+			"raw_cursors",
+			"raw_skipped",
+			"run_reads",
+		])
 			storage.sql.exec(`DELETE FROM ${table}`);
 	});
 }
