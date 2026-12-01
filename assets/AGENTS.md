@@ -77,7 +77,7 @@ End every quest skill with a sectioned summary (PRs and states, open decisions w
 
 - Before creating a quest, search the quest tree, git history, and open PRs (`quest pr list` includes changed files) to avoid duplicates.
 - When planning (`/quest-plan`, `/quest-import`), split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
-- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`, audits) adds no quest files beyond an audit's next run. Fix what you find in the PR; put a blocking outside/human wait under the claimed quest's `## Waiting`; file out-of-scope or cross-repo work as GitHub issues (as `quest context` says), dropping nice-to-haves and referencing an open PR that already owns it instead. PR `## Follow-ups` links filed issues for visibility only and never gates a pick.
+- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`, audits) adds no quest files beyond the claimed recurring quest's next run (audits included). Fix what you find in the PR; put a blocking outside/human wait under the claimed quest's `## Waiting`; file out-of-scope or cross-repo work as GitHub issues (as `quest context` says), dropping nice-to-haves and referencing an open PR that already owns it instead. PR `## Follow-ups` links filed issues for visibility only and never gates a pick.
 - A PR launching something user-facing (site, demo, feature) files an issue for the maintainer to try and promote it.
 
 ## Execution
