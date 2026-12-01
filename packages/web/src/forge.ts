@@ -6,7 +6,7 @@ import * as milestones from "./milestones";
 import * as online from "./online";
 import type * as raw from "./raw";
 import { type LocalReview, localReviews } from "./review";
-import { asD1, type Db } from "./store";
+import { asD1, type Db, METRIC_VIEWS } from "./store";
 
 // What the record store adds from GitHub alone: each PR's facts once it closes, and each Actions run with its runner
 // time, the PRs it tested, and the metrics it uploaded, all read by the
@@ -138,24 +138,10 @@ function recorded(repositoryId: number): raw.Table[] {
 
 /**
  * The tables of a repository's log from what its runs measured. D1 no longer holds them, so a log begun now seeds none;
- * an older log's seeds of them, from when it did, still derive.
+ * an older log's seeds of them, from when it did, still derive. They are in the repository's own object, which holds
+ * no other repository's rows, so each is the stream's whole and a rebuild's swap replaces it in SQLite's fast paths.
  */
-function measurements(repositoryId: number): raw.Table[] {
-	const where = { sql: "repository_id = ?", bind: [repositoryId] };
-	return [
-		// Points before their series, so a rebuild's swap finds the points to replace by the series it replaces.
-		{
-			name: "metric_points",
-			where: { sql: "series_id IN (SELECT id FROM metric_series WHERE repository_id = ?)", bind: [repositoryId] },
-			fresh: true as const,
-		},
-		...["metric_series", "metric_runs", "test_results", "test_passes"].map((name) => ({
-			name,
-			where,
-			fresh: true as const,
-		})),
-	];
-}
+const MEASUREMENTS: raw.Table[] = METRIC_VIEWS.map((name) => ({ name, fresh: true }));
 
 /**
  * A repository's GitHub reads, in the order read, with its quest tree once a day, and the rows they write in `db`, its
@@ -164,7 +150,7 @@ function measurements(repositoryId: number): raw.Table[] {
 export function stream(repositoryId: number, db: Db): raw.Stream {
 	return {
 		name: `repository/${repositoryId}`,
-		tables: [...recorded(repositoryId), ...measurements(repositoryId)],
+		tables: [...recorded(repositoryId), ...MEASUREMENTS],
 		db: asD1(db),
 		async derive(env, entry, shadow) {
 			switch (entry.kind) {
