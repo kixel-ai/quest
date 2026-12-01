@@ -12,6 +12,7 @@ Start once its requirements land, then measure before switching any repository:
 
 - Measure queue time with the cached full nightly against today's queue time, per repository, and record it in the enabling PR, as `quest context pr` asks.
 - Only tasks with valid cache hits skip. Tasks that cannot be cached, such as quest's own Windows suite (`nix = false`, an unpinned toolchain), run on every candidate, so include them in the measurement; a repository whose uncached platform tasks are too slow keeps them in a coalesced nightly.
+- `weekly` tasks keep their own weekly trigger after the coalesced nightly retires, so their coverage never lapses.
 - Release candidates keep running their release checks on themselves; reuse comes only through the task cache, per task and input digest, never by trusting another commit's verdict.
 - Amended 2026-12-01: releases no longer read nightly verdicts at all, so this quest changes only where the suite runs, not how releases are gated.
 
