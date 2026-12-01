@@ -2,23 +2,19 @@
 
 ## Goal
 
-Each `main` merge-queue candidate runs every `nightly` task, with the remote task cache skipping every task whose inputs did not change, so nightly-only breakage is caught before it merges. The separate coalesced nightly retires, and the `release` queue reuses the candidates' passes.
+Each `main` merge-queue candidate runs every `nightly` task, skipping each task whose result the remote task cache holds for its inputs, so nightly-only breakage is caught before it merges. The separate coalesced nightly retires; a release, whether a `release` queue candidate or a direct cut, uses the full-nightly verdict the queue attached to the exact `main` commit it ships.
 
 ## Plan
 
 Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan): ✅ the end state, "but definitely not currently". Today moq's nightly takes about 2 h and 2,100 job-minutes against a 5-minute queue run, and most of that work has no cache yet.
 
-Start only once both are true, then measure before switching any repository:
+Start once its requirements land, then measure before switching any repository:
 
-- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) serves cached passes to queue candidates.
-- [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) has run long enough to show what share of each nightly's tasks a typical batch actually changes.
-
-The measurement decides each repository's switch: queue time with the cached full nightly against the queue time it has today. Record it in the enabling PR, as `quest context pr` asks.
-
-## Parked
-
-- until task-cache-remote and nightly-release land - the queue cost is unknowable without cached nightly tasks
+- Measure queue time with the cached full nightly against today's queue time, per repository, and record it in the enabling PR, as `quest context pr` asks.
+- Only tasks with valid cache hits skip. Tasks that cannot be cached, such as quest's own Windows suite (`nix = false`, an unpinned toolchain), run on every candidate, so include them in the measurement; a repository whose uncached platform tasks are too slow keeps them in a coalesced nightly.
+- Once the scheduled nightly retires, nightly-green and daily cuts read the queue's verdict on each landed commit instead of scheduled runs, so newer commits stay releasable.
 
 ## Required
 
-- [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - the nightly this folds in and the data to size it
+- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - cached passes are what make the full suite affordable per candidate
+- [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - the nightly this folds in, and the data on how much of it a batch changes
