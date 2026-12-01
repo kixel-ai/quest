@@ -2,7 +2,7 @@
 
 ## Goal
 
-Each `main` merge-queue candidate runs every `nightly` task, skipping each task whose result the remote task cache holds for its inputs, so nightly-only breakage is caught before it merges. The separate coalesced nightly retires; a release, whether a `release` queue candidate or a direct cut, uses the full-nightly verdict the queue attached to the exact `main` commit it ships, or runs one on its own candidate when no `main` commit has its tree.
+Each `main` merge-queue candidate runs every `nightly` task, skipping each task whose result the remote task cache holds for its inputs, so nightly-only breakage is caught before it merges. The separate coalesced nightly retires, and a release candidate's own release checks ([release candidate checks](/quest/m0/ci/release-candidate-checks.md)) become cache hits for every task a landed `main` commit already passed with the same inputs.
 
 ## Plan
 
@@ -12,8 +12,8 @@ Start once its requirements land, then measure before switching any repository:
 
 - Measure queue time with the cached full nightly against today's queue time, per repository, and record it in the enabling PR, as `quest context pr` asks.
 - Only tasks with valid cache hits skip. Tasks that cannot be cached, such as quest's own Windows suite (`nix = false`, an unpinned toolchain), run on every candidate, so include them in the measurement; a repository whose uncached platform tasks are too slow keeps them in a coalesced nightly.
-- Once the scheduled nightly retires, nightly-green and daily cuts read the queue's verdict on each landed commit instead of scheduled runs, so newer commits stay releasable.
-- A `release` candidate reuses a landed `main` commit's verdict only when the trees match and that commit has a passing full-nightly verdict. Otherwise, such as a backport's tree that no `main` commit has, or a commit that landed before the queue recorded verdicts, the `release` queue runs the required nightly tasks on the candidate itself, through the same cache.
+- Release candidates keep running their release checks on themselves; reuse comes only through the task cache, per task and input digest, never by trusting another commit's verdict.
+- Amended 2026-12-01: releases no longer read nightly verdicts at all, so this quest changes only where the suite runs, not how releases are gated.
 
 ## Required
 
