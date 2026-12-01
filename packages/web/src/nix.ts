@@ -27,9 +27,12 @@ import { Access, holds } from "./access";
 import * as alert from "./alert";
 import { Unknown } from "./auth";
 import { sha256 } from "./crypto";
+import type { Api } from "./github";
+import { installationClient } from "./installation";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
 import * as records from "./records";
+import * as spend from "./spend";
 
 /** The host the cache answers on. */
 export const HOST = "nix.kixel.quest";
@@ -413,6 +416,88 @@ const json = (body: unknown, status = 200) =>
 		headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
 	});
 
+/** A ruleset as GitHub lists it, and the rules and ref conditions it reads back with them. */
+interface Ruleset {
+	id: number;
+	target?: string;
+	enforcement: string;
+	conditions?: { ref_name?: { include?: string[]; exclude?: string[] } } | null;
+	rules?: { type: string }[];
+	/** Who may skip its rules; GitHub shows it only to a reader allowed to edit the ruleset, which the App is. */
+	bypass_actors?: { actor_id: number | null; actor_type: string }[];
+}
+
+/** GitHub Actions' own App, whose token any writer's workflow on any branch holds. */
+const ACTIONS_APP = 15368;
+
+/**
+ * Whether `actor` may bypass a tag ruleset without letting an ordinary writer create the tag: an organization or
+ * enterprise owner, the repository's Admin or Maintain role, or an App other than GitHub Actions, whose key its
+ * installer keeps. The Write role, teams, deploy keys, and anything newer are not.
+ */
+function trustedBypass(actor: { actor_id: number | null; actor_type: string }): boolean {
+	switch (actor.actor_type) {
+		case "OrganizationAdmin":
+		case "EnterpriseOwner":
+			return true;
+		case "RepositoryRole":
+			// GitHub's built-in roles: 2 is Maintain and 5 is Admin.
+			return actor.actor_id === 2 || actor.actor_id === 5;
+		case "Integration":
+			return actor.actor_id !== null && actor.actor_id !== ACTIONS_APP;
+		default:
+			return false;
+	}
+}
+
+/**
+ * Whether GitHub's ref `pattern` matches `ref`, as its rulesets read fnmatch: `*` and `?` stop at `/`. Null for syntax
+ * this does not read (`**`, classes, braces, escapes), which a caller must take the safe way.
+ */
+export function refMatches(pattern: string, ref: string): boolean | null {
+	if (pattern === "~ALL") return true;
+	if (/\*\*|[[\]{}\\~]/.test(pattern)) return null;
+	const source = pattern
+		.replace(/[.+^$|()]/g, "\\$&")
+		.replace(/\*/g, "[^/]*")
+		.replace(/\?/g, "[^/]");
+	return new RegExp(`^${source}$`).test(ref);
+}
+
+/**
+ * Whether the repository at `path`'s active tag rulesets, its organization's included, restrict both creating and
+ * updating `ref` for everyone but a {@link trustedBypass} actor, so no ordinary writer could have put a run on it.
+ * A ruleset that lets anyone else bypass it, or whose bypass list GitHub leaves out, guards nothing. Throws when
+ * GitHub cannot say, so a failed read never admits a push.
+ */
+export async function tagGuarded(api: Api, path: string, ref: string): Promise<boolean> {
+	const { items } = await api.all<Ruleset>(`${path}/rulesets?targets=tag&includes_parents=true&per_page=100`);
+	const blocked = new Set<string>();
+	for (const listed of items) {
+		if (listed.enforcement !== "active" || (listed.target !== undefined && listed.target !== "tag")) continue;
+		// The list leaves out each ruleset's conditions and rules.
+		const ruleset = await api.get<Ruleset>(`${path}/rulesets/${listed.id}`);
+		if (ruleset.enforcement !== "active" || ruleset.target !== "tag") continue;
+		const names = ruleset.conditions?.ref_name;
+		// An include pattern this cannot read matches nothing, and an exclude pattern it cannot read matches everything.
+		if (!(names?.include ?? []).some((pattern) => refMatches(pattern, ref) === true)) continue;
+		if ((names?.exclude ?? []).some((pattern) => refMatches(pattern, ref) !== false)) continue;
+		if (ruleset.bypass_actors === undefined || !ruleset.bypass_actors.every(trustedBypass)) continue;
+		for (const rule of ruleset.rules ?? []) blocked.add(rule.type);
+	}
+	return blocked.has("creation") && blocked.has("update");
+}
+
+/**
+ * Tags found unguarded, by `<repository id> <ref>`, until when to keep refusing them without reading GitHub again, so
+ * a tag run's repeated requests spend little. A guarded verdict is never kept: a ruleset loosened since must reach the
+ * next request.
+ */
+const refused = new Map<string, number>();
+
+/** How long an unguarded tag is refused without reading its rulesets again. */
+const REFUSAL_AGE = 60 * 1000;
+
 /** A verified push: the job's claims and the caches it may write. */
 interface Pusher {
 	claims: oidc.Claims;
@@ -420,8 +505,9 @@ interface Pusher {
 }
 
 /**
- * Checks a push's OIDC token, then hands its JSON body to `handle`: a `main` or tag run of a repository the App is
- * installed on, started by a trusted event, writes the public caches if the repository is public, else nix-private.
+ * Checks a push's OIDC token, then hands its JSON body to `handle`: a protected `main` or release tag run of a
+ * repository the App is installed on, started by a trusted event, writes the public caches if the repository is public,
+ * else nix-private. A release tag is a `v*` one, or another its repository's tag rulesets restrict creating and moving.
  */
 async function push(
 	request: Request,
@@ -437,29 +523,32 @@ async function push(
 		throw err;
 	}
 	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
-	// writer's to push. Tags only under `v*`, the release tags the organizations' shared ruleset lets only admins create
-	// or move (the repository's managed ruleset), since a rule on another tag might only guard its deletion.
-	// The ruleset's `v*` matches no `/`, so neither does this.
-	const ref = claims.ref === "refs/heads/main" || /^refs\/tags\/v[^/]*$/.test(claims.ref);
+	// writer's to push. A `v*` tag is a release tag the organizations' shared ruleset lets only admins create or move
+	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
+	const release = /^refs\/tags\/v[^/]*$/.test(claims.ref);
+	const tag = !release && claims.ref.startsWith("refs/tags/");
+	const ref = claims.ref === "refs/heads/main" || release || tag;
 	if (!ref || !claims.protected || !EVENTS.has(claims.event)) {
 		return json(
-			{ error: `Only a protected main or v* tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.` },
+			{
+				error: `Only a protected main or tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.`,
+			},
 			403,
 		);
 	}
 	// Under the account the App's installation is allowed for, since a transferred repository keeps its id.
 	const row = await env.DB.prepare(
-		`SELECT r.private FROM repositories r JOIN installations i ON i.id = r.installation_id
+		`SELECT r.private, r.installation_id, r.owner, r.name FROM repositories r
+		JOIN installations i ON i.id = r.installation_id
 		JOIN accounts a ON a.github_id = i.account_id WHERE r.id = ?1 AND a.github_id = ?2`,
 	)
 		.bind(claims.repositoryId, claims.ownerId)
-		.first<{ private: number }>();
+		.first<{ private: number; installation_id: number; owner: string; name: string }>();
 	if (row === null) return json({ error: `The Kixel Quest App is not installed on ${claims.repository}.` }, 403);
 	const isPublic = claims.visibility === "public";
 	if (isPublic !== (row.private === 0)) {
 		return json({ error: `${claims.repository} changed visibility; push again once Kixel Quest sees it.` }, 409);
 	}
-
 	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
 	const declared = request.headers.get("Content-Length");
 	const length = Number(declared);
@@ -467,6 +556,40 @@ async function push(
 		const status = declared === null ? 411 : 413;
 		return json({ error: `A push takes a Content-Length of at most ${PUSH_LIMIT} bytes.` }, status);
 	}
+	if (tag) {
+		// `ref_protected` is also true for a tag a rule guards only against deletion, which any writer could create.
+		const key = `${claims.repositoryId} ${claims.ref}`;
+		let guarded = (refused.get(key) ?? 0) <= now ? null : false;
+		if (guarded === null) {
+			try {
+				guarded = await spend.charged(env, "nix", async () =>
+					tagGuarded(
+						await installationClient(env, row.installation_id, now),
+						`/repos/${row.owner}/${row.name}`,
+						claims.ref,
+					),
+				);
+			} catch (err) {
+				console.error(`Reading ${claims.repository}'s tag rulesets failed`, err);
+				return json({ error: `Kixel Quest could not read ${claims.repository}'s tag rulesets; push again.` }, 503);
+			}
+			for (const [kept, until] of refused) if (until <= now) refused.delete(kept);
+			if (!guarded) refused.set(key, now + REFUSAL_AGE);
+			else refused.delete(key);
+		}
+		if (!guarded) {
+			return json(
+				{
+					error:
+						`${claims.ref} pushes to the Nix cache only once an active ruleset of ${claims.repository} restricts ` +
+						"both creating and updating it, and lets only owners, the Admin and Maintain roles, and Apps other " +
+						"than GitHub Actions bypass it (a ruleset whose bypass list the App cannot read, as an organization's, counts for none).",
+				},
+				403,
+			);
+		}
+	}
+
 	let body: unknown;
 	try {
 		body = JSON.parse(await request.text());

@@ -34,10 +34,6 @@ Implementation notes:
 
 Tests: against a fake GitHub and local Worker, a failed, timed-out, or `startup_failure` `schedule` `workflow_run` opens one `warning` alert under `namespace = 'ci'` naming the workflow, failing jobs, bounded excerpt, commit SHA, and run URL; a second consecutive nightly failure increments the same incident's `hit_count`; a passing `push` run of the same workflow does NOT auto-resolve a `schedule` incident; a successful rerun or later passing run with the same `(workflow_id, event, target)` (including a tag-scoped release workflow rerun) auto-resolves it; a failed `workflow_dispatch` install check for `v1` on `main` (whose structured `run-name` exposes `v1` and is persisted during ingestion) is NOT cleared by a passing dispatch for `v2` on `main`, and IS resolved by a fresh passing dispatch (or rerun) for `v1`; an untagged `workflow_dispatch` fallback keys by `run_id` and resolves only on a passing rerun of that run; deleting or unscheduling a failing `schedule` workflow auto-resolves its incident via `stillScheduled()`, whereas a failed non-scheduled `push`/`workflow_dispatch` workflow (like a deploy workflow) is NOT auto-resolved by `stillScheduled()` unless the workflow itself is deleted/disabled; a `cancelled` run or a run whose failing jobs exited 143/129 (from fetched failure evidence) opens no alert; a failed PR run or Kixel Quest-dispatched nightly/deploy run opens no duplicate `ci` alert; and `just rebuild` preserves open and auto-resolved CI incidents.
 
-## Required
-
-- [Structured alert ingestion, scoped keys, and deduplication](/quest/m0/alerts/ingest.md) - Repository DO `alerts` store, reserved fingerprint namespaces, and R2 lifecycle log
-
 ## Related
 
 - [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - future `quest.toml` nightly runner emitting `nightly:` alerts into the same store

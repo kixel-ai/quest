@@ -42,7 +42,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, derived, indexFix, POSTS, posted } from "./records";
+import { type Checked, derived, indexFix, POSTS, posted, postIndexBackfilling } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -78,8 +78,6 @@ export interface Info {
 	name: string;
 	defaultBranch: string;
 	private: boolean;
-	/** Ignored, and sent only because objects one deploy back type it as required; drop it a deploy after this one. */
-	generation?: number;
 }
 
 /** What a webhook says changed. */
@@ -325,10 +323,10 @@ export const RETRY = 60 * 1000;
 
 /**
  * The work the object's one alarm runs, each at its own time: the index's reads and what follows them, a batch of the
- * run reads waiting, what follows a batch that read any, and each base's queue pass. Each keeps when it is next due
- * under {@link DUE} and its name.
+ * run reads waiting, what follows a batch that read any, the workflow series posts marked, and each base's queue pass.
+ * Each keeps when it is next due under {@link DUE} and its name.
  */
-type Task = "index" | "runs" | "ran" | `queue:${string}`;
+type Task = "index" | "runs" | "ran" | "workflow" | `queue:${string}`;
 
 /** The storage key prefix under which each {@link Task} keeps when it is next due. */
 const DUE = "due:";
@@ -376,6 +374,11 @@ const BURST = 10 * 1000;
  * jobs sends deliveries as each starts and ends for as long as it runs.
  */
 const PROGRESS = 30 * 1000;
+
+/**
+ * How long the workflow series wait after a replay of posts marked them, so a burst of uploads derives them once.
+ */
+const REFRESH = 60 * 1000;
 
 /**
  * How long after a person's last answer in a repository its answers wait to travel in one pull request: one sitting.
@@ -773,11 +776,34 @@ export class Repository extends DurableObject<Env> {
 		return run;
 	}
 
-	/** Derives the posts log into the views here, and tells whoever can read the repository when it derived an entry a page shows. */
+	/**
+	 * Derives the posts log into the views here, and tells whoever can read the repository when it derived an entry a
+	 * page shows. Once the views were first derived, each PR a governing review it derives names is read again, since a
+	 * read its post marked may have run before the review was here, as when the upload's own replay failed.
+	 */
 	async #replayPosts(): Promise<raw.Replayed> {
-		const done = await raw.replay(this.env, this.#postsStream());
-		if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
-		return done;
+		const stream = this.#postsStream();
+		const reviewed = new Set<number>();
+		const watched: raw.Stream =
+			(await this.ctx.storage.get<boolean>(DERIVED)) === true
+				? {
+						...stream,
+						derive: (env, entry, shadow, location) => {
+							// Possibly for an entry the replay then fails to commit, which only reads the PR once more.
+							if (entry.kind === rounds.KIND) for (const n of rounds.governed(entry, this.#id())) reviewed.add(n);
+							return stream.derive(env, entry, shadow, location);
+						},
+					}
+				: stream;
+		try {
+			const done = await raw.replay(this.env, watched);
+			if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
+			return done;
+		} finally {
+			// Batches that committed before a failure keep their reviews, which no later replay derives again. A post's mark,
+			// since a review run may name a number that is no pull request's.
+			if (reviewed.size > 0) await this.changed({ pulls: [...reviewed], posted: true });
+		}
 	}
 
 	/**
@@ -800,9 +826,18 @@ export class Repository extends DurableObject<Env> {
 		});
 	}
 
-	/** Derives the posts log into the views here, as after a post naming the repository was appended. */
+	/**
+	 * Derives the posts log into the views here, as after a post naming the repository was appended. The series the
+	 * posts marked derive in their own task, since a reconcile may have derived them before owed posts arrived, and an
+	 * upload waiting on this never waits behind a reconcile.
+	 */
 	async replayPosts(): Promise<{ key: string }> {
 		const { key } = await this.#posts(() => this.#replayPosts());
+		const marked = await this.#db
+			.prepare("SELECT 1 FROM workflow_marks WHERE repository_id = ? LIMIT 1")
+			.bind(this.#id())
+			.first();
+		if (marked !== null) await this.#schedule("workflow", Date.now() + REFRESH);
 		return { key };
 	}
 
@@ -838,7 +873,7 @@ export class Repository extends DurableObject<Env> {
 
 	/** Starts indexing the repository, or records its new name, default branch, or visibility. */
 	track(info: Info): Promise<void> {
-		return this.#serial(async () => {
+		const track = async () => {
 			const old = await this.ctx.storage.get<Info>("info");
 			const before = await viewers(this.env, info.id);
 			// A move to another installation changes which account's members read it, so its row is replaced in place.
@@ -903,14 +938,16 @@ export class Repository extends DurableObject<Env> {
 				this.#shared.drop({ name: `${info.owner}/${info.name}`, id: info.id }, "all");
 				await this.#mark({ all: true });
 			}
-		});
+		};
+		// Tracking does not read the views and may clear them.
+		return this.#serial(track, "action", false);
 	}
 
 	/**
 	 * Answers a person's read the index could not, from GitHub, sharing what it reads with everyone else's reads here.
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
-	async forge(read: reads.Fallthrough): Promise<reads.Served> {
+	async forge(read: reads.Fallthrough): Promise<reads.Outcome> {
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);
@@ -1093,23 +1130,20 @@ export class Repository extends DurableObject<Env> {
 				// Wherever the cursor stands: the first copies the rows from before the raw store into the log, so they
 				// survive losing D1 even if nothing is read first, and D1 restored from an older copy is brought forward.
 				await this.#log(info.id).replay();
-				// What a post left owed, its append kept and its derivation here failed; failing, it fails the sweep once the
-				// reconcile it holds back nothing of has run.
-				const posts = await this.#posts(() => this.#replayPosts()).then(
-					() => null,
-					(err: unknown) => err,
-				);
 				await this.#reconcile(info, now);
-				if (posts !== null) throw posts;
 			} finally {
-				try {
-					await workflow.derive(this.env, this.#db, info.id, now);
-				} catch (err) {
-					console.error(`${info.owner}/${info.name} workflow series:`, err);
-				}
+				await this.#workflow(info.id, now);
 			}
 		}, "reconcile");
 		await this.#readScores(now);
+	}
+
+	async #workflow(id: number, now?: number): Promise<void> {
+		try {
+			await workflow.derive(this.env, this.#db, id, now);
+		} catch (err) {
+			console.error(`repository ${id} workflow series:`, err);
+		}
 	}
 
 	/**
@@ -1166,10 +1200,9 @@ export class Repository extends DurableObject<Env> {
 					removed = resolve;
 				});
 				try {
-					// The index's task and what follows a batch of run reads wait for this op.
-					await Promise.allSettled(
-						[...this.#running].filter(([task]) => task !== "index" && task !== "ran").map(([, run]) => run.done),
-					);
+					// The index's task, what follows a batch of run reads, and the workflow series wait for this op.
+					const queued = new Set<Task>(["index", "ran", "workflow"]);
+					await Promise.allSettled([...this.#running].filter(([task]) => !queued.has(task)).map(([, run]) => run.done));
 					await this.#drop(id, installationId);
 				} finally {
 					removed();
@@ -1197,6 +1230,8 @@ export class Repository extends DurableObject<Env> {
 	 * the logs once it is indexed anew.
 	 */
 	async #clear(removed: boolean): Promise<void> {
+		// A first derivation a read began outside the ops would otherwise mark the views derived over the cleared tables.
+		await this.#deriving?.catch(() => {});
 		await store.clear(this.ctx.storage, removed, Date.now());
 		this.#shared = new Shared(this.env);
 		this.#cache = new Cache(this.ctx.storage.sql);
@@ -1911,8 +1946,14 @@ export class Repository extends DurableObject<Env> {
 		return due.length === 0 ? null : Math.min(...due);
 	}
 
-	/** Runs `task`, whose time came. */
-	#run(task: Task): Promise<void> {
+	/**
+	 * Runs `task`, whose time came. Before the views here are first derived, each waits out the sweep's first backfill of
+	 * the post index, keeping its time a little later, rather than reading the whole posts log; the sweep derives them
+	 * once the backfill settles or fails.
+	 */
+	async #run(task: Task): Promise<void> {
+		if (!(await this.ctx.storage.get<boolean>(DERIVED)) && (await postIndexBackfilling(this.env)))
+			return this.#schedule(task, Date.now() + BURST, true);
 		switch (task) {
 			case "index":
 				return this.#alarm();
@@ -1920,6 +1961,17 @@ export class Repository extends DurableObject<Env> {
 				return this.#runsBatch();
 			case "ran":
 				return this.#ran();
+			case "workflow":
+				// Serial, so the series derive from views the logs have caught up, and only once derived, so one a removal
+				// cleared stays cleared; the sweep derives them otherwise.
+				return this.#serial(
+					async () => {
+						const info = await this.ctx.storage.get<Info>("info");
+						if (info && (await this.ctx.storage.get<boolean>(DERIVED))) await this.#workflow(info.id);
+					},
+					"action",
+					false,
+				);
 			default:
 				return this.#pass(task.slice("queue:".length));
 		}

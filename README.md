@@ -698,7 +698,7 @@ GitHub's webhooks instead. It serves only hosts signed in with `quest login`:
 
 ```console
 $ quest login
-Upload this host's agent transcripts with its session records to https://kixel.quest? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
+Upload this host's agent transcripts, and the decision records read from them, with its session records to https://kixel.quest? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
 Open https://kixel.quest/login, sign in with GitHub, and enter the code BCDF-GHJK.
 Waiting for its approval; the code expires in 10 minutes.
 signed in to https://kixel.quest as workstation; transcript uploads declined
@@ -715,7 +715,10 @@ sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
 refuses for good, is skipped and said, and a server error retries it with the
-records.
+records. The same consent sends the decision records
+read from those transcripts; without it, or after `quest setup --no-transcripts`,
+the sender posts none and reads no PR body history for them, though `quest usage`
+still reads them locally.
 `quest setup --no-transcripts` stops uploads from this host for the selected
 origin immediately. Signing in again and answering no also stops uploads.
 Kixel Quest answering 403, as after turning transcripts off on its Tokens page,
@@ -752,7 +755,7 @@ person's own token, so they are made in their name.
 Its read API lives under `/forge`, with the token as a bearer token:
 `GET /forge` answers `{"login", "repositories"}`, the person the token names
 and the lowercase `owner/repo` of each repository served to them, and
-`POST /forge/<read>` takes one of `status`, `pulls`, `updated` (a hosted repository's recently updated PRs, which only Kixel Quest answers), `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
+`POST /forge/<read>` takes one of `status`, `pulls`, `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
 answers `{"value", "asOf"}`, the read's value and the time of the newest
 webhook behind it. Kixel Quest and a repository's pinned `quest` may each be
 newer than the other, so a client ignores answer fields it does not know and
@@ -761,7 +764,7 @@ the least, such as no review record counting from a server too old to say
 whether a maintainer attested it; a request with a field the server
 does not know is refused. A 400 with `{"error"}` refuses a bad argument, such as a
 malformed `--since`, which `quest` reports as a usage error. `quest/core` exports each read's types and their parsers;
-`quest/github`'s `GitHubForge` answers the same reads from GitHub, other than `updated` and `writers`, its `history` reads
+`quest/github`'s `GitHubForge` answers the same reads from GitHub, other than `writers`, its `history` reads
 a repository's history for `quest/core`'s `BaseMerges`, and `reviewStatuses` with `countedReview` read the `quest review`
 status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
@@ -792,8 +795,8 @@ at 100. It fails on a PR of 3,000 files or more, GitHub's REST limit, rather
 than print a possibly incomplete list.
 
 Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
-`quest/core` exports the `ForgeWrites` interface and each write's types and
-parsers, and the CLI's `GitHubWrites` implements it on GitHub.
+`quest/core` exports the `ForgeWrites` interface and each write's types, and
+the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
 
 ## Own a pull request
 
@@ -894,6 +897,19 @@ This repository lands through GitHub's merge queue. Its required `Queue` check
 passes a merge group only when the group's build, `just gate`
 on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
 re-enqueues healthy heads at the back of the queue.
+
+It is moving to Kixel Quest's queue, which squashes its picks in order onto
+`main` and pushes that candidate to `quest-queue/main/candidate`. The same
+build runs on each push there, checking every pick's quest with the base's
+`quest check` and running `just gate` against the base once for the whole
+candidate, and reports `Queue` on the candidate's commit; the queue
+fast-forwards `main` to a candidate whose required checks pass. Once `main`'s
+ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
+an emergency fix, such as one for a deploy that broke the queue, by merging its
+PR past the ruleset after running `just ci` on its head:
+`gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,
+so the queue's fast-forward stays the only direct push to `main`, and the merge
+deploys as any other does.
 
 The fixer resolves every mechanical cause itself and pushes onto the PR's branch:
 conflicts where both sides' intent survives, formatting and lint, generated files,
@@ -1878,11 +1894,13 @@ Kixel Quest picks the cache from the token, and refuses every other run:
 - a public repository's protected `main` run writes the CI cache, which drops a
   path 30 days after its last push, so each push also keeps every path it
   reused another 30 days, and fails if the cache no longer holds one;
-- its protected `v*` tag run writes the release cache, which keeps every path,
-  uploading each one the release lacks even when the CI cache holds it;
+- its protected tag run writes the release cache, which keeps every path,
+  uploading each one the release lacks even when the CI cache holds it, for a
+  `v*` tag or another tag whose rulesets let only admins, maintainers, or Apps
+  create or move it;
 - a private repository's run writes only the private cache.
 
-A request Kixel Quest answers `500`, or an upload storage answers `500` or
+A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
 `503`, is sent again at most twice; any other failure fails the push at once.
 
 ### Shared GitHub Actions
@@ -2832,7 +2850,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
 are read from the transcript on this host, and only their names and times
-leave it. Decisions posted alongside the record omit the question text and option labels.
+leave it. Decisions, posted after the record only under that same consent, omit the question text and option labels.
 
 Records go to [Kixel Quest](https://kixel.quest), the same one the
 [forge reads](#read-through-kixel-quest) use, at its `/records`, with the token
@@ -2923,7 +2941,7 @@ repository backs off, waiting a minute and doubling up to six
 hours, and sits out the passes meanwhile, so it never widens the others'
 window. token-max missing is retried each pass.
 
-After a repository's records, the sender posts the decisions its sessions put to a person to Kixel Quest's
+After a repository's records, and only while the person's transcript consent holds, the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
 first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
@@ -3374,12 +3392,15 @@ Flags work with or without a terminal.
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
   and their local logs, including cache savings, even with the sender stopped.
 - `--transcripts` and `--no-transcripts` set consent for the current
-  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`. Enabling for an
+  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for transcripts and the
+  decision records read from them. Enabling for an
   existing token with uploads disabled requires `quest login --transcripts`.
+  An explicit decline is saved in `transcript-declines.json` beside `login.json`,
+  so it takes effect locally while a token collection is still in flight.
 
-Explicit flags take effect before any prompt or hook change. Setup fails before
-asking anything or changing hooks while another host holds `login.json.lock`,
-as on a shared config volume, naming the lock and owner.
+Explicit flags take effect before any prompt or hook change. If another host
+holds a required lock on a shared config volume, setup names the lock and owner
+and fails before prompting or changing hooks.
 
 It sets Claude Code's `env.BASH_MAX_TIMEOUT_MS` and
 `env.BASH_DEFAULT_TIMEOUT_MS` to 3300000, so a foreground command such as

@@ -18,10 +18,11 @@ Implementation notes:
 - **Short link `/a/<id>`:**
   - The [short-link slug table](/packages/web/src/slugs.ts) reserves `a` and `alerts`. Document `/a/<id>` in `/llms.txt` when adding the route.
   - Route `GET /a/<id>` via `alert_routes` in D1 to the owning `Repository` DO.
+  - Read an incident with `incidents.incident` and append every Resolve / Reopen / Mute / link through `incidents.change` ([src/incidents.ts](/packages/web/src/incidents.ts)), which keeps the change in the repository's alerts log before its views derive it.
   - HTML view: repo, source, env, severity badge, status (`open` / `triaging` / `linked` / `resolved` / `muted`), hit count, first/last seen, linked PR/quest/prompt, collapsible recent log samples, and optimistic Resolve / Reopen / Mute buttons (matching [operator inbox flow](/quest/m0/operator-inbox-flow.md)'s JSON-first UX and logging every state transition to R2).
   - Markdown/JSON view (`Accept: text/markdown`, `Accept: application/json`, `.md`/`.json`, or `Authorization: Bearer <quest-token>`): concise structured alert summary, bounded recent log samples, source URL, and `## Agent Instructions` spelling out the exact `## Caused by` syntax below.
 - **Dashboard `/alerts` & `/` pulse strip:**
-  - Add `/alerts` listing open incidents across repositories (read via `ReadHub` or repository DO fan-out, grouped/sorted by severity and recency, with filters for resolved/muted) and key management UI for minting/revoking per-source ingest keys.
+  - Add `/alerts` listing open incidents across repositories (read via `ReadHub` or repository DO fan-out, grouped/sorted by severity and recency, with filters for resolved/muted) and a link to `/alerts/keys`, where maintainers already mint and revoke per-source ingest keys.
   - Surface open alert count (and highlight any `critical` open alert) in the `/` top pulse strip ([operator inbox flow](/quest/m0/operator-inbox-flow.md)), updating live over the existing `Live` DO WebSocket.
 - **Discord forwarding & `reportRequest` cutover:**
   - Route outbound alert notifications through a Durable Object notifier (extending `Pager` or a sibling `AlertNotifier` DO) so bursts never spam Discord: forward immediately when an incident opens or escalates in severity, suppress duplicate forwards within a cooldown window while incrementing hits, and post a short resolved update when an incident auto-resolves or closes via PR.
@@ -38,7 +39,6 @@ Tests: `GET /a/<id>` returns HTML for browsers and structured Markdown (with exa
 
 ## Required
 
-- [Structured alert ingestion, scoped keys, and deduplication](/quest/m0/alerts/ingest.md) - Repository DO alert store, R2 lifecycle log, and ingest keys
 - [Decision-first home page and optimistic quest-run triage deck](/quest/m0/operator-inbox-flow.md) - `/` pulse strip and optimistic JSON card patterns
 
 ## Related

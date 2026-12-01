@@ -1,4 +1,4 @@
-import { QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
+import { ALERT_BODY_LIMIT, QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -22,6 +22,7 @@ import * as fanout from "./fanout";
 import * as github from "./github";
 import * as heartbeats from "./heartbeats";
 import * as inbox from "./inbox";
+import * as incidents from "./incidents";
 import { appClient, credentials } from "./installation";
 import * as live from "./live";
 import * as login from "./login";
@@ -213,6 +214,25 @@ app.get("/transcripts/:harness/:session", async (c) => {
 	});
 });
 
+// An operational alert, with an alert key minted at /alerts/keys rather than a `quest login` token: one hit of its
+// repository's incident of the key's source and the alert's fingerprint (src/incidents.ts).
+app.post(
+	"/alerts",
+	bodyLimit({
+		maxSize: ALERT_BODY_LIMIT,
+		onError: (c) => c.json({ error: `Over ${ALERT_BODY_LIMIT / 1024} KiB: send less detail.` }, 413),
+	}),
+	async (c) => {
+		c.header("Cache-Control", "no-store");
+		const outcome = await incidents.post(c.env, c.req.header("Authorization"), await c.req.arrayBuffer(), Date.now());
+		if (outcome.status === 429)
+			return c.json({ error: outcome.error }, 429, { "Retry-After": String(outcome.retryAfter) });
+		if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
+		const { id, opened, incident } = outcome;
+		return c.json({ id, status: incident?.status ?? null, hits: incident?.hitCount ?? null, opened });
+	},
+);
+
 // `just rebuild`: derives the views again from the raw store and replaces their rows, for an admin's token from `quest login`. It
 // answers a line per stream as each finishes, with how many entries it skipped, each of which `raw_skipped` names, and
 // `rebuilt` last only when all did. One that would lose an entry the views hold fails.
@@ -293,7 +313,7 @@ app.post(
 	bodyLimit({ maxSize: 4096, onError: (c) => c.json({ error: "invalid_request" }, 413) }),
 	async (c) => {
 		c.header("Cache-Control", "no-store");
-		const collected = await login.collect(c.env, await c.req.text(), Date.now());
+		const collected = await login.collect(c.env, await c.req.text());
 		return c.json(collected.body, collected.status);
 	},
 );
@@ -1003,6 +1023,123 @@ app.post("/tokens/transcripts/off", person, async (c) => {
 app.post("/tokens/:id{[0-9]+}/revoke", person, async (c) => {
 	await records.revoke(c.env, c.get("person").githubId, Number(c.req.param("id")));
 	return c.redirect("/tokens");
+});
+
+/** The alert keys a person's repositories post with, and minting one, with the secret of one just minted. */
+async function AlertKeys(props: { c: Ctx; minted?: { secret: string; key: incidents.Key }; error?: string }) {
+	const { c } = props;
+	const me = visitor(c);
+	const [held, maintained] = await Promise.all([
+		incidents.keys(c.env, me.githubId),
+		fanout.repositories(c.env, me.githubId, Access.maintain),
+	]);
+	const date = (at: number) => new Date(at).toISOString().slice(0, 10);
+	const origin = new URL(c.req.url).origin;
+	return (
+		<Page c={c} title="Alert keys">
+			<h2>Alert keys</h2>
+			<p>
+				A service, host, or job posts each operational alert to <code>POST {origin}/alerts</code> with a key minted
+				here, bound to one repository and one source. Repeated alerts with the same fingerprint count toward one open
+				incident of that repository.
+			</p>
+			{props.error !== undefined && <Callout tone="danger">{props.error}</Callout>}
+			{props.minted !== undefined && (
+				<Callout tone="success" title={`Key for ${props.minted.key.repository} as ${props.minted.key.source}`}>
+					<p>Copy it now: only its hash is kept, so it is never shown again.</p>
+					<pre class="break-all whitespace-pre-wrap">{props.minted.secret}</pre>
+					<pre class="break-all whitespace-pre-wrap">
+						{`curl -fsS ${origin}/alerts -H "Authorization: Bearer $ALERT_KEY" \\
+\t-d '{"env": "prod", "severity": "critical", "fingerprint": "healthcheck", "title": "Health check failing", "detail": "..."}'`}
+					</pre>
+				</Callout>
+			)}
+			{maintained.length === 0 ? (
+				<p class="text-muted">You maintain no repository here, so you can mint no key.</p>
+			) : (
+				<form method="post" action="/alerts/keys" class="mt-4 flex flex-wrap items-end gap-2">
+					<label>
+						Repository{" "}
+						<select name="repository" required>
+							{maintained.map((repo) => (
+								<option value={String(repo.id)}>
+									{repo.owner}/{repo.name}
+								</option>
+							))}
+						</select>
+					</label>
+					<label>
+						Source <input name="source" required placeholder="probe:prod" pattern="[a-z0-9][a-z0-9._:\/\-]{0,63}" />
+					</label>
+					<label>
+						Label <input name="label" required maxlength={100} placeholder="uptime probe on host-1" />
+					</label>
+					<button type="submit" class={BUTTON.primary}>
+						Mint key
+					</button>
+				</form>
+			)}
+			{held.length > 0 && (
+				<ul class="items mt-6">
+					{held.map((key) => (
+						<li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+							<div>
+								<strong>{key.label}</strong> <code>{key.source}</code> in {key.repository}
+								<div class="meta">
+									{[
+										`made ${date(key.createdAt)}${key.createdBy === null ? "" : ` by ${key.createdBy}`}`,
+										key.lastUsedAt === null ? "never used" : `last used ${date(key.lastUsedAt)}`,
+										key.revokedAt === null ? null : `revoked ${date(key.revokedAt)}`,
+										key.revokedAt === null && key.moved
+											? "inactive: the repository moved to another account than it was minted under"
+											: null,
+									]
+										.filter(Boolean)
+										.join(", ")}
+								</div>
+							</div>
+							{key.revokedAt === null && (
+								<form
+									method="post"
+									action={`/alerts/keys/${key.id}/revoke`}
+									data-confirm={`Revoke ${key.label}? Its alerts are refused from then on.`}
+								>
+									<button type="submit" class={BUTTON.danger}>
+										Revoke
+									</button>
+								</form>
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+		</Page>
+	);
+}
+
+app.get("/alerts/keys", person, async (c) => c.html(<AlertKeys c={c} />));
+
+// Answered with the page, not a redirect, so the secret is shown once and kept nowhere.
+app.post("/alerts/keys", person, async (c) => {
+	const form = await readForm(c);
+	const repository = Number(form.get("repository"));
+	if (!Number.isSafeInteger(repository) || repository <= 0)
+		return c.html(<AlertKeys c={c} error="Pick a repository." />, 400);
+	const asked = {
+		repositoryId: repository,
+		source: String(form.get("source") ?? ""),
+		label: String(form.get("label") ?? ""),
+	};
+	const minted = await incidents.mint(c.env, viewing(c), asked, Date.now());
+	if ("error" in minted) return c.html(<AlertKeys c={c} error={minted.error} />, 400);
+	const key = (await incidents.keys(c.env, viewing(c))).find((k) => k.id === minted.id);
+	if (key === undefined) throw new Error(`alert key ${minted.id} is not listed after minting it`);
+	return c.html(<AlertKeys c={c} minted={{ secret: minted.secret, key }} />);
+});
+
+app.post("/alerts/keys/:id{[0-9]+}/revoke", person, async (c) => {
+	await incidents.revoke(c.env, viewing(c), Number(c.req.param("id")), Date.now());
+	return c.redirect("/alerts/keys", 303);
 });
 
 /** Where a `quest login` code is approved, signing in first. */
@@ -2014,13 +2151,24 @@ export default {
 		return res;
 	},
 	async scheduled(_controller, env, ctx) {
-		// The posts log is replayed for an upload whose derive failed after it was appended.
+		// The posts log, and each alerts log, is replayed for an entry whose derive failed after it was appended.
+		const now = Date.now();
+		// Read before this sweep's attempt can finish the first backfill.
+		const backfilling = records.postIndexSeeded(env).then((seeded) => !seeded);
+		const indexed = alert.checked(records.indexPosts(env));
+		// When indexing fails, repository replay reads the unindexed tail directly.
+		const posts = { indexed: indexed.catch(() => undefined), backfilling };
+		const sweeps = [
+			indexed,
+			alert.checked(records.replayPosts(env)),
+			alert.checked(repos.sweep(env, now, posts)),
+			alert.checked(incidents.sweep(env)),
+		];
 		ctx.waitUntil(
-			Promise.all(
-				[repos.sweep(env, Date.now()), records.replayPosts(env), records.indexNamed(env)].map((sweep) =>
-					alert.checked<unknown>(sweep),
-				), // each, since the runtime logs only the first to fail
-			),
+			Promise.allSettled(sweeps).then((results) => {
+				const failed = results.find((result) => result.status === "rejected");
+				if (failed) throw failed.reason;
+			}),
 		);
 	},
 } satisfies ExportedHandler<Env>;

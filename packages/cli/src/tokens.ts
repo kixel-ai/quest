@@ -1,6 +1,7 @@
 // This host's Kixel Quest sign-ins, which `quest login` writes, and the Kixel Quest they pair with: one built-in URL,
 // or the one `QUEST_KIXEL_URL` names. The forge reads and the record sender both send a token only to the URL the
 // user's file pairs it with.
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
@@ -53,7 +54,7 @@ export function tokenFor(url: string, env: NodeJS.ProcessEnv = process.env): str
 /** This host's sign-in or pre-login choice for `url`, or null. */
 export function loginFor(url: string, env: NodeJS.ProcessEnv = process.env): Login | null {
 	const logins = readLogins(env);
-	return Object.hasOwn(logins, url) ? logins[url]! : null;
+	return effectiveLogin(logins[url] ?? null, readDeclines(env)[url]);
 }
 
 /** The token this host signed in to `url` with, failing with what to run when it has none. */
@@ -77,47 +78,100 @@ export function updateLogin(
 	env: NodeJS.ProcessEnv,
 	update: (current: Login | null) => Login | null,
 ): Promise<void> {
-	return waiting(() => changeLogin(url, env, update));
+	return holdingLogins(env, () =>
+		waiting(() =>
+			changeDeclines(env, (declines) => {
+				const current = applyLogin(url, env, update, declines[url]);
+				if (current !== null || !Object.hasOwn(declines, url)) return false;
+				delete declines[url];
+				return true;
+			}),
+		),
+	);
 }
 
-/** Hold the sign-ins lock across `action`, which changes origins through `change` without taking it again. */
+/** Save a transcript decline without waiting for any in-flight collection. */
+export function declineTranscripts(url: string, env: NodeJS.ProcessEnv): Promise<void> {
+	readLogins(env);
+	return waiting(() =>
+		changeDeclines(env, (declines) => {
+			declines[url] = randomUUID();
+			return true;
+		}),
+	);
+}
+
+/** Hold the sign-ins lock across a collection so its replacement token can always be saved. */
 export async function holdingLogins<T>(
 	env: NodeJS.ProcessEnv,
 	action: (change: (url: string, update: (current: Login | null) => Login | null) => void) => Promise<T>,
 ): Promise<T> {
-	const lock = loginLock(env);
+	const lock = lockPath(tokensPath(env));
 	const owner = await waiting(() => acquire(lock, "sign-ins file"));
 	try {
-		return await action((url, update) => applyLogin(url, env, update));
+		return await action((url, update) => applyLogin(url, env, update, readDeclines(env)[url]));
 	} finally {
 		unlock(lock, owner);
 	}
 }
 
 function changeLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
-	const lock = loginLock(env);
+	const lock = lockPath(tokensPath(env));
 	const owner = acquire(lock, "sign-ins file");
 	try {
-		applyLogin(url, env, update);
+		applyLogin(url, env, update, readDeclines(env)[url]);
 	} finally {
 		unlock(lock, owner);
 	}
 }
 
-function loginLock(env: NodeJS.ProcessEnv): string {
-	const path = tokensPath(env);
+function lockPath(path: string): string {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	return `${path}.lock`;
 }
 
-function applyLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
+function applyLogin(
+	url: string,
+	env: NodeJS.ProcessEnv,
+	update: (current: Login | null) => Login | null,
+	decline: string | undefined,
+): Login | null {
 	const logins = readLogins(env);
-	const current = Object.hasOwn(logins, url) ? logins[url]! : null;
+	const current = effectiveLogin(logins[url] ?? null, decline);
 	const next = update(current);
-	if (next === current) return;
+	if (next === current) return next;
 	if (next === null) delete logins[url];
-	else logins[url] = next;
+	else logins[url] = { ...next, decline: decline ?? next.decline };
 	writeObject(tokensPath(env), logins);
+	return next;
+}
+
+const declinesPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "transcript-declines.json");
+
+function readDeclines(env: NodeJS.ProcessEnv): Record<string, string> {
+	const path = declinesPath(env);
+	const declines = readObject(path);
+	if (Object.values(declines).some((value) => typeof value !== "string"))
+		throw new Error(`${path}: each decline marker must be a string`);
+	return declines as Record<string, string>;
+}
+
+function changeDeclines(env: NodeJS.ProcessEnv, update: (declines: Record<string, string>) => boolean): void {
+	const path = declinesPath(env);
+	const lock = lockPath(path);
+	const owner = acquire(lock, "transcript declines file");
+	try {
+		const declines = readDeclines(env);
+		if (update(declines)) writeObject(path, declines);
+	} finally {
+		unlock(lock, owner);
+	}
+}
+
+// A decline can land between a sign-in's read and write. A token can only acknowledge the marker it saw.
+function effectiveLogin(login: Login | null, decline: string | undefined): Login | null {
+	if (decline === undefined || decline === login?.decline) return login;
+	return { token: login?.token ?? null, transcripts: false, decline };
 }
 
 function readLogins(env: NodeJS.ProcessEnv): Record<string, Login> {

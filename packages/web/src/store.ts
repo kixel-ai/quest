@@ -973,6 +973,57 @@ CREATE TABLE IF NOT EXISTS run_unread (
 );
 `;
 
+/** The alert incidents the repository's alerts log derives (src/incidents.ts), with each one's latest samples. */
+export const ALERT_VIEWS = ["alerts", "alert_samples"] as const;
+
+/**
+ * The alerts log's views. An incident is keyed by who raised it, `namespace` (`ext` for a key's post, or a built-in
+ * producer), its `source`, and its `fingerprint`, as separate columns, so no two sources' fingerprints meet; at most one
+ * incident of a key is unresolved.
+ */
+export const ALERTS = `
+CREATE TABLE IF NOT EXISTS alerts (
+	id TEXT NOT NULL PRIMARY KEY,
+	repository_id INTEGER NOT NULL,
+	namespace TEXT NOT NULL,
+	source TEXT NOT NULL,
+	fingerprint TEXT NOT NULL,
+	env TEXT NOT NULL,
+	severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
+	title TEXT NOT NULL,
+	url TEXT,
+	-- open, linked, muted, or resolved.
+	status TEXT NOT NULL,
+	hit_count INTEGER NOT NULL,
+	first_seen_at INTEGER NOT NULL,
+	last_seen_at INTEGER NOT NULL,
+	-- When its status last changed, and the GitHub id of who changed it; null for a hit or a producer.
+	status_at INTEGER NOT NULL,
+	status_by INTEGER,
+	linked_fix_pr INTEGER,
+	linked_quest_pr INTEGER,
+	linked_quest TEXT,
+	linked_prompt TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS alerts_unresolved ON alerts (namespace, source, fingerprint) WHERE status != 'resolved';
+CREATE INDEX IF NOT EXISTS alerts_key ON alerts (namespace, source, fingerprint, last_seen_at);
+-- An incident's latest hits, each by the key of its entry in the alerts log, its detail cut short when long.
+CREATE TABLE IF NOT EXISTS alert_samples (
+	alert_id TEXT NOT NULL,
+	key TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	occurred_at TEXT,
+	env TEXT NOT NULL,
+	severity TEXT NOT NULL,
+	title TEXT NOT NULL,
+	detail TEXT NOT NULL,
+	truncated INTEGER NOT NULL,
+	url TEXT,
+	metadata TEXT,
+	PRIMARY KEY (alert_id, key)
+) WITHOUT ROWID;
+`;
+
 /**
  * Columns the record views and the index gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
  * is added where its table lacks it, so an object made before and one made after hold the same tables.
@@ -1081,6 +1132,7 @@ export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
 	storage.sql.exec(RECORDS);
+	storage.sql.exec(ALERTS);
 	storage.sql.exec(coverage.SCHEMA);
 	keySurfaced(storage);
 	for (const [table, name, type] of ADDED)
