@@ -177,7 +177,6 @@ export class Installation extends DurableObject<Env> {
 				name: repo.name,
 				defaultBranch: repo.default_branch,
 				private: repo.private,
-				generation: -1,
 			} satisfies Info;
 			await repository(this.env, repo.id).track(info);
 		}
