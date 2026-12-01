@@ -1631,6 +1631,22 @@ test("the factory page flags a low path whose culprits rose, and a tap returns i
 	expect(repo().branches.get(branch)).toBe(repo().commit);
 	await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("admin").run();
 
+	// A page loaded this minute kept its report, which still offers the tap; the tap drops it, so the page it returns to
+	// links the pull request instead. The Cache API is off in tests, so one that holds what it is given stands in.
+	const kept = new Map<string, string>();
+	const keeping: Promise<void>[] = [];
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: (key: string, res: Response) => {
+			const put = (async () => void kept.set(key, await res.text()))();
+			keeping.push(put);
+			return put;
+		},
+		delete: async (key: string) => kept.delete(key),
+	} as unknown as Cache);
+	expect(await factory()).toContain("Return it to a tap?");
+	await Promise.all(keeping);
+	expect([...kept.keys()].some((k) => k.includes("/report/"))).toBe(true);
 	expect((await alice.post("/factory/low", form)).status).toBe(302);
 	const opened = [...repo().pulls.values()].filter((p) => p.head.startsWith("risk/return-docs-"));
 	expect(opened).toMatchObject([{ user: "alice", title: "risk: return `docs/` to a tap", state: "open" }]);
@@ -2141,6 +2157,56 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({ 1: head });
 	});
 
+	test("a writer's governing reviews reuse a membership read from the last 15 minutes", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		await review([posted(head, base)]);
+		const listings = github.listings.get("alice");
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE - 60_000);
+		const next = await open(2, undefined, { body: () => plain(), attested: false });
+		await review([posted(next, base, { number: 2 })]);
+		expect(github.listings.get("alice")).toBe(listings);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+	});
+
+	test("a writer's push grant stands for 15 minutes, while a denial is read again", async () => {
+		// The Cache API is off in tests, so one that holds what it is given stands in for the data center's.
+		const kept = new Map<string, string>();
+		vi.spyOn(caches, "default", "get").mockReturnValue({
+			match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+			put: async (key: string, res: Response) => void kept.set(key, await res.text()),
+		} as unknown as Cache);
+		const reads = () =>
+			github.log.filter((call) => call.path === `/repositories/${REPO}/collaborators/alice/permission`).length;
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		repo().writers = new Set();
+		await review([posted(head, base)]);
+		expect(await cards()).toEqual({});
+		expect(kept.size).toBe(0);
+
+		repo().writers = new Set(["alice"]);
+		vi.setSystemTime(Date.now() + 60_000);
+		const denied = reads();
+		await review([posted(head, base, { rounds: [seat({ round: 2 })] })]);
+		expect(reads()).toBe(denied + 1);
+		expect(await cards()).toEqual({ 1: head });
+
+		// Losing push access takes effect once the grant is 15 minutes old, as losing membership does.
+		repo().writers = new Set();
+		vi.setSystemTime(Date.now() + 14 * 60_000);
+		const next = await open(2, undefined, { body: () => plain(), attested: false });
+		await review([posted(next, base, { number: 2 })]);
+		expect(reads()).toBe(denied + 1);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+
+		vi.setSystemTime(Date.now() + 2 * 60_000);
+		const last = await open(3, undefined, { body: () => plain(), attested: false });
+		await review([posted(last, base, { number: 3 })]);
+		expect(reads()).toBe(denied + 2);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+	});
+
 	test.each([60_000, auth.ACCESS_AGE + 60_000])(
 		"a review quota refusal leaves ordinary membership reads available (%i ms)",
 		async (elapsed) => {
@@ -2232,7 +2298,7 @@ describe("posted review rounds", () => {
 		});
 		await records.derived(env, [id]);
 		await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
-		vi.setSystemTime(Date.now() + 60_000);
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 60_000);
 		await spendReviewBudget(other, Math.floor(Date.now() / 3_600_000));
 		await review(
 			[posted(head, base)],

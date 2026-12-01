@@ -81,6 +81,16 @@ export default defineConfig(async () => {
 										"nix.test-private-1:w1bEyMF6dB65PsDA66SgVxk82/ts14x0qRBDNipq3/wcskNiQW9rN5Pn6jgahCpp32DfL4LyFq6NLKH3moL4Jw==",
 									MBX_B2_KEY_ID: "MINT",
 									MBX_B2_KEY: "MINT_SECRET",
+									...Object.fromEntries(
+										["PUBLIC", "PRIVATE"].flatMap((bucket) =>
+											["READ", "WRITE"].flatMap((access) => [
+												[`TASKS_B2_${bucket}_${access}_KEY_ID`, `TASKS_${bucket}_${access}`],
+												[`TASKS_B2_${bucket}_${access}_KEY`, `TASKS_${bucket}_${access}_SECRET`],
+											]),
+										),
+									),
+									// The SHA-256 of "runner-token".
+									TASKS_RUNNER_TOKEN_SHA256: "447b7514af61c88a422274f581deb10cf5bae817a7809b3e762412fe01dca462",
 								},
 							},
 						}),

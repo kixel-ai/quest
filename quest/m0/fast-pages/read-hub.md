@@ -25,10 +25,6 @@ Measure before and after on production via `Server-Timing` and record the latenc
 
 Tests: integration tests proving mutations update `ReadHub` snapshots and render identically across `/`, `/inbox`, `/factory`, and `/queue`; eviction/reload restores from `ReadHub` SQLite with zero `Repository` DO calls; repository removal immediately purges its snapshot; per-user deferrals filter only that person's inbox; and hourly+daily buckets aggregate accurately across UTC day boundaries.
 
-## Required
-
-- [Eliminate page query multipliers, cache bugs, and unindexed scans](/quest/m0/fast-pages/quick-wins.md) - cleans up the shared page handlers and indexes snapshot queries first
-
 ## Related
 
 - [Keep only global state in D1](/quest/m0/d1-exit/README.md) - keeps D1 free of per-repository tables

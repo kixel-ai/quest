@@ -823,6 +823,44 @@ test("a guardrail with no catches shows its cost and a zero, never a blank", asy
 	expect(html).not.toMatch(/<td[^>]*><\/td>/);
 });
 
+test("a kept trend set is read again once the person loses any repository it summed, even one no line names", async () => {
+	behindTheLog();
+	await closed(EXAMPLE, 1, NOW - DAY);
+	// Only moq-dev/other's session no PR claims puts it in the trends, on the line that names no repository.
+	await upload([
+		session("e", NOW - DAY, { cost: 2 }),
+		session("u", NOW - DAY, { repository: "moq-dev/other", pulls: [], cost: 7 }),
+	]);
+	const kept = new Map<string, string>();
+	const keeping: Promise<void>[] = [];
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: (key: string, res: Response) => {
+			const put = (async () => void kept.set(key, await res.text()))();
+			keeping.push(put);
+			return put;
+		},
+	} as unknown as Cache);
+	const alice = await signedIn("alice");
+	await alice.page("/factory");
+	await Promise.all(keeping);
+	const unclaimed = `/factory/pulls?days=7&until=${NOW}&set=trend:agents`;
+	expect(main(await alice.page(unclaimed))).toContain("$7.00");
+	// A set the kept trends lack, as one a later load's chart drew, is read again rather than missing.
+	const key = [...kept.keys()].find((k) => k.includes("/trends/")) ?? "";
+	const whole = kept.get(key) ?? "{}";
+	const trends = JSON.parse(whole) as { sets: { entries: [string, unknown][] } };
+	trends.sets.entries = trends.sets.entries.filter(([id]) => id !== "trend:agents");
+	kept.set(key, JSON.stringify(trends));
+	expect(main(await alice.page(unclaimed))).toContain("$7.00");
+	// The kept set, still summing $7.00, is what the access check must refuse.
+	kept.set(key, whole);
+	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND account_id = 355263551").bind(ALICE).run();
+	const after = main(await alice.page(unclaimed));
+	expect(after).toContain("moq-dev/example#1");
+	expect(after).not.toContain("$7.00");
+});
+
 test("a person sees only the repositories they can read, and each number opens its PRs", async () => {
 	// It writes closed PRs and runs itself, after the repository's log began.
 	behindTheLog();
@@ -895,19 +933,31 @@ test("every number the page links opens from the page's own reads, kept per pers
 	await closed(OTHER, 2, NOW - DAY);
 	await upload([session("o", NOW - DAY, { repository: "moq-dev/other", pulls: [2], cost: 4 })]);
 	await run(900, NOW - DAY, 60_000, [1]);
-	// The Cache API is off in tests, so one that holds what it is given stands in for the data center's.
+	// The Cache API is off in tests, so one that holds what it is given stands in for the data center's. A page keeps
+	// what it read after answering, which `settled` waits for.
 	const kept = new Map<string, string>();
+	const keeping: Promise<void>[] = [];
+	const settled = () => Promise.all(keeping);
 	vi.spyOn(caches, "default", "get").mockReturnValue({
 		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
-		put: async (key: string, res: Response) => void kept.set(key, await res.text()),
+		put: (key: string, res: Response) => {
+			const put = (async () => void kept.set(key, await res.text()))();
+			keeping.push(put);
+			return put;
+		},
 	} as unknown as Cache);
 	const alice = await signedIn("alice");
 	const page = await alice.page("/factory");
-	expect(kept.size).toBe(1);
+	await settled();
+	// The report's reads and the trends' sets.
+	expect(kept.size).toBe(2);
+	const hrefs = [...new Set([...page.matchAll(/href="(\/factory\/pulls\?[^"]+)"/g)].map((m) => m[1] ?? ""))];
 	// A trend's columns open sets the trends read for themselves.
-	const links = [...new Set([...page.matchAll(/href="(\/factory\/pulls\?[^"]+)"/g)].map((m) => m[1] ?? ""))].filter(
-		(l) => !l.includes("set=trend"),
-	);
+	const links = hrefs.filter((l) => !l.includes("set=trend"));
+	const trend = hrefs.find((l) => l.includes("set=trend"))?.replaceAll("&amp;", "&") ?? "";
+	expect(trend).toContain(`until=${NOW}`);
+	const trendBefore = main(await alice.page(trend));
+	expect(trendBefore).toContain("moq-dev/other#2 PR 2");
 	expect(links.some((l) => l.includes("set=axis%3Asessions"))).toBe(true);
 	// What the views hold now no longer matters to them: each opens what the page counted.
 	for (const id of [EXAMPLE, OTHER])
@@ -922,16 +972,28 @@ test("every number the page links opens from the page's own reads, kept per pers
 	expect(statuses.filter(([, s]) => s !== 200)).toEqual([]);
 	expect(await alice.page(`/factory/pulls?days=7&until=${NOW}&set=shipped`)).toContain("moq-dev/other#2 PR 2");
 	expect(await alice.page(`/factory/pulls?days=7&until=${NOW}&set=axis:price`)).toContain("$4.00");
-	expect(kept.size).toBe(1);
+	// Its PRs as kept, though who wrote each is read as it is now.
+	const trendAfter = main(await alice.page(trend));
+	for (const pull of trendBefore.matchAll(/>(moq-dev\/[^<]+)<\/a>/g)) expect(trendAfter).toContain(pull[1]);
+	// Loaded again within the minute, the page ends where it did, so it builds from what it kept.
+	vi.setSystemTime(NOW + 59_000);
+	const again = await alice.page("/factory");
+	expect(again).toContain(`/factory/pulls?days=7&amp;until=${NOW}&amp;set=shipped`);
+	// A link naming no end opens the page's.
+	expect(await alice.page("/factory/pulls?days=7&set=shipped")).toContain("moq-dev/other#2 PR 2");
+	await settled();
+	expect(kept.size).toBe(2);
 	// Another end, or another person, reads for itself.
 	expect(await alice.page(`/factory/pulls?days=7&until=${NOW - 1}&set=shipped`)).not.toContain("moq-dev/other#2");
 	expect(await (await signedIn("bob")).page(`/factory/pulls?days=7&until=${NOW}&set=shipped`)).not.toContain(
 		"moq-dev/other#2",
 	);
-	expect(kept.size).toBe(3);
+	await settled();
+	expect(kept.size).toBe(4);
 	// Once Alice no longer belongs to kixel-ai, what she kept while she could read moq-dev/other is read again.
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND account_id = 355263551").bind(ALICE).run();
 	expect(await alice.page(`/factory/pulls?days=7&until=${NOW}&set=shipped`)).not.toContain("moq-dev/other#2");
+	expect(await (await alice.fetch(trend)).text()).not.toContain("moq-dev/other");
 });
 
 test("advising shows apart only once a period has some", async () => {
