@@ -674,31 +674,6 @@ test("review permission checks can use a slice of the reserve, with an hourly bu
 	});
 });
 
-test("a review's membership reads spend down to the members' slice, and its other permission checks stop above it", async () => {
-	await inGate(INSTALLATION, (sql) => {
-		const gate = new spend.Gate(sql);
-		sql.exec("DELETE FROM gate_spend");
-		sql.exec("DELETE FROM gate_tickets");
-		// Eight points left after each check: twice the members' slice of four.
-		const limit = { resource: "core", quota: 100, used: 91, reset: github.reset } as const;
-		const own = gate.admit({ resource: "core", cost: 1, asker: null });
-		if (!("ticket" in own)) throw new Error("expected the Worker's own request to pass");
-		gate.settle(own.ticket, { limit, free: false });
-		const alice = { resource: "core", cost: 1, asker: ALICE, review: true, members: true } as const;
-		// A review's push-access check is held where it was, out of the last fifth of the reserve.
-		expect(gate.admit({ resource: "core", cost: 1, asker: ALICE, review: true })).toMatchObject({ refused: "reserve" });
-		const first = gate.admit(alice);
-		if (!("ticket" in first)) throw new Error("expected the review membership read to pass");
-		expect(gate.admit(alice)).toEqual({ refused: "budget", retryAfter: 3600 });
-		for (const asker of [BOB, 3, 4]) expect(gate.admit({ ...alice, asker })).toHaveProperty("ticket");
-		// Four reads in flight leave four points, the members' slice, which the Worker's other callers share.
-		expect(gate.admit({ ...alice, asker: 5 })).toHaveProperty("ticket");
-		expect(gate.admit({ ...alice, asker: 6 })).toMatchObject({ refused: "reserve" });
-		expect(gate.admit({ resource: "core", cost: 1, asker: null })).toMatchObject({ refused: "reserve" });
-		expect(gate.admit({ resource: "core", cost: 1, asker: null, members: true })).toHaveProperty("ticket");
-	});
-});
-
 test("against a plain model of its rules, the gate admits exactly what the rules allow through requests in flight, refunds, hours and resets", async () => {
 	type Resource = "core" | "graphql";
 	const RESOURCES: Resource[] = ["core", "graphql"];

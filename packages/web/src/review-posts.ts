@@ -1,6 +1,6 @@
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
-import { ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
+import { ACCESS_RETRY, doubted, Unknown } from "./auth";
 import type { Api } from "./github";
 import { installationClient } from "./installation";
 import * as raw from "./raw";
@@ -9,7 +9,6 @@ import { repository } from "./repos";
 import { type Context, findingId, KIND, outcomeRound, POST, roundId } from "./rounds";
 import { charged, Refused } from "./spend";
 import type { Query } from "./store";
-import type { ReviewMembership } from "./tokens";
 
 // `POST /reviews`: what `quest review` posts of each run and each finding's outcome, appended to the `posts` stream
 // as sent once it is accepted; `rounds` derives its rows.
@@ -23,12 +22,11 @@ export type Outcome =
 /**
  * Stores a review post sent with `authorization`, whole or not at all: a malformed run or outcome, a repository the
  * sender cannot read here, a round another person posted, or an outcome for a finding that is not the sender's
- * refuses all of it. Organization access admits the telemetry. Only the sender's current GitHub push access to each
- * repository makes its runs governing, and that answer is kept with the post.
+ * refuses all of it. Organization access, read as for any bearer, admits the telemetry. Only the sender's current GitHub
+ * push access to each repository makes its runs governing, and that answer is kept with the post.
  */
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
-	const membership: ReviewCheck = {};
-	const held = await bearer(env, authorization, now, membership);
+	const held = await bearer(env, authorization, now);
 	if (held === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	const sender = held.githubId;
 	let upload: ReviewUpload;
@@ -40,28 +38,13 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const done: Outcome = { status: 200, runs: upload.runs.length, outcomes: upload.outcomes.length };
 	if (upload.runs.length === 0 && upload.outcomes.length === 0) return done;
 	const names = [...new Set([...upload.runs, ...upload.outcomes].map((p) => p.repository))];
-	let found = await readable(env, sender, names);
-	// Refresh organization access before checking which runs may change the merge gate.
+	const found = await readable(env, sender, names);
 	const ran = new Set(upload.runs.map((run) => run.repository));
-	const governing = found.filter((row) => row.level >= Access.write && ran.has(row.name));
-	if (governing.length > 0) {
-		if (
-			!(await reread(
-				env,
-				sender,
-				now - 1,
-				now,
-				governing.map((row) => row.id),
-				membership,
-			))
-		)
-			throw new Unknown();
-		found = await readable(env, sender, names);
-	}
 	const ids = new Map(found.map((row) => [row.name, row.id]));
 	const unread = names.filter((name) => !ids.has(name));
 	if (unread.length > 0) {
-		await retryForOwners(env, unread, membership.result?.refused ?? []);
+		// An account whose membership read is waiting on a retry may hold a name, so that is a retry, not a 404.
+		if ((await doubted(env, sender).first()) !== null) throw new Unknown();
 		return { status: 404, error: `Not indexed here, or not readable by its sender: ${unread.join(", ")}.` };
 	}
 	let writers: number[];
@@ -117,23 +100,6 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	}
 	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)], posted: true });
 	return done;
-}
-
-/** An unreadable name under an owner whose lookup was refused is retryable, regardless of whether that repository exists. */
-async function retryForOwners(env: Env, names: string[], refused: ReviewMembership["refused"]): Promise<void> {
-	if (refused.length === 0) return;
-	const owners = names.map((name) => name.split("/", 1)[0]);
-	const retryAfter = await env.DB.prepare(
-		`WITH owners AS (SELECT value FROM json_each(?1))
-		SELECT max(json_extract(f.value, '$.retryAfter')) AS delay
-		FROM json_each(?2) f JOIN accounts a ON a.github_id = json_extract(f.value, '$.accountId')
-		WHERE lower(a.login) IN owners OR EXISTS (
-			SELECT 1 FROM installations i WHERE i.account_id = a.github_id AND lower(i.account) IN owners
-		)`,
-	)
-		.bind(JSON.stringify(owners), JSON.stringify(refused))
-		.first<number | null>("delay");
-	if (retryAfter !== null) throw new Unknown(retryAfter);
 }
 
 /** The review's target repositories where the uploader can push, read fresh from their installations. */

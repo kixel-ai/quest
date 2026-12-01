@@ -1,7 +1,6 @@
 import { Access, ELIGIBLE, holds } from "./access";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import type * as github from "./github";
-import type { ReviewMembership, Tokens } from "./tokens";
 
 /** How long a session lasts: about the refresh token's six months, and it ends sooner if the token does. */
 export const SESSION_AGE = 180 * 24 * 60 * 60 * 1000;
@@ -20,11 +19,6 @@ export const ACCESS_RETRY = 60 * 1000;
  * while a removed member still loses access within a bounded time.
  */
 export const MEMBERSHIP_GRACE = 6 * 60 * 60 * 1000;
-
-/** The membership result one review upload shares between bearer and repository authorization. */
-export interface ReviewCheck {
-	result?: ReviewMembership | null;
-}
 
 /** The stored App, with its OAuth credentials opened. */
 export interface App extends github.Client {
@@ -240,15 +234,9 @@ export function readable(env: Env, githubId: number, now: number): Promise<void>
  * A failed read is tried again after {@link ACCESS_RETRY}, so a GitHub outage costs one attempt per person a minute,
  * never one per request. True when it tried.
  */
-export async function current(
-	env: Env,
-	githubId: number,
-	membersAt: number | null,
-	now: number,
-	review?: ReviewCheck,
-): Promise<boolean> {
+export async function current(env: Env, githubId: number, membersAt: number | null, now: number): Promise<boolean> {
 	if (membersAt !== null && membersAt > now - ACCESS_AGE) return false;
-	await reread(env, githubId, review ? now - 1 : now - ACCESS_AGE, now, [], review);
+	await reread(env, githubId, now - ACCESS_AGE, now);
 	return true;
 }
 
@@ -264,56 +252,28 @@ export async function reread(
 	after: number,
 	now: number,
 	repositories: number[] = [],
-	review?: ReviewCheck,
 ): Promise<boolean> {
-	if (review) {
-		if (review.result === undefined) {
-			// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
-			const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "reviewMembership">> = tokens(env, githubId);
-			try {
-				review.result = await reader.reviewMembership?.(githubId, after, now);
-			} catch {
-				throw new Unknown();
-			}
-			if (review.result === undefined) throw new Unknown();
-		}
-	} else {
-		try {
-			await tokens(env, githubId).fresh(githubId, after, now);
-		} catch (err) {
-			console.error("reading membership failed:", err);
-			await env.DB.batch(lapse(env, githubId, now));
-		}
+	try {
+		await tokens(env, githubId).fresh(githubId, after, now);
+	} catch (err) {
+		console.error("reading membership failed:", err);
+		await env.DB.batch(lapse(env, githubId, now));
 	}
-	const refreshed = review?.result;
 	const at = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
 		.bind(githubId)
 		.first<number | null>("members_at");
 	if (at !== null && at > after) return true;
-	if (repositories.length === 0) {
-		if (!refreshed?.refused.length) return false;
-		// A bearer needs one confirmed membership, regardless of which other accounts could be read.
-		const eligible = await env.DB.prepare(
-			"SELECT 1 FROM org_memberships WHERE github_id = ? AND checked_at > ? LIMIT 1",
-		)
-			.bind(githubId, after)
-			.first();
-		if (eligible === null) throw new Unknown(Math.max(...refreshed.refused.map(({ retryAfter }) => retryAfter)));
-		return true;
-	}
+	if (repositories.length === 0) return false;
 	// An account GitHub could not answer for holds the step up only if it is one the step depends on: it stands when each
 	// account that owns one of `repositories` was confirmed since `after`, whatever another account's read did.
 	const { results: unconfirmed } = await env.DB.prepare(
 		`SELECT a.account_id FROM (SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
 			WHERE r.id IN (SELECT value FROM json_each(?1))) a
 		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.account_id
-			AND m.checked_at > ?3)
-		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.account_id)`,
+			AND m.checked_at > ?3)`,
 	)
-		.bind(JSON.stringify(repositories), githubId, after, JSON.stringify(refreshed?.answered ?? []))
+		.bind(JSON.stringify(repositories), githubId, after)
 		.all<{ account_id: number | null }>();
-	const waits = refreshed?.refused.filter(({ accountId }) => unconfirmed.some((row) => row.account_id === accountId));
-	if (waits?.length) throw new Unknown(Math.max(...waits.map(({ retryAfter }) => retryAfter)));
 	return unconfirmed.length === 0;
 }
 
@@ -336,22 +296,15 @@ export function doubted(env: Env, githubId: number): D1PreparedStatement {
 
 /**
  * The statements recording that a read of the person's membership failed, ending a membership GitHub last confirmed
- * more than {@link MEMBERSHIP_GRACE} ago. An ordinary failure waits {@link ACCESS_RETRY} before the next read.
+ * more than {@link MEMBERSHIP_GRACE} ago. The next read waits {@link ACCESS_RETRY}.
  */
-export function lapse(env: Env, githubId: number, now: number, backoff = true): D1PreparedStatement[] {
+export function lapse(env: Env, githubId: number, now: number): D1PreparedStatement[] {
 	return [
 		env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND checked_at <= ?").bind(
 			githubId,
 			now - MEMBERSHIP_GRACE,
 		),
-		...(backoff
-			? [
-					env.DB.prepare("UPDATE people SET members_retry_at = ? WHERE github_id = ?").bind(
-						now + ACCESS_RETRY,
-						githubId,
-					),
-				]
-			: []),
+		env.DB.prepare("UPDATE people SET members_retry_at = ? WHERE github_id = ?").bind(now + ACCESS_RETRY, githubId),
 	];
 }
 

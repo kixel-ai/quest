@@ -29,12 +29,12 @@ export interface Read {
  * own account it is, as its owner. Each account is settled on its own, so one that cannot be read leaves the others'
  * answers standing. Empty for no one this site serves.
  */
-export async function lookup(env: Env, user: { id: number; login: string }, now: number, review?: true): Promise<Read> {
+export async function lookup(env: Env, user: { id: number; login: string }, now: number): Promise<Read> {
 	const { results } = await env.DB.prepare(
 		`SELECT a.github_id, a.login, (SELECT MIN(i.id) FROM installations i WHERE i.account_id = a.github_id) AS installation
 		FROM accounts a`,
 	).all<{ github_id: number; login: string; installation: number | null }>();
-	return charged(env, review ? { asker: user.id, review, members: true } : "members", async () => {
+	return charged(env, "members", async () => {
 		// Asked for by id, since a person's stored login is the one they signed in with, which they may have renamed, and
 		// another account may bear it now.
 		const named = async (): Promise<string> => {
@@ -102,15 +102,9 @@ export async function lookup(env: Env, user: { id: number; login: string }, now:
  * The statements recording what a read found: each account it answered for is made exactly what it said, confirmed now,
  * and an account it could not read keeps its row and when it was confirmed. Only once every account answered is the read
  * current; otherwise the next attempt waits until `retryAt`, and the accounts it did read are kept, tagged with `retryAt`, to
- * say which stand in doubt meanwhile. A null `retryAt` keeps that backoff untouched. An account no longer allowed holds no one.
+ * say which stand in doubt meanwhile. An account no longer allowed holds no one.
  */
-export function record(
-	env: Env,
-	githubId: number,
-	read: Read,
-	now: number,
-	retryAt: number | null,
-): D1PreparedStatement[] {
+export function record(env: Env, githubId: number, read: Read, now: number, retryAt: number): D1PreparedStatement[] {
 	const failed = JSON.stringify(read.failed.map((f) => f.accountId));
 	return [
 		env.DB.prepare(
@@ -128,8 +122,8 @@ export function record(
 		env.DB.prepare(
 			`UPDATE people SET login = coalesce(?2, login),
 				members_at = CASE WHEN ?3 = 0 THEN ?4 ELSE members_at END,
-				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?5, members_retry_at) END,
-				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(?6, members_answered) END
+				members_retry_at = CASE WHEN ?3 = 0 THEN NULL ELSE ?5 END,
+				members_answered = CASE WHEN ?3 = 0 THEN NULL ELSE ?6 END
 			WHERE github_id = ?1`,
 		).bind(
 			githubId,
@@ -137,7 +131,7 @@ export function record(
 			read.failed.length,
 			now,
 			retryAt,
-			retryAt === null ? null : JSON.stringify({ retry: retryAt, accounts: read.answered }),
+			JSON.stringify({ retry: retryAt, accounts: read.answered }),
 		),
 	];
 }

@@ -7,8 +7,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // Each request is first admitted by its installation's `Gate`, the one place that sees every request on that token in
 // flight and the most used window responses report. Membership reads are admitted until GitHub would refuse them
 // anyway, and the Worker's other callers stay above the last slice kept for them, so a busy hour never locks members
-// out. A person's `/forge` read stays above the reserve kept for the Worker. Review authorization can use a slice of
-// that reserve, its membership reads down to the members' slice, within a per-sender hourly budget.
+// out. A person's `/forge` read stays above the reserve kept for the Worker. A review's push-access checks can use a
+// slice of that reserve, within a per-sender hourly budget.
 
 /** Who in the Worker made a GitHub request. */
 export type Caller =
@@ -41,8 +41,6 @@ export type Caller =
 export interface Asker {
 	asker: number;
 	review?: true;
-	/** A review's membership read, which alone of review checks spends down to the members' slice. */
-	members?: true;
 }
 
 /** Where a repository's webhook pass keeps its own route counts, and which work the counts cover. */
@@ -61,7 +59,7 @@ export const RESERVE = 0.25;
  */
 export const MEMBERS_RESERVE = 0.04;
 
-/** Review permission checks other than membership reads keep out of the last fifth of the reserve, for internal work. */
+/** Review permission checks keep out of the last fifth of the reserve, for internal work. */
 const REVIEW_RESERVE = RESERVE * 0.8;
 
 /** A sender can spend at most one fifth of the review allowance per clock hour, even above the reserve. */
@@ -146,7 +144,7 @@ export async function charged<T>(
 				: { caller: "forge", ...caller }),
 		// A Nix push's ruleset reads come from any tag run, so they spend only above what the reserve keeps.
 		background: caller === "backfill" || caller === "nix",
-		members: caller === "members" || (typeof caller === "object" && "members" in caller && caller.members === true),
+		members: caller === "members",
 		windows: new Map(),
 		pending: new Set(),
 		closed: false,
@@ -517,9 +515,8 @@ export interface Ask {
 	/** A person's review authorization request, allowed to use part of the reserve. */
 	review?: true;
 	/**
-	 * A membership read: the Worker's is admitted into the slice of the limit kept for those, and a review's down to it.
-	 * Absent from a Worker one deploy back, whose membership reads then stay above that slice with its other callers, and
-	 * whose review membership reads stay above `REVIEW_RESERVE`.
+	 * The Worker's membership read, admitted into the slice of the limit kept for those. Absent from a Worker one deploy
+	 * back, whose membership reads then stay above that slice with its other callers.
 	 */
 	members?: true;
 }
@@ -576,9 +573,9 @@ export class Gate {
 	/**
 	 * Admits `ask` or refuses it. A membership read comes first: it is refused only once the limit as reported cannot pay
 	 * for it, as GitHub would refuse it, since a request in flight may already count in that report. The Worker's other
-	 * callers and a review's membership read stay above `MEMBERS_RESERVE` of the limit, a review's other permission checks
-	 * above `REVIEW_RESERVE`, every review check also within its per-sender hourly limit, and a background or forge read
-	 * stays above `RESERVE`. Every reserve threshold counts in-flight requests.
+	 * callers stay above `MEMBERS_RESERVE` of the limit, a review's permission checks above `REVIEW_RESERVE` and within
+	 * its sender's hourly limit, and a background or forge read above `RESERVE`. Every reserve threshold counts in-flight
+	 * requests.
 	 */
 	admit(ask: Ask): Admission {
 		const now = Date.now();
@@ -602,7 +599,7 @@ export class Gate {
 			if (running && left < 0) return { refused: "spent", retryAfter: limit.reset - seconds };
 		} else {
 			const own = ask.asker === null && ask.background !== true;
-			const share = own || (review && ask.members === true) ? MEMBERS_RESERVE : review ? REVIEW_RESERVE : RESERVE;
+			const share = own ? MEMBERS_RESERVE : review ? REVIEW_RESERVE : RESERVE;
 			const reserve = quota * share;
 			// Short of the reserve as reported, it waits for the window to reset, or a window's length before any report.
 			if (left < reserve) return { refused: "reserve", retryAfter: running ? limit.reset - seconds : HOUR / 1000 };

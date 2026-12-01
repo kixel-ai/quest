@@ -12,7 +12,6 @@ import { linked } from "../src/review";
 import { returnBranch } from "../src/risk";
 import { postedRuns } from "../src/rounds";
 import * as store from "../src/store";
-import { Tokens } from "../src/tokens";
 import * as views from "../src/views";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakePull } from "./fake-github";
@@ -2119,99 +2118,42 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({ 1: head });
 	});
 
-	test("reviews wait for the membership object to support charging the uploader", async () => {
+	test("repeated review uploads read membership only once it is past the cache window", async () => {
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
-		const refresh = vi.spyOn(Tokens.prototype, "reviewMembership");
-		refresh.mockRejectedValueOnce(new TypeError('The RPC receiver does not implement "reviewMembership".'));
-		const listings = github.listings.get("alice");
-		const runs = [posted(head, base)];
-		const token = await issue(1, "rollout host", Date.now());
-		const response = await SELF.fetch("https://kixel.quest/reviews", {
-			method: "POST",
-			headers: { Authorization: `Bearer ${token}` },
-			body: JSON.stringify({ runs, outcomes: [] }),
-		});
-		expect(response.status).toBe(503);
-		expect(response.headers.get("Retry-After")).toBeTruthy();
-		expect(github.listings.get("alice")).toBe(listings);
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
-		refresh.mockRestore();
-		await review(runs);
+		await review([posted(head, base)]);
+		const read = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = 1").first<number>("members_at");
+		const listings = github.listings.get("alice") ?? 0;
+		for (let round = 2; Date.now() + 60_000 < (read as number) + auth.ACCESS_AGE; round++) {
+			vi.setSystemTime(Date.now() + 60_000);
+			await review([posted(head, base, { rounds: [seat({ round })] })]);
+		}
+		expect(github.listings.get("alice") ?? 0).toBe(listings);
+		vi.setSystemTime((read as number) + auth.ACCESS_AGE + 1);
+		await review([posted(head, base, { rounds: [seat({ round: 99 })] })]);
+		expect(github.listings.get("alice")).toBeGreaterThan(listings);
 		expect(await cards()).toEqual({ 1: head });
 	});
 
-	test.each([60_000, auth.ACCESS_AGE + 60_000])(
-		"a review quota refusal leaves ordinary membership reads available (%i ms)",
-		async (elapsed) => {
-			const base = repo().commit;
-			const head = await open(1, undefined, { body: () => plain(), attested: false });
-			vi.setSystemTime(Date.now() + elapsed);
-			const now = Date.now();
-			const hour = Math.floor(now / 3_600_000);
-			await spendReviewBudget(INSTALLATION, hour);
-			const listings = github.listings.get("alice");
-			const token = await issue(1, "budget host", now);
-			const response = await SELF.fetch("https://kixel.quest/reviews", {
+	test("a name under an account whose membership read awaits a retry is a retry, not a 404", async () => {
+		const other = await otherInstallation();
+		await indexOtherRepository(other);
+		github.memberships.set("kixel-ai/alice", "down");
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 60_000);
+		const token = await issue(1, "doubted host", Date.now());
+		const upload = (repository: string) =>
+			SELF.fetch("https://kixel.quest/reviews", {
 				method: "POST",
 				headers: { Authorization: `Bearer ${token}` },
-				body: JSON.stringify({ runs: [posted(head, base)], outcomes: [] }),
+				body: JSON.stringify({ runs: [{ ...posted(repo().commit, repo().commit), repository }], outcomes: [] }),
 			});
-			expect(response.status).toBe(503);
-			expect(Number(response.headers.get("Retry-After"))).toBe((hour + 1) * 3600 - Math.floor(now / 1000));
-			expect(github.listings.get("alice")).toBe(listings);
-			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
-			expect(await auth.reread(env, 1, now - 1, now)).toBe(true);
-			expect(github.listings.get("alice")).toBe((listings ?? 0) + 1);
-		},
-	);
-
-	test.each([60_000, auth.ACCESS_AGE + 60_000])(
-		"a review can govern when an unrelated installation refuses its membership lookup (%i ms)",
-		async (elapsed) => {
-			const base = repo().commit;
-			const head = await open(1, undefined, { body: () => plain(), attested: false });
-			const other = await otherInstallation();
-			vi.setSystemTime(Date.now() + elapsed);
-			const hour = Math.floor(Date.now() / 3_600_000);
-			await spendReviewBudget(other, hour);
-			// Leave just enough for the login, membership, and push checks, once each.
-			await spendReviewBudget(INSTALLATION, hour, 47);
-			await review([posted(head, base)]);
-			expect(await cards()).toEqual({ 1: head });
-			expect(await env.DB.prepare("SELECT members_retry_at FROM people WHERE github_id = 1").first()).toEqual({
-				members_retry_at: null,
-			});
-		},
-	);
-
-	test.each([false, true])(
-		"a refused owner returns its delay without a cached membership (expired=%s)",
-		async (expired) => {
-			const other = await otherInstallation();
-			if (expired) {
-				await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
-			}
-			await indexOtherRepository(other);
-			vi.setSystemTime(Date.now() + (expired ? auth.MEMBERSHIP_GRACE : auth.ACCESS_AGE) + 60_000);
-			const now = Date.now();
-			const hour = Math.floor(now / 3_600_000);
-			await spendReviewBudget(other, hour);
-			const token = await issue(1, "owner budget host", now);
-			for (const repository of ["kixel-ai/elsewhere", "kixel-ai/unknown"]) {
-				const response = await SELF.fetch("https://kixel.quest/reviews", {
-					method: "POST",
-					headers: { Authorization: `Bearer ${token}` },
-					body: JSON.stringify({ runs: [{ ...posted(repo().commit, repo().commit), repository }], outcomes: [] }),
-				});
-				expect(response.status).toBe(503);
-				expect(Number(response.headers.get("Retry-After"))).toBe((hour + 1) * 3600 - Math.floor(now / 1000));
-			}
-			expect(
-				await env.DB.prepare("SELECT 1 FROM org_memberships WHERE github_id = 1 AND account_id = 355263551").first(),
-			).toBeNull();
-		},
-	);
+		const doubted = await upload("kixel-ai/elsewhere");
+		expect(doubted.status).toBe(503);
+		expect(doubted.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+		github.memberships.set("kixel-ai/alice", "none");
+		vi.setSystemTime(Date.now() + auth.ACCESS_RETRY + 1);
+		expect((await upload("kixel-ai/elsewhere")).status).toBe(404);
+	});
 
 	test("a quota refusal does not block an outcome for another readable repository", async () => {
 		const base = repo().commit;
@@ -2317,14 +2259,17 @@ describe("posted review rounds", () => {
 		await review([posted(head, base)]);
 		expect(await cards()).toEqual({ 1: head });
 
+		// Push access is read live on each upload, while the membership read stays cached.
 		repo().writers = new Set();
 		vi.setSystemTime(Date.now() + 60_000);
+		const listings = github.listings.get("alice");
 		const finding = { path: "widget-1.txt", start: 1, end: 1, severity: "medium", title: "Off by one" };
 		const run = posted(head, base, {
 			outcome: "findings open",
 			rounds: [seat({ round: 2, findings: [finding] })],
 		});
 		await review([run]);
+		expect(github.listings.get("alice")).toBe(listings);
 		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
 		expect(await cards()).toEqual({ 1: head });
 

@@ -1,6 +1,6 @@
 import type { Role } from "@kixel-ai/quest-core/core";
 import { Access, ELIGIBLE, holds } from "./access";
-import { ACCESS_AGE, current, type ReviewCheck, Unknown } from "./auth";
+import { ACCESS_AGE, current, Unknown } from "./auth";
 import { breakagesOf, type Fix } from "./caused";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
@@ -97,12 +97,7 @@ export interface Bearer {
  * account, so a token from before this site was internal serves its holder only while they belong to one. Throws
  * {@link Unknown} when that could not be confirmed, which is a 503 to retry, never a 401.
  */
-export async function bearer(
-	env: Env,
-	authorization: string | undefined,
-	now: number,
-	review?: ReviewCheck,
-): Promise<Bearer | null> {
+export async function bearer(env: Env, authorization: string | undefined, now: number): Promise<Bearer | null> {
 	const token = /^Bearer ([A-Za-z0-9_-]+)$/.exec(authorization ?? "")?.[1];
 	if (token === undefined) return null;
 	const row = await env.DB.prepare(
@@ -112,7 +107,7 @@ export async function bearer(
 		.bind(now, await sha256(token))
 		.first<{ id: number; github_id: number; label: string; members_at: number | null }>();
 	if (!row) return null;
-	await current(env, row.github_id, row.members_at, now, review);
+	await current(env, row.github_id, row.members_at, now);
 	const state = await env.DB.prepare(
 		`SELECT ${ELIGIBLE} AS eligible, (SELECT members_at FROM people WHERE github_id = ?1) AS members_at`,
 	)

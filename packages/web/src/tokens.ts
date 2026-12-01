@@ -4,7 +4,6 @@ import { seal, sha256, unseal } from "./crypto";
 import * as github from "./github";
 import { notify } from "./live";
 import * as members from "./members";
-import { Refused } from "./spend";
 
 /** Refresh a little before GitHub's expiry, so a token handed out is good for at least this long. */
 const REFRESH_MARGIN = 5 * 60 * 1000;
@@ -14,12 +13,6 @@ interface TokenRow {
 	access_expires_at: number | null;
 	refresh_token: string | null;
 	refresh_expires_at: number | null;
-}
-
-/** The accounts a review refresh confirmed, and the quota delays for the ones it could not ask. */
-export interface ReviewMembership {
-	answered: number[];
-	refused: { accountId: number; retryAfter: number }[];
 }
 
 /**
@@ -98,24 +91,18 @@ export class Tokens extends DurableObject<Env> {
 		});
 	}
 
-	/** Charges a review uploader for the refresh, returning any quota delays to that upload. */
-	reviewMembership(githubId: number, after: number, now: number): Promise<ReviewMembership | null> {
-		return this.#serial(() => this.#fresh(githubId, after, now, true));
-	}
-
-	async #fresh(githubId: number, after: number, now: number, review?: true): Promise<ReviewMembership | null> {
+	async #fresh(githubId: number, after: number, now: number): Promise<void> {
 		// Requests that found it stale together queue here; the first one's read serves the rest.
 		const state = await this.env.DB.prepare("SELECT members_at, members_retry_at FROM people WHERE github_id = ?")
 			.bind(githubId)
 			.first<{ members_at: number | null; members_retry_at: number | null }>();
-		if (state?.members_at != null && state.members_at > after) return null;
+		if (state?.members_at != null && state.members_at > after) return;
 		// A failed read is not asked again until its retry, whoever asks meanwhile.
-		if (state?.members_retry_at != null && state.members_retry_at > now) return null;
+		if (state?.members_retry_at != null && state.members_retry_at > now) return;
 		try {
-			return await this.#members(githubId, now, review);
+			await this.#members(githubId, now);
 		} catch (err) {
 			console.error("reading membership failed:", err);
-			return null;
 		}
 	}
 
@@ -130,7 +117,7 @@ export class Tokens extends DurableObject<Env> {
 		});
 	}
 
-	async #members(githubId: number, now: number, review?: true): Promise<ReviewMembership> {
+	async #members(githubId: number, now: number): Promise<void> {
 		const held = () =>
 			this.env.DB.prepare(
 				"SELECT json_group_array(json_array(account_id, role)) AS held FROM org_memberships WHERE github_id = ?",
@@ -138,34 +125,26 @@ export class Tokens extends DurableObject<Env> {
 				.bind(githubId)
 				.first<string>("held");
 		const before = await held();
-		let refreshed: ReviewMembership;
 		try {
 			const person = await this.env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
 				.bind(githubId)
 				.first<{ login: string }>();
 			if (!person) throw new Error(`person ${githubId} never signed in`);
-			const read = await members.lookup(this.env, { id: githubId, ...person }, now, review);
-			// Store the answers the uploader's budget could still pay for without starting an ordinary read's backoff.
-			const refused = read.failed.flatMap(({ accountId, error }) =>
-				error instanceof Refused ? [{ accountId, retryAfter: error.retryAfter }] : [],
-			);
-			const retryAt = refused.length === 0 ? now + ACCESS_RETRY : null;
+			const read = await members.lookup(this.env, { id: githubId, ...person }, now);
 			await this.env.DB.batch([
-				...members.record(this.env, githubId, read, now, retryAt),
-				...(read.failed.length > 0 ? lapse(this.env, githubId, now, retryAt !== null) : []),
+				...members.record(this.env, githubId, read, now, now + ACCESS_RETRY),
+				...(read.failed.length > 0 ? lapse(this.env, githubId, now) : []),
 			]);
-			if (read.failed.length > 0 && retryAt !== null)
+			if (read.failed.length > 0)
 				throw new AggregateError(
 					read.failed.map((f) => f.error),
 					`GitHub could not say about ${read.failed.length} allowed account(s)`,
 				);
-			refreshed = { answered: read.answered, refused };
 		} catch (err) {
 			await this.env.DB.batch(lapse(this.env, githubId, now));
 			throw err;
 		}
 		if ((await held()) !== before) await notify(this.env, [githubId]);
-		return refreshed;
 	}
 
 	/** The person's token, renewed when it is about to expire; never one being revoked, unless `revoked`. */
