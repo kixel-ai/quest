@@ -1955,7 +1955,7 @@ export function grokTurn(context: Context, session: string, prompt: string, flag
 }
 
 /**
- * xAI's Grok Build CLI, which reviews on level XXS only. Having no review command of its own, its review turn reads
+ * xAI's Grok Build CLI, which reviews on levels XXS and XS only. Having no review command of its own, its review turn reads
  * the review prompt alone, and the report turn resumes the session with the schema, as later rounds do. It runs on the
  * user's own login and Grok directory, whose hooks, rules, and MCP servers stay the user's own; none of a head's
  * configuration loads, nor the user's Claude Code or Cursor configuration. Its status check lists the models, which

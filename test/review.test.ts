@@ -59,7 +59,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
 		["XXS", 1, ["grok grok-4.7 medium", "codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
-		["XS", 1, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
+		["XS", 1, ["grok grok-4.7 high", "codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
 		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
 		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
 		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
@@ -106,8 +106,8 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
 	expect(seated("M", false, without("codex", "agy"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	// Grok leads XXS alone, falling through to Sol, then Opus.
-	expect(LEVELS.filter((level) => REVIEWS[level].models.some((e) => e.harness === "grok"))).toEqual(["XXS"]);
+	// Grok leads XXS and XS alone, falling through to Sol, then Opus.
+	expect(LEVELS.filter((level) => REVIEWS[level].models.some((e) => e.harness === "grok"))).toEqual(["XXS", "XS"]);
 	expect(seated("XXS", false, () => true)).toEqual(["grok-4.7"]);
 	expect(seated("XXS", false, without("grok"))).toEqual(["gpt-6.2-sol"]);
 	expect(seated("XXS", false, without("grok", "codex"))).toEqual(["claude-opus-5-5"]);
@@ -142,25 +142,25 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		return `${harness} ${model} ${effort}`;
 	};
 	expect(at("XXS", none)).toBe("grok grok-4.7 medium");
-	expect(at("XS", none)).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", none)).toBe("grok grok-4.7 high");
 	expect(at("S", none)).toBe("codex gpt-6.2-sol xhigh");
 	expect(at("L", none)).toBe("codex gpt-6.2-sol xhigh");
 	expect(at("XXL", none)).toBe("codex gpt-6.2-astra xhigh");
 
 	// The writer's own model may review: Opus's and Sol's work keep each level's first entry.
 	const byOpus = authored({}, "claude-opus-5-5");
-	expect(at("XS", byOpus)).toBe("codex gpt-6.2-sol high");
-	expect(at("XS", authored({}, "gpt-6.2-sol"))).toBe("codex gpt-6.2-sol high");
+	expect(at("S", byOpus)).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("S", authored({}, "gpt-6.2-sol"))).toBe("codex gpt-6.2-sol xhigh");
 	expect(byOpus({ harness: "claude", model: "claude-opus-5-5", effort: "high" })).toBe(false);
 	// An unknown latest writer avoids nothing.
 	expect(at("M", authored({}, "unknown"))).toBe("codex gpt-6.2-sol xhigh");
 	expect(pickReviewer("M", { harness: "claude" }, byOpus).picked.model).toBe("claude-opus-5-5");
-	expect(at("XS", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol high");
-	expect(at("XS", authored({ exclude: ["gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
+	expect(at("S", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("S", authored({ exclude: ["gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 high");
 	// A provider-qualified spelling of a listed model is that model, whether a record or --exclude-model names it.
-	expect(at("XS", authored({ exclude: ["openai/gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
+	expect(at("S", authored({ exclude: ["openai/gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 high");
 	// Sol reviews what any model wrote; only Sonnet is too weak for another's work.
-	expect(at("XS", authored({}, "anthropic/claude-fable-5-2"))).toBe("codex gpt-6.2-sol high");
+	expect(at("S", authored({}, "anthropic/claude-fable-5-2"))).toBe("codex gpt-6.2-sol xhigh");
 	expect(weaker("gpt-6.2-sol", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.

@@ -101,7 +101,7 @@ and one up for a stall, at most `XXL`; `XXS` and `XXL` only come from those
 steps. A stall after that step, or any stall at `XXL`, hands the PR back to
 the maintainer with `/quest-advice` offered, until the level-escalation A/B
 shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
-higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS`), Neon
+higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS` and `XS`), Neon
 then Fable advice, and Claude writing; every ladder's fallbacks are a plain
 priority order, with models from a vendor the level already seats last on the
 list rather than behind a condition. Each ladder fills
@@ -110,7 +110,7 @@ outage only when fewer can run than the level has seats, except that a
 writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR
 from a hash only to give the other models samples, and readouts attribute each result to the model and effort that ran, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Grok
 `grok-4.7` `medium`, then Sol `medium`, then Opus `medium` (Grok's small
-yearly allowance falling through to Sol at its usage limit); `XS` Sol `high`, then Opus `medium`; `S` Sol
+yearly allowance falling through to Sol at its usage limit); `XS` Grok `high`, then Sol `high`, then Opus `medium`; `S` Sol
 `xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
 `medium`; `L` Sol `xhigh` + Opus `high`, then Neon `high`; `XL` Astra `high` +
 Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
@@ -121,9 +121,11 @@ Fable, then Astra (landed in `packages/cli/src/models.ts`); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
 it ([kixel-ai/quest#1012](https://github.com/kixel-ai/quest/pull/1012)) (rejected: the 0–6 rung
 numbering; stepping up on every stall until `XXL`; fallbacks gated on which
-vendors are missing; Grok at `XS` or as an `XS` writer; waiting on usage limits
+vendors are missing; Grok as an `XS` writer; waiting on usage limits
 for reviews, advice, and audits; Sol-first or Claude-only writers; a
-separate `ADVICE.md` config; a skip-arm wire field).
+separate `ADVICE.md` config; a skip-arm wire field). Amended 2026-11-30
+(maintainer): ✅ Grok also leads `XS` reviews, at Sol's `high`, to spend more of
+its allowance, replacing the rejection of Grok at `XS`.
 
 The maintainer settled the workspace layout and internal deployment on 2026-11-29.
 The CLI, protocol and GitHub reader, and Worker live in `packages/cli`,

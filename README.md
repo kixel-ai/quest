@@ -2104,15 +2104,15 @@ left to right from its models that can run, the same for every repository:
 | Level | `(size, risk)` | Seats | Models | Fallbacks, in order |
 |---|---|---|---|---|
 | `XXS` | `XS low` | 1 | Grok Build `grok-4.7` medium | Codex `gpt-6.2-sol` medium, then Claude Code `claude-opus-5-5` medium |
-| `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
+| `XS` | `XS medium`, `S low` | 1 | Grok Build `grok-4.7` high | Codex `gpt-6.2-sol` high, then Claude Code `claude-opus-5-5` medium |
 | `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
 | `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | agy `gemini-4-neon` medium |
 | `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | agy `gemini-4-neon` high |
 | `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` high + agy `gemini-4-neon` medium | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-fable-5-2` medium |
 | `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-fable-5-2` high + agy `gemini-4-neon` high | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-opus-5-5` xhigh |
 
-Grok runs only on `XXS`, at Sol's effort, since the maintainer's Grok plan
-holds a small allowance. Neon and Fable run at the same effort and Codex one step above them, so Fable
+Grok runs only on `XXS` and `XS`, at Sol's effort, since the maintainer's Grok plan
+holds a small allowance that falls through to Sol once spent. Neon and Fable run at the same effort and Codex one step above them, so Fable
 medium matches Astra high. A level fills its seats left to right from the
 models that can run, a plain priority order with a vendor's second model last:
 at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of

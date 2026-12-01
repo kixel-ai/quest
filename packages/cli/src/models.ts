@@ -98,14 +98,14 @@ export interface Ladder {
 }
 
 /**
- * The review ladder. Codex reviews first, but on XXS, where Grok runs ahead of Sol at Sol's effort and only there,
- * since the maintainer's Grok plan holds a small allowance. Neon and Fable run at the same effort and Codex one step
+ * The review ladder. Codex reviews first, but on XXS and XS, where Grok runs ahead of Sol at Sol's effort and only
+ * there, since the maintainer's Grok plan holds a small allowance that falls through to Sol once spent. Neon and Fable run at the same effort and Codex one step
  * above them, so Fable medium matches Astra high, and neither runs at low. M and L seat Neon only in place of Sol or
  * Opus; XL and XXL seat all three vendors, with a second Codex and a second Claude model last.
  */
 export const REVIEWS: Record<Level, Ladder> = {
 	XXS: { seats: 1, models: [grok("medium"), sol("medium"), opus("medium")] },
-	XS: { seats: 1, models: [sol("high"), opus("medium")] },
+	XS: { seats: 1, models: [grok("high"), sol("high"), opus("medium")] },
 	S: { seats: 1, models: [sol("xhigh"), opus("high")] },
 	M: { seats: 2, models: [sol("xhigh"), opus("medium"), neon("medium")] },
 	L: { seats: 2, models: [sol("xhigh"), opus("high"), neon("high")] },

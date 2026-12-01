@@ -327,10 +327,10 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 		expect(flagged.stderr).toBe(OVERRIDDEN);
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ medium\n/);
 
-		// The writer's own model may review it: Sol reviews Sol's work (S low = level XS: Sol high).
-		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.2-sol, high effort");
+		// The writer's own model may review it: Sol reviews Sol's work (M low = level S: Sol xhigh).
+		pull.body = body("- Size: M", "- Implementer: Codex, gpt-6.2-sol, high effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
-			"reviewer codex gpt-6.2-sol high\n",
+			"reviewer codex gpt-6.2-sol xhigh\n",
 		);
 		// A latest implementer whose model is unknown avoids nothing (M low = level S: Sol xhigh).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
