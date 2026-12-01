@@ -30,8 +30,8 @@ import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
 import { git } from "./git";
-import { githubRepository } from "./github";
-import { readStarted, saveStarted } from "./routing";
+import { readRemote, remoteRepository } from "./github";
+import { saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -382,11 +382,18 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			// Claude Code loads its own rule files; Codex loads none.
 			const rules = discoverRules(root, deps.env, { native: deps.codex === true });
 			const context = startContext(`${CONTEXT}${note}`, rules);
-			// The session's rules still load when where it started cannot be kept; the person is told instead.
+			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
+			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
+			const id =
+				event === "SubagentStart"
+					? value.agent_id
+					: value.source === "resume" || value.source === "compact"
+						? undefined
+						: value.session_id;
 			let kept: string | null = null;
-			if (event === "SessionStart" && typeof value.session_id === "string")
+			if (typeof id === "string" && typeof value.transcript_path === "string")
 				try {
-					keepStart(root, deps.codex === true ? "codex" : "claude", value.session_id, deps.env);
+					keepStart(root, deps.codex === true ? "codex" : "claude", id, value.transcript_path, deps.env);
 				} catch (error) {
 					kept = `quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`;
 				}
@@ -503,30 +510,23 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 }
 
 /**
- * Keep the checkout's GitHub repositories, as token-max resolves them from its remotes, and its branch for the
- * session, so its record still names them once the checkout is deleted. A checkout with no GitHub remote has no PR
- * for a record to name, so nothing is kept. Only the first start is kept: a resumed, cleared, or compacted session
- * starts again, possibly in another checkout, and its record names where it began.
+ * Keep the GitHub repositories the checkout's origin fetches from and pushes to, as Quest resolves them, and its
+ * branch for the session, so its record still names them once the checkout is deleted, for as long as its transcript
+ * stays. A checkout whose origin is not on GitHub has no PR for a record to name, so nothing is kept.
  */
-function keepStart(root: string, harness: string, session: string, env: NodeJS.ProcessEnv): void {
-	if (readStarted(env, harness, session) !== null) return;
-	const urls = git(root, ["config", "-z", "--get-regexp", "^remote\\..*\\.url$"])
-		.split("\0")
-		.flatMap((entry) => {
-			const at = entry.indexOf("\n");
-			return at < 0 ? [] : [entry.slice(at + 1)];
-		});
+function keepStart(root: string, harness: string, session: string, transcript: string, env: NodeJS.ProcessEnv): void {
+	const origin = readRemote(root, "origin");
+	if (origin === null) return;
 	const repositories = [
 		...new Set(
-			urls.flatMap((url) => {
-				const named = githubRepository(url);
-				return named ? [`${named.owner}/${named.repo}`.toLowerCase()] : [];
-			}),
+			[remoteRepository(origin).repository, remoteRepository(origin, true).repository].flatMap((named) =>
+				named ? [`${named.owner}/${named.repo}`.toLowerCase()] : [],
+			),
 		),
 	];
 	if (repositories.length === 0) return;
 	const branch = git(root, ["branch", "--show-current"]);
-	saveStarted(env, harness, session, { repositories, branch: branch === "" ? null : branch });
+	saveStarted(env, harness, session, { repositories, branch: branch === "" ? null : branch, transcript });
 }
 
 /** Points to the rules a start hook's context had no room to name. */

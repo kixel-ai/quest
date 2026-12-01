@@ -343,6 +343,31 @@ export type StartedOf = (harness: string, session: string) => Started | null;
 const startOf = (session: Session, started: StartedOf | undefined): Started | null =>
 	session.host === null && session.id !== null ? (started?.(session.harness, session.id) ?? null) : null;
 
+/**
+ * The start `read` gives each of this host's `sessions`, read once, with each repository named as `current` says it
+ * is now, as {@link currentNames} names token-max's.
+ */
+export async function currentStarts(
+	current: (name: string) => Promise<string>,
+	sessions: Session[],
+	read: StartedOf,
+): Promise<StartedOf> {
+	const id = (harness: string, session: string) => `${harness}\0${session}`;
+	const starts = new Map<string, Started>();
+	for (const session of sessions) {
+		if (session.host !== null || session.id === null || starts.has(id(session.harness, session.id))) continue;
+		const start = read(session.harness, session.id);
+		if (start === null) continue;
+		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
+		starts.set(id(session.harness, session.id), { ...start, repositories });
+	}
+	return (harness, session) => starts.get(id(harness, session)) ?? null;
+}
+
+/** The repositories `session`'s own start or token-max names for it, without another session's in its folder. */
+export const ownRepositories = (session: Session, started?: StartedOf): string[] | null =>
+	startOf(session, started)?.repositories ?? (session.repositories?.length ? session.repositories : null);
+
 /** The install hint printed when token-max is missing. */
 export const TOKEN_MAX_MISSING =
 	"token-max is not installed, so no session tokens or cost are reported; install it with `cargo install --locked token-max`";
@@ -930,8 +955,7 @@ const zero = (): Tokens => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, 
  * repository's. The start comes first, since a later checkout at the same path may be another repository's.
  */
 export function owners(sessions: Session[], started?: StartedOf): (session: Session) => string[] | null {
-	const own = (session: Session) =>
-		startOf(session, started)?.repositories ?? (session.repositories?.length ? session.repositories : null);
+	const own = (session: Session) => ownRepositories(session, started);
 	const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
 	const known = new Map<string, Set<string>>();
 	for (const session of sessions) {
@@ -1014,9 +1038,10 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 	const pin = pinOf(session, pins);
 	const pinned: Reached[] =
 		pin && pin.pull === null ? [{ name: pin.branch, first: session.start, repositories: [pin.origin] }] : [];
+	// A kept start names repositories, so `known` is null only for a session with none.
+	if (known === null) return pinned;
 	const began: Reached[] =
 		start?.branch == null ? [] : [{ name: start.branch, first: session.start, repositories: start.repositories }];
-	if (known === null) return [...pinned, ...began];
 	const seen = [...session.branches].sort((a, b) => b.last - a.last);
 	return [...pinned, ...seen.map((b) => ({ name: b.name, first: b.first, repositories: known })), ...began];
 }
@@ -1737,7 +1762,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
 	const readCulprit = culpritReader(client, repository, all);
 	const read = deps.sessions(new Date(since), options.ssh ?? []);
-	const exported = read === null ? null : await currentNames(currentNamer(client), read);
+	const current = currentNamer(client);
+	const exported = read === null ? null : await currentNames(current, read);
 	const { kept, dropped } = fold(exported ?? []);
 	let unattributed: Usage["unattributed"] = null;
 	let incomplete: Session[] = [];
@@ -1745,6 +1771,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let decisions: DecisionRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
+		const started = deps.started ? await currentStarts(current, exported, deps.started) : undefined;
 		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
 		const advised = savedAdvice(top, key(up.github.head), since);
 		const sessions = [...kept, ...advised.sessions];
@@ -1759,7 +1786,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			calls: deps.calls(since),
 			since,
 			routing: deps.routing,
-			started: deps.started,
+			started,
 		});
 		const attributed: Session[] = [];
 		const left: Session[] = [];
@@ -1777,7 +1804,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
 		// as the sender sends them.
-		const known = owners(exported, deps.started);
+		const known = owners(exported, started);
 		const planned = narrowed
 			? []
 			: left.filter((session) => session.host === null && (known(session) ?? []).includes(key(repository)));
@@ -1794,7 +1821,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						calls: [],
 						emit: new Set(planned),
 						since,
-						started: deps.started,
+						started,
 					});
 		decisions = decisionRows(
 			await reportedDecisions({

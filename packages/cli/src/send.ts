@@ -55,6 +55,8 @@ import {
 	heading,
 	key,
 	readPull,
+	currentStarts,
+	ownRepositories,
 	owners,
 	sessionRecords,
 	unheaded,
@@ -689,17 +691,19 @@ async function sendTo(
 				),
 			);
 			const repositories = new Set([here, key(repository)]);
-			const started = (harness: string, session: string) => readStarted(deps.env, harness, session);
+			const started = await currentStarts(current, exported, (harness, session) =>
+				readStarted(deps.env, harness, session),
+			);
 			const known = owners(exported, started);
 			// A sub-agent stops without the stop hook naming it, so each queued session brings its own, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
 			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
 			// must be this group's.
 			const routed = async (s: Session): Promise<boolean> => {
-				const names = known(s);
-				// Repositories known for it that are none of this group's, as for a deleted nested clone of
-				// another, rule it out whatever checkout now holds its folder.
-				if (names !== null && !names.some((r) => repositories.has(r))) return false;
+				// Repositories its own start or token-max names that are none of this group's, as for a deleted nested
+				// clone of another, rule it out whatever checkout now holds its folder.
+				const own = ownRepositories(s, started);
+				if (own !== null && !own.some((r) => repositories.has(r))) return false;
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;
@@ -708,6 +712,7 @@ async function sendTo(
 					const named = remote === null ? null : remoteRepository(remote).repository;
 					return named !== null && (await current(key(named))) === here;
 				}
+				const names = known(s);
 				return names !== null && names.every((r) => repositories.has(r));
 			};
 			for (let grew = true; grew;) {

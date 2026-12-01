@@ -1,8 +1,18 @@
 // What `quest` keeps of each session on this host for the record sender: one file per session of each kind. Its routing
 // is written by `quest agent start` once the session's ID is known and by `quest review` as it queues a seat; where it
-// started, by the session-start hook.
+// started, by the session-start and subagent-start hooks.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +26,14 @@ export interface Started {
 	repositories: string[];
 	branch: string | null;
 }
+
+/** A start as kept, with the transcript whose existence keeps it. */
+export interface KeptStart extends Started {
+	transcript: string;
+}
+
+/** How often a new start sweeps the starts whose transcripts are gone. */
+const SWEEP = 24 * 3_600_000;
 
 type Kind = "routing" | "started";
 
@@ -76,31 +94,74 @@ export function readRouting(env: NodeJS.ProcessEnv, harness: string, session: st
 	return value === null ? null : parseRouting(value);
 }
 
-/** Keep where the session started, replacing any earlier start, and drop every session's older than {@link ROUTING_AGE}. */
+/**
+ * Keep where the session started, replacing any earlier start. At most daily, drops each start whose transcript is
+ * gone, since `quest usage` can report a session only while its transcript remains, and one it cannot parse.
+ */
 export function saveStarted(
 	env: NodeJS.ProcessEnv,
 	harness: string,
 	session: string,
-	started: Started,
+	started: KeptStart,
 	now = Date.now(),
 ): void {
-	save(env, "started", harness, session, parseStarted(started), now);
+	const value = parseStarted(started);
+	if (value === null) throw new Error(`malformed session start: ${JSON.stringify(started)}`);
+	const dir = directory(env, "started");
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const marker = join(dir, ".swept");
+	let swept = 0;
+	try {
+		swept = statSync(marker).mtimeMs;
+	} catch {
+		// Never swept.
+	}
+	if (now - swept > SWEEP) {
+		writeFileSync(marker, "");
+		utimesSync(marker, now / 1000, now / 1000);
+		for (const name of readdirSync(dir)) {
+			if (!name.endsWith(".json")) continue;
+			const each = join(dir, name);
+			try {
+				const kept = parseStarted(JSON.parse(readFileSync(each, "utf8")));
+				if (kept === null || !existsSync(kept.transcript)) rmSync(each, { force: true });
+			} catch {
+				// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
+				rmSync(each, { force: true });
+			}
+		}
+	}
+	const file = path(env, "started", harness, session);
+	writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
+	renameSync(`${file}.new`, file);
 }
 
-/** Where the session started, or null when no start hook kept it, as for one that started before Quest's hooks. */
+/**
+ * Where the session started, or null when no start hook kept it, as for one that started before Quest's hooks. A
+ * start it cannot parse is null too, since a start only stands in for what token-max cannot resolve.
+ */
 export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: string): Started | null {
-	const value = read(env, "started", harness, session);
-	return value === null ? null : parseStarted(value);
+	let value: unknown;
+	try {
+		value = read(env, "started", harness, session);
+	} catch (error) {
+		if (error instanceof SyntaxError) return null;
+		throw error;
+	}
+	const kept = parseStarted(value);
+	return kept === null ? null : { repositories: kept.repositories, branch: kept.branch };
 }
 
-function parseStarted(value: unknown): Started {
-	const { repositories, branch } = (value ?? {}) as Partial<Started>;
+function parseStarted(value: unknown): KeptStart | null {
+	const { repositories, branch, transcript } = (value ?? {}) as Partial<KeptStart>;
 	if (
 		!Array.isArray(repositories) ||
 		repositories.length === 0 ||
 		!repositories.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r) && r === r.toLowerCase()) ||
-		(branch !== null && (typeof branch !== "string" || branch === ""))
+		(branch !== null && (typeof branch !== "string" || branch === "")) ||
+		typeof transcript !== "string" ||
+		transcript === ""
 	)
-		throw new Error(`malformed session start: ${JSON.stringify(value)}`);
-	return { repositories, branch };
+		return null;
+	return { repositories, branch, transcript };
 }

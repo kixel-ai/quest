@@ -1,7 +1,7 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -32,7 +32,7 @@ import { readCalls } from "../packages/cli/src/calls";
 import { logDirectory } from "../packages/cli/src/waits";
 import { initRepository, run, tempDir } from "./fixture";
 import { git } from "../packages/cli/src/git";
-import { readStarted } from "../packages/cli/src/routing";
+import { readStarted, saveStarted } from "../packages/cli/src/routing";
 
 const ours = { type: "command", command: HOOK_COMMAND };
 const codexOurs = { type: "command", command: CODEX_HOOK_COMMAND };
@@ -249,43 +249,68 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	});
 });
 
-test("SessionStart keeps the checkout's GitHub repositories and branch for the session's first start", () => {
+test("a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays", () => {
 	const env = { XDG_STATE_HOME: tempDir() };
 	const root = initRepository();
 	writeFileSync(join(root, "AGENTS.md"), `# Agents\n\n${REFERENCE_LINE}\n`);
 	init(root);
-	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/Acme/Proj.git"]);
-	execFileSync("git", ["-C", root, "remote", "add", "upstream", "git@github.com:up/proj.git"]);
-	execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://gitlab.com/acme/proj.git"]);
+	const transcript = join(tempDir(), "s.jsonl");
+	writeFileSync(transcript, "");
+	// Origin fetches from the upstream and pushes to a fork, which heads the PR; another remote is no PR's.
+	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/Up/Proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "set-url", "--push", "origin", "git@github.com:me/proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://github.com/acme/mirror.git"]);
 	execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "base"]);
 	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
-	const start = (session_id: string, source: string, deps: Parameters<typeof hook>[1] = { env }) =>
-		JSON.parse(hook({ hook_event_name: "SessionStart", cwd: root, session_id, source }, deps));
-	expect(start("s1", "startup")).toEqual({
+	const start = (input: object, deps: Parameters<typeof hook>[1] = { env }) =>
+		JSON.parse(hook({ hook_event_name: "SessionStart", cwd: root, transcript_path: transcript, ...input }, deps));
+	expect(start({ session_id: "s1", source: "startup" })).toEqual({
 		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
 	});
-	const first = { repositories: ["acme/proj", "up/proj"], branch: "quest/m0/a" };
+	const first = { repositories: ["up/proj", "me/proj"], branch: "quest/m0/a" };
 	expect(readStarted(env, "claude", "s1")).toEqual(first);
-	// A resume, clear, or compaction on another branch keeps the first start; a subagent keeps none of its own.
+	// A resumed or compacted session began before, maybe elsewhere, so it keeps nothing new.
 	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "other"]);
-	start("s1", "resume");
-	hook({ hook_event_name: "SubagentStart", cwd: root, session_id: "s1", agent_id: "a1" }, { env });
-	expect(readStarted(env, "claude", "s1")).toEqual(first);
-	// Codex names no harness in its input, so its flag does; a detached checkout started on no branch.
+	for (const source of ["resume", "compact"]) start({ session_id: "s1", source });
+	start({ session_id: "s0", source: "resume" });
+	expect([readStarted(env, "claude", "s1"), readStarted(env, "claude", "s0")]).toEqual([first, null]);
+	// A Claude Code subagent keeps its own, under its agent ID, as token-max names its session.
+	hook(
+		{ hook_event_name: "SubagentStart", cwd: root, session_id: "s1", agent_id: "a1", transcript_path: transcript },
+		{ env },
+	);
+	expect(readStarted(env, "claude", "a1")).toEqual({ ...first, branch: "other" });
+	// Codex names no harness in its input, so its flag does; a detached checkout started on no branch. A URL rewrite
+	// reads as Quest reads it.
 	execFileSync("git", ["-C", root, "checkout", "-q", "--detach"]);
-	start("t1", "startup", { env, codex: true });
-	expect(readStarted(env, "codex", "t1")).toEqual({ repositories: ["acme/proj", "up/proj"], branch: null });
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "gh:acme/proj"]);
+	execFileSync("git", ["-C", root, "config", "--unset", "remote.origin.pushurl"]);
+	execFileSync("git", ["-C", root, "config", "url.https://github.com/.insteadOf", "gh:"]);
+	start({ session_id: "t1", source: "startup" }, { env, codex: true });
+	expect(readStarted(env, "codex", "t1")).toEqual({ repositories: ["acme/proj"], branch: null });
 	expect(readStarted(env, "claude", "t1")).toBeNull();
-	// A checkout with no GitHub remote has no PR for a record to name.
-	for (const name of ["origin", "upstream"]) execFileSync("git", ["-C", root, "remote", "remove", name]);
-	start("s2", "startup");
-	expect(readStarted(env, "claude", "s2")).toBeNull();
+	// An origin off GitHub has no PR for a record to name; an ephemeral session keeps no transcript to report.
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://gitlab.com/acme/proj.git"]);
+	start({ session_id: "s2", source: "startup" });
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/acme/proj.git"]);
+	start({ session_id: "s3", source: "startup", transcript_path: null });
+	expect([readStarted(env, "claude", "s2"), readStarted(env, "claude", "s3")]).toEqual([null, null]);
+	// A day later, a new start drops each whose transcript is gone, and an unreadable one reads as none.
+	const later = join(tempDir(), "later.jsonl");
+	writeFileSync(later, "");
+	rmSync(transcript);
+	const dir = join(env.XDG_STATE_HOME, "quest", "started");
+	const day = Date.now() + 25 * 3_600_000;
+	saveStarted(env, "claude", "s4", { repositories: ["acme/proj"], branch: null, transcript: later }, day);
+	expect(readStarted(env, "claude", "s1")).toBeNull();
+	expect(readStarted(env, "claude", "s4")).toEqual({ repositories: ["acme/proj"], branch: null });
+	for (const name of readdirSync(dir)) if (name.endsWith(".json")) writeFileSync(join(dir, name), "{");
+	expect(readStarted(env, "claude", "s4")).toBeNull();
 	// A start that cannot be kept still loads the rules, and tells the person.
-	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/acme/proj.git"]);
 	const unwritable = { XDG_STATE_HOME: tempDir() };
 	mkdirSync(join(unwritable.XDG_STATE_HOME, "quest"));
 	writeFileSync(join(unwritable.XDG_STATE_HOME, "quest", "started"), "");
-	expect(start("s3", "startup", { env: unwritable })).toEqual({
+	expect(start({ session_id: "s5", source: "startup", transcript_path: later }, { env: unwritable })).toEqual({
 		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
 		systemMessage: expect.stringContaining("quest: cannot keep where this session started"),
 	});

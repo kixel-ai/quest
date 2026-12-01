@@ -26,7 +26,7 @@ import {
 	sendPass,
 	writeFailure,
 } from "../packages/cli/src/send";
-import { saveRouting } from "../packages/cli/src/routing";
+import { saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
@@ -875,11 +875,15 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 	queue(stopped(root), env);
 	const other = checkout();
 	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/fork.git"]);
+	const borrowed = checkout();
 	const sessions = [
 		session("s1", "quest/m0/a"),
 		// Live checkouts: this one, another of the same origin, and another origin's.
 		session("here", "quest/m0/a", { parent: "s1", cwd: root }),
 		session("twin", "quest/m0/a", { parent: "s1", cwd: checkout() }),
+		// A live checkout that token-max resolved nothing for, whose folder another repository's session used.
+		session("borrowed", "quest/m0/a", { parent: "s1", cwd: borrowed, repositories: null }),
+		session("stranger", "main", { cwd: borrowed, repositories: ["acme/other"] }),
 		// A deleted folder routes by the checkout still holding its nearest existing parent.
 		session("hereGone", "quest/m0/a", { parent: "s1", cwd: join(root, "deleted", "sub") }),
 		// A deleted nested clone of another repository, inside this checkout.
@@ -900,6 +904,7 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 		"s1",
 		"here",
 		"twin",
+		"borrowed",
 		"hereGone",
 		"gone",
 	]);
@@ -1284,8 +1289,19 @@ test("a session whose checkout is deleted names the repository and PR it started
 	const env = home();
 	const root = checkout();
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
-	for (const id of ["s1", "s2"])
-		hook({ hook_event_name: "SessionStart", cwd: root, session_id: id, source: "startup" }, { env });
+	// s2's start names the repository's former name, which GitHub now serves as acme/proj.
+	saveStarted(env, "claude", "s2", { repositories: ["old/proj"], branch: "fix/y", transcript: transcript() });
+	for (const id of ["s1"])
+		hook(
+			{
+				hook_event_name: "SessionStart",
+				cwd: root,
+				session_id: id,
+				source: "startup",
+				transcript_path: transcript(),
+			},
+			{ env },
+		);
 	for (const id of ["s1", "s2", "s3"]) queue({ ...stopped(root), session: id }, env);
 	rmSync(root, { recursive: true });
 	// token-max resolves no repository for a deleted checkout.
