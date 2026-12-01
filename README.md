@@ -2889,9 +2889,9 @@ agent on macOS running `quest records sender` with the current `PATH`, and
 removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
-A session `quest agent start --size` or a `quest review` seat routed is sent
-with its `routing`, as [Headless agents](#headless-agents) describes; any other
-session's is `null`. Once an hour has passed since its last answered heartbeat,
+A session whose routing was saved by `quest records route`,
+`quest agent start --size`, or `quest review` is sent with its `routing`.
+Other sessions carry `null`. Once an hour has passed since its last answered heartbeat,
 the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
 session whose stop it queued for a repository Kixel Quest serves since then,
 whether or not its record has reached the store yet, so a host that stopped
@@ -3025,6 +3025,18 @@ Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
 can set the entry's provider, model, and effort, else as native subagents on
 the same harness, else through `quest agent`.
+
+For each new delegated or native start, iterate, or review session, the
+coordinator puts a filled-in command like this first in the brief. The child
+runs it as a standalone command before working:
+
+```sh
+quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh --passed claude/claude-opus-5-5/high=logged-out
+```
+
+The command records routing for the child session identified by the harness.
+Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
+`--arm` and `--cohort`.
 
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own

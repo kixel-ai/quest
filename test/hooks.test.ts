@@ -264,6 +264,28 @@ function sampled(usage = 5_000) {
 	return { env, sample, lines: () => readCalls(Date.parse("2026-11-15T00:00:00Z"), env) };
 }
 
+test("Claude's Bash hook supplies the native child's session ID only for its routing command", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const command = "quest records route --size M --harness claude --model claude-opus-5-5 --effort high";
+	const call = {
+		hook_event_name: "PreToolUse",
+		cwd,
+		session_id: "parent",
+		tool_use_id: "t1",
+		tool_name: "Bash",
+		tool_input: { command, description: "Record routing" },
+	};
+	expect(hook(call, deps)).toBe("");
+	expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records sender" } }, deps)).toBe("");
+	expect(JSON.parse(hook({ ...call, agent_id: "child" }, deps))).toEqual({
+		hookSpecificOutput: {
+			hookEventName: "PreToolUse",
+			updatedInput: { ...call.tool_input, command: `CLAUDE_CODE_SESSION_ID='child' ${command}` },
+		},
+	});
+});
+
 test("PreToolUse denies a call that breaks a checked rule, only where the repository uses Quest", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();

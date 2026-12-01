@@ -104,6 +104,7 @@ Abandon unneeded quests with `quest rm` (fix reported mentions, explain why in t
 - Control (without stopping running agents): `"status"` (compact list of active agents, targets, state, elapsed time).
 - When all subagents finish, clean up worktrees and merged PR branches you created (`quest worktree status` / `remove`), settle or archive finished child threads when supported, and leave current, dirty, or refused checkouts untouched (list what remains in the summary).
 - **Models & delegation**: run entries from `quest`'s ranked lists (unless repo `AGENTS.md` overrides) through async worktree delegation (`delegate_task` with `isolation: "worktree"`) when it can set the entry's provider, model, and effort, else native subagents, else `quest agent` (see `quest agent --help`). Size `/quest-iterate` by remaining work and keep the PR's original writer (preserving any running A/B arm and cohort, or using `quest models <size> --writer <model>`, falling back only if `unknown` or retired), waiting out usage limits so one model writes the PR. Tell delegated/headless agents they cannot prompt; stop only workers you started (never `--all`).
+- For a new delegated or native start, iterate, or review session, put its filled-in `quest records route` command first in the brief. Have the child run it as a standalone shell call.
 
 ## Contributors
 

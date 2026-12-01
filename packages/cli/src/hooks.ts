@@ -428,8 +428,15 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					...(freshPacks.length > 0 ? [contextPacks(freshPacks)] : []),
 					...(freshRules.length > 0 ? [ruleBodies(freshRules)] : []),
 				].join("\n");
-				if (context === "") return "";
-				return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
+				const updatedInput = deps.codex ? undefined : subagentRoute(value);
+				if (context === "" && updatedInput === undefined) return "";
+				return JSON.stringify({
+					hookSpecificOutput: {
+						hookEventName: event,
+						...(context && { additionalContext: context }),
+						updatedInput,
+					},
+				});
 			}
 			const reason = rules.join("\n");
 			return JSON.stringify({
@@ -486,6 +493,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
 	}
+}
+
+/** Claude Bash inherits its parent's session ID. Set the child's ID only for the brief's routing command. */
+function subagentRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+	const input = value.tool_input;
+	const command = input?.command;
+	const agent = value.agent_id;
+	if (value.tool_name !== "Bash" || !agent || typeof command !== "string") return undefined;
+	if (!/^quest[ \t]+records[ \t]+route(?:\s|$)/.test(command.trimStart())) return undefined;
+	const quoted = `'${agent.replaceAll("'", "'\\''")}'`;
+	return { ...input, command: `CLAUDE_CODE_SESSION_ID=${quoted} ${command.trimStart()}` };
 }
 
 /** Points to the rules a start hook's context had no room to name. */

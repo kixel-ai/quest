@@ -1,17 +1,16 @@
-// Where `quest` keeps what it routed each session it started for, as the record sender reads it: one file per
-// session, written by `quest agent start` once the session's ID is known and by `quest review` as it queues a seat.
+// One file per routed session, written by the delegated session itself, `quest agent start`, or `quest review`.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { type Routing, parseRouting } from "@kixel-ai/quest-core/core";
+import { InputError, type Routing, parseRouting } from "@kixel-ai/quest-core/core";
+import { logDirectory } from "./waits";
+import { writeObject } from "./user-config";
 
 /** How long a session's routing is kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
 
-const directory = (env: NodeJS.ProcessEnv) =>
-	join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "quest", "routing");
+const directory = (env: NodeJS.ProcessEnv) => logDirectory("routing", env);
 
 const path = (env: NodeJS.ProcessEnv, harness: string, session: string) =>
 	join(directory(env), `${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`);
@@ -25,7 +24,11 @@ export function saveRouting(
 	now = Date.now(),
 ): void {
 	// Checked here, so a routing the sender would refuse fails the command that made it, not a later upload.
-	parseRouting(routing);
+	try {
+		parseRouting(routing);
+	} catch (error) {
+		throw new InputError((error as Error).message);
+	}
 	const dir = directory(env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	for (const name of readdirSync(dir)) {
@@ -36,9 +39,7 @@ export function saveRouting(
 			// Removed meanwhile by another writer's sweep.
 		}
 	}
-	const file = path(env, harness, session);
-	writeFileSync(`${file}.new`, JSON.stringify(routing), { mode: 0o600 });
-	renameSync(`${file}.new`, file);
+	writeObject(path(env, harness, session), routing);
 }
 
 /** The routing kept for the session, or null when `quest` kept none, as for a session a person opened. */

@@ -39,7 +39,9 @@ import {
 	HOST,
 	type Host,
 	InputError,
+	PASSED_REASONS,
 	Refusal,
+	type Routing,
 	TASK_TIERS,
 	type TaskTier,
 } from "@kixel-ai/quest-core/core";
@@ -126,10 +128,11 @@ import {
 } from "./hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
-import { logWait, pullWaitKind, readWaits } from "./waits";
+import { envSessions, logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
+import { saveRouting } from "./routing";
 import { installSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -1885,6 +1888,55 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
 	recordsCommand
+		.command("route")
+		.summary("Record the current agent session's routing")
+		.description(
+			"Run the briefed command before starting work in a delegated session. The harness names the session in " +
+				"its environment; the record sender reads its routing from this host. Give --arm and --cohort together " +
+				"when the session runs a writer A/B arm. Repeat --passed in rank order, using these reasons: " +
+				PASSED_REASONS.join(", ") +
+				". Use missing when no supported dispatch path can run the entry.",
+		)
+		.addOption(
+			new Option("--size <size>", "Size or review level that ranked the entry")
+				.choices(LEVELS)
+				.makeOptionMandatory(),
+		)
+		.addOption(
+			new Option("--harness <name>", "Harness running this session").choices(HARNESSES).makeOptionMandatory(),
+		)
+		.requiredOption("--model <model>", "Model of the selected entry", nonEmpty)
+		.requiredOption("--effort <effort>", "Reasoning effort of the selected entry", effortLevel)
+		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))
+		.option("--cohort <cohort>", "Writer A/B cohort", nonEmpty)
+		.option("--passed <harness/model/effort=reason>", "An entry passed over, with its reason", passedEntry)
+		.action(
+			({
+				size,
+				harness,
+				model,
+				effort,
+				arm = null,
+				cohort = null,
+				passed = [],
+			}: Routing["picked"] & {
+				size: Level;
+				arm?: Routing["arm"];
+				cohort?: Routing["cohort"];
+				passed?: Routing["passed"];
+			}) => {
+				const session = envSessions().find((entry) => entry.harness === harness);
+				if (!session) throw new UsageError(`the environment names no ${harness} session`);
+				saveRouting(process.env, session.harness, session.session, {
+					size,
+					picked: { harness, model, effort },
+					arm,
+					cohort,
+					passed,
+				});
+			},
+		);
+	recordsCommand
 		.command("sender")
 		.summary("Run the user's record sender until stopped, as its service does")
 		.description(
@@ -1902,7 +1954,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record of a session quest agent start --size or quest review routed carries that routing. Once an hour " +
+				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Once an hour " +
 				'has passed since its last answered heartbeat, it posts one to /heartbeats, {"ended": [...]}, naming ' +
 				"each session whose stop it queued for a repository Kixel Quest serves since then, sent or not, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
@@ -2972,6 +3024,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 function effortLevel(value: string): string {
 	if (value === "max") throw new InvalidArgumentError("max is never run; use a stronger model instead");
 	return nonEmpty(value);
+}
+
+/** One passed entry, appended in the order the coordinator ranked it. */
+function passedEntry(value: string, previous: Routing["passed"] = []): Routing["passed"] {
+	const match = /^([^/]+)\/(.+)\/([^/=]+)=([^=]+)$/.exec(value);
+	const reason = PASSED_REASONS.find((reason) => reason === match?.[4]);
+	if (!match || !reason) throw new InvalidArgumentError("give harness/model/effort=reason with a listed reason");
+	return [...previous, { harness: match[1]!, model: match[2]!, effort: match[3]!, reason }];
 }
 
 /** An empty path names no directory, so it is a usage error rather than `.`. */
