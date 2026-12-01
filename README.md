@@ -2361,9 +2361,12 @@ the saved report with a `resent round <n> of this head, ...` line per round and
 Otherwise the run reviews the current diff after it. A run on another base
 whose branch has no open PR there fails, naming the saved run's `--base`,
 while that run's PR is still open. A branch whose open PR is now another drops
-the saved run, keeping its outcomes, and so does a newer `quest review` status
-on its head than the one it set, which it never overturns, or a refusal other
-than a temporary one, a server error, or a 401. Any other refusal of a
+the saved run, keeping its outcomes, and so does a refusal other than a
+temporary one, a server error, or a 401. Before each send, a run or saved run
+that set a failing status checks it is still the newest `quest review` status
+of its diff (matched by its target URL) and never overturns a newer one: one
+found before a send fails it unsent, keeping its outcomes, and one found once it
+is stored leaves the status as it is, printing `; status skipped: <why>`. Any other refusal of a
 post, or a status GitHub refuses, fails the command after the round's report,
 with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that

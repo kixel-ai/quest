@@ -21,14 +21,18 @@ const busy = (status: number, retryAfter: string | null = "0") =>
 		...(retryAfter !== null && { headers: { "retry-after": retryAfter } }),
 	});
 
-/** Answer each `POST /reviews` with the next of `refusals`, then as `onGitHub` does; returns every attempt's count. */
-function refusing(refusals: Response[]): { attempts: number } {
+/**
+ * Answer each `POST /reviews` with the next of `refusals`, then as `onGitHub` does; returns every attempt's count. A
+ * function among them runs as that attempt arrives, answering with what it returns, or as `onGitHub` does for null.
+ */
+function refusing(refusals: (Response | (() => Response | null))[]): { attempts: number } {
 	const github = globalThis.fetch;
 	const seen = { attempts: 0 };
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (new URL(input).pathname !== "/reviews") return github(input, init);
 		seen.attempts++;
-		return refusals.shift() ?? github(input, init);
+		const next = refusals.shift();
+		return (typeof next === "function" ? next() : next) ?? github(input, init);
 	});
 	return seen;
 }
@@ -52,14 +56,16 @@ test("a temporary refusal waits its Retry-After, once, and a long one waits for 
 
 	// No Retry-After, as a dropped connection gives, waits the default.
 	answers.push(busy(503, null), busy(503, null));
-	expect(await sendReviews(KIXEL, "secret", deps, upload)).toContain(
-		"answered HTTP 503: Try later.; the next quest review on this branch sends it",
-	);
+	expect(await sendReviews(KIXEL, "secret", deps, upload)).toEqual({
+		queued: expect.stringContaining("answered HTTP 503: Try later.; the next quest review on this branch sends it"),
+	});
 	expect(slept).toEqual([30_000, RETRY_DEFAULT_MS]);
 
 	// A wait past the limit is not taken in the run, and an HTTP date names it too.
 	answers.push(busy(429, new Date(Date.UTC(2026, 10, 30, 0, 5)).toUTCString()));
-	expect(await sendReviews(KIXEL, "secret", deps, upload)).toContain("sends it from 2026-11-30T00:05:00.000Z");
+	expect(await sendReviews(KIXEL, "secret", deps, upload)).toEqual({
+		queued: expect.stringContaining("sends it from 2026-11-30T00:05:00.000Z"),
+	});
 	expect(slept).toHaveLength(2);
 	expect(answers).toEqual([]);
 });
@@ -291,4 +297,85 @@ fakes("a saved run whose PR closed is dropped when another base is reviewed", as
 	expect(next.stdout).toContain("\nrecord skipped: ");
 	expect(writes.posts).toHaveLength(0);
 	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a review of the same diff during the Retry-After wait stops the retry", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	// Another checkout reviews the diff while the resend waits out its Retry-After.
+	const seen = refusing([
+		() => {
+			writes.statuses.push({ ...writes.statuses[0]! });
+			return busy(503);
+		},
+	]);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(seen.attempts).toBe(1);
+	expect(second.stderr).toContain(
+		"is dropped, keeping its outcomes; review the branch again: a newer quest review status on ",
+	);
+	expect(writes.posts).toHaveLength(0);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a review of the same diff while the resend is stored keeps the saved run from setting success", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	refusing([
+		() => {
+			writes.statuses.push({ ...writes.statuses[0]! });
+			return null;
+		},
+	]);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code, second.stderr).toBe(0);
+	expect(writes.posts).toHaveLength(1);
+	expect(second.stdout).toContain("; status skipped: a newer quest review status on ");
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
+});
+
+fakes("a review during the in-run Retry-After wait stops the retry", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const seen = refusing([
+		() => {
+			writes.statuses.push({ ...writes.statuses[0]! });
+			return busy(503);
+		},
+	]);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(1);
+	expect(seen.attempts).toBe(1);
+	expect(result.stderr).toContain("recording it failed: a newer quest review status on ");
+	expect(writes.posts).toHaveLength(0);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a newer status on the head for another diff leaves the saved run to send", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	// Another PR sharing the head, from another merge base, was reviewed since.
+	const ours = writes.statuses[0]!;
+	writes.statuses.push({
+		...ours,
+		target_url: ours.target_url.replace(/compare\/[0-9a-f]{40}/, `compare/${"0".repeat(40)}`),
+	});
+	expect(writes.statuses[1]!.target_url).not.toBe(ours.target_url);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code, second.stderr).toBe(0);
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure", "success"]);
 });

@@ -281,8 +281,8 @@ async function openPull(
 				state: "success" | "failure";
 				description: string;
 			}): Promise<Unattested | { id: number }>;
-			/** The id of the newest `quest review` status on `head`; null when it has none. */
-			newest(head: string): Promise<number | null>;
+			/** The id of the newest `quest review` status on `head` for its diff from the merge base `from`; null when it has none. */
+			newest(head: string, from: string): Promise<number | null>;
 	  }
 	| { skipped: string }
 > {
@@ -381,13 +381,14 @@ async function openPull(
 					}
 				: { skipped: `you cannot push to ${name}, so only a maintainer's round counts` };
 		},
-		newest: async (sha) => {
-			// Newest first, so the first in the context is the one the land gate reads.
+		newest: async (sha, from) => {
+			// Newest first. A PR sharing the head with another merge base has its own diff, which its target names.
 			const response = await github.client.request(
 				`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`,
 			);
-			const statuses = (await response.json()) as { id: number; context: string }[];
-			return statuses.find((each) => each.context === REVIEW_CONTEXT)?.id ?? null;
+			const statuses = (await response.json()) as { id: number; context: string; target_url: string | null }[];
+			const target = reviewTarget(repository, from, sha);
+			return statuses.find((each) => each.context === REVIEW_CONTEXT && each.target_url === target)?.id ?? null;
 		},
 	};
 }
@@ -601,8 +602,12 @@ export async function recordRounds(
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
-	const queued = await sendReviews(url, token, deps, upload);
-	if (queued !== null) {
+	// Another checkout's review of the diff during a Retry-After wait governs it, so this run's post would overturn it.
+	const superseded = async () => ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
+	const sending = await sendReviews(url, token, deps, upload, superseded);
+	if (sending !== null && "superseded" in sending) throw new Error(`${sending.superseded}, so the run is not sent`);
+	if (sending !== null) {
+		const { queued } = sending;
 		// An acceptance is attested only once posted, so one Kixel Quest has not stored yet has not happened.
 		if (reviewed.queue === undefined) throw new Error(queued);
 		reviewed.queue(
@@ -615,6 +620,8 @@ export async function recordRounds(
 	const sent = { ...on, ...(left.length > 0 && { left }) };
 	// A status the token could not set before would fail the same way again.
 	if (status === null && outcome !== "findings open") {
+		const newer = await superseded();
+		if (newer !== null) return { ...sent, status: { skipped: `${newer}, so this run's pass is not set` } };
 		const passed = await attest("success");
 		if (passed !== null) return { ...sent, status: passed };
 	}
@@ -625,8 +632,9 @@ export async function recordRounds(
  * Send `unsent`, the run a temporary refusal left saved on `branch`, to the PR it was meant for, which must still be the
  * branch's open one into `baseRef`, and set its head's status to success once it is stored when it passed, as `recordRounds` would
  * have. Returns the PR's URL with any status not set, why Kixel Quest has not stored it yet, or why the run is not to be
- * sent at all: Kixel Quest refused it for good, or a newer status than the failure it set before its post governs the
- * head. Throws for any other failure, which leaves the run saved.
+ * sent at all: Kixel Quest refused it for good, or a newer status of its diff than the failure it set before its post
+ * governs the head, checked before each send and again before success. Throws for any other failure, which leaves the
+ * run saved.
  */
 export async function resendRun(
 	root: string,
@@ -644,24 +652,25 @@ export async function resendRun(
 			`the saved run is for ${unsent.pull.repository}#${unsent.pull.number}, but ${branch}'s open PR is now ${"skipped" in pull ? "none" : pull.url}`,
 		);
 	const run = unsent.upload.runs[0]!;
-	// Another review of the head since, as from another checkout, governs it now. Kixel Quest orders runs as they arrive,
+	// Another review of the diff since, as from another checkout, governs it now. Kixel Quest orders runs as they arrive,
 	// so a late post would overturn it there too, and is never sent.
-	if (unsent.failure !== undefined && (await pull.newest(run.head)) !== unsent.failure)
-		return {
-			refused: `a newer quest review status on ${run.head} than the one this run set governs it, so the run is not sent`,
-		};
-	let queued: string | null;
+	const { failure } = unsent;
+	const superseded = () =>
+		failure === undefined ? Promise.resolve(null) : newerReview(pull, run.head, unsent.mergeBase, failure);
+	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
-		queued = await sendReviews(url, token, deps, unsent.upload);
+		sent = await sendReviews(url, token, deps, unsent.upload, superseded);
 	} catch (error) {
 		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either.
 		if (error instanceof PostFailure && error.status !== null && error.status < 500 && error.status !== 401)
 			return { refused: error.message };
 		throw error;
 	}
-	if (queued !== null) return { queued };
+	if (sent !== null) return "queued" in sent ? sent : { refused: `${sent.superseded}, so the run is not sent` };
 	// A status the token could not set before would fail the same way again.
-	if (run.outcome === "findings open" || unsent.failure === undefined) return { url: pull.url };
+	if (run.outcome === "findings open" || failure === undefined) return { url: pull.url };
+	const newer = await superseded();
+	if (newer !== null) return { url: pull.url, status: { skipped: `${newer}, so this run's pass is not set` } };
 	const status = await pull.attest({
 		head: run.head,
 		from: unsent.mergeBase,
@@ -672,6 +681,21 @@ export async function resendRun(
 		),
 	});
 	return "id" in status ? { url: pull.url } : { url: pull.url, status };
+}
+
+/**
+ * Why a run that set the failing status `failure` on `head`, for its diff from `from`, no longer governs it: a newer
+ * status of the same diff, as from another checkout's review; null while `failure` is still the newest.
+ */
+async function newerReview(
+	pull: { newest(head: string, from: string): Promise<number | null> },
+	head: string,
+	from: string,
+	failure: number,
+): Promise<string | null> {
+	return (await pull.newest(head, from)) === failure
+		? null
+		: `a newer quest review status on ${head} for the same diff than the one this run set governs it`;
 }
 
 /** How a run left its head, as its status and post name it. */
@@ -746,15 +770,17 @@ class PostFailure extends Error {
 
 /**
  * Send `upload` to Kixel Quest at `url` with `token`, once more after the `Retry-After` of a temporary refusal, unless
- * that is past {@link RETRY_LIMIT_MS}. Returns null once it is stored, or why it is not yet, after a temporary refusal
- * the caller saves it for the next run; throws for any other refusal.
+ * that is past {@link RETRY_LIMIT_MS}, asking `superseded` before each attempt why it must not go at all. Returns null
+ * once it is stored; why it is not yet, after a temporary refusal the caller saves it for the next run; or why
+ * `superseded` stopped it. Throws for any other refusal.
  */
 export async function sendReviews(
 	url: string,
 	token: string,
 	deps: Pick<ForgeDependencies, "fetch" | "now" | "sleep">,
 	upload: ReviewUpload,
-): Promise<string | null> {
+	superseded: () => Promise<string | null> = async () => null,
+): Promise<{ queued: string } | { superseded: string } | null> {
 	try {
 		parseReviews(upload);
 	} catch (error) {
@@ -762,6 +788,8 @@ export async function sendReviews(
 	}
 	let retried = false;
 	for (;;) {
+		const newer = await superseded();
+		if (newer !== null) return { superseded: newer };
 		try {
 			await postReviews(url, token, deps, upload);
 			return null;
@@ -769,7 +797,9 @@ export async function sendReviews(
 			if (!(error instanceof PostFailure) || !error.temporary) throw error;
 			const wait = error.retryAfter ?? RETRY_DEFAULT_MS;
 			if (retried || wait > RETRY_LIMIT_MS)
-				return `${error.message}; the next quest review on this branch sends it${wait > RETRY_LIMIT_MS ? ` from ${new Date(deps.now() + wait).toISOString()}` : ""}`;
+				return {
+					queued: `${error.message}; the next quest review on this branch sends it${wait > RETRY_LIMIT_MS ? ` from ${new Date(deps.now() + wait).toISOString()}` : ""}`,
+				};
 			retried = true;
 			await deps.sleep(wait);
 		}
