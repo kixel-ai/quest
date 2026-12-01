@@ -120,6 +120,10 @@ interface Tally {
 	/** A membership read, admitted into the slice kept for those. */
 	members: boolean;
 	windows: Map<string, Window>;
+	/** The tickets of this scope's REST requests whose responses named no limit, until their gate places them. */
+	unplaced: Set<string>;
+	/** Other scopes' such requests, which a settlement here was the first to place, by window and caller. */
+	placed: Map<string, Window & { caller: Caller }>;
 	/** Requests still in flight, which a failed op can leave behind in a sibling of a `Promise.all`. */
 	pending: Set<Promise<unknown>>;
 	/** Set once the tally is being recorded: a request after that could not be counted. */
@@ -148,6 +152,8 @@ export async function charged<T>(
 		background: caller === "backfill" || caller === "nix",
 		members: caller === "members" || (typeof caller === "object" && "members" in caller && caller.members === true),
 		windows: new Map(),
+		unplaced: new Set(),
+		placed: new Map(),
 		pending: new Set(),
 		closed: false,
 	};
@@ -216,13 +222,21 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 			throw new Refused(asker, admission.retryAfter, admission.refused);
 		}
 		// The request was sent either way, so failing to settle it must not fail the op; its ticket expires instead.
-		const settle = (report: Report) =>
-			gate.settle(admission.ticket, report).catch((e) => console.error("settling a GitHub request failed:", e));
+		const settle = async (report: Report) => {
+			try {
+				// A gate one deploy back places nothing.
+				const placed = ((await gate.settle(admission.ticket, report)) as Placed[] | undefined) ?? [];
+				for (const p of placed) count(tally, installation, p);
+			} catch (e) {
+				console.error("settling a GitHub request failed:", e);
+			}
+		};
 		if (signal.aborted) {
 			// Given up on while it waited to be admitted, so it is never sent, and GitHub charges nothing.
 			await settle({ limit: null, free: true });
 			throw signal.reason;
 		}
+		const at = Math.floor(Date.now() / 1000);
 		let res: Response;
 		try {
 			res = await fetch(input, { ...init, signal });
@@ -231,8 +245,13 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 			await settle({ limit: null, free: false });
 			throw err;
 		}
-		const report = { limit: limitOf(res), free: await free(res) };
-		note(tally, installation, report, route(input, init));
+		const report: Report = { limit: limitOf(res), free: await free(res) };
+		const path = route(input, init);
+		// GitHub charges its own error pages, which name no limit, so the gate places one in the window it was sent in.
+		if (resource === "core" && !report.free && !res.headers.has("x-ratelimit-resource")) {
+			report.unreported = { at, caller: tally.caller, route: path };
+			tally.unplaced.add(admission.ticket.id);
+		} else note(tally, installation, report, path);
 		await settle(report);
 		return res;
 	};
@@ -543,12 +562,27 @@ export interface Report {
 	limit: Limit | null;
 	/** GitHub charged nothing for it: a 304, or a refusal for the limit. */
 	free: boolean;
+	/**
+	 * A REST request GitHub charged though its response named no limit, as its own error pages do: when it was sent,
+	 * epoch seconds, and whose and which route it was, for the gate to place in the window it was sent in.
+	 */
+	unreported?: { at: number; caller: Caller; route: string };
+}
+
+/** A request whose response named no limit, as its gate placed it: its ticket, whose it was, and its window. */
+export interface Placed {
+	id: string;
+	caller: Caller;
+	route: string;
+	reset: number;
+	quota: number;
+	used: number;
 }
 
 /**
  * One installation's gatekeeper, held by its Durable Object, which every request on the installation's token passes
  * through: the limit as the most used window its responses reported, the points of every request admitted and not yet settled,
- * and each person's points this hour. What tokens outside the Worker spend shows only in the next response.
+ * each person's points this hour, and the requests GitHub charged whose responses named no limit until it can place them. What tokens outside the Worker spend shows only in the next response.
  */
 export class Gate {
 	readonly #sql: SqlStorage;
@@ -572,6 +606,12 @@ export class Gate {
 		// an eviction or restart then would let people's requests spend what those already have.
 		sql.exec(`CREATE TABLE IF NOT EXISTS gate_tickets (
 			id TEXT PRIMARY KEY, resource TEXT NOT NULL, cost INTEGER NOT NULL, at INTEGER NOT NULL)`);
+		// REST windows that used something, kept past their reset for as long as `#place` may look one up.
+		sql.exec(`CREATE TABLE IF NOT EXISTS gate_used (
+			reset INTEGER PRIMARY KEY, quota INTEGER NOT NULL, used INTEGER NOT NULL)`);
+		// Requests GitHub charged whose responses named no limit, by ticket, until `#place` places or drops them.
+		sql.exec(`CREATE TABLE IF NOT EXISTS gate_unplaced (
+			id TEXT PRIMARY KEY, at INTEGER NOT NULL, caller TEXT NOT NULL, route TEXT NOT NULL)`);
 	}
 
 	/**
@@ -661,9 +701,10 @@ export class Gate {
 
 	/**
 	 * Settles an admitted request: it is no longer in flight, its window is as reported, and a free one is refunded. One
-	 * admitted before a restart still reports its limit and gets its refund.
+	 * admitted before a restart still reports its limit and gets its refund. Returns every request whose response named
+	 * no limit that what this gate has now seen places, this one's or any earlier's, for the settling scope to count.
 	 */
-	settle(admitted: Ticket, report: Report): void {
+	settle(admitted: Ticket, report: Report): Placed[] {
 		this.#sql.exec("DELETE FROM gate_tickets WHERE id = ?", admitted.id);
 		const { limit } = report;
 		if (limit !== null)
@@ -675,6 +716,25 @@ export class Gate {
 				limit.quota,
 				limit.used,
 			);
+		// Empty windows move with the clock, so only one that used something tells which hour a request was sent in.
+		if (limit?.resource === "core" && limit.used > 0 && limit.quota > 0)
+			this.#sql.exec(
+				`INSERT INTO gate_used (reset, quota, used) VALUES (?1, ?2, ?3)
+				ON CONFLICT (reset) DO UPDATE SET quota = ?2, used = max(used, ?3)`,
+				limit.reset,
+				limit.quota,
+				limit.used,
+			);
+		if (report.unreported !== undefined) {
+			const { at, caller, route } = report.unreported;
+			this.#sql.exec(
+				"INSERT INTO gate_unplaced (id, at, caller, route) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+				admitted.id,
+				at,
+				caller,
+				route,
+			);
+		}
 		if (report.free && admitted.asker !== null)
 			this.#sql.exec(
 				`UPDATE gate_spend SET points = max(0, points - ?1), review_points = max(0, review_points - ?5)
@@ -685,6 +745,50 @@ export class Gate {
 				admitted.hour,
 				admitted.reviewCharged ? admitted.cost : 0,
 			);
+		return this.#place();
+	}
+
+	/**
+	 * Places each request whose response named no limit in the window it was sent in: the first that used something to
+	 * reset after it was sent, its resets grouped as `runs` does, once that is sure. It is when that window's last reset
+	 * comes within the hour after the send by more than `JITTER`, since any later window resets later than that, or when
+	 * the window before it last reset at least `JITTER` before the send, since a reset seen within that may be a jittered
+	 * report of one that really comes after it. Otherwise an unreported window may have held it, so it waits for more
+	 * reports, and is dropped once every window that could have held it would have been reported.
+	 */
+	#place(): Placed[] {
+		const seconds = Math.floor(Date.now() / 1000);
+		this.#sql.exec("DELETE FROM gate_used WHERE reset <= ?", seconds - PLACEABLE - HOUR / 1000 - JITTER);
+		const unplaced = this.#sql
+			.exec<{ id: string; at: number; caller: Caller; route: string }>(
+				"SELECT id, at, caller, route FROM gate_unplaced ORDER BY at",
+			)
+			.toArray();
+		if (unplaced.length === 0) return [];
+		const windows = this.#sql
+			.exec<{ reset: number; quota: number; used: number }>("SELECT reset, quota, used FROM gate_used ORDER BY reset")
+			.toArray();
+		// Each window as its last reset, with what that reset reported, since the charts show each reset as reported.
+		const merged = runs(windows).map((run) => ({ first: run[0].reset, ...run[run.length - 1] }));
+		const placed: Placed[] = [];
+		for (const request of unplaced) {
+			const { at } = request;
+			const i = merged.findIndex((w) => w.reset > at);
+			const window = merged[i];
+			const before = merged[i - 1];
+			const sure =
+				window !== undefined &&
+				(window.reset <= at + HOUR / 1000 - JITTER ||
+					(before !== undefined && before.reset <= at - JITTER && before.reset >= window.first - HOUR / 1000 - JITTER));
+			if (sure) placed.push({ ...request, reset: window.reset, quota: window.quota, used: window.used });
+			else if (at > seconds - PLACEABLE) continue;
+			else
+				console.warn(
+					`a GitHub request naming no limit, sent at ${at}, has no sure window to count in: ${request.route}`,
+				);
+			this.#sql.exec("DELETE FROM gate_unplaced WHERE id = ?", request.id);
+		}
+		return placed;
 	}
 
 	/** Each person's points of this installation's limits this clock hour, and over the last day. */
@@ -706,31 +810,45 @@ function note(tally: Tally, installation: number, report: Report, route: string)
 	const { limit } = report;
 	// A limit of zero is no window the charts can divide by; the gate still reads it.
 	if (limit === null || limit.quota <= 0) return;
-	const { resource, reset, quota, used } = limit;
-	const key = `${installation}:${resource}:${reset}`;
-	const window = tally.windows.get(key) ?? {
-		installation,
-		resource,
-		reset,
-		quota,
-		used,
-		requests: 0,
-		routes: new Map(),
-	};
-	window.used = Math.max(window.used, used);
-	window.quota = quota;
+	const window = windowOf(tally.windows, { installation, ...limit, requests: 0, routes: new Map() });
+	window.quota = limit.quota;
+	tick(window, route, report.free);
+}
+
+/** Counts a request its gate placed: toward this scope's window when it was this scope's, else toward its own caller's. */
+function count(tally: Tally, installation: number, { id, caller, route, reset, quota, used }: Placed): void {
+	const fresh = { installation, resource: "core" as const, reset, quota, used, requests: 0, routes: new Map() };
+	const window = tally.unplaced.delete(id)
+		? windowOf(tally.windows, fresh)
+		: windowOf(tally.placed, { ...fresh, caller }, `:${caller}`);
+	tick(window, route, false);
+}
+
+/** The window of `windows` that `fresh` names, added if missing, having used the most either reported. */
+function windowOf<W extends Window>(windows: Map<string, W>, fresh: W, suffix = ""): W {
+	const key = `${fresh.installation}:${fresh.resource}:${fresh.reset}${suffix}`;
+	const window = windows.get(key) ?? fresh;
+	window.used = Math.max(window.used, fresh.used);
+	windows.set(key, window);
+	return window;
+}
+
+/** Counts one request on `route` toward `window`. */
+function tick(window: Window, route: string, free: boolean): void {
 	const counts = window.routes.get(route) ?? { requests: 0, free: 0 };
-	if (report.free) counts.free++;
+	if (free) counts.free++;
 	else {
 		window.requests++;
 		counts.requests++;
 	}
 	window.routes.set(route, counts);
-	tally.windows.set(key, window);
 }
 
 async function record(env: Env, tally: Tally): Promise<void> {
-	const windows = [...tally.windows.values()];
+	const windows = [
+		...[...tally.windows.values()].map((w) => ({ ...w, caller: tally.caller })),
+		...tally.placed.values(),
+	];
 	if (windows.length === 0) return;
 	await env.DB.batch(
 		windows.flatMap((w) => [
@@ -744,12 +862,12 @@ async function record(env: Env, tally: Tally): Promise<void> {
 						env.DB.prepare(
 							`INSERT INTO github_spend (installation_id, reset, caller, requests) VALUES (?1, ?2, ?3, ?4)
 							ON CONFLICT (installation_id, reset, caller) DO UPDATE SET requests = requests + ?4`,
-						).bind(w.installation, w.reset, tally.caller, w.requests),
+						).bind(w.installation, w.reset, w.caller, w.requests),
 						...[...w.routes].map(([path, counts]) =>
 							env.DB.prepare(
 								`INSERT INTO github_routes (installation_id, reset, caller, route, requests, free) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 								ON CONFLICT (installation_id, reset, caller, route) DO UPDATE SET requests = requests + ?5, free = free + ?6`,
-							).bind(w.installation, w.reset, tally.caller, path, counts.requests, counts.free),
+							).bind(w.installation, w.reset, w.caller, path, counts.requests, counts.free),
 						),
 					]
 				: []),
@@ -847,9 +965,41 @@ export async function spent(env: Env, now: number): Promise<Spend[]> {
 			callers: callerRows
 				.filter((row) => row.installation_id === id)
 				.map(({ caller, requests }) => ({ caller, requests })),
-			outside: own.reduce((sum, w) => sum + Math.max(0, w.used - w.counted), 0),
+			// Each window used the most any of its resets reported, and the Worker made the requests counted under any of them.
+			outside: runs(own.filter((w) => w.used > 0)).reduce(
+				(sum, run) => sum + Math.max(0, Math.max(...run.map((w) => w.used)) - run.reduce((n, w) => n + w.counted, 0)),
+				0,
+			),
 		};
 	});
+}
+
+/**
+ * How far apart, in seconds, GitHub reports resets of one hourly window: its responses name a reset a second or so on
+ * from the last, and windows with nothing used whose reset moves with the clock sit beside them, while two windows of
+ * one limit reset at least an hour apart. On 2026-12-01 kixel-ai's day of windows came under 941 resets, 42 windows
+ * once merged within this.
+ */
+const JITTER = 120;
+
+/**
+ * How long, in seconds after it was sent, a request whose response named no limit may wait for its window: by then
+ * every window that could have held it has reset, and every response reporting one has come.
+ */
+const PLACEABLE = HOUR / 1000 + JITTER + TICKET_LIFE / 1000;
+
+/**
+ * `windows`, sorted by reset, grouped as the windows GitHub ran: each run of resets no more than `JITTER` apart is one
+ * window. Pass only windows that used something: the empty ones that move with the clock could chain two hours into one.
+ */
+function runs<W extends { reset: number }>(windows: W[]): W[][] {
+	const out: W[][] = [];
+	for (const w of windows) {
+		const run = out.at(-1);
+		if (run !== undefined && w.reset - run[run.length - 1].reset <= JITTER) run.push(w);
+		else out.push([w]);
+	}
+	return out;
 }
 
 interface WindowRow {

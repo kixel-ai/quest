@@ -2678,11 +2678,16 @@ carries its own cost, not its coordinator's. `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
-session must also be this repository's, as the repositories token-max resolved
-for it on its own host name, or, once its checkout is deleted, those resolved
-there for another session in that exact directory, as a Codex log records
+session must also be this repository's, as a Codex log recorded at its start,
+else as its checkout's origin named when it started, which the start hook keeps
+on its host, else the repositories
+token-max resolved for it on its own host, or, once its checkout is deleted,
+those either gave another session in that exact directory, as a Codex log records
 (never a parent's, which a nested clone may not share); otherwise it stays
-unattributed. A session on no such branch, such as a sub-agent in a detached
+unattributed. A Codex session whose log recorded the upstream its origin fetched
+from also counts toward a PR headed from the fork its origin pushed to, when no
+PR from the upstream heads its branch. A session whose transcript names no branch heading a PR is tied by
+the branch it started on. A session on no such branch, such as a sub-agent in a detached
 checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its
@@ -2818,7 +2823,8 @@ latest upload, since one sender sends a session's uploads in order. The type is
 - `pulls` are the PRs it worked on, attributed as `quest usage` attributes
   them; a session with none yet, such as planning before its PR opens, keeps
   its `branch`, and the next record names the PR. The sender remembers a sent
-  session while its latest branch, or a sub-agent's, heads no PR, and resends
+  session while its latest branch or the one it started on, or a sub-agent's,
+  heads no PR, and resends
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
@@ -2955,9 +2961,9 @@ SIGKILLs them after 10 seconds. Either way it abandons only the pass, which the
 next sender repeats. `quest records uninstall` removes it. While no sender runs,
 stops still queue, and the next stop says so once per outage.
 
-A session `quest agent start --size` or a `quest review` seat routed is sent
-with its `routing`, as [Headless agents](#headless-agents) describes; any other
-session's is `null`. Every 45 to 60 minutes, the sender posts
+A session whose routing was saved by `quest records route`,
+`quest agent start --size`, or `quest review` is sent with its `routing`.
+Other sessions carry `null`. Every 45 to 60 minutes, the sender posts
 `{"ended": [...]}` to Kixel Quest's `/heartbeats`, after a records pass when
 possible. The heartbeat names the sessions the sender found served since the
 last heartbeat, even if a record upload failed. This lets the factory show when
@@ -3092,6 +3098,28 @@ Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
 can set the entry's provider, model, and effort, else as native subagents on
 the same harness, else through `quest agent`.
+
+For each new delegated or native start, iterate, or review session, the
+coordinator puts a filled-in command like this first in the brief. The child
+runs it as a standalone command before working:
+
+```sh
+quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh --passed claude/claude-opus-5-5/high=logged-out
+```
+
+The command records routing for the child session identified by the harness.
+Both harnesses need `quest setup` and a Quest with `records route` on the
+harness's hook `PATH`. A dev shell can put an older pin first. Launch the
+harness with the routing-capable Quest first on its `PATH` (see
+[Claude Code checkouts](#claude-code-checkouts)).
+
+Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
+the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
+with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
+In Claude Code, Quest's hook supplies the child ID to the command. Brief a
+routing-capable invocation such as `bun run --silent quest` in the trusted
+Quest checkout or the path to a current installed Quest. Repeat `--passed`
+in rank order. When a writer runs an A/B arm, give both `--arm` and `--cohort`.
 
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own
@@ -3332,8 +3360,15 @@ pick up new events; `--no-worktrees` or `--remove` takes them out.
 
 Only one hook can manage Claude's worktrees, so remove any other
 `WorktreeCreate` or `WorktreeRemove` hook first. `quest` must be on the `PATH`
-Claude Code runs hooks with: start Claude with `nix develop --command claude`
-in a repository whose dev shell provides it, or install it on that `PATH`.
+Claude Code runs hooks with. Start Claude with `nix develop --command claude`
+if the dev shell provides the Quest version its hooks need. When an older pin
+comes first, prepend the directory with the current Quest after entering the
+dev shell. For example, if the current Quest is in `~/.local/bin`:
+
+```sh
+nix develop --command bash -c 'export PATH="$HOME/.local/bin:$PATH"; exec claude'
+```
+
 For `claude --bg` and agent view, that is the
 environment of the shell that started the session. The hook then creates every worktree Claude makes
 in the repository: for `--worktree`, `EnterWorktree`, isolated subagents and
@@ -3471,7 +3506,12 @@ the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 than spilling them to a file, through the hook's `additionalContextLimit`.
 The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
 `~/.claude/rules/*.md`) that Claude Code loads itself; `quest context --help`
-says when.
+says when. A new session's `SessionStart` (startup or clear) and a Claude Code
+`SubagentStart` also keep the GitHub repositories the checkout's origin
+fetches from and pushes to, and its branch, under
+`$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
+[record](#session-records) still names its repository and PR once the checkout
+is deleted.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 
@@ -3525,6 +3565,12 @@ Claude Code's and Codex's `Stop` hooks queue the session's
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.
+For a standalone `quest records route` call, Claude Code's `PreToolUse` hook
+appends the calling agent's ID as an argument. Bash permission rules can
+match the command's prefix, such as `Bash(quest records route *)`.
+Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
+them under the session ID from the hook event, and replaces the command with
+a confirmation.
 
 The footer check reads a body given by `--body`, a `body=` field, `git commit -m`,
 `--body-file -` with a here-document, or a body file. A file

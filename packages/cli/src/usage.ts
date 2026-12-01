@@ -34,7 +34,7 @@ import {
 	WAIT_KINDS,
 } from "@kixel-ai/quest-core/core";
 import { savedAdvice } from "./advise";
-import { readRouting } from "./routing";
+import { type Started, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
 	type BodyVersion,
@@ -99,6 +99,8 @@ export interface Session {
 	cwd: string | null;
 	/** The GitHub repositories, as lowercase `owner/repo`, its host resolved for it; null when it could not. */
 	repositories: string[] | null;
+	/** Whether its transcript recorded `repositories`, as Codex does when a session starts, rather than its checkout now. */
+	recorded?: boolean;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
 	branches: { name: string; first: number; last: number }[];
 	/** Epoch milliseconds of its first and last request in the window. */
@@ -342,7 +344,78 @@ export interface UsageDependencies extends ClaimDependencies {
 	calls(since: number): CallLine[];
 	/** What `quest` routed a session on this host for, as the sender reads it; by default, none. */
 	routing?(harness: string, session: string): Routing | null;
+	/** Where a session on this host started, as the sender reads it; by default, nowhere known. */
+	started?: StartedOf;
 }
+
+/** Where a session on this host started, as the session-start hook kept it, or null. */
+export type StartedOf = (harness: string, session: string) => Started | null;
+
+/** Where `session` started, read only for this host's sessions, whose start this host kept. */
+const startOf = (session: Session, started: StartedOf | undefined): Started | null =>
+	session.host === null && session.id !== null ? (started?.(session.harness, session.id) ?? null) : null;
+
+/**
+ * The start `read` gives each of this host's `sessions`, read once, with each repository named as `current` says it
+ * is now, as {@link currentNames} names token-max's.
+ */
+export async function currentStarts(
+	current: (name: string) => Promise<string>,
+	sessions: Session[],
+	read: StartedOf,
+): Promise<StartedOf> {
+	const id = (harness: string, session: string) => `${harness}\0${session}`;
+	const starts = new Map<string, Started>();
+	for (const session of sessions) {
+		if (session.host !== null || session.id === null || starts.has(id(session.harness, session.id))) continue;
+		const start = read(session.harness, session.id);
+		if (start === null) continue;
+		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
+		starts.set(id(session.harness, session.id), {
+			...start,
+			origin: start.origin === null ? null : await current(start.origin),
+			repositories,
+		});
+	}
+	return (harness, session) => starts.get(id(harness, session)) ?? null;
+}
+
+/**
+ * The repositories a session's own start adds to those its transcript recorded: a Codex log records the repository
+ * origin fetches from, so when that is the start's origin, the start's others are the forks origin pushes to.
+ */
+const pushedTo = (session: Session, start: Started | null): string[] => {
+	const recorded = session.recorded ? (session.repositories ?? []) : [];
+	return start?.origin != null && recorded.includes(start.origin)
+		? start.repositories.filter((r) => !recorded.includes(r))
+		: [];
+};
+
+/**
+ * The repositories named for `session` itself, without another session's in its folder: those its transcript
+ * recorded with any its start's origin pushed to, else its own start's, else those token-max resolved from its
+ * checkout now.
+ */
+export const ownRepositories = (session: Session, started?: StartedOf): string[] | null => {
+	const resolved = session.repositories?.length ? session.repositories : null;
+	const start = startOf(session, started);
+	return session.recorded && resolved
+		? [...resolved, ...pushedTo(session, start)]
+		: (start?.repositories ?? resolved);
+};
+
+/**
+ * The repositories `session` fetched from, as another session in its folder may borrow them: those its transcript
+ * recorded, else its own start's origin, else those token-max resolved from its checkout now. A fork origin pushes to
+ * stays its own, since a borrower naming both the upstream and the fork would match and route as neither.
+ */
+const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => {
+	const resolved = session.repositories?.length ? session.repositories : null;
+	if (session.recorded && resolved) return resolved;
+	const start = startOf(session, started);
+	if (start === null) return resolved;
+	return start.origin === null ? null : [start.origin];
+};
 
 /** The install hint printed when token-max is missing. */
 export const TOKEN_MAX_MISSING =
@@ -405,6 +478,14 @@ export function parseSessions(text: string): Session[] {
 				review: flag(row.review, "a review mark"),
 				cwd: optional(row.cwd, "a directory"),
 				// A repository that is not on GitHub can head no PR here, so only GitHub's count.
+				recorded:
+					row.repositoriesSource === undefined ||
+					row.repositoriesSource === null ||
+					row.repositoriesSource === "checkout"
+						? false
+						: row.repositoriesSource === "recorded"
+							? true
+							: fail("a known repository source"),
 				repositories:
 					repositories === null
 						? null
@@ -924,23 +1005,25 @@ const add = (to: Tokens, from: Tokens) => {
 const zero = (): Tokens => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0, complete: true });
 
 /**
- * Which repositories the directory `cwd` on `host` belongs to: those token-max resolved for the session, else those
- * it resolved for another session in that exact directory on the same host, as a Codex log records after the
- * checkout is deleted; null when nothing tells, since a branch name alone may be another repository's. A directory
- * above it never tells, since a nested clone may be another repository's.
+ * Which repositories the directory `cwd` on `host` belongs to: the session's own ({@link ownRepositories}), else those
+ * another session in that exact directory on the same host fetched from ({@link fetchedFrom}), as after the checkout
+ * is deleted; null when nothing tells, since a branch name alone may be another repository's. A directory above it
+ * never tells, since a nested clone may be another repository's.
  */
-function owners(sessions: Session[]): (session: Session) => string[] | null {
+export function owners(sessions: Session[], started?: StartedOf): (session: Session) => string[] | null {
+	const own = (session: Session) => ownRepositories(session, started);
 	const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
 	const known = new Map<string, Set<string>>();
-	for (const session of sessions)
-		if (session.cwd !== null && session.repositories?.length) {
-			const names = known.get(where(session)) ?? new Set();
-			for (const name of session.repositories) names.add(name);
-			known.set(where(session), names);
+	for (const session of sessions) {
+		const names = fetchedFrom(session, started);
+		if (session.cwd !== null && names !== null) {
+			const all = known.get(where(session)) ?? new Set();
+			for (const name of names) all.add(name);
+			known.set(where(session), all);
 		}
+	}
 	return (session) => {
-		if (session.repositories?.length) return session.repositories;
-		const names = session.cwd === null ? undefined : known.get(where(session));
+		const names = own(session) ?? (session.cwd === null ? undefined : known.get(where(session)));
 		return names ? [...names] : null;
 	};
 }
@@ -1001,18 +1084,29 @@ const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
 
 /**
- * The branches a session reached, latest first, as matching it to a PR tries them: for a review that recorded on no
- * PR, its pinned branch in its checkout's repository, so a PR opening on it later counts but a stranger fork's of the
- * same name, which the review skipped, does not; then each its transcript named, which count only where its
- * repository is known, since another repository may use the same branch name.
+ * The branches a session reached, latest first, as matching it to a PR tries them, each as the repositories to try it
+ * in, in order: for a review that recorded on no PR, its pinned branch in its checkout's repository, so a PR opening on
+ * it later counts but a stranger fork's of the same name, which the review skipped, does not; then each its transcript
+ * named, which count only where its repository is known, since another repository may use the same branch name; then
+ * the one it started on, in the repositories its checkout had then.
  */
-function reaches(session: Session, known: string[] | null, pins: Pins | undefined): Reached[] {
+function reaches(session: Session, known: string[] | null, pins: Pins | undefined, start: Started | null): Reached[][] {
 	const pin = pinOf(session, pins);
-	const pinned: Reached[] =
-		pin && pin.pull === null ? [{ name: pin.branch, first: session.start, repositories: [pin.origin] }] : [];
+	const pinned: Reached[][] =
+		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
+	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
+	// A PR headed from the fork origin pushes to counts only where none headed from the repository a Codex log
+	// recorded does, as a branch of the same name may be the upstream's.
+	const pushed = pushedTo(session, start);
+	const fetched = known.filter((r) => !pushed.includes(r));
+	const at = (name: string, first: number): Reached[] => [
+		{ name, first, repositories: fetched },
+		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
+	];
+	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
 	const seen = [...session.branches].sort((a, b) => b.last - a.last);
-	return [...pinned, ...seen.map((b) => ({ name: b.name, first: b.first, repositories: known }))];
+	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
 }
 
 /**
@@ -1025,10 +1119,11 @@ function attribute(
 	evidence: Session[],
 	pulls: Pull[],
 	pins?: Pins,
+	started?: StartedOf,
 ): { own: Map<Session, Pull>; known: (session: Session) => string[] | null } {
 	const branches = byBranch(pulls);
 	const own = new Map<Session, Pull>();
-	const owned = owners(evidence);
+	const owned = owners(evidence, started);
 	for (const session of sessions) {
 		const url = pinOf(session, pins)?.pull?.toLowerCase();
 		const recorded = url === undefined ? undefined : pulls.find((each) => each.url.toLowerCase() === url);
@@ -1036,7 +1131,7 @@ function attribute(
 			own.set(session, recorded);
 			continue;
 		}
-		for (const reached of reaches(session, owned(session), pins)) {
+		for (const reached of reaches(session, owned(session), pins, startOf(session, started)).flat()) {
 			const found = headed(branches, reached);
 			if (found) {
 				own.set(session, found);
@@ -1049,17 +1144,37 @@ function attribute(
 
 /**
  * Each of `sessions` whose latest branch, its pinned one first, heads no PR among `pulls`, by the rule
- * {@link attribute} uses, with that branch, so a PR that opens on it later can be noticed. A review that recorded on a
- * PR, a session whose repository is unknown and that has no pin, or one that named no branch has none to wait for.
+ * {@link attribute} uses, with that branch and the one it started on when that heads none either, so a PR that opens
+ * on either later can be noticed. One whose branch heads only a fork's PR still waits on the repositories its log
+ * recorded, whose PR would win. A review that recorded on a PR, a session whose repository is unknown and that has
+ * no pin, or one that named no branch has none to wait for.
  */
-export function unheaded(sessions: Session[], evidence: Session[], pulls: Pull[], pins?: Pins): Map<Session, Reached> {
+export function unheaded(
+	sessions: Session[],
+	evidence: Session[],
+	pulls: Pull[],
+	pins?: Pins,
+	started?: StartedOf,
+): Map<Session, Reached[]> {
 	const branches = byBranch(pulls);
-	const owned = owners(evidence);
-	const waiting = new Map<Session, Reached>();
+	const owned = owners(evidence, started);
+	const waiting = new Map<Session, Reached[]>();
 	for (const session of sessions) {
 		if ((pinOf(session, pins)?.pull ?? null) !== null) continue;
-		const reached = reaches(session, owned(session), pins)[0];
-		if (reached !== undefined && headed(branches, reached) === null) waiting.set(session, reached);
+		const start = startOf(session, started);
+		const tried = reaches(session, owned(session), pins, start);
+		// Those of a branch's repositories tried before the first heading a PR, as one opening there would win.
+		const ahead = (each: Reached[]) => {
+			const at = each.findIndex((reached) => headed(branches, reached) !== null);
+			return at === -1 ? each : each.slice(0, at);
+		};
+		const latest = tried[0];
+		if (latest === undefined) continue;
+		const pending = ahead(latest);
+		// The start's branch, tried last, when it is not the latest too and the latest heads none.
+		const began =
+			pending.length === latest.length && start?.branch != null && tried.length > 1 ? ahead(tried.at(-1)!) : [];
+		if (pending.length + began.length > 0) waiting.set(session, [...pending, ...began]);
 	}
 	return waiting;
 }
@@ -1086,11 +1201,13 @@ export interface RecordSources {
 	pins?: Pins;
 	/** What `quest` routed a session on this host for, or null. */
 	routing?: (harness: string, session: string) => Routing | null;
+	/** Where a session on this host started, or null. */
+	started?: StartedOf;
 }
 
 /** Each session's record, attributed to the PRs in the window, whose review records name their reviewers and classifier. */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing } = sources;
+	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, started } = sources;
 	// Only the reviewer sessions are read, so no PR author can stop every session's record with a body this version
 	// cannot parse.
 	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
@@ -1098,7 +1215,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 	return buildRecords({
 		repository,
 		sessions,
-		...attribute(sessions, evidence, pulls, pins),
+		...attribute(sessions, evidence, pulls, pins, started),
 		pins,
 		reviewers,
 		classifiers,
@@ -1107,6 +1224,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		emit,
 		since,
 		routing,
+		started: (s) => startOf(s, started),
 	});
 }
 
@@ -1777,7 +1895,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
 	const readCulprit = culpritReader(client, repository, all);
 	const read = deps.sessions(new Date(since), options.ssh ?? []);
-	const exported = read === null ? null : await currentNames(currentNamer(client), read);
+	const current = currentNamer(client);
+	const exported = read === null ? null : await currentNames(current, read);
 	const { kept, dropped } = fold(exported ?? []);
 	let unattributed: Usage["unattributed"] = null;
 	let incomplete: Session[] = [];
@@ -1785,6 +1904,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let decisions: DecisionRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
+		const started = deps.started ? await currentStarts(current, exported, deps.started) : undefined;
 		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
 		const advised = savedAdvice(top, key(up.github.head), since);
 		const sessions = [...kept, ...advised.sessions];
@@ -1799,6 +1919,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			calls: deps.calls(since),
 			since,
 			routing: deps.routing,
+			started,
 		});
 		const attributed: Session[] = [];
 		const left: Session[] = [];
@@ -1816,9 +1937,10 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
 		// as the sender sends them.
+		const known = owners(exported, started);
 		const planned = narrowed
 			? []
-			: left.filter((session) => session.host === null && (session.repositories ?? []).includes(key(repository)));
+			: left.filter((session) => session.host === null && (known(session) ?? []).includes(key(repository)));
 		const unplaced =
 			planned.length === 0
 				? new Map<Session, SessionRecord>()
@@ -1832,6 +1954,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						calls: [],
 						emit: new Set(planned),
 						since,
+						started,
 					});
 		decisions = decisionRows(
 			await reportedDecisions({
@@ -2267,5 +2390,6 @@ export function usageDependencies(github: ClaimDependencies): UsageDependencies 
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),
 		routing: (harness, session) => readRouting(process.env, harness, session),
+		started: (harness, session) => readStarted(process.env, harness, session),
 	};
 }

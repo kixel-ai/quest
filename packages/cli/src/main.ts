@@ -136,6 +136,8 @@ import { logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
 import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
+import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
+import { saveRouting } from "./routing";
 import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -1778,8 +1780,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
 				"price; its sub-agents are sessions of their own. Each Claude Code or Codex session gets the record quest records " +
-				"sender would send for it. It belongs to the PR whose head branch it last names, when a repository token-max " +
-				"resolved for it on its own host, or for another session in the same directory there, is this one; a session " +
+				"sender would send for it. It belongs to the PR whose head branch it last names, else the one it started on, when " +
+				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
+				"hook keeps it on this host), else one " +
+				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
+				"this one; a session " +
 				"on no such branch belongs to its parent's PRs unless its own repository is known to be another, else, as a coordinator, to every PR its sub-agents worked on, " +
 				"its cost counting equally toward each. Its role is classifying when a PR's ## Review record names it as the risk classifier, reviewing when it names it " +
 				"as a reviewer or Codex marks it a review, else the one the first quest skill it ran gives (planning, implementing, iterating, " +
@@ -1893,6 +1898,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
+	routeCommand(recordsCommand.command("route"))
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.action((options: RouteOptions & { claudeSession?: string }) => {
+			if (options.harness === "codex")
+				throw new UsageError(
+					"run the routing command in a standalone Bash call with Quest's trusted Codex hook",
+				);
+			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
+			if (!options.claudeSession)
+				throw new UsageError("run the routing command as a standalone Bash call with the Quest hook installed");
+			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
+		});
 	recordsCommand
 		.command("sender")
 		.summary("Run the user's record sender until stopped, as its service does")
@@ -1904,14 +1921,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
-				"latest branch, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
+				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record of a session quest agent start --size or quest review routed carries that routing. Every 45 to 60 " +
+				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Every 45 to 60 " +
 				'minutes, it posts to /heartbeats, {"ended": [...]}, after a records pass when possible, naming ' +
 				"each session the sender found served since its last heartbeat, even if the record upload failed, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
@@ -2951,7 +2968,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
 				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
 				"additional context, and with the PreToolUse hooks add the topic packs and rule files `quest context --help` " +
-				"describes. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
+				"describes. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
+				"repositories the checkout's origin fetches from and pushes to, and its branch, under " +
+				"$XDG_STATE_HOME/quest/started while its transcript stays, so its record names its repository and PR once " +
+				"the checkout is deleted. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
 				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
 				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
@@ -2959,8 +2979,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
 				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
-				`user asked for passes with the \`${USER_ASKED}\` prefix. Around each shell call it lets through, ` +
-				"PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
+				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
+				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
+				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
+				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +

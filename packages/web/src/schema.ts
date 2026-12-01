@@ -245,7 +245,7 @@ export interface SessionRecord {
 	/** Each tool it asked to run, once each; absent from a sender older than the field. */
 	tools?: ToolRequests[];
 	/**
-	 * What `quest` routed it for; null for a session it did not start, as one a person opened, and absent from a
+	 * What the session was routed for; null when no routing was recorded, and absent from a
 	 * sender older than the field.
 	 */
 	routing?: Routing | null;

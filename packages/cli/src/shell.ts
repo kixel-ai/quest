@@ -16,6 +16,8 @@ export interface Redirect {
 /** One simple command: its words, redirections, and the text a here-document or here-string feeds its stdin. */
 export interface Simple {
 	argv: string[];
+	/** The source offset just after the last argument, before trailing shell syntax. */
+	argvEnd?: number;
 	redirects: Redirect[];
 	stdin?: string;
 	/** The indices in `argv` of the words holding a parameter expansion or command substitution, whose text only the shell knows. */
@@ -53,6 +55,7 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 		if (redirect === null) {
 			if (expands) (command.expanded ??= []).push(command.argv.length);
 			command.argv.push(word);
+			command.argvEnd = i;
 		} else if (redirect === "<<" || redirect === "<<-")
 			heredocs.push({ command, delimiter: word, tabs: redirect === "<<-", literal: quoted, stdin: !fd });
 		else if (redirect === "<<<") {
