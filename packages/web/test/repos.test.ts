@@ -1667,6 +1667,12 @@ test("a mark with no origin clears on a 404 only for an issue's number", async (
 	await settle();
 	expect(await marked()).toEqual([12]);
 	expect(await readError()).toMatch(/404/);
+	// A repository with issues disabled answers 410 too, which says nothing about the number.
+	github.refuse = (_, path) =>
+		path === issuePath(12) ? { status: 410, message: "Issues are disabled for this repo" } : null;
+	await settle();
+	expect(await marked()).toEqual([12]);
+	expect(await readError()).toMatch(/404/);
 	// One deleted since was an issue's, never a pull request's.
 	github.refuse = (_, path) => (path === issuePath(12) ? { status: 410, message: "This issue was deleted" } : null);
 	await settle();

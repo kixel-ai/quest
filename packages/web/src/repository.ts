@@ -2692,7 +2692,7 @@ export class Repository extends DurableObject<Env> {
 	 * Whether a 404 on pull request `number` means no pull request has the number, so a read of its mark is done: one
 	 * only review posts marked (`byPosts`) that has no open row names an issue's or no one's number, and any other mark
 	 * is an issue's number only once GitHub's issues endpoint answers it as an issue that is no pull request, or as a
-	 * deleted one, which a pull request never is. Otherwise the 404 may be a replica catching up, and the read retries.
+	 * deleted one, which a pull request never is (a 410 for issues disabled is no answer). Otherwise the 404 may be a replica catching up, and the read retries.
 	 */
 	async #noPull(info: Info, client: Cached, number: number, byPosts: boolean): Promise<boolean> {
 		if (byPosts)
@@ -2704,8 +2704,9 @@ export class Repository extends DurableObject<Env> {
 			);
 		const answer = await client.send("GET", `${this.#path(info)}/issues/${number}`, undefined, [404, 410]);
 		if (answer.status === 410) {
-			await answer.body?.cancel();
-			return true;
+			// GitHub also answers 410 when the repository has issues disabled, which says nothing about the number.
+			const gone = await answer.json<{ message?: unknown } | null>();
+			return typeof gone?.message === "string" && /\bdeleted\b/i.test(gone.message);
 		}
 		if (!answer.ok) {
 			await answer.body?.cancel();

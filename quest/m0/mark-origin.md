@@ -12,4 +12,4 @@
 
 ## Waiting
 
-- Deploy workflow: [kixel-ai/quest#1111](https://github.com/kixel-ai/quest/pull/1111) (deploy 1) merges and the `deploy.yml` run for its `main` commit succeeds. Check that run in the repository's Actions tab.
+- Deploy workflow: [kixel-ai/quest#1111](https://github.com/kixel-ai/quest/pull/1111) (deploy 1) merges and a `deploy.yml` run succeeds for its `main` commit or any later one, since a newer push can cancel its run. Check the repository's Actions tab.
