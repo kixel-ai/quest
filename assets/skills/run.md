@@ -1,12 +1,16 @@
 ---
-description: Use when orchestrating a repository's quest work in a loop, starting ready quests, advancing open PRs, settling waits, and planning follow-ups. Not for working on a single quest or PR directly.
+description: Use when orchestrating a repository's quest work in a loop, triaging new issues, starting ready quests, advancing open PRs, and settling waits. Not for working on a single quest or PR directly.
 guide: Creation, Deletion, Coordination, Contributors, Summaries, Questions
 skills: grill, merge
 ---
 
-You are the project's orchestrator: start ready quests, advance open PRs, settle waits, and loop until only user decisions remain. An optional argument filters/orders only which quests start (e.g. `m0`, or `prs` to start none); PR work, merge picks included, and waits always cover every open PR.
+You are the project's orchestrator: triage new issues, start ready quests, advance open PRs, settle waits, and loop until only user decisions remain. An optional argument filters/orders only which quests start (e.g. `m0`, or `prs` to start none); PR work, merge picks included, and waits always cover every open PR.
 
 Each round (at start and when an agent reports): queue all non-decision PR work, then quest starts, and dispatch them as Coordination says; meanwhile ask pending questions one PR/wait per prompt so agents keep running while prompts are open. Write briefs with task, context, settled decisions vs recommendations, and expected result; don't restate repo or skill rules.
+
+## Issues
+
+Unless the argument is `prs` or the user is afk, run `/quest-import` at the start on open issues lacking the `quest` label while non-decision PR work runs, so quests it plans start once their planning PR lands. Afk, list those issues by link in the summary instead.
 
 ## Quests
 
@@ -23,7 +27,7 @@ Each round (at start and when an agent reports): queue all non-decision PR work,
 - **Standing `/quest-merge` pick** (unless `CONTRIBUTING.md` opts out; verify each head's paths again; ends on first non-qualifying head or manual dequeue):
   - A PR with `Agent:` decisions gets no standing pick below; it goes to the pick prompt.
   - Otherwise auto-pick (only when GitHub reports each changed `quest/` file as `removed`, or `modified` with deletions and no additions, so a rename needs a pick) and note in summary when a write-access author's PR is `low` with counting `local-review` and every changed path, both sides of a rename, is under the base `RISK.md`'s `## Low` list or the built-in `quest/`, none being `RISK.md`, `CODEOWNERS` or `docs/CODEOWNERS`, under `.github/`, or held high. Ask otherwise, dependency bumps included, or when unsure.
-- **User pick**: ask about every other PR one per prompt using the pick prompt (high PRs include all reviewers' results), plus separate questions for each follow-up/open decision. Blanket `"use your recommendations"` applies to all PRs and follow-ups. PRs with auto-merge on the current head are already picked. Review comments are never merge approval.
+- **User pick**: ask about every other PR one per prompt using the pick prompt (high PRs include all reviewers' results), plus a separate question for each open decision. Blanket `"use your recommendations"` applies to all PRs. PRs with auto-merge on the current head are already picked. Review comments are never merge approval.
 - **Active merge picks**: a `/quest-merge` pick stands until merge or user input (record it in briefs/reports to survive compaction; order conflicting merges). On `landing-stopped`:
   - Body-only drop (e.g. `caused_by`): fix the PR body yourself from recorded evidence (no push; skip `/quest-iterate`), editing in the `quest context pr` format while preserving existing fields (e.g. `incident`, `replaces`), and re-run `/quest-merge` on the same head; ask if evidence is missing or the same head drops again.
   - With a fixer (`quest land`): ask the user with its handback diagnosis/recommendation, except `unanswered_signal` (dispatch `/quest-iterate`) and `unreviewed` on the same head without a tier rise (dispatch `/quest-review`; re-run `/quest-merge` only if review pushed nothing).
@@ -37,6 +41,6 @@ Each round (at start and when an agent reports): queue all non-decision PR work,
 
 ## Loop
 
-- Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, wait with `quest wait`, as context directs, only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
-- Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then `/quest-plan` unowned follow-ups (including cross-repo follow-ups from this run's picks) and write the final summary (plan PRs, settled/remaining waits with options + recommendations).
+- Refresh `quest unblocked --unclaimed --json` and open PRs each round. Whenever nothing is left to dispatch and capacity remains, also check for newly opened issues lacking the `quest` label (skipping ones left open this run) and triage them as Issues says, without waiting for running agents. When idle and all questions are asked, wait with `quest wait`, as context directs, only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
+- Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then write the final summary (plan PRs, issues left open, settled/remaining waits with options + recommendations).
 - Extra controls: `"decisions"` (batch-ask all pending questions now, then continue) and `"finish up"` (run `/quest-finish`).
