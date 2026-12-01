@@ -14,10 +14,10 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Read a configuration object, with no settings when the file is missing. */
-export function readObject(path: string): Record<string, unknown> {
+export function readObject(path: string, fd?: number): Record<string, unknown> {
 	let text: string;
 	try {
-		text = readFileSync(path, "utf8");
+		text = readFileSync(fd ?? path, "utf8");
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
 		throw error;

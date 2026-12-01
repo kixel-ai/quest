@@ -3,7 +3,7 @@ import { join, posix } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { COMMAND_LIMIT, argvName, commandName, isCommandName } from "../packages/core/src/core";
+import { COMMAND_LIMIT, SHIM_FIRST, argvName, commandName, isCommandName } from "../packages/core/src/core";
 import { runs } from "../packages/cli/src/program";
 import { tempDir } from "./fixture";
 
@@ -23,7 +23,7 @@ test.each([
 	["echo hunter2 > /tmp/x; cat < /tmp/x", "echo; cat"],
 	["cat > x <<'EOF'\nsecret body; rm -rf /\nEOF\njust check", "cat; just check"],
 	["env -i FOO=1 timeout 30s nice -n 10 bun test", "bun test"],
-	["/usr/bin/time ./target/release/quest gate just test", "quest gate"],
+	["/usr/bin/time ./target/release/quest gate just test", "just test"],
 	["for f in a b; do just check; done", "just check"],
 	["if [[ -f x ]]; then make all; fi", "make all"],
 	["x=$(git rev-parse HEAD)", "git rev-parse"],
@@ -105,4 +105,57 @@ test("a Windows path names its program by its last part, without its extension",
 	expect(argvName(["C:\\tools\\cargo.exe", "build"], host)).toBe("cargo build");
 	expect(commandName("'C:\\tools\\gh.cmd' pr view 1", host)).toBe("gh pr");
 	expect(ran).toEqual(["C:\\tools\\cargo.exe", "C:\\tools\\gh.cmd"]);
+});
+
+for (const argv of [
+	["env", "TOKEN=hidden", "bash", "-eo", "pipefail", "-c", "cargo check --password hidden"],
+	["nix", "develop", "-c", "cargo", "check", "hidden"],
+	["nix", "shell", "nixpkgs#cargo", "--command", "cargo", "check", "hidden"],
+	["nix-shell", "shell.nix", "--run", "cargo check hidden"],
+	[
+		"nix",
+		"develop",
+		".",
+		"--command",
+		"sh",
+		"-c",
+		SHIM_FIRST,
+		"sh",
+		"env",
+		"TOKEN=hidden",
+		"bash",
+		"-eo",
+		"pipefail",
+		"-c",
+		"cargo check hidden",
+	],
+	["quest", "gate", "--metrics-out", "/private/file", "--", "cargo", "check", "hidden"],
+	["quest", "worktree", "run", "hidden", "--", "cargo", "check", "hidden"],
+	["quest", "worktree", "run", "hidden", "cargo", "check", "hidden"],
+	["sudo", "-n", "cargo", "check", "hidden"],
+])
+	test(`wrapped argv reports only the executable and fixed verb: ${argv[0]} ${argv[1]}`, () => {
+		const name = argvName(argv, host);
+		expect(name).toBe("cargo check");
+		expect(isCommandName(name)).toBe(true);
+	});
+
+test("arbitrary shell scripts cannot assign program identity from positional arguments", () => {
+	const argv = ["sh", "-c", 'shift; exec "$@"', "sh", "placeholder", "cargo", "check"];
+	expect(argvName(argv, () => true)).toBe("shift; ?");
+});
+
+test("a Nix wrapper names the run when its command is unavailable on the caller's PATH", () => {
+	const fromHost = (program: string) => program === "nix" || program === "nix-shell";
+	expect(argvName(["nix", "shell", "nixpkgs#hello", "-c", "hello"], fromHost)).toBe("nix shell");
+	expect(commandName("nix-shell --run 'hello secret'", fromHost)).toBe("nix-shell");
+	expect(commandName("nix develop --command secret", () => false)).toBe("?");
+});
+
+test("a relative Nix fallback resolves in its own worktree", () => {
+	const fromCheckout = (program: string, cd: string[], worktree?: string) =>
+		program === "./nix" && cd.length === 0 && worktree === "checkout";
+	expect(
+		commandName("cd sub && quest worktree run checkout -- ./nix shell nixpkgs#hello -c hello", fromCheckout),
+	).toBe("cd; nix shell");
 });

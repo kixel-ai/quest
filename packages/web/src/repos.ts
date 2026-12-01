@@ -48,9 +48,9 @@ export class Installation extends DurableObject<Env> {
 		return this.#gate.admit(ask);
 	}
 
-	/** Settles a request `admit` let through. */
-	settle(ticket: spend.Ticket, report: spend.Report): void {
-		this.#gate.settle(ticket, report);
+	/** Settles a request `admit` let through, as `spend.Gate.settle`. */
+	settle(ticket: spend.Ticket, report: spend.Report): spend.Placed[] {
+		return this.#gate.settle(ticket, report);
 	}
 
 	/** Each person's points of this installation's limits this hour and over the last day. */
@@ -389,8 +389,10 @@ async function refreshAll(env: Env, ids: number[], now: number): Promise<void> {
 
 /**
  * The slow reconcile behind the webhooks: every installation GitHub lists or D1 holds is refreshed, then each
- * repository's own sweep reads only what changed. Every one is attempted even when another fails, and any failure
- * fails the sweep.
+ * repository's object is asked for its own sweep, which reads only what changed. The object runs that sweep in its
+ * alarm and logs its failures there, so this never waits on one: a repository whose sweep outlasts the interval would
+ * otherwise hold this past its wall time. Every one is attempted even when another fails, and any failure, a
+ * repository's object not reached included, fails the sweep.
  */
 export async function sweep(
 	env: Env,

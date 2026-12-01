@@ -40,7 +40,7 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 
 ## Waiting
 
-- kixel.quest: Before enabling the sender, verify with a `quest login` token that the deployed Worker accepts a `POST /reviews` run carrying `level` and returns it on readback. The support is deployed: the [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985` made Worker version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z, and at that commit `parseReviews` takes `level` and `packages/web/src/rounds.ts` keeps it in the run's record. The readback is `POST /forge/reviews` ([#1102](https://github.com/kixel-ai/quest/pull/1102)).
+- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that a review run carrying `level` is stored and read back cleanly.
 
 ## Required
 

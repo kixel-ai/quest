@@ -46,8 +46,9 @@ const owns = (path: string, prefix: string) =>
 
 /**
  * How many things wait in the signed-in person's inbox, as every page's header counts them, timed as its `header` part;
- * null when one repository's object failed, so the count shows as unknown rather than failing pages that show none of
- * its rows (/inbox itself still fails). A page starts it beside its own reads.
+ * a slow or failing repository counts as it last did, as `fanout.latest` keeps it, and null when one with no recent
+ * count failed, so the count shows as unknown rather than failing pages that show none of its rows (/inbox itself
+ * still fails). A page starts it beside its own reads.
  */
 export function waiting(c: Ctx): Promise<number | null> {
 	const person = c.var.person as Person | undefined;

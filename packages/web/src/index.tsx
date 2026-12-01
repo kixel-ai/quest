@@ -180,8 +180,7 @@ app.post(
 	},
 );
 
-// `quest`'s hourly heartbeat, with a token from `quest login`: the sessions its host saw end since its last, which come to a
-// hundred bytes each.
+// `quest` sends its heartbeat every 45 to 60 minutes with a token from `quest login`.
 app.post(
 	"/heartbeats",
 	bodyLimit({

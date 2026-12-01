@@ -710,14 +710,23 @@ test("the home page's numbers and flagged low paths are the factory page's, for 
 				.prepare("UPDATE closed_pulls SET reverts = ? WHERE repository_id = ? AND number = ?")
 				.bind(JSON.stringify([1 + int(40)]), EXAMPLE, 1 + int(40))
 				.run();
+		// Each failed run after a pass starts a break.
 		for (let i = 0; i < 8; i++) {
 			const sha = `red-${i}`;
+			const failed = next() > 0.5;
 			await viewsOf(EXAMPLE)
 				.prepare(
 					`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
-					runner_ms, jobs, on_default) VALUES (?, ?, 1, 'ci', 'push', 'main', ?, 'failure', ?, 0, '[]', 1)`,
+					runner_ms, jobs, on_default) VALUES (?, ?, 1, 'ci', 'push', 'main', ?, ?, ?, 0, ?, 1)`,
 				)
-				.bind(EXAMPLE, 900 + i, sha, at())
+				.bind(
+					EXAMPLE,
+					900 + i,
+					sha,
+					failed ? "failure" : "success",
+					at(),
+					JSON.stringify(failed ? [{ conclusion: "failure", failed: true }] : []),
+				)
 				.run();
 			if (next() > 0.5)
 				await viewsOf(EXAMPLE)
@@ -949,8 +958,9 @@ test("every number the page links opens from the page's own reads, kept per pers
 	const alice = await signedIn("alice");
 	const page = await alice.page("/factory");
 	await settled();
-	// The report's reads and the trends' sets.
-	expect(kept.size).toBe(2);
+	// The report's reads and the trends' sets, beside what the header's inbox count keeps.
+	const reports = () => [...kept.keys()].filter((key) => key.includes("/.kept/factory/")).length;
+	expect(reports()).toBe(2);
 	const hrefs = [...new Set([...page.matchAll(/href="(\/factory\/pulls\?[^"]+)"/g)].map((m) => m[1] ?? ""))];
 	// A trend's columns open sets the trends read for themselves.
 	const links = hrefs.filter((l) => !l.includes("set=trend"));
@@ -982,14 +992,14 @@ test("every number the page links opens from the page's own reads, kept per pers
 	// A link naming no end opens the page's.
 	expect(await alice.page("/factory/pulls?days=7&set=shipped")).toContain("moq-dev/other#2 PR 2");
 	await settled();
-	expect(kept.size).toBe(2);
+	expect(reports()).toBe(2);
 	// Another end, or another person, reads for itself.
 	expect(await alice.page(`/factory/pulls?days=7&until=${NOW - 1}&set=shipped`)).not.toContain("moq-dev/other#2");
 	expect(await (await signedIn("bob")).page(`/factory/pulls?days=7&until=${NOW}&set=shipped`)).not.toContain(
 		"moq-dev/other#2",
 	);
 	await settled();
-	expect(kept.size).toBe(4);
+	expect(reports()).toBe(4);
 	// Once Alice no longer belongs to kixel-ai, what she kept while she could read moq-dev/other is read again.
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND account_id = 355263551").bind(ALICE).run();
 	expect(await alice.page(`/factory/pulls?days=7&until=${NOW}&set=shipped`)).not.toContain("moq-dev/other#2");

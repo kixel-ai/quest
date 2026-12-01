@@ -152,7 +152,8 @@ your checkout, so a stale checkout cannot offer a finished or deleted quest.
 It then drops quests someone already holds: the quest's branch on the
 upstream repository, or an open PR from that branch in any repository, forks
 included. A branch whose tip is the head of a merged PR holds nothing, since
-its work landed; a closed, unmerged PR's branch still holds its quest. It
+its work landed, as is one Kixel Quest's queue closed after landing it (see
+`quest start`); any other closed, unmerged PR's branch still holds its quest. It
 lists each one it skips on stderr with its PR and how long ago that PR was
 last active, so you can decide whether a stale claim should be taken over.
 Claims by PR authors who cannot push to the upstream come last, grouped under
@@ -359,8 +360,12 @@ keeps the claim and the later one is closed. A branch left at a merged PR's
 head is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
-whether it is a merged PR's head, and leaves it in place. Off GitHub, it pushes
-the branch without a PR.
+whether it is a merged PR's head, and leaves it in place. A PR counts as merged
+when GitHub marks it so, or when Kixel Quest's queue closed it with its landing
+comment, at the head the queue tested or the commit that landed, with that
+commit on its base; `quest review` and `quest advise` read a saved review's PR
+the same way. A landing by the retiring host `quest land` daemon, which comments
+under a person's token, does not count. Off GitHub, it pushes the branch without a PR.
 
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit. Once work is on the branch, hand
@@ -2364,9 +2369,39 @@ records the run, or, for a token that cannot push, nothing does and it prints
 `record skipped: <why>`. With no such PR, or a remote off GitHub, it
 posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
 after the round was sized, as by one opening upstream mid-round, records nothing
-and fails. A post Kixel Quest refuses, or a
-status GitHub refuses, fails the command after the round's report, with exit
-status 1, a status printing `; status refused: <why>`. It exits 0 once the
+and fails. A post Kixel Quest refuses for now (HTTP 429 or 503, or no
+answer) is sent once more after the `Retry-After` it names, unless that is
+over a minute. If it still is not stored, the branch keeps the whole run and
+the command prints `record queued: <why>` and exits 1. The next `quest review`
+on the branch sends that run to the PR it was meant for before any classifier
+or reviewer runs, failing with nothing spent while it still cannot. When the
+head, base, and merge base are the saved run's, and no `--responses`,
+`--override`, `--accept`, `--size`, `--harness`, `--model`, `--effort`, or
+`--exclude-model` asks for more, that send is the whole run: it prints
+the saved report with a `resent round <n> of this head, ...` line per round and
+`record <url>`, setting the status to success once stored when it passed.
+Otherwise the run reviews the current diff after it. A contributor's PR body
+edited since the saved run read it drops the run, keeping its outcomes, and
+the branch is reviewed again. Until a `Retry-After` Kixel Quest named ends, a
+run on a branch with an open PR sends or drops nothing and fails with nothing
+spent; with no PR open, the saved run is dropped, keeping its outcomes. A PR replaced or retargeted,
+or a contributor's PR body edited, during a retry's wait stops the send, keeping a saved run. A run whose branch
+has no open PR on its base fails, naming the `--base` the saved run's PR is
+open on, while it is still open on another. A status GitHub refused or
+skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops
+the saved run, keeping its outcomes, and so does a refusal other than a
+temporary one, a server error, or a 401; `--new` drops it too, once any Retry-After wait ends, before any
+send. Before each send, a run or saved run
+that set a failing status checks it is still the newest `quest review` status
+of its diff (matched by its target URL) and never overturns a newer one: one
+found before a send fails it unsent, keeping its outcomes. A passing run sets
+success once stored only while its failing status is still the newest `quest
+review` status on the head for any diff, checking again before GitHub is asked
+again after a rate limit. Otherwise it leaves the status as it is, prints `;
+status superseded: <why>` and `next stop: a newer quest review of this head
+governs it; run quest status`, and exits 1. Any other refusal of a
+post, or a status GitHub refuses, fails the command after the round's report,
+with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
 seats, or no classifier could, each not installed, logged out, its login
@@ -2643,11 +2678,16 @@ carries its own cost, not its coordinator's. `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
-session must also be this repository's, as the repositories token-max resolved
-for it on its own host name, or, once its checkout is deleted, those resolved
-there for another session in that exact directory, as a Codex log records
+session must also be this repository's, as a Codex log recorded at its start,
+else as its checkout's origin named when it started, which the start hook keeps
+on its host, else the repositories
+token-max resolved for it on its own host, or, once its checkout is deleted,
+those either gave another session in that exact directory, as a Codex log records
 (never a parent's, which a nested clone may not share); otherwise it stays
-unattributed. A session on no such branch, such as a sub-agent in a detached
+unattributed. A Codex session whose log recorded the upstream its origin fetched
+from also counts toward a PR headed from the fork its origin pushed to, when no
+PR from the upstream heads its branch. A session whose transcript names no branch heading a PR is tied by
+the branch it started on. A session on no such branch, such as a sub-agent in a detached
 checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its
@@ -2783,7 +2823,8 @@ latest upload, since one sender sends a session's uploads in order. The type is
 - `pulls` are the PRs it worked on, attributed as `quest usage` attributes
   them; a session with none yet, such as planning before its PR opens, keeps
   its `branch`, and the next record names the PR. The sender remembers a sent
-  session while its latest branch, or a sub-agent's, heads no PR, and resends
+  session while its latest branch or the one it started on, or a sub-agent's,
+  heads no PR, and resends
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
@@ -2897,31 +2938,38 @@ unserved repository costs no GitHub requests, and the next stop says so once.
 
 The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
 and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
-sender per user, `quest records sender`, sends the queue each minute at low
-priority, so a busy host's stops never spend its GitHub quota. Its service
-manager runs exactly one, so passes never overlap and a session's uploads reach
-the store in order:
+sender per user, `quest records sender`, sends the queue at startup and every
+15 minutes at low priority. Each pass scans transcripts at most once per
+destination, from the earliest eligible session start for that destination.
+Its service manager runs exactly one, so passes never overlap and a session's
+uploads reach the store in order:
 
 ```console
 $ quest records install
-installed and started /home/me/.config/systemd/user/quest-records.service
+installed and restarted /home/me/.config/systemd/user/quest-records.service
+$ quest records install
+installed /home/me/.config/systemd/user/quest-records.service, its sender already current
 ```
 
 `quest records install` writes a systemd user service on Linux or a launchd
 agent on macOS running `quest records sender` with the current `PATH`, and
-(re)starts it; rerun it after upgrading `quest`. `quest records uninstall`
-removes it. While no sender runs, stops still queue, and the next stop says so
-once per outage.
+starts it. It restarts a running sender only when the definition or the `quest`
+on `PATH` changed since that sender started, so rerunning it with nothing
+changed leaves the sender running; rerun it after upgrading `quest`. Stopping the
+service normally kills the sender and its `token-max` at once, and otherwise
+SIGKILLs them after 10 seconds. Either way it abandons only the pass, which the
+next sender repeats. `quest records uninstall` removes it. While no sender runs,
+stops still queue, and the next stop says so once per outage.
 
-A session `quest agent start --size` or a `quest review` seat routed is sent
-with its `routing`, as [Headless agents](#headless-agents) describes; any other
-session's is `null`. Once an hour has passed since its last answered heartbeat,
-the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
-session whose stop it queued for a repository Kixel Quest serves since then,
-whether or not its record has reached the store yet, so a host that stopped
-sending shows, which a missing record alone cannot. A failed heartbeat keeps its
-sessions for the next and is said by the next stop; a 401 or 403 stops records
-and heartbeats until `quest login` signs in again.
+A session whose routing was saved by `quest records route`,
+`quest agent start --size`, or `quest review` is sent with its `routing`.
+Other sessions carry `null`. Every 45 to 60 minutes, the sender posts
+`{"ended": [...]}` to Kixel Quest's `/heartbeats`, after a records pass when
+possible. The heartbeat names the sessions the sender found served since the
+last heartbeat, even if a record upload failed. This lets the factory show when
+a host goes quiet or a named record is missing. A failed heartbeat keeps its
+sessions, retries on the next minute tick, and is said by the next stop. A 401
+or 403 stops records and heartbeats until `quest login` signs in again.
 
 The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
@@ -2948,9 +2996,10 @@ sessions from the queue, unless the hook queued one again meanwhile. A 401 or
 403 drops them and sends Kixel Quest nothing more until `quest login` signs in
 again; a token a new sign-in replaced during the pass keeps them queued.
 Any other failure keeps them queued, and the next stop says so once. A failing
-repository backs off, waiting a minute and doubling up to six
-hours, and sits out the passes meanwhile, so it never widens the others'
-window. token-max missing is retried each pass.
+repository retries on the first records pass after its backoff, which starts
+at one minute and doubles up to six hours. If a scan fails, the groups that set
+its cutoff also sit out the next pass so the destination can scan a narrower
+window. The sender checks for a missing token-max again on the next pass.
 
 After a repository's records, and only while the person's transcript consent holds, the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
@@ -3049,6 +3098,28 @@ Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
 can set the entry's provider, model, and effort, else as native subagents on
 the same harness, else through `quest agent`.
+
+For each new delegated or native start, iterate, or review session, the
+coordinator puts a filled-in command like this first in the brief. The child
+runs it as a standalone command before working:
+
+```sh
+quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh --passed claude/claude-opus-5-5/high=logged-out
+```
+
+The command records routing for the child session identified by the harness.
+Both harnesses need `quest setup` and a Quest with `records route` on the
+harness's hook `PATH`. A dev shell can put an older pin first. Launch the
+harness with the routing-capable Quest first on its `PATH` (see
+[Claude Code checkouts](#claude-code-checkouts)).
+
+Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
+the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
+with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
+In Claude Code, Quest's hook supplies the child ID to the command. Brief a
+routing-capable invocation such as `bun run --silent quest` in the trusted
+Quest checkout or the path to a current installed Quest. Repeat `--passed`
+in rank order. When a writer runs an A/B arm, give both `--arm` and `--cohort`.
 
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own
@@ -3289,8 +3360,15 @@ pick up new events; `--no-worktrees` or `--remove` takes them out.
 
 Only one hook can manage Claude's worktrees, so remove any other
 `WorktreeCreate` or `WorktreeRemove` hook first. `quest` must be on the `PATH`
-Claude Code runs hooks with: start Claude with `nix develop --command claude`
-in a repository whose dev shell provides it, or install it on that `PATH`.
+Claude Code runs hooks with. Start Claude with `nix develop --command claude`
+if the dev shell provides the Quest version its hooks need. When an older pin
+comes first, prepend the directory with the current Quest after entering the
+dev shell. For example, if the current Quest is in `~/.local/bin`:
+
+```sh
+nix develop --command bash -c 'export PATH="$HOME/.local/bin:$PATH"; exec claude'
+```
+
 For `claude --bg` and agent view, that is the
 environment of the shell that started the session. The hook then creates every worktree Claude makes
 in the repository: for `--worktree`, `EnterWorktree`, isolated subagents and
@@ -3428,7 +3506,12 @@ the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 than spilling them to a file, through the hook's `additionalContextLimit`.
 The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
 `~/.claude/rules/*.md`) that Claude Code loads itself; `quest context --help`
-says when.
+says when. A new session's `SessionStart` (startup or clear) and a Claude Code
+`SubagentStart` also keep the GitHub repositories the checkout's origin
+fetches from and pushes to, and its branch, under
+`$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
+[record](#session-records) still names its repository and PR once the checkout
+is deleted.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 
@@ -3482,6 +3565,12 @@ Claude Code's and Codex's `Stop` hooks queue the session's
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.
+For a standalone `quest records route` call, Claude Code's `PreToolUse` hook
+appends the calling agent's ID as an argument. Bash permission rules can
+match the command's prefix, such as `Bash(quest records route *)`.
+Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
+them under the session ID from the hook event, and replaces the command with
+a confirmation.
 
 The footer check reads a body given by `--body`, a `body=` field, `git commit -m`,
 `--body-file -` with a here-document, or a body file. A file

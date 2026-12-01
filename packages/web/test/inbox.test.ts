@@ -14,7 +14,7 @@ import worker from "../src/index";
 import { Browser } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { expectRebuilt, resetRaw } from "./raw";
-import { elapse } from "./runs";
+import { drainAll, elapse, sweepFails } from "./runs";
 
 const REPO = 100;
 /** The repository's index, in its object. */
@@ -65,6 +65,7 @@ async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 async function push(files: Record<string, string | null>): Promise<void> {
@@ -627,7 +628,7 @@ test("a sweep whose later read failed still rewrites the prompts once it succeed
 	// The push arrives without its webhook, and the claim read after the tree read fails.
 	await github.push(REPO, { "quest/m0/asks.md": `${TREE["quest/m0/asks.md"]}- Maintainer: arrived quietly\n` });
 	github.down = "/git/matching-refs/";
-	await expect(sweep()).rejects.toThrow(/sweep failed/);
+	await sweepFails(sweep);
 	github.down = null;
 	await sweep();
 	expect(await shown()).toContain("arrived quietly");
