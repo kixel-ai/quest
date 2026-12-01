@@ -647,12 +647,13 @@ export class Repository extends DurableObject<Env> {
 	 * after {@link rederive.RETRY}; the reviews read refuses any run they hold in part meanwhile.
 	 */
 	async #ready(): Promise<void> {
-		const kept = await this.ctx.storage.get([DERIVED, REPORT]);
-		const derived = kept.get(DERIVED) as string | boolean | undefined;
-		if (kept.has(REPORT)) await this.#publish();
+		// Read synchronously, as every read of the views asks, without waiting on storage.
+		const kv = this.ctx.storage.kv;
+		const derived = kv.get<string | boolean>(DERIVED);
+		if (kv.get(REPORT) !== undefined) await this.#publish();
 		if (derived === DERIVATION) return;
 		if (derived !== undefined) {
-			const failed = await this.ctx.storage.get<Failed>(REDERIVE_FAILED);
+			const failed = kv.get<Failed>(REDERIVE_FAILED);
 			if (failed?.derivation === DERIVATION && Date.now() < failed.at + rederive.RETRY) return;
 		}
 		this.#deriving ??= (async () => {
@@ -1053,7 +1054,7 @@ export class Repository extends DurableObject<Env> {
 	 * Answers a person's read the index could not, from GitHub, sharing what it reads with everyone else's reads here.
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
-	async forge(read: reads.Fallthrough): Promise<reads.Outcome> {
+	async forge(read: reads.Fallthrough): Promise<reads.Served> {
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);

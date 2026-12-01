@@ -1385,17 +1385,35 @@ test("the repositories page lists what is indexed and sends adding to GitHub", a
 	).run();
 	const alice = new Browser();
 	expect((await alice.signIn(github, "alice")).headers.get("Location")).toBe("/");
+	// The Cache API is off in tests, so one that holds what it is given stands in for the data center's, and says when.
+	const kept = new Map<string, string>();
+	let stored = Promise.withResolvers<void>();
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: async (key: string, res: Response) => {
+			kept.set(key, await res.text());
+			stored.resolve();
+		},
+	} as unknown as Cache);
+	// The page answers without waiting on GitHub, which it asks for the install link after answering.
 	const page = await alice.page("/repos");
 	expect(page).toContain("moq-dev/example");
-	expect(page).toContain("https://github.com/apps/kixel-quest/installations/new");
-	// Renamed on GitHub after it was stored: the link follows GitHub, not the creation-time slug.
+	expect(page).toContain("GitHub has yet to answer with the App&#39;s install link");
+	await stored.promise;
+	stored = Promise.withResolvers<void>();
+	expect(await alice.page("/repos")).toContain("https://github.com/apps/kixel-quest/installations/new");
+	await stored.promise;
+	// Renamed on GitHub after it was stored: the link follows GitHub, not the creation-time slug, from the next load.
 	github.slug = "kixel-renamed";
+	stored = Promise.withResolvers<void>();
+	await alice.page("/repos");
+	await stored.promise;
 	expect(await alice.page("/repos")).toContain("https://github.com/apps/kixel-renamed/installations/new");
-	// GitHub failing only costs the link.
+	// GitHub failing only costs a newer link.
 	github.lose = (_, path) => path === "/app";
 	const down = await alice.page("/repos");
 	expect(down).toContain("moq-dev/example");
-	expect(down).not.toContain("/installations/new");
+	expect(down).toContain("https://github.com/apps/kixel-renamed/installations/new");
 });
 
 test("a late suspend delivery cannot drop an installation GitHub says is active", async () => {
