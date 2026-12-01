@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { questCommand } from "@kixel-ai/quest-core/core";
+import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
 import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
@@ -30,8 +30,10 @@ import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
+import { git } from "./git";
+import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
-import { saveRouting } from "./routing";
+import { readStarted, saveRouting, saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -382,7 +384,25 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			// Claude Code loads its own rule files; Codex loads none.
 			const rules = discoverRules(root, deps.env, { native: deps.codex === true });
 			const context = startContext(`${CONTEXT}${note}`, rules);
-			return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
+			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
+			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
+			const id =
+				event === "SubagentStart"
+					? value.agent_id
+					: value.source === "resume" || value.source === "compact"
+						? undefined
+						: value.session_id;
+			let kept: string | null = null;
+			if (typeof id === "string" && typeof value.transcript_path === "string")
+				try {
+					keepStart(root, deps.codex === true ? "codex" : "claude", id, value.transcript_path, deps.env);
+				} catch (error) {
+					kept = `quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`;
+				}
+			return JSON.stringify({
+				hookSpecificOutput: { hookEventName: event, additionalContext: context },
+				...(kept === null ? {} : { systemMessage: kept }),
+			});
 		}
 		case "PreToolUse": {
 			if (
@@ -563,6 +583,26 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
 	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
+}
+
+/**
+ * Keep the GitHub repositories the checkout's origin fetches from and pushes to, as Quest resolves them, and its
+ * branch for the session, so its record still names them once the checkout is deleted, for as long as its transcript
+ * stays. A checkout whose origin neither fetches from nor pushes to GitHub has no PR for a record to name, so nothing
+ * is kept.
+ */
+function keepStart(root: string, harness: string, session: string, transcript: string, env: NodeJS.ProcessEnv): void {
+	// A resumed Claude Code subagent starts again under its agent ID, and its first start is the one its record names.
+	if (readStarted(env, harness, session) !== null) return;
+	const remote = readRemote(root, "origin");
+	if (remote === null) return;
+	const name = (named: Repository | null) => (named ? `${named.owner}/${named.repo}`.toLowerCase() : null);
+	const origin = name(remoteRepository(remote).repository);
+	const push = name(remoteRepository(remote, true).repository);
+	const repositories = [...new Set([origin, push].filter((r) => r !== null))];
+	if (repositories.length === 0) return;
+	const branch = git(root, ["branch", "--show-current"]);
+	saveStarted(env, harness, session, { origin, repositories, branch: branch === "" ? null : branch, transcript });
 }
 
 /** Points to the rules a start hook's context had no room to name. */
