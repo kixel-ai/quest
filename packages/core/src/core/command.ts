@@ -144,7 +144,9 @@ function argvNames(argv: string[], runs: Runs, cd: string[], inherited: string |
 			? [simple(command, (program) => runs(program, directories, target))]
 			: scriptNames(script, runs, directories, target);
 	if (nix && names.includes("?")) {
-		const fallback = simple(nix, (program) => runs(program, cd, inherited));
+		const fallback = simple(nix.argv, (program) =>
+			runs(program, nix.worktree === undefined ? cd : [], nix.worktree ?? inherited),
+		);
 		if (fallback && fallback !== "?") return names.map((name) => (name === "?" ? fallback : name));
 	}
 	return names;

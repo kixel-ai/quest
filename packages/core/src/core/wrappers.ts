@@ -22,6 +22,11 @@ const OPTION_VALUES: Record<string, string[]> = {
 	timeout: ["-s", "-k", "--signal", "--kill-after"],
 };
 
+interface NixWrapper {
+	argv: string[];
+	worktree?: string;
+}
+
 /** A recognized shell's script flag, stopping at a script filename or the option boundary. */
 function shellFlag(argv: string[]): number {
 	if (!SHELLS.has(programName(argv[0] ?? ""))) return -1;
@@ -44,9 +49,9 @@ export function shellScript(argv: string[]): string | undefined {
 export function unwrap(
 	argv: string[],
 	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[]): void } = {},
-): { argv: string[]; worktree?: string; nix?: string[] } {
+): { argv: string[]; worktree?: string; nix?: NixWrapper } {
 	let worktree: string | undefined;
-	let nix: string[] | undefined;
+	let nix: NixWrapper | undefined;
 	let rest = argv;
 	for (;;) {
 		const [path, ...args] = rest;
@@ -77,12 +82,12 @@ export function unwrap(
 		else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
 			const at = args.findIndex((arg) => arg === "--command" || arg === "-c");
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= [path, args[0]];
+			nix ??= { argv: [path, args[0]], worktree };
 			rest = args.slice(at + 1);
 		} else if (name === "nix-shell") {
 			const at = args.indexOf("--run");
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= [path];
+			nix ??= { argv: [path], worktree };
 			rest = ["sh", "-c", args[at + 1]!];
 		} else if (name === "quest") {
 			const command = questCommand(args);

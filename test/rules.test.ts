@@ -485,6 +485,8 @@ test("checkout-dependent rules follow a worktree run's target and skip unknown t
 		expect(bash("quest worktree run unknown -- cargo test")).toEqual([]);
 		expect(bash("quest worktree run $TARGET -- cargo test")).toEqual([]);
 		expect(bash("quest worktree run unknown -- git push origin main")).toEqual([RULES.refspec]);
+		expect(bash("sudo -n cargo test")[0]).toContain(RULES.nextest);
+		expect(bash("sudo -D /other/checkout cargo test")).toEqual([]);
 	} finally {
 		unstubAllEnvs();
 	}

@@ -399,8 +399,10 @@ function shell(
 		if (argv.length === 0) continue;
 		const [name, ...args] = argv;
 		const detached = outerDetached || background || wrappers.has("nohup") || wrappers.has("setsid");
-		// A wrapper such as `env --chdir` moves where the command reads a relative path from.
-		const moved = words.slice(0, words.length - argv.length).some((word) => /^(-C|--chdir)/.test(word));
+		// A wrapper such as `env --chdir` or `sudo -D` moves where the command reads a relative path from.
+		const moved = words
+			.slice(0, words.length - argv.length)
+			.some((word) => /^(-C|--chdir)/.test(word) || (wrappers.has("sudo") && word.startsWith("-D")));
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			// The script's own parse finds its expansions.

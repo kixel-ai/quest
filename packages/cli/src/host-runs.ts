@@ -93,16 +93,36 @@ function repository(cwd: string): string | null {
 
 /** Whether the justfile text declares the named recipe. Quoted text and comments cannot supply a header. */
 export function declaresRecipe(text: string, recipe: string): boolean {
-	// Remove quoted literals as units, including multiline strings, before looking for a recipe's colon.
-	// A placeholder keeps tokens on either side separate without looking like a header itself.
-	const syntax = text.replace(
-		/^[ \t]+[^\r\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|```[\s\S]*?```|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|`[^`]*`|#[^\r\n]*/gm,
-		(value) => (/^[ \t#]/.test(value) ? "" : "''"),
-	);
-	return syntax.split(/\r?\n/).some((line) => {
+	// Recipe bodies are shell text, so an apostrophe there must not open a Just string.
+	const bodyLine = /(?:[ \t]+[^\n]*|\r?)\n/y;
+	const token =
+		/("""[\s\S]*?"""|'''[\s\S]*?'''|```[\s\S]*?```|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|`[^`]*`)|#[^\r\n]*|(\r?\n)|([^"'\x60#\r\n]+|[\s\S])/y;
+	const source = `${text}\n`;
+	let inBody = false;
+	let line = "";
+	for (let index = 0; index < source.length;) {
+		if (inBody) {
+			bodyLine.lastIndex = index;
+			if (bodyLine.test(source)) {
+				index = bodyLine.lastIndex;
+				continue;
+			}
+			inBody = false;
+		}
+		token.lastIndex = index;
+		const [, quoted, newline, raw] = token.exec(source)!;
+		index = token.lastIndex;
+		if (!newline) {
+			// Consume whole multiline literals and keep adjacent words separate.
+			line += quoted === undefined ? (raw ?? "") : "''";
+			continue;
+		}
 		const header = /^@?([A-Za-z_][A-Za-z0-9_-]*)(?:[ \t]+[^:]*)?:(?!=)/.exec(line);
-		return header?.[1] === recipe;
-	});
+		if (header?.[1] === recipe) return true;
+		inBody = header !== null;
+		line = "";
+	}
+	return false;
 }
 
 function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): string | null {

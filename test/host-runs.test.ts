@@ -86,3 +86,23 @@ test("just recipe attribution reads declarations, never arguments, assignment va
 	expect(gateSource(["just", "verify-all"], subdir, env).recipe).toBeNull();
 	expect(gateSource(["just", "sub-only"], subdir, env).recipe).toBe("sub-only");
 });
+
+test("just headers survive multiline expressions and quotes inside shell recipe bodies", () => {
+	const text = [
+		"value := (",
+		'    """',
+		"hidden:",
+		'"""',
+		")",
+		"check:",
+		"    echo don't",
+		'other := """',
+		"also_hidden:",
+		'"""',
+		"lint:",
+	].join("\n");
+	expect(declaresRecipe(text, "check")).toBe(true);
+	expect(declaresRecipe(text, "lint")).toBe(true);
+	expect(declaresRecipe(text, "hidden")).toBe(false);
+	expect(declaresRecipe(text, "also_hidden")).toBe(false);
+});

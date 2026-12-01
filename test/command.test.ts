@@ -151,3 +151,11 @@ test("a Nix wrapper names the run when its command is unavailable on the caller'
 	expect(commandName("nix-shell --run 'hello secret'", fromHost)).toBe("nix-shell");
 	expect(commandName("nix develop --command secret", () => false)).toBe("?");
 });
+
+test("a relative Nix fallback resolves in its own worktree", () => {
+	const fromCheckout = (program: string, cd: string[], worktree?: string) =>
+		program === "./nix" && cd.length === 0 && worktree === "checkout";
+	expect(
+		commandName("cd sub && quest worktree run checkout -- ./nix shell nixpkgs#hello -c hello", fromCheckout),
+	).toBe("cd; nix shell");
+});
