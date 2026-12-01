@@ -11,9 +11,8 @@ name: Queue
 # each push there the same way and reports `Queue` on the candidate's commit,
 # and the queue fast-forwards main to the candidate once its required checks
 # pass. A push there runs main's build on the runner, so only the queue and
-# admins are to write that branch, which its ruleset enforces once the host
-# configuration adds it (quest/m0/self-queue.md). The next candidate's push
-# replaces the last one.
+# admins may write that branch, which its ruleset enforces. The next
+# candidate's push replaces the last one.
 #
 # `main`'s ruleset requires this workflow's `Queue` context. On a pull request,
 # queue-pr.yml reports it as skipped; only the queue's build runs code, and
