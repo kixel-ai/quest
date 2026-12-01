@@ -39,7 +39,7 @@ export async function tally(env: Env, person: number, now: number): Promise<Tall
 	const repos = new Map<string, Counts>();
 	const maintained = await fanout.repositories(env, person, Access.maintain);
 	// Each repository's cards and prompts in one call to its object.
-	const parts = await fanout.each(env, maintained, async (db, repo) => {
+	const parts = await fanout.latest(env, { name: "tally", person }, maintained, async (db, repo) => {
 		const [cards, prompts] = await db.batch<{ queue: Queue | null; n: number }>([
 			waitingCards(db, repo.id),
 			db
@@ -101,9 +101,14 @@ export interface Pulse {
  */
 export async function pulse(env: Env, person: number, now: number): Promise<Pulse> {
 	const repos = await fanout.repositories(env, person, Access.read);
-	const parts = await fanout.each(env, repos, async (db, repo) => {
+	const windows = (days: Span) => ({ since: now - 2 * days * DAY, until: now - days * DAY });
+	const parts = await fanout.latest(env, { name: "pulse", person }, repos, async (db, repo) => {
 		const [part, spans] = await Promise.all([pulseOf(db, repo, now), coverage.spans(env, repo.id)]);
-		return { ...part, spans };
+		// Judged against the spans this read sums, since a kept part may stand in for a later read.
+		return {
+			...part,
+			history: { day: coverage.history([spans], windows(1)), week: coverage.history([spans], windows(7)) },
+		};
 	});
 	const sum = (rows: Record<string, number>[]) => {
 		const out: Record<string, number> = {};
@@ -115,7 +120,11 @@ export async function pulse(env: Env, person: number, now: number): Promise<Puls
 	const c = sum(parts.map((part) => part.closed));
 	const s = sum(parts.map((part) => part.spent));
 	const b = sum(parts.map((part) => part.broke));
-	const spans = parts.map((part) => part.spans);
+	// Every repository's history holds a source only when each one's does, as `coverage.history` judges many.
+	const history = (key: "day" | "week"): coverage.History =>
+		Object.fromEntries(
+			coverage.SOURCES.map((source) => [source, parts.every((part) => part.history[key][source])]),
+		) as coverage.History;
 	const period = (days: Span, key: "day" | "week"): Period => ({
 		days,
 		merged: c[key] ?? 0,
@@ -127,7 +136,7 @@ export async function pulse(env: Env, person: number, now: number): Promise<Puls
 		spendBefore: s[`${key}_before`] ?? 0,
 		complete: (s[`${key}_complete`] ?? 1) === 1,
 		completeBefore: (s[`${key}_before_complete`] ?? 1) === 1,
-		history: coverage.history(spans, { since: now - 2 * days * DAY, until: now - days * DAY }),
+		history: history(key),
 	});
 	return {
 		day: period(1, "day"),
@@ -226,7 +235,7 @@ type GatedQueue = Omit<BrokenQueue, "error"> & { error: string | null; elsewhere
 /** The gated queues of each repository person `person` maintains, read from its object, by repository, then base. */
 async function gatedQueues(env: Env, person: number): Promise<GatedQueue[]> {
 	const repos = await fanout.repositories(env, person, Access.maintain);
-	const parts = await fanout.each(env, repos, async (db, repo) =>
+	const parts = await fanout.latest(env, { name: "queues", person }, repos, async (db, repo) =>
 		(await gated(db, repo.id)).map((row) => ({ repository: `${repo.owner}/${repo.name}`, ...row })),
 	);
 	return parts.flat();

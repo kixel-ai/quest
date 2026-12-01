@@ -444,19 +444,36 @@ export async function repositories(env: Env, person: number): Promise<string[]> 
 	return results.map((row) => row.name);
 }
 
-/** The rules each repository in scope sets, and the open PR returning each low path to a tap. */
-async function listed(
-	env: Env,
-	person: number,
-	repository: number | null,
-): Promise<{ lists: Listed[]; returning: Map<string, string> }> {
-	const { results: lists } = await env.DB.prepare(
+/** The rules each repository in scope sets, as D1 records them. */
+async function rules(env: Env, person: number, repository: number | null): Promise<Listed[]> {
+	const { results } = await env.DB.prepare(
 		`SELECT r.id, r.owner || '/' || r.name AS repository, r.risk FROM repositories r
 		WHERE ${VISIBLE} AND r.risk IS NOT NULL AND (?2 IS NULL OR r.id = ?2)
 		ORDER BY r.owner COLLATE NOCASE, r.name COLLATE NOCASE`,
 	)
 		.bind(person, repository)
 		.all<{ id: number; repository: string; risk: string }>();
+	return results.map((row) => {
+		// A row an older Worker wrote lists no paths until its tree is read again, which the new flag forces.
+		const risk = JSON.parse(row.risk) as { sha: string | null } & Partial<Rules>;
+		return {
+			repositoryId: row.id,
+			repository: row.repository,
+			sha: risk.sha,
+			high: risk.high ?? [],
+			low: risk.low ?? [],
+			problems: risk.problems ?? [],
+		};
+	});
+}
+
+/** The rules each repository in scope sets, and the open PR returning each low path to a tap. */
+async function listed(
+	env: Env,
+	person: number,
+	repository: number | null,
+): Promise<{ lists: Listed[]; returning: Map<string, string> }> {
+	const lists = await rules(env, person, repository);
 	// The pull requests returning a low path, from the index of each repository listed.
 	const reads = await Promise.all(
 		lists.map((row) =>
@@ -464,7 +481,7 @@ async function listed(
 				async () =>
 					(
 						await fanout
-							.index(env, row.id)
+							.index(env, row.repositoryId)
 							.prepare(
 								`SELECT o.repository_id, o.kind, p.url FROM own_pulls o
 							JOIN pulls p ON p.repository_id = o.repository_id AND p.number = o.number
@@ -477,21 +494,7 @@ async function listed(
 	);
 	for (const [i, row] of lists.entries()) timing.repository(row.repository, reads[i]?.ms ?? 0);
 	const open = reads.map((read) => read.value);
-	return {
-		lists: lists.map((row) => {
-			// A row an older Worker wrote lists no paths until its tree is read again, which the new flag forces.
-			const risk = JSON.parse(row.risk) as { sha: string | null } & Partial<Rules>;
-			return {
-				repositoryId: row.id,
-				repository: row.repository,
-				sha: risk.sha,
-				high: risk.high ?? [],
-				low: risk.low ?? [],
-				problems: risk.problems ?? [],
-			};
-		}),
-		returning: new Map(open.flat().map((row) => [`${row.repository_id} ${row.kind}`, row.url])),
-	};
+	return { lists, returning: new Map(open.flat().map((row) => [`${row.repository_id} ${row.kind}`, row.url])) };
 }
 
 /** Builds the sets the page's numbers open, each under an id the page links to. */
@@ -558,8 +561,8 @@ const brokeHow = (first: boolean) =>
 export async function flagged(env: Env, person: number, days: Span, now: number): Promise<Flagged[]> {
 	const span = days * 24 * 60 * 60 * 1000;
 	const prior = { since: now - 2 * span, until: now - span };
-	const [{ lists }, read] = await Promise.all([
-		listed(env, person, null),
+	const [lists, read] = await Promise.all([
+		rules(env, person, null),
 		(async () => {
 			// Only a repository whose rules the index read, as D1 records them.
 			const [repos, { results: risked }] = await Promise.all([
@@ -567,7 +570,7 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 				env.DB.prepare("SELECT id FROM repositories WHERE risk IS NOT NULL").all<{ id: number }>(),
 			]);
 			const listing = new Set(risked.map((row) => row.id));
-			const parts = await fanout.each(env, repos, async (db, repo) => {
+			const parts = await fanout.latest(env, { name: `flagged:${days}`, person }, repos, async (db, repo) => {
 				if (!listing.has(repo.id)) return null;
 				const [{ results: rows }, spans] = await Promise.all([
 					db
@@ -588,7 +591,13 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 				]);
 				return { repository: `${repo.owner}/${repo.name}`, rows, spans };
 			});
-			return parts.filter((part) => part !== null);
+			// A kept part may predate its repository's rules being cleared, and hold rows since aged out of the window. Read
+			// at most `fanout.KEPT_AGE` ago, far less than a span, it still holds the whole period before.
+			return parts.flatMap((part, i) =>
+				part === null || !listing.has(repos[i]?.id ?? 0)
+					? []
+					: [{ ...part, rows: part.rows.filter((row) => row.closed_at >= now - 2 * span && row.closed_at < now) }],
+			);
 		})(),
 	]);
 	const results = read.flatMap((part) => part.rows);
