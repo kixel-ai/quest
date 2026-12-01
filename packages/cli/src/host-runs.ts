@@ -71,7 +71,8 @@ export function hostCaller(env: NodeJS.ProcessEnv): EnvSession | undefined {
 	return envSessions(env).find(({ session }) => SESSION.test(session));
 }
 
-function repository(cwd: string): string | null {
+/** The `owner/repo` of the checkout at `cwd`'s `origin`, without credentials or host, or null. */
+export function repository(cwd: string): string | null {
 	let remote: string;
 	try {
 		remote = git(cwd, ["remote", "get-url", "origin"]);

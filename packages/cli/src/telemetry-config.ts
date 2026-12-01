@@ -50,6 +50,20 @@ export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 	return readConfig(env).telemetry?.hostMetrics ?? false;
 }
 
+/** The local cache `/metrics` endpoints `config.json` names, each an http(s) URL; none unless configured. */
+export function cacheMetricsEndpoints(env: NodeJS.ProcessEnv = process.env): { mbx?: string; nix?: string } {
+	const configured = readConfig(env).telemetry?.cacheMetrics ?? {};
+	const endpoints: { mbx?: string; nix?: string } = {};
+	for (const source of ["mbx", "nix"] as const) {
+		const url = configured[source];
+		if (url === undefined) continue;
+		if (!/^https?:\/\/[^/\s]/.test(url))
+			throw new Error(`${configPath(env)}: telemetry.cacheMetrics.${source} must be an http or https URL`);
+		endpoints[source] = url;
+	}
+	return endpoints;
+}
+
 function consentVersion(env: NodeJS.ProcessEnv): string | undefined {
 	let fd: number | undefined;
 	try {

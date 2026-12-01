@@ -39,6 +39,22 @@ const CRATE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
+/** Where the run that measured a pass's resources ran, as the host holding the pass sees it. */
+export const TASK_PROVENANCES = ["local", "remote"] as const;
+export type TaskProvenance = (typeof TASK_PROVENANCES)[number];
+
+/**
+ * What the run that recorded a pass used, from a producer that opted in to host metrics: the baseline a later hit
+ * saves. A reading the producer's gate could not take is null.
+ */
+export interface TaskResources {
+	provenance: TaskProvenance;
+	cpuMs: number | null;
+	peakMemBytes: number | null;
+	ioReadBytes: number | null;
+	ioWriteBytes: number | null;
+}
+
 /** A recorded pass: what `quest run` replays on a hit. */
 export interface TaskResult {
 	task: string;
@@ -48,6 +64,8 @@ export interface TaskResult {
 	seconds: number;
 	/** The reports it wrote, in base64 so any encoding replays as it was. */
 	reports: { name: string; base64: string }[];
+	/** What the recording run used, present only when its producer opted in to host metrics. */
+	resources?: TaskResources;
 }
 
 /** One unit of a run a lookup asks about. */
@@ -134,7 +152,7 @@ export function parseTaskLookup(value: unknown): TaskLookup {
 export function parseTaskResult(value: unknown): TaskResult {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("result is not an object");
-	exact(value, ["task", "crate", "seconds", "reports"], "the result");
+	exact(value, ["task", "crate", "seconds", "reports", "resources"], "the result");
 	const seconds = wire.count(value.seconds, "the result's seconds is not a duration");
 	if (!Array.isArray(value.reports)) return fail("the result's reports is not a list");
 	const reports = value.reports.map((report) => {
@@ -150,6 +168,23 @@ export function parseTaskResult(value: unknown): TaskResult {
 		crate: wire.maybe(value.crate, "the result's crate"),
 		seconds,
 		reports,
+		...(value.resources === undefined ? {} : { resources: parseResources(value.resources) }),
+	};
+}
+
+function parseResources(value: unknown): TaskResources {
+	const { fail, isObject, exact, count, oneOf } = wire;
+	if (!isObject(value)) return fail("the result's resources is not an object");
+	const fields = ["cpuMs", "peakMemBytes", "ioReadBytes", "ioWriteBytes"] as const;
+	exact(value, ["provenance", ...fields], "the result's resources");
+	const reading = (field: (typeof fields)[number]) =>
+		value[field] === null ? null : count(value[field], `the result's resources ${field}`);
+	return {
+		provenance: oneOf(value.provenance, TASK_PROVENANCES, "the result's resources provenance"),
+		cpuMs: reading("cpuMs"),
+		peakMemBytes: reading("peakMemBytes"),
+		ioReadBytes: reading("ioReadBytes"),
+		ioWriteBytes: reading("ioWriteBytes"),
 	};
 }
 

@@ -11,6 +11,7 @@ import { parse } from "smol-toml";
 import { type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
+import { NIX_JSON_LOG, type NixLog } from "./nix-log";
 
 /** A file of the working tree as Git would store it. */
 export interface TreeFile {
@@ -142,7 +143,7 @@ export interface DevShell {
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevShell {
+export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?: NixLog): DevShell {
 	const system = nixSystem();
 	const outputs = [
 		`devShells.${system}.default`,
@@ -151,20 +152,21 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const result = spawnSync(nix, ["path-info", "--derivation", `${top}#${output}`], {
+		const result = spawnSync(nix, [...(log ? NIX_JSON_LOG : []), "path-info", "--derivation", `${top}#${output}`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
 			maxBuffer: 1 << 24,
 		});
 		if (result.error) throw result.error;
+		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
 			const drv = result.stdout.trim();
 			if (/^\/\S+\.drv$/.test(drv)) return { derivation: drv };
 		}
-		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
+		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
 		throw new Error(
-			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
 		);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
@@ -184,10 +186,23 @@ const MARK = "\0quest-env\0";
  * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
  * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
  */
-export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessEnv): Record<string, string> {
+export function shellEnvironment(
+	nix: string,
+	top: string,
+	base: NodeJS.ProcessEnv,
+	log?: NixLog,
+): Record<string, string> {
 	const result = spawnSync(
 		nix,
-		["develop", top, "--command", "sh", "-c", `printf '\\0quest-env\\0' && exec env -0`],
+		[
+			...(log ? NIX_JSON_LOG : []),
+			"develop",
+			top,
+			"--command",
+			"sh",
+			"-c",
+			`printf '\\0quest-env\\0' && exec env -0`,
+		],
 		{
 			cwd: top,
 			env: base,
@@ -197,10 +212,11 @@ export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessE
 		},
 	);
 	if (result.error) throw result.error;
+	const stderr = log ? log.read(result.stderr) : result.stderr;
 	const mark = result.stdout.lastIndexOf(MARK);
 	if (result.status !== 0 || mark < 0)
 		throw new Error(
-			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
 		);
 	const environment: Record<string, string> = {};
 	for (const entry of result.stdout.slice(mark + MARK.length).split("\0")) {
