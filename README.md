@@ -2926,12 +2926,12 @@ stops posting until `quest login` signs in again.
 
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
-repository read them, if earlier, so a fix merged after its
-sessions were sent still goes with the next one, and posts
-`{"records": [...], "breakages": [...]}`, the breakages being those the merged
-PRs among them name under `## Caused by`, as `quest usage` reports them, with
+repository read them, if earlier, so a PR opened since on a sent session's
+branch is seen, and posts `{"records": [...], "breakages": []}` with
 `Authorization: Bearer <token>`, one upload per repository, each
 queued session with its sub-agents, which stop without the hook naming them.
+Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
+from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx drops the
 sessions from the queue, unless the hook queued one again meanwhile. A 401 or
 403 drops them and sends Kixel Quest nothing more until `quest login` signs in
@@ -2978,10 +2978,10 @@ The ID is the reporter's, and a report with the same ID replaces the last. An
 incident stays open, and the store counts open ones apart, until it is
 reported again with `--pr`, or a merged fix names it on its culprit's
 `## Caused by` line, as `(incident https://alerts.example/1)`, in its body at
-merge (for a fix already merged, report it with `--pr` instead): the sender then
-sends the fix's breakage under the incident's ID, so it replaces the open one
-as one record holding the culprit, the fix, and the incident. Where several
-fixes name one incident, the one updated last wins. One fix closes several incidents of a
+merge (for a fix already merged, report it with `--pr` instead): when Kixel
+Quest indexes the merged fix, it records the fix's breakage under the incident's
+ID, so it replaces the open one as one record holding the culprit, the fix, and
+the incident. One fix closes several incidents of a
 culprit with a line for each. `--found` is one of `check`, `reviewer`, `queue`,
 `canary`, `person`, or `customer`, and `--at` sets when it was found, as
 an ISO 8601 date and time with a `Z` or offset, by default now. Reverts and red default-branch runs are not reported here: the
