@@ -120,6 +120,11 @@ interface Tally {
 	/** A membership read, admitted into the slice kept for those. */
 	members: boolean;
 	windows: Map<string, Window>;
+	/**
+	 * REST requests whose responses named no limit, as GitHub's own error pages do, by installation and route: GitHub
+	 * still charged them, so each is charged to the caller in its installation's running window once the scope ends.
+	 */
+	unreported: Map<number, Map<string, number>>;
 	/** Requests still in flight, which a failed op can leave behind in a sibling of a `Promise.all`. */
 	pending: Set<Promise<unknown>>;
 	/** Set once the tally is being recorded: a request after that could not be counted. */
@@ -148,6 +153,7 @@ export async function charged<T>(
 		background: caller === "backfill" || caller === "nix",
 		members: caller === "members" || (typeof caller === "object" && "members" in caller && caller.members === true),
 		windows: new Map(),
+		unreported: new Map(),
 		pending: new Set(),
 		closed: false,
 	};
@@ -232,7 +238,13 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 			throw err;
 		}
 		const report = { limit: limitOf(res), free: await free(res) };
-		note(tally, installation, report, route(input, init));
+		note(
+			tally,
+			installation,
+			report,
+			route(input, init),
+			resource === "core" && !res.headers.has("x-ratelimit-resource"),
+		);
 		await settle(report);
 		return res;
 	};
@@ -700,9 +712,18 @@ export class Gate {
 	}
 }
 
-/** Counts a response toward its window of the limit it names, unless it cost nothing. */
-function note(tally: Tally, installation: number, report: Report, route: string): void {
+/**
+ * Counts a response toward its window of the limit it names, unless it cost nothing; a REST response that named no limit
+ * at all (`unreported`) is kept to count toward its installation's running window.
+ */
+function note(tally: Tally, installation: number, report: Report, route: string, unreported: boolean): void {
 	const { limit } = report;
+	if (limit === null && unreported && !report.free) {
+		const routes = tally.unreported.get(installation) ?? new Map<string, number>();
+		routes.set(route, (routes.get(route) ?? 0) + 1);
+		tally.unreported.set(installation, routes);
+		return;
+	}
 	// A limit of zero is no window the charts can divide by; the gate still reads it.
 	if (limit === null || limit.quota <= 0) return;
 	const { resource, reset, quota, used } = limit;
@@ -730,9 +751,29 @@ function note(tally: Tally, installation: number, report: Report, route: string)
 
 async function record(env: Env, tally: Tally): Promise<void> {
 	const windows = [...tally.windows.values()];
-	if (windows.length === 0) return;
-	await env.DB.batch(
-		windows.flatMap((w) => [
+	if (windows.length === 0 && tally.unreported.size === 0) return;
+	// The installation's running window as responses reported it, the most used as the gate admits against, after the
+	// scope's own windows are recorded; one with none running has no window to charge.
+	const running = `FROM github_windows WHERE installation_id = ?1 AND reset > ?2 ORDER BY used DESC, reset DESC LIMIT 1`;
+	const now = Math.floor(Date.now() / 1000);
+	const unreported = [...tally.unreported].flatMap(([installation, routes]) => {
+		const requests = [...routes.values()].reduce((a, b) => a + b, 0);
+		return [
+			env.DB.prepare(
+				`INSERT INTO github_spend (installation_id, reset, caller, requests) SELECT ?1, reset, ?3, ?4 ${running}
+				ON CONFLICT (installation_id, reset, caller) DO UPDATE SET requests = requests + ?4`,
+			).bind(installation, now, tally.caller, requests),
+			...[...routes].map(([path, count]) =>
+				env.DB.prepare(
+					`INSERT INTO github_routes (installation_id, reset, caller, route, requests, free)
+					SELECT ?1, reset, ?3, ?4, ?5, 0 ${running}
+					ON CONFLICT (installation_id, reset, caller, route) DO UPDATE SET requests = requests + ?5`,
+				).bind(installation, now, tally.caller, path, count),
+			),
+		];
+	});
+	await env.DB.batch([
+		...windows.flatMap((w) => [
 			env.DB.prepare(
 				`INSERT INTO ${w.resource === "core" ? "github_windows" : "github_graphql_windows"} (installation_id, reset, quota, used)
 				VALUES (?1, ?2, ?3, ?4) ON CONFLICT (installation_id, reset) DO UPDATE SET quota = ?3, used = max(used, ?4)`,
@@ -753,7 +794,8 @@ async function record(env: Env, tally: Tally): Promise<void> {
 					]
 				: []),
 		]),
-	);
+		...unreported,
+	]);
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -846,9 +888,34 @@ export async function spent(env: Env, now: number): Promise<Spend[]> {
 			callers: callerRows
 				.filter((row) => row.installation_id === id)
 				.map(({ caller, requests }) => ({ caller, requests })),
-			outside: own.reduce((sum, w) => sum + Math.max(0, w.used - w.counted), 0),
+			outside: merged(own).reduce((sum, w) => sum + Math.max(0, w.used - w.counted), 0),
 		};
 	});
+}
+
+/**
+ * How far apart, in seconds, GitHub reports resets of one hourly window: its responses name a reset a second or so on
+ * from the last, and windows with nothing used whose reset moves with the clock sit beside them, while two windows of
+ * one limit reset at least an hour apart. On 2026-12-01 kixel-ai's day of windows came under 941 resets, 42 windows
+ * once merged within this.
+ */
+const JITTER = 120;
+
+/**
+ * `windows`, sorted by reset, as the windows GitHub ran: each run of resets no more than `JITTER` apart is one window,
+ * which used the most any of them reported, and in which the Worker made the requests counted under any of them.
+ */
+function merged(windows: WindowRow[]): { used: number; counted: number }[] {
+	const out: { last: number; used: number; counted: number }[] = [];
+	for (const w of windows) {
+		const prev = out.at(-1);
+		if (prev !== undefined && w.reset - prev.last <= JITTER) {
+			prev.last = w.reset;
+			prev.used = Math.max(prev.used, w.used);
+			prev.counted += w.counted;
+		} else out.push({ last: w.reset, used: w.used, counted: w.counted });
+	}
+	return out;
 }
 
 interface WindowRow {

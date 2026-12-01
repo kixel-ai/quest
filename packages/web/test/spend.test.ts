@@ -19,6 +19,10 @@ class Limited {
 	/** Each installation's limit, of either resource, when not GitHub's least. */
 	quotas = new Map<number, number>();
 	reset = 1_900_000_000;
+	/** Seconds each response moves its reported reset on, as GitHub's do within one window. */
+	jitter = 0;
+	/** Paths GitHub answers with an error page naming no limit, which still costs one. */
+	bare: string | null = null;
 	sent = 0;
 	/** Answers any request, and one with `If-None-Match` with a 304. */
 	readonly fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -33,6 +37,9 @@ class Limited {
 		const spent = before >= quota;
 		const used = spent || conditional ? before : before + 1;
 		limit.set(installation, used);
+		if (this.bare !== null && String(input).includes(this.bare)) return new Response("Bad gateway", { status: 502 });
+		const reset = this.reset;
+		this.reset += this.jitter;
 		const status = spent ? 403 : conditional ? 304 : 200;
 		const ok = resource === "graphql" ? '{"data":{}}' : "{}";
 		return new Response(status === 200 ? ok : status === 304 ? null : '{"message":"API rate limit exceeded"}', {
@@ -42,7 +49,7 @@ class Limited {
 				"x-ratelimit-limit": String(quota),
 				"x-ratelimit-used": String(used),
 				"x-ratelimit-remaining": String(quota - used),
-				"x-ratelimit-reset": String(this.reset),
+				"x-ratelimit-reset": String(reset),
 			},
 		});
 	};
@@ -328,6 +335,54 @@ test("each window of the limit is kept apart, so one window's spend never covers
 		callers: [{ caller: "webhook", requests: 6 }],
 		outside: 3,
 	});
+});
+
+test("one window GitHub reports under several reset seconds is still one window, beside an empty one that moves with the clock", async () => {
+	github.jitter = 1;
+	await spend.charged(env, "webhook", async () => {
+		for (let i = 0; i < 5; i++) await client(INSTALLATION).get(`/repos/kixel-ai/a/pulls/${i}`);
+	});
+	github.outside(INSTALLATION, 3);
+	await spend.charged(env, "runs", async () => {
+		for (let i = 0; i < 4; i++) await client(INSTALLATION).get(`/repos/kixel-ai/a/actions/runs/${i}`);
+	});
+	// A response naming a window with nothing used, its reset a minute on, as GitHub sends beside the one its callers fill.
+	await env.DB.prepare("INSERT INTO github_windows (installation_id, reset, quota, used) VALUES (?, ?, ?, 0)")
+		.bind(INSTALLATION, github.reset + 60, QUOTA)
+		.run();
+	const reported = await env.DB.prepare("SELECT count(*) AS n FROM github_windows WHERE installation_id = ?")
+		.bind(INSTALLATION)
+		.first<{ n: number }>();
+	expect(reported?.n).toBe(10);
+	expect((await byAccount())["kixel-ai"]).toMatchObject({
+		callers: [
+			{ caller: "webhook", requests: 5 },
+			{ caller: "runs", requests: 4 },
+		],
+		outside: 3,
+	});
+});
+
+test("a response naming no limit, as GitHub's error pages, is charged to its caller in the running window", async () => {
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1"));
+	github.outside(INSTALLATION, 2);
+	github.bare = "/actions/runs/";
+	await spend.charged(env, "runs", async () => {
+		for (let i = 0; i < 3; i++)
+			await expect(client(INSTALLATION).get(`/repos/kixel-ai/a/actions/runs/${i}`)).rejects.toThrow("502");
+	});
+	github.bare = null;
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/2"));
+	expect((await byAccount())["kixel-ai"]).toMatchObject({
+		latest: { used: 7 },
+		callers: [
+			{ caller: "runs", requests: 3 },
+			{ caller: "webhook", requests: 2 },
+		],
+		outside: 2,
+	});
+	const routes = await env.DB.prepare("SELECT route, requests FROM github_routes WHERE caller = 'runs'").all();
+	expect(routes.results).toEqual([{ route: expect.stringContaining("/actions/runs/:x"), requests: 3 }]);
 });
 
 test("a request on an installation's token outside any caller is refused before it is sent", async () => {
