@@ -734,10 +734,7 @@ export async function resendRun(
 		head: run.head,
 		from: unsent.mergeBase,
 		failure,
-		description: attestation(
-			{ tier: run.risk.tier, riskFile: run.risk.riskFile ?? "none" },
-			run.outcome,
-		),
+		description: attestation({ tier: run.risk.tier, riskFile: run.risk.riskFile ?? "none" }, run.outcome),
 	});
 	return status === null ? { url: pull.url } : { url: pull.url, status };
 }
