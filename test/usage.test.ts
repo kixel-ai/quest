@@ -1268,6 +1268,49 @@ describe("usage", () => {
 		expect(kept(report)).toEqual(kept(without));
 	});
 
+	test("counts a session toward a PR headed from the fork its checkout's origin pushed to", async () => {
+		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const UPSTREAM = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+		const MIRRORED = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		// A Codex log records the upstream origin fetches from, not the fork it pushes to.
+		const codex = (session: string, branch: string) =>
+			exported(session, "gpt-6.2-sol", "high", 1, {
+				cwd: removed(),
+				repositories: ["https://github.com/acme/proj.git"],
+				repositoriesSource: "recorded",
+				branches: on(branch),
+			});
+		const { root, deps, sessions } = setup({
+			pulls: [
+				pr(20, "quest/m0/fork", "", "2026-11-06T09:00:00Z", {
+					head: { ref: "quest/m0/fork", repo: { full_name: "fork/proj" } },
+				}),
+			],
+			sessions: [
+				codex(FORKED, "quest/m0/fork"),
+				// On a branch both the upstream and the fork head a PR from: the upstream's, which its log records, wins.
+				codex(UPSTREAM, "quest/m0/a"),
+				// Its origin fetched from a mirror off GitHub, so token-max resolves nothing and only its start names the fork.
+				exported(MIRRORED, "claude-opus-5-5", "high", 1, {
+					cwd: removed(),
+					repositories: null,
+					branches: on("quest/m0/fork"),
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			[FORKED, UPSTREAM].includes(session)
+				? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null }
+				: session === MIRRORED
+					? { origin: null, repositories: ["fork/proj"], branch: null }
+					: null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)!.sessions.map((s) => s.session);
+		expect(of(20)).toEqual(expect.arrayContaining([FORKED, MIRRORED]));
+		expect(of(10)).toContain(UPSTREAM);
+	});
+
 	test("judges each merged PR's escapes at the injected clock", async () => {
 		const { root, deps } = setup();
 		const base = deps(null);

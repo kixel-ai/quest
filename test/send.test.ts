@@ -1223,10 +1223,18 @@ test("a session whose checkout is deleted names the repository and PR it started
 		session("sub", "HEAD", { ...gone, parent: "s1" }),
 		// A sub-agent in a deleted checkout of its own, whose origin pushes to a fork, goes by the origin it fetched from.
 		session("isolated", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+		// One whose origin fetched from a mirror off GitHub has no origin to route by, as its live checkout had none.
+		session("mirrored", "fix/x", { ...gone, parent: "s1", cwd: join(root, "mirrored") }),
 	];
 	saveStarted(env, "claude", "isolated", {
 		origin: "acme/proj",
 		repositories: ["acme/proj", "me/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
+	saveStarted(env, "claude", "mirrored", {
+		origin: null,
+		repositories: ["acme/proj"],
 		branch: "fix/x",
 		transcript: transcript(),
 	});

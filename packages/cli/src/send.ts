@@ -709,9 +709,9 @@ async function sendTo(
 					const named = remote === null ? null : remoteRepository(remote).repository;
 					return named !== null && (await current(key(named))) === here;
 				}
-				// Its own start names the origin it fetched from, as a live checkout's does.
+				// Its own start names the origin it fetched from, as a live checkout's does, or none off GitHub.
 				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
-				if (start !== null) return repositories.has(start.origin);
+				if (start !== null) return start.origin !== null && repositories.has(start.origin);
 				const names = known(s);
 				return names !== null && names.every((r) => repositories.has(r));
 			};

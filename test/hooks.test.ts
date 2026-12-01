@@ -296,8 +296,14 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 	start({ session_id: "t1", source: "startup" }, { env, codex: true });
 	expect(readStarted(env, "codex", "t1")).toEqual({ origin: "acme/proj", repositories: ["acme/proj"], branch: null });
 	expect(readStarted(env, "claude", "t1")).toBeNull();
-	// An origin off GitHub has no PR for a record to name; an ephemeral session keeps no transcript to report.
+	// An origin fetching from a mirror off GitHub and pushing to GitHub keeps the repository it pushes to, with no
+	// origin to route by, as its live checkout has none.
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://gitlab.com/acme/proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "set-url", "--push", "origin", "git@github.com:Me/Proj.git"]);
+	start({ session_id: "m1", source: "startup" });
+	expect(readStarted(env, "claude", "m1")).toEqual({ origin: null, repositories: ["me/proj"], branch: null });
+	execFileSync("git", ["-C", root, "config", "--unset", "remote.origin.pushurl"]);
+	// An origin off GitHub has no PR for a record to name; an ephemeral session keeps no transcript to report.
 	start({ session_id: "s2", source: "startup" });
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/acme/proj.git"]);
 	start({ session_id: "s3", source: "startup", transcript_path: null });

@@ -371,7 +371,11 @@ export async function currentStarts(
 		const start = read(session.harness, session.id);
 		if (start === null) continue;
 		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
-		starts.set(id(session.harness, session.id), { ...start, origin: await current(start.origin), repositories });
+		starts.set(id(session.harness, session.id), {
+			...start,
+			origin: start.origin === null ? null : await current(start.origin),
+			repositories,
+		});
 	}
 	return (harness, session) => starts.get(id(harness, session)) ?? null;
 }
@@ -1053,22 +1057,31 @@ const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
 
 /**
- * The branches a session reached, latest first, as matching it to a PR tries them: for a review that recorded on no
- * PR, its pinned branch in its checkout's repository, so a PR opening on it later counts but a stranger fork's of the
- * same name, which the review skipped, does not; then each its transcript named, which count only where its
- * repository is known, since another repository may use the same branch name; then the one it started on, in the
- * repositories its checkout had then.
+ * The branches a session reached, latest first, as matching it to a PR tries them, each as the repositories to try it
+ * in, in order: for a review that recorded on no PR, its pinned branch in its checkout's repository, so a PR opening on
+ * it later counts but a stranger fork's of the same name, which the review skipped, does not; then each its transcript
+ * named, which count only where its repository is known, since another repository may use the same branch name; then
+ * the one it started on, in the repositories its checkout had then.
  */
-function reaches(session: Session, known: string[] | null, pins: Pins | undefined, start: Started | null): Reached[] {
+function reaches(session: Session, known: string[] | null, pins: Pins | undefined, start: Started | null): Reached[][] {
 	const pin = pinOf(session, pins);
-	const pinned: Reached[] =
-		pin && pin.pull === null ? [{ name: pin.branch, first: session.start, repositories: [pin.origin] }] : [];
+	const pinned: Reached[][] =
+		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
 	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
-	const began: Reached[] =
-		start?.branch == null ? [] : [{ name: start.branch, first: session.start, repositories: known }];
+	// A Codex log records the repository origin fetches from, so a PR headed from the fork it pushes to counts only
+	// where none headed from there does, as a branch of the same name may be the upstream's.
+	const pushed =
+		session.recorded && start?.origin != null && known.includes(start.origin)
+			? start.repositories.filter((r) => !known.includes(r))
+			: [];
+	const at = (name: string, first: number): Reached[] => [
+		{ name, first, repositories: known },
+		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
+	];
+	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
 	const seen = [...session.branches].sort((a, b) => b.last - a.last);
-	return [...pinned, ...seen.map((b) => ({ name: b.name, first: b.first, repositories: known })), ...began];
+	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
 }
 
 /**
@@ -1093,7 +1106,7 @@ function attribute(
 			own.set(session, recorded);
 			continue;
 		}
-		for (const reached of reaches(session, owned(session), pins, startOf(session, started))) {
+		for (const reached of reaches(session, owned(session), pins, startOf(session, started)).flat()) {
 			const found = headed(branches, reached);
 			if (found) {
 				own.set(session, found);
@@ -1124,11 +1137,12 @@ export function unheaded(
 		if ((pinOf(session, pins)?.pull ?? null) !== null) continue;
 		const start = startOf(session, started);
 		const tried = reaches(session, owned(session), pins, start);
+		const heads = (each: Reached[]) => each.some((reached) => headed(branches, reached) !== null);
 		const latest = tried[0];
-		if (latest === undefined || headed(branches, latest) !== null) continue;
+		if (latest === undefined || heads(latest)) continue;
 		// The start's branch, tried last, when it is not the latest too.
-		const began = start?.branch != null && tried.length > 1 ? tried.at(-1)! : undefined;
-		waiting.set(session, began && headed(branches, began) === null ? [latest, began] : [latest]);
+		const began = start?.branch != null && tried.length > 1 ? tried.at(-1)! : [];
+		waiting.set(session, heads(began) ? latest : [...latest, ...began]);
 	}
 	return waiting;
 }

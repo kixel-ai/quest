@@ -22,11 +22,12 @@ import { type Routing, parseRouting } from "@kixel-ai/quest-core/core";
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
 
 /**
- * Where a session started: the GitHub repository its checkout's origin fetches from, every one it fetches from or
- * pushes to, as lowercase `owner/repo`, and its branch, or null when detached.
+ * Where a session started: the GitHub repository its checkout's origin fetches from, or null when it fetches from off
+ * GitHub, as from a mirror; every one it fetches from or pushes to, as lowercase `owner/repo`; and its branch, or null
+ * when detached.
  */
 export interface Started {
-	origin: string;
+	origin: string | null;
 	repositories: string[];
 	branch: string | null;
 }
@@ -166,9 +167,9 @@ function transcriptStays(transcript: string): boolean {
 function parseStarted(value: unknown): KeptStart | null {
 	const { origin, repositories, branch, transcript } = (value ?? {}) as Partial<KeptStart>;
 	if (
-		typeof origin !== "string" ||
+		(origin !== null && typeof origin !== "string") ||
 		!Array.isArray(repositories) ||
-		!repositories.includes(origin) ||
+		(origin !== null && !repositories.includes(origin)) ||
 		repositories.length === 0 ||
 		!repositories.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r) && r === r.toLowerCase()) ||
 		(branch !== null && (typeof branch !== "string" || branch === "")) ||

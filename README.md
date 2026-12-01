@@ -2649,7 +2649,9 @@ on its host, else the repositories
 token-max resolved for it on its own host, or, once its checkout is deleted,
 those either gave another session in that exact directory, as a Codex log records
 (never a parent's, which a nested clone may not share); otherwise it stays
-unattributed. A session whose transcript names no branch heading a PR is tied by
+unattributed. A Codex session whose log recorded the upstream its origin fetched
+from also counts toward a PR headed from the fork its origin pushed to, when no
+PR from the upstream heads its branch. A session whose transcript names no branch heading a PR is tied by
 the branch it started on. A session on no such branch, such as a sub-agent in a detached
 checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
