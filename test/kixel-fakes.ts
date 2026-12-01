@@ -223,6 +223,8 @@ export class FakeLogin {
 	readonly transcripts: unknown[] = [];
 	/** How many times a host asked for its token. */
 	polls = 0;
+	/** The deadline sent with each collection poll. */
+	readonly deadlines: number[] = [];
 	/** The tokens revoked at `/login/revoke`, as Kixel Quest records them. */
 	readonly revoked: string[] = [];
 	/** The status `/login/revoke` answers instead of revoking, to model a refusal. */
@@ -260,6 +262,9 @@ export class FakeLogin {
 			});
 		}
 		if (path === "/login/token") {
+			if (typeof body.deadline !== "number" || !Number.isSafeInteger(body.deadline))
+				return json({ error: "invalid_request" }, 400);
+			this.deadlines.push(body.deadline);
 			this.polls++;
 			if (!this.#approved.delete(String(body.device_code))) return json({ error: "authorization_pending" }, 400);
 			return json({ access_token: `issued-${++this.#issued}`, token_type: "Bearer" });

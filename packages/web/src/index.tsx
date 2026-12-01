@@ -313,7 +313,7 @@ app.post(
 	bodyLimit({ maxSize: 4096, onError: (c) => c.json({ error: "invalid_request" }, 413) }),
 	async (c) => {
 		c.header("Cache-Control", "no-store");
-		const collected = await login.collect(c.env, await c.req.text(), Date.now());
+		const collected = await login.collect(c.env, await c.req.text());
 		return c.json(collected.body, collected.status);
 	},
 );
