@@ -53,3 +53,7 @@ Remaining, in order:
 ## Waiting
 
 - moq-dev/moq: push through the exchange with `quest cache push` (planned in its `quest/m3/ci/retire-infra-nix.md`; the maintainer kept it in m3, so this quest waits on moq's m3 work) and trust `nix.kixel.quest-2` in `flake.nix`, as that quest plans; step 2's move of `the legacy cache hostname` waits on both. Check that moq-dev/moq's `.github/workflows/cache.yml` and `release-nix.yml` no longer read `NIX_SIGNING_KEY` or `NIX_B2_*` and its `flake.nix` lists `nix.kixel.quest-2` in `extra-trusted-public-keys`; it retires `infra/nix` once `the legacy cache hostname` routes here.
+
+## Parked
+
+- until moq-dev/moq pushes through the exchange and trusts `nix.kixel.quest-2` (the moq-dev/moq item under Waiting) - every remaining step waits on it, and an outside-party Waiting item alone leaves the quest ready, so `/quest-run` keeps starting it with nothing to do; delete this once moq's `cache.yml` and `release-nix.yml` stop reading `NIX_SIGNING_KEY` and `NIX_B2_*`.
