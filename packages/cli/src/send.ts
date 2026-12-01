@@ -1,4 +1,4 @@
-// Sending each session's record, and the breakages its PRs name, to Kixel Quest, for each repository it serves. The stop hook only queues the session;
+// Sending each session's record to Kixel Quest, for each repository it serves. The stop hook only queues the session;
 // one sender per user, run by its service manager, rebuilds each queued session's record, with its sub-agents', and
 // posts them, keeping what failed for the next pass, and queues a sent session again once a PR opens on a branch its
 // record could not name a PR for. A record replaces its earlier copy, so a resend never doubles.
@@ -47,8 +47,6 @@ import {
 	type Reached,
 	type Reviewed,
 	type Session,
-	fixBodies,
-	fixBreakages,
 	currentNamer,
 	currentNames,
 	fold,
@@ -60,7 +58,7 @@ import {
 	updatedPulls,
 } from "./usage";
 import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
-import { sendTranscripts } from "./transcripts";
+import { sendTranscripts, transcriptsAllowed } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
@@ -285,7 +283,6 @@ export interface Sent {
 	endpoint: string;
 	repository: string;
 	records: number;
-	breakages: number;
 	decisions: number;
 	/** The endpoint refused the token, so the records were dropped. */
 	refused: boolean;
@@ -329,7 +326,7 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 				log(
 					each.refused
 						? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
-						: `sent ${each.records} records, ${each.breakages} breakages, and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
+						: `sent ${each.records} records and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
 				);
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
@@ -572,7 +569,7 @@ async function sendTo(
 		remedy: "its records stay queued",
 	});
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
-	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
+	const refuseAll = (status: number, repository: string, records: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
 		if (tokenFor(url, deps.env) !== token) return;
 		refuse(deps.env, url, token);
@@ -581,7 +578,7 @@ async function sendTo(
 		notes.push(
 			`${url} refused this host's token (${status}), so it is sent no more session records until \`quest login\` signs in again`,
 		);
-		sent.push({ endpoint: `${url}/records`, repository, records, breakages, decisions: 0, refused: true });
+		sent.push({ endpoint: `${url}/records`, repository, records, decisions: 0, refused: true });
 	};
 	const bases = new Map<string, Repository>();
 	for (const [id, group] of [...groups]) {
@@ -613,7 +610,7 @@ async function sendTo(
 			if (unserved !== null) notes.push(unserved);
 		} catch (error) {
 			if (error instanceof Refused) {
-				refuseAll(error.status, origin, 0, 0);
+				refuseAll(error.status, origin, 0);
 				return true;
 			}
 			failed(id, origin, error);
@@ -640,9 +637,9 @@ async function sendTo(
 			const { kept } = fold(exported);
 			const byId = new Map(kept.flatMap((s) => (s.id === null ? [] : [[`${s.harness}\0${s.id}`, s] as const])));
 			const repository = bases.get(id)!;
-			// PRs are read from the last upload's read, if earlier, so a fix that merged after its sessions were sent,
-			// as through the merge queue, still reaches the store with the next session. A resend reads from its earlier
-			// upload's read too, if earlier, so it drops no PR that upload named.
+			// PRs are read from the last upload's read, if earlier, so a PR opened on a sent session's branch since
+			// then is seen and the session resent. A resend reads from its earlier upload's read too, if earlier, so it
+			// drops no PR that upload named.
 			const read = deps.now() - CLOCK_SKEW;
 			const from = Math.min(
 				since,
@@ -744,21 +741,10 @@ async function sendTo(
 				pins,
 				routing: (harness, session) => readRouting(deps.env, harness, session),
 			});
-			const { attributed, unread } = await fixBodies(client, repository, pulls);
-			for (const number of unread) {
-				const repo = key(repository);
-				const notice = once(
-					deps.env,
-					`unread-fix:${repo}#${number}`,
-					`Merge-time attribution unavailable for ${repo}#${number}. Its breakages were omitted.`,
-				);
-				if (notice) notes.push(notice);
-			}
-			const upload: RecordUpload = {
-				records: [...records.values()],
-				breakages: await fixBreakages({ client, repository, pulls, attribution: attributed }),
-			};
+			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
+			const upload: RecordUpload = { records: [...records.values()], breakages: [] };
 			const decisions = await groupDecisions({
+				consented: transcriptsAllowed(url, token, deps.env),
 				env: deps.env,
 				now: deps.now(),
 				repository,
@@ -772,7 +758,7 @@ async function sendTo(
 			const endpoint = `${url}/records`;
 			const response = await post(deps.fetch, endpoint, token, upload);
 			if (response.status === 401 || response.status === 403) {
-				refuseAll(response.status, key(repository), upload.records.length, upload.breakages.length);
+				refuseAll(response.status, key(repository), upload.records.length);
 				break;
 			}
 			if (!response.ok)
@@ -790,8 +776,20 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
-			if (decisions.length > 0)
-				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
+			// Consent may be withdrawn, here or at the origin, after the decisions were built, so each post rechecks it.
+			let posted = 0;
+			if (decisions.length > 0) {
+				const sentDecisions = await sendDecisions(
+					deps,
+					`${url}/decisions`,
+					token,
+					key(repository),
+					decisions,
+					() => transcriptsAllowed(url, token, deps.env),
+				);
+				notes.push(...sentDecisions.notes);
+				posted = sentDecisions.posted;
+			}
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
 			for (const path of due.forget) rmSync(path, { force: true });
@@ -803,8 +801,7 @@ async function sendTo(
 				endpoint,
 				repository: key(repository),
 				records: upload.records.length,
-				breakages: upload.breakages.length,
-				decisions: decisions.length,
+				decisions: posted,
 				refused: false,
 			});
 		} catch (error) {
@@ -919,6 +916,8 @@ async function post(
 
 /** What `groupDecisions` reads a group's decisions with. */
 interface GroupDecisions {
+	/** Whether the person opted in to transcript uploads at this origin, which decisions are read from and sent under. */
+	consented: boolean;
 	env: NodeJS.ProcessEnv;
 	now: number;
 	repository: Repository;
@@ -934,10 +933,11 @@ interface GroupDecisions {
  * The decisions the sessions of `records` asked, each with what it was first sent with, and its PR's body as it stood
  * at the answer, read from GitHub. A session whose transcript quest cannot read for them is sent without them and
  * reported separately, so it never holds back its records. No question's words or option labels leave
- * this host.
+ * this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const { env, repository, records, pulls, queued, notes } = read;
+	if (!read.consented) return [];
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
@@ -976,7 +976,8 @@ const DECISION_BYTES = 900_000;
 
 /**
  * POST `decisions` to `endpoint` with `token`, in posts under Kixel Quest's size limit, after checking its own
- * `parseDecisions` takes them, and return what to say. A failure that may pass, 5xx or 429, throws, so the group's
+ * `parseDecisions` takes them, and return what to say and how many it posted; `allowed` is asked before each post, and
+ * the rest are not sent once it is false. A failure that may pass, 5xx or 429, throws, so the group's
  * records and decisions are sent again after its backoff. Any other refusal drops them and is said once per
  * repository, since decisions never hold back the records already stored or refuse the token those were taken with.
  */
@@ -986,7 +987,8 @@ async function sendDecisions(
 	token: string,
 	repository: string,
 	decisions: DecisionRecord[],
-): Promise<string[]> {
+	allowed: () => boolean,
+): Promise<{ notes: string[]; posted: number }> {
 	try {
 		parseDecisions({ decisions });
 	} catch (error) {
@@ -1008,7 +1010,10 @@ async function sendDecisions(
 		return text === null ? [] : [text];
 	};
 	const notes: string[] = [];
+	let posted = 0;
 	for (const post of posts) {
+		if (!allowed()) break;
+		posted += post.length;
 		const response = await deps.fetch(endpoint, {
 			method: "POST",
 			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -1049,7 +1054,7 @@ async function sendDecisions(
 				),
 			);
 	}
-	return notes;
+	return { notes, posted };
 }
 
 /** The longest a failing group waits between tries. */

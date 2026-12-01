@@ -9,6 +9,7 @@ import * as raw from "../src/raw";
 import * as records from "../src/records";
 import { Repository } from "../src/repository";
 import { linked } from "../src/review";
+import { returnBranch } from "../src/risk";
 import { postedRuns } from "../src/rounds";
 import * as store from "../src/store";
 import { Tokens } from "../src/tokens";
@@ -78,14 +79,10 @@ function pull(number: number): FakePull {
 	return found;
 }
 
-/**
- * A body that summarizes the change, lists `followUps`, and records a review of `reviewed` at a low risk in class
- * `named`, `docs` unless given, none for null.
- */
-function body(reviewed: string, followUps: string[] = [], named: string | null = "docs"): string {
+/** A body that summarizes the change, lists `followUps`, and records a review of `reviewed` at a low risk. */
+function body(reviewed: string, followUps: string[] = []): string {
 	const listed = followUps.length === 0 ? "" : `## Follow-ups\n\n${followUps.join("\n")}\n\n`;
-	const line = named === null ? "" : `- Class: \`${named}\`\n`;
-	return `Adds the widget.\n\nIt is small.\n\n${listed}## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${reviewed}\n${line}${github.riskFileLine(REPO)}`;
+	return `Adds the widget.\n\nIt is small.\n\n${listed}## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${reviewed}\n${github.riskFileLine(REPO)}`;
 }
 
 /** A body that records a review of `reviewed` at `tier`. */
@@ -580,15 +577,7 @@ test("a Merge refuses immediately until an explicit tap can land the head", asyn
 	expect(github.merges).toEqual([]);
 	expect(github.picks).toEqual([]);
 	expect(await taps()).toEqual([]);
-	expect(await index().prepare("SELECT id FROM merge_intents").first()).toBeNull();
 
-	// An intent saved by an older Worker no longer hides the card or causes a merge.
-	await index()
-		.prepare(
-			"INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, tried_at) VALUES (?, 1, ?, 'main', '', 1, ?, 'waiting', 0)",
-		)
-		.bind(REPO, head, Date.now())
-		.run();
 	github.setPull(REPO, { number: 1, reviewDecision: "APPROVED" });
 	await edited(1);
 	await sweepQueues();
@@ -691,7 +680,7 @@ test("Merge takes no merge commit into a base whose history must be linear", asy
 	expect(github.merges).toEqual([`alice #1 ${head} REBASE`, `alice #2 ${classic} REBASE`]);
 });
 
-test("a low-risk pull request whose class no gated queue lands keeps its card", async () => {
+test("a low-risk pull request under low paths no gated queue lands keeps its card", async () => {
 	repo().required = ["ci"];
 	await riskFile(RISK);
 	const head = await open(1, { "docs/guide.md": "guide\n", "notes.md": "notes\n" });
@@ -752,13 +741,24 @@ test.each(["merged", "gone"] as const)("a legacy %s intent keeps its time and at
 	const started = Date.now();
 	const elapsed = 60_000;
 	vi.setSystemTime(started + elapsed);
-	await index()
-		.prepare(
-			`INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, tried_at, ended_at)
-			VALUES (?, 1, ?, 'main', '', 1, ?, ?, ?, ?)`,
-		)
-		.bind(REPO, head, started, state, Date.now(), Date.now())
-		.run();
+	// An object from before the retirement holds the intent, a waiting one of another PR among them, and opens again.
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
+	await runInDurableObject(object, (_, { storage }) => {
+		storage.sql.exec(`CREATE TABLE merge_intents (id INTEGER PRIMARY KEY AUTOINCREMENT, repository_id INTEGER NOT NULL,
+			number INTEGER NOT NULL, head TEXT NOT NULL, github_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
+			state TEXT NOT NULL, ended_at INTEGER)`);
+		storage.sql.exec(
+			"INSERT INTO merge_intents (repository_id, number, head, github_id, created_at, state, ended_at) VALUES (?1, 1, ?2, 1, ?3, ?4, ?5), (?1, 2, ?2, 1, ?3, 'waiting', NULL)",
+			REPO,
+			head,
+			started,
+			state,
+			Date.now(),
+		);
+		store.openQueue(storage);
+		expect(storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'merge_intents'").toArray()).toEqual([]);
+		expect(storage.sql.exec("SELECT number FROM merge_waits").toArray()).toEqual([{ number: 1 }]);
+	});
 	if (state === "merged") {
 		// The previous Worker confirmed the merge, but never completed the closing read.
 		github.setPull(REPO, { number: 1, state: "closed", merged: true, mergedBy: "alice" });
@@ -1268,11 +1268,11 @@ test("Skip hides a card across new heads until someone lifts it", async () => {
 	await env.DB.prepare("INSERT INTO people (github_id, login, added_at) VALUES (999, 'eve', 0)").run();
 	expect(await repository.skip(1, 999, head, Date.now())).toBe(false);
 	expect(await cards()).toEqual({ 1: head, 2: other });
-	// Nor do a merge, a close, or a returned class, each of which checks inside the repository's object.
+	// Nor do a merge, a close, or a returned low path, each of which checks inside the repository's object.
 	const tap = { number: 1, person: 999, head, base: "main", shown: "", answered: [] };
 	expect(await repository.merge(tap, "token", Date.now())).toBe("gone");
 	expect(await repository.close(1, 999, head, "token", Date.now())).toBe("gone");
-	const returned = { name: "docs", sha: "a".repeat(40), why: "", person: 999, token: "token", now: Date.now() };
+	const returned = { name: "docs/", sha: "a".repeat(40), why: "", person: 999, token: "token", now: Date.now() };
 	expect(await repository.returnClass(returned)).toBe("gone");
 	expect(await cards()).toEqual({ 1: head, 2: other });
 	expect((await alice.post(`/inbox/pulls/${REPO}/1/skip`, { head })).status).toBe(302);
@@ -1474,13 +1474,17 @@ const RISK = `# Risk
 
 What others rely on here.
 
-## Automatic
+## Low
 
-A low-risk change in one of these lands without a tap.
+A low-risk change touching only these lands without a tap.
 
-- \`docs\` (\`docs/\`, \`**/*.md\`) - prose nothing builds or runs
-- \`tests\` (\`test/\`) - tests change nothing users rely on
-- \`chore\` - a dependency bump, wherever its lockfile is
+- \`docs/\` - prose nothing builds or runs
+- \`**/*.md\` - prose nothing builds or runs
+- \`test/\` - tests change nothing users rely on
+
+## High
+
+- \`docs/secret/\` - holds keys
 `;
 
 /** Puts `text` in the base's risk file, as a merge to it does. */
@@ -1499,13 +1503,13 @@ async function ci(): Promise<void> {
 	await settle();
 }
 
-test("a low-risk pull request whose every file falls in a listed class lands on its own, under that class", async () => {
+test("a low-risk pull request whose every file falls under a low path lands on its own, under those paths", async () => {
 	await riskFile(RISK);
 	const head = await open(1, { "docs/guide.md": "guide\n", "notes.md": "notes\n" });
 	expect(await cards()).toEqual({});
-	expect(await entry(1)).toMatchObject({ head, source: "class", picked_by: "docs", state: "testing" });
+	expect(await entry(1)).toMatchObject({ head, source: "class", picked_by: "docs/, **/*.md", state: "testing" });
 	expect(github.picks).toEqual([]);
-	expect(await alice.page("/queue")).toContain("merges on its own as docs");
+	expect(await alice.page("/queue")).toContain("merges on its own as low under docs/, **/*.md");
 
 	// Read again later at the same head, it keeps its place, so its candidate is not built again.
 	const picked = () => index().prepare("SELECT picked_at FROM queue_entries WHERE number = 1").first();
@@ -1521,7 +1525,7 @@ test("a low-risk pull request whose every file falls in a listed class lands on 
 	await deliver("pull_request", { action: "closed", pull_request: { number: 1 } });
 	await settle();
 	const closed = () => viewsOf(REPO).prepare("SELECT merged_class, paths FROM closed_pulls WHERE number = 1").first();
-	const recorded = { merged_class: "docs", paths: JSON.stringify(["docs/guide.md", "notes.md"]) };
+	const recorded = { merged_class: "docs/, **/*.md", paths: JSON.stringify(["docs/guide.md", "notes.md"]) };
 	expect(await closed()).toEqual(recorded);
 	// Edited after it merged, it is read again with the files it merged with.
 	github.setPull(REPO, { number: 1, title: "Retitled" });
@@ -1545,7 +1549,7 @@ test("automatic landing refuses an author who cannot push, including after the c
 	expect(await entry(2)).toBeNull();
 });
 
-test("the factory page flags a class whose culprits rose, and a tap returns it through a pull request that lands itself", async () => {
+test("the factory page flags a low path whose culprits rose, and a tap returns it through a pull request that lands itself", async () => {
 	// Read for a month, so the week before has the history a rise is judged against.
 	await index().prepare("UPDATE coverage SET since = since - 30 * 86400000").run();
 	await riskFile(RISK);
@@ -1556,8 +1560,10 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 	// The fake stamps its merge a moment past the frozen clock.
 	vi.setSystemTime(Date.now() + 60_000);
 	const factory = () => alice.page("/factory");
-	expect(await factory()).toContain("On its own under a class");
-	expect(await alice.page("/factory/pulls?days=7&set=landed:class")).toContain("landed on its own as docs");
+	expect(await factory()).toContain("On its own as low");
+	expect(await alice.page("/factory/pulls?days=7&set=landed:low")).toContain(
+		"landed on its own as low under docs/, **/*.md",
+	);
 	expect(await factory()).not.toContain("Return it to a tap?");
 
 	// A later fix names it the culprit, a row no log holds.
@@ -1574,22 +1580,24 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 	expect(html).toContain("It broke with nothing it covers merged the period before. Return it to a tap?");
 	expect(html).toContain("found by a person");
 	const sha = /name="sha" value="([0-9a-f]{40})"/.exec(html)?.[1] ?? "";
-	const form = { repo: String(REPO), class: "docs", sha, days: "7" };
+	// The other low path covering what it counts is named, as returning one alone leaves the other landing it.
+	expect(html).toContain("also covers some of what it counts");
+	const form = { repo: String(REPO), pattern: "docs/", sha, days: "7" };
 
 	// A risk file blob the page did not show is refused, as is anyone who does not maintain the repository.
-	expect((await alice.post("/factory/classes", { ...form, sha: "0".repeat(40) })).status).toBe(409);
+	expect((await alice.post("/factory/low", { ...form, sha: "0".repeat(40) })).status).toBe(409);
 	github.repos.get(REPO)?.maintainers.delete("alice");
 	await auth.readable(env, 1, Date.now());
-	expect((await alice.post("/factory/classes", form)).status).toBe(404);
-	expect(await alice.page(`/factory?days=7`)).not.toContain('action="/factory/classes"');
+	expect((await alice.post("/factory/low", form)).status).toBe(404);
+	expect(await alice.page(`/factory?days=7`)).not.toContain('action="/factory/low"');
 	github.repos.get(REPO)?.maintainers.add("alice");
 	await auth.readable(env, 1, Date.now());
 
 	// A return branch someone else pushed to is theirs: it is left as it is.
-	const branch = `risk/return-docs-${sha.slice(0, 12)}`;
+	const branch = await returnBranch("docs/", sha);
 	const theirs = await github.commit(REPO, repo().commit, { "src/x.ts": "x\n" });
 	repo().branches.set(branch, theirs);
-	const refused = await alice.post("/factory/classes", form);
+	const refused = await alice.post("/factory/low", form);
 	expect(refused.status).toBe(409);
 	expect(await refused.text()).toContain("holds commits kixel.quest did not make");
 	expect(repo().branches.get(branch)).toBe(theirs);
@@ -1597,7 +1605,7 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 	// but only from that head, so a push racing the move is kept.
 	repo().branches.set(branch, repo().commit);
 	github.beforeUpdateRefs = { branch, run: () => repo().branches.set(branch, theirs) };
-	expect((await alice.post("/factory/classes", form)).status).toBe(409);
+	expect((await alice.post("/factory/low", form)).status).toBe(409);
 	expect(repo().branches.get(branch)).toBe(theirs);
 	repo().branches.set(branch, repo().commit);
 	// Alice's access read as push only while the tap reads the default branch makes no commit, branch, or pull request.
@@ -1607,7 +1615,7 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 		return true;
 	};
 	const commits = github.commits.size;
-	expect((await alice.post("/factory/classes", form)).status).toBe(409);
+	expect((await alice.post("/factory/low", form)).status).toBe(409);
 	expect(github.commits.size).toBe(commits);
 	expect(repo().branches.get(branch)).toBe(repo().commit);
 	await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("admin").run();
@@ -1617,26 +1625,26 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 		await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("member").run();
 		return true;
 	};
-	expect((await alice.post("/factory/classes", form)).status).toBe(409);
+	expect((await alice.post("/factory/low", form)).status).toBe(409);
 	expect(github.beforeRequest).toBeNull();
 	expect(github.commits.size).toBe(commits);
 	expect(repo().branches.get(branch)).toBe(repo().commit);
 	await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("admin").run();
 
-	expect((await alice.post("/factory/classes", form)).status).toBe(302);
+	expect((await alice.post("/factory/low", form)).status).toBe(302);
 	const opened = [...repo().pulls.values()].filter((p) => p.head.startsWith("risk/return-docs-"));
-	expect(opened).toMatchObject([{ user: "alice", title: "risk: return docs to a tap", state: "open" }]);
+	expect(opened).toMatchObject([{ user: "alice", title: "risk: return `docs/` to a tap", state: "open" }]);
 	expect(github.commits.get(opened[0]?.sha ?? "")?.files.get("RISK.md")).toBe(
-		RISK.replace("- `docs` (`docs/`, `**/*.md`) - prose nothing builds or runs\n", ""),
+		RISK.replace("- `docs/` - prose nothing builds or runs\n", ""),
 	);
 	expect(await factory()).toContain("Returning it to a tap in");
 	// A second tap finds the first's pull request.
-	expect((await alice.post("/factory/classes", form)).status).toBe(302);
+	expect((await alice.post("/factory/low", form)).status).toBe(302);
 	expect([...repo().pulls.values()].filter((p) => p.head.startsWith("risk/return-docs-"))).toHaveLength(1);
 	const own = () =>
 		index().prepare("SELECT number, head, kind FROM own_pulls WHERE number = ?").bind(opened[0]?.number);
 	const recorded = await own().first();
-	expect(recorded).toEqual({ number: opened[0]?.number, head: opened[0]?.sha, kind: "return docs to a tap" });
+	expect(recorded).toEqual({ number: opened[0]?.number, head: opened[0]?.sha, kind: "return `docs/` to a tap" });
 	// An unrecorded pull request on the branch whose head no tap made, as anyone who can push could open, is refused.
 	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
 	const made = () => runInDurableObject(object, (_, state) => state.storage.get<string[]>(`returning:${branch}`));
@@ -1647,11 +1655,11 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 	expect(tapped).toEqual([opened[0]?.sha]);
 	await index().prepare("DELETE FROM own_pulls").run();
 	await awaited([theirs]);
-	expect((await alice.post("/factory/classes", form)).status).toBe(409);
+	expect((await alice.post("/factory/low", form)).status).toBe(409);
 	expect(await own().first()).toBeNull();
 	// One that a tap opened but failed to record as the control plane's own, the next tap records.
 	await awaited(tapped ?? []);
-	expect((await alice.post("/factory/classes", form)).status).toBe(302);
+	expect((await alice.post("/factory/low", form)).status).toBe(302);
 	expect(await own().first()).toEqual(recorded);
 	expect([...repo().pulls.values()].filter((p) => p.head.startsWith("risk/return-docs-"))).toHaveLength(1);
 
@@ -1660,46 +1668,73 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 	await deliver("check_run", { action: "completed", check_run: { head_sha: opened[0]?.sha } });
 	await settle();
 	await ci();
-	expect(repo().files.get("RISK.md")).not.toContain("- `docs`");
+	expect(repo().files.get("RISK.md")).not.toContain("- `docs/`");
 	expect(github.picks).toEqual([]);
 });
 
-test("a path outside its class's scope, a class its base does not list, a fork, or a change GitHub's list cuts short keeps its card", async () => {
+test("a path no low path covers, one held high or under .github, a fork, or a change GitHub's list cuts short keeps its card", async () => {
 	await riskFile(RISK, { "src/notes.txt": "notes\n" });
 	const mixed = await open(1, { "docs/a.md": "a\n", "src/x.ts": "x\n" });
-	// Docs and tests together fit no one class's scope.
-	const spread = await open(2, { "docs/b.md": "b\n", "test/b.test.ts": "b\n" });
 	const fork = await open(3, { "docs/c.md": "c\n" }, { pull: { repository: "alice/example" } });
-	// A file moved into a scope from outside it changes both paths.
+	// A file moved under a low path from outside it changes both paths.
 	const moved = await open(4, { "src/notes.txt": null, "docs/notes.txt": "notes\n" });
-	// The risk file itself never lands on its own, so a class only its head lists lands nothing either.
-	const extra = `${RISK}- \`extra\` - anything\n`;
-	const risk = await open(5, { "docs/d.md": "d\n", "RISK.md": extra }, { body: (h) => body(h, [], "extra") });
+	// The risk file itself never lands on its own, so a low path only its head lists lands nothing either.
+	const extra = `${RISK.replace("## High", "- `src/` - anything\n\n## High")}`;
+	const risk = await open(5, { "src/d.ts": "d\n", "RISK.md": extra });
 	const medium = await open(6, { "docs/e.md": "e\n" }, { body: (h) => tiered(h, "medium") });
-	// The record names no class, or one its base does not list, whatever its paths.
-	const unnamed = await open(8, { "docs/g.md": "g\n" }, { body: (h) => body(h, [], null) });
-	const unlisted = await open(9, { "docs/h.md": "h\n" }, { body: (h) => body(h, [], "notes") });
-	// Its paths fit `tests`' scope, but its record names `docs`.
-	const other = await open(10, { "test/c.test.ts": "c\n" });
-	expect(await cards()).toEqual({
-		1: mixed,
-		2: spread,
-		3: fork,
-		4: moved,
-		5: risk,
-		6: medium,
-		8: unnamed,
-		9: unlisted,
-		10: other,
-	});
+	// A path held high, though a low path names it.
+	const secret = await open(8, { "docs/secret/key.md": "k\n" });
+	// Nor does anything under .github, though `**/*.md` names it.
+	const template = await open(9, { ".github/pull_request_template.md": "t\n" });
+	expect(await cards()).toEqual({ 1: mixed, 3: fork, 4: moved, 5: risk, 6: medium, 8: secret, 9: template });
+	// Docs and tests together fall under the low paths, each under its own.
+	await open(2, { "docs/b.md": "b\n", "test/b.test.ts": "b\n" });
+	expect(await entry(2)).toMatchObject({ source: "class", picked_by: "docs/, **/*.md, test/" });
 
-	github.compareFiles = Array.from({ length: 299 }, (_, i) => ({ filename: `docs/${i}.md`, status: "added" }));
+	github.compareFiles = Array.from({ length: 299 }, (_, i) => ({
+		filename: `docs/${i}.md`,
+		status: "added",
+		additions: 1,
+		deletions: 0,
+	}));
 	const capped = await open(7, { "docs/f.md": "f\n" });
 	expect((await cards())[7]).toBe(capped);
 	expect(await entry(7)).toBeNull();
 });
 
-test("a class lands on its own only into the default branch", async () => {
+test("the built-in quest/ low path lands a low change removing plans in a repository with no risk file", async () => {
+	const head = await open(1, { "quest/m0/owner.md": null });
+	expect(await cards()).toEqual({});
+	expect(await entry(1)).toMatchObject({ head, source: "class", picked_by: "quest/" });
+	const other = await open(2, { "docs/a.md": "a\n" });
+	// Adding to plans, a new one or a line in one, is never low, whatever tier its record names, as an override may.
+	const added = await open(3, { "quest/m0/done.md": "# [S] Done\n\n## Goal\n\nDone.\n" });
+	const changed = await open(4, { "quest/m0/README.md": "# m0\n\n## Goal\n\nFirst, then more.\n" });
+	expect(await cards()).toEqual({ 2: other, 3: added, 4: changed });
+});
+
+test("a plan edit lands on its own only where GitHub shows it cutting lines and adding none", async () => {
+	const cut = await open(1, { "quest/m0/owner.md": "# [M] Owner\n\n## Goal\n\nOwn it.\n" });
+	expect(await entry(1)).toMatchObject({ head: cut, source: "class", picked_by: "quest/" });
+	// A diff GitHub counts no lines of, as a binary file's, shows nothing of what it adds.
+	github.compareFiles = [{ filename: "quest/m0/owner.png", status: "modified", additions: 0, deletions: 0 }];
+	const binary = await open(2, { "quest/m0/README.md": "# m0\n\n## Goal\n" });
+	expect((await cards())[2]).toBe(binary);
+	expect(await entry(2)).toBeNull();
+});
+
+test("a base risk file still listing the retired `## Automatic` classes grants nothing from them, and reads", async () => {
+	await riskFile("# Risk\n\n## Automatic\n\n- `docs` (`docs/**`) - prose\n");
+	const head = await open(1, { "docs/a.md": "a\n" });
+	expect(await cards()).toEqual({ 1: head });
+	expect(await entry(1)).toBeNull();
+	expect(await alice.page("/inbox")).not.toContain("It cannot merge on its own");
+	// Its built-in low path still lands, so the file reads.
+	await open(2, { "quest/m0/owner.md": null });
+	expect(await entry(2)).toMatchObject({ source: "class", picked_by: "quest/" });
+});
+
+test("a low change lands on its own only into the default branch", async () => {
 	await riskFile(RISK);
 	// A release branch holding the same risk file: the record names no base, so a PR reviewed against the default branch
 	// and retargeted here could otherwise land under a rule this branch never loosened.
@@ -1709,7 +1744,7 @@ test("a class lands on its own only into the default branch", async () => {
 	expect(await index().prepare("SELECT merges FROM pulls WHERE number = 1").first()).toEqual({ merges: null });
 });
 
-test("a class picked into another branch by an older Worker does not land", async () => {
+test("a low change picked into another branch by an older Worker does not land", async () => {
 	await riskFile(RISK);
 	repo().branches.set("release", repo().commit);
 	repo().gated.add("release");
@@ -1717,7 +1752,7 @@ test("a class picked into another branch by an older Worker does not land", asyn
 	// The row as a Worker before the default-branch rule left it, under the risk file both branches hold.
 	const risk = await env.DB.prepare("SELECT json_extract(risk, '$.sha') AS sha FROM repositories").first("sha");
 	await index()
-		.prepare("UPDATE pulls SET merges = json_object('class', 'docs', 'risk', ?, 'at', ?) WHERE number = 1")
+		.prepare("UPDATE pulls SET merges = json_object('low', 'docs/', 'risk', ?, 'at', ?) WHERE number = 1")
 		.bind(risk, new Date().toISOString())
 		.run();
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).poke({ base: "release" });
@@ -1736,13 +1771,13 @@ test("a pull request whose base was ever changed needs a tap", async () => {
 	expect(await cards()).toEqual({ 1: head });
 });
 
-test("a class the base narrows takes a queued pull request out at once, and its record no longer counts", async () => {
+test("a low path the base narrows takes a queued pull request out at once, and its record no longer counts", async () => {
 	await riskFile(RISK);
 	const head = await open(1, { "notes.md": "notes\n" });
 	expect(await entry(1)).toMatchObject({ source: "class", state: "testing" });
 
-	// The queue runs before the index reads the pull request again: the class came from a file the base changed.
-	await github.push(REPO, { "RISK.md": RISK.replace(", `**/*.md`", "") });
+	// The queue runs before the index reads the pull request again: its low paths came from a file the base changed.
+	await github.push(REPO, { "RISK.md": RISK.replace("- `**/*.md` - prose nothing builds or runs\n", "") });
 	await deliver("push", { ref: "refs/heads/main" });
 	await passQueues(REPO);
 	expect(await entry(1)).toBeNull();
@@ -1756,15 +1791,15 @@ test("a class the base narrows takes a queued pull request out at once, and its 
 	expect(await cards()).toEqual({ 1: head });
 });
 
-test("a class whose rule the base rewords since a pull request branched needs a new review, and a record carried from an older head needs a tap", async () => {
+test("a low path whose reason the base rewords since a pull request branched needs a new review, and a record carried from an older head needs a tap", async () => {
 	await riskFile(RISK);
 	const head = await open(1, { "notes.md": "notes\n" });
 	expect(await entry(1)).toMatchObject({ source: "class", state: "testing" });
-	// The same name and scope, but a narrower rule than the one its classifier judged.
+	// The same paths, but the file its classifier read changed.
 	await riskFile(RISK.replace("prose nothing builds or runs", "only typo fixes"));
 	expect(await entry(1)).toBeNull();
 	expect(await cards()).toEqual({});
-	// Changed back, the file is as it branched, but its record may have been judged under the rule in between.
+	// Changed back, the file is as it branched, but its record may have been judged under the file in between.
 	await riskFile(RISK);
 	expect(await entry(1)).toBeNull();
 	expect(await cards()).toEqual({ 1: head });
@@ -1779,24 +1814,6 @@ test("a class whose rule the base rewords since a pull request branched needs a 
 	await settle();
 	expect(await entry(2)).toBeNull();
 	expect((await cards())[2]).toBe(later);
-});
-
-test("a record reviewed again into another class holds the landing until the index reads it", async () => {
-	await riskFile(RISK);
-	const head = await open(1, { "notes.md": "notes\n" });
-	expect(await entry(1)).toMatchObject({ source: "class", picked_by: "docs", state: "testing" });
-	// Still low, but the queue runs before any webhook says the record now names another class.
-	github.setPull(REPO, { number: 1, body: body(head, [], "tests") });
-	await attest(github, REPO, 1);
-	const sha = repo().branches.get(`quest-queue/${BASE}/candidate`) ?? "";
-	github.setChecks(REPO, sha, [{ name: "ci", conclusion: "success" }]);
-	await deliver("check_run", { action: "completed", check_run: { head_sha: sha } });
-	await passQueues(REPO, 5);
-	expect(pull(1).merged).toBe(false);
-	await deliver("pull_request", { action: "edited", pull_request: { number: 1 } });
-	await settle();
-	expect(pull(1).merged).toBe(false);
-	expect(await cards()).toEqual({ 1: head });
 });
 
 test("a body edit that may raise the tier holds the landing until the index reads it, and then the card decides", async () => {
@@ -1852,7 +1869,7 @@ test("a body edit whose webhook never came holds the landing, as GitHub has it l
 	await passQueues(REPO, 5);
 	expect(pull(1).merged).toBe(false);
 
-	// The queue asked the index to read it again, which clears its class.
+	// The queue asked the index to read it again, which clears its low paths.
 	await settle();
 	expect(pull(1).merged).toBe(false);
 	expect(await entry(1)).toBeNull();
@@ -1900,15 +1917,6 @@ test("a pull request a signal holds does not merge on its own until the signal i
 	expect(await entry(1)).toMatchObject({ head, source: "class", state: "testing" });
 });
 
-test("an unscoped class lands a low pull request on its record alone, but never one touching .github", async () => {
-	await riskFile(RISK);
-	const chore = (h: string) => body(h, [], "chore");
-	const head = await open(1, { "src/x.ts": "x\n", "bun.lock": "lock\n" }, { body: chore });
-	expect(await entry(1)).toMatchObject({ head, source: "class", picked_by: "chore" });
-	const workflow = await open(2, { ".github/workflows/ci.yml": "on: push\n" }, { body: chore });
-	expect(await cards()).toEqual({ 2: workflow });
-});
-
 test("the retired `## Merges on its own` list lands nothing", async () => {
 	await riskFile("# Risk\n\n## Merges on its own\n\n- docs: `docs/` - prose\n");
 	const head = await open(1, { "docs/a.md": "a\n" });
@@ -1924,11 +1932,11 @@ test("a risk file that is a symlink lands nothing on its own", async () => {
 	expect(await alice.page("/inbox")).toContain("It cannot merge on its own: RISK.md is a symlink");
 });
 
-test("a risk file that lists its classes wrongly lands nothing on its own, and the card says why", async () => {
-	await riskFile(`${RISK}- just prose\n`);
+test("a risk file that lists its low paths wrongly lands nothing on its own, and the card says why", async () => {
+	await riskFile(RISK.replace("## High", "- just prose\n\n## High"));
 	const head = await open(1, { "notes.md": "notes\n" });
 	expect(await cards()).toEqual({ 1: head });
-	expect(await alice.page("/inbox")).toContain("It cannot merge on its own: RISK.md:12: an `## Automatic` item is");
+	expect(await alice.page("/inbox")).toContain("It cannot merge on its own: RISK.md:13: a `## Low` item is");
 });
 
 describe("pure parts", () => {
@@ -1991,6 +1999,7 @@ function posted(
 		number?: number;
 		tier?: string;
 		reason?: string;
+		/** A class, as a `quest` before the `## Low` list still posts, which counts for nothing. */
 		class?: string | null;
 		outcome?: string;
 		rounds?: Record<string, unknown>[];
@@ -2006,7 +2015,7 @@ function posted(
 			tier,
 			reason: over.reason ?? "posted reason",
 			classified: tier,
-			class: over.class ?? null,
+			...(over.class === undefined ? {} : { class: over.class }),
 			classifier: null,
 		},
 		outcome: over.outcome ?? "passed",
@@ -2132,6 +2141,56 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({ 1: head });
 	});
 
+	test("a writer's governing reviews reuse a membership read from the last 15 minutes", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		await review([posted(head, base)]);
+		const listings = github.listings.get("alice");
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE - 60_000);
+		const next = await open(2, undefined, { body: () => plain(), attested: false });
+		await review([posted(next, base, { number: 2 })]);
+		expect(github.listings.get("alice")).toBe(listings);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+	});
+
+	test("a writer's push grant stands for 15 minutes, while a denial is read again", async () => {
+		// The Cache API is off in tests, so one that holds what it is given stands in for the data center's.
+		const kept = new Map<string, string>();
+		vi.spyOn(caches, "default", "get").mockReturnValue({
+			match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+			put: async (key: string, res: Response) => void kept.set(key, await res.text()),
+		} as unknown as Cache);
+		const reads = () =>
+			github.log.filter((call) => call.path === `/repositories/${REPO}/collaborators/alice/permission`).length;
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		repo().writers = new Set();
+		await review([posted(head, base)]);
+		expect(await cards()).toEqual({});
+		expect(kept.size).toBe(0);
+
+		repo().writers = new Set(["alice"]);
+		vi.setSystemTime(Date.now() + 60_000);
+		const denied = reads();
+		await review([posted(head, base, { rounds: [seat({ round: 2 })] })]);
+		expect(reads()).toBe(denied + 1);
+		expect(await cards()).toEqual({ 1: head });
+
+		// Losing push access takes effect once the grant is 15 minutes old, as losing membership does.
+		repo().writers = new Set();
+		vi.setSystemTime(Date.now() + 14 * 60_000);
+		const next = await open(2, undefined, { body: () => plain(), attested: false });
+		await review([posted(next, base, { number: 2 })]);
+		expect(reads()).toBe(denied + 1);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+
+		vi.setSystemTime(Date.now() + 2 * 60_000);
+		const last = await open(3, undefined, { body: () => plain(), attested: false });
+		await review([posted(last, base, { number: 3 })]);
+		expect(reads()).toBe(denied + 2);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+	});
+
 	test.each([60_000, auth.ACCESS_AGE + 60_000])(
 		"a review quota refusal leaves ordinary membership reads available (%i ms)",
 		async (elapsed) => {
@@ -2223,7 +2282,7 @@ describe("posted review rounds", () => {
 		});
 		await records.derived(env, [id]);
 		await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
-		vi.setSystemTime(Date.now() + 60_000);
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 60_000);
 		await spendReviewBudget(other, Math.floor(Date.now() / 3_600_000));
 		await review(
 			[posted(head, base)],
@@ -2677,7 +2736,7 @@ describe("posted review rounds", () => {
 
 		// A legacy review of the answer commit itself, attested after the drop, is a newer review that counts.
 		vi.setSystemTime(Date.now() + 60_000);
-		github.setPull(REPO, { number: 1, body: body(pushed, followUps, null) });
+		github.setPull(REPO, { number: 1, body: body(pushed, followUps) });
 		await attest(github, REPO, 1);
 		await edited(1);
 		expect(await cards()).toEqual({ 1: pushed });
@@ -2730,15 +2789,18 @@ describe("posted review rounds", () => {
 		expect(await record(2)).toBeNull();
 	});
 
-	test("a class merge and the queue read the posted tier", async () => {
+	test("a low merge and the queue read the posted tier, from a quest that still names a class too", async () => {
 		await riskFile(RISK);
 		const base = repo().commit;
 		const head = await open(1, { "docs/a.md": "a\n" }, { body: () => plain(), attested: false });
 		expect(await entry(1)).toBeNull();
+		// A run no local reviewer passed counts as its review, but lands nothing on its own.
 		await review([
 			posted(head, base, { tier: "low", class: "docs", outcome: "passed with no local reviewer", rounds: [] }),
 		]);
-		expect(await entry(1)).toMatchObject({ source: "class", head, picked_by: "docs" });
+		expect(await entry(1)).toBeNull();
+		await review([posted(head, base, { tier: "low", class: "docs" })]);
+		expect(await entry(1)).toMatchObject({ source: "class", head, picked_by: "docs/, **/*.md" });
 		await ci();
 		expect(pull(1).merged).toBe(true);
 	});
@@ -2750,7 +2812,6 @@ describe("posted review rounds", () => {
 			posted(head, base, {
 				tier: "high",
 				reason: "posted high",
-				class: "docs",
 				rounds: [seat({ score: 8, rationale: "Fine." })],
 			}),
 		]);
@@ -2776,7 +2837,7 @@ describe("posted review rounds", () => {
 		const closed = await records.closedPulls(env, 1, { since: 0, until: Number.MAX_SAFE_INTEGER });
 		const one = closed.find((c) => c.number === 1);
 		const two = closed.find((c) => c.number === 2);
-		expect(one).toMatchObject({ tier: "high", reason: "posted high", recordedClass: "docs" });
+		expect(one).toMatchObject({ tier: "high", reason: "posted high" });
 		expect(one?.rounds).toMatchObject([
 			{ harness: "codex", session: "s1", round: 1, score: 8, rationale: "Fine." },
 			{ session: "s3" },
@@ -2798,7 +2859,6 @@ describe("posted review rounds", () => {
 		expect(reread.find((c) => c.number === 1)).toMatchObject({
 			tier: "high",
 			reason: "posted high",
-			recordedClass: "docs",
 		});
 		const marks = await viewsOf(REPO)
 			.prepare("SELECT count(*) AS n FROM workflow_marks WHERE number = 1")
@@ -2831,6 +2891,30 @@ describe("posted review rounds", () => {
 			.prepare("UPDATE queue_entries SET updated_at = ? WHERE number = 1")
 			.bind(Date.now() + 60_000)
 			.run();
+		expect(await cards()).toEqual({ 1: head });
+	});
+
+	test("a pick dropped for its Caused by lines gets its card back once its description alone is mended", async () => {
+		const base = repo().commit;
+		const caused = (finder: string) =>
+			`Adds the widget.\n\n## Caused by\n\n- [moq-dev/example#9](https://github.com/moq-dev/example/pull/9) - broke it${finder}\n`;
+		const head = await open(1, undefined, { body: () => caused(""), attested: false });
+		await review([posted(head, base)]);
+		expect(await cards()).toEqual({ 1: head });
+		expect((await merge(1, { head })).status).toBe(302);
+		await settle();
+		expect(await entry(1)).toMatchObject({ state: "dropped" });
+		const drop = await index().prepare("SELECT reason FROM queue_drops WHERE number = 1").first<string>("reason");
+		expect(drop).toBe("caused_by");
+		expect(pull(1).comments.at(-1)?.body).toContain("editing the description is enough");
+		expect(await cards()).toEqual({});
+
+		// An edit that still names no finder keeps it hidden; one that names one brings it back at the same head.
+		vi.setSystemTime(Date.now() + 60_000);
+		await edited(1);
+		expect(await cards()).toEqual({});
+		github.setPull(REPO, { number: 1, body: caused(" (found by check)") });
+		await edited(1);
 		expect(await cards()).toEqual({ 1: head });
 	});
 
@@ -3010,13 +3094,13 @@ describe("a review carried across a clean merge of the base", () => {
 	test.each([
 		["changes its diff's text", false],
 		["leaves its diff's text as it was", true],
-	])("that %s keeps a low pull request landing on its own under its class", async (_, same) => {
+	])("that %s keeps a low pull request landing on its own under its low paths", async (_, same) => {
 		await riskFile(RISK);
 		// Held by a failing check on its head, it does not land before the base moves.
 		await open(1, { "docs/guide.md": "guide\n" }, { checks: "failure" });
 		expect(await entry(1)).toBeNull();
 		const { head } = await mergeBase(1, same);
-		expect(await entry(1)).toMatchObject({ head, source: "class", picked_by: "docs", state: "testing" });
+		expect(await entry(1)).toMatchObject({ head, source: "class", picked_by: "docs/, **/*.md", state: "testing" });
 		await ci();
 		expect(pull(1).merged).toBe(true);
 	});
@@ -3046,7 +3130,7 @@ describe("a review carried across a clean merge of the base", () => {
 		expect(await entry(1)).toMatchObject({ head, source: "pick" });
 		github.reviewStatuses.set(head, {
 			state: "SUCCESS",
-			description: "Risk low, class docs, risk file none: passed",
+			description: "Risk low, risk file none: passed",
 			targetUrl: `https://github.com/moq-dev/example/compare/${main}...${head}`,
 			createdAt: new Date(Date.now()).toISOString(),
 			creator: "alice",
@@ -3078,7 +3162,7 @@ describe("a review carried across a clean merge of the base", () => {
 		const status = (state: "SUCCESS" | "FAILURE", file = "none") =>
 			github.reviewStatuses.set(head, {
 				state,
-				description: `Risk low, class docs, risk file ${file}: ${state === "SUCCESS" ? "passed" : "findings open"}`,
+				description: `Risk low, risk file ${file}: ${state === "SUCCESS" ? "passed" : "findings open"}`,
 				targetUrl: `https://github.com/moq-dev/example/compare/${main}...${head}`,
 				createdAt: new Date(Date.now()).toISOString(),
 				creator: "alice",

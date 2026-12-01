@@ -1,6 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+	addsPlans,
 	branchQuest,
+	type ChangedFile,
+	changedPaths,
 	forgeJson,
 	handBackWaits,
 	handedBack,
@@ -27,6 +30,7 @@ import * as alert from "./alert";
 import * as auth from "./auth";
 import { Cache } from "./cache";
 import * as cards from "./cards";
+import { refused } from "./caused";
 import * as coverage from "./coverage";
 import { fromBase64, randomToken } from "./crypto";
 import * as decisions from "./decisions";
@@ -41,20 +45,21 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, POSTS, posted } from "./records";
+import { type Checked, derived, indexFix, POSTS, posted, postIndexBackfilling } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
 import {
-	type Classes,
-	classesOf,
 	covering,
-	readClasses,
+	type Rules,
 	readRisk,
+	readRules,
+	returnBranch,
 	returning,
 	riskEntry,
+	rulesOf,
 	unmergeable,
-	withoutClass,
+	withoutLow,
 } from "./risk";
 import * as rounds from "./rounds";
 import { type Read, Reads, readKey, type Unread } from "./runs";
@@ -77,8 +82,6 @@ export interface Info {
 	name: string;
 	defaultBranch: string;
 	private: boolean;
-	/** Ignored, and sent only because objects one deploy back type it as required; drop it a deploy after this one. */
-	generation?: number;
 }
 
 /** What a webhook says changed. */
@@ -222,10 +225,10 @@ interface Tree {
 	 * indexed before it was kept. */
 	paths?: string[];
 	/**
-	 * Whether its risk file's `## Automatic` classes were read into `repositories.risk`; absent on a tree indexed before
-	 * they were.
+	 * Whether its risk file's `## High` and `## Low` lists were read into `repositories.risk`; absent on a tree indexed
+	 * before they were.
 	 */
-	automatic?: true;
+	lowPaths?: true;
 	day: string;
 }
 
@@ -324,10 +327,10 @@ export const RETRY = 60 * 1000;
 
 /**
  * The work the object's one alarm runs, each at its own time: the index's reads and what follows them, a batch of the
- * run reads waiting, what follows a batch that read any, and each base's queue pass. Each keeps when it is next due
- * under {@link DUE} and its name.
+ * run reads waiting, what follows a batch that read any, the workflow series posts marked, and each base's queue pass.
+ * Each keeps when it is next due under {@link DUE} and its name.
  */
-type Task = "index" | "runs" | "ran" | `queue:${string}`;
+type Task = "index" | "runs" | "ran" | "workflow" | `queue:${string}`;
 
 /** The storage key prefix under which each {@link Task} keeps when it is next due. */
 const DUE = "due:";
@@ -349,6 +352,9 @@ const PENDING_SUMMARY =
 /** The most held attempts a pending release check names, so its summary stays within what GitHub accepts. */
 const HELD_SHOWN = 10;
 
+/** Changed with `heldSummary`'s wording, so each head already held is reported again with the new one. */
+const HELD_WORDING = 2;
+
 /** What a pending release check shows while `held`, default-branch run attempts it gave up reading, hold it. */
 function heldSummary(info: Info, held: Unread[]): string {
 	// Text a repository's authors or GitHub control goes into code spans, which no markup in it can leave.
@@ -358,7 +364,7 @@ function heldSummary(info: Info, held: Unread[]): string {
 		return `- [run ${u.run} attempt ${u.attempt}](${run}), ${code(u.workflow || "a workflow")} on ${code(u.branch || "the default branch")}: ${code(u.error)}`;
 	});
 	if (held.length > HELD_SHOWN) lines.push(`- and ${held.length - HELD_SHOWN} more`);
-	return `${PENDING_SUMMARY}\n\nThese runs on the default branch could not be read for a day, so Kixel Quest cannot tell whether they hold this release. Each holds it until a read of it succeeds. A run that had not finished is read again once GitHub reports it changed; a finished one waits for a maintainer to retry or clear it, which a later deploy adds.\n\n${lines.join("\n")}`;
+	return `${PENDING_SUMMARY}\n\nThese runs on the default branch could not be read for a day, so Kixel Quest cannot tell whether they hold this release. Each holds it until a read of it succeeds. A run that had not finished is read again once GitHub reports it changed; a finished one waits for a maintainer to Retry or Clear it under Unread runs on Kixel Quest's factory page.\n\n${lines.join("\n")}`;
 }
 
 /**
@@ -372,6 +378,11 @@ const BURST = 10 * 1000;
  * jobs sends deliveries as each starts and ends for as long as it runs.
  */
 const PROGRESS = 30 * 1000;
+
+/**
+ * How long the workflow series wait after a replay of posts marked them, so a burst of uploads derives them once.
+ */
+const REFRESH = 60 * 1000;
 
 /**
  * How long after a person's last answer in a repository its answers wait to travel in one pull request: one sitting.
@@ -769,11 +780,34 @@ export class Repository extends DurableObject<Env> {
 		return run;
 	}
 
-	/** Derives the posts log into the views here, and tells whoever can read the repository when it derived an entry a page shows. */
+	/**
+	 * Derives the posts log into the views here, and tells whoever can read the repository when it derived an entry a
+	 * page shows. Once the views were first derived, each PR a governing review it derives names is read again, since a
+	 * read its post marked may have run before the review was here, as when the upload's own replay failed.
+	 */
 	async #replayPosts(): Promise<raw.Replayed> {
-		const done = await raw.replay(this.env, this.#postsStream());
-		if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
-		return done;
+		const stream = this.#postsStream();
+		const reviewed = new Set<number>();
+		const watched: raw.Stream =
+			(await this.ctx.storage.get<boolean>(DERIVED)) === true
+				? {
+						...stream,
+						derive: (env, entry, shadow, location) => {
+							// Possibly for an entry the replay then fails to commit, which only reads the PR once more.
+							if (entry.kind === rounds.KIND) for (const n of rounds.governed(entry, this.#id())) reviewed.add(n);
+							return stream.derive(env, entry, shadow, location);
+						},
+					}
+				: stream;
+		try {
+			const done = await raw.replay(this.env, watched);
+			if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
+			return done;
+		} finally {
+			// Batches that committed before a failure keep their reviews, which no later replay derives again. A post's mark,
+			// since a review run may name a number that is no pull request's.
+			if (reviewed.size > 0) await this.changed({ pulls: [...reviewed], posted: true });
+		}
 	}
 
 	/**
@@ -796,9 +830,18 @@ export class Repository extends DurableObject<Env> {
 		});
 	}
 
-	/** Derives the posts log into the views here, as after a post naming the repository was appended. */
+	/**
+	 * Derives the posts log into the views here, as after a post naming the repository was appended. The series the
+	 * posts marked derive in their own task, since a reconcile may have derived them before owed posts arrived, and an
+	 * upload waiting on this never waits behind a reconcile.
+	 */
 	async replayPosts(): Promise<{ key: string }> {
 		const { key } = await this.#posts(() => this.#replayPosts());
+		const marked = await this.#db
+			.prepare("SELECT 1 FROM workflow_marks WHERE repository_id = ? LIMIT 1")
+			.bind(this.#id())
+			.first();
+		if (marked !== null) await this.#schedule("workflow", Date.now() + REFRESH);
 		return { key };
 	}
 
@@ -834,7 +877,7 @@ export class Repository extends DurableObject<Env> {
 
 	/** Starts indexing the repository, or records its new name, default branch, or visibility. */
 	track(info: Info): Promise<void> {
-		return this.#serial(async () => {
+		const track = async () => {
 			const old = await this.ctx.storage.get<Info>("info");
 			const before = await viewers(this.env, info.id);
 			// A move to another installation changes which account's members read it, so its row is replaced in place.
@@ -847,7 +890,7 @@ export class Repository extends DurableObject<Env> {
 					(SELECT slug FROM repositories WHERE id = ?1),
 					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
 					(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories
-						WHERE id > 0 AND id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
+						WHERE id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
 				available(slug) AS (SELECT slug FROM chosen
 					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
 					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))
@@ -899,14 +942,16 @@ export class Repository extends DurableObject<Env> {
 				this.#shared.drop({ name: `${info.owner}/${info.name}`, id: info.id }, "all");
 				await this.#mark({ all: true });
 			}
-		});
+		};
+		// Tracking does not read the views and may clear them.
+		return this.#serial(track, "action", false);
 	}
 
 	/**
 	 * Answers a person's read the index could not, from GitHub, sharing what it reads with everyone else's reads here.
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
-	async forge(read: reads.Fallthrough): Promise<reads.Served> {
+	async forge(read: reads.Fallthrough): Promise<reads.Outcome> {
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);
@@ -1089,23 +1134,20 @@ export class Repository extends DurableObject<Env> {
 				// Wherever the cursor stands: the first copies the rows from before the raw store into the log, so they
 				// survive losing D1 even if nothing is read first, and D1 restored from an older copy is brought forward.
 				await this.#log(info.id).replay();
-				// What a post left owed, its append kept and its derivation here failed; failing, it fails the sweep once the
-				// reconcile it holds back nothing of has run.
-				const posts = await this.#posts(() => this.#replayPosts()).then(
-					() => null,
-					(err: unknown) => err,
-				);
 				await this.#reconcile(info, now);
-				if (posts !== null) throw posts;
 			} finally {
-				try {
-					await workflow.derive(this.env, this.#db, info.id, now);
-				} catch (err) {
-					console.error(`${info.owner}/${info.name} workflow series:`, err);
-				}
+				await this.#workflow(info.id, now);
 			}
 		}, "reconcile");
 		await this.#readScores(now);
+	}
+
+	async #workflow(id: number, now?: number): Promise<void> {
+		try {
+			await workflow.derive(this.env, this.#db, id, now);
+		} catch (err) {
+			console.error(`repository ${id} workflow series:`, err);
+		}
 	}
 
 	/**
@@ -1162,10 +1204,9 @@ export class Repository extends DurableObject<Env> {
 					removed = resolve;
 				});
 				try {
-					// The index's task and what follows a batch of run reads wait for this op.
-					await Promise.allSettled(
-						[...this.#running].filter(([task]) => task !== "index" && task !== "ran").map(([, run]) => run.done),
-					);
+					// The index's task, what follows a batch of run reads, and the workflow series wait for this op.
+					const queued = new Set<Task>(["index", "ran", "workflow"]);
+					await Promise.allSettled([...this.#running].filter(([task]) => !queued.has(task)).map(([, run]) => run.done));
 					await this.#drop(id, installationId);
 				} finally {
 					removed();
@@ -1193,6 +1234,8 @@ export class Repository extends DurableObject<Env> {
 	 * the logs once it is indexed anew.
 	 */
 	async #clear(removed: boolean): Promise<void> {
+		// A first derivation a read began outside the ops would otherwise mark the views derived over the cleared tables.
+		await this.#deriving?.catch(() => {});
 		await store.clear(this.ctx.storage, removed, Date.now());
 		this.#shared = new Shared(this.env);
 		this.#cache = new Cache(this.ctx.storage.sql);
@@ -1628,14 +1671,16 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Opens a pull request in the person's name that removes a class of change from the default branch's risk file, as
-	 * the factory page showed it at blob `sha`, and records it as the control plane's own, so the queue lands it once its
+	 * Opens a pull request in the person's name that removes low path `name`, a `## Low` pattern, from the default
+	 * branch's risk file, as the factory page showed it at blob `sha`, and records it as the control plane's own, so the queue lands it once its
 	 * checks pass: the person's tap on the page is its pick, as an answer in the inbox is a decision pull request's. A
 	 * second tap finds the first's pull request, and records it as the control plane's own when the first tap failed
 	 * before it could, once its head is still the commit the first tap made. `gone` when the repository is no longer
 	 * indexed, and `signed-out` when GitHub refused the token.
 	 */
+	// Its name and fields stay as the version a deploy still runs calls them, as the RPC check requires.
 	returnClass(request: {
+		/** The `## Low` pattern to remove. */
 		name: string;
 		sha: string;
 		/** Why, in a line of the factory page's numbers. */
@@ -1654,10 +1699,10 @@ export class Repository extends DurableObject<Env> {
 			const api = new Api(request.token);
 			const path = this.#path(info);
 			const kind = returning(request.name);
-			const branch = `risk/return-${request.name}-${request.sha.slice(0, 12)}`;
+			const branch = await returnBranch(request.name, request.sha);
 			const title = `risk: ${kind}`;
 			// The commits taps made for the branch, latest last: the only heads a pull request on it is adopted at. One
-			// branch for each class and risk file, so they stay few, with a commit for each maintainer's tap on one, all kept.
+			// branch for each low path and risk file, so they stay few, with a commit for each maintainer's tap on one, all kept.
 			const made = `returning:${branch}`;
 			const ours = async () => (await this.ctx.storage.get<string[]>(made)) ?? [];
 			try {
@@ -1698,7 +1743,7 @@ export class Repository extends DurableObject<Env> {
 				// Before the tree it posts, and again after the reads that make it, before the commit and branch that use it:
 				// at worst a tree nothing references is written for a person who no longer maintains the repository.
 				if (!(await maintains())) return "gone";
-				const edit = await this.#withoutClassTree(api, path, base, request.name, request.sha);
+				const edit = await this.#withoutLowTree(api, path, base, request.name, request.sha);
 				if ("refused" in edit) return edit;
 				const tree = { sha: edit.tree };
 				const message = `${title}\n\n${request.why}\n`;
@@ -1734,11 +1779,11 @@ export class Repository extends DurableObject<Env> {
 					}
 				}
 				const body = [
-					`${login.login} returned the class of change \`${request.name}\` to a tap on the kixel.quest factory page, so a PR it covers needs a tap to merge again. ${request.why}`,
+					`${login.login} returned the low path \`${request.name}\` to a tap on the kixel.quest factory page, so a PR it covers needs a tap to merge again. ${request.why}`,
 					"",
 					"## Review",
 					"",
-					`No model reviewed this: no model wrote it. kixel.quest removed the class's item from \`${RISK_FILE}\` mechanically on ${login.login}'s tap, and lands it through the queue once its checks pass.`,
+					`No model reviewed this: no model wrote it. kixel.quest removed the path's item from \`${RISK_FILE}\` mechanically on ${login.login}'s tap, and lands it through the queue once its checks pass.`,
 					"",
 				].join("\n");
 				const pull = await api.post<Pull>(`${path}/pulls`, { title, head: branch, base: info.defaultBranch, body });
@@ -1757,15 +1802,15 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * The tree of commit `commit` with class `name` removed from its risk file, written to the repository so a commit can
-	 * use it, or why not: the file is missing, not a plain file, not the blob `sha` when one is given, or lists no such
-	 * class. A tree's id is its content's, so the same edit of the same commit always gives the same tree.
+	 * The tree of commit `commit` with low path `pattern` removed from its risk file, written to the repository so a
+	 * commit can use it, or why not: the file is missing, not a plain file, not the blob `sha` when one is given, or lists
+	 * no such low path. A tree's id is its content's, so the same edit of the same commit always gives the same tree.
 	 */
-	async #withoutClassTree(
+	async #withoutLowTree(
 		api: Api,
 		path: string,
 		commit: string,
-		name: string,
+		pattern: string,
 		sha?: string,
 	): Promise<{ tree: string } | { refused: string }> {
 		const entry = await riskEntry(api, path, commit);
@@ -1773,8 +1818,8 @@ export class Repository extends DurableObject<Env> {
 			return { refused: `${RISK_FILE} changed since the page showed it; look again` };
 		const blob = await api.get<{ content: string }>(`${path}/git/blobs/${entry.sha}`);
 		const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(fromBase64(blob.content));
-		const edited = withoutClass(text, name);
-		if (edited === null) return { refused: `${RISK_FILE} no longer lists ${name}` };
+		const edited = withoutLow(text, pattern);
+		if (edited === null) return { refused: `${RISK_FILE} no longer lists \`${pattern}\` under ## Low` };
 		const parent = await api.get<GitCommit>(`${path}/git/commits/${commit}`);
 		const tree = await api.post<{ sha: string }>(`${path}/git/trees`, {
 			base_tree: parent.tree.sha,
@@ -1796,11 +1841,6 @@ export class Repository extends DurableObject<Env> {
 		if (row === null) return false;
 		const marked = Math.max(row.marked_at ?? 0, this.#lastMark(number, row.base, row.head_sha) ?? 0);
 		return marked > 0 && marked >= row.status_at;
-	}
-
-	/** Reply to the previous Worker's Cancel route while callers and objects can be on different versions. */
-	cancel(_number: number, _id: number, _person: number, _now: number): Promise<boolean> {
-		return Promise.resolve(false);
 	}
 
 	/** Reads one pull request again after acting on it, leaving it marked for the alarm when the read fails. */
@@ -1907,8 +1947,14 @@ export class Repository extends DurableObject<Env> {
 		return due.length === 0 ? null : Math.min(...due);
 	}
 
-	/** Runs `task`, whose time came. */
-	#run(task: Task): Promise<void> {
+	/**
+	 * Runs `task`, whose time came. Before the views here are first derived, each waits out the sweep's first backfill of
+	 * the post index, keeping its time a little later, rather than reading the whole posts log; the sweep derives them
+	 * once the backfill settles or fails.
+	 */
+	async #run(task: Task): Promise<void> {
+		if (!(await this.ctx.storage.get<boolean>(DERIVED)) && (await postIndexBackfilling(this.env)))
+			return this.#schedule(task, Date.now() + BURST, true);
 		switch (task) {
 			case "index":
 				return this.#alarm();
@@ -1916,6 +1962,17 @@ export class Repository extends DurableObject<Env> {
 				return this.#runsBatch();
 			case "ran":
 				return this.#ran();
+			case "workflow":
+				// Serial, so the series derive from views the logs have caught up, and only once derived, so one a removal
+				// cleared stays cleared; the sweep derives them otherwise.
+				return this.#serial(
+					async () => {
+						const info = await this.ctx.storage.get<Info>("info");
+						if (info && (await this.ctx.storage.get<boolean>(DERIVED))) await this.#workflow(info.id);
+					},
+					"action",
+					false,
+				);
 			default:
 				return this.#pass(task.slice("queue:".length));
 		}
@@ -2362,22 +2419,22 @@ export class Repository extends DurableObject<Env> {
 		// The release branches are kept apart from the tree, so a read of everything, which drops the tree, still knows
 		// them when the risk file then can't be read. A tree indexed before they were read is read again once.
 		let releases = await this.ctx.storage.get<release.Releases>("releases");
-		if (old && commit === old.commit && day(now) === old.day && releases && old.automatic) {
+		if (old && commit === old.commit && day(now) === old.day && releases && old.lowPaths) {
 			await etag();
 			return false;
 		}
 
 		let files = old?.files ?? [];
 		let paths = old?.paths;
-		// The classes of change the factory page judges closed PRs by, which change only with the commit.
-		let classes: D1PreparedStatement[] = [];
+		// The low paths the factory page judges closed PRs by, which change only with the commit.
+		let rules: D1PreparedStatement[] = [];
 		if (!old || commit !== old.commit) ({ files, paths } = await this.#list(info, client, commit));
-		if (!old || commit !== old.commit || !old.automatic || !releases) {
+		if (!old || commit !== old.commit || !old.lowPaths || !releases) {
 			const read = await readRisk(client, repo, commit);
-			const risk = read === null ? null : classesOf(read);
-			classes = [
+			const risk = read === null ? null : rulesOf(read);
+			rules = [
 				this.env.DB.prepare("UPDATE repositories SET risk = ? WHERE id = ?").bind(
-					JSON.stringify({ sha: risk?.sha ?? null, ...(risk?.read ?? { classes: [], problems: [] }) }),
+					JSON.stringify({ sha: risk?.sha ?? null, ...(risk?.read ?? { high: [], low: [], problems: [] }) }),
 					info.id,
 				),
 			];
@@ -2423,11 +2480,11 @@ export class Repository extends DurableObject<Env> {
 				now,
 				info.id,
 			),
-			...classes,
+			...rules,
 		]);
 		this.#changed = true;
 		await this.ctx.storage.put({
-			tree: { commit, files, paths, automatic: true, day: today } satisfies Tree,
+			tree: { commit, files, paths, lowPaths: true, day: today } satisfies Tree,
 			releases: releases satisfies release.Releases,
 		});
 		await etag();
@@ -2520,7 +2577,7 @@ export class Repository extends DurableObject<Env> {
 	/**
 	 * Records again each merged PR whose row misses how the queue landed it, as one whose closing read beat the queue's
 	 * record of the landing, while that record is kept; and on a `full` pass, each closed PR whose row lacks its paths,
-	 * or when it was marked ready, as one recorded before the index read them, or one whose files GitHub lists too many
+	 * whether it adds to plans, or when it was marked ready, as one recorded before the index read them, or one whose files GitHub lists too many
 	 * of, which costs a read on each full pass only. Each is written as it is read, so a pass that fails partway keeps
 	 * what it read.
 	 */
@@ -2533,7 +2590,8 @@ export class Repository extends DurableObject<Env> {
 		}>([
 			this.#db
 				.prepare(
-					`SELECT number FROM closed_pulls WHERE repository_id = ? AND ? AND (paths IS NULL OR ready_at IS NULL)`,
+					`SELECT number FROM closed_pulls WHERE repository_id = ? AND ?
+						AND (paths IS NULL OR plans_added IS NULL OR ready_at IS NULL)`,
 				)
 				.bind(info.id, full ? 1 : 0),
 			this.#db
@@ -2566,10 +2624,63 @@ export class Repository extends DurableObject<Env> {
 		for (const { number } of results) {
 			const pull = await client.get<Pull>(`${this.#path(info)}/pulls/${number}`);
 			// Reopened since: its next read records it open, and again when it closes.
-			if (pull.state === "closed") {
-				await closed(this.#db, this.#reader(info, client), pull);
-			}
+			if (pull.state === "closed") await this.#closed(info, client, pull);
 		}
+	}
+
+	/**
+	 * Records `pull`, read closed. The first read of a landing, merged or as the queue's landing of its head, first
+	 * appends its `## Caused by` lines to the posts log as the index's own upload and, once its closed row is read, marks
+	 * that landing in `indexed_fixes`, so a read that fails between appends them again (an idempotent replace under the
+	 * same keys) and derives them rather than never, and a later edit of its description changes none of what it records.
+	 */
+	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
+		// The queue's landing of a head, which it may have moved to the landed commit since, as for one GitHub leaves
+		// unmerged; the landing indexed before; and, for one merged, whether its closed row was already merged, as a
+		// merged PR never reopens and one merged before the index read bodies is left as it was.
+		const [queued, marked, merged] = await this.#db.batch<{ landing: string }>([
+			this.#db
+				.prepare(
+					`SELECT coalesce(commit_sha, head) AS landing FROM queue_entries WHERE repository_id = ?1 AND number = ?2
+					AND base = ?3 AND state = 'landed' AND ?4 IN (head, commit_sha)`,
+				)
+				.bind(info.id, pull.number, pull.base.ref, pull.head.sha),
+			this.#db
+				.prepare("SELECT landing FROM indexed_fixes WHERE repository_id = ?1 AND number = ?2")
+				.bind(info.id, pull.number),
+			this.#db
+				.prepare(
+					"SELECT '' AS landing FROM closed_pulls WHERE repository_id = ?1 AND number = ?2 AND merged_at IS NOT NULL",
+				)
+				.bind(info.id, pull.number),
+		]);
+		const landing =
+			pull.merged_at !== null ? (pull.merge_commit_sha ?? pull.head.sha) : (queued?.results[0]?.landing ?? null);
+		const known =
+			marked?.results[0]?.landing === landing || (pull.merged_at !== null && (merged?.results.length ?? 0) > 0);
+		const fresh = landing !== null && !known;
+		let appended = false;
+		if (fresh) {
+			const fix = {
+				repository: `${info.owner}/${info.name}`.toLowerCase(),
+				number: pull.number,
+				created: new Date(Date.parse(pull.created_at)).toISOString(),
+				body: pull.body ?? "",
+			};
+			appended = await indexFix(this.env, fix, info.id, Date.now());
+		}
+		await closed(this.#db, this.#reader(info, client), pull);
+		// Marked only once the closed row is read, so a read that fails before appends the lines again and derives them.
+		if (fresh)
+			await this.#db
+				.prepare(
+					`INSERT INTO indexed_fixes (repository_id, number, landing) VALUES (?1, ?2, ?3)
+					ON CONFLICT (repository_id, number) DO UPDATE SET landing = ?3`,
+				)
+				.bind(info.id, pull.number, landing)
+				.run();
+		// Derived now rather than at the next sweep; a failure is owed to the next post or sweep.
+		if (appended) await derived(this.env, [info.id]);
 	}
 
 	/**
@@ -2665,7 +2776,7 @@ export class Repository extends DurableObject<Env> {
 		}
 		// Its closed row is derived before its open row goes, so a read that fails between leaves it with both, never
 		// neither, and the next read finishes.
-		await closed(this.#db, this.#reader(info, client), pull);
+		await this.#closed(info, client, pull);
 		const [gone] = await this.#db.batch([
 			this.#db.prepare("DELETE FROM pulls WHERE repository_id = ? AND number = ?").bind(info.id, number),
 			this.#db.prepare("DELETE FROM card_skips WHERE repository_id = ? AND number = ?").bind(info.id, number),
@@ -2813,22 +2924,23 @@ export class Repository extends DurableObject<Env> {
 			!pull.draft && !held && !fork && followUps === null && unmergeable(body, head) === null
 				? await this.#merges(info, client, pull, head)
 				: null;
-		// One merging on its own keeps when it first qualified while its head and class stay, so it keeps its place in the
+		// One merging on its own keeps when it first qualified while its head and low paths stay, so it keeps its place in the
 		// queue, and a drop at this head stands.
 		const open = this.#db
 			.prepare(
 				`INSERT INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, quest, draft, held,
 				handed_back, waits, updated_at, reviews, review_record, checks, auto_merge, merge_queue, landing_stopped, fork,
 				risk, signals, summary, review, follow_ups, status, status_at, marked_at, open_pull, merges, size,
-				local_reviews, author_id, review_head)
+				local_reviews, author_id, review_head, caused_by)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
-			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34, base = ?6,
+				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
+			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34,
+				caused_by = ?36, base = ?6,
 				head_ref = ?7, head_sha = ?8, quest = ?9, draft = ?10, held = ?11, handed_back = ?12, waits = ?13, updated_at = ?14,
 				reviews = ?15, review_record = ?16, checks = ?17, auto_merge = ?18, merge_queue = ?19, landing_stopped = ?20,
 				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25, follow_ups = ?26,
 				status = ?27, status_at = ?28, open_pull = ?30, size = ?32, local_reviews = ?33, review_head = ?35,
-				merges = CASE WHEN head_sha = ?8 AND json_extract(merges, '$.class') = json_extract(?31, '$.class')
+				merges = CASE WHEN head_sha = ?8 AND json_extract(merges, '$.low') = json_extract(?31, '$.low')
 					THEN json_set(?31, '$.at', json_extract(merges, '$.at')) ELSE ?31 END`,
 			)
 			.bind(
@@ -2880,6 +2992,7 @@ export class Repository extends DurableObject<Env> {
 				JSON.stringify(localReviews(body)),
 				pull.user?.id ?? null,
 				head.reviewed,
+				refused(body) ?? "",
 			);
 		await this.#db.batch([
 			open,
@@ -2941,35 +3054,30 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Whether a low-risk pull request, otherwise able to land, lands on its own: the class its review record names, when
-	 * its base's risk file, as the base holds it now, lists it under `## Automatic` and every path its head changed since
-	 * its merge base fits that class's scope, or why that file's classes cannot be read. Null when no class covers it,
-	 * or GitHub's list of its changes may be cut short.
+	 * Whether a low-risk pull request, otherwise able to land, lands on its own: when every path its head changed since its
+	 * merge base, a rename at both sides, falls under a low path of its base's risk file, as the base holds it now, or a
+	 * built-in one, and none is held high or never lands on its own; or why that file cannot be read. Null when no low
+	 * path covers it, or GitHub's list of its changes may be cut short.
 	 *
-	 * Only a pull request into the default branch, never retargeted, lands on its own. The classes come from the indexed tree when it is the
-	 * commit compared against, and an indexed risk file listing no classes, or none at all, needs no comparison of its
-	 * own. Quest's status already compares the head a review it counts names with the base, at this same URL, so for a
-	 * review of the current head the class check's comparison is mostly a 304; for one carried from an older head it is a
-	 * full read.
+	 * Only a pull request into the default branch, never retargeted, lands on its own. The rules come from the indexed
+	 * tree when it is the commit compared against. Quest's status already compares the head a review it counts names with
+	 * the base, at this same URL, so for a review of the current head the comparison is mostly a 304; for one carried
+	 * from an older head it is a full read.
 	 */
 	async #merges(info: Info, client: Api, pull: Pull, review: rounds.HeadReview): Promise<cards.Merges | null> {
-		// `unmergeable` passed, so a posted run counts. Only a run on this very head, or one carried across clean merges
-		// of the base that names the base's risk file, binds its class to the risk file below: one carried from another
-		// earlier head may have been classified under an older file.
+		// `unmergeable` passed, so a posted run counts and records the head low. Only a run on this very head, or one
+		// carried across clean merges of the base that names the base's risk file, binds its tier to the risk file below:
+		// one carried from another earlier head may have been classified under an older file.
 		const { status } = review;
-		const named = status.risk !== null && "class" in status.risk ? status.risk.class : null;
-		if (named === null || !review.bound) return null;
+		if (!review.bound) return null;
 		// The record names no base, and a pull request retargeted after its review keeps its merge base and head, so a
-		// class reviewed against the default branch could otherwise land on a branch whose rule stayed stricter.
+		// change reviewed against the default branch could otherwise land on a branch whose rule stayed stricter.
 		if (pull.base.ref !== info.defaultBranch) return null;
-		const indexed = await this.#classes(info);
-		const none = (file: { read: Classes } | null) =>
-			file === null || (file.read.classes.length === 0 && file.read.problems.length === 0);
-		if (indexed && none(indexed.file)) return null;
+		const indexed = await this.#rules(info);
 		let compare: {
 			base_commit: { sha: string };
 			merge_base_commit: { sha: string };
-			files?: { filename: string; previous_filename?: string }[];
+			files?: ChangedFile[];
 		};
 		try {
 			// A page of one commit still carries the whole comparison's file list.
@@ -2977,7 +3085,7 @@ export class Repository extends DurableObject<Env> {
 				`${this.#path(info)}/compare/${encodeURIComponent(pull.base.ref)}...${status.head}?per_page=1`,
 			);
 		} catch (err) {
-			// A head that shares no history with its base cannot be shown to fall in a class.
+			// A head that shares no history with its base cannot be shown to touch only low paths.
 			if (err instanceof GitHubError && [404, 422].includes(err.status)) return null;
 			throw err;
 		}
@@ -2985,17 +3093,19 @@ export class Repository extends DurableObject<Env> {
 		const file =
 			indexed?.commit === compare.base_commit.sha
 				? indexed.file
-				: await readClasses(client, this.#path(info), compare.base_commit.sha);
-		if (file === null) return null;
-		if (file.read.problems.length > 0) return { error: file.read.problems.join("; ") };
+				: await readRules(client, this.#path(info), compare.base_commit.sha);
+		if (file !== null && file.read.problems.length > 0) return { error: file.read.problems.join("; ") };
 		const { files } = compare;
 		if (files === undefined || files.length >= COMPARE_FILES) return null;
-		const paths = files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
-		const found = covering(file.read.classes, named, paths);
+		// A change adding to plans is never low, whatever tier an override recorded, so the built-in plans path covers only
+		// what removes or cuts them.
+		if (addsPlans(files)) return null;
+		const paths = changedPaths(files);
+		const found = covering(file?.read ?? null, paths);
 		if (found === null) return null;
-		// The classifier judged the class's rule as the base held it when the head was reviewed, at or after its merge
-		// base: only a risk file no base commit touched since then is sure to be the rule it judged, even one changed and
-		// changed back, so a rule reworded since needs a tap, or a base merge and a review under the new one.
+		// The classifier set the tier against the risk file as the base held it when the head was reviewed, at or after
+		// its merge base: only a risk file no base commit touched since then is sure to be the one it read, even one
+		// changed and changed back, so a file reworded since needs a tap, or a base merge and a review under the new one.
 		if (!(await this.#riskSince(info, client, compare.merge_base_commit.sha, compare.base_commit.sha, pull.base.ref)))
 			return null;
 		// Nor does it name the base its classifier read, so a pull request ever retargeted, in either direction, may have
@@ -3004,7 +3114,11 @@ export class Repository extends DurableObject<Env> {
 			`${this.#path(info)}/issues/${pull.number}/events?per_page=100`,
 		);
 		if (events.some((e) => e.event === "base_ref_changed")) return null;
-		return { class: found.name, risk: file.sha, at: new Date().toISOString() };
+		return {
+			low: found.map((each) => each.pattern).join(", "),
+			risk: file?.sha ?? null,
+			at: new Date().toISOString(),
+		};
 	}
 
 	/**
@@ -3023,17 +3137,17 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * The indexed tree of the default branch: its commit, and its risk file's blob and classes, or null where it has
-	 * none; null before a tree's classes were indexed.
+	 * The indexed tree of the default branch: its commit, and its risk file's blob and rules, or null where it has none;
+	 * null before a tree's rules were indexed.
 	 */
-	async #classes(info: Info): Promise<{ commit: string; file: { sha: string; read: Classes } | null } | null> {
+	async #rules(info: Info): Promise<{ commit: string; file: { sha: string; read: Rules } | null } | null> {
 		const tree = await this.ctx.storage.get<Tree>("tree");
-		if (!tree?.automatic) return null;
+		if (!tree?.lowPaths) return null;
 		const row = await this.env.DB.prepare("SELECT risk FROM repositories WHERE id = ?")
 			.bind(info.id)
 			.first<{ risk: string | null }>();
 		if (!row?.risk) return null;
-		const { sha, ...read } = JSON.parse(row.risk) as { sha: string | null } & Classes;
+		const { sha, ...read } = JSON.parse(row.risk) as { sha: string | null } & Rules;
 		return { commit: tree.commit, file: sha === null ? null : { sha, read } };
 	}
 
@@ -3733,8 +3847,11 @@ export class Repository extends DurableObject<Env> {
 					// Reported again when the attempts it names change. Kept as JSON with no `conclusion`, which a deploy before
 					// this one parses as a head that is not failing and reports pending again.
 					const held = reads?.holding(info.id) ?? [];
+					// `summary` names the held summary's wording, so a check posted with an earlier one is posted again.
 					const state =
-						held.length === 0 ? PENDING : JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`) });
+						held.length === 0
+							? PENDING
+							: JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`), summary: HELD_WORDING });
 					if (shown === state) continue;
 					api ??= await this.#client(info, now);
 					await api.post(`${this.#path(info)}/check-runs`, {

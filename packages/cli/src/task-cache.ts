@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { parse } from "smol-toml";
 
-import { type ManifestTask, matches } from "@kixel-ai/quest-core/core";
+import { type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
 
@@ -399,16 +399,6 @@ export function digest(material: unknown): string {
 	return createHash("sha256").update(JSON.stringify(material)).digest("hex");
 }
 
-/** A pass recorded for a digest. */
-export interface TaskResult {
-	task: string;
-	crate: string | null;
-	/** How long the run that recorded it took. */
-	seconds: number;
-	/** The reports it wrote, by the name `--report` gives each copy, in base64 so any encoding replays as it was. */
-	reports: { name: string; base64: string }[];
-}
-
 /** The cache's size bound; past it, the least recently used passes go first. */
 const LIMIT = 256 * 1024 * 1024;
 
@@ -427,21 +417,11 @@ export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
 	return diskCache(directory, parseResult, LIMIT);
 }
 
+/** A stored pass, or undefined for an entry no current `quest` wrote, which then reads as a miss. */
 function parseResult(value: unknown): TaskResult | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-	const { task, crate, seconds, reports } = value as Record<string, unknown>;
-	if (typeof task !== "string" || (crate !== null && typeof crate !== "string") || typeof seconds !== "number")
+	try {
+		return parseTaskResult(value);
+	} catch {
 		return undefined;
-	if (
-		!Array.isArray(reports) ||
-		!reports.every(
-			(report) =>
-				typeof report === "object" &&
-				report !== null &&
-				typeof report.name === "string" &&
-				typeof report.base64 === "string",
-		)
-	)
-		return undefined;
-	return { task, crate: crate as string | null, seconds, reports };
+	}
 }

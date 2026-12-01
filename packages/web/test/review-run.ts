@@ -24,7 +24,6 @@ export function reviewRun(github: FakeGitHub, repoId: number, number: number, ou
 			tier: recorded.tier,
 			reason: recorded.reason,
 			classified: recorded.classified,
-			class: recorded.class,
 			classifier: null,
 			riskFile: recorded.riskFile,
 		},
