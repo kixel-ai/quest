@@ -148,8 +148,17 @@ export function onGitHub(
 			if (writes.forbidden) return json({ message: "Resource not accessible by integration" }, 403);
 			writes.statuses.push({ sha: attested[2]!, ...JSON.parse(String(init.body)) });
 			writes.attestedIn.push(`${attested[1]}/widget`);
-			return json({}, 201);
+			// Its id is its place among every status set, so each is told apart.
+			return json({ id: writes.statuses.length }, 201);
 		}
+		const statusList = /^\/repos\/(acme|upstream)\/widget\/commits\/([0-9a-f]{40})\/statuses$/.exec(url.pathname);
+		if (statusList && (init?.method ?? "GET") === "GET")
+			return json(
+				writes.statuses
+					.map((status, i) => ({ ...status, id: i + 1 }))
+					.filter((status) => status.sha === statusList[2])
+					.reverse(),
+			);
 		if (patched && (init?.method ?? "GET") === "GET") {
 			const pull = holding.find((p) => p.number === Number(patched[1]));
 			// A PR that left the open list closed unmerged, as one replaced by another.

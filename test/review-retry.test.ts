@@ -199,3 +199,66 @@ fakes("a saved run whose PR was replaced is dropped, keeping its outcomes", asyn
 	expect(writes.posts[1]!.outcomes).toMatchObject([{ number: 7, round: 1, finding: 1, outcome: "fixed" }]);
 	expect(unsent(s.repo)).toBeUndefined();
 });
+
+fakes("a saved passing run leaves the status a newer review set on its head", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	// Another checkout's review of the head since, which found something.
+	writes.statuses.push({ ...writes.statuses[0]! });
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stdout).toContain("; status refused: a newer quest review status on ");
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a saved run Kixel Quest refuses for good is dropped, keeping its outcomes", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429), new Response('{"error":"Not served."}', { status: 404 })]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stderr).toContain("so it is dropped; review the branch again: ");
+	expect(second.stderr).toContain("answered HTTP 404: Not served.");
+	expect(unsent(s.repo)).toBeUndefined();
+	// The next run reviews the branch again and posts it.
+	const third = await quest("--root", s.repo, "review");
+	expect(third.code, third.stderr).toBe(0);
+	expect(writes.posts).toHaveLength(1);
+});
+
+fakes("a saved run waits while the branch is reviewed against a base with no PR", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	git(s.repo, "push", "-q", "origin", "main:next");
+	const calls = s.calls().length;
+	const next = await quest("--root", s.repo, "review", "--base", "origin/next");
+	expect(next.code, next.stderr).toBe(1);
+	expect(next.stderr).toContain("review it again with --base origin/main");
+	expect(s.calls()).toHaveLength(calls);
+	expect(unsent(s.repo)).toBeDefined();
+});
+
+fakes("a saved run on the same head still reviews when the size is named", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const next = await quest("--root", s.repo, "review", "--size", "L");
+	expect(next.code, next.stderr).toBe(0);
+	expect(next.stdout).not.toContain("resent round");
+	// The larger size seats a second reviewer, which the saved run lacked.
+	expect(next.stdout).toStartWith("size L --size\n");
+	expect(next.stdout).toMatch(/\nreviewer claude \S+ \S+ second\n/);
+	expect(writes.posts).toHaveLength(2);
+});

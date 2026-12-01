@@ -2354,11 +2354,16 @@ the command prints `record queued: <why>` and exits 1. The next `quest review`
 on the branch sends that run to the PR it was meant for before any classifier
 or reviewer runs, failing with nothing spent while it still cannot. When the
 head, base, and merge base are the saved run's, and no `--responses`, `--new`,
-`--override`, or `--accept` asks for more, that send is the whole run: it prints
+`--override`, `--accept`, `--size`, `--harness`, `--model`, `--effort`, or
+`--exclude-model` asks for more, that send is the whole run: it prints
 the saved report with a `resent round <n> of this head, ...` line per round and
-`record <url>`, setting the status to success once stored when it passed.
-Otherwise the run reviews the current diff after it. A branch whose open PR is
-now another drops the saved run, keeping its outcomes. Any other refusal of a
+`record <url>`, setting the status to success once stored when it passed,
+unless a newer `quest review` status on the head governs it, which it leaves,
+printing `; status refused: <why>`.
+Otherwise the run reviews the current diff after it. A run on another base
+whose branch has no open PR there fails, naming the saved run's `--base`. A
+branch whose open PR is now another drops the saved run, keeping its outcomes,
+and so does a refusal other than a temporary one or a 401. Any other refusal of a
 post, or a status GitHub refuses, fails the command after the round's report,
 with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that

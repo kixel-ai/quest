@@ -682,6 +682,8 @@ export interface Unsent {
 	baseRef: string;
 	mergeBase: string;
 	upload: ReviewUpload;
+	/** The id of the failing status the run set on its head before its post, absent where it set none. */
+	failure?: number;
 }
 
 /** Where a saved run went once sent: its PR's URL, and why its passing head's status was not set, if it was not. */
@@ -3198,6 +3200,7 @@ function unsentRun(value: unknown): boolean {
 		!postedOn(unsent.pull) ||
 		typeof unsent.baseRef !== "string" ||
 		typeof unsent.mergeBase !== "string" ||
+		(unsent.failure !== undefined && !Number.isSafeInteger(unsent.failure)) ||
 		typeof unsent.report !== "object" ||
 		unsent.report === null ||
 		!Array.isArray(unsent.report.rounds) ||
@@ -3752,6 +3755,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
+		// Looked up on another base, the PR it was meant for may still be open there, so it waits for a run on that base.
+		if (pull === undefined && unsent.baseRef !== baseRef)
+			throw new Error(
+				`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${unsent.baseRef}, so no reviewer ran; review it again with --base ${unsent.baseRef}`,
+			);
 		if (pull === undefined || !samePull(pull, unsent.pull)) dropped();
 		else {
 			const sent = await deps.resend(root, baseRef, branch, unsent);
@@ -3777,7 +3785,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			};
 			save(statePath, saved);
 			resent = sent;
-			// The same diff needs no new round, unless the author asks for one by responding or starting over.
+			// The same diff needs no new round, unless the author asks for one by responding, starting over, or naming
+			// the size or reviewer.
 			let sameDiff = false;
 			try {
 				sameDiff =
@@ -3790,7 +3799,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				options.accept === undefined &&
 				options.responses === undefined &&
 				!options.fresh &&
-				options.override === undefined
+				options.override === undefined &&
+				options.size === undefined &&
+				options.harness === undefined &&
+				options.model === undefined &&
+				options.effort === undefined &&
+				options.exclude === undefined
 			)
 				report = kept;
 		}

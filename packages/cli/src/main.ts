@@ -2226,8 +2226,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
 				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
 				"if it still is not stored, the branch keeps the run, which prints `record queued: <why>` and exits 1, and the next run on the branch sends it to the PR it was meant for before any classifier or reviewer runs. " +
-				"When the head, base, and merge base are the saved run's and no --responses, --new, --override, or --accept asks for more, that send is the whole run, printing its saved report with a " +
-				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. A branch whose open PR is now another drops the saved run, keeping its outcomes. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
+				"When the head, base, and merge base are the saved run's and no --responses, --new, --override, --accept, --size, --harness, --model, --effort, or --exclude-model asks for more, that send is the whole run, printing its saved report with a " +
+				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. A saved passing run sets the head's status to success unless a newer quest review status there governs it. " +
+				"A run on another base whose branch has no open PR there fails, naming the saved run's --base. A branch whose open PR is now another drops the saved run, keeping its outcomes, and so does a refusal other than a temporary one or a 401. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
 				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
