@@ -46,9 +46,9 @@ Decided 2026-11-27 (maintainer, /quest-plan in a host configuration /quest-run):
 Recommendations:
 
 - Read the `[repo]` schema kixel-ai/quest ships (`packages/core/src/core/manifest.ts`):
-  `merge` names the branch PRs merge into (`main` when unset), and `release`
-  names the release branch, if any. Protect the `merge` branch, and the
-  `release` branch when it is set.
+  `merge` names the branch PRs merge into (`main` when unset), and `stable`
+  names the promoted release branch (`stable` when unset, amended 2026-12-01 from
+  optional `release`). Protect both `merge` and `stable` on every managed repository.
 - Port the rule tables and their comments from `bin/repo-settings` on
   host configuration' main at the time of the port. Keep each rule's stated reason,
   since the reasons are what let a reader judge drift.
