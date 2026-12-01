@@ -26,7 +26,7 @@ import type { AwsClient } from "aws4fetch";
 import { Access, holds } from "./access";
 import * as alert from "./alert";
 import { Unknown } from "./auth";
-import { client, discard, ENDPOINT, each } from "./b2";
+import { amzDate, client, discard, ENDPOINT, each } from "./b2";
 import { sha256 } from "./crypto";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
@@ -488,9 +488,6 @@ function target(pusher: Pusher, body: Record<string, unknown>): Cache | Response
 	}
 	return cache;
 }
-
-/** SigV4's timestamp for `now`, so a presigned URL's lifetime runs from the request's clock. */
-const amzDate = (now: number) => new Date(now).toISOString().replace(/[-:]|\.\d{3}/g, "");
 
 /**
  * `{cache, nars: ["nar/<filehash>.nar.<ext>", ...]}`: a presigned `PUT`, valid {@link UPLOAD_AGE}, for each, bound to

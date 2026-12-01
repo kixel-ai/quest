@@ -2,14 +2,16 @@
 // trusted run already passed. Two private Backblaze B2 buckets hold them, one per visibility, and nothing ever reads
 // across: a public repository's passes live only in `tasks-public`, a private one's only in `tasks-private`.
 //
-//   POST /tasks/lookup   {repository, os, arch, units: [{task, crate, digest}]} -> {results: [pass | null]}
+//   POST /tasks/lookup   {repository, os, arch, units: [{task, crate, digest}]} -> {results: [{seconds, url} | null]}
 //   POST /tasks/upload   {repository, os, arch, digest, result: pass}
 //
 // Each pass is stored at `<repository id>/<os>/<arch>/<task>/<crate or ->/<digest>.json`, so one repository's writer
-// can never answer another's lookups, whatever digest it names. Who may do what:
+// can never answer another's lookups, whatever digest it names. A lookup only asks B2 which passes exist and answers
+// each hit with a presigned `GET` of its object, so no lookup holds any pass in the Worker's memory. Who may do what:
 //
-//   - A GitHub Actions OIDC token reads its own repository and writes it from a protected `main`, `nightly`, or
-//     `release` run started by `push` or `schedule`; any other run, such as a merge-queue candidate's, only reads.
+//   - A GitHub Actions OIDC token writes its own repository from a protected `main`, `nightly`, or `release` run
+//     started by `push` or `schedule`. Any other run, such as a merge-queue candidate's, only reads, and only a public
+//     repository's passes: a private repository's candidates look up through the queue runner.
 //   - The merge queue's outer runner, holding the runner token, reads and writes any repository here: it records only
 //     passes it verified and watched run outside the candidate's sandbox.
 //   - A `quest login` token reads any repository its holder can read, and never writes.
@@ -17,8 +19,8 @@
 
 import {
 	parseTaskLookup,
-	parseTaskResult,
 	parseTaskUpload,
+	type TaskHit,
 	type TaskLookup,
 	type TaskScope,
 	type TaskUnit,
@@ -26,7 +28,7 @@ import {
 import type { AwsClient } from "aws4fetch";
 import { Access, holds } from "./access";
 import { Unknown } from "./auth";
-import { client, discard, ENDPOINT, each } from "./b2";
+import { amzDate, client, discard, ENDPOINT, each } from "./b2";
 import * as oidc from "./oidc";
 import * as records from "./records";
 
@@ -37,6 +39,12 @@ const BUCKET: Record<Visibility, string> = { public: "tasks-public", private: "t
 
 /** The largest lookup body: `TASK_LOOKUP_LIMIT` units of a few hundred bytes each. */
 export const LOOKUP_LIMIT = 256 * 1024;
+
+/** How long a hit's presigned download stays valid, in seconds: the caller fetches it right away. */
+const DOWNLOAD_AGE = 15 * 60;
+
+/** The B2 user metadata a stored pass carries its `seconds` in, so a lookup answers without reading the pass. */
+const SECONDS = "x-amz-meta-seconds";
 
 /** The protected branches whose runs record passes: only reviewed code lands there. */
 const BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/release"]);
@@ -146,10 +154,14 @@ async function admit(env: Env, who: Caller, name: string, write: boolean): Promi
 		if ((claims.visibility === "public") !== (found.visibility === "public")) {
 			return json({ error: `${claims.repository} changed visibility; ask again once Kixel Quest sees it.` }, 409);
 		}
-		if (write && !(BRANCHES.has(claims.ref) && claims.protected && EVENTS.has(claims.event))) {
+		const trusted = BRANCHES.has(claims.ref) && claims.protected && EVENTS.has(claims.event);
+		if (!trusted && (write || found.visibility === "private")) {
+			const runs = `a protected ${[...BRANCHES].map((ref) => ref.slice("refs/heads/".length)).join(", ")} run started by ${[...EVENTS].join(" or ")}`;
 			return json(
 				{
-					error: `Only a protected ${[...BRANCHES].map((ref) => ref.slice("refs/heads/".length)).join(", ")} run started by ${[...EVENTS].join(" or ")} records passes.`,
+					error: write
+						? `Only ${runs} records passes.`
+						: `Only ${runs} reads a private repository's passes; its other runs look up through the queue runner.`,
 				},
 				403,
 			);
@@ -204,6 +216,15 @@ function failed(visibility: Visibility, status: number, what: string): Error {
 	return status === 429 || status >= 500 ? new Unavailable(message) : new Error(message);
 }
 
+/** `b2`'s answer to `init` at `url`; a request B2 never answered, such as over a reset connection, is an outage. */
+async function send(visibility: Visibility, b2: AwsClient, url: string, init: RequestInit): Promise<Response> {
+	try {
+		return await b2.fetch(url, init);
+	} catch (err) {
+		throw new Unavailable(`${BUCKET[visibility]} did not answer ${init.method}: ${(err as Error).message}`);
+	}
+}
+
 /** Runs `work`, answering a B2 outage as a 503 to retry. */
 async function storage(work: () => Promise<Response>): Promise<Response> {
 	try {
@@ -215,7 +236,7 @@ async function storage(work: () => Promise<Response>): Promise<Response> {
 	}
 }
 
-/** `POST /tasks/lookup`: each unit's recorded pass, in the order asked, or null. */
+/** `POST /tasks/lookup`: each unit's hit, in the order asked, or null. */
 export async function lookup(
 	env: Env,
 	authorization: string | undefined,
@@ -229,22 +250,25 @@ export async function lookup(
 	const found = await admit(env, who, asked.repository, false);
 	if (found instanceof Response) return found;
 	const b2 = reader(env, found.visibility);
+	const datetime = amzDate(now);
 	return storage(async () => {
-		const results = await each(asked.units, async (unit) => {
-			const res = await b2.fetch(objectUrl(found.visibility, found.id, asked, unit));
-			if (res.status === 404) {
-				await discard(res);
+		const results = await each(asked.units, async (unit): Promise<TaskHit | null> => {
+			const url = objectUrl(found.visibility, found.id, asked, unit);
+			const res = await send(found.visibility, b2, url, { method: "HEAD" });
+			await discard(res);
+			if (res.status === 404) return null;
+			if (res.status !== 200) throw failed(found.visibility, res.status, `HEAD ${unit.task}/${unit.digest}`);
+			// Only this Worker writes the bucket, always with the metadata, so an object without it is corrupt: a miss,
+			// which the next trusted run's upload replaces.
+			const header = res.headers.get(SECONDS);
+			const seconds = header === null || header === "" ? Number.NaN : Number(header);
+			if (!Number.isFinite(seconds) || seconds < 0) {
+				console.error("task cache object without its seconds", url);
 				return null;
 			}
-			if (res.status !== 200) {
-				await discard(res);
-				throw failed(found.visibility, res.status, `GET ${unit.task}/${unit.digest}`);
-			}
-			// Only this Worker writes the bucket, after the same check, so a stored pass that fails it is corrupt.
-			const result = parseTaskResult(await res.json());
-			if (result.task !== unit.task || result.crate !== unit.crate)
-				throw new Error(`${BUCKET[found.visibility]} holds another unit's pass under ${unit.task}/${unit.digest}`);
-			return result;
+			const signed = new URL(url);
+			signed.searchParams.set("X-Amz-Expires", String(DOWNLOAD_AGE));
+			return { seconds, url: (await b2.sign(signed, { method: "GET", aws: { signQuery: true, datetime } })).url };
 		});
 		return json({ results });
 	});
@@ -266,11 +290,16 @@ export async function upload(
 	const { result } = sent;
 	const unit = { task: result.task, crate: result.crate, digest: sent.digest };
 	return storage(async () => {
-		const res = await writer(env, found.visibility).fetch(objectUrl(found.visibility, found.id, sent, unit), {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(result),
-		});
+		const res = await send(
+			found.visibility,
+			writer(env, found.visibility),
+			objectUrl(found.visibility, found.id, sent, unit),
+			{
+				method: "PUT",
+				headers: { "Content-Type": "application/json", [SECONDS]: String(result.seconds) },
+				body: JSON.stringify(result),
+			},
+		);
 		await discard(res);
 		if (res.status !== 200) throw failed(found.visibility, res.status, `PUT ${unit.task}/${unit.digest}`);
 		return json({ stored: true });

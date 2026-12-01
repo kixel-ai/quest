@@ -1,8 +1,8 @@
 import { parser } from "./parse";
 
-// The wire shapes of Kixel Quest's task result cache: `POST /tasks/lookup` asks for the passes recorded under a run's
-// digests, and `POST /tasks/upload` records one pass. A pass is keyed by repository, OS, CPU, task, crate, and the
-// digest `quest run` computes over everything the task reads.
+// The wire shapes of Kixel Quest's task result cache: `POST /tasks/lookup` asks which units a run's digests have a
+// recorded pass for, answering each hit with a URL to download it from, and `POST /tasks/upload` records one pass. A
+// pass is keyed by repository, OS, CPU, task, crate, and the digest `quest run` computes over everything the task reads.
 
 /** The operating systems the cache keys a pass by, as Nix's systems name them. */
 export const TASK_OSES = ["linux", "darwin"] as const;
@@ -18,8 +18,11 @@ export const TASK_REPORTS = ["junit.xml", "metrics.json"] as const;
 /** The most units one lookup names; a run with more sends several. */
 export const TASK_LOOKUP_LIMIT = 256;
 
-/** The largest upload body, in bytes: a pass and its reports in base64. */
+/** The largest upload body, in bytes: a pass and its reports in base64. A producer skips uploading a larger pass. */
 export const TASK_UPLOAD_LIMIT = 16 * 1024 * 1024;
+
+/** The longest task or crate name the cache keys a pass by, which `quest.toml` holds task names to as well. */
+export const TASK_NAME_LIMIT = 200;
 
 /** A task name, as `quest.toml` allows one. */
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
@@ -59,9 +62,18 @@ export interface TaskLookup extends TaskScope {
 	units: TaskUnit[];
 }
 
-/** `POST /tasks/lookup`'s answer: each unit's pass, in the order asked, or null for a miss. */
+/**
+ * A lookup's hit: how long the run that recorded the pass took, and a presigned URL, good for a few minutes, that
+ * `GET`s the pass itself from storage. A pass the URL answers that {@link parseTaskPass} refuses is a miss.
+ */
+export interface TaskHit {
+	seconds: number;
+	url: string;
+}
+
+/** `POST /tasks/lookup`'s answer: each unit's hit, in the order asked, or null for a miss. */
 export interface TaskLookupAnswer {
-	results: (TaskResult | null)[];
+	results: (TaskHit | null)[];
 }
 
 /** `POST /tasks/upload`'s body: one pass of a unit. */
@@ -82,7 +94,7 @@ function scope(value: Record<string, unknown>): TaskScope {
 }
 
 const named = (value: unknown, pattern: RegExp, field: string): string =>
-	typeof value === "string" && value.length <= 200 && pattern.test(value) ? value : wire.fail(field);
+	typeof value === "string" && value.length <= TASK_NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
 
 const crateOf = (value: unknown, field: string): string | null => (value === null ? null : named(value, CRATE, field));
 
@@ -110,9 +122,7 @@ export function parseTaskResult(value: unknown): TaskResult {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("result is not an object");
 	exact(value, ["task", "crate", "seconds", "reports"], "the result");
-	const seconds = value.seconds;
-	if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0)
-		fail("the result's seconds is not a duration");
+	const seconds = wire.count(value.seconds, "the result's seconds is not a duration");
 	if (!Array.isArray(value.reports)) return fail("the result's reports is not a list");
 	const reports = value.reports.map((report) => {
 		if (!isObject(report)) return fail("a report is not an object");
@@ -125,7 +135,7 @@ export function parseTaskResult(value: unknown): TaskResult {
 	return {
 		task: named(value.task, TASK, "the result's task"),
 		crate: crateOf(value.crate, "the result's crate"),
-		seconds: seconds as number,
+		seconds,
 		reports,
 	};
 }
@@ -142,19 +152,26 @@ export function parseTaskUpload(value: unknown): TaskUpload {
 	};
 }
 
-/** A lookup's answer for `units`, or an error naming what it malforms, including a pass for another unit. */
+/** A lookup's answer for `units`, or an error naming what it malforms. */
 export function parseTaskLookupAnswer(value: unknown, units: readonly TaskUnit[]): TaskLookupAnswer {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("the answer is not an object");
 	exact(value, ["results"], "the answer");
 	if (!Array.isArray(value.results) || value.results.length !== units.length)
 		fail("results does not answer each unit");
-	const results = (value.results as unknown[]).map((each, index) => {
-		if (each === null) return null;
-		const result = parseTaskResult(each);
-		const unit = units[index]!;
-		if (result.task !== unit.task || result.crate !== unit.crate) fail(`results[${index}] is another unit's pass`);
-		return result;
+	const results = (value.results as unknown[]).map((hit, index): TaskHit | null => {
+		if (hit === null) return null;
+		if (!isObject(hit)) return fail(`results[${index}] is not an object`);
+		exact(hit, ["seconds", "url"], `results[${index}]`);
+		if (typeof hit.url !== "string" || !hit.url.startsWith("https://")) fail(`results[${index}]'s url`);
+		return { seconds: wire.count(hit.seconds, `results[${index}]'s seconds`), url: hit.url as string };
 	});
 	return { results };
+}
+
+/** The pass a hit's URL answered for `unit`, or an error naming what it malforms, including a pass for another unit. */
+export function parseTaskPass(value: unknown, unit: TaskUnit): TaskResult {
+	const result = parseTaskResult(value);
+	if (result.task !== unit.task || result.crate !== unit.crate) wire.fail("the pass is another unit's");
+	return result;
 }

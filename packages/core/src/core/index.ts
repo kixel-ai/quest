@@ -218,10 +218,12 @@ export {
 export {
 	TASK_ARCHES,
 	TASK_LOOKUP_LIMIT,
+	TASK_NAME_LIMIT,
 	TASK_OSES,
 	TASK_REPORTS,
 	TASK_UPLOAD_LIMIT,
 	type TaskArch,
+	type TaskHit,
 	type TaskLookup,
 	type TaskLookupAnswer,
 	type TaskOs,
@@ -231,6 +233,7 @@ export {
 	type TaskUpload,
 	parseTaskLookup,
 	parseTaskLookupAnswer,
+	parseTaskPass,
 	parseTaskResult,
 	parseTaskUpload,
 } from "./task-cache";

@@ -1,5 +1,5 @@
 import { applyD1Migrations, env, SELF } from "cloudflare:test";
-import type { TaskResult, TaskUnit } from "@kixel-ai/quest-core/core";
+import { parseTaskLookupAnswer, parseTaskPass, type TaskResult, type TaskUnit } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { base64url, sha256 } from "../src/crypto";
 import { AUDIENCE, ISSUER } from "../src/oidc";
@@ -30,10 +30,14 @@ const KEYS: Record<string, { read: string; write: string }> = {
 	"tasks-private": { read: "TASKS_PRIVATE_READ", write: "TASKS_PRIVATE_WRITE" },
 };
 
+/** A stored object: its body and the `seconds` user metadata it was stored with, if any. */
+type Stored = { body: string; seconds: string | null };
 /** Each bucket's objects, by key. */
-let buckets: Map<string, Map<string, string>>;
+let buckets: Map<string, Map<string, Stored>>;
 /** Buckets that answer 503 to everything. */
 let down: Set<string>;
+/** Buckets whose connections reset before any answer. */
+let broken: Set<string>;
 /** Every B2 request, as `METHOD bucket/key`. */
 let requests: string[];
 
@@ -44,19 +48,28 @@ async function fakeB2(request: Request): Promise<Response> {
 	requests.push(`${request.method} ${bucket}/${key}`);
 	const keys = KEYS[bucket];
 	if (keys === undefined) return new Response(null, { status: 404 });
-	const credential = /Credential=([^,]+)/.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
+	// A presigned URL carries its credential in the query, and only a download may be presigned.
+	const credential =
+		/Credential=([^,]+)/.exec(request.headers.get("Authorization") ?? "")?.[1] ??
+		(request.method === "GET" && url.searchParams.get("X-Amz-Expires") === "900"
+			? url.searchParams.get("X-Amz-Credential")
+			: null) ??
+		"";
 	// Reads may use either key; writes only the write key.
 	const allowed = request.method === "PUT" ? [keys.write] : [keys.read, keys.write];
 	if (!allowed.some((id) => credential.startsWith(`${id}/`))) return new Response(null, { status: 403 });
+	if (broken.has(bucket)) throw new TypeError("Network connection lost.");
 	if (down.has(bucket)) return new Response(null, { status: 503 });
-	const objects = buckets.get(bucket) ?? new Map<string, string>();
+	const objects = buckets.get(bucket) ?? new Map<string, Stored>();
 	buckets.set(bucket, objects);
 	if (request.method === "PUT") {
-		objects.set(key, await request.text());
+		objects.set(key, { body: await request.text(), seconds: request.headers.get("x-amz-meta-seconds") });
 		return new Response(null, { status: 200 });
 	}
 	const object = objects.get(key);
-	return object === undefined ? new Response(null, { status: 404 }) : new Response(object);
+	if (object === undefined) return new Response(null, { status: 404 });
+	const headers = object.seconds === null ? undefined : { "x-amz-meta-seconds": object.seconds };
+	return new Response(request.method === "HEAD" ? null : object.body, { headers });
 }
 
 let signing: CryptoKeyPair;
@@ -129,6 +142,22 @@ const upload = (auth: Auth, digest: string, result: TaskResult, repository = "mo
 const lookup = (auth: Auth, units: TaskUnit[], repository = "moq-dev/open") =>
 	post("lookup", { repository, os: "linux", arch: "x86_64", units }, auth);
 
+/** A lookup answer's results, each hit's pass fetched from its URL as a client does. */
+async function passes(res: Response, units: TaskUnit[]): Promise<(TaskResult | null)[]> {
+	expect(res.status).toBe(200);
+	const { results } = parseTaskLookupAnswer(await res.json(), units);
+	return Promise.all(
+		results.map(async (hit, index) => {
+			if (hit === null) return null;
+			const got = await fetch(hit.url);
+			expect(got.status).toBe(200);
+			const result = parseTaskPass(await got.json(), units[index] as TaskUnit);
+			expect(hit.seconds).toBe(result.seconds);
+			return result;
+		}),
+	);
+}
+
 const bearer = (token: string) => `Bearer ${token}`;
 const job = async (claims?: Record<string, unknown>) => bearer(await oidcToken(claims));
 
@@ -171,6 +200,7 @@ beforeAll(async () => {
 beforeEach(() => {
 	buckets = new Map();
 	down = new Set();
+	broken = new Set();
 	requests = [];
 	vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -208,9 +238,8 @@ describe("writes", () => {
 			null,
 			await job({ ref: "refs/pull/7/merge", ref_protected: "false", event_name: "pull_request" }),
 		]) {
-			const hit = await lookup(auth, [{ task: "test", crate: null, digest: DIGEST_A }]);
-			expect(hit.status).toBe(200);
-			expect(await hit.json()).toEqual({ results: [pass("test", null)] });
+			const units = [{ task: "test", crate: null, digest: DIGEST_A }];
+			expect(await passes(await lookup(auth, units), units)).toEqual([pass("test", null)]);
 		}
 		// Another system's run of the same digest is no hit.
 		const other = await post(
@@ -226,7 +255,7 @@ describe("writes", () => {
 		expect(await other.json()).toEqual({ results: [null] });
 	});
 
-	test("a merge-queue candidate's, a pull request's, or a dispatched run's token only reads", async () => {
+	test("a merge-queue candidate's, a pull request's, or a dispatched run's token only reads a public repository", async () => {
 		const readers = [
 			{ ref: "refs/heads/quest-queue/main/7", ref_protected: "false" },
 			{ ref: "refs/heads/quest-queue/main/7", ref_protected: "true" },
@@ -239,13 +268,17 @@ describe("writes", () => {
 			{ ref: "refs/heads/feature", ref_protected: "false" },
 			{ ref: "refs/tags/v1.0.0" },
 		];
+		const unit = [{ task: "test", crate: null, digest: DIGEST_A }];
 		for (const claims of readers) {
 			const auth = await job(claims);
 			const res = await upload(auth, DIGEST_A, pass("test", null));
 			expect(res.status, JSON.stringify(claims)).toBe(403);
-			expect((await lookup(auth, [{ task: "test", crate: null, digest: DIGEST_A }])).status).toBe(200);
+			expect((await lookup(auth, unit)).status).toBe(200);
+			// A private repository's candidates look up through the queue runner instead.
+			const closed = await job({ ...PRIVATE_JOB, ...claims });
+			expect((await lookup(closed, unit, "moq-dev/closed")).status, JSON.stringify(claims)).toBe(403);
 		}
-		expect(requests.filter((r) => r.startsWith("PUT"))).toEqual([]);
+		expect(requests.every((r) => r.startsWith("HEAD tasks-public/"))).toBe(true);
 	});
 
 	test("the queue runner's token records any repository's passes; a quest login token or none records nothing", async () => {
@@ -280,11 +313,11 @@ describe("reads", () => {
 		expect((await upload(runner, DIGEST_A, pass("test", "alpha", 30))).status).toBe(200);
 		expect((await upload(runner, DIGEST_B, pass("test", "beta", 12))).status).toBe(200);
 		// beta changed, so its digest did; alpha's did not.
-		const res = await lookup(null, [
+		const units = [
 			{ task: "test", crate: "beta", digest: DIGEST_B2 },
 			{ task: "test", crate: "alpha", digest: DIGEST_A },
-		]);
-		expect(await res.json()).toEqual({ results: [null, pass("test", "alpha", 30)] });
+		];
+		expect(await passes(await lookup(null, units), units)).toEqual([null, pass("test", "alpha", 30)]);
 		// A pass recorded for one crate never answers another's lookup of the same digest.
 		const crossed = await lookup(null, [{ task: "test", crate: "beta", digest: DIGEST_A }]);
 		expect(await crossed.json()).toEqual({ results: [null] });
@@ -293,20 +326,19 @@ describe("reads", () => {
 	test("a private repository's lookups read only tasks-private, for its readers alone", async () => {
 		await upload(bearer(RUNNER), DIGEST_A, pass("test", null), "moq-dev/closed");
 		// The same digest in the public bucket under the private repository's id is never read.
-		buckets
-			.get("tasks-public")
-			?.set(`${PRIVATE_REPO}/linux/x86_64/test/-/${DIGEST_B}.json`, JSON.stringify(pass("test", null)));
+		buckets.get("tasks-public")?.set(`${PRIVATE_REPO}/linux/x86_64/test/-/${DIGEST_B}.json`, {
+			body: JSON.stringify(pass("test", null)),
+			seconds: "42",
+		});
 		requests = [];
 		const units = [
 			{ task: "test", crate: null, digest: DIGEST_A },
 			{ task: "test", crate: null, digest: DIGEST_B },
 		];
 		for (const auth of [bearer(MEMBER_TOKEN), bearer(RUNNER), await job(PRIVATE_JOB)]) {
-			const res = await lookup(auth, units, "moq-dev/closed");
-			expect(res.status).toBe(200);
-			expect(await res.json()).toEqual({ results: [pass("test", null), null] });
+			expect(await passes(await lookup(auth, units, "moq-dev/closed"), units)).toEqual([pass("test", null), null]);
 		}
-		expect(requests.every((r) => r.startsWith("GET tasks-private/"))).toBe(true);
+		expect(requests.every((r) => /^(HEAD|GET) tasks-private\//.test(r))).toBe(true);
 
 		// To anyone else, it is no repository at all.
 		requests = [];
@@ -326,11 +358,16 @@ describe("reads", () => {
 	test("a public repository's lookups never read tasks-private", async () => {
 		buckets.set(
 			"tasks-private",
-			new Map([[`${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`, JSON.stringify(pass("test", null))]]),
+			new Map([
+				[
+					`${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`,
+					{ body: JSON.stringify(pass("test", null)), seconds: "42" },
+				],
+			]),
 		);
 		const res = await lookup(bearer(RUNNER), [{ task: "test", crate: null, digest: DIGEST_A }]);
 		expect(await res.json()).toEqual({ results: [null] });
-		expect(requests).toEqual([`GET tasks-public/${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`]);
+		expect(requests).toEqual([`HEAD tasks-public/${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`]);
 	});
 
 	test("an Actions token reaches only its own repository, as Kixel Quest sees it", async () => {
@@ -364,6 +401,23 @@ describe("reads", () => {
 		expect(res.status).toBe(503);
 		expect(res.headers.get("Retry-After")).toBe("5");
 		expect((await upload(bearer(RUNNER), DIGEST_A, pass("test", null))).status).toBe(503);
+
+		// A connection B2 resets before answering is the same outage.
+		down.clear();
+		broken.add("tasks-public");
+		const reset = await lookup(null, [{ task: "test", crate: null, digest: DIGEST_A }]);
+		expect(reset.status).toBe(503);
+		expect(reset.headers.get("Retry-After")).toBe("5");
+		expect((await upload(bearer(RUNNER), DIGEST_A, pass("test", null))).status).toBe(503);
+	});
+
+	test("a stored object without its seconds is a miss the next upload replaces", async () => {
+		const key = `${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`;
+		buckets.set("tasks-public", new Map([[key, { body: "{", seconds: null }]]));
+		const units = [{ task: "test", crate: null, digest: DIGEST_A }];
+		expect(await passes(await lookup(null, units), units)).toEqual([null]);
+		expect((await upload(bearer(RUNNER), DIGEST_A, pass("test", null, 7))).status).toBe(200);
+		expect(await passes(await lookup(null, units), units)).toEqual([pass("test", null, 7)]);
 	});
 });
 

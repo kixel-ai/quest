@@ -10,6 +10,9 @@ export const REGION = "us-east-005";
 export const client = (accessKeyId: string, secretAccessKey: string) =>
 	new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: REGION, retries: 0 });
 
+/** SigV4's timestamp for `now`, so a presigned URL's lifetime runs from the request's clock. */
+export const amzDate = (now: number) => new Date(now).toISOString().replace(/[-:]|\.\d{3}/g, "");
+
 /** Drops a body the Worker won't forward. One that already failed has nothing left to drop. */
 export async function discard(response: Response): Promise<void> {
 	await response.body?.cancel().catch(() => {});
