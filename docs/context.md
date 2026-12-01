@@ -18,14 +18,14 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Public API: change `foo` directly rather than adding `foo_with_x` or shims; let types make misuse unrepresentable (return handles over callbacks, take structs over 4+ args); use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
 - Audit code you read as you go: fix easy issues and stale docs/comments in the same PR and propose the rest as follow-ups.
-- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules, then follow `quest guide prompting`.
+- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`, keeping them brief and generic.
 - In public repositories, never mention customers, partners, or prospects, or link private repos the maintainer doesn't own.
 
 ## Workspace
 
 - Work in your own worktree (reuse one you own; read-only work needs none) and finish clean: commit and push intended changes, restore only incidental edits, and preserve unrelated changes. Before pausing or handing off, commit a checkpoint and report remaining work and check status.
-- Run CPU-heavy commands (builds, tests, model checkers) in the foreground through `quest gate <command>` without piping; leave `quest review`, servers, and formatters ungated. A long-lived process you start that computes on request, such as a proof assistant fed through a FIFO, is no server: send each request through `quest gate` with a command that waits until the process finishes it, and stop the process before you end. Don't poll host load or cap agents yourself (`quest agent admit` does that).
-- Never poll with `sleep` or status loops. Talking with the user directly on a harness that wakes you when background work ends, run delegated/background agents and long waits (`quest wait`, `quest agent wait`) in the background and end the turn so the user can keep talking; `quest agent start`/`resume` stay in the foreground. As a subagent, delegated child, or headless agent, never end a turn with background work running: block on harness waits or `quest wait` (re-running with `--since` on timeout).
+- Run CPU-heavy commands (builds, tests, model checkers), including each request to a long-lived worker you start (with a command that waits until the worker finishes it), in the foreground through `quest gate <command>` without piping; leave `quest review`, servers, and formatters ungated. Stop any worker you start before ending, and don't poll host load or cap agents yourself (`quest agent admit` does that).
+- Never poll with `sleep` or status loops. Talking with a user on a harness that wakes you, run delegated agents and long waits (`quest wait`, `quest agent wait`) in the background and end the turn; as a subagent or headless agent, never end a turn with background work running (block on it).
 - Subagents end only with a final result or question, reporting only what the caller acts on (PR URL, state, head, open decisions with recommendations).
 
 ## Decisions & Communication

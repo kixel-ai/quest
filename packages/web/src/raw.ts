@@ -32,8 +32,16 @@ export interface Table {
 	 * their own, before the first append that may derive into it.
 	 */
 	late?: true;
-	/** Whether every row of it derives from the log, none predating it, so no seed copies its rows. */
+	/**
+	 * Whether no seed copies its rows: every row derives from the log, none predating it, or D1 no longer holds them, so
+	 * only a log seeded while it did has any.
+	 */
 	fresh?: true;
+	/**
+	 * Whether D1 drops it, after which only a seed written before then holds its rows from before the log: a log begun
+	 * since has none to copy, and seeding one begun before that lacks the seed fails.
+	 */
+	gone?: true;
 }
 
 /** A statement on a stream's views, as D1 and a repository object's database (src/store.ts) both prepare one. */
@@ -297,6 +305,13 @@ export async function seed(env: Env, stream: Stream): Promise<void> {
 	const has = await columns(env.DB, logged(stream));
 	for (const table of missing) {
 		if (table.fresh) continue;
+		// Once D1 drops it, a log begun since has none of its rows from before, and one begun before without its seed
+		// lost them for good.
+		if (table.gone && (has.get(table.name)?.size ?? 0) === 0) {
+			if (have.length > 0)
+				throw new Error(`the raw store's ${stream.name} log lacks the seed of ${table.name}, which D1 dropped`);
+			continue;
+		}
 		const where = { sql: table.where?.sql ?? "true", bind: table.where?.bind ?? [] };
 		const bytes = [...(has.get(table.name) ?? [])]
 			.map((column) => `coalesce(length(cast("${column}" AS BLOB)), 0)`)
@@ -953,14 +968,6 @@ export class Writer {
 			.bind(own(stream), key)
 			.first();
 		if (lost !== null) throw new Error(`${key} does not derive, as raw_skipped says`);
-	}
-
-	/**
-	 * Owes a replay to the next `settle`, which resolves any append left open first, and keeps owing it until a replay
-	 * succeeds: for rows another writer may have logged that the views must hold before anything decides from them.
-	 */
-	async owe(): Promise<void> {
-		await this.#storage.put(this.#owed, true);
 	}
 
 	/**

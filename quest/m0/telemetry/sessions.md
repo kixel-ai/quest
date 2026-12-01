@@ -1,20 +1,21 @@
-# [M] Records carry the routing decision
+# [S] The sender stops parsing Caused by on the host
 
 ## Goal
 
-Each session record names the quest size and role it was routed for, the entry `quest` picked (harness, model, effort, A/B arm, and an arm's cohort), each entry it fell through and why (CLI missing, logged out, usage limit), the PR it works toward from its first request, and the machine it ran on.
-The sender also posts a heartbeat each hour with the count of sessions it saw end, so Kixel Quest can flag a host that stopped sending, which a missing record alone cannot show.
-Skills keep writing `Implementer:` lines until [Implementer cutover](/quest/m0/telemetry/implementer-cutover.md) replaces them with what these records carry.
-The sender stops parsing `## Caused by` on the host, since Kixel Quest parses it from the indexed body, and its queue refuses a fix that names no finder or a `reviewer` without a name. The guide's format in `assets/context/pr.md` therefore names the reviewer, as `found by reviewer Pullfrog`, with no parenthesis of its own inside the line's; land that wording before Kixel Quest's [finder](/quest/m0/insight/finder.md) refuses on it.
-`quest usage` still reads these lines through `culprits()` in `packages/cli/src/breakage.ts`, which today takes only the bare finder: it keeps the reviewer's name, with and without an incident after it.
+The record sender stops building breakages from PR bodies' `## Caused by` sections on the host, since Kixel Quest parses them from the indexed body: an upload carries no breakage read from a merged fix's body (`fixBreakages` in `packages/cli/src/usage.ts`, called from `packages/cli/src/send.ts`), while `quest records incident` still posts incidents.
+`quest usage` keeps reading the lines through `culprits()` in `packages/cli/src/breakage.ts`, reviewer names included.
 
 ## Plan
 
-Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines become posts. 68% of them said effort `unknown` in [kixel-ai/quest#826](https://github.com/kixel-ai/quest/pull/826)'s audit, while transcripts record the effort.
+Decided 2026-11-30 (maintainer, /quest-run): keep this quest, rewritten to what its PR left undone.
 
-- `quest agent` knows the routing decision; write it where the record sender finds it for that session.
-- Agent's choice 2026-11-27: the switch off `Implementer:` lines moved to its own quest, since Kixel Quest can answer an armed writer's cohort only from the records this quest sends. (Amended 2026-11-29: dropped live advisor routing after the `advisor-2026-11` trial ended.)
+Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines become posts. Records already carry each session's routing decision (size, entry, arm and cohort, and entries passed over with why), the sender posts an hourly heartbeat, and the guide's format names the reviewer, as `found by reviewer Pullfrog`; [delegated routing](/quest/m0/telemetry/delegated-routing.md) covers sessions `quest agent` does not start, and [first-request PR](/quest/m0/telemetry/first-request-pull.md) the PR a record names from its first request.
 
-Tests: the sender's hourly heartbeat counts the sessions that ended; `culprits()` reads `(found by reviewer Pullfrog)` and `(found by reviewer Pullfrog; incident 123)` as a reviewer finder with its name, and still reads `(found by person; incident 123)`; a session that fell from one writer to the next on a missing CLI or a logout before any work records both and the reason, as does a review seat that fell through at a usage limit; and an armed session records its cohort.
+- Drop the body parse only once Kixel Quest derives the same breakages, so no fix's breakage goes unrecorded in between.
+- Keep the upload's `breakages` field for incidents; remove what only the body parse used.
 
-Ship the reviewer-name wording before Finder starts enforcing it. Enable the sender cutover after the Worker indexes named reviewers.
+Tests: an upload names no breakage a merged fix's body holds; `quest records incident` still posts its incident.
+
+## Waiting
+
+- Kixel Quest: the Worker derives each merged PR's `## Caused by` lines into breakages from the indexed body, reviewer names included, as [finder](/quest/m0/insight/finder.md)'s "Parse the indexed body into breakages" plans. Check that `packages/web/src` writes `breakages` from `causedBy` outside `queue.ts`, and that the Worker serving kixel.quest runs it.

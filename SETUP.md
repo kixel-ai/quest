@@ -81,14 +81,25 @@ the `Quests: ` line), and run it with consent. Codex then asks the user to
 trust the hooks once through `/hooks`. It keeps the files' other settings and
 prints what it changed.
 
+On a terminal, setup asks about host-wide metrics and per-origin transcript
+uploads when each preference is unset. Both default to no. Use
+`quest setup --reconfigure` to answer again, or give `--host-metrics` or
+`--no-host-metrics` and `--transcripts` or `--no-transcripts` to answer
+explicitly. In a script, unanswered preferences stay unset. If the host is
+already signed in with transcripts disabled, use `quest login --transcripts`
+to enable uploads for that origin. Disabling host metrics deletes their local
+queue and logs. `quest setup --remove` keeps both preferences.
+
 ## Check agent settings
 
 [token-max](https://github.com/kixel-ai/token-max) reads the user's Claude
 Code and Codex transcripts and recommends cheaper agent settings. Offer it, and
-with consent run it once without installing anything:
-`curl -LsSf https://max.kixel.ai/run.sh | sh`, or on native Windows
-`irm https://max.kixel.ai/run.ps1 | iex`. Each downloads the latest release,
-checks it against the release's checksums, and runs `token-max doctor`. Without
+with consent run it once without putting anything on the `PATH`:
+`npx --yes @kixel/crabx token-max doctor`, or `npx.cmd` in place of `npx` in
+native Windows PowerShell, whose default execution policy blocks `npx.ps1`. It
+needs Node.js; skip this step where `npx` is missing. crabx downloads the newest
+token-max release at least a day old, verifies its GitHub build attestation,
+caches it, and runs `token-max doctor`. Without
 a terminal, as an agent runs it, it only prints its report and exits 1 when it
 recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only

@@ -78,6 +78,8 @@ export async function Page(props: {
 	title?: string;
 	bare?: boolean;
 	waiting?: number | null | false | Promise<number | null>;
+	alternate?: string;
+	canonical?: string;
 }) {
 	const { c } = props;
 	const person = c.var.person as Person | undefined;
@@ -89,13 +91,16 @@ export async function Page(props: {
 	const account = person && ACCOUNT.find((r) => owns(path, r.href));
 	const title = props.title ?? route?.label ?? account?.label;
 	const count = await (props.waiting === undefined ? waiting(c) : props.waiting);
-	const back = c.req.path + new URL(c.req.url).search;
+	const { pathname, search } = new URL(c.req.url);
+	const back = pathname + search;
 	return (
 		<html lang="en" data-theme={theme(c) ?? undefined}>
 			<head>
 				<meta charset="utf-8" />
 				<meta name="viewport" content="width=device-width, initial-scale=1" />
 				<title>{title ? `${title} · Kixel Quest` : "Kixel Quest"}</title>
+				{props.canonical && <link rel="canonical" href={props.canonical} />}
+				{props.alternate && <link rel="alternate" type="text/markdown" href={props.alternate} />}
 				<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 				<link rel="stylesheet" href={ASSETS.css} />
 				<script type="module" src={ASSETS.js} />
@@ -188,7 +193,8 @@ const ITEM =
 function Account(props: { c: Ctx; person: Person; current: string | undefined }) {
 	const { c, person } = props;
 	const picked = theme(c);
-	const back = c.req.path + new URL(c.req.url).search;
+	const { pathname, search } = new URL(c.req.url);
+	const back = pathname + search;
 	return (
 		<details data-menu class="group relative">
 			<summary

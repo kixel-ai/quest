@@ -1,4 +1,5 @@
 import type { Child } from "hono/jsx";
+import { NO_HISTORY } from "../coverage";
 
 // The pieces every page is built from. Colors come only from the semantic tokens in app.css, so each piece follows
 // the theme on its own. Every class is written out in full here, where Tailwind's scan finds it.
@@ -176,10 +177,17 @@ export type Better = "up" | "down" | "neither";
 
 /**
  * How a number moved against the period before, as a small pill: green when it moved the good way, red the bad way,
- * grey when neither is better or nothing moved; nothing at all when both are zero, which says nothing.
+ * grey when neither is better or nothing moved, or when the period before has no history (null) to compare; nothing at
+ * all when both are zero, which says nothing.
  */
-export function Delta(props: { now: number; before: number; better: Better }) {
+export function Delta(props: { now: number; before: number | null; better: Better }) {
 	const { now, before } = props;
+	if (before === null)
+		return (
+			<Badge tone="neutral" title="Kixel Quest did not read the whole period before">
+				{NO_HISTORY}
+			</Badge>
+		);
 	if (now === 0 && before === 0) return null;
 	const moved = now === before ? 0 : now > before ? 1 : -1;
 	const percent = before === 0 ? 0 : Math.round(((now - before) / before) * 100);

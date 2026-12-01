@@ -5,22 +5,34 @@ import { gunzipSync } from "node:zlib";
 
 import { expect, test } from "bun:test";
 
-import { REFERENCE_LINE, parseDecisions, parseUpload } from "../packages/core/src/core";
+import {
+	type Heartbeat,
+	REFERENCE_LINE,
+	type Routing,
+	parseDecisions,
+	parseHeartbeat,
+	parseUpload,
+} from "../packages/core/src/core";
 import { hook } from "../packages/cli/src/hooks";
 import {
+	HEARTBEAT_INTERVAL,
 	type Pending,
 	type SendDependencies,
+	heartbeat,
 	parseInstant,
 	queue,
 	reportIncident,
 	runSender,
 	sendPass,
+	writeFailure,
 } from "../packages/cli/src/send";
+import { saveRouting } from "../packages/cli/src/routing";
 import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
 import { login } from "../packages/cli/src/login";
+import { setupTelemetry } from "../packages/cli/src/telemetry-config";
 
 /** The Kixel Quest the tests' users hold a token for, as `QUEST_KIXEL_URL` names it, and where it takes records. */
 const URL_ = "https://kixel.example";
@@ -123,10 +135,12 @@ function sender(
 	const asked: string[] = [];
 	const windows: Date[] = [];
 	const slept: number[] = [];
+	const beats: { token: string; body: Heartbeat }[] = [];
+	const beat = { status: 200 };
 	const clock = clockOf(env);
 	const json = (value: unknown) =>
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
-	const github = async (input: string | URL | Request) => {
+	const github = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
 		// A transferred repository: GitHub redirects its former name to the current one.
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
@@ -140,7 +154,16 @@ function sender(
 				fork: false,
 			});
 		// No PR body was ever edited, so each reads as it stands.
-		if (url.pathname === "/graphql") return json({ data: { repository: {} } });
+		if (url.pathname === "/graphql") {
+			const { query } = JSON.parse(String(init?.body)) as { query: string };
+			const unedited = (number: number) => ({
+				body: (pulls as { number: number; body?: string }[]).find((pull) => pull.number === number)?.body ?? "",
+				lastEditedAt: null,
+				userContentEdits: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+			});
+			const nodes = [...query.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, unedited(Number(m[1]))]);
+			return json({ data: { repository: Object.fromEntries(nodes) } });
+		}
 		if (url.pathname === "/repos/acme/other/pulls") return json([]);
 		if (url.pathname === "/repos/acme/proj/pulls/3") return json(CULPRIT);
 		if (url.pathname === "/repos/acme/proj/pulls")
@@ -203,6 +226,16 @@ function sender(
 				});
 				return new Response("", { status: transcriptStatus });
 			}
+			if (String(input) === `${URL_}/heartbeats`) {
+				expect([init?.method, init?.redirect]).toEqual(["POST", "error"]);
+				beats.push({
+					token: String((init?.headers as Record<string, string>).authorization),
+					body: parseHeartbeat(JSON.parse(String(init?.body))),
+				});
+				return beat.status === 200
+					? json({ ended: beats.at(-1)!.body.ended.length, refused: [] })
+					: new Response("", { status: beat.status });
+			}
 			expect(String(input)).toBe(ENDPOINT);
 			// A redirect fails the upload, never followed into a GET or off Kixel Quest with the token.
 			expect(init?.redirect).toBe("error");
@@ -218,7 +251,7 @@ function sender(
 				: new Response("", { status: answered });
 		}) as typeof fetch,
 	};
-	return { deps, uploads, transcripts, asked, windows, slept, clock };
+	return { deps, uploads, transcripts, asked, windows, slept, clock, beats, beat };
 }
 
 /** A merged PR older than any window, which later PRs name as a culprit. */
@@ -333,6 +366,26 @@ test("an opted-out session's transcript is not uploaded", async () => {
 	expect(transcripts).toEqual([]);
 });
 
+test("setup can stop the remaining transcript uploads during a sender pass", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] }),
+		session("sub", "quest/m0/a", { parent: "s1", files: [transcriptFile("sub\n")] }),
+	];
+	const { deps, uploads, transcripts } = sender(env, 200, sessions);
+	const fetch = deps.fetch;
+	deps.fetch = (async (...args: Parameters<typeof fetch>) => {
+		const result = await fetch(...args);
+		if (args[1]?.method === "PUT") await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		return result;
+	}) as typeof fetch;
+	queue(stopped(checkout()), env);
+	await sendPass(deps);
+	expect(uploads).toHaveLength(1);
+	expect(transcripts).toHaveLength(1);
+});
+
 test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-in, records still sent", async () => {
 	const env = home();
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);
@@ -345,6 +398,9 @@ test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-i
 	]);
 	expect(refused.transcripts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
+	const notices: string[] = [];
+	await setupTelemetry({ transcripts: true }, { env, say: (line) => notices.push(line) });
+	expect(notices).toContain(`To enable transcript uploads for ${URL_}, run \`quest login --transcripts\`.`);
 	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("uploads none until `quest login`")]);
 	await sendPass(refused.deps);
 	expect(refused.uploads).toHaveLength(2);
@@ -533,8 +589,15 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
 	queue(stopped(root), env);
 	const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
-	const github = pass.deps.github;
-	pass.deps.github = () => ({
+	forkOfAcme(pass.deps);
+	const [sent] = await sendPass(pass.deps);
+	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
+});
+
+/** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub. */
+function forkOfAcme(deps: SendDependencies): void {
+	const github = deps.github;
+	deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
@@ -554,8 +617,33 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
-	const [sent] = await sendPass(pass.deps);
-	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
+}
+
+test("a fork's stops are named once its next attempt finds where they go, not while it backs off", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	queue(stopped(root), env);
+	let status = 500;
+	const pass = sender(env, () => status, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
+	forkOfAcme(pass.deps);
+	await expect(sendPass(pass.deps)).rejects.toThrow("answered 500");
+	// S2 stops while the fork backs off, when where its records go may still move between the fork and its upstream.
+	queue({ ...stopped(root), session: "s2" }, env);
+	expect(await sendPass(pass.deps)).toEqual([]);
+	expect(await heartbeat(pass.deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
+	expect(pass.beats.at(-1)!.body.ended.map((e) => e.session)).toEqual(["s1"]);
+	// Its next attempt finds the repository and names S2, with S1 again, which Kixel Quest keeps once.
+	status = 200;
+	pass.clock.now += HEARTBEAT_INTERVAL;
+	await sendPass(pass.deps);
+	await heartbeat(pass.deps);
+	expect(
+		pass.beats
+			.at(-1)!
+			.body.ended.map((e) => `${e.repository} ${e.session}`)
+			.sort(),
+	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
 test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
@@ -867,10 +955,12 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
 	expect(slept).toEqual([60_000, 60_000, 60_000]);
-	// The failed pass keeps the session; the next sends it, and the last finds the queue empty.
+	// The failed pass keeps the session; the next sends it, and the last finds the queue empty. A failed pass still
+	// beats, naming the session whose upload failed, and the next beat waits an hour.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
 		expect.stringContaining("answered 500"),
+		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
 		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
@@ -925,22 +1015,58 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 	await sendPass(later.deps);
 	expect(later.uploads).toEqual([]);
 	expect(pending(env)).toEqual([]);
+	// The refusal is said at a stop even after another failure replaced the sender's notice of it, once.
+	writeFailure(env, "elsewhere answered 500");
+	expect(queue(stopped(root), env).notices).toEqual([
+		"quest: elsewhere answered 500",
+		expect.stringContaining(`${URL_} refused this host's token, so it sends no session records`),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
-test("the sender sends the breakages a merged fix in its window names, reading an older culprit", async () => {
+test("the sender uses a fix's merge-time attribution, reading an older culprit", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
+	const body =
+		"## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n";
 	const fix = {
 		...CULPRIT,
 		number: 8,
 		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
 		merged_at: "2026-11-06T10:50:00Z",
 		created_at: "2026-11-06T10:20:00Z",
-		updated_at: "2026-11-06T10:50:00Z",
+		updated_at: "2026-11-06T11:00:00Z",
 		closed_at: "2026-11-06T10:50:00Z",
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n",
+		body: body.replaceAll(/(?:#|pull\/)3/g, (match) => match.replace("3", "7")),
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
+	const github = deps.github;
+	deps.github = () => {
+		const base = github();
+		return {
+			...base,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				if (new URL(String(input)).pathname !== "/graphql") return base.fetch(input, init);
+				return Response.json({
+					data: {
+						repository: {
+							p8: {
+								body: fix.body,
+								lastEditedAt: fix.updated_at,
+								userContentEdits: {
+									nodes: [
+										{ editedAt: fix.updated_at, diff: fix.body },
+										{ editedAt: fix.created_at, diff: body },
+									],
+									pageInfo: { hasNextPage: false, endCursor: null },
+								},
+							},
+						},
+					},
+				});
+			}) as typeof fetch,
+		};
+	};
 	expect(await sendPass(deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, decisions: 0, refused: false },
 	]);
@@ -1732,4 +1858,93 @@ test("a decision post over Kixel Quest's size limit is split", async () => {
 	const sizes = posts.map((p) => JSON.stringify(p.body).length);
 	expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
 	expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
+});
+
+test("a session `quest` routed is sent with its routing, and one it did not route with none", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const routing: Routing = {
+		size: "M",
+		picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+		arm: "B",
+		cohort: "m-writer-effort",
+		passed: [{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh", reason: "logged-out" }],
+	};
+	saveRouting(env, "claude", "s1", routing);
+	const { deps, uploads } = sender(env, 200, [
+		session("s1", "quest/m0/a"),
+		session("sub", "quest/m0/a", { parent: "s1" }),
+	]);
+	await sendPass(deps);
+	const records = (uploads[0]!.body as { records: { session: string; routing: Routing | null }[] }).records;
+	expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: routing, sub: null });
+	// A routing the store would refuse fails where it is made, not at a later upload, and a review seat whose routing
+	// cannot be kept is still queued.
+	expect(() => saveRouting(env, "claude", "s2", { ...routing, cohort: null })).toThrow(
+		"the routing's arm and cohort go together",
+	);
+	const seat = queue(
+		{
+			harness: "codex",
+			session: "seat",
+			cwd: checkout(),
+			start: Date.parse("2026-11-06T10:00:00Z"),
+			pull: null,
+			branch: "quest/m0/a",
+			role: "reviewing",
+			routing: { ...routing, cohort: null },
+		},
+		env,
+	);
+	expect(seat).toEqual({
+		queued: true,
+		notices: [expect.stringContaining("cannot keep this session's routing: malformed session record")],
+	});
+});
+
+test("the sender's hourly heartbeat names each session it saw end, once, and beats with none", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const { deps, beats, beat, clock } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
+	// Nothing ended yet still beats, so a quiet host shows it runs.
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 0 }]);
+	await sendPass(deps);
+	// Within the hour, the sessions wait for the next beat.
+	expect(await heartbeat(deps)).toEqual([]);
+	clock.now += HEARTBEAT_INTERVAL;
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
+	expect(beats.map((b) => b.body.ended)).toEqual([
+		[],
+		[{ repository: "acme/proj", harness: "claude", session: "s1" }],
+	]);
+	expect(beats[1]!.token).toBe("Bearer secret");
+
+	// A session is named even when its record fails to upload, so records a host stops delivering show as lost. A
+	// failed beat keeps its sessions for the next, which a session stopping twice joins once.
+	queue({ ...stopped(root), session: "s2" }, env);
+	queue({ ...stopped(root), session: "s2" }, env);
+	const failing = sender(env, 500, [session("s2", "quest/m0/a")]);
+	await expect(sendPass(failing.deps)).rejects.toThrow("answered 500");
+	// A session stopping while its group backs off is named too, under the repository last found served.
+	queue({ ...stopped(root), session: "s3" }, env);
+	expect(await sendPass(failing.deps)).toEqual([]);
+	clock.now += HEARTBEAT_INTERVAL;
+	beat.status = 500;
+	await expect(heartbeat(deps)).rejects.toThrow(`${URL_}/heartbeats answered 500`);
+	beat.status = 200;
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 2 }]);
+	expect(beats.at(-1)!.body.ended).toEqual([
+		{ repository: "acme/proj", harness: "claude", session: "s2" },
+		{ repository: "acme/proj", harness: "claude", session: "s3" },
+	]);
+
+	// A refused token is said, as a refused upload is, and sends no more heartbeats, or records.
+	clock.now += HEARTBEAT_INTERVAL;
+	beat.status = 401;
+	await expect(heartbeat(deps)).rejects.toThrow(`${URL_} refused this host's token (401)`);
+	clock.now += HEARTBEAT_INTERVAL;
+	const sent = beats.length;
+	expect(await heartbeat(deps)).toEqual([]);
+	expect(beats).toHaveLength(sent);
 });

@@ -15,6 +15,7 @@ export interface Repository {
 	owner: string;
 	name: string;
 	default_branch: string;
+	slug: string | null;
 }
 
 /** The lists of repositories one request read, by person, level, and `only`, which its parts share. */
@@ -54,7 +55,7 @@ export function repositories(
 
 async function list(env: Env, person: number, level: Access, only: number | null): Promise<Repository[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT r.id, r.owner, r.name, r.default_branch FROM repositories r
+		`SELECT r.id, r.owner, r.name, r.default_branch, r.slug FROM repositories r
 		WHERE ${holds(level)} AND (?2 IS NULL OR r.id = ?2)
 		ORDER BY r.owner COLLATE NOCASE, r.name COLLATE NOCASE`,
 	)

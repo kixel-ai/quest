@@ -8,6 +8,7 @@ import { type BranchRule, baseRules, GATE, requiredChecks, TOLD } from "./queue"
 import { RELEASE } from "./release";
 import { type LocalReview, section } from "./review";
 import { type ShownRound, shownRounds } from "./rounds";
+import { itemPath } from "./slugs";
 import { type Db, type Statement, standIn } from "./store";
 
 /** How a follow-up's quest stands at the head against the base: added, edited, or as the base has it. */
@@ -121,6 +122,7 @@ export interface Card {
 	number: number;
 	title: string;
 	url: string;
+	shortUrl?: string;
 	author: string | null;
 	base: string;
 	head: string;
@@ -201,6 +203,7 @@ interface Posted {
 	number: number;
 	owner: string;
 	name: string;
+	slug: string | null;
 	skipped_by: string | null;
 }
 
@@ -283,7 +286,7 @@ async function cardsOf(env: Env, rows: Row[]): Promise<Card[]> {
 	// The repository and who skipped it are in D1, which is handed the rows that show.
 	const { results: posted } = await env.DB.prepare(
 		`WITH ${standIn("pulls", HANDED, 1)}
-		SELECT u.repository_id, u.number, r.owner, r.name, k.login AS skipped_by
+		SELECT u.repository_id, u.number, r.owner, r.name, r.slug, k.login AS skipped_by
 		FROM pulls u
 		JOIN repositories r ON r.id = u.repository_id
 		LEFT JOIN people k ON k.github_id = u.skipped_by`,
@@ -310,6 +313,7 @@ async function cardsOf(env: Env, rows: Row[]): Promise<Card[]> {
 				number: row.number,
 				title: row.title,
 				url: row.url,
+				...(more.slug && { shortUrl: itemPath(more.slug, row.number) }),
 				author: row.author,
 				base: row.base,
 				head: row.head_sha,

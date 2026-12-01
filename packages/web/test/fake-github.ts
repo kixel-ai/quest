@@ -90,6 +90,7 @@ export interface FakeJob {
 export interface FakeRun {
 	id: number;
 	sha: string;
+	suite?: number;
 	status: string;
 	attempt?: number;
 	event?: string;
@@ -137,6 +138,9 @@ export const STORAGE_HOST = "storage.fake";
 
 /** How many runs GitHub lists at most for a search by commit or creation time. */
 const RUN_SEARCH_CAP = 1000;
+
+// Some fixtures use alphanumeric commit names in place of hex IDs.
+const suiteId = (sha: string) => 1 + Number.parseInt(sha.slice(0, 10), 36);
 
 /** A check run on a commit, with its conclusion once complete. */
 export interface FakeCheck {
@@ -237,6 +241,7 @@ export class FakeGitHub {
 	pem = "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n";
 	readonly installations = new Map<number, FakeInstallation>();
 	readonly repos = new Map<number, FakeRepo>();
+	readonly issues = new Map<string, { title: string; body: string; state: "OPEN" | "CLOSED"; repositoryId?: number }>();
 
 	/** The commit run `id` ran on, which its check suite finishing names. */
 	runSha(id: number): string {
@@ -245,6 +250,13 @@ export class FakeGitHub {
 			if (run) return run.sha;
 		}
 		throw new Error(`no run ${id}`);
+	}
+
+	/** The Actions suite for the fixture runs grouped at a commit. */
+	suite(sha: string, repoId?: number) {
+		const repos = repoId === undefined ? [...this.repos.values()] : [this.repos.get(repoId)];
+		const run = repos.flatMap((repo) => repo?.runs ?? []).find((run) => run.sha === sha);
+		return { id: run?.suite ?? suiteId(sha), head_sha: sha, head_branch: run?.branch, app: { slug: "github-actions" } };
 	}
 	readonly log: Logged[] = [];
 	/** Each fetch of an artifact from storage, and whether it carried a token, which must not leave GitHub. */
@@ -327,7 +339,7 @@ export class FakeGitHub {
 	/** Requests matching it are answered 429 with an hour's `Retry-After`, as when a rate limit is spent. */
 	limit: ((method: string, path: string) => boolean) | null = null;
 	/** Answers a request with the error it returns, if any, as a ruleset's refusal or a 403 rate limit. */
-	refuse: ((method: string, path: string) => { status: 403 | 404 | 422; message: string } | null) | null = null;
+	refuse: ((method: string, path: string) => { status: 403 | 404 | 410 | 422; message: string } | null) | null = null;
 	/** Runs before each request until it returns true, as something racing the queue's next call. */
 	beforeRequest: ((method: string, path: string) => boolean | Promise<boolean>) | null = null;
 	#codes = new Map<string, { userId: number; challenge: string; redirectUri: string }>();
@@ -795,6 +807,7 @@ export class FakeGitHub {
 		repo.get("/actions/runs", (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const sha = c.req.query("head_sha");
+			const suite = c.req.query("check_suite_id");
 			const range = c.req.query("created");
 			const created = range === undefined ? undefined : /^(.+)\.\.(.+)$/.exec(range);
 			if (created === null) return c.json({ message: `unsupported created ${range}` }, 422);
@@ -802,6 +815,7 @@ export class FakeGitHub {
 				.filter(
 					(run) =>
 						(sha === undefined || run.sha === sha) &&
+						(suite === undefined || (run.suite ?? suiteId(run.sha)) === Number(suite)) &&
 						(created === undefined ||
 							(Date.parse(run.created ?? run.started ?? "") >= Date.parse(created[1] ?? "") &&
 								Date.parse(run.created ?? run.started ?? "") <= Date.parse(created[2] ?? ""))),
@@ -1035,6 +1049,16 @@ export class FakeGitHub {
 			const timestamp = new Date(Date.parse(pull.autoMerge) - 60_000).toISOString();
 			return c.json([{ activity_type: "push", after: pull.sha, ref: `refs/heads/${branch}`, timestamp }]);
 		});
+		// An issue or pull request by number, as REST's issues endpoint gives either: a pull request's has `pull_request`.
+		repo.get("/issues/:number", (c) => {
+			const r = this.#repo(c) as FakeRepo;
+			const number = Number(c.req.param("number"));
+			if (r.pulls.has(number))
+				return c.json({ number, pull_request: { url: `${c.req.url}`.replace("/issues/", "/pulls/") } });
+			const issue = this.issues.get(`${r.id}/${number}`);
+			if (!issue) return c.json({ message: "Not Found" }, 404);
+			return c.json({ number, title: issue.title, body: issue.body, state: issue.state.toLowerCase() });
+		});
 		// What `quest wait` reads of a PR's activity: its comments, as the timeline and the comments list give them, its
 		// head commit, and no review comments.
 		repo.get("/issues/:number/comments", (c) => {
@@ -1147,6 +1171,32 @@ export class FakeGitHub {
 				(r) => r.owner === variables.owner && r.name === (variables.repo ?? variables.name),
 			);
 			if (!token || !r || !token.repositories.has(r.id)) return c.json({ data: { repository: null } });
+			if (query.includes("query ShortQuest(")) {
+				const [commit, path] = String(variables.expression).split(/:(.*)/s);
+				const text = this.commits.get(commit ?? "")?.files.get(path ?? "");
+				return c.json({
+					data: { repository: { databaseId: r.id, object: text === undefined ? null : { text, isTruncated: false } } },
+				});
+			}
+			if (query.includes("query ShortItem(")) {
+				const number = Number(variables.number);
+				const pull = r.pulls.get(number);
+				const issue = this.issues.get(`${r.id}/${number}`);
+				const item = pull
+					? {
+							__typename: "PullRequest",
+							title: pull.title,
+							body: pull.body ?? "",
+							state: pull.state === "open" ? "OPEN" : pull.merged ? "MERGED" : "CLOSED",
+							isDraft: pull.draft,
+							headRefOid: pull.sha,
+							repository: { databaseId: r.id },
+						}
+					: issue
+						? { ...issue, __typename: "Issue", repository: { databaseId: issue.repositoryId ?? r.id } }
+						: null;
+				return c.json({ data: { repository: { issueOrPullRequest: item } } });
+			}
 			if (query.includes("query QueueRepository(")) return c.json({ data: { repository: { id: `R_${r.id}` } } });
 			// Quest's signal reader asks for many PRs at once, by alias.
 			const aliased = [...query.matchAll(/p(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
@@ -1266,8 +1316,8 @@ export class FakeGitHub {
 					},
 				});
 			}
-			// Quest's status reads the `quest review` status on the head a body record names, which nothing sets here: a
-			// head's review is a posted run alone.
+			// The `quest review` status on the head a body record names, which a body record never sets here: it counts for
+			// nothing. Statuses a test attests are served through `ReviewTiers` below.
 			if (query.includes("query ReviewStatus(") || query.includes("query ReviewAttested(")) {
 				return c.json({ data: { repository: { object: { status: null } } } });
 			}
@@ -1993,6 +2043,7 @@ export class FakeGitHub {
 			updated_at: run.updated ?? run.started ?? run.created ?? new Date().toISOString(),
 			pull_requests: (run.pulls ?? []).map((number) => ({ number, base: { repo: { id: repo.id } } })),
 			workflow_id: run.workflow ?? 1,
+			check_suite_id: run.suite ?? suiteId(run.sha),
 			head_repository:
 				run.fork === null
 					? null
@@ -2151,9 +2202,12 @@ export class FakeGitHub {
 		return items.slice((page - 1) * size, page * size);
 	}
 
-	/** Answers with `body` and its ETag, or `304 Not Modified` when the request already holds that ETag. */
+	/**
+	 * Answers with `body` and its ETag, or `304 Not Modified` when the request already holds that ETag. As GitHub's, the
+	 * ETag covers the token too, so another token's read of the same answer is paid.
+	 */
 	async #conditional(c: Context, body: unknown): Promise<Response> {
-		const etag = `"${await sha1(JSON.stringify(body))}"`;
+		const etag = `"${await sha1(JSON.stringify([c.req.header("Authorization") ?? null, body]))}"`;
 		c.header("ETag", etag);
 		if (c.req.header("If-None-Match") === etag) return c.body(null, 304);
 		return c.json(body);
@@ -2224,6 +2278,12 @@ export class FakeGitHub {
 		return [...this.#access.values(), ...this.#refresh.values()].some((t) => t.userId === userId);
 	}
 
+	/** Every token minted for the installation stops working, as when one is revoked before it expires. */
+	revokeInstallation(installationId: number) {
+		for (const [token, t] of this.#installationTokens)
+			if (t.installationId === installationId) this.#installationTokens.delete(token);
+	}
+
 	/** Every token the person holds stops working, as when they revoke the App in their settings. */
 	revokeUser(userId: number) {
 		for (const map of [this.#access, this.#refresh]) {
@@ -2263,10 +2323,15 @@ export class FakeGitHub {
 		}
 		return Promise.resolve(this.app.fetch(new Request(`http://fake${url.pathname}${url.search}`, req))).then(
 			async (res) => {
-				// As GitHub does, every GET answer carries an ETag of its body, and one the request already holds is a 304.
+				// As GitHub does, every GET answer carries an ETag of its body and the token that read it, and one the request
+				// already holds is a 304.
 				if (req.method === "GET" && res.status === 200 && !res.headers.has("ETag")) {
 					const body = await res.arrayBuffer();
-					const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", body));
+					const token = new TextEncoder().encode(`${req.headers.get("Authorization") ?? ""}\n`);
+					const keyed = new Uint8Array(token.byteLength + body.byteLength);
+					keyed.set(token);
+					keyed.set(new Uint8Array(body), token.byteLength);
+					const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", keyed));
 					const headers = new Headers(res.headers);
 					headers.set("ETag", `"${[...digest].map((b) => b.toString(16).padStart(2, "0")).join("")}"`);
 					const held = req.headers.get("If-None-Match") === headers.get("ETag");

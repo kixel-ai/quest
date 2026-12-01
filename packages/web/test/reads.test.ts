@@ -7,10 +7,13 @@ import {
 	REVIEW_MARK,
 	type Status,
 } from "@kixel-ai/quest-core/core";
+import { pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
+import { forget } from "../src/installation";
 import { ago, FRESH, RECHECK, SETTLE } from "../src/reads";
+import { chooseSlug } from "../src/repos";
 import { RESERVE } from "../src/spend";
 import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -123,18 +126,15 @@ beforeEach(async () => {
 		[
 			"deliveries",
 			"repositories",
+			"repository_slug_choices",
 			"installations",
 			"sessions",
 			"tokens",
-			"readers",
 			"record_tokens",
 			"people",
 			"app",
 			"github_windows",
 			"github_spend",
-			"review_records",
-			"review_rounds",
-			"review_findings",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
 	);
 	await auth.storeApp(
@@ -188,9 +188,14 @@ test("GET /forge names the token's person and the repositories they can read", a
 	expect(parseForgeInfo(await alice.json())).toEqual({
 		login: "alice",
 		repositories: ["moq-dev/example", "moq-dev/other"],
+		slugs: { "moq-dev/example": "example", "moq-dev/other": "other" },
 	});
 	const bob = await forge(await issue(BOB, "laptop", NOW));
-	expect(parseForgeInfo(await bob.json())).toEqual({ login: "bob", repositories: ["moq-dev/example"] });
+	expect(parseForgeInfo(await bob.json())).toEqual({
+		login: "bob",
+		repositories: ["moq-dev/example"],
+		slugs: { "moq-dev/example": "example" },
+	});
 	expect((await forge("not-a-token")).status).toBe(401);
 });
 
@@ -222,75 +227,110 @@ test("an indexed status answers polls with no GitHub call, as GitHub would answe
 	expect(Date.parse(again.asOf ?? "")).toBeGreaterThan(NOW);
 });
 
-test("a status counts a posted run's review and risk and a body's record for nothing, from either source", async () => {
+test("a status answers the review, risk, and author GitHub attests from either source, whatever runs were posted", async () => {
 	const token = await issue(ALICE, "fedora", NOW);
 	const repo = github.repos.get(EXAMPLE);
 	const sha = repo?.pulls.get(1)?.sha;
 	if (repo === undefined || sha === undefined) throw new Error("the fake GitHub has no pull 1");
 	// A commit on the base, so a run can name its merge base.
 	github.commits.set(sha, { files: new Map(repo.files), parents: [repo.commit], message: "change" });
-	const record = `Changes it.\n\n## Review\n\n${REVIEW_MARK}\n\n`;
 	const file = github.riskFileLine(EXAMPLE);
+	const riskFile = file.replace(/^- Risk file: (\S+)\n$/, "$1");
+	// What quest's own GitHub backend reads, on the installation's token.
+	const direct = () =>
+		pullRequestStatus(PULL, {
+			fetch: ((input, init) => github.fetch(input, init)) as typeof fetch,
+			now: () => Date.now(),
+			sleep: async () => {},
+			readToken: github.installationToken(INSTALLATION),
+			warn: () => {},
+			quota: "fail" as const,
+		});
+	// Read live after a webhook, then from the index once it reads again: both answer what GitHub does.
+	const both = async (): Promise<Status> => {
+		await edited(1);
+		const expected = await direct();
+		const live = await answer(token, "status", { pull: PULL });
+		expect(live.source).toBe("github");
+		expect(live.value).toEqual(expected);
+		await settle();
+		const indexed = await answer(token, "status", { pull: PULL });
+		expect(indexed.source).toBe("index");
+		expect(indexed.value).toEqual(expected);
+		return expected;
+	};
+	const attest = (state: "SUCCESS" | "FAILURE", verdict: string) => {
+		vi.setSystemTime(Date.now() + 1);
+		github.reviewStatuses.set(sha, {
+			state,
+			description: `Risk medium, risk file ${riskFile}: ${verdict}`,
+			targetUrl: `https://github.com/moq-dev/example/compare/${repo.commit}...${sha}`,
+			createdAt: new Date(Date.now()).toISOString(),
+			creator: "alice",
+		});
+	};
+
 	// A record, even a malformed one, is its author's text and counts for nothing: the status holds no review or risk.
+	const record = `Changes it.\n\n## Review\n\n${REVIEW_MARK}\n\n`;
 	for (const body of [
 		`${record}- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${sha}\n${file}`,
 		`${record}- Risk:dire\n- Head: ${sha}\n`,
 	]) {
 		github.setPull(EXAMPLE, { number: 1, body });
-		await edited(1);
-		const live = await answer(token, "status", { pull: PULL });
-		expect(live.source).toBe("github");
-		expect([live.value.reviewRecord, live.value.risk]).toEqual([null, null]);
-		await settle();
-		const indexed = await answer(token, "status", { pull: PULL });
-		expect(indexed.source).toBe("index");
-		expect([indexed.value.reviewRecord, indexed.value.risk]).toEqual([null, null]);
+		const read = await both();
+		expect([read.reviewRecord, read.risk]).toEqual([null, null]);
 	}
 
-	// A writer's run counts, read live or from the index alike.
-	// A millisecond on, as the repository's object keeps its clock from test to test.
-	const post = async (outcome: string, findings: unknown[]) => {
-		vi.setSystemTime(Date.now() + 1);
-		const round = { harness: "codex", model: "m", effort: "high", seat: "pick", session: "s", round: 1 };
-		const run = {
-			repository: "moq-dev/example",
-			number: 1,
-			head: sha,
-			base: { ref: "main", sha: repo.commit },
-			risk: { tier: "medium", reason: "posted", classified: "medium", class: null, classifier: null },
-			outcome,
-			rounds: [{ ...round, score: 5, rationale: "Hm.", findings }],
-		};
-		const res = await SELF.fetch(`${ORIGIN}/reviews`, {
-			method: "POST",
-			headers: { Authorization: `Bearer ${token}` },
-			body: JSON.stringify({ runs: [run], outcomes: [] }),
-		});
-		expect(res.status).toBe(200);
-		await edited(1);
-	};
-	const posted = { tier: "medium", reason: "posted", classified: "medium", class: null, state: "current" };
-	await post("findings open", [{ path: "a", start: 1, end: 1, severity: "low", title: "Nit" }]);
-	for (const source of ["github", "index"]) {
-		const read = await answer(token, "status", { pull: PULL });
-		expect(read.source).toBe(source);
-		expect([read.value.reviewRecord, read.value.risk]).toEqual([null, null]);
-		await settle();
-	}
-	await post("passed", []);
-	for (const source of ["github", "index"]) {
-		const read = await answer(token, "status", { pull: PULL });
-		expect(read.source).toBe(source);
-		expect(read.value.reviewRecord).toEqual({ state: "current", head: sha, localReview: true });
-		expect(read.value.risk).toEqual(posted);
-		await settle();
-	}
+	// A passing \`quest review\` status with no run posted counts as GitHub reads it.
+	attest("SUCCESS", "passed");
+	const passed = await both();
+	expect(passed.reviewRecord).toEqual({ state: "current", head: sha, localReview: true });
+	expect(passed.risk).toMatchObject({ tier: "medium", state: "current" });
 
 	// A row an older Worker wrote, without a field Quest's status now requires, is read from GitHub instead.
 	await index().prepare("UPDATE pulls SET status = json_remove(status, '$.reviewRecord.head') WHERE number = 1").run();
 	const legacy = await answer(token, "status", { pull: PULL });
 	expect(legacy.source).toBe("github");
 	expect(legacy.value.reviewRecord?.head).toBe(sha);
+
+	// A posted pass never stands in for a newer failing status: the classifier tier it posted is not GitHub's answer.
+	vi.setSystemTime(Date.now() + 1);
+	const run = {
+		repository: "moq-dev/example",
+		number: 1,
+		head: sha,
+		base: { ref: "main", sha: repo.commit },
+		risk: { tier: "low", reason: "posted", classified: "low", class: null, classifier: null },
+		outcome: "passed",
+		rounds: [
+			{
+				harness: "codex",
+				model: "m",
+				effort: "high",
+				seat: "pick",
+				session: "s",
+				round: 1,
+				score: 9,
+				rationale: "Ok.",
+				findings: [],
+			},
+		],
+	};
+	const res = await SELF.fetch(`${ORIGIN}/reviews`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${token}` },
+		body: JSON.stringify({ runs: [run], outcomes: [] }),
+	});
+	expect(res.status).toBe(200);
+	attest("FAILURE", "findings open");
+	const failed = await both();
+	expect([failed.reviewRecord, failed.risk]).toEqual([null, null]);
+
+	// An author who cannot push is named as GitHub names them.
+	repo.writers = new Set(["alice"]);
+	github.setPull(EXAMPLE, { number: 1, user: "bob" });
+	const outside = await both();
+	expect(outside.author).toEqual({ login: "bob", access: "read" });
 });
 
 test("a status the index read too long ago is read from GitHub and read again", async () => {
@@ -461,6 +501,7 @@ async function aliceFork(options: { public?: boolean; reads?: boolean } = {}): P
 	fork.private = !options.public;
 	if (options.reads) fork.writers = new Set();
 	github.installations.set(8, { account: "alice", repositories: new Set([FORK]), suspended: false });
+	expect(await chooseSlug(env, FORK, "alice-example")).toBeNull();
 	await env.DB.prepare(
 		"INSERT INTO accounts (github_id, login, added_at) VALUES (?, 'alice', 0) ON CONFLICT DO NOTHING",
 	)
@@ -486,7 +527,7 @@ test("a claim read's fork indexed under another installation is read on that ins
 
 /** What a read answered, and whether it minted installation 8 a token: spent that installation's limit, that is. */
 async function _spentFork(read: () => Promise<Response>): Promise<{ response: Response; spent: boolean }> {
-	await env.DB.prepare("UPDATE installations SET token = NULL WHERE id = 8").run();
+	await forget(env, 8);
 	const before = github.log.length;
 	const response = await read();
 	const spent = github.log.slice(before).some((call) => call.path === "/app/installations/8/access_tokens");
@@ -510,7 +551,7 @@ test("an indexed status naming another repository's required workflow that has n
 	github.installations.get(INSTALLATION)?.repositories.add(SECRET);
 	github.repos.get(EXAMPLE)?.workflows.push({ repositoryId: SECRET, path: ".github/workflows/ci.yml" });
 	// A token minted since, which reaches it.
-	await env.DB.prepare("UPDATE installations SET token = NULL").run();
+	await forget(env, INSTALLATION);
 	const token = await issue(ALICE, "fedora", NOW);
 	await pushed("main");
 	await settle();
@@ -538,7 +579,7 @@ test("a read reaching a repository indexed nowhere here reads it only while it i
 	// The installation reaches it, but no webhook has indexed it yet.
 	const secret = await github.createRepo(103, "moq-dev", "secret", TREE);
 	github.installations.get(INSTALLATION)?.repositories.add(103);
-	await env.DB.prepare("UPDATE installations SET token = NULL").run();
+	await forget(env, INSTALLATION);
 	const token = await issue(ALICE, "fedora", NOW);
 	const held = () =>
 		ask(token, "held", {
@@ -1040,6 +1081,7 @@ test("a writers read names each model's share of a pull request's writing sessio
 					size: "S",
 					picked: { harness: "claude", model: "claude-sonnet-5-5", effort: "high" },
 					arm: "B",
+					cohort: "m-writer-effort",
 					passed: [],
 				}),
 				session("b", "iterating", "claude-opus-5-5", 1),
@@ -1085,7 +1127,6 @@ test("GitHub access and names take over from a retired hosted copy", async () =>
 			`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, hosted_id)
 			VALUES (-5, 0, 'moq-dev', 'example', 'main', 1, 5), (-6, 0, 'moq-dev', 'retired', 'main', 0, 6)`,
 		),
-		env.DB.prepare("INSERT INTO readers (github_id, repository_id, access) VALUES (?, -6, 3)").bind(BOB),
 	]);
 	try {
 		expect((await ask(bob, "writers", { pull: PULL })).status).toBe(200);

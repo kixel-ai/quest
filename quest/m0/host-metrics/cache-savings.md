@@ -39,7 +39,6 @@ Tests: `TaskResult` reuses `seconds` and stores optional `resources` (`{ provena
 
 ## Required
 
-- [Opt-in setup](/quest/m0/host-metrics/opt-in-setup.md) - gates all cache-savings logging, `TaskResult.resources`, and configured endpoint scraping on host-wide `hostMetrics`
 - [Command resource capture](/quest/m0/host-metrics/command-resources.md) - provides `quest gate`'s `--metrics-out` handoff for per-unit CPU, peak RAM, and I/O readings
 
 ## Related

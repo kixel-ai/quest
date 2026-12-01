@@ -76,17 +76,9 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		[
-			"breakages",
-			"record_tokens",
-			"deliveries",
-			"repositories",
-			"installations",
-			"sessions",
-			"tokens",
-			"people",
-			"app",
-		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+		["record_tokens", "deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
+		),
 	);
 	// The previous test's logs, which the repository's object would otherwise derive again once indexed anew.
 	await resetRaw();
@@ -259,7 +251,7 @@ test("a red push to the default branch tells open pages, even one read only when
 			jobs: [{ name: "test", runner: "fedora", started, completed: ended, conclusion }],
 		});
 		// Their job deliveries were lost; only the suites' came.
-		await deliver("check_suite", { action: "completed", check_suite: { head_sha: sha.repeat(40) } });
+		await deliver("check_suite", { action: "completed", check_suite: github.suite(sha.repeat(40)) });
 	}
 	await alarm(REPO);
 	expect(await told).toBe("changed");

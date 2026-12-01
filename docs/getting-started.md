@@ -54,8 +54,8 @@ quest unblocked
 ```
 
 Review the plan before setting out. `/quest-start` claims one quest and opens a
-pull request; `/quest-run` sends several agents out in parallel when
-your session supports them, and takes their PRs to merge as you pick them.
+pull request; `/quest-run` runs several agents when your session supports them,
+starting each once your host has room, and takes their PRs to merge as you pick them.
 Use `$quest-start` and `$quest-run` in Codex.
 Both claim through `quest start`, which pushes the quest's branch and opens a
 draft PR right away, and refuses a quest whose branch or PR, including one from

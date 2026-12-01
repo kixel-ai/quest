@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../packages/cli/src/admission";
 import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../packages/cli/src/agent";
+import { readRouting } from "../packages/cli/src/routing";
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../packages/cli/src/program";
 import { type Output, main } from "../packages/cli/src/main";
 import { tempDir } from "./fixture";
@@ -956,3 +957,143 @@ posix("a Codex release failure is reported instead of a finished outcome", async
 	expect(existsSync(join(s.worktree, "cache", "tracked"))).toBe(true);
 	expect(s.worktrees.status().records[0]).toMatchObject({ phase: "active", runs: [] });
 });
+
+posix(
+	"a start's session keeps what it was routed for: the entries starts fell past and why, and its arm's cohort",
+	async () => {
+		const s = setup();
+		stubEnv("XDG_STATE_HOME", tempDir());
+		const entry = (model: string, effort: string) => [
+			"--harness",
+			"claude",
+			"--model",
+			model,
+			"--effort",
+			effort,
+			"--permission-mode",
+			"auto",
+		];
+		const session = (stdout: string) => /^session (\S+)$/m.exec(stdout)![1]!;
+		// The first entry's CLI is missing, so its start fails before any session.
+		const git = join(s.runtime, "..", "git-only");
+		mkdirSync(git);
+		symlinkSync(which("git", process.env)!, join(git, "git"));
+		const path = process.env.PATH;
+		stubEnv("PATH", git);
+		const missing = await turn(
+			"agent",
+			"start",
+			"--size",
+			"M",
+			...entry("claude-opus-5-5", "high"),
+			s.worktree,
+			"go",
+		);
+		expect(missing).toMatchObject({ code: 1, stderr: expect.stringContaining("claude is not installed") });
+		stubEnv("PATH", path);
+		// The next is logged out before any work.
+		stubEnv("FAKE_MODE", "logged-out");
+		const out = await turn(
+			"agent",
+			"start",
+			"--size",
+			"M",
+			...entry("claude-sonnet-5-5", "high"),
+			s.worktree,
+			"go",
+		);
+		expect(out.code).toBe(4);
+		// The third runs, and its session records both, in the order they fell.
+		stubEnv("FAKE_MODE", "");
+		const ran = await turn("agent", "start", "--size", "M", ...entry("claude-fable-5-2", "high"), s.worktree, "go");
+		expect(ran.code).toBe(0);
+		expect(readRouting(process.env, "claude", session(ran.stdout))).toEqual({
+			size: "M",
+			picked: { harness: "claude", model: "claude-fable-5-2", effort: "high" },
+			arm: null,
+			cohort: null,
+			passed: [
+				{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "missing" },
+				{ harness: "claude", model: "claude-sonnet-5-5", effort: "high", reason: "logged-out" },
+			],
+		});
+		// A start whose session ran settles them: an armed start after it passed over nothing, and keeps its cohort.
+		const armed = await turn(
+			"agent",
+			"start",
+			"--size",
+			"M",
+			"--arm",
+			"B",
+			"--cohort",
+			"m-writer-effort",
+			...entry("claude-opus-5-5", "medium"),
+			s.worktree,
+			"go",
+		);
+		expect(readRouting(process.env, "claude", session(armed.stdout))).toEqual({
+			size: "M",
+			picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+			arm: "B",
+			cohort: "m-writer-effort",
+			passed: [],
+		});
+		// A start without --size routes nothing, and an arm needs its cohort and size.
+		const plain = await turn("agent", "start", ...entry("claude-opus-5-5", "high"), s.worktree, "go");
+		expect(readRouting(process.env, "claude", session(plain.stdout))).toBeNull();
+		expect((await quest("agent", "start", "--arm", "A", ...launch("claude"), s.worktree, "go")).code).toBe(2);
+		expect(
+			(await quest("agent", "start", "--arm", "A", "--cohort", "x", ...launch("claude"), s.worktree, "go")).code,
+		).toBe(2);
+	},
+);
+
+posix(
+	"a start's passed entries survive a failed start, rank only those ahead of a recovered entry, and clear once a resume finishes",
+	async () => {
+		const s = setup();
+		stubEnv("XDG_STATE_HOME", tempDir());
+		const entry = (model: string) => [
+			"--harness",
+			"claude",
+			"--model",
+			model,
+			"--effort",
+			"high",
+			"--permission-mode",
+			"auto",
+		];
+		const start = (model: string) => turn("agent", "start", "--size", "M", ...entry(model), s.worktree, "go");
+		const routed = (stdout: string) => readRouting(process.env, "claude", /^session (\S+)$/m.exec(stdout)![1]!);
+		// A and B fall, and C fails on an error of its own, which settles nothing.
+		stubEnv("FAKE_MODE", "logged-out");
+		await start("a");
+		stubEnv("FAKE_MODE", "limited");
+		const limited = await start("b");
+		stubEnv("FAKE_MODE", "noisy");
+		expect((await start("c")).code).toBe(1);
+		// A recovered: it ranks above B, so it passed over nothing.
+		stubEnv("FAKE_MODE", "logged-out");
+		expect(routed((await start("d")).stdout)?.passed.map((p) => p.model)).toEqual(["a", "b"]);
+		stubEnv("FAKE_MODE", "");
+		const recovered = await start("a");
+		expect(routed(recovered.stdout)?.passed).toEqual([]);
+		// A finished turn settled them, so B, waited out and resumed, leaves nothing for the next start.
+		stubEnv("FAKE_MODE", "limited");
+		await start("b");
+		stubEnv("FAKE_MODE", "");
+		const session = /^session (\S+)$/m.exec(limited.stdout)![1]!;
+		expect((await turn("agent", "resume", ...entry("b"), s.worktree, session, "continue")).code).toBe(0);
+		expect(routed((await start("e")).stdout)?.passed).toEqual([]);
+		// A start ranked for another size, as a quest dispatched again after a decision opened, starts afresh.
+		stubEnv("FAKE_MODE", "logged-out");
+		await start("f");
+		const larger = await turn("agent", "start", "--size", "L", ...entry("g"), s.worktree, "go");
+		expect(routed(larger.stdout)?.passed).toEqual([]);
+		expect(routed((await start("h")).stdout)?.passed).toEqual([]);
+		// H fell on this branch; another quest's branch in the same checkout is another dispatch, so it starts afresh.
+		execFileSync("git", ["-C", s.worktree, "switch", "--quiet", "-c", "quest/other"]);
+		stubEnv("FAKE_MODE", "");
+		expect(routed((await start("i")).stdout)?.passed).toEqual([]);
+	},
+);

@@ -1,6 +1,7 @@
 import { questBranch } from "@kixel-ai/quest-core/core";
 import type { Child } from "hono/jsx";
 import { Access } from "./access";
+import * as coverage from "./coverage";
 import * as fanout from "./fanout";
 import { GITHUB } from "./github";
 import { QUEUES, type Queue } from "./inbox";
@@ -14,6 +15,7 @@ import {
 	type Tally,
 	waiting,
 } from "./overview";
+import { itemPath, questPath } from "./slugs";
 import * as timing from "./timing";
 import { Badge, Delta, Failure, Live, Table, Tile, Tiles, type Tone } from "./ui/kit";
 import { Markdown, source } from "./ui/markdown";
@@ -206,6 +208,7 @@ interface QuestRow {
 	owner: string;
 	name: string;
 	default_branch: string;
+	slug: string | null;
 	path: string;
 	title: string | null;
 	waits: string;
@@ -213,11 +216,12 @@ interface QuestRow {
 }
 
 /** Where a row's repository is, which D1 lists beside its index's rows. */
-type Located = Pick<QuestRow, "owner" | "name" | "default_branch">;
+type Located = Pick<QuestRow, "owner" | "name" | "default_branch" | "slug">;
 
 interface PullRow {
 	owner: string;
 	name: string;
+	slug: string | null;
 	number: number;
 	title: string;
 	url: string;
@@ -261,14 +265,20 @@ function RepoName(props: { row: { repo: string }; class?: string }) {
 }
 
 function questItem(row: QuestRow, notes: string[]): Item {
-	return { repo: `${row.owner}/${row.name}`, title: row.title ?? row.path, url: blob(row), notes, base: blob(row) };
+	return {
+		repo: `${row.owner}/${row.name}`,
+		title: row.title ?? row.path,
+		url: row.slug ? questPath(row.slug, row.path) : blob(row),
+		notes,
+		base: blob(row),
+	};
 }
 
 function pullItem(row: PullRow, notes: string[]): Item {
 	return {
 		repo: `${row.owner}/${row.name}`,
 		title: `#${row.number} ${row.title}`,
-		url: row.url,
+		url: row.slug ? itemPath(row.slug, row.number) : row.url,
 		notes,
 		base: source(`${row.owner}/${row.name}`),
 	};
@@ -305,6 +315,7 @@ export async function list(env: Env, person: number, which: ListKind, repo: Repo
 					owner: r.owner,
 					name: r.name,
 					default_branch: r.default_branch,
+					slug: r.slug,
 				})),
 			)
 		).flat();
@@ -456,7 +467,7 @@ function Strip(props: { pulse: Pulse; anomalies: Anomalies; maintainer: boolean 
 				tone="success"
 				detail={
 					<>
-						<Delta now={day.merged} before={day.mergedBefore} better="up" />
+						<Delta now={day.merged} before={day.history.pulls ? day.mergedBefore : null} better="up" />
 						<span>7d {week.merged}</span>
 					</>
 				}
@@ -468,7 +479,11 @@ function Strip(props: { pulse: Pulse; anomalies: Anomalies; maintainer: boolean 
 				tone="danger"
 				detail={
 					<>
-						<Delta now={day.broke} before={day.brokeBefore} better="down" />
+						<Delta
+							now={day.broke}
+							before={coverage.has(day.history, coverage.SOURCES) ? day.brokeBefore : null}
+							better="down"
+						/>
 						<span title="Culprits among the PRs merged in the last 7 days">
 							{week.culprits} culprit{week.culprits === 1 ? "" : "s"} in 7d ({percent(week.culprits, week.merged)})
 						</span>
@@ -482,7 +497,11 @@ function Strip(props: { pulse: Pulse; anomalies: Anomalies; maintainer: boolean 
 				detail={
 					<>
 						{/* Lower bounds cannot be compared, so the move shows only between two whole prices. */}
-						{day.complete && day.completeBefore && <Delta now={day.spend} before={day.spendBefore} better="neither" />}
+						{!day.history.posts ? (
+							<Delta now={day.spend} before={null} better="neither" />
+						) : (
+							day.complete && day.completeBefore && <Delta now={day.spend} before={day.spendBefore} better="neither" />
+						)}
 						<span>7d {usd(week.spend, week.complete)}</span>
 					</>
 				}

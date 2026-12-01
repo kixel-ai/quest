@@ -1,5 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { expect } from "vitest";
+import { forget } from "../src/installation";
 import * as repos from "../src/repos";
 import type { FakeGitHub } from "./fake-github";
 
@@ -60,6 +61,8 @@ export async function createApp(github: FakeGitHub, login = "alice", owner = "ki
 	// The organization's installation, where its members' membership is read: the App is installed right after it is made.
 	github.installations.set(BOOTSTRAP, { account: owner, repositories: new Set(), suspended: false });
 	github.memberships.set(`${owner}/${login}`, "admin");
+	// As its `installation` webhook does, so a token an earlier test's GitHub minted is not used.
+	await forget(env, BOOTSTRAP);
 	await repos.installation(env, BOOTSTRAP).refresh(BOOTSTRAP, Date.now());
 	const signed = await browser.signIn(github, login);
 	if (signed.status !== 302) throw new Error(`sign-in ${signed.status}: ${await signed.text()}`);

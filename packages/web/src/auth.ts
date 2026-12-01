@@ -196,7 +196,7 @@ export async function startSession(env: Env, githubId: number, now: number): Pro
 
 /**
  * The person a session cookie belongs to, while they still hold a token that can be refreshed, with their membership
- * read again first when it is stale; null once they belong to no allowed account.
+ * read again first when it is stale. A confirmed nonmember returns null, and a membership still in doubt throws Unknown.
  */
 export async function sessionPerson(env: Env, cookie: string, now: number): Promise<Person | null> {
 	const hash = await sha256(cookie);
@@ -214,8 +214,11 @@ export async function sessionPerson(env: Env, cookie: string, now: number): Prom
 	if (!row) return null;
 	// A read that waited in line may have outlasted the session, which a sign-out everywhere ends meanwhile, and changed
 	// what they hold.
-	if (await current(env, row.github_id, row.members_at, now)) return personOf(await find());
-	return personOf(row);
+	const checked = (await current(env, row.github_id, row.members_at, now)) ? await find() : row;
+	if (!checked) return null;
+	const found = personOf(checked);
+	if (!found && (checked.members_at === null || checked.members_at <= now - ACCESS_AGE)) throw new Unknown();
+	return found;
 }
 
 /** The statement ending every session of the person, for a batch that ends what else they hold with it. */
@@ -359,9 +362,7 @@ export function lapse(env: Env, githubId: number, now: number, backoff = true): 
 }
 
 /**
- * What a request meets when whether its person belongs to an allowed account is not known, as GitHub could not say and
- * nothing was read in time: to be answered 503 with `Retry-After`, never 401, which `quest` takes to mean its token is
- * no one's and stops sending.
+ * Membership could not be confirmed in time. A 503 with `Retry-After` lets the caller try again with the same credentials.
  */
 export class Unknown extends Error {
 	constructor(readonly retryAfter: number = ACCESS_RETRY / 1000) {

@@ -48,5 +48,5 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           CLOUDFLARE_RAW_BUCKET: ${{ secrets.CLOUDFLARE_RAW_BUCKET }}
-          DEPLOY_BASELINE_VERSION: ${{ vars.DEPLOY_BASELINE_VERSION }}
-          DEPLOY_BASELINE_COMMIT: ${{ vars.DEPLOY_BASELINE_COMMIT }}
+          DEPLOY_BASELINE_VERSION: ${{ github.event_name == 'workflow_dispatch' && vars.DEPLOY_BASELINE_VERSION || '' }}
+          DEPLOY_BASELINE_COMMIT: ${{ github.event_name == 'workflow_dispatch' && vars.DEPLOY_BASELINE_COMMIT || '' }}

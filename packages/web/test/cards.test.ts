@@ -193,20 +193,9 @@ beforeEach(async () => {
 	});
 	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).remove(REPO, INSTALLATION);
 	await env.DB.batch(
-		[
-			"closed_pulls",
-			"breakages",
-			"review_records",
-			"review_rounds",
-			"review_findings",
-			"deliveries",
-			"repositories",
-			"installations",
-			"sessions",
-			"tokens",
-			"people",
-			"app",
-		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+		["deliveries", "repositories", "installations", "sessions", "tokens", "people", "app"].map((t) =>
+			env.DB.prepare(`DELETE FROM ${t}`),
+		),
 	);
 	await auth.storeApp(
 		env,
@@ -354,7 +343,7 @@ test("a card shows its size, risk, reviews, follow-ups, and context in sections,
 	expect(header).toMatch(
 		/>L<\/span>[\s\S]*>Medium risk<\/span>[\s\S]*>Reviews: worth a look<\/span>[\s\S]*>1 follow-up</,
 	);
-	expect(card).toContain(`<a href="https://github.com/moq-dev/example/pull/1">#1 PR 1</a>`);
+	expect(card).toContain(`<a href="/example/1">#1 PR 1</a>`);
 	expect(card).toContain(head.slice(0, 7));
 	// Its risk reason, its reviewers' tallies, and GitHub's reviews, each in its section.
 	expect(card).toContain(">touches the queue</p>");
@@ -1456,38 +1445,29 @@ test("a card shows its tier at any level, and a record naming none counts for no
 	expect(github.picks).toEqual([`alice #2 ${high}`]);
 });
 
-test("the card's tier, and whether its record stands for the head, are what Quest's status counts", async () => {
+test("the card's tier, and whether its record stands for the head, follow the writer's posted run", async () => {
 	const reviewed = await open(1);
 	const judged = async () => {
-		const row = await index().prepare("SELECT risk, status FROM pulls WHERE number = 1").first<{
-			risk: string;
-			status: string;
-		}>();
-		return { ours: JSON.parse(row?.risk ?? "null"), quest: JSON.parse(row?.status ?? "{}").risk };
+		const row = await index().prepare("SELECT risk FROM pulls WHERE number = 1").first<{ risk: string }>();
+		return JSON.parse(row?.risk ?? "null");
 	};
 	const edited = async () => {
 		await deliver("pull_request", { action: "edited", pull_request: { number: 1 } });
 		await settle();
 	};
-	let { ours, quest } = await judged();
-	expect(ours).toMatchObject({ tier: "low", reason: "docs only", state: "current" });
-	expect(ours).toEqual(quest);
+	expect(await judged()).toMatchObject({ tier: "low", reason: "docs only", state: "current" });
 
 	// An older head whose diff from the base this head keeps.
 	const head = await push(1, { "merged.txt": "from the base\n" }, false);
 	github.diffs.set(reviewed, "same diff\n");
 	github.diffs.set(head, "same diff\n");
 	await edited();
-	({ ours, quest } = await judged());
-	expect(ours.state).toBe("diff-identical");
-	expect(ours).toEqual(quest);
+	expect((await judged()).state).toBe("diff-identical");
 
 	// An older head with another diff.
 	github.diffs.set(head, "another diff\n");
 	await edited();
-	({ ours, quest } = await judged());
-	expect(ours.state).toBe("stale");
-	expect(ours).toEqual(quest);
+	expect((await judged()).state).toBe("stale");
 });
 
 const RISK = `# Risk
@@ -1566,6 +1546,8 @@ test("automatic landing refuses an author who cannot push, including after the c
 });
 
 test("the factory page flags a class whose culprits rose, and a tap returns it through a pull request that lands itself", async () => {
+	// Read for a month, so the week before has the history a rise is judged against.
+	await index().prepare("UPDATE coverage SET since = since - 30 * 86400000").run();
 	await riskFile(RISK);
 	await open(1, { "docs/guide.md": "guide\n" });
 	await ci();

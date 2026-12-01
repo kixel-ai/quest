@@ -37,6 +37,8 @@ import * as records from "./records";
 import * as repos from "./repos";
 import * as reviewPosts from "./review-posts";
 import { browsing, Metrics, Series } from "./series";
+import * as shortLinks from "./short-links";
+import { numberOf } from "./slugs";
 import * as spend from "./spend";
 import * as timing from "./timing";
 import * as transcripts from "./transcripts";
@@ -775,9 +777,15 @@ app.get("/factory/pulls", person, async (c) => {
 		: (await kept.report()).sets.get(set);
 	if (!found || (page > 0 && page * factory.PULLS >= found.lines.length)) return c.notFound();
 	const shown = found.lines.slice(page * factory.PULLS, (page + 1) * factory.PULLS);
-	await records.attribute(
-		c.env,
-		shown.flatMap((l) => (l.pull === null ? [] : [l.pull])),
+	const [readable] = await Promise.all([
+		fanout.repositories(c.env, me, Access.read, scope.repository?.id ?? null),
+		records.attribute(
+			c.env,
+			shown.flatMap((l) => (l.pull === null ? [] : [l.pull])),
+		),
+	]);
+	const slugs = new Map(
+		readable.flatMap((r) => (r.slug ? [[`${r.owner}/${r.name}`.toLowerCase(), r.slug] as const] : [])),
 	);
 	return c.html(
 		<Page c={c} title={found.title}>
@@ -785,6 +793,7 @@ app.get("/factory/pulls", person, async (c) => {
 				set={found}
 				id={set}
 				page={page}
+				slugs={slugs}
 				at={{ days: scope.days, until: at, repository: scope.repository?.name ?? null }}
 			/>
 		</Page>,
@@ -928,14 +937,14 @@ function TranscriptSetting(props: { setting: transcripts.Setting; date: (at: num
 			<p>
 				{since === null ? (
 					<>
-						Off. <code>quest login</code> asks whether to store each of your sessions' full transcripts here; answering
-						yes on any host turns it on.
+						Off. <code>quest login --transcripts</code> asks to store each of your sessions' full transcripts here;
+						opting in on any host turns it on.
 					</>
 				) : (
 					<>
 						On since {props.date(since)}: Kixel Quest stores the full transcript of each of your sessions, sub-agents
-						included, that any of your hosts uploads. <code>quest</code> uploads them from each host you answered yes on
-						at <code>quest login</code>.
+						included, that any of your hosts uploads. <code>quest</code> uploads them from each host that opted in;
+						<code>quest setup --no-transcripts</code> stops a host's uploads.
 					</>
 				)}
 			</p>
@@ -1223,6 +1232,42 @@ app.post("/pending/:id/allow", admin, async (c) => {
 	return c.redirect("/people");
 });
 
+// A repository's share of the webhook index's REST spend, for an admin measuring a rollout.
+app.get("/repos/:id/webhook-spend", async (c) => {
+	const now = Date.now();
+	const holder = await records.bearer(c.env, c.req.header("Authorization"), now);
+	if (!holder) return c.json({ error: "Not a token." }, 401);
+	const admin = await c.env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND admin = 1")
+		.bind(holder.githubId)
+		.first();
+	if (!admin) return c.notFound();
+
+	const id = Number(c.req.param("id"));
+	const from = Number(c.req.query("from"));
+	const to = Number(c.req.query("to"));
+	if (
+		![id, from, to].every(Number.isSafeInteger) ||
+		id <= 0 ||
+		from <= 0 ||
+		from >= to ||
+		to - from > spend.RETENTION / 1000
+	)
+		return c.json({ error: "Use a repository ID and a window of up to seven days in epoch seconds." }, 400);
+
+	const repo = await c.env.DB.prepare("SELECT id, owner, name FROM repositories WHERE id = ?").bind(id).first();
+	if (!repo) return c.notFound();
+	const { results } = await fanout
+		.index(c.env, id)
+		.prepare(
+			`SELECT installation_id, trigger, route, SUM(requests) AS paid, SUM(free) AS free
+			FROM github_webhook_routes WHERE reset > ?1 AND reset <= ?2
+			GROUP BY installation_id, trigger, route ORDER BY paid DESC, trigger, route`,
+		)
+		.bind(from, to)
+		.all();
+	return c.json({ repository: repo, routes: results }, 200, { "Cache-Control": "no-store" });
+});
+
 // Which repositories are indexed is the App's installation, chosen on GitHub: its user token cannot reach a private
 // repository before the App does, so the app cannot add one itself.
 /**
@@ -1250,9 +1295,10 @@ app.get("/repos", admin, async (c) => {
 	const app = await credentials(c.env);
 	if (!app) throw new Error("no GitHub App yet: open the home page to create it");
 	const now = Date.now();
-	const [slug, indexed, spent, asked] = await Promise.all([
+	const [slug, indexed, blocked, spent, asked] = await Promise.all([
 		appSlug(c, app),
 		repos.list(c.env),
+		repos.blockedSlugs(c.env),
 		spend.spent(c.env, now),
 		spend.asked(c.env),
 	]);
@@ -1275,6 +1321,28 @@ app.get("/repos", admin, async (c) => {
 					</>
 				)}
 			</p>
+			<form method="post" action="/repos/slug" class="mt-4 flex flex-wrap gap-2">
+				<label>
+					GitHub repository ID <input name="id" inputmode="numeric" required />
+				</label>
+				<label>
+					Short slug <input name="slug" required />
+				</label>
+				<button type="submit">Reserve slug</button>
+				<button type="submit" name="release" value="1" formnovalidate>
+					Release unused reservation
+				</button>
+			</form>
+			<p class="meta">Reserve a slug for a repository whose name collides. The next installation refresh applies it.</p>
+			{blocked.length > 0 && (
+				<ul class="items">
+					{blocked.map((r) => (
+						<li>
+							{r.owner}/{r.name} (ID {r.id}) needs an available short slug.
+						</li>
+					))}
+				</ul>
+			)}
 			<Tiles>
 				<Tile value={indexed.length} label="indexed" />
 				<Tile value={failing} label="failing to read" tone="danger" />
@@ -1287,6 +1355,7 @@ app.get("/repos", admin, async (c) => {
 							<strong>
 								{r.owner}/{r.name}
 							</strong>
+							{r.slug && <span class="text-muted">/{r.slug}</span>}
 							{r.error ? (
 								<Badge tone="danger">failing</Badge>
 							) : r.indexedAt === null ? (
@@ -1882,6 +1951,20 @@ app.post("/inbox/:repo{[1-9][0-9]*}/:id{[0-9]+}/dismiss", person, async (c) => {
 	if (!gone) return c.text("That answer is no longer in your inbox.", 404);
 	return c.redirect(returnTo(c));
 });
+
+app.post("/repos/slug", admin, async (c) => {
+	const form = await readForm(c);
+	const id = numberOf(String(form.get("id") ?? ""));
+	if (id === null) return c.text("Enter a numeric GitHub repository ID.", 400);
+	if (form.get("release") === "1")
+		return (await repos.releaseSlug(c.env, id))
+			? c.redirect("/repos", 303)
+			: c.text("That repository has no unused reservation.", 400);
+	const error = await repos.chooseSlug(c.env, id, String(form.get("slug") ?? ""));
+	return error ? c.text(error, 400) : c.redirect("/repos", 303);
+});
+
+shortLinks.register(app, signedIn);
 
 app.onError((err, c) => {
 	if (err instanceof HTTPException) return err.getResponse();
