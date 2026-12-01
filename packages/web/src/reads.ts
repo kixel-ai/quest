@@ -58,13 +58,10 @@ export type Source = "index" | "github";
  * that its person cannot push to (or, for one a read reaches past it, read), a 429 a read refused by its person's
  * budget or the installation's reserve (except a watch from a cursor or point, which answers a later poll instead).
  */
-export type Served =
+export type Outcome =
 	| { status: 200; body: string; source: Source }
 	| { status: 400 | 401 | 404 | 409 | 502 | 504; error: string }
 	| { status: 429; error: string; retryAfter: number };
-
-/** {@link Served}, or the 503 a Repository object one deploy back still declares; drop it a deploy after this one. */
-export type Outcome = Served | { status: 503; error: string; retryAfter: number };
 
 const REFUSED = "This token was never issued here, or it was revoked.";
 
@@ -230,7 +227,7 @@ export interface Fallthrough {
  * could read it, and reads on the person's own token only where it is private under another installation they do not
  * push to. An answer any part of which was served from memory is as old as that part.
  */
-export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthrough): Promise<Served> {
+export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthrough): Promise<Outcome> {
 	const { call, request, target, now } = read;
 	const named = repository(call, request);
 	// Only a watch waits on GitHub, so only it has a deadline; the reads `guard` makes on its behalf share it.
@@ -300,7 +297,7 @@ export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthr
 }
 
 /** A 404 for `repository`, as `owner/repo`, which is not indexed here or not readable by the read's sender. */
-function unreadable(repository: string): Served {
+function unreadable(repository: string): Outcome {
 	return { status: 404, error: `Not indexed here, or not readable by its sender: ${repository}.` };
 }
 

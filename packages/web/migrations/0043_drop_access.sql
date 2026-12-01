@@ -1,5 +1,5 @@
 -- Drops what per-repository access polling, public browsing, and blocking stored, which no Worker since internal-only
--- reads. `repositories.generation` stays until a deploy ships the Worker that stopped reading it.
+-- reads.
 DROP TABLE readers;
 DROP TABLE generations;
 DROP TABLE access_epoch;

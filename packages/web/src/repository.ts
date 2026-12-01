@@ -78,8 +78,6 @@ export interface Info {
 	name: string;
 	defaultBranch: string;
 	private: boolean;
-	/** Ignored, and sent only because objects one deploy back type it as required; drop it a deploy after this one. */
-	generation?: number;
 }
 
 /** What a webhook says changed. */
@@ -949,7 +947,7 @@ export class Repository extends DurableObject<Env> {
 	 * Answers a person's read the index could not, from GitHub, sharing what it reads with everyone else's reads here.
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
-	async forge(read: reads.Fallthrough): Promise<reads.Served> {
+	async forge(read: reads.Fallthrough): Promise<reads.Outcome> {
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);
