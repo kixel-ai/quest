@@ -369,7 +369,9 @@ function choices(html: string): string[] {
 }
 
 test("a decision offers its choices with the recommended one marked, an action how it went, and prose only words", async () => {
-	await push({ "quest/m1/later.md": `${TREE["quest/m1/later.md"]}- Maintainer (PC): reboot fedora\n` });
+	await push({
+		"quest/m1/later.md": `${TREE["quest/m1/later.md"]}- Maintainer (PC): reboot fedora\n- Maintainer (PC): wipe fedora\n`,
+	});
 	const html = await preview();
 	expect(html).not.toContain("Take the recommendation");
 
@@ -384,7 +386,9 @@ test("a decision offers its choices with the recommended one marked, an action h
 	expect(choices(action)).toEqual(["Done", "Drop"]);
 	// Its Skip defers it, and takes the deck's `s` from Next.
 	expect(action).toMatch(/\/defer" data-key="s"[^>]*>\s*Skip</);
-	expect(await alice.page(`/inbox?item=prompt-${REPO}-${await id("reboot fedora")}`)).not.toContain('data-key="j s"');
+	expect(await alice.page(`/inbox?item=prompt-${REPO}-${await id("reboot fedora")}`)).toMatch(
+		/rel="next" data-key="j" /,
+	);
 	expect(action).toMatch(/value="Drop"[^>]*data-confirm="Drop this wait\?/);
 	expect(action).not.toContain("Recommended");
 
