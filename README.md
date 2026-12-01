@@ -226,8 +226,8 @@ invariants - [L] Audit invariants
 `tree` finds quests that disagree, conflict, sit in the wrong milestone, or
 plan stale work; `deps` reviews new releases, upstream health, held-back
 majors, and dependencies worth dropping; `code` deletes dead code, simplifies
-overbuilt code, and prunes stale lint suppressions; `cost` weighs each merge
-gate step, test, build second, and artifact byte against what it earns; `ci`
+overbuilt code, and prunes stale lint suppressions; `cost` weighs each other CI
+job, gate step, test, build second, and artifact byte against what it earns; `ci`
 trims nightly, release-gate, and dispatched jobs to essential signal and fixes
 every cold build a cache should cover; `docs`
 checks claims, examples, links, and exports against the code; `tests`

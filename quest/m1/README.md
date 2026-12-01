@@ -2,7 +2,7 @@
 
 ## Goal
 
-Run the milestone-level code, cost, dependency, docs, instructions, invariants, test, and quest-tree audits, refresh the model routing tables and sandbox checks, and land deferred CLI polish once `m0` completes.
+Run the milestone-level code, cost, CI, dependency, docs, instructions, invariants, test, and quest-tree audits, refresh the model routing tables and sandbox checks, and land deferred CLI polish once `m0` completes.
 
 ## Plan
 
