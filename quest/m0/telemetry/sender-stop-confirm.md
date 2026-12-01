@@ -14,7 +14,7 @@ Two agent workstations hit `stop-sigterm` timeouts (6 in 3 days, about 1 restart
 ## Waiting
 
 - Maintainer: The stall never reproduced on demand, so the 10 s stop timeout and change-only restart shipped without a confirmed cause. Is confirming after rollout enough?
-  - Confirm after rollout (Recommended) - a stall now ends at the 10 s SIGKILL, losing nothing but an idempotent pass, and a recurrence gets captured here
+  - Confirm after rollout (Recommended) - a stall now ends at the 10 s SIGKILL, which loses only the sender's idempotent pass (though, as in the stall above, it also kills anything else in the sender's cgroup), and a recurrence gets captured here
   - Keep investigating first - find the cause on the stalled hosts before relying on the timeout
 
 ## Scheduled
