@@ -19,7 +19,7 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { claims, openDrafts, target } from "../packages/cli/src/claims";
-import { QUEUE_APP, landedMarker } from "../packages/core/src/github/claims";
+import { QUEUE_APP, landedComment } from "../packages/core/src/github/claims";
 import { githubRepository, readRemote, remoteRepository } from "../packages/cli/src/github";
 import { type GitHubDependencies, type ObjectValue, reading } from "../packages/core/src/github/client";
 import { GitHubForge } from "../packages/core/src/github/forge";
@@ -537,7 +537,9 @@ describe("start on GitHub", () => {
 		const github = new FakeGitHub();
 		// GitHub refused to move the head, so the queue closed the PR with its landing comment instead.
 		const commit = git(bare, "rev-parse", "main");
-		const marker = { user: { login: QUEUE_APP }, body: `Landed.\n\n${landedMarker(commit, last)}` };
+		const at = new Date().toISOString();
+		const body = landedComment("main", commit, last, "https://example");
+		const marker = { user: { login: QUEUE_APP }, body, created_at: at, updated_at: at };
 		github.closed("example/project", BRANCH, last, false).comments = [marker];
 		github.compares.add(`${commit}...main`);
 		const warnings: string[] = [];
