@@ -28,6 +28,8 @@ export type FakePull = {
 	sha?: string;
 	/** Its author, an owner of `acme/widget` named acme by default. */
 	author?: { login: string; association: string };
+	/** Its base branch, main by default. */
+	base?: string;
 };
 
 export function onGitHub(
@@ -105,7 +107,7 @@ export function onGitHub(
 			const at = listed[1]!;
 			if (at === owner) writes.listing?.(++writes.upstreamLists);
 			const pulls = at === owner ? upstreamPulls : forkPulls;
-			const row = ({ head, sha, author: _, ...p }: FakePull, ref: string, base: string) => ({
+			const row = ({ head, sha, author: _, base: __, ...p }: FakePull, ref: string, base: string) => ({
 				...p,
 				html_url: `https://github.com/${at}/widget/pull/${p.number}`,
 				head: { ref, repo: { full_name: head ?? "acme/widget" }, ...(sha === undefined ? {} : { sha }) },
@@ -116,7 +118,7 @@ export function onGitHub(
 			});
 			// The record's PR among others: one from another branch, and one from the same branch into another base.
 			return json([
-				...pulls.map((p) => row(p, "feature", "main")),
+				...pulls.map((p) => row(p, "feature", p.base ?? "main")),
 				row({ number: 90, body: "other" }, "other", "main"),
 				row({ number: 91, body: "other" }, "feature", "release"),
 			]);

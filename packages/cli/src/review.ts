@@ -31,6 +31,7 @@ import {
 	type Class,
 	DEFAULT_CLASSES,
 	type FindingOutcome,
+	type ReviewUpload,
 	heldHigh,
 	highHits,
 	matches,
@@ -662,7 +663,38 @@ export interface ReviewDependencies {
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
+	/**
+	 * Sends the run a temporary refusal left saved on `branch` to the PR it was meant for, now into `base`, returning that PR's URL and
+	 * any status it could not set, why it is not stored yet, or why Kixel Quest refused it for good; without it, as in a
+	 * build that posts nothing, the saved run waits.
+	 */
+	resend?: (
+		root: string,
+		base: string,
+		branch: string,
+		unsent: Unsent,
+	) => Promise<Resent | { queued: string } | { refused: string }>;
 }
+
+/** A run Kixel Quest refused for now: the PR it was meant for, the base and merge base it was diffed from, and its post. */
+export interface Unsent {
+	pull: PostedOn;
+	baseRef: string;
+	mergeBase: string;
+	upload: ReviewUpload;
+}
+
+/** Where a saved run went once sent: its PR's URL, and why its passing head's status was not set, if it was not. */
+export interface Resent {
+	url: string;
+	status?: { skipped: string } | { refused: string };
+}
+
+/** What `quest review` printed of a run, saved with it while it is unsent, so the run that sends it prints the same. */
+type Report = Pick<
+	Reviewed,
+	"rounds" | "tallies" | "risk" | "level" | "explored" | "skipped" | "branch" | "head" | "base" | "sized" | "pull"
+>;
 
 /**
  * A session `quest review` started, for the record sender: its checkout, its first instant, epoch ms, and the PR
@@ -743,6 +775,16 @@ export interface Reviewed {
 	 * outcomes the post left out, for a later one; for the caller to run once they are.
 	 */
 	posted?: (at: PostedOn, left: FindingOutcome[]) => void;
+	/**
+	 * Saves the run's post, `unsent`, which Kixel Quest refused for now, for the next run to send first, keeping `left`,
+	 * the outcomes the post left out, for a later one; absent for an acceptance, which counts only once posted.
+	 */
+	queue?: (unsent: Unsent, left: FindingOutcome[]) => void;
+	/**
+	 * Where the run an earlier one saved went, sent before this one reviewed anything; `whole` when that send was this
+	 * whole run, since the head and its diff were the saved run's, so `rounds` are that run's and no reviewer ran.
+	 */
+	resent?: Resent & { whole: boolean };
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */
@@ -879,6 +921,8 @@ interface State {
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
 	 */
 	pending?: FindingOutcome[];
+	/** The run whose post Kixel Quest refused for now, with its report, which the next run sends before it reviews. */
+	unsent?: Unsent & { report: Report };
 }
 
 /** One reviewer's session on a branch. */
@@ -3145,6 +3189,29 @@ function pendingOutcomes(value: unknown): boolean {
 	}
 }
 
+/** Whether `value` is a branch's `unsent` run: one Kixel Quest would take, for a PR, with the rounds it reported. */
+function unsentRun(value: unknown): boolean {
+	const unsent = value as Partial<State["unsent"]> | null;
+	if (
+		typeof unsent !== "object" ||
+		unsent === null ||
+		!postedOn(unsent.pull) ||
+		typeof unsent.baseRef !== "string" ||
+		typeof unsent.mergeBase !== "string" ||
+		typeof unsent.report !== "object" ||
+		unsent.report === null ||
+		!Array.isArray(unsent.report.rounds) ||
+		!Array.isArray(unsent.report.tallies) ||
+		typeof unsent.report.head !== "string"
+	)
+		return false;
+	try {
+		return parseReviews(unsent.upload).runs.length === 1;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * A branch's saved sessions, read before any reviewer runs, so a file this
  * quest cannot resume is refused, naming `--new`, rather than failing after a
@@ -3194,6 +3261,7 @@ export function parseState(value: unknown): State {
 		) &&
 		EXTRA_SEATS.every((seat) => state.sessions!.filter((session) => session.seat === seat).length <= 1) &&
 		(state.pending === undefined || pendingOutcomes(state.pending)) &&
+		(state.unsent === undefined || unsentRun(state.unsent)) &&
 		(state.history === undefined ||
 			(Array.isArray(state.history) &&
 				state.history.every((past) => typeof past?.title === "string" && typeof past.reason === "string"))) &&
@@ -3665,8 +3733,77 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	);
 	const dir = dirname(statePath);
 	mkdirSync(dir, { recursive: true });
-	const saved = savedState(statePath, options.fresh);
+	let saved = savedState(statePath, options.fresh);
 	const head = git(root, ["rev-parse", "HEAD"]);
+	// A run whose post Kixel Quest refused for now is sent before anything spends a turn, to the PR it was meant for; a
+	// branch whose open PR is now another drops it, keeping its outcomes for the PR each was raised on.
+	let resent: Resent | undefined;
+	let report: Report | undefined;
+	if (saved?.unsent !== undefined && deps.resend !== undefined) {
+		const { report: kept, ...unsent } = saved.unsent;
+		const { unsent: _, ...rest } = saved;
+		const dropped = () => {
+			const pending = [
+				...(rest.pending ?? []).filter(
+					(left) => !unsent.upload.outcomes.some((each) => sameFinding(each, left)),
+				),
+				...unsent.upload.outcomes,
+			];
+			saved = { ...rest, ...(pending.length > 0 && { pending }) };
+			save(statePath, saved);
+		};
+		if (pull === undefined || !samePull(pull, unsent.pull)) dropped();
+		else {
+			const sent = await deps.resend(root, baseRef, branch, unsent);
+			if ("queued" in sent)
+				throw new Error(
+					`the run saved for ${kept.head} is still not stored, so no reviewer ran: ${sent.queued}`,
+				);
+			if ("refused" in sent) {
+				dropped();
+				throw new Error(
+					`Kixel Quest refused the run saved for ${kept.head}, so it is dropped; review the branch again: ${sent.refused}`,
+				);
+			}
+			// Its rounds are posted now, so this run's round settles their findings on the PR.
+			const run = unsent.upload.runs[0]!;
+			saved = {
+				...rest,
+				sessions: rest.sessions.map((session) =>
+					run.rounds.some((round) => round.session === session.session && round.round === session.last.round)
+						? { ...session, posted: unsent.pull }
+						: session,
+				),
+			};
+			save(statePath, saved);
+			resent = sent;
+			// The same diff needs no new round, unless the author asks for one by responding or starting over.
+			let sameDiff = false;
+			try {
+				sameDiff =
+					kept.head === head &&
+					unsent.baseRef === baseRef &&
+					unsent.mergeBase === git(root, ["merge-base", baseSha, head]);
+			} catch {}
+			if (
+				sameDiff &&
+				options.accept === undefined &&
+				options.responses === undefined &&
+				!options.fresh &&
+				options.override === undefined
+			)
+				report = kept;
+		}
+	}
+	if (report !== undefined)
+		return {
+			...report,
+			// Nothing ran this time, so nothing was spent.
+			rounds: report.rounds.map((round) => ({ ...round, usage: [] })),
+			risk: { ...report.risk, classified: { ...report.risk.classified, usage: [] } },
+			outcomes: () => [],
+			resent: { ...resent!, whole: true },
+		};
 	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
 	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
 	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post, and so does
@@ -3811,18 +3948,22 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const { usage: _, riskFile: __, ...value } = classified.value;
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
+	// A saved run this build cannot send, as a PR's own build, stays saved for one that can.
+	const holding = saved?.unsent;
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
 		risk: Risk,
 		history: Past[],
 		pending: FindingOutcome[] = [],
+		unsent: State["unsent"] = holding,
 	): State => ({
 		branch,
 		sessions: kept,
 		tallies,
 		history,
 		...(pending.length > 0 && { pending }),
+		...(unsent !== undefined && { unsent }),
 		classified: { key: classified.key, value },
 		floor: { level: levelAt(sized.size, risk.tier), head, ...(floorPull !== undefined && { pull: floorPull }) },
 		// A riskier change than the one the maintainer judged ends their override, unless it is riskier only up to the
@@ -4007,7 +4148,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		);
 	store(null);
 	const rounds = done.map((each) => each.round);
-	return {
+	const ran: Report = {
 		rounds,
 		tallies: after,
 		risk,
@@ -4020,8 +4161,21 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		base,
 		sized,
 		...(pull && { pull }),
+	};
+	return {
+		...ran,
 		outcomes: () => outcomes,
 		posted: (at, left) => store(at, left),
+		// The post carries the outcomes, so the branch keeps only those it left out.
+		queue: (unsent, left) =>
+			save(
+				statePath,
+				state([...done.map(({ session }) => session), ...kept], after, risk, history, left, {
+					...unsent,
+					report: ran,
+				}),
+			),
+		...(resent && { resent: { ...resent, whole: false } }),
 	};
 }
 
@@ -4588,6 +4742,7 @@ export function roundLines({
 	base,
 	sized,
 	accepted,
+	resent,
 }: Reviewed): string[] {
 	const { classified } = risk;
 	const by = classified.by;
@@ -4615,9 +4770,11 @@ export function roundLines({
 			`round ${round.round}`,
 			...(accepted !== undefined
 				? [`accepted round ${round.round} of this head, for the maintainer's reason; no reviewer ran`]
-				: round.unchanged
-					? [`unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`]
-					: []),
+				: resent?.whole
+					? [`resent round ${round.round} of this head, which an earlier run could not post; no reviewer ran`]
+					: round.unchanged
+						? [`unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`]
+						: []),
 			...round.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 			`score ${round.score} ${flat(round.rationale)}`,
 			...(round.recommendation === null ? [] : [`recommendation ${flat(round.recommendation)}`]),

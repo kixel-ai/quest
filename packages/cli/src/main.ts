@@ -97,6 +97,7 @@ import {
 	ReviewInputError,
 	ReviewOutageError,
 	type Started,
+	type Unsent,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -111,6 +112,7 @@ import {
 	pullModels,
 	pullOn,
 	recordRounds,
+	resendRun,
 	requirePosting,
 } from "./review-record";
 import { AdviseBusyError, advise, adviceLines, unavailable } from "./advise";
@@ -2222,7 +2224,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, or no classifier could, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
-				"refuses, or a status GitHub refuses. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
+				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
+				"if it still is not stored, the branch keeps the run, which prints `record queued: <why>` and exits 1, and the next run on the branch sends it to the PR it was meant for before any classifier or reviewer runs. " +
+				"When the head, base, and merge base are the saved run's and no --responses, --new, --override, or --accept asks for more, that send is the whole run, printing its saved report with a " +
+				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. A branch whose open PR is now another drops the saved run, keeping its outcomes. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
 				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
@@ -2364,6 +2369,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								pullOn(dir, base, branch, github).catch(() => null),
 						}),
 						queue: (session) => started.push(session),
+						// A PR's own build posts nothing, so it leaves a saved run for a build that does.
+						...(!own && {
+							resend: (dir: string, base: string, branch: string, unsent: Unsent) =>
+								resendRun(dir, base, branch, unsent, { ...forgeDependencies(), ...github }),
+						}),
 					},
 				);
 				pending = run.then(
@@ -2375,7 +2385,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						try {
 							record = own
 								? { skipped: OWN_REVIEW }
-								: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
+								: reviewed.resent?.whole
+									? {
+											url: reviewed.resent.url,
+											...(reviewed.resent.status && { status: reviewed.resent.status }),
+										}
+									: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
 						} catch (error) {
 							failure = error;
 						}
@@ -2420,13 +2435,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							if (record !== undefined)
 								print(
 									"url" in record
-										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
+										? record.queued !== undefined
+											? `record queued: ${record.queued}`
+											: `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
 										: `record skipped: ${record.skipped}`,
 								);
 							print(next);
 						}
+						if (reviewed.resent !== undefined && !reviewed.resent.whole)
+							warn(`sent the run saved for an earlier head to ${reviewed.resent.url}`);
 						if (failure === undefined)
-							return (status !== undefined && "refused" in status) || (accepting && !attested) ? 1 : 0;
+							return (status !== undefined && "refused" in status) ||
+								(accepting && !attested) ||
+								(record !== undefined && "url" in record && record.queued !== undefined)
+								? 1
+								: 0;
 						warn(
 							`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
 						);

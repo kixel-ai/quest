@@ -35,7 +35,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 		new URL(input).pathname === "/reviews"
-			? new Response('{"error":"Try later."}', { status: 503 })
+			? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 			: github(input, init),
 	);
 	try {

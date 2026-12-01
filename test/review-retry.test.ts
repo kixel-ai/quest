@@ -1,0 +1,201 @@
+// `quest review` sends a post Kixel Quest refuses for now once more, then saves the run for the next one to send.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, test } from "bun:test";
+
+import { sessionFile } from "../packages/cli/src/review";
+import { RETRY_DEFAULT_MS, sendReviews } from "../packages/cli/src/review-record";
+import { FINDING, KIXEL, fakes, git, quest, setup, write } from "./review-fakes";
+import { type FakePull, onGitHub } from "./review-shared";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
+
+afterEach(() => {
+	unstubAllEnvs();
+	unstubAllGlobals();
+});
+
+const busy = (status: number, retryAfter: string | null = "0") =>
+	new Response('{"error":"Try later."}', {
+		status,
+		...(retryAfter !== null && { headers: { "retry-after": retryAfter } }),
+	});
+
+/** Answer each `POST /reviews` with the next of `refusals`, then as `onGitHub` does; returns every attempt's count. */
+function refusing(refusals: Response[]): { attempts: number } {
+	const github = globalThis.fetch;
+	const seen = { attempts: 0 };
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname !== "/reviews") return github(input, init);
+		seen.attempts++;
+		return refusals.shift() ?? github(input, init);
+	});
+	return seen;
+}
+
+const unsent = (repo: string) =>
+	JSON.parse(readFileSync(sessionFile(join(repo, ".git"), "feature"), "utf8")).unsent as unknown;
+
+const PASS = JSON.stringify({ score: 9, rationale: "Lands.", recommendation: null, findings: [] });
+
+test("a temporary refusal waits its Retry-After, once, and a long one waits for the next run", async () => {
+	const upload = { runs: [], outcomes: [] };
+	const answers = [busy(429, "30"), new Response("{}")];
+	const slept: number[] = [];
+	const deps = {
+		fetch: (async () => answers.shift()!) as unknown as typeof fetch,
+		now: () => Date.UTC(2026, 10, 30),
+		sleep: async (ms: number) => slept.push(ms),
+	};
+	expect(await sendReviews(KIXEL, "secret", deps, upload)).toBeNull();
+	expect(slept).toEqual([30_000]);
+
+	// No Retry-After, as a dropped connection gives, waits the default.
+	answers.push(busy(503, null), busy(503, null));
+	expect(await sendReviews(KIXEL, "secret", deps, upload)).toContain(
+		"answered HTTP 503: Try later.; the next quest review on this branch sends it",
+	);
+	expect(slept).toEqual([30_000, RETRY_DEFAULT_MS]);
+
+	// A wait past the limit is not taken in the run, and an HTTP date names it too.
+	answers.push(busy(429, new Date(Date.UTC(2026, 10, 30, 0, 5)).toUTCString()));
+	expect(await sendReviews(KIXEL, "secret", deps, upload)).toContain("sends it from 2026-11-30T00:05:00.000Z");
+	expect(slept).toHaveLength(2);
+	expect(answers).toEqual([]);
+});
+
+fakes("a 429 followed by success sends once more in the same run", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const seen = refusing([busy(429)]);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	expect(seen.attempts).toBe(2);
+	expect(writes.posts).toHaveLength(1);
+	expect(result.stdout).toContain("\nrecord https://github.com/acme/widget/pull/7\n");
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a 403 saves nothing and fails at once", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const seen = refusing([new Response('{"error":"No."}', { status: 403 })]);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(1);
+	expect(seen.attempts).toBe(1);
+	expect(result.stderr).toContain(`recording it failed: ${KIXEL}/reviews answered HTTP 403: No.`);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a run refused twice is saved, and the next run on its head sends it with no reviewer", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const seen = refusing([busy(429), busy(429)]);
+	const first = await quest("--root", s.repo, "review");
+	expect(first.code).toBe(1);
+	expect(seen.attempts).toBe(2);
+	expect(first.stdout).toContain(
+		`\nrecord queued: ${KIXEL}/reviews answered HTTP 429: Try later.; try again in 0 seconds; the next quest review on this branch sends it\n`,
+	);
+	expect(first.stdout).toMatch(/\nnext respond: /);
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeDefined();
+
+	// Retrying from the start: the head and diff are the saved run's, so nothing runs and the saved round goes as it was.
+	const calls = s.calls().length;
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code, second.stderr).toBe(0);
+	expect(s.calls()).toHaveLength(calls);
+	expect(second.stdout).toContain(
+		"\nresent round 1 of this head, which an earlier run could not post; no reviewer ran\n",
+	);
+	expect(second.stdout).toContain("\n1. high src/lib.ts:2 Off by one\n");
+	expect(second.stdout).toContain("\nrecord https://github.com/acme/widget/pull/7\n");
+	expect(second.stdout).toMatch(/\nnext respond: /);
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.posts[0]!.runs).toMatchObject([
+		{ number: 7, outcome: "findings open", rounds: [{ round: 1, findings: [{ title: FINDING.title }] }] },
+	]);
+	// Open findings leave the head failing.
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a saved passing run sets the head's status to success once it is stored", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code, second.stderr).toBe(0);
+	expect(second.stdout).toMatch(/\nnext done: /);
+	expect(writes.posts[0]!.runs).toMatchObject([{ outcome: "passed" }]);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
+	expect(writes.statuses[1]!.description).toBe(writes.statuses[0]!.description.replace("findings open", "passed"));
+});
+
+fakes("a run on a newer head sends the saved run first, then its own round settles the saved finding", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const saved = git(s.repo, "rev-parse", "HEAD");
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+	stubEnv("FAKE_REPLY", PASS);
+	const next = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+	expect(next.code, next.stderr).toBe(0);
+	expect(next.stderr).toContain("sent the run saved for an earlier head to https://github.com/acme/widget/pull/7");
+	expect(writes.posts).toHaveLength(2);
+	expect(writes.posts[0]!.runs).toMatchObject([{ head: saved, outcome: "findings open" }]);
+	expect(writes.posts[1]!.runs).toMatchObject([{ head: git(s.repo, "rev-parse", "HEAD"), outcome: "passed" }]);
+	expect(writes.posts[1]!.outcomes).toMatchObject([{ number: 7, round: 1, finding: 1, outcome: "fixed" }]);
+});
+
+fakes("a saved run whose PR was retargeted is sent, then the new diff is reviewed", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [{ number: 7, body: "" }];
+	const writes = onGitHub(s.repo, pulls);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	// The PR now goes into release, which moved past main, so the same head has another merge base.
+	git(s.repo, "push", "-q", "origin", "main:release");
+	const base = join(s.repo, "..", "release");
+	git(s.repo, "worktree", "add", "-q", base, "origin/main");
+	write(base, "docs/notes.md", "release\n");
+	git(base, "add", "-A");
+	git(base, "commit", "-qm", "release only");
+	git(base, "push", "-q", "origin", "HEAD:release");
+	pulls[0]!.base = "release";
+	const calls = s.calls().length;
+	const next = await quest("--root", s.repo, "review", "--base", "origin/release");
+	expect(next.code, next.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(calls);
+	expect(writes.posts).toHaveLength(2);
+	expect(writes.posts[0]!.runs).toMatchObject([{ number: 7, base: { ref: "main" } }]);
+	expect(writes.posts[1]!.runs).toMatchObject([{ number: 7, base: { ref: "release" } }]);
+});
+
+fakes("a saved run whose PR was replaced is dropped, keeping its outcomes", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [{ number: 7, body: "" }];
+	const writes = onGitHub(s.repo, pulls);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(1);
+	pulls[0]!.number = 8;
+	const next = await quest("--root", s.repo, "review");
+	expect(next.code, next.stderr).toBe(0);
+	expect(writes.posts).toHaveLength(2);
+	expect(writes.posts[1]!.runs).toMatchObject([{ number: 8, rounds: [{ round: 2 }] }]);
+	expect(writes.posts[1]!.outcomes).toMatchObject([{ number: 7, round: 1, finding: 1, outcome: "fixed" }]);
+	expect(unsent(s.repo)).toBeUndefined();
+});

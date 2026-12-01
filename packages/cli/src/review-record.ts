@@ -30,6 +30,7 @@ import {
 	type Round,
 	SEVERITIES,
 	type Tally,
+	type Unsent,
 	parseBase,
 } from "./review";
 
@@ -234,6 +235,8 @@ export type Recorded =
 			fork?: string;
 			/** The outcomes left out of the post, for repositories Kixel Quest does not serve, to keep for a later one. */
 			left?: FindingOutcome[];
+			/** Why Kixel Quest has not stored the post yet, which the branch keeps for its next run to send. */
+			queued?: string;
 	  }
 	| { skipped: string };
 
@@ -571,11 +574,18 @@ export async function recordRounds(
 		const [owner, repo] = other.split("/") as [string, string];
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
-	await postReviews(url, token, deps.fetch, {
+	const upload = {
 		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
-	});
+	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
+	const queued = await sendReviews(url, token, deps, upload);
+	if (queued !== null) {
+		// An acceptance is attested only once posted, so one Kixel Quest has not stored yet has not happened.
+		if (reviewed.queue === undefined) throw new Error(queued);
+		reviewed.queue({ pull: at, baseRef: reviewed.base.ref, mergeBase, upload }, left);
+		return { ...on, queued, ...(status !== null && { status }) };
+	}
 	reviewed.posted?.(at, left);
 	const sent = { ...on, ...(left.length > 0 && { left }) };
 	// A status the token could not set before would fail the same way again.
@@ -584,6 +594,43 @@ export async function recordRounds(
 		if (passed !== null) return { ...sent, status: passed };
 	}
 	return status === null ? sent : { ...sent, status };
+}
+
+/**
+ * Send `unsent`, the run a temporary refusal left saved on `branch`, to the PR it was meant for, which must still be the
+ * branch's open one into `baseRef`, and set its head's status to success once it is stored when it passed, as `recordRounds` would
+ * have. Returns the PR's URL with any status not set, or why Kixel Quest has not stored it yet; throws for any other
+ * refusal.
+ */
+export async function resendRun(
+	root: string,
+	baseRef: string,
+	branch: string,
+	unsent: Unsent,
+	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
+): Promise<{ url: string; status?: Unattested } | { queued: string }> {
+	const url = kixelUrl(deps.env);
+	const token = requireToken(url, deps.env);
+	// The PR's base now, which a retarget may have changed since the run.
+	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
+		throw new Error(
+			`the saved run is for ${unsent.pull.repository}#${unsent.pull.number}, but ${branch}'s open PR is now ${"skipped" in pull ? "none" : pull.url}`,
+		);
+	const queued = await sendReviews(url, token, deps, unsent.upload);
+	if (queued !== null) return { queued };
+	const run = unsent.upload.runs[0]!;
+	if (run.outcome === "findings open") return { url: pull.url };
+	const status = await pull.attest({
+		head: run.head,
+		from: unsent.mergeBase,
+		state: "success",
+		description: attestation(
+			{ tier: run.risk.tier, class: run.risk.class, riskFile: run.risk.riskFile ?? "none" },
+			run.outcome,
+		),
+	});
+	return status === null ? { url: pull.url } : { url: pull.url, status };
 }
 
 /** How a run left its head, as its status and post name it. */
@@ -637,23 +684,75 @@ export function reviewRun(
 	};
 }
 
-/** POST `upload` to Kixel Quest at `url` with `token`, after checking it is one its own `parseReviews` takes. */
-async function postReviews(
+/** The longest `Retry-After` a run waits out to send its post again; a longer one saves the run for the next. */
+export const RETRY_LIMIT_MS = 60_000;
+/** How long a run waits to send again when the refusal names no `Retry-After`, as a dropped connection does not. */
+export const RETRY_DEFAULT_MS = 5_000;
+
+/** Kixel Quest's refusal of a post, and whether it is one a later send may get past: a 429, a 503, or no answer. */
+class PostFailure extends Error {
+	constructor(
+		message: string,
+		readonly temporary: boolean,
+		/** How long the answer asked to wait, null where it named nothing. */
+		readonly retryAfter: number | null,
+	) {
+		super(message);
+	}
+}
+
+/**
+ * Send `upload` to Kixel Quest at `url` with `token`, once more after the `Retry-After` of a temporary refusal, unless
+ * that is past {@link RETRY_LIMIT_MS}. Returns null once it is stored, or why it is not yet, after a temporary refusal
+ * the caller saves it for the next run; throws for any other refusal.
+ */
+export async function sendReviews(
 	url: string,
 	token: string,
-	fetch: typeof globalThis.fetch,
+	deps: Pick<ForgeDependencies, "fetch" | "now" | "sleep">,
 	upload: ReviewUpload,
-): Promise<void> {
+): Promise<string | null> {
 	try {
 		parseReviews(upload);
 	} catch (error) {
 		throw new Error(`this quest built a review post its own parseReviews refuses: ${(error as Error).message}`);
 	}
+	let retried = false;
+	for (;;) {
+		try {
+			await postReviews(url, token, deps, upload);
+			return null;
+		} catch (error) {
+			if (!(error instanceof PostFailure) || !error.temporary) throw error;
+			const wait = error.retryAfter ?? RETRY_DEFAULT_MS;
+			if (retried || wait > RETRY_LIMIT_MS)
+				return `${error.message}; the next quest review on this branch sends it${wait > RETRY_LIMIT_MS ? ` from ${new Date(deps.now() + wait).toISOString()}` : ""}`;
+			retried = true;
+			await deps.sleep(wait);
+		}
+	}
+}
+
+/** The wait a `Retry-After` header names, as seconds or an HTTP date, in milliseconds; null where it names none. */
+function retryAfter(header: string | null, now: number): number | null {
+	if (header === null) return null;
+	if (/^\d+$/.test(header.trim())) return Number(header.trim()) * 1000;
+	const at = Date.parse(header);
+	return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+/** POST `upload` to Kixel Quest at `url` with `token`, throwing a {@link PostFailure} unless it is stored. */
+async function postReviews(
+	url: string,
+	token: string,
+	deps: Pick<ForgeDependencies, "fetch" | "now">,
+	upload: ReviewUpload,
+): Promise<void> {
 	const endpoint = `${url}/reviews`;
 	let response: Response;
 	let text: string;
 	try {
-		response = await fetch(endpoint, {
+		response = await deps.fetch(endpoint, {
 			method: "POST",
 			// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
 			redirect: "error",
@@ -667,8 +766,10 @@ async function postReviews(
 		});
 		text = await response.text();
 	} catch (error) {
-		throw new Error(
+		throw new PostFailure(
 			`posting the run to ${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`,
+			true,
+			null,
 		);
 	}
 	if (response.ok) return;
@@ -677,8 +778,10 @@ async function postReviews(
 		const error = (JSON.parse(text) as { error?: unknown } | null)?.error;
 		if (typeof error === "string") why = error;
 	} catch {}
-	const retry = response.headers.get("retry-after");
-	throw new Error(
-		`${endpoint} answered HTTP ${response.status}: ${why}${retry === null ? "" : `; try again in ${retry} seconds`}`,
+	const wait = retryAfter(response.headers.get("retry-after"), deps.now());
+	throw new PostFailure(
+		`${endpoint} answered HTTP ${response.status}: ${why}${wait === null ? "" : `; try again in ${Math.ceil(wait / 1000)} seconds`}`,
+		response.status === 429 || response.status === 503,
+		wait,
 	);
 }
