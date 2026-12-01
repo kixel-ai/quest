@@ -2160,7 +2160,8 @@ describe("posted review rounds", () => {
 			match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
 			put: async (key: string, res: Response) => void kept.set(key, await res.text()),
 		} as unknown as Cache);
-		const reads = () => github.log.filter((call) => call.path === `/repositories/${REPO}/collaborators/alice/permission`).length;
+		const reads = () =>
+			github.log.filter((call) => call.path === `/repositories/${REPO}/collaborators/alice/permission`).length;
 		const base = repo().commit;
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
 		repo().writers = new Set();
