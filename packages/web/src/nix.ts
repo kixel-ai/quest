@@ -167,7 +167,8 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext): 
 		const url = objectUrl(cache, key);
 		let response: Response;
 		try {
-			response = await b2.fetch(url, { method: request.method });
+			// A GET even for a HEAD, whose body is dropped: B2 answers a read key's HEAD of a missing NAR with a 403.
+			response = await b2.fetch(url);
 		} catch (error) {
 			console.error(`Nix cache read unavailable: ${cache}/${key}`, error);
 			failed = true;
@@ -764,22 +765,23 @@ async function missing(env: Env, pusher: Pusher, body: Record<string, unknown>):
  * skipping that path would then fail its refresh until the narinfo expires too.
  */
 async function serves(env: Env, cache: Cache, hash: string): Promise<"whole" | "narinfo" | "absent"> {
+	// GETs, whose bodies are dropped unread: B2 answers a read key's HEAD of a missing NAR with a 403, not a 404.
 	const b2 = reader(env, cache);
 	const key = `${hash}.narinfo`;
-	const res = await b2.fetch(objectUrl(cache, key), { method: cache === "public-ci" ? "GET" : "HEAD" });
+	const res = await b2.fetch(objectUrl(cache, key));
 	if (res.status !== 200) {
 		await discard(res);
 		if (res.status === 404) return "absent";
-		throw new Error(`${BUCKET[cache]} answered ${res.status} to ${cache === "public-ci" ? "GET" : "HEAD"} ${key}`);
+		throw new Error(`${BUCKET[cache]} answered ${res.status} to GET ${key}`);
 	}
 	if (cache !== "public-ci") {
 		await discard(res);
 		return "whole";
 	}
 	const { url } = parseNarInfo(await res.text());
-	const nar = await b2.fetch(objectUrl(cache, url), { method: "HEAD" });
+	const nar = await b2.fetch(objectUrl(cache, url));
 	await discard(nar);
 	if (nar.status !== 200 && nar.status !== 404)
-		throw new Error(`${BUCKET[cache]} answered ${nar.status} to HEAD ${url}`);
+		throw new Error(`${BUCKET[cache]} answered ${nar.status} to GET ${url}`);
 	return nar.status === 200 ? "whole" : "narinfo";
 }

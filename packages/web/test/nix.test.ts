@@ -84,7 +84,11 @@ async function fakeB2(request: Request): Promise<Response> {
 		return new Response(null, { status: 200 });
 	}
 	const object = buckets.get(bucket)?.get(key);
-	if (object === undefined) return new Response(null, { status: 404 });
+	if (object === undefined) {
+		// As B2 answers a read key's HEAD of a missing NAR, though a GET of it, or a HEAD of a missing narinfo, is a 404.
+		const denied = request.method === "HEAD" && access === keys.read && key.startsWith("nar/");
+		return new Response(null, { status: denied ? 403 : 404 });
+	}
 	const bytes = new TextEncoder().encode(object.body);
 	const checksum = base64(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 	const headers = {
@@ -298,6 +302,16 @@ describe("reads", () => {
 			`GET nix-public-release/${"b".repeat(32)}.narinfo`,
 			`GET nix-public-ci/${"b".repeat(32)}.narinfo`,
 		]);
+	});
+
+	test("a HEAD of a NAR only nix-public-ci holds finds it past the release's miss", async () => {
+		const key = NAR_KEY.replace(/^nar\/./, "nar/1");
+		put("nix-public-ci", key, NAR_BODY);
+		const nar = await read(`/${key}`, { method: "HEAD" });
+		expect(nar.status).toBe(200);
+		expect(nar.body).toBeNull();
+		expect(nar.headers.get("Content-Length")).toBe(String(NAR_BODY.length));
+		expect((await read(`/${NAR_KEY.replace(/^nar\/./, "nar/2")}`, { method: "HEAD" })).status).toBe(404);
 	});
 
 	test("anything but a narinfo or a NAR is never asked of B2", async () => {
