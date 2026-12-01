@@ -27,6 +27,7 @@ Amended 2026-12-01 (maintainer, reviewing rind's plan, [kixel-ai/rind#1284](http
 
 Guidance:
 
+- The batch step records its selection (which suites it chose, or none) in its job summary before it cancels a run that selected none, so the failure alerts can tell a healthy no-op batch from a broken one.
 - "Tested" is per suite: a suite's newest tested run is the newest counted run in which that suite's jobs ran and concluded `success` or `failure`, so a red suite is not rerun until its inputs change, while a run that skipped it or was cancelled (a self-cancelled skip, or a pending run the next one replaced) leaves it untested. Count `schedule` runs and dispatches of the entry workflow on `main` whose run title carries the batch marker the entry workflow's `run-name` sets for input-less dispatches; dispatches with inputs, on other refs, or without the marker, such as measurement runs, never count, so they cannot hide a commit.
 - Concurrency: one group per workflow on `main` with `cancel-in-progress: false`, so GitHub keeps one run active and replaces the pending one with the newest. A run longer than the interval, such as rind's `miri`, then coalesces on its own.
 - Read runs through the REST API with the caller's `GITHUB_TOKEN`: the batch job needs `actions: write` to cancel its own run, and only that job gets it; every test job keeps `actions: read`. Fail loud when the API errors; never treat an unreadable history as "untested".
@@ -36,10 +37,13 @@ Guidance:
 - A red `weekly` suite also runs in the next batch whose range changes its inputs, so a fix clears its alert without waiting a week.
 - The failure alerts ([ci-runs](/quest/m0/alerts/ci-runs.md), amended in the same change) key an entry workflow's incidents by suite (its called workflow), treat a marked dispatch like a `schedule` run, and resolve one only when a later run actually ran that suite and it passed; a skipped suite neither passes nor fails.
 
-Tests: unit tests against recorded API responses: an already-tested `main` cancels its run; a `main` that moved only by files no suite reads cancels its run too; a batch whose range touches only one suite's inputs runs only that suite; a due weekly suite runs on an unchanged `main`; a red weekly suite reruns in a batch that changes its inputs; a re-run attempt that passes clears a flaky failure; a new commit runs and reports the right range; a failed run counts as tested and a cancelled one does not; an unmarked dispatch is not counted; an API error fails the step. On the real surface: `windows.yml` cancels its second scheduled run with `main` unchanged.
+Tests: unit tests against recorded API responses: an already-tested `main` cancels its run; a `main` that moved only by files no suite reads cancels its run too; a batch whose range touches only one suite's inputs runs only that suite; a due weekly suite runs on an unchanged `main`; a red weekly suite reruns in a batch that changes its inputs; a re-run attempt that passes clears a flaky failure; a new commit runs and reports the right range; a failed run counts as tested and a cancelled one does not; an unmarked dispatch is not counted; an API error fails the step; two red suites open two incidents; a run that skips a red suite leaves its incident open; a marked dispatch is keyed like a `schedule` run; a healthy no-op batch after a history-read failure resolves the entry workflow's incident. On the real surface: `windows.yml` cancels its second scheduled run with `main` unchanged.
+
+## Required
+
+- [Every release candidate runs its release checks](/quest/m0/ci/release-candidate-checks.md) - until it ships, `kixel.quest release` judges each scheduled workflow's newest run as a whole (`scheduled()` in `packages/web/src/release.ts`), so a scoped batch that skipped a red suite and passed would clear it
 
 ## Related
 
-- [Every release candidate runs its release checks](/quest/m0/ci/release-candidate-checks.md) - what gates releases instead
 - [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - replaces this step with Kixel Quest scheduling
 - [Detect failed scheduled, nightly, and release workflow runs](/quest/m0/alerts/ci-runs.md) - the per-suite alerts
