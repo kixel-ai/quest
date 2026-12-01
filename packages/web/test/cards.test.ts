@@ -2235,7 +2235,7 @@ describe("posted review rounds", () => {
 		});
 		await records.derived(env, [id]);
 		await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
-		vi.setSystemTime(Date.now() + 60_000);
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 60_000);
 		await spendReviewBudget(other, Math.floor(Date.now() / 3_600_000));
 		await review(
 			[posted(head, base)],
