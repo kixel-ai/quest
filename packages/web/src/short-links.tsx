@@ -339,7 +339,7 @@ Send \`Accept: text/markdown\` or \`Accept: application/json\`, or append \`.md\
 - Quests use \`quest unblocked --unclaimed\`, \`quest waiting --maintainer\` or \`quest start quest/<quest-path>.md\` in the repository checkout. The document's \`.json\` URL returns its indexed contents.
 - Prompts use \`GET /p/<id>.json\` for reads and the signed-in HTML page to answer.
 - Issues use \`gh issue view <number> --repo OWNER/REPO\` for details and GitHub CLI for writes.
-- Services post operational alerts to \`POST /alerts\` with an alert key a maintainer mints at \`/alerts/keys\`, not a \`quest login\` token. The package README describes the JSON body.`;
+- Services post operational alerts to \`POST /alerts\` with an alert key a maintainer mints at \`/alerts/keys\`, not a \`quest login\` token. Its JSON body is \`{"env", "severity", "fingerprint", "title", "detail"}\`, as https://github.com/kixel-ai/quest/blob/main/packages/web/README.md describes.`;
 
 /** Registers negotiated reads after the site's named routes. */
 export function register(

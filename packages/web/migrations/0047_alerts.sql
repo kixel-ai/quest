@@ -1,9 +1,11 @@
--- Keys that post alerts to `POST /alerts`, each bound to one repository and source, kept as the SHA-256 of the secret.
+-- Keys that post alerts to `POST /alerts`, each bound to one repository and source, kept as the SHA-256 of the secret,
+-- and live only while the repository stays installed on `account_id`, the account it was minted under.
 -- `limit_at` is the rate limit's theoretical arrival time (GCRA), epoch ms; null before the first post.
 CREATE TABLE alert_keys (
 	id INTEGER PRIMARY KEY,
 	token_hash TEXT NOT NULL UNIQUE,
 	repository_id INTEGER NOT NULL,
+	account_id INTEGER NOT NULL,
 	source TEXT NOT NULL,
 	label TEXT NOT NULL,
 	created_by INTEGER NOT NULL,

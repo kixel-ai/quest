@@ -234,6 +234,7 @@ export {
 	ALERT_TEXT_LIMIT,
 	type AlertEvent,
 	type AlertSeverity,
+	LINE_BREAKING,
 	parseAlert,
 } from "./alert";
 export {

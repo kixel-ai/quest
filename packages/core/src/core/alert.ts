@@ -49,8 +49,8 @@ export interface AlertEvent {
 
 const alert = parser("alert");
 
-// A one-line field takes no control or line-breaking character.
-const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+/** A control or line-breaking character, which no one-line field takes. */
+export const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
 /** One line of 1 to `limit` characters, with no control character. */
 function line(value: unknown, field: string, limit: number): string {
@@ -87,13 +87,18 @@ export function parseAlert(value: unknown): AlertEvent {
 	return parsed;
 }
 
-/** An https URL: a host, then an optional path, query, or fragment, with no space or control character. */
-const HTTPS = /^https:\/\/[^\s/?#@\\]+(?:[/?#][^\s\\]*)?$/u;
+/**
+ * An https URL: a host name, an optional port, then an optional path, query, or fragment, with no space or control
+ * character.
+ */
+const HTTPS =
+	/^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::(\d{1,5}))?(?:[/?#][^\s\\]*)?$/u;
 
 function https(value: unknown): string {
-	if (typeof value !== "string" || value.length > URL_LIMIT || !HTTPS.test(value) || LINE_BREAKING.test(value))
+	const match = typeof value === "string" && value.length <= URL_LIMIT ? HTTPS.exec(value) : null;
+	if (match === null || LINE_BREAKING.test(value as string) || Number(match[1] ?? 443) > 65535)
 		return alert.fail(`url is not an https URL of at most ${URL_LIMIT} characters`);
-	return value;
+	return value as string;
 }
 
 function metadata(value: unknown): Record<string, string> {

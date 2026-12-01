@@ -228,8 +228,8 @@ app.post(
 		if (outcome.status === 429)
 			return c.json({ error: outcome.error }, 429, { "Retry-After": String(outcome.retryAfter) });
 		if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
-		const { incident, opened } = outcome;
-		return c.json({ id: incident.id, status: incident.status, hits: incident.hitCount, opened });
+		const { id, opened, incident } = outcome;
+		return c.json({ id, status: incident?.status ?? null, hits: incident?.hitCount ?? null, opened });
 	},
 );
 
@@ -1069,7 +1069,7 @@ async function AlertKeys(props: { c: Ctx; minted?: { secret: string; key: incide
 						</select>
 					</label>
 					<label>
-						Source <input name="source" required placeholder="probe:prod" pattern="[a-z0-9][a-z0-9._:/\-]{0,63}" />
+						Source <input name="source" required placeholder="probe:prod" pattern="[a-z0-9][a-z0-9._:\/\-]{0,63}" />
 					</label>
 					<label>
 						Label <input name="label" required maxlength={100} placeholder="uptime probe on host-1" />
@@ -2148,11 +2148,11 @@ export default {
 		return res;
 	},
 	async scheduled(_controller, env, ctx) {
-		// The posts log is replayed for an upload whose derive failed after it was appended.
+		// The posts log, and each alerts log, is replayed for an entry whose derive failed after it was appended.
 		ctx.waitUntil(
 			Promise.all(
-				[repos.sweep(env, Date.now()), records.replayPosts(env), records.indexNamed(env)].map((sweep) =>
-					alert.checked<unknown>(sweep),
+				[repos.sweep(env, Date.now()), records.replayPosts(env), records.indexNamed(env), incidents.sweep(env)].map(
+					(sweep) => alert.checked<unknown>(sweep),
 				), // each, since the runtime logs only the first to fail
 			),
 		);

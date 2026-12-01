@@ -1,4 +1,10 @@
-import { ALERT_SOURCE, type AlertEvent, type AlertSeverity, parseAlert } from "@kixel-ai/quest-core/core";
+import {
+	ALERT_SOURCE,
+	type AlertEvent,
+	type AlertSeverity,
+	LINE_BREAKING,
+	parseAlert,
+} from "@kixel-ai/quest-core/core";
 import { Access, holds } from "./access";
 import { randomToken, sha256 } from "./crypto";
 import * as fanout from "./fanout";
@@ -170,7 +176,7 @@ function hitStatements(env: Env, shadow: string, repositoryId: number, entry: ra
 				exists(env, shadow, context.alert, context, event.fingerprint),
 				// A hit on a resolved incident reopens it at the hit's severity; otherwise severity only rises.
 				env.DB.prepare(
-					`UPDATE ${shadow}alerts SET hit_count = hit_count + 1, last_seen_at = ?2, env = ?3, title = ?4, url = ?5,
+					`UPDATE ${shadow}alerts SET hit_count = hit_count + 1, last_seen_at = max(last_seen_at, ?2), env = ?3, title = ?4, url = ?5,
 						severity = CASE WHEN status = 'resolved' OR ${rank("?6")} > ${rank("severity")} THEN ?6 ELSE severity END,
 						status_at = CASE WHEN status = 'resolved' THEN ?2 ELSE status_at END,
 						status_by = CASE WHEN status = 'resolved' THEN NULL ELSE status_by END,
@@ -338,26 +344,31 @@ function incidentOf(row: Row): Incident {
 	};
 }
 
+/** An appended entry a replay skipped, which never counts. */
+class Skipped extends Error {}
+
 /**
- * Derives the entry at `key` into both views of repository `repositoryId`'s alerts log, and throws when either skipped
- * it: whoever appended it must not answer as though it counted.
+ * Derives the entry at `key`, `entry`, into the incidents of repository `repositoryId`, and into D1's routes when it
+ * opens one, which only an opening hit writes; it throws {@link Skipped} when either skipped it, so whoever appended it
+ * never answers as though it counted.
  */
-async function derived(env: Env, repositoryId: number, key: string): Promise<void> {
-	for (const view of [stream(env, repositoryId), routes(repositoryId)]) {
+async function derived(env: Env, repositoryId: number, key: string, entry: raw.Entry): Promise<void> {
+	const opened = entry.kind === HIT && (entry.context as HitContext).opened;
+	for (const view of opened ? [stream(env, repositoryId), routes(repositoryId)] : [stream(env, repositoryId)]) {
 		await raw.replay(env, view);
-		const db = view.db ?? env.DB;
-		const lost = await db
+		const lost = await (view.db ?? env.DB)
 			.prepare("SELECT error FROM raw_skipped WHERE stream = ? AND key = ?")
 			.bind(view.name, key)
 			.first<{ error: string }>();
-		if (lost !== null) throw new Error(`${key} does not derive, as raw_skipped says: ${lost.error}`);
+		if (lost !== null) throw new Skipped(`${key} does not derive, as raw_skipped says: ${lost.error}`);
 	}
 }
 
 /**
- * Appends the entry `decide` makes from the incident it reads, once both views hold the whole log and only if no entry
- * came between, and derives it; null, appending nothing, when `decide` returns null. It throws, appending nothing, for
- * an entry either view would refuse.
+ * Appends the entry `decide` makes from the incident it reads, once the incidents hold the whole log and only if no
+ * entry came between, and returns its key; when `decide` returns null, the row it read, appending nothing. It throws,
+ * appending nothing, for an entry either view would refuse as they stand when it read them; one refused because another
+ * request appended since, as when it opened the same incident first, is decided again.
  */
 async function decided(
 	env: Env,
@@ -367,7 +378,7 @@ async function decided(
 ): Promise<{ entry: raw.Entry; key: string } | { row: Row | null }> {
 	const incidents = stream(env, repositoryId);
 	const db = incidents.db as raw.Database;
-	for (;;) {
+	next: for (;;) {
 		const { key: at } = await raw.replay(env, incidents);
 		const found = await raw.reading<Row>(env, incidents, at, [db.prepare(read.sql).bind(...read.bind)]);
 		if (found === null) continue;
@@ -376,11 +387,12 @@ async function decided(
 		if (entry === null) return { row };
 		for (const view of [incidents, routes(repositoryId)]) {
 			const refused = await raw.refusal(env, view, entry);
-			if (refused !== null) throw new Error(`an ${entry.kind} that does not derive: ${refused}`);
+			if (refused === null) continue;
+			if ((await raw.reading(env, incidents, at, [])) === null) continue next;
+			throw new Error(`an ${entry.kind} that does not derive: ${refused}`);
 		}
 		const key = await raw.append(env, incidents, entry, at);
 		if (key === null) continue;
-		await derived(env, repositoryId, key);
 		return { entry, key };
 	}
 }
@@ -403,18 +415,20 @@ export interface Raise {
 	text: string;
 }
 
+/** A hit raised: its incident's id, whether it opened it, and the incident with it, or null when not yet derived. */
+export interface Raised {
+	id: string;
+	opened: boolean;
+	incident: Incident | null;
+}
+
 /**
  * Raises a hit of an alert in repository `repositoryId`: it counts toward the incident of its namespace, source, and
  * fingerprint that is unresolved, or else reopens the last resolved one, or else opens a new one. The hit and its
  * incident's id are kept in the log before it returns. It throws for an alert {@link parseAlert} refuses, or whose
  * own source is not the one it counts under.
  */
-export async function raise(
-	env: Env,
-	repositoryId: number,
-	hit: Raise,
-	now: number,
-): Promise<{ incident: Incident; opened: boolean }> {
+export async function raise(env: Env, repositoryId: number, hit: Raise, now: number): Promise<Raised> {
 	if (!NAMESPACES.includes(hit.namespace)) throw new Error(`no namespace ${hit.namespace}`);
 	if (!ALERT_SOURCE.test(hit.source))
 		throw new Error(`source ${JSON.stringify(hit.source)} does not match ${ALERT_SOURCE}`);
@@ -423,7 +437,7 @@ export async function raise(
 		throw new Error(`the alert names source ${event.source}, not ${hit.source}`);
 	let id = "";
 	let opened = false;
-	await decided(
+	const appended = await decided(
 		env,
 		repositoryId,
 		{
@@ -439,9 +453,22 @@ export async function raise(
 			return { kind: HIT, at: now, context, body: hit.text };
 		},
 	);
-	const found = await incident(env, repositoryId, id);
-	if (found === null) throw new Error(`incident ${id} is not in its views after its hit derived`);
-	return { incident: found, opened };
+	if (!("key" in appended)) throw new Error("a hit decided to append nothing");
+	// Kept in the log, the hit counts whatever happens next: a failure to derive it now, which the next replay or the
+	// sweep retries, answers without its count rather than failing, so the sender never posts it again.
+	try {
+		await derived(env, repositoryId, appended.key, appended.entry);
+		const row = await (stream(env, repositoryId).db as raw.Database)
+			.prepare("SELECT * FROM alerts WHERE id = ?")
+			.bind(id)
+			.first<Row>();
+		if (row === null) throw new Error(`incident ${id} is not in its views after its hit derived`);
+		return { id, opened, incident: incidentOf(row) };
+	} catch (err) {
+		if (err instanceof Skipped) throw err;
+		console.error(`${appended.key}, a hit of incident ${id}, is kept but did not derive yet:`, err);
+		return { id, opened, incident: null };
+	}
 }
 
 /** Whether `change` leaves an incident in `status` as it is, so changing it appends nothing. */
@@ -472,6 +499,7 @@ export async function change(
 		return { kind: `alert.${to.kind}`, at: now, context, body: to.kind === "link" ? to.link : null };
 	});
 	if ("row" in outcome) return outcome.row === null ? null : incidentOf(outcome.row);
+	await derived(env, repositoryId, outcome.key, outcome.entry);
 	return incident(env, repositoryId, id);
 }
 
@@ -483,6 +511,14 @@ export async function logged(env: Env): Promise<number[]> {
 			throw new Error(`invalid alerts log stream: ${name}`);
 		return id;
 	});
+}
+
+/** Derives every entry of each alerts log into both its views, for one whose deriving failed after it was kept. */
+export async function sweep(env: Env): Promise<void> {
+	for (const id of await logged(env)) {
+		await raw.replay(env, stream(env, id));
+		await raw.replay(env, routes(id));
+	}
 }
 
 /** Derives both views of repository `repositoryId`'s alerts log again from the whole log, as `raw.rebuild` does. */
@@ -557,12 +593,13 @@ export async function mint(
 			error: "A source is lowercase letters, digits, and . _ : / -, at most 64, starting with a letter or digit.",
 		};
 	const label = asked.label.trim();
-	if (label === "" || label.length > LABEL_LIMIT || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(label))
+	if (label === "" || label.length > LABEL_LIMIT || LINE_BREAKING.test(label))
 		return { error: `A label is one line of at most ${LABEL_LIMIT} characters.` };
 	const secret = `${KEY_PREFIX}${randomToken()}`;
 	const minted = await env.DB.prepare(
-		`INSERT INTO alert_keys (token_hash, repository_id, source, label, created_by, created_at)
-		SELECT ?3, r.id, ?4, ?5, ?1, ?6 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}
+		`INSERT INTO alert_keys (token_hash, repository_id, account_id, source, label, created_by, created_at)
+		SELECT ?3, r.id, i.account_id, ?4, ?5, ?1, ?6 FROM repositories r JOIN installations i ON i.id = r.installation_id
+		WHERE r.id = ?2 AND ${holds(Access.maintain)}
 		RETURNING id`,
 	)
 		.bind(person, asked.repositoryId, await sha256(secret), asked.source, label, now)
@@ -607,7 +644,9 @@ async function authorize(env: Env, authorization: string | undefined, now: numbe
 	const hash = await sha256(secret);
 	const { interval, burst } = LIMIT;
 	const next = `max(coalesce(limit_at, 0), ?1) + ${interval}`;
-	const indexed = "EXISTS (SELECT 1 FROM repositories r WHERE r.id = alert_keys.repository_id)";
+	// A repository moved to another account, whose maintainers never minted the key, takes none of its posts.
+	const indexed = `EXISTS (SELECT 1 FROM repositories r JOIN installations i ON i.id = r.installation_id
+		WHERE r.id = alert_keys.repository_id AND i.account_id = alert_keys.account_id)`;
 	const [charged, held] = await env.DB.batch<{
 		id: number;
 		repository_id: number;
@@ -629,7 +668,8 @@ async function authorize(env: Env, authorization: string | undefined, now: numbe
 		return { status: 200, key: { id: key.id, repositoryId: key.repository_id, source: key.source } };
 	const live = held?.results[0];
 	if (live === undefined) return { status: 401, error: "Not a live alert key." };
-	if (live.indexed !== 1) return { status: 404, error: "The key's repository is not indexed here." };
+	if (live.indexed !== 1)
+		return { status: 404, error: "The key's repository is not indexed here under the account that minted it." };
 	const wait = Math.max(live.limit_at ?? 0, now) + interval - now - burst * interval;
 	return {
 		status: 429,
@@ -640,7 +680,7 @@ async function authorize(env: Env, authorization: string | undefined, now: numbe
 
 /** What became of a post to `POST /alerts`. */
 export type Outcome =
-	| { status: 200; incident: Incident; opened: boolean }
+	| ({ status: 200 } & Raised)
 	| { status: 400 | 401 | 404; error: string }
 	| { status: 429; error: string; retryAfter: number };
 

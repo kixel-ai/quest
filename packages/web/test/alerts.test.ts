@@ -297,6 +297,19 @@ test("only a live alert key posts alerts, and it opens nothing else", async () =
 	expect(main(await alice.page("/alerts/keys"))).toContain("revoked 2030-03-04");
 });
 
+test("a key stops posting once its repository moves to another account", async () => {
+	const key = await mint("probe:prod");
+	await raised(key);
+	// As when the repository is transferred and installed under another account, keeping its id.
+	await env.DB.prepare("UPDATE installations SET account_id = account_id + 1000").run();
+	const moved = await send(key, alertOf());
+	expect(moved.status).toBe(404);
+	expect(await moved.json()).toEqual({
+		error: "The key's repository is not indexed here under the account that minted it.",
+	});
+	expect(await rows("SELECT hit_count FROM alerts")).toEqual([{ hit_count: 1 }]);
+});
+
 test("a key is minted only by a maintainer of its repository, for a source and label in bounds", async () => {
 	const res = await bob.post("/alerts/keys", { repository: String(EXAMPLE), source: "probe", label: "mine" });
 	expect(res.status).toBe(400);
@@ -325,6 +338,10 @@ test("a malformed or oversized alert is refused before anything is kept", async 
 		[alertOf({ title: "t".repeat(201) }), "malformed alert: title is not one line of 1 to 200 characters"],
 		[alertOf({ env: "Prod" }), "malformed alert: env does not match /^[a-z0-9][a-z0-9._-]{0,31}$/"],
 		[alertOf({ url: "http://example.com" }), "malformed alert: url is not an https URL of at most 2048 characters"],
+		[
+			alertOf({ url: "https://status.example.com:99999/checks/1" }),
+			"malformed alert: url is not an https URL of at most 2048 characters",
+		],
 		[alertOf({ occurred_at: "yesterday" }), "malformed alert: occurred_at is not ISO 8601 UTC"],
 		[alertOf({ metadata: { a: 1 } }), "malformed alert: metadata a is not a string of at most 256 characters"],
 		[alertOf({ detail: null }), "malformed alert: detail is not a string"],
@@ -369,7 +386,7 @@ test("changes and built-in incidents are kept in the log, and a rebuild keeps th
 	);
 	// A built-in producer's incident never meets a key's, whatever their source and fingerprint.
 	expect(ci.opened).toBe(true);
-	expect(ci.incident.id).not.toBe(muted.id);
+	expect(ci.id).not.toBe(muted.id);
 
 	vi.setSystemTime(NOW + 1000);
 	expect(await incidents.change(env, EXAMPLE, muted.id, { kind: "mute" }, ALICE, Date.now())).toMatchObject({
@@ -473,7 +490,7 @@ test("changes and built-in incidents are kept in the log, and a rebuild keeps th
 				linked_quest: "quest/m0/fix.md",
 			},
 			{
-				id: ci.incident.id,
+				id: ci.id,
 				namespace: "ci",
 				fingerprint: "muted",
 				status: "open",
