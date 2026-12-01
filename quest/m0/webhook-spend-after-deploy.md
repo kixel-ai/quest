@@ -34,13 +34,11 @@ Historical `github_routes` rows only identify the installation and route. For th
 
 The index's direct Git object cache starts cold at rollout. Record the first window separately if it spikes, and use later windows for the comparison.
 
-## Required
+Decided 2026-12-01 (maintainer, /quest-run): ✅ the cut is serving. The [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985`, which has [#1076](https://github.com/kixel-ai/quest/pull/1076)'s merge commit `93a794d1` as an ancestor, made Worker version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z (`1796083667`). An hourly window that began at least an hour after it resets after 2026-12-01 02:07:47Z, so the after period's bounds are `?1 = 1796090867` and `?2 = 1796177267` (2026-12-02 02:07:47Z UTC); check that `?2` has passed before running the queries.
 
-- [Cut over the Worker deploy to the public repository](/quest/m0/public-deploy-cutover.md) - deploys the production Worker the measurement needs
+## Scheduled
 
-## Waiting
-
-- Worker rollout: wait for the cut to be serving and D1 to hold a full day of completed quota windows that began after the deploy
+- 2026-12-02 - the after period's day of completed resets ends 2026-12-02 02:07:47Z UTC
 
 ## Related
 
