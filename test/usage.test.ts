@@ -19,6 +19,7 @@ import {
 	fold,
 	parseSessions,
 	share,
+	unheaded,
 	usage,
 	usageLines,
 } from "../packages/cli/src/usage";
@@ -95,6 +96,7 @@ describe("parseSessions", () => {
 			parent: null,
 			review: false,
 			cwd: WORK,
+			recorded: false,
 			repositories: ["acme/proj"],
 			branches: [
 				{
@@ -691,6 +693,36 @@ describe("PR records", () => {
 	});
 });
 
+describe("unheaded", () => {
+	test("keeps waiting on the recorded upstream for a branch only the fork's PR heads", () => {
+		const branches = [{ name: "quest/m0/fork", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }];
+		// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
+		const [session] = parse(
+			exported(THREAD, "gpt-6.2-sol", "high", 1, { repositoriesSource: "recorded", branches }),
+		);
+		const started = () => ({ origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null });
+		const fork: Pull = {
+			number: 20,
+			url: "https://github.com/acme/proj/pull/20",
+			title: "",
+			branch: "quest/m0/fork",
+			repository: "fork/proj",
+			state: "open",
+			draft: false,
+			created: Date.parse("2026-11-06T09:00:00Z"),
+			closed: null,
+			body: "",
+		};
+		const waiting = (pulls: Pull[]) => unheaded([session!], [session!], pulls, undefined, started).get(session!);
+		// Credited to the fork's PR, it still waits on the upstream, whose PR on the same branch would win.
+		expect(waiting([fork])).toEqual([
+			{ name: "quest/m0/fork", first: Date.parse("2026-11-06T10:05:00Z"), repositories: ["acme/proj"] },
+		]);
+		// Once the upstream's PR opens there, nothing ranks above it.
+		expect(waiting([fork, { ...fork, number: 21, repository: "acme/proj" }])).toBeUndefined();
+	});
+});
+
 describe("share", () => {
 	const spend = (model: string, effort: string, cost: number, role?: "implementing" | "iterating") => ({
 		model,
@@ -1218,6 +1250,136 @@ describe("usage", () => {
 		expect(requests.filter((path) => path === "/repos/old/proj")).toHaveLength(1);
 		// A name GitHub does not serve stays as recorded, so another repository's branch of the same name is still no match.
 		expect(on).not.toContain(OTHER);
+	});
+
+	test("counts a session whose checkout is gone toward the repository and PR it started on", async () => {
+		const STARTED = "88888888-8888-8888-8888-888888888888";
+		const REUSED = "99999999-9999-9999-9999-999999999999";
+		const BEFORE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+		const RECORDED = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+		const branches = [{ name: "quest/m0/a", first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		const { root, deps, sessions } = setup({
+			sessions: [
+				// Deleted checkouts token-max resolves nothing for, each in a folder of its own.
+				exported(STARTED, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null, branches }),
+				exported(BEFORE, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null, branches }),
+				// Its folder now holds a checkout of another repository, which token-max resolves.
+				exported(REUSED, "claude-opus-5-5", "high", 1, {
+					cwd: removed(),
+					repositories: ["https://github.com/other/repo.git"],
+					branches,
+				}),
+				// A Codex log recorded its repository at its start, which stands over a start this host kept.
+				exported(RECORDED, "gpt-6.2-sol", "high", 1, {
+					cwd: removed(),
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches,
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			[STARTED, REUSED].includes(session)
+				? { origin: "acme/proj", repositories: ["acme/proj"], branch: "t3/scratch" }
+				: session === RECORDED
+					? { origin: "other/repo", repositories: ["other/repo"], branch: null }
+					: null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const on = report.pulls.find((p) => p.number === 10)!.sessions.map((s) => s.session);
+		expect(on).toEqual(expect.arrayContaining([STARTED, REUSED, RECORDED]));
+		// One that started before Quest's hooks kept starts has no repository to count toward, as before.
+		expect(on).not.toContain(BEFORE);
+		// A survived checkout's sessions count as they did without starts kept.
+		const without = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		const kept = (r: typeof report) =>
+			r.pulls.map((p) => [
+				p.number,
+				p.sessions.map((s) => s.session).filter((id) => ![STARTED, REUSED, RECORDED].includes(id!)),
+			]);
+		expect(kept(report)).toEqual(kept(without));
+	});
+
+	test("counts a session toward a PR headed from the fork its checkout's origin pushed to", async () => {
+		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const UPSTREAM = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+		const MIRRORED = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
+		const HELPER = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		// A Codex log records the upstream origin fetches from, not the fork it pushes to.
+		const codex = (session: string, branch: string) =>
+			exported(session, "gpt-6.2-sol", "high", 1, {
+				cwd: removed(),
+				repositories: ["https://github.com/acme/proj.git"],
+				repositoriesSource: "recorded",
+				branches: on(branch),
+			});
+		const { root, deps, sessions } = setup({
+			pulls: [
+				pr(20, "quest/m0/fork", "", "2026-11-06T09:00:00Z", {
+					head: { ref: "quest/m0/fork", repo: { full_name: "fork/proj" } },
+				}),
+			],
+			sessions: [
+				codex(FORKED, "quest/m0/fork"),
+				// A helper on a scratch branch of its own inherits its parent's fork PR.
+				{ ...codex(HELPER, "t3/scratch"), parent: FORKED },
+				// On a branch both the upstream and the fork head a PR from: the upstream's, which its log records, wins.
+				codex(UPSTREAM, "quest/m0/a"),
+				// Its origin fetched from a mirror off GitHub, so token-max resolves nothing and only its start names the fork.
+				exported(MIRRORED, "claude-opus-5-5", "high", 1, {
+					cwd: removed(),
+					repositories: null,
+					branches: on("quest/m0/fork"),
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			[FORKED, UPSTREAM, HELPER].includes(session)
+				? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null }
+				: session === MIRRORED
+					? { origin: null, repositories: ["fork/proj"], branch: null }
+					: null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)!.sessions.map((s) => s.session);
+		expect(of(20)).toEqual(expect.arrayContaining([FORKED, MIRRORED, HELPER]));
+		expect(of(10)).toContain(UPSTREAM);
+	});
+
+	test("lends a deleted folder only the repository its sessions fetched from", async () => {
+		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const BORROWER = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+		const folder = removed();
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		const { root, deps, sessions } = setup({
+			pulls: [
+				// The fork also heads a PR from #10's branch.
+				pr(21, "quest/m0/a", "", "2026-11-06T09:00:00Z", {
+					head: { ref: "quest/m0/a", repo: { full_name: "fork/proj" } },
+				}),
+			],
+			sessions: [
+				// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
+				exported(FORKED, "gpt-6.2-sol", "high", 1, {
+					cwd: folder,
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches: on("quest/m0/fork"),
+				}),
+				// No start or log of its own, so it borrows the folder's evidence.
+				exported(BORROWER, "claude-opus-5-5", "high", 1, {
+					cwd: folder,
+					repositories: null,
+					branches: on("quest/m0/a"),
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			session === FORKED ? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null } : null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)?.sessions.map((s) => s.session);
+		// It matches as on main, by the upstream alone, rather than going unmatched between the upstream and the fork.
+		expect(of(10)).toContain(BORROWER);
+		expect(of(21) ?? []).not.toContain(BORROWER);
 	});
 
 	test("judges each merged PR's escapes at the injected clock", async () => {
