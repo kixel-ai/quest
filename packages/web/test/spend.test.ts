@@ -459,14 +459,37 @@ test("a request naming no limit is placed only once its window is sure, and drop
 	expect(warn).toHaveBeenCalledWith(expect.stringContaining("has no sure window"));
 	expect(await inGate(INSTALLATION, (sql) => sql.exec("SELECT * FROM gate_unplaced").toArray())).toEqual([]);
 
-	// Sent just after the window before resets, it is sure to be in the next one, however far its reset jitters.
+	// Sent past the jitter after the window before resets, it is sure to be in the next one, however far its reset jitters.
 	const before = github.reset;
-	vi.setSystemTime(before * 1000 + 1000);
+	vi.setSystemTime(before * 1000 + 121_000);
 	await bare();
 	github.reset = before + 3601 + 60;
 	github.used.set(INSTALLATION, 0);
 	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/3"));
 	expect(await spentBy(INSTALLATION)).toContainEqual({ reset: github.reset, caller: "runs", requests: 1 });
+});
+
+test("a request naming no limit sent within the jitter after the window before's last reported reset waits to learn which window it was in", async () => {
+	const sent = Math.floor(Date.now() / 1000) + 600;
+	// The window before is reported only under a reset a second before the send, though it may really end after it.
+	github.reset = sent - 1;
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1"));
+	vi.setSystemTime(sent * 1000);
+	github.bare = "/actions/runs/";
+	await spend.charged(env, "runs", () =>
+		expect(client(INSTALLATION).get("/repos/kixel-ai/a/actions/runs/1")).rejects.toThrow("502"),
+	);
+	github.bare = null;
+	// The next window, reported an hour on, may not be the one it was sent in.
+	github.reset = sent - 1 + 3600;
+	github.used.set(INSTALLATION, 0);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/2"));
+	expect(await spentBy(INSTALLATION)).not.toContainEqual(expect.objectContaining({ caller: "runs" }));
+	// A response then reports the window before under a reset after the send, so it was sent in that one.
+	github.reset = sent + 1;
+	github.used.set(INSTALLATION, 1);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/3"));
+	expect(await spentBy(INSTALLATION)).toContainEqual({ reset: sent + 1, caller: "runs", requests: 1 });
 });
 
 test("empty windows that move with the clock never join two hours into one", async () => {

@@ -749,10 +749,11 @@ export class Gate {
 
 	/**
 	 * Places each request whose response named no limit in the window it was sent in: the first that used something to
-	 * reset after it was sent, once that is sure. It is when that window resets within the hour after the send by more
-	 * than `JITTER`, since any later window resets later than that, or when the window before it reset before the send.
-	 * Otherwise an unreported window may have held it, so it waits for more reports, and is dropped once every window
-	 * that could have held it would have been reported.
+	 * reset after it was sent, its resets grouped as `runs` does, once that is sure. It is when that window's last reset
+	 * comes within the hour after the send by more than `JITTER`, since any later window resets later than that, or when
+	 * the window before it last reset at least `JITTER` before the send, since a reset seen within that may be a jittered
+	 * report of one that really comes after it. Otherwise an unreported window may have held it, so it waits for more
+	 * reports, and is dropped once every window that could have held it would have been reported.
 	 */
 	#place(): Placed[] {
 		const seconds = Math.floor(Date.now() / 1000);
@@ -766,14 +767,21 @@ export class Gate {
 		const windows = this.#sql
 			.exec<{ reset: number; quota: number; used: number }>("SELECT reset, quota, used FROM gate_used ORDER BY reset")
 			.toArray();
+		const merged = runs(windows).map((run) => ({
+			first: run[0].reset,
+			...run[run.length - 1],
+			used: Math.max(...run.map((w) => w.used)),
+		}));
 		const placed: Placed[] = [];
 		for (const request of unplaced) {
 			const { at } = request;
-			const window = windows.find((w) => w.reset > at);
+			const i = merged.findIndex((w) => w.reset > at);
+			const window = merged[i];
+			const before = merged[i - 1];
 			const sure =
 				window !== undefined &&
 				(window.reset <= at + HOUR / 1000 - JITTER ||
-					windows.some((w) => w.reset <= at && w.reset >= window.reset - HOUR / 1000 - JITTER));
+					(before !== undefined && before.reset <= at - JITTER && before.reset >= window.first - HOUR / 1000 - JITTER));
 			if (sure) placed.push({ ...request, reset: window.reset, quota: window.quota, used: window.used });
 			else if (at > seconds - PLACEABLE) continue;
 			else
@@ -959,7 +967,11 @@ export async function spent(env: Env, now: number): Promise<Spend[]> {
 			callers: callerRows
 				.filter((row) => row.installation_id === id)
 				.map(({ caller, requests }) => ({ caller, requests })),
-			outside: merged(own.filter((w) => w.used > 0)).reduce((sum, w) => sum + Math.max(0, w.used - w.counted), 0),
+			// Each window used the most any of its resets reported, and the Worker made the requests counted under any of them.
+			outside: runs(own.filter((w) => w.used > 0)).reduce(
+				(sum, run) => sum + Math.max(0, Math.max(...run.map((w) => w.used)) - run.reduce((n, w) => n + w.counted, 0)),
+				0,
+			),
 		};
 	});
 }
@@ -979,19 +991,15 @@ const JITTER = 120;
 const PLACEABLE = HOUR / 1000 + JITTER + TICKET_LIFE / 1000;
 
 /**
- * `windows`, sorted by reset, as the windows GitHub ran: each run of resets no more than `JITTER` apart is one window,
- * which used the most any of them reported, and in which the Worker made the requests counted under any of them. Pass
- * only windows that used something: the empty ones that move with the clock could chain two hours into one.
+ * `windows`, sorted by reset, grouped as the windows GitHub ran: each run of resets no more than `JITTER` apart is one
+ * window. Pass only windows that used something: the empty ones that move with the clock could chain two hours into one.
  */
-function merged(windows: WindowRow[]): { used: number; counted: number }[] {
-	const out: { last: number; used: number; counted: number }[] = [];
+function runs<W extends { reset: number }>(windows: W[]): W[][] {
+	const out: W[][] = [];
 	for (const w of windows) {
-		const prev = out.at(-1);
-		if (prev !== undefined && w.reset - prev.last <= JITTER) {
-			prev.last = w.reset;
-			prev.used = Math.max(prev.used, w.used);
-			prev.counted += w.counted;
-		} else out.push({ last: w.reset, used: w.used, counted: w.counted });
+		const run = out.at(-1);
+		if (run !== undefined && w.reset - run[run.length - 1].reset <= JITTER) run.push(w);
+		else out.push([w]);
 	}
 	return out;
 }
