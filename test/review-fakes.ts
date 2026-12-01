@@ -11,7 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
@@ -25,6 +25,12 @@ export const KIXEL = "https://kixel.example";
 
 /** The fake CLIs are shebang scripts found on a POSIX PATH, which Windows cannot run. */
 export const fakes = test.skipIf(process.platform === "win32");
+
+/** Leave only the fakes in `bin`, Git, and the locker on PATH, so no installed CLI answers in a removed fake's place. */
+export function narrowPath(bin: string): void {
+	const dir = (tool: string) => dirname(execFileSync("which", [tool], { encoding: "utf8" }).trim());
+	stubEnv("PATH", `${bin}:${dir("git")}:${dir(process.platform === "darwin" ? "lockf" : "flock")}`);
+}
 
 /** Whether the temporary directory matches names case-insensitively, as macOS's default volume does. */
 export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());

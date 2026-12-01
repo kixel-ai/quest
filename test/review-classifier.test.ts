@@ -7,7 +7,7 @@ import { REFERENCE_LINE } from "../packages/core/src/core";
 import { ReviewLimitError, UnansweredError, ask, classed, review } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
-import { type Call, at, fakes, git, quest, setup, write } from "./review-fakes";
+import { type Call, at, fakes, git, narrowPath, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, type FakePull, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -437,8 +437,8 @@ fakes(
 			expect(low.code, low.stderr).toBe(0);
 			expect(low.stdout).toContain("\nrisk low Only a constant changes.\n");
 			expect(low.stdout).toContain("\nclass constants\n");
-			// S low is level XS: Sol high runs locally and passes the head.
-			expect(reviewersOf(low.stdout)).toEqual(["reviewer codex gpt-6.2-sol high"]);
+			// S low is level XS: Grok high runs locally and passes the head.
+			expect(reviewersOf(low.stdout)).toEqual(["reviewer grok grok-4.7 high"]);
 			expect(low.stdout).toContain("\nnext done: no findings remain on this head\n");
 			const [call] = classifying(s.calls());
 			const schema = JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!);
@@ -457,7 +457,7 @@ fakes(
 					class: "constants",
 					classifier: { harness: "claude", effort: "low" },
 				},
-				rounds: [{ harness: "codex", model: "gpt-6.2-sol", effort: "high", seat: "pick", round: 1 }],
+				rounds: [{ harness: "grok", model: "grok-4.7", effort: "high", seat: "pick", round: 1 }],
 			});
 			expect(writes.posts[0]!.outcomes).toEqual([]);
 			// Named by its blob's first 12 characters, so the land gate can tell when the base's file changes.
@@ -524,6 +524,7 @@ fakes(
 			// Neon is installed to stand in. On a new head Codex runs until the failure stops it, so its seats fail with
 			// that same error.
 			rmSync(join(s.bin, "agy"));
+			narrowPath(s.bin);
 			write(s.repo, "src/lib.ts", "export const x = 5;\n");
 			git(s.repo, "commit", "-qam", "a constant for the outage");
 			stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));

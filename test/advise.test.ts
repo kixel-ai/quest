@@ -1,6 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
@@ -24,7 +23,7 @@ import { LEVELS } from "../packages/core/src/core";
 import { ADVICE as LADDER, explores } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
-import { type Setup, agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
+import { type Setup, agyFakes, fakes, git, narrowPath, quest, setup, write } from "./review-fakes";
 import { stubEnv } from "./stubs";
 
 const ADVICE: Advice = {
@@ -426,10 +425,8 @@ agyFakes("an interrupted call asks no other advisor", async () => {
 fakes("a missing or logged-out advisor passes the question on, each read-only", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	// Only the fakes, Git, and the locker are on PATH, so no installed agy answers in the fake's place.
 	rmSync(join(s.bin, "agy"));
-	const dir = (tool: string) => dirname(execFileSync("which", [tool], { encoding: "utf8" }).trim());
-	stubEnv("PATH", `${s.bin}:${dir("git")}:${dir(process.platform === "darwin" ? "lockf" : "flock")}`);
+	narrowPath(s.bin);
 	// With agy missing, Fable answers.
 	const fable = await asked(s);
 	expect(fable.advised.entry).toEqual(LADDER.M.models[1]);

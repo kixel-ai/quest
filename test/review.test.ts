@@ -21,6 +21,7 @@ import {
 	effortOf,
 	fakes,
 	git,
+	narrowPath,
 	quest,
 	setup,
 	write,
@@ -511,6 +512,7 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	rmSync(join(s.bin, "agy"));
 	const started = join(s.bin, "..", "claude-turn");
 	execFileSync("mkfifo", [started]);
+	narrowPath(s.bin);
 	stubEnv("FAKE_HANG_CLAUDE", started);
 	const queued: { harness: string; session: string }[] = [];
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
@@ -531,6 +533,7 @@ fakes("a seat cancelled by its sibling's usage limit still queues the session it
 	rmSync(join(s.bin, "agy"));
 	const opened = join(s.bin, "..", "codex-thread");
 	execFileSync("mkfifo", [opened]);
+	narrowPath(s.bin);
 	stubEnv("FAKE_HANG_CODEX", opened);
 	const queued: { harness: string; session: string }[] = [];
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
