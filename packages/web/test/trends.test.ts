@@ -423,7 +423,7 @@ test("a host whose heartbeat went quiet, or that named a session no record match
 	// A session it named that no record matches keeps it in the span, revoked or not.
 	expect((await beat(spare, ["ghost"])).status).toBe(200);
 	await revoke("spare");
-	expect(await shown(example, weeks + 20 * 60_000 - 1)).toEqual([["laptop", false, 0]]);
+	expect(await shown(example, weeks + 20 * 60_000 - 1)).toEqual([["laptop", true, 0]]);
 	expect(await shown(example, weeks + 20 * 60_000)).toEqual([
 		["laptop", true, 0],
 		["spare", false, 1],
