@@ -2,7 +2,7 @@
 
 ## Goal
 
-`quest usage`, its breakage report, and the session sender's roles count every PR's local review the way they did when `quest review` wrote the PR body's `## Review` record: each PR's risk tier, class, and classifier, each reviewer's rounds, findings, and outcomes, and which sessions classified or reviewed it.
+`quest usage`, its breakage report, and the session sender's roles count every PR's local review the way they did when `quest review` wrote the PR body's `## Review` record: each PR's risk tier and classifier, each reviewer's rounds, findings, and outcomes, and which sessions classified or reviewed it.
 A PR `quest review` posted to Kixel Quest has no body record, so today those columns are empty for it and its reviewer and classifier sessions fall back to the role their skill or parent gives, outside the sender, which pins the role `quest review` queued.
 
 ## Plan

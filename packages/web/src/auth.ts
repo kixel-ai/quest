@@ -305,7 +305,7 @@ export async function reread(
 	// account that owns one of `repositories` was confirmed since `after`, whatever another account's read did.
 	const { results: unconfirmed } = await env.DB.prepare(
 		`SELECT a.account_id FROM (SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
-			WHERE r.id IN (SELECT value FROM json_each(?1)) AND r.id > 0) a
+			WHERE r.id IN (SELECT value FROM json_each(?1))) a
 		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.account_id
 			AND m.checked_at > ?3)
 		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.account_id)`,

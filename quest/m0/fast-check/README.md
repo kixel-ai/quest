@@ -18,4 +18,4 @@ This epic's own work, once every child lands: run paired wall-time and CPU-secon
 
 ## Related
 
-- [Content-addressed task and test result cache](/quest/m0/task-cache.md) - shares passing task results across hosts
+- [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - shares passing task results across hosts

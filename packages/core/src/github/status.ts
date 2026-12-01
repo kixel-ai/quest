@@ -194,7 +194,6 @@ export async function pullRequestStatus(
 			tier: counted.attested.tier,
 			reason: null,
 			classified: null,
-			class: counted.attested.class,
 			state,
 		};
 	}

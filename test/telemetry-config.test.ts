@@ -25,6 +25,7 @@ const other = "http://localhost:8787";
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const command = [process.execPath, "--no-env-file", bin, "setup"];
 const configPath = (env: NodeJS.ProcessEnv) => join(dirname(tokensPath(env)), "config.json");
+const declinesPath = (env: NodeJS.ProcessEnv) => join(dirname(tokensPath(env)), "transcript-declines.json");
 
 function user() {
 	const home = tempDir();
@@ -86,7 +87,7 @@ test.skipIf(process.platform === "win32")(
 		expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: false } });
 		expect(loginFor(origin, env)).toMatchObject({ token: null, transcripts: false });
 		expect(tokenFor(origin, env)).toBeNull();
-		for (const path of [configPath(env), tokensPath(env)]) expect(statSync(path).mode & 0o777).toBe(0o600);
+		for (const path of [configPath(env), declinesPath(env)]) expect(statSync(path).mode & 0o777).toBe(0o600);
 		expect(statSync(dirname(configPath(env))).mode & 0o777).toBe(0o700);
 
 		expect(await terminalSetup(env, [], [])).not.toContain("[y/N]");
@@ -218,13 +219,13 @@ test("explicit transcript opt-out takes effect before the host-metrics prompt", 
 	expect(asked).toBe(true);
 });
 
-test("a sign-ins lock held from another host fails setup before any prompt", async () => {
+test("a foreign sign-ins lock stops setup before prompting and still allows an explicit decline", async () => {
 	const env = user();
 	saveLogin(origin, { token: "active", transcripts: true }, env);
 	const lock = `${tokensPath(env)}.lock`;
 	mkdirSync(lock);
 	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
-	for (const transcripts of [undefined, true, false]) {
+	for (const transcripts of [undefined, true]) {
 		let asked = false;
 		await expect(
 			setupTelemetry(
@@ -243,6 +244,8 @@ test("a sign-ins lock held from another host fails setup before any prompt", asy
 	}
 	expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: true });
 	expect(existsSync(configPath(env))).toBe(false);
+	await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 });
 
 test("malformed telemetry config fails and changing consent preserves other settings", () => {

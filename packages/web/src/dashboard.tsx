@@ -619,12 +619,12 @@ function Attention(props: { anomalies: Anomalies; dropped: number; now: number }
 						}
 					/>
 				)}
-				{a.classes.map((c) => (
+				{a.low.map((c) => (
 					<Alert
 						tone="warning"
 						title={
-							<a href={`${factoryOf(c.repository)}#classes`}>
-								{c.repository}'s {c.name} changes {c.first ? "broke" : "break more often"}
+							<a href={`${factoryOf(c.repository)}#low`}>
+								{c.repository}'s low changes under <code>{c.name}</code> {c.first ? "broke" : "break more often"}
 							</a>
 						}
 					>

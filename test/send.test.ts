@@ -283,7 +283,7 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 	];
 	const { deps, uploads, windows } = sender(env, 200, sessions);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, decisions: 0, refused: false },
 	]);
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	expect(uploads).toHaveLength(1);
@@ -395,7 +395,7 @@ test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-i
 	const refused = sender(env, 200, sessions, () => {}, [], ["acme/proj"], 403);
 	queue(stopped(root), env);
 	expect(await sendPass(refused.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
 	expect(refused.transcripts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
@@ -649,12 +649,15 @@ test("a fork's stops are named once its next attempt finds where they go, not wh
 	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
-test("an announced fork stop stays on the fork if upstream adopts Quest", async () => {
+test("a records pass routes an announced fork stop and a fresh upstream stop separately", async () => {
 	const env = home();
 	const root = checkout();
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
-	const sessions = ["s1", "s2"].map((id) => session(id, "main", { repositories: ["me/proj"] }));
-	const { deps, beats, uploads } = sender(env, 200, sessions, undefined, [], ["acme/proj", "me/proj"]);
+	const sessions = [
+		session("s1", "main", { repositories: ["me/proj"] }),
+		session("s2", "quest/m0/a", { repositories: ["me/proj", "acme/proj"] }),
+	];
+	const { deps, beats, uploads, windows } = sender(env, 200, sessions, undefined, [], ["acme/proj", "me/proj"]);
 	let adopted = false;
 	forkOfAcme(deps, () => adopted);
 	queue(stopped(root), env);
@@ -662,13 +665,42 @@ test("an announced fork stop stays on the fork if upstream adopts Quest", async 
 	expect(beats[0]?.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
 
 	adopted = true;
-	await sendPass(deps);
 	queue({ ...stopped(root), session: "s2" }, env);
 	await sendPass(deps);
-	expect(uploads.map(({ body }) => parseUpload(body).records.map((r) => r.repository))).toEqual([
-		["me/proj"],
-		["acme/proj"],
+	const batches = uploads.map(({ body }) => parseUpload(body).records);
+	expect(batches).toHaveLength(2);
+	expect(batches).toContainEqual([expect.objectContaining({ repository: "me/proj", session: "s1", pulls: [] })]);
+	expect(batches).toContainEqual([expect.objectContaining({ repository: "acme/proj", session: "s2", pulls: [7] })]);
+	expect(windows).toHaveLength(1);
+	expect(pending(env)).toEqual([]);
+});
+
+test("an announced fork stop uploads upstream when the fork is no longer served", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	const served = ["me/proj"];
+	const { deps, beats, uploads } = sender(
+		env,
+		200,
+		[session("s1", "main", { repositories: ["me/proj"] })],
+		undefined,
+		[],
+		served,
+	);
+	let adopted = false;
+	forkOfAcme(deps, () => adopted);
+	queue(stopped(root), env);
+	await heartbeat(deps);
+	expect(beats[0]?.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
+
+	adopted = true;
+	served.splice(0, 1, "acme/proj");
+	expect(await sendPass(deps)).toEqual([expect.objectContaining({ repository: "acme/proj", records: 1 })]);
+	expect(parseUpload(uploads[0]?.body).records).toEqual([
+		expect.objectContaining({ repository: "acme/proj", session: "s1" }),
 	]);
+	expect(pending(env)).toEqual([]);
 });
 
 test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
@@ -729,7 +761,7 @@ test("a token Kixel Quest refuses at GET /forge drops the queue and stops sendin
 			? new Response("", { status: 401 })
 			: fetch(input, init)) as typeof globalThis.fetch;
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, breakages: 0, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -784,7 +816,7 @@ test("a failed upload stays queued and is said once; a refused token stops sendi
 
 	const refusing = sender(env, 403, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -885,7 +917,7 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	queue({ ...stopped(root), session: "gone" }, env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
 	expect(pending(env)).toEqual([]);
@@ -987,7 +1019,7 @@ test("the sender retries on the next records pass, keeping the minute tick", asy
 	expect(log).toEqual([
 		expect.stringContaining("tried again in 15 minutes"),
 		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
-		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
+		`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
 });
@@ -1073,11 +1105,9 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
-test("the sender uses a fix's merge-time attribution, reading an older culprit", async () => {
+test("an upload names no breakage a merged fix's body holds, leaving them to Kixel Quest", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
-	const body =
-		"## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n";
 	const fix = {
 		...CULPRIT,
 		number: 8,
@@ -1086,56 +1116,13 @@ test("the sender uses a fix's merge-time attribution, reading an older culprit",
 		created_at: "2026-11-06T10:20:00Z",
 		updated_at: "2026-11-06T11:00:00Z",
 		closed_at: "2026-11-06T10:50:00Z",
-		body: body.replaceAll(/(?:#|pull\/)3/g, (match) => match.replace("3", "7")),
+		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by canary; incident deploy 42)\n",
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
-	const github = deps.github;
-	deps.github = () => {
-		const base = github();
-		return {
-			...base,
-			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-				if (new URL(String(input)).pathname !== "/graphql") return base.fetch(input, init);
-				return Response.json({
-					data: {
-						repository: {
-							p8: {
-								body: fix.body,
-								lastEditedAt: fix.updated_at,
-								userContentEdits: {
-									nodes: [
-										{ editedAt: fix.updated_at, diff: fix.body },
-										{ editedAt: fix.created_at, diff: body },
-									],
-									pageInfo: { hasNextPage: false, endCursor: null },
-								},
-							},
-						},
-					},
-				});
-			}) as typeof fetch,
-		};
-	};
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
-	expect(parseUpload(uploads[0]!.body).breakages).toEqual([
-		{
-			repository: "acme/proj",
-			culprit: {
-				number: 3,
-				merged: "2026-10-01T00:00:00.000Z",
-				tier: null,
-				size: "M",
-				writers: [{ harness: "Claude Code", model: "claude-opus-5-5", effort: "medium" }],
-				reviewers: [],
-			},
-			fix: 8,
-			incident: null,
-			found: "queue",
-			at: "2026-11-06T10:20:00.000Z",
-		},
-	]);
+	expect(parseUpload(uploads[0]!.body).breakages).toEqual([]);
 });
 
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {
@@ -1179,39 +1166,6 @@ test("an incident is posted at once, open until reported again with its culprit,
 	).rejects.toThrow("run `quest login`");
 });
 
-test("a fix that merges after its sessions were sent reaches the store with the next session", async () => {
-	const env = home();
-	const root = checkout();
-	queue(stopped(root), env);
-	const fix = (merged: boolean) => ({
-		...CULPRIT,
-		number: 8,
-		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
-		state: merged ? "closed" : "open",
-		merged_at: merged ? "2026-11-06T12:30:00Z" : null,
-		closed_at: merged ? "2026-11-06T12:30:00Z" : null,
-		created_at: "2026-11-06T10:20:00Z",
-		updated_at: merged ? "2026-11-06T12:30:00Z" : "2026-11-06T10:20:00Z",
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame\n",
-	});
-	const open = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix(false)]);
-	expect((await sendPass(open.deps))[0]).toMatchObject({ records: 1, breakages: 0 });
-	// The next session starts after the fix merged, so its own window alone would miss the fix.
-	writeFileSync(join(root, "later.jsonl"), `{"type":"user","timestamp":"2026-11-06T13:00:00Z"}\n`);
-	queue({ ...stopped(root), session: "s2", transcript: join(root, "later.jsonl") }, env);
-	const later = session("s2", "main", {
-		start: Date.parse("2026-11-06T13:00:00Z"),
-		end: Date.parse("2026-11-06T13:30:00Z"),
-		branches: [
-			{ name: "main", first: Date.parse("2026-11-06T13:00:00Z"), last: Date.parse("2026-11-06T13:30:00Z") },
-		],
-	});
-	const merged = sender(env, 200, [later], () => {}, [fix(true)]);
-	merged.clock.now = Date.parse("2026-11-06T14:00:00Z");
-	await sendPass(merged.deps);
-	expect(parseUpload(merged.uploads[0]!.body).breakages.map((b) => [b.culprit?.number, b.fix])).toEqual([[3, 8]]);
-});
-
 test("an incident reported from a subdirectory as `.`, as with no --root, finds its checkout", async () => {
 	const env = home();
 	const root = checkout();
@@ -1225,27 +1179,6 @@ test("an incident reported from a subdirectory as `.`, as with no --root, finds 
 	} finally {
 		process.chdir(before);
 	}
-});
-
-test("a merged fix naming an open incident sends one record under the incident, once however many name it", async () => {
-	const env = home();
-	queue(stopped(checkout()), env);
-	const fix = (number: number, updated: string) => ({
-		...CULPRIT,
-		number,
-		head: { ref: `fix/${number}`, repo: { full_name: "acme/proj" } },
-		merged_at: updated,
-		created_at: "2026-11-06T10:20:00Z",
-		updated_at: updated,
-		closed_at: updated,
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by canary; incident deploy 42)\n",
-	});
-	const pulls = [fix(9, "2026-11-06T10:55:00Z"), fix(8, "2026-11-06T10:50:00Z")];
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, pulls);
-	await sendPass(deps);
-	expect(parseUpload(uploads[0]!.body).breakages.map((b) => [b.culprit?.number, b.fix, b.incident, b.found])).toEqual(
-		[[3, 9, "deploy 42", "canary"]],
-	);
 });
 
 test("an incident's --at must be a date and time with a Z or offset, on a real calendar day", () => {
@@ -1802,7 +1735,7 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toHaveLength(1);
 	clock.now += 60_000;
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 1, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 1, refused: false },
 	]);
 	expect(uploads).toHaveLength(2);
 	expect(posts).toHaveLength(2);

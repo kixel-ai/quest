@@ -483,7 +483,7 @@ describe("PR records", () => {
 	const risk: Risk = {
 		tier: "medium",
 		reason,
-		classified: { tier: "medium", reason, by: { kind: "paths" }, class: null, riskFile: null, usage: [] },
+		classified: { tier: "medium", reason, by: { kind: "paths" }, riskFile: null, usage: [] },
 	};
 	const at = {
 		branch: round.branch,
@@ -806,7 +806,6 @@ describe("usage", () => {
 	const RISK = [
 		"- Risk: high, `It rewrites the wire format.`",
 		`- Classified: medium by Claude Code, claude-haiku-5-5, low effort, session \`${OWNED}\``,
-		"- Class: `tests`",
 	].join("\n");
 	const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
 	const pr = (number: number, branch: string, body: string, created: string, extra: object = {}) => ({
@@ -1130,6 +1129,34 @@ describe("usage", () => {
 			// A transferred repository: GitHub redirects its former name to the current one.
 			if (url.pathname === "/repos/old/proj") return json({ owner: { login: "Acme" }, name: "proj" });
 			if (url.pathname === "/repos/acme/proj/pulls") return json(pulls);
+			if (url.pathname === "/repos/acme/proj/contents/RISK.md")
+				return json({
+					content: Buffer.from("# Risk\n\n## Low\n\n- `test/` - only tests\n").toString("base64"),
+				});
+			const files = /^\/repos\/acme\/proj\/pulls\/(\d+)\/files$/.exec(url.pathname);
+			if (files) {
+				const number = Number(files[1]);
+				// GitHub lists at most 3000 files, so a list that long may be cut short.
+				if (number === 11) {
+					const page = Number(url.searchParams.get("page") ?? 1);
+					const next = new URL(url);
+					next.searchParams.set("page", String(page + 1));
+					return new Response(
+						JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ filename: `src/${page}/${i}.ts` }))),
+						{
+							headers: {
+								"content-type": "application/json",
+								...(page < 30 ? { link: `<${next}>; rel="next"` } : {}),
+							},
+						},
+					);
+				}
+				return json(
+					number === 10
+						? [{ filename: "test/new.test.ts", previous_filename: "test/old.test.ts" }]
+						: [{ filename: "src/a.ts" }],
+				);
+			}
 			if (url.pathname === "/repos/acme/proj/collaborators/writer/permission")
 				return json({ permission: "write" });
 			if (url.pathname === "/repos/acme/proj/collaborators/reader/permission")
@@ -1528,7 +1555,7 @@ describe("usage", () => {
 			"  review: Codex, openai/gpt-6.2-sol, medium effort, shadow; not in the latest run; rounds 1, findings 3 (high 3): fixed 2, refuted 1, open 0\n",
 		);
 		expect(text).toContain(
-			"#10 L high merged: PR 10 (quest/m0/a)\n  risk: high, It rewrites the wire format.; raised from medium by a reviewer; class tests\n",
+			"#10 L high merged: PR 10 (quest/m0/a)\n  risk: high, It rewrites the wire format.; raised from medium by a reviewer\n",
 		);
 		expect(text).toContain("#11 - - merged: PR 11 (fix/a)\n");
 		// #11 breaks down by culprit, #2 read from GitHub; #12 never merged, and #99 is no PR.
@@ -1559,10 +1586,18 @@ describe("usage", () => {
 		expect(text).toContain(
 			"By risk tier:\n   high  1 PRs, 1 merged, 1 raised by a reviewer, 0 overridden, 1 later fixed; waited on a person 0s\n   -     9 PRs, 3 merged, 0 raised by a reviewer, 0 overridden, 0 later fixed; waited on a person 0s",
 		);
-		// A class the classifier named, though the high tier keeps it from landing without a pick.
-		expect(report.classes).toEqual([{ class: "tests", pulls: 1, low: 0, merged: 1, culprits: 1, person: 0 }]);
+		// #10 changed only tests, which the base's ## Low list covers, though its high tier kept it from landing without
+		// a pick; #5 changed a path no low path names, and #11's list GitHub cut short.
+		expect(report.low).toEqual([
+			{ pattern: "quest/", merged: 0, low: 0, culprits: 0, person: 0 },
+			{ pattern: "test/", merged: 1, low: 0, culprits: 1, person: 0 },
+		]);
+		expect(report.unreadPaths).toEqual([11]);
 		expect(text).toContain(
-			"By automatic class:\n   tests  1 PRs, 0 low, 1 merged, 1 later fixed; waited on a person 0s",
+			"By low path, over merged PRs it covers:\n" +
+				"   quest/  0 merged, 0 low, 0 later fixed; waited on a person 0s\n" +
+				"   test/   1 merged, 0 low, 1 later fixed; waited on a person 0s\n" +
+				"  paths cut short, counted under none: #11\n",
 		);
 		expect(text).toContain("findings 2 (high 1, low 1): fixed 1, refuted 0, settled 1, open 0\n");
 		expect(text).toContain(
