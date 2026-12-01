@@ -2990,9 +2990,10 @@ sessions from the queue, unless the hook queued one again meanwhile. A 401 or
 403 drops them and sends Kixel Quest nothing more until `quest login` signs in
 again; a token a new sign-in replaced during the pass keeps them queued.
 Any other failure keeps them queued, and the next stop says so once. A failing
-repository backs off, waiting a minute and doubling up to six
-hours, and sits out the passes meanwhile, so it never widens the others'
-window. token-max missing is retried each pass.
+repository retries on the first records pass after its backoff, which starts
+at one minute and doubles up to six hours. If a scan fails, the groups that set
+its cutoff also sit out the next pass so the destination can scan a narrower
+window. The sender checks for a missing token-max again on the next pass.
 
 After a repository's records, and only while the person's transcript consent holds, the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`

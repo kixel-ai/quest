@@ -1553,9 +1553,11 @@ test("a failed scan leaves other destinations running and backs off the groups t
 	const { deps, clock, windows } = sender(env, 200, sessions, undefined, [], ["acme/proj", "acme/other"]);
 	const hosts = viaHosts(deps);
 	const list = deps.sessions;
+	let unreadable = true;
 	deps.sessions = (since) => {
 		const result = list(since);
-		if (since.getTime() === Date.parse("2026-11-06T10:00:00Z")) throw new Error("old checkout is unreadable");
+		if (unreadable && since.getTime() === Date.parse("2026-11-06T10:00:00Z"))
+			throw new Error("old checkout is unreadable");
 		return result;
 	};
 
@@ -1564,7 +1566,8 @@ test("a failed scan leaves other destinations running and backs off the groups t
 	);
 	expect(hosts.filter((host) => host.path === "/records").map((host) => host.host)).toEqual([URL_]);
 	expect(pending(env)).toHaveLength(2);
-	clock.now += RECORDS_INTERVAL;
+	// The remaining work in the first pass can outlast the failing group's one-minute timed wait.
+	clock.now += RECORDS_INTERVAL + 2 * deps.interval;
 	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
 		[`${OTHER}/records`, "acme/other"],
 	]);
@@ -1574,6 +1577,13 @@ test("a failed scan leaves other destinations running and backs off the groups t
 		"2026-11-06T10:30:00.000Z",
 	]);
 	expect(pending(env)).toHaveLength(1);
+
+	unreadable = false;
+	clock.now += RECORDS_INTERVAL;
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/proj"],
+	]);
+	expect(pending(env)).toEqual([]);
 });
 
 test("a Kixel Quest that refuses its token drops only its own records", async () => {

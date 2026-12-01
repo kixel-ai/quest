@@ -560,7 +560,7 @@ interface Prepared {
 	client: GitHub;
 	groups: Map<string, { repository: Repository; group: QueuedStop[] }>;
 	since: number;
-	failed(id: string, origin: string, error: unknown, delay?: number): void;
+	failed(id: string, origin: string, error: unknown, skipNextPass?: boolean): void;
 	refuseAll(status: number, repository: string, records: number): void;
 }
 
@@ -581,16 +581,19 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	// A group backing off sits the pass out, so it neither reruns token-max nor widens the others' window. Its stops
 	// are still named for the next heartbeat under the repository last found served for it, if that cannot change;
 	// a fork's wait for its next attempt, which finds where they go.
-	for (const id of [...groups.keys()])
-		if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) {
-			const served = readServed(deps.env, id);
-			if (served !== null) noteGroup(deps.env, url, groups.get(id)!, served);
-			groups.delete(id);
-		}
+	for (const [id, group] of groups) {
+		const backoff = readBackoff(deps.env, id);
+		if (backoff === null || (backoff.skipNextPass !== true && backoff.next <= deps.now())) continue;
+		if (backoff.skipNextPass === true)
+			writeBackoff(deps.env, id, { failures: backoff.failures, next: backoff.next });
+		const served = readServed(deps.env, id);
+		if (served !== null) noteGroup(deps.env, url, group, served);
+		groups.delete(id);
+	}
 	const client = new GitHub(deps.github());
-	const failed = (id: string, origin: string, error: unknown, delay = 0) => {
+	const failed = (id: string, origin: string, error: unknown, skipNextPass = false) => {
 		const message = `${origin} to ${url}: ${error instanceof Error ? error.message : String(error)}`;
-		failures.push({ message, deadline: backOff(deps, id, delay) });
+		failures.push({ message, deadline: backOff(deps, id, skipNextPass) });
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
@@ -664,8 +667,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 	} catch (error) {
 		// Let this destination's newer groups scan a narrower window on the next pass.
 		for (const [id, { group }] of groups)
-			if (group.some(({ pending }) => pending.start === since))
-				failed(id, group[0]!.pending.origin, error, RECORDS_INTERVAL);
+			if (group.some(({ pending }) => pending.start === since)) failed(id, group[0]!.pending.origin, error, true);
 		return;
 	}
 	if (sessions === null)
@@ -1119,6 +1121,8 @@ const MAX_BACKOFF = 6 * 3_600_000;
 interface Backoff {
 	failures: number;
 	next: number;
+	/** A scan failure sits out one pass even if that pass starts after the deadline. */
+	skipNextPass?: true;
 }
 
 const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "read", digest(id));
@@ -1155,19 +1159,23 @@ function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
 /**
  * Record another failure of group `id`, doubling its wait from one interval up to `MAX_BACKOFF`, so a rejection that
  * resending cannot fix, such as a store refusing a newer record, costs a pass a few times a day while its records
- * stay queued. A scan failure adds one records interval so the destination can use a narrower window on the next pass.
+ * stay queued. After a failed scan, the next pass can use a narrower window even if the timer already expired.
  * Returns the backoff deadline.
  */
-function backOff(deps: SendDependencies, id: string, delay: number): number {
+function backOff(deps: SendDependencies, id: string, skipNextPass: boolean): number {
 	const failures = (readBackoff(deps.env, id)?.failures ?? 0) + 1;
 	const wait = Math.min(deps.interval * 2 ** Math.min(failures - 1, 30), MAX_BACKOFF);
-	mkdirSync(join(stateDirectory(deps.env), "backoff"), { recursive: true, mode: 0o700 });
-	// Written whole, then renamed, as queue files are, so a crash mid-write leaves the old file or none.
-	const path = backoffPath(deps.env, id);
-	const next = deps.now() + delay + wait;
-	writeFileSync(`${path}.new`, JSON.stringify({ failures, next } satisfies Backoff));
-	renameSync(`${path}.new`, path);
+	const next = deps.now() + (skipNextPass ? RECORDS_INTERVAL : 0) + wait;
+	writeBackoff(deps.env, id, { failures, next, ...(skipNextPass && { skipNextPass: true }) });
 	return next;
+}
+
+function writeBackoff(env: NodeJS.ProcessEnv, id: string, backoff: Backoff): void {
+	mkdirSync(join(stateDirectory(env), "backoff"), { recursive: true, mode: 0o700 });
+	// Written whole, then renamed, as queue files are, so a crash mid-write leaves the old file or none.
+	const path = backoffPath(env, id);
+	writeFileSync(`${path}.new`, JSON.stringify(backoff));
+	renameSync(`${path}.new`, path);
 }
 
 function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
