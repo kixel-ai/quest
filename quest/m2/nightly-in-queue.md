@@ -13,7 +13,7 @@ Start once its requirements land, then measure before switching any repository:
 - Measure queue time with the cached full nightly against today's queue time, per repository, and record it in the enabling PR, as `quest context pr` asks.
 - Only tasks with valid cache hits skip. Tasks that cannot be cached, such as quest's own Windows suite (`nix = false`, an unpinned toolchain), run on every candidate, so include them in the measurement; a repository whose uncached platform tasks are too slow keeps them in a coalesced nightly.
 - Once the scheduled nightly retires, nightly-green and daily cuts read the queue's verdict on each landed commit instead of scheduled runs, so newer commits stay releasable.
-- A `release` candidate reuses a landed `main` commit's verdict only when the trees match. A backport produces a tree no `main` commit has, so the `release` queue runs the required nightly tasks on that candidate itself, through the same cache.
+- A `release` candidate reuses a landed `main` commit's verdict only when the trees match and that commit has a passing full-nightly verdict. Otherwise, such as a backport's tree that no `main` commit has, or a commit that landed before the queue recorded verdicts, the `release` queue runs the required nightly tasks on the candidate itself, through the same cache.
 
 ## Required
 
