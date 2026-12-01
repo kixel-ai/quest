@@ -634,10 +634,14 @@ export async function recordRounds(
 	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
 	// Another checkout's review of the diff during a Retry-After wait governs it, so this run's post would overturn it,
-	// and a PR that replaced this one during it needs its own.
+	// a PR that replaced this one during it needs its own, and a contributor's body edited during it needs a security
+	// pass that reads it.
 	let waited = false;
 	const superseded = async () => {
-		const moved = waited ? await replaced(root, reviewed.base.ref, reviewed.branch, pull, deps) : null;
+		const moved = waited
+			? ((await replaced(root, reviewed.base.ref, reviewed.branch, pull, deps)) ??
+				(await edited(pull, reviewed.body)))
+			: null;
 		waited = true;
 		return moved ?? ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
 	};
@@ -687,17 +691,13 @@ export async function resendRun(
 	baseRef: string,
 	branch: string,
 	unsent: Unsent,
+	body: string | undefined,
 	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
 ): Promise<
 	{ url: string; status?: Unattested | Superseded } | { queued: string; until?: number } | { refused: string }
 > {
 	const url = kixelUrl(deps.env);
 	const token = requireToken(url, deps.env);
-	// A send before Kixel Quest's Retry-After ends is refused again, and may still cost the sender's budget there.
-	if (unsent.until !== undefined && deps.now() < unsent.until)
-		return {
-			queued: `${url}/reviews asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
-		};
 	// The PR's base now, which a retarget may have changed since the run.
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
@@ -711,7 +711,9 @@ export async function resendRun(
 	let waited = false;
 	const superseded = async () => {
 		// A PR retargeted or replaced during the wait is for the next run to settle, as it does before any send.
-		const moved = waited ? await replaced(root, baseRef, branch, pull, deps) : null;
+		const moved = waited
+			? ((await replaced(root, baseRef, branch, pull, deps)) ?? (await edited(pull, body)))
+			: null;
 		if (moved !== null) throw new Error(`${moved}, so the saved run is kept for the next quest review`);
 		waited = true;
 		return failure === undefined ? null : newerReview(pull, run.head, unsent.mergeBase, failure);
@@ -752,6 +754,15 @@ async function replaced(
 	const now = await openPull(root, baseRef, branch, deps);
 	if (!("skipped" in now) && now.repository === pull.repository && now.number === pull.number) return null;
 	return `${branch}'s open PR is now ${"skipped" in now ? "none" : now.url}, not ${pull.url}`;
+}
+
+/** Why a contributor's PR body is no longer `body`, the one the run read, as after a Retry-After wait; null while it is. */
+async function edited(
+	pull: { url: string; body(): Promise<string> },
+	body: string | undefined,
+): Promise<string | null> {
+	if (body === undefined || (await pull.body()) === body) return null;
+	return `the contributor's PR body changed since this run read it, so ${pull.url} needs a review that reads it`;
 }
 
 /** A newer `quest review` status found while setting a pass, which stops the write; only {@link attestPass} catches it. */

@@ -2378,8 +2378,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						queue: (session) => started.push(session),
 						// A PR's own build posts nothing, so it leaves a saved run for a build that does.
 						...(!own && {
-							resend: (dir: string, base: string, branch: string, unsent: Unsent) =>
-								resendRun(dir, base, branch, unsent, { ...forgeDependencies(), ...github }),
+							resend: (
+								dir: string,
+								base: string,
+								branch: string,
+								unsent: Unsent,
+								body: string | undefined,
+							) => resendRun(dir, base, branch, unsent, body, { ...forgeDependencies(), ...github }),
 							open: (pull: PostedOn) => pullBase(pull, github),
 						}),
 					},

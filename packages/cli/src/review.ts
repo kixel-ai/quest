@@ -663,6 +663,8 @@ export interface ReviewDependencies {
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
+	/** The time now, in epoch milliseconds, checked against a saved run's `Retry-After`; `Date.now` without it. */
+	now?: () => number;
 	/** A PR's base branch while it is open, else null; without it, as in a build that posts nothing, a saved run waits. */
 	open?: (pull: PostedOn) => Promise<string | null>;
 	/**
@@ -675,6 +677,8 @@ export interface ReviewDependencies {
 		base: string,
 		branch: string,
 		unsent: Unsent,
+		/** The contributor's PR body this run read, which a send after a Retry-After wait re-reads; absent for a writer's PR. */
+		body: string | undefined,
 	) => Promise<Resent | { queued: string; until?: number } | { refused: string }>;
 }
 
@@ -766,6 +770,8 @@ export interface Reviewed {
 	pull?: PostedOn;
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
+	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
+	body?: string;
 	/**
 	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
 	 * posted on, fixed or refuted by a round; the maintainer's accepted ones, deferred on `at`, which the acceptance posts
@@ -3721,9 +3727,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = sessionBranch(root, options.branch, baseBranch);
 	const pull = (await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
-	// Read once, before any reviewer spends a round, and never for an acceptance, which runs none.
-	const contributor =
-		options.accept === undefined ? ((await deps.contributor?.(root, baseRef, branch)) ?? null) : null;
+	// Read once, before any reviewer spends a round. An acceptance runs none, but a saved run's resend compares it.
+	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
 	// The PR's own record names its size and implementers, so the author passes neither as a flag.
 	const needed = options.size === undefined || (options.exclude ?? []).length === 0;
 	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
@@ -3784,6 +3789,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 					`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${live}, so no reviewer ran; review it again with --base ${live}`,
 				);
 		}
+		// Kixel Quest's wait holds the run whatever happens to it next, so none is dropped before it ends, which would
+		// spend a round whose post Kixel Quest refuses again.
+		if (unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
+			throw new Error(
+				`the run saved for ${kept.head} is still not stored, so no reviewer ran: Kixel Quest asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
+			);
 		const run = unsent.upload.runs[0]!;
 		const ofRun = (session: Session) =>
 			run.rounds.some((round) => round.session === session.session && round.round === session.last.round);
@@ -3793,7 +3804,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		const sameBody = rest.sessions.filter(ofRun).every((session) => session.given.body === body);
 		if (pull === undefined || !samePull(pull, unsent.pull) || !sameBody) dropped();
 		else {
-			const sent = await deps.resend(root, baseRef, branch, unsent);
+			const sent = await deps.resend(root, baseRef, branch, unsent, contributor?.body);
 			if ("queued" in sent) {
 				// Kixel Quest's wait carries to the next run, which sends nothing before it passes.
 				if (sent.until !== undefined)
@@ -4110,6 +4121,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			sized: acceptSized,
 			...(pull && { pull }),
 			accepted: options.accept,
+			...(contributor && { body: contributor.body }),
 			outcomes,
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
@@ -4210,6 +4222,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	return {
 		...ran,
+		...(contributor && { body: contributor.body }),
 		outcomes: () => outcomes,
 		posted: (at, left) => store(at, left),
 		// The post carries the outcomes, so the branch keeps only those it left out.
