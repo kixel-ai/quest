@@ -18,4 +18,4 @@ Tests: an iterate routes to the writer Kixel Quest reports; a review run in the 
 
 ## Waiting
 
-- ClickHouse ingest rollout: [ClickHouse schema and views](/quest/m0/visibility/schema.md) exposes per-PR writer attribution (model, effort, arm, cohort) via the read-only query endpoint so `packages/cli` reads writers from `kixel.quest` without `/forge`.
+- ClickHouse ingest rollout: [the ingest server](/quest/m0/visibility/ingest.md) writes session records into `sessions`, whose `v_session_pulls` view gives per-PR writer attribution (model, effort, arm, cohort) through `quest query` so `packages/cli` reads writers from `kixel.quest` without `/forge`.

@@ -16,7 +16,3 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 - Verify totals (session count, total API spend, merged PR count, breakage count, review run count, benchmark series count) against the current production D1/DO numbers before cutover, and record the parity check in the PR.
 
 Tests: fixture tests replay sample R2 log objects (posts, closed PRs, runs, metrics archives, retired entries) into ClickHouse and assert exact row counts and idempotency on a second run.
-
-## Required
-
-- [ClickHouse schema and views](/quest/m0/visibility/schema.md) - target ClickHouse tables

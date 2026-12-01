@@ -20,4 +20,4 @@ Tests: a PR with a posted run and no body record reports its tier, reviewers, fi
 
 ## Waiting
 
-- ClickHouse ingest rollout: [ClickHouse schema and views](/quest/m0/visibility/schema.md) exposes a repository's posted review runs and outcomes via the read-only query endpoint (replacing the retired `/forge` proxy).
+- ClickHouse ingest rollout: [the ingest server](/quest/m0/visibility/ingest.md) writes a repository's posted review runs and outcomes into the `review_runs`, `review_rounds`, `review_findings`, and `finding_outcomes` tables that `quest query` reads (replacing the retired `/forge` proxy).

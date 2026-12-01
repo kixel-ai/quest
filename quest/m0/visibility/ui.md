@@ -31,5 +31,4 @@ Tests: HTTP/UI integration tests against seeded ClickHouse views verify every UI
 
 ## Required
 
-- [ClickHouse schema and views](/quest/m0/visibility/schema.md) - curated `v_*` views powering every page
 - [Push-first ingest server](/quest/m0/visibility/ingest.md) - Bun/Hono server hosting the UI

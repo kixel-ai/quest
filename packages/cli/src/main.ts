@@ -44,6 +44,8 @@ import {
 	TASK_TIERS,
 	type TaskTier,
 	gateBoundary,
+	QUERY_FORMATS,
+	type QueryFormat,
 } from "@kixel-ai/quest-core/core";
 import {
 	AgentInputError,
@@ -155,6 +157,7 @@ import { version } from "./version";
 import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
+import { DEFAULT_SERVER, QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -1836,6 +1839,38 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					else for (const line of usageLines(report)) print(line);
 				},
 			);
+		});
+
+	program
+		.command("query")
+		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
+		.description(
+			`Run one read-only SQL statement on the visibility server (${DEFAULT_SERVER}, or the origin ${SERVER_URL} names) ` +
+				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_milestones, ` +
+				"v_burndown, v_open_prs, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, v_session_pulls) " +
+				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
+				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
+				"instead. Pass - as the SQL to read it from stdin.",
+		)
+		.argument("[sql]", "The SQL statement, or - to read it from stdin")
+		.option("--schema", "Print the tables and views and their columns instead of running SQL")
+		.addOption(
+			new Option(
+				"--format <format>",
+				"Output format: tab-separated with a header row, JSON lines, or a Markdown table",
+			)
+				.choices(QUERY_FORMATS)
+				.default("tsv"),
+		)
+		.action((sql: string | undefined, options: { schema?: boolean; format: QueryFormat }) => {
+			if (options.schema === true && sql !== undefined)
+				throw new UsageError("give either SQL or --schema, not both");
+			if (options.schema !== true && sql === undefined)
+				throw new UsageError("give the SQL to run, - for stdin, or --schema");
+			const statement = options.schema === true ? SCHEMA_SQL : sql === "-" ? readFileSync(0, "utf8") : sql!;
+			settle(query(statement, options.format, { env: process.env, fetch: globalThis.fetch }), (output) => {
+				out.stdout(output.endsWith("\n") || output === "" ? output : `${output}\n`);
+			});
 		});
 
 	program
