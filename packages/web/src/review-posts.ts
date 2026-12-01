@@ -1,6 +1,6 @@
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
-import { ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
+import { ACCESS_AGE, ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
 import type { Api } from "./github";
 import { installationClient } from "./installation";
 import * as raw from "./raw";
@@ -23,8 +23,8 @@ export type Outcome =
 /**
  * Stores a review post sent with `authorization`, whole or not at all: a malformed run or outcome, a repository the
  * sender cannot read here, a round another person posted, or an outcome for a finding that is not the sender's
- * refuses all of it. Organization access admits the telemetry. Only the sender's current GitHub push access to each
- * repository makes its runs governing, and that answer is kept with the post.
+ * refuses all of it. Organization access admits the telemetry. Only the sender's GitHub push access to each repository,
+ * granted within `ACCESS_AGE`, makes its runs governing, and that answer is kept with the post.
  */
 export async function store(env: Env, authorization: string | undefined, body: string, now: number): Promise<Outcome> {
 	const membership: ReviewCheck = {};
@@ -134,16 +134,22 @@ async function retryForOwners(env: Env, names: string[], refused: ReviewMembersh
 	if (retryAfter !== null) throw new Unknown(retryAfter);
 }
 
-/** The review's target repositories where the uploader can push, read fresh from their installations. */
+/**
+ * The review's target repositories where the uploader can push. A grant read within {@link ACCESS_AGE} stands, as
+ * organization membership does: reading it on every governing upload spent the sender's hourly review budget, which
+ * all of one person's agents share. Anything short of a grant is read again each time.
+ */
 async function pushAccess(env: Env, sender: number, targets: RepositoryAccess[], now: number): Promise<number[]> {
-	if (targets.length === 0) return [];
+	const kept = await Promise.all(targets.map((target) => keptGrant(sender, target.id, now)));
+	const unread = targets.filter((_, i) => !kept[i]);
+	if (unread.length === 0) return targets.map((target) => target.id);
 	const login = await env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
 		.bind(sender)
 		.first<string>("login");
 	if (login === null) throw new Error("the review uploader has no GitHub login");
-	return charged(env, { asker: sender, review: true }, async () => {
+	const read = await charged(env, { asker: sender, review: true }, async () => {
 		const writers: number[] = [];
-		for (const target of targets) {
+		for (const target of unread) {
 			const api = await installationClient(env, target.installationId, now);
 			const first = await permission(api, target.id, login, sender);
 			if (first === "granted") {
@@ -164,6 +170,31 @@ async function pushAccess(env: Env, sender: number, targets: RepositoryAccess[],
 		}
 		return writers;
 	});
+	await Promise.all(read.map((id) => keepGrant(sender, id, now)));
+	return targets.filter((target, i) => kept[i] || read.includes(target.id)).map((target) => target.id);
+}
+
+/** Where this data center keeps `sender`'s push grant on a repository; kixel.quest is the Worker's only zone. */
+function grantAt(sender: number, repositoryId: number): string {
+	return `https://kixel.quest/.kept/push/v1/${sender}/${repositoryId}`;
+}
+
+/** Whether this data center holds `sender`'s push grant on the repository, read within {@link ACCESS_AGE}. */
+async function keptGrant(sender: number, repositoryId: number, now: number): Promise<boolean> {
+	const found = await caches.default.match(grantAt(sender, repositoryId));
+	if (!found) return false;
+	const { at } = await found.json<{ at?: unknown }>();
+	return typeof at === "number" && at > now - ACCESS_AGE && at <= now;
+}
+
+/** Keeps a grant {@link permission} just confirmed. Failing to keep one costs only the next upload a read. */
+async function keepGrant(sender: number, repositoryId: number, now: number): Promise<void> {
+	const kept = new Response(JSON.stringify({ at: now }), {
+		headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${ACCESS_AGE / 1000}` },
+	});
+	await caches.default
+		.put(grantAt(sender, repositoryId), kept)
+		.catch((error) => console.warn("Cannot keep a review uploader's push grant:", error));
 }
 
 /** A positive grant must identify the token's holder, since another user may have taken the old login. */
