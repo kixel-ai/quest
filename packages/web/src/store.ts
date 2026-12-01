@@ -1281,7 +1281,7 @@ function insert(storage: DurableObjectStorage, table: string, rows: Record<strin
 
 /**
  * The index, queue, and measurement tables whose rows D1 dropped with the repository's row, by its references; the
- * rest, the taps, heads, quest history, queue drops, own stretches, and the artifact completion markers, outlived it there, and outlive it here.
+ * rest, the taps, heads, quest history, queue drops, own stretches, and the artifact completion markers, outlived it there, and outlive it here. `merge_waits` is the retired intents' finished rows, which D1 dropped but are nowhere else once moved, so it outlives it too.
  */
 const CASCADED = [
 	"quests",
@@ -1292,7 +1292,6 @@ const CASCADED = [
 	"card_skips",
 	"card_answers",
 	"own_pulls",
-	"merge_waits",
 	"queues",
 	"queue_entries",
 	"queue_candidates",
