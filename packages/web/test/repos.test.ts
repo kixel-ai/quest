@@ -567,11 +567,13 @@ test("the sweep corrects what a missed webhook left stale, and costs only 304s w
 	]);
 });
 
-test("sweep requests that arrive while one runs coalesce into one more", async () => {
-	await installed();
-	await sweep();
-	const listing = "/repos/moq-dev/example/pulls?state=open&per_page=100";
-	// The first listing waits until the other requests arrive, as a sweep that outlasts the cron's interval does.
+const LISTING = "/repos/moq-dev/example/pulls?state=open&per_page=100";
+
+/**
+ * Holds the next listing of the repository's open pull requests until `release`, as a sweep that outlasts the cron's
+ * interval; `listed` resolves once it is reached.
+ */
+function holdListing(): { listed: Promise<void>; release: () => void } {
 	let reached!: () => void;
 	const listed = new Promise<void>((resolve) => {
 		reached = resolve;
@@ -584,23 +586,62 @@ test("sweep requests that arrive while one runs coalesce into one more", async (
 	const fetch = github.fetch.bind(github);
 	vi.spyOn(github, "fetch").mockImplementation(async (input, init) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
-		if (holding && `${url.pathname}${url.search}` === listing) {
+		if (holding && `${url.pathname}${url.search}` === LISTING) {
 			holding = false;
 			reached();
 			await held;
 		}
 		return fetch(input, init);
 	});
-	github.log.length = 0;
-	const requests = [object().sweep(Date.now())];
+	return { listed, release };
+}
+
+/** Starts a sweep of the repository, returning its end once it reaches the held listing. */
+async function sweeping(listed: Promise<void>): Promise<{ ran: Promise<unknown> }> {
+	const request = object().sweep(Date.now());
 	// Once asked: a sweep the request runs itself reaches the listing without the alarm.
-	const ran = Promise.race([listed, requests[0]]).then(() => drain(REPO));
+	const ran = Promise.race([listed, request]).then(() => drain(REPO));
 	await listed;
-	for (let i = 0; i < 5; i++) requests.push(object().sweep(Date.now()));
+	return { ran: Promise.all([request, ran]) };
+}
+
+test("sweep requests that arrive while one runs coalesce into one more", async () => {
+	await installed();
+	await sweep();
+	const { listed, release } = holdListing();
+	github.log.length = 0;
+	const { ran } = await sweeping(listed);
+	const requests = Array.from({ length: 5 }, () => object().sweep(Date.now()));
 	release();
 	await Promise.all([...requests, ran]);
 	await drain(REPO);
-	expect(github.log.filter((r) => r.path === listing)).toHaveLength(2);
+	expect(github.log.filter((r) => r.path === LISTING)).toHaveLength(2);
+});
+
+test("a removal while a sweep runs ends, and the sweep after it finds no repository", async () => {
+	await installed();
+	await sweep();
+	const { listed, release } = holdListing();
+	const { ran } = await sweeping(listed);
+	const removal = object().remove(REPO, INSTALLATION);
+	release();
+	await Promise.all([removal, ran]);
+	expect(await rows("repositories")).toBe(0);
+});
+
+test("tracking a repository already tracked as it is never waits behind its sweep", async () => {
+	await installed();
+	await sweep();
+	const { listed, release } = holdListing();
+	const { ran } = await sweeping(listed);
+	const info = { id: REPO, installationId: INSTALLATION, owner: "moq-dev", name: "example", defaultBranch: "main" };
+	// Answered while the sweep still holds the listing: a wait behind it would never end before `release`.
+	await object().track({ ...info, private: true });
+	// A change still takes its turn.
+	const rename = object().track({ ...info, name: "renamed", private: true });
+	release();
+	await Promise.all([rename, ran]);
+	expect(await env.DB.prepare("SELECT name FROM repositories WHERE id = ?").bind(REPO).first("name")).toBe("renamed");
 });
 
 /** The pull request's `quest status` facts as the index holds them, parsed. */

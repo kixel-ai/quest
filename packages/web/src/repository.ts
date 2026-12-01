@@ -876,7 +876,10 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/** Starts indexing the repository, or records its new name, default branch, or visibility. */
-	track(info: Info): Promise<void> {
+	async track(info: Info): Promise<void> {
+		// The cron tracks every repository before it requests their sweeps, so one already tracked as `info` says returns
+		// without waiting behind an operation under way, as a sweep, which would hold the cron for every other.
+		if (await this.#tracked(info)) return;
 		const track = async () => {
 			const old = await this.ctx.storage.get<Info>("info");
 			const before = await viewers(this.env, info.id);
@@ -945,6 +948,31 @@ export class Repository extends DurableObject<Env> {
 		};
 		// Tracking does not read the views and may clear them.
 		return this.#serial(track, "action", false);
+	}
+
+	/** Whether tracking `info` would change nothing: this object and D1's rows already hold it, its slug assigned. */
+	async #tracked(info: Info): Promise<boolean> {
+		const old = await this.ctx.storage.get<Info>("info");
+		if (
+			old?.id !== info.id ||
+			old.installationId !== info.installationId ||
+			old.owner !== info.owner ||
+			old.name !== info.name ||
+			old.defaultBranch !== info.defaultBranch ||
+			old.private !== info.private
+		)
+			return false;
+		// What each statement of the tracking batch checks, so it would write nothing.
+		const row = await this.env.DB.prepare(
+			`SELECT 1 AS yes FROM repositories r WHERE r.id = ?1 AND r.installation_id = ?2 AND r.owner = ?3 AND r.name = ?4
+			AND r.default_branch = ?5 AND r.private = ?6 AND r.slug IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = r.slug AND c.repository_id <> ?1)
+			AND EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.repository_id = ?1 AND c.assigned = 1)
+			AND NOT EXISTS (SELECT 1 FROM repository_slug_blocks b WHERE b.repository_id = ?1)`,
+		)
+			.bind(info.id, info.installationId, info.owner, info.name, info.defaultBranch, info.private ? 1 : 0)
+			.first<number>("yes");
+		return row === 1;
 	}
 
 	/**
@@ -1225,8 +1253,9 @@ export class Repository extends DurableObject<Env> {
 					removed = resolve;
 				});
 				try {
-					// The index's task, what follows a batch of run reads, and the workflow series wait for this op.
-					const queued = new Set<Task>(["index", "ran", "workflow"]);
+					// The index's task, what follows a batch of run reads, the workflow series, and the sweep's next op wait for
+					// this op, so waiting for them would deadlock.
+					const queued = new Set<Task>(["index", "ran", "workflow", "sweep"]);
 					await Promise.allSettled([...this.#running].filter(([task]) => !queued.has(task)).map(([, run]) => run.done));
 					await this.#drop(id, installationId);
 				} finally {
@@ -1969,12 +1998,12 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Runs `task`, whose time came. Before the views here are first derived, each waits out the sweep's first backfill of
-	 * the post index, keeping its time a little later, rather than reading the whole posts log; the sweep derives them
-	 * once the backfill settles or fails.
+	 * Runs `task`, whose time came. Before the views here are first derived, each but the sweep waits out the sweep's
+	 * first backfill of the post index, keeping its time a little later, rather than reading the whole posts log; the
+	 * sweep, which the cron requests once its attempt at the index settles, derives them.
 	 */
 	async #run(task: Task): Promise<void> {
-		if (!(await this.ctx.storage.get<boolean>(DERIVED)) && (await postIndexBackfilling(this.env)))
+		if (task !== "sweep" && !(await this.ctx.storage.get<boolean>(DERIVED)) && (await postIndexBackfilling(this.env)))
 			return this.#schedule(task, Date.now() + BURST, true);
 		switch (task) {
 			case "index":
