@@ -134,8 +134,10 @@ jobs:
           mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
           mbx-write: ${{ inputs.mbx-write }}
       # Nix doesn't run on Windows, so both build quest with the Bun its package.json pins.
+      # Not cached: arm64 runners draw a C: or D: workspace, and an entry saved from the other drive restores bun.exe where setup-bun doesn't look.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
+          no-cache: true
           bun-version-file: quest/package.json
       - name: Build quest
         working-directory: quest
