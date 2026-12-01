@@ -11,6 +11,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { UNKEPT } from "../src/rederive";
 import { commit, type Deployment, LISTED, live, next, settled, type Version } from "./rollout";
 import { extract, skew, WORKER_PATH } from "./skew";
 import { wrangler } from "./wrangler";
@@ -250,6 +251,30 @@ async function skews(old: string, now: string): Promise<boolean> {
 	return problems.length > 0;
 }
 
+/**
+ * Fails while any repository's object that finished deriving the posts log still holds a review run in part, as each
+ * records in D1's `posts_derived` (src/rederive.ts). Objects rebuild on their first read after a deploy, so this sees
+ * the rebuilds that finished since an earlier one.
+ */
+function keptWhole(worker: string, bin: string): void {
+	const command = ["d1", "execute", "DB", "--remote", "--json", "--config", configPath, "--command", UNKEPT];
+	console.error(`$ wrangler ${command.slice(0, -1).join(" ")} <UNKEPT>`);
+	const done = spawnSync("node", [bin, ...command], {
+		cwd: worker,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "inherit"],
+	});
+	if (done.error) throw done.error;
+	if (done.status !== 0) throw new Error(`reading posts_derived failed with ${done.status}`);
+	const [answer] = JSON.parse(done.stdout) as { results?: unknown[] }[];
+	if (answer?.results === undefined) throw new Error(`wrangler answered no results: ${done.stdout.slice(0, 200)}`);
+	if (answer.results.length > 0)
+		throw new Error(
+			`repositories hold review runs in part after deriving the posts log: ${JSON.stringify(answer.results)}`,
+		);
+	console.log("every repository that derived the posts log holds its review runs whole");
+}
+
 /** Migrates, uploads and deploys commit `c`, tagged with it, and smoke-checks production, as its own tree does. */
 function deploy(c: string): void {
 	// A tag holds at most 25 characters, so the commit's first 12, which `production` resolves back.
@@ -277,6 +302,8 @@ function deploy(c: string): void {
 		if (uploaded.error) throw uploaded.error;
 		if (uploaded.status !== 0) throw new Error(`wrangler deploy of ${c} failed with ${uploaded.status}`);
 		run(worker, "bun", "scripts/smoke.ts", ".wrangler/deploy.ndjson", ORIGIN);
+		// An older commit's tree may predate the table it reads.
+		if (c === target) keptWhole(worker, bin);
 	} finally {
 		rmSync(deployConfig, { force: true });
 		if (c !== target) git("worktree", "remove", "--force", dir);

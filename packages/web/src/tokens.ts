@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { ACCESS_RETRY, type App, lapse, loadApp, type SignedIn } from "./auth";
+import { ACCESS_RETRY, type App, expire, lapse, loadApp, type SignedIn } from "./auth";
 import { seal, sha256, unseal } from "./crypto";
 import * as github from "./github";
 import { notify } from "./live";
@@ -89,30 +89,54 @@ export class Tokens extends DurableObject<Env> {
 	}
 
 	/**
-	 * Reads the person's membership, as {@link readable} does, unless a read since `after` already did. A failed read is
-	 * recorded, never thrown: the membership last read stands until it lapses.
+	 * Reads the person's membership, as {@link readable} does, in each of `accounts`, or of every installed account, that
+	 * has not answered since `after` and is not backing off a failed read. A failed read is recorded, never thrown: the
+	 * membership last read stands until it lapses.
 	 */
-	fresh(githubId: number, after: number, now: number): Promise<void> {
+	fresh(githubId: number, after: number, now: number, accounts?: readonly number[]): Promise<void> {
 		return this.#serial(async () => {
-			await this.#fresh(githubId, after, now);
+			await this.#fresh(githubId, after, now, accounts);
 		});
 	}
 
-	/** Charges a review uploader for the refresh, returning any quota delays to that upload. */
-	reviewMembership(githubId: number, after: number, now: number): Promise<ReviewMembership | null> {
-		return this.#serial(() => this.#fresh(githubId, after, now, true));
+	/** Charges a review uploader for the refresh, as {@link fresh} reads, returning any quota delays to that upload. */
+	reviewMembership(
+		githubId: number,
+		after: number,
+		now: number,
+		accounts?: readonly number[],
+	): Promise<ReviewMembership | null> {
+		return this.#serial(() => this.#fresh(githubId, after, now, accounts, true));
 	}
 
-	async #fresh(githubId: number, after: number, now: number, review?: true): Promise<ReviewMembership | null> {
+	async #fresh(
+		githubId: number,
+		after: number,
+		now: number,
+		accounts: readonly number[] | undefined,
+		review?: true,
+	): Promise<ReviewMembership | null> {
 		// Requests that found it stale together queue here; the first one's read serves the rest.
-		const state = await this.env.DB.prepare("SELECT members_at, members_retry_at FROM people WHERE github_id = ?")
-			.bind(githubId)
-			.first<{ members_at: number | null; members_retry_at: number | null }>();
-		if (state?.members_at != null && state.members_at > after) return null;
-		// A failed read is not asked again until its retry, whoever asks meanwhile.
-		if (state?.members_retry_at != null && state.members_retry_at > now) return null;
+		const state = await this.env.DB.prepare(
+			`SELECT p.members_at,
+				(SELECT json_group_array(a.github_id) FROM accounts a
+				WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
+					AND (?4 IS NULL OR a.github_id IN (SELECT value FROM json_each(?4)))
+					AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?1 AND r.account_id = a.github_id
+						AND ((r.read_at > ?2 AND r.retry_at IS NULL) OR r.retry_at > ?3))) AS due,
+				EXISTS (SELECT 1 FROM accounts a JOIN installations i ON i.account_id = a.github_id) AS installed
+			FROM people p WHERE p.github_id = ?1`,
+		)
+			.bind(githubId, after, now, accounts === undefined ? null : JSON.stringify(accounts))
+			.first<{ members_at: number | null; due: string; installed: number }>();
+		if (state === null) return null;
+		if (accounts === undefined && state.members_at !== null && state.members_at > after) return null;
+		const due = JSON.parse(state.due) as number[];
+		// A failed account is not asked again until its retry, whoever asks meanwhile. With none installed, a whole read
+		// asks GitHub nothing but still makes the membership current.
+		if (due.length === 0 && (accounts !== undefined || state.installed)) return null;
 		try {
-			return await this.#members(githubId, now, review);
+			return await this.#members(githubId, now, review, due);
 		} catch (err) {
 			console.error("reading membership failed:", err);
 			return null;
@@ -130,7 +154,8 @@ export class Tokens extends DurableObject<Env> {
 		});
 	}
 
-	async #members(githubId: number, now: number, review?: true): Promise<ReviewMembership> {
+	/** Reads the person's membership in `only`, or in every installed account, and records it. */
+	async #members(githubId: number, now: number, review?: true, only?: readonly number[]): Promise<ReviewMembership> {
 		const held = () =>
 			this.env.DB.prepare(
 				"SELECT json_group_array(json_array(account_id, role)) AS held FROM org_memberships WHERE github_id = ?",
@@ -138,34 +163,32 @@ export class Tokens extends DurableObject<Env> {
 				.bind(githubId)
 				.first<string>("held");
 		const before = await held();
-		let refreshed: ReviewMembership;
+		let read: members.Read;
 		try {
 			const person = await this.env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
 				.bind(githubId)
 				.first<{ login: string }>();
 			if (!person) throw new Error(`person ${githubId} never signed in`);
-			const read = await members.lookup(this.env, { id: githubId, ...person }, now, review);
-			// Store the answers the uploader's budget could still pay for without starting an ordinary read's backoff.
-			const refused = read.failed.flatMap(({ accountId, error }) =>
-				error instanceof Refused ? [{ accountId, retryAfter: error.retryAfter }] : [],
-			);
-			const retryAt = refused.length === 0 ? now + ACCESS_RETRY : null;
+			read = await members.lookup(this.env, { id: githubId, ...person }, now, review, only);
 			await this.env.DB.batch([
-				...members.record(this.env, githubId, read, now, retryAt),
-				...(read.failed.length > 0 ? lapse(this.env, githubId, now, retryAt !== null) : []),
+				...members.record(this.env, githubId, read, now, now + ACCESS_RETRY),
+				...(read.failed.length > 0 ? [expire(this.env, githubId, now)] : []),
 			]);
-			if (read.failed.length > 0 && retryAt !== null)
-				throw new AggregateError(
-					read.failed.map((f) => f.error),
-					`GitHub could not say about ${read.failed.length} allowed account(s)`,
-				);
-			refreshed = { answered: read.answered, refused };
 		} catch (err) {
-			await this.env.DB.batch(lapse(this.env, githubId, now));
+			await this.env.DB.batch(lapse(this.env, githubId, now, only));
 			throw err;
 		}
+		// The uploader's budget refused these, which starts no backoff: the upload is told when to retry instead.
+		const refused = read.failed.flatMap(({ accountId, error }) =>
+			error instanceof Refused ? [{ accountId, retryAfter: error.retryAfter }] : [],
+		);
 		if ((await held()) !== before) await notify(this.env, [githubId]);
-		return refreshed;
+		if (read.failed.length > 0 && refused.length === 0)
+			throw new AggregateError(
+				read.failed.map((f) => f.error),
+				`GitHub could not say about ${read.failed.length} allowed account(s)`,
+			);
+		return { answered: read.answered, refused };
 	}
 
 	/** The person's token, renewed when it is about to expire; never one being revoked, unless `revoked`. */

@@ -1,16 +1,7 @@
-import {
-	applyD1Migrations,
-	createExecutionContext,
-	createScheduledController,
-	env,
-	runInDurableObject,
-	SELF,
-	waitOnExecutionContext,
-} from "cloudflare:test";
+import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
 import { REVIEW_MARK } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
-import worker from "../src/index";
 import { FULL, notify, PAGES, readersOf } from "../src/live";
 import { Browser, main, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -71,12 +62,6 @@ async function settle(): Promise<void> {
 /** Moves the clock past when everyone's access was last read, so each person's next request reads it again. */
 function later(): void {
 	vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 1);
-}
-
-async function _sweep(): Promise<void> {
-	const ctx = createExecutionContext();
-	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
-	await waitOnExecutionContext(ctx);
 }
 
 function repository(id: number) {
@@ -301,7 +286,9 @@ test("pages read each repository's index from its object, and one that fails fai
 	// Its Repository filter still switches straight to the other, named without reading it, so it shows no count.
 	expect(scoped).toMatch(/href="\/inbox\?[^"]*repo=kixel-ai%2Fother"[^>]*><span[^>]*>kixel-ai\/other<\/span><\/a>/);
 	expect((await alice.post("/inbox/recommended", { take: `${EXAMPLE}:999999:Yes` })).status).toBe(302);
-	expect(await alice.page("/tokens")).toContain('title="Could not be counted"');
+	expect(scoped).toContain('title="Could not be counted"');
+	// An account page counts nothing.
+	expect(await alice.page("/tokens")).not.toMatch(/Inbox<span/);
 	// The same pages without it, for a person who cannot read it, still answer.
 	const bob = await signIn("bob");
 	expect((await bob.fetch("/")).status).toBe(200);

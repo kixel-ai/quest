@@ -16,6 +16,7 @@ import worker from "../src/index";
 import { installationClient } from "../src/installation";
 import * as raw from "../src/raw";
 import * as records from "../src/records";
+import { DERIVATION } from "../src/rederive.gen";
 import { RETRY } from "../src/repository";
 import {
 	type BreakageRecord,
@@ -41,7 +42,7 @@ import {
 	viewRows,
 	viewsOf,
 } from "./raw";
-import { alarm, drainAll, reread, setDefaultBranch } from "./runs";
+import { alarm, drain, drainAll, reread, setDefaultBranch } from "./runs";
 
 const EXAMPLE = 100;
 /** The repository's index, in its object. */
@@ -364,6 +365,28 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 		expect(await res.json()).toEqual({ error: `malformed session record: ${error}` });
 	}
 	expect(await sql("SELECT session FROM session_records WHERE session = 's3'")).toEqual([]);
+});
+
+test("a rebuild reads a stored routing from before cohorts as having none, keeping its arm", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const picked = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+	const armed = { size: "M" as const, picked, arm: "A" as const, cohort: "m-writer-effort", passed: [] };
+	const unarmed = { ...armed, arm: null, cohort: null };
+	const upload = { records: [session("s1", { routing: armed }), session("s2", { routing: unarmed })], breakages: [] };
+	expect((await send(token, upload)).status).toBe(200);
+	// As a Worker from before cohorts were sent kept it in the posts log.
+	for (const [key, text] of await stored("log/posts/")) {
+		const entry = JSON.parse(text);
+		if (entry.kind !== "records") continue;
+		const body = JSON.parse(entry.body);
+		for (const r of body.records) delete r.routing.cohort;
+		await env.RAW.put(key, JSON.stringify({ ...entry, body: JSON.stringify(body) }));
+	}
+	// The deploy of a changed derivation: the next read rebuilds the views from the whole log.
+	await runInDurableObject(object(EXAMPLE), (_, state) => state.storage.put("raw:derived", true));
+	const rows = await sql<{ record: string }>("SELECT record FROM session_records ORDER BY session");
+	expect(rows.map((r) => JSON.parse(r.record).routing)).toEqual([{ ...armed, cohort: null }, unarmed]);
+	expect(await sql("SELECT error FROM posts_derived WHERE repository_id = ?", EXAMPLE)).toEqual([{ error: null }]);
 });
 
 test("an upload accepts the shared auditing role alongside other session roles", async () => {
@@ -2598,17 +2621,36 @@ test("a newly tracked repository's alarm tasks leave initialization to the index
 	const read = vi.spyOn(env.RAW, "get");
 	await alarm(id);
 	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
-	const derived = () => runInDurableObject(object(id), (_, state) => state.storage.get<boolean>("raw:derived"));
+	const derived = () => runInDurableObject(object(id), (_, state) => state.storage.get<string>("raw:derived"));
 	expect(await derived()).toBeUndefined();
 	expect(await tasks()).toEqual(expect.arrayContaining(["due:index", "due:ran"]));
 	await records.indexPosts(env);
 	read.mockClear();
 	await alarm(id);
 	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
-	expect(await derived()).toBe(true);
+	expect(await derived()).toBe(DERIVATION);
 	expect(await tasks()).not.toContain("due:ran");
 	await records.replayPosts(env);
 	await object(EXAMPLE).replayPosts();
+});
+
+test("a sweep requested during the index backfill derives a newly tracked repository's views", async () => {
+	const id = 102;
+	await github.createRepo(id, "moq-dev", "new", TREE);
+	github.installations.get(INSTALLATION)?.repositories.add(id);
+	await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES ('indexed/posts', 'log/posts/')").run();
+	await object(id).track({
+		id,
+		installationId: INSTALLATION,
+		owner: "moq-dev",
+		name: "new",
+		defaultBranch: "main",
+		private: false,
+	});
+	await object(id).sweep(Date.now());
+	await drain(id);
+	expect(await runInDurableObject(object(id), (_, state) => state.storage.get<string>("raw:derived"))).toBe(DERIVATION);
+	await records.indexPosts(env);
 });
 
 test.each([

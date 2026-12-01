@@ -19,7 +19,7 @@ import { FakeGitHub, type FakePull } from "./fake-github";
 import { issue } from "./issue";
 import { behindTheLog, emptyTables, expectRebuilt, resetRaw, viewsOf } from "./raw";
 import { attest } from "./review";
-import { drainQueues, passQueues, alarm as read } from "./runs";
+import { drainQueues, passQueues, alarm as read, swept } from "./runs";
 
 const REPO = 600;
 /** The repository's index, in its object. */
@@ -64,7 +64,7 @@ async function settle(): Promise<void> {
 
 /** The repository's sweep, whose backstop pokes the queues the webhooks may have missed. */
 async function sweepQueues(): Promise<void> {
-	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).sweep(Date.now());
+	await swept(REPO);
 }
 
 function repo() {
@@ -412,7 +412,7 @@ test("Merge picks the head on the card as the person, and the queue takes it", a
 	await viewsOf(REPO).prepare("UPDATE closed_pulls SET tapped_by = NULL").run();
 	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
 	await runInDurableObject(object, (_, state) => state.storage.delete("statuses"));
-	await object.sweep(Date.now());
+	await swept(REPO);
 	expect(await closed()).toEqual({ tapped_by: 1, merged_class: null });
 });
 
@@ -1631,6 +1631,22 @@ test("the factory page flags a low path whose culprits rose, and a tap returns i
 	expect(repo().branches.get(branch)).toBe(repo().commit);
 	await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("admin").run();
 
+	// A page loaded this minute kept its report, which still offers the tap; the tap drops it, so the page it returns to
+	// links the pull request instead. The Cache API is off in tests, so one that holds what it is given stands in.
+	const kept = new Map<string, string>();
+	const keeping: Promise<void>[] = [];
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: (key: string, res: Response) => {
+			const put = (async () => void kept.set(key, await res.text()))();
+			keeping.push(put);
+			return put;
+		},
+		delete: async (key: string) => kept.delete(key),
+	} as unknown as Cache);
+	expect(await factory()).toContain("Return it to a tap?");
+	await Promise.all(keeping);
+	expect([...kept.keys()].some((k) => k.includes("/report/"))).toBe(true);
 	expect((await alice.post("/factory/low", form)).status).toBe(302);
 	const opened = [...repo().pulls.values()].filter((p) => p.head.startsWith("risk/return-docs-"));
 	expect(opened).toMatchObject([{ user: "alice", title: "risk: return `docs/` to a tap", state: "open" }]);
@@ -2113,7 +2129,7 @@ describe("posted review rounds", () => {
 		});
 		expect(response.status).toBe(503);
 		expect(response.headers.get("Retry-After")).toBeTruthy();
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 		legacy.mockRestore();
 		await review(runs);
 		expect(await cards()).toEqual({ 1: head });
@@ -2135,7 +2151,7 @@ describe("posted review rounds", () => {
 		expect(response.status).toBe(503);
 		expect(response.headers.get("Retry-After")).toBeTruthy();
 		expect(github.listings.get("alice")).toBe(listings);
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 		refresh.mockRestore();
 		await review(runs);
 		expect(await cards()).toEqual({ 1: head });
@@ -2210,7 +2226,7 @@ describe("posted review rounds", () => {
 			expect(response.status).toBe(503);
 			expect(Number(response.headers.get("Retry-After"))).toBe((hour + 1) * 3600 - Math.floor(now / 1000));
 			expect(github.listings.get("alice")).toBe(listings);
-			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+			expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 			expect(await auth.reread(env, 1, now - 1, now)).toBe(true);
 			expect(github.listings.get("alice")).toBe((listings ?? 0) + 1);
 		},
@@ -2320,7 +2336,7 @@ describe("posted review rounds", () => {
 		await records.derived(env, [REPO]);
 		await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
 		await settle();
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(1);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(1);
 		expect(await cards()).toEqual({});
 
 		vi.setSystemTime(Date.now() + 60_000);
@@ -2352,7 +2368,7 @@ describe("posted review rounds", () => {
 			});
 			expect(unavailable.status).toBe(503);
 			expect(unavailable.headers.get("Retry-After")).toBeTruthy();
-			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+			expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 			expect(await env.DB.prepare("SELECT login FROM people WHERE github_id = 1").first("login")).toBe("alice");
 			await review(runs);
 			expect(await cards()).toEqual({ 1: head });
@@ -2375,7 +2391,7 @@ describe("posted review rounds", () => {
 			rounds: [seat({ round: 2, findings: [finding] })],
 		});
 		await review([run]);
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(2);
 		expect(await cards()).toEqual({ 1: head });
 
 		repo().writers = new Set(["alice"]);
@@ -2390,7 +2406,7 @@ describe("posted review rounds", () => {
 		});
 		expect(unavailable.status).toBe(503);
 		expect(unavailable.headers.get("Retry-After")).toBeTruthy();
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(2);
 		github.down = null;
 		await review([retry]);
 		expect(await cards()).toEqual({});
@@ -2405,7 +2421,7 @@ describe("posted review rounds", () => {
 		replacement.writers = new Set(["alice"]);
 		github.installations.get(INSTALLATION)?.repositories.add(replacement.id);
 		await review([posted(head, base)]);
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(1);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(1);
 		expect(await cards()).toEqual({});
 	});
 
@@ -2923,7 +2939,7 @@ describe("posted review rounds", () => {
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
 		const run = posted(head, base, { reason: "x".repeat(1_020_000) });
 		await review([run]);
-		expect(await postedRuns(fanout.index(env, REPO), REPO, 1)).toEqual(
+		expect(await postedRuns(fanout.index(env, REPO), REPO, [1])).toEqual(
 			parseReviews({ runs: [run], outcomes: [] }).runs,
 		);
 	});
@@ -2984,7 +3000,7 @@ describe("posted review rounds", () => {
 		vi.setSystemTime(Date.now() + 60_000);
 		const accepted = { ...older, outcome: "findings accepted" };
 		await review([accepted]);
-		const read = () => postedRuns(fanout.index(env, REPO), REPO, 1);
+		const read = () => postedRuns(fanout.index(env, REPO), REPO, [1]);
 		const parsed = (runs: Record<string, unknown>[]) =>
 			runs.flatMap((run) => parseReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
 		expect(await read()).toEqual(parsed([older, calibrated, accepted]));
@@ -3066,7 +3082,7 @@ describe("posted review rounds", () => {
 		await rebuild();
 		expect(await read()).toEqual(runs);
 		await viewsOf(REPO).prepare("UPDATE review_records SET run = NULL WHERE outcome = 'passed'").run();
-		await expect(read()).rejects.toThrow("#1's runs not yet kept whole by a rebuild of the posts log: 1");
+		await expect(read()).rejects.toThrow("runs not yet kept whole by a rebuild of the posts log, on #1");
 		await rebuild();
 		expect(await read()).toEqual(runs);
 	});

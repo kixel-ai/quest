@@ -14,7 +14,7 @@ import worker from "../src/index";
 import { Browser } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { expectRebuilt, resetRaw } from "./raw";
-import { elapse } from "./runs";
+import { drainAll, elapse, sweepFails } from "./runs";
 
 const REPO = 100;
 /** The repository's index, in its object. */
@@ -65,6 +65,7 @@ async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 async function push(files: Record<string, string | null>): Promise<void> {
@@ -461,6 +462,28 @@ test("deferring hides a prompt from the person's inbox and counts until its time
 	expect((await alice.post(`/inbox/${REPO}/${prompt}/defer`, { kind: "prose", days: "1" })).status).toBe(404);
 });
 
+test("a queue tab reads only what waits, which its header counts, and the history tab reads what left", async () => {
+	const prompt = await id("decide later");
+	expect((await alice.post(`/inbox/${REPO}/${prompt}/defer`, { kind: "prose", days: "1" })).status).toBe(302);
+	const parts = (res: Response) =>
+		(res.headers.get("Server-Timing") ?? "").split(", ").map((part) => part.split(";")[0]);
+	const queue = await alice.fetch("/inbox");
+	expect(parts(queue)).toEqual(expect.arrayContaining(["prompts", "ready", "problems"]));
+	// Neither the skipped cards nor a header read beside the page's own.
+	expect(parts(queue)).not.toContain("skipped");
+	expect(parts(queue)).not.toContain("header");
+	const page = await queue.text();
+	expect(page).toMatch(/>Inbox<span [^>]*>3<\/span>/);
+	expect(page).not.toContain(`action="/inbox/${REPO}/${prompt}/undefer"`);
+	const history = await alice.fetch("/inbox?tab=history&past=deferred");
+	expect(parts(history)).toContain("skipped");
+	const past = await history.text();
+	expect(past).toMatch(/>Inbox<span [^>]*>3<\/span>/);
+	expect(past).toContain(`action="/inbox/${REPO}/${prompt}/undefer"`);
+	// One repository's page counts every repository's inbox in its header, beside its own reads.
+	expect(parts(await alice.fetch("/inbox?repo=moq-dev/example"))).toContain("header");
+});
+
 test("an answer's comment breaks mentions in the item and in its author's choice, never in the person's words", () => {
 	const body = inbox.comment("ask @carol?", { choice: "ping @carol", text: "cc @dave" }, "send");
 	expect(body).toBe("> ask @\u200bcarol?\n\nping @\u200bcarol\n\ncc @dave\n\n<!-- kixel.quest answer send -->\n");
@@ -605,7 +628,7 @@ test("a sweep whose later read failed still rewrites the prompts once it succeed
 	// The push arrives without its webhook, and the claim read after the tree read fails.
 	await github.push(REPO, { "quest/m0/asks.md": `${TREE["quest/m0/asks.md"]}- Maintainer: arrived quietly\n` });
 	github.down = "/git/matching-refs/";
-	await expect(sweep()).rejects.toThrow(/sweep failed/);
+	await sweepFails(sweep);
 	github.down = null;
 	await sweep();
 	expect(await shown()).toContain("arrived quietly");

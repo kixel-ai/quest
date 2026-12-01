@@ -303,7 +303,10 @@ test("a pre-cutover session and token of someone in no allowed account serve not
 	expect(stranger.fetch).toBeDefined();
 	// A member whose row from before the cutover holds no membership yet gets it from GitHub at their next request.
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
-	await env.DB.prepare("UPDATE people SET members_at = NULL WHERE github_id = ?").bind(IDS.member).run();
+	await env.DB.batch([
+		env.DB.prepare("UPDATE people SET members_at = NULL WHERE github_id = ?").bind(IDS.member),
+		env.DB.prepare("DELETE FROM membership_reads WHERE github_id = ?").bind(IDS.member),
+	]);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
 });
 
@@ -477,6 +480,59 @@ test("an account taken off the allow-list holds none of its members, at once", a
 	}
 });
 
+test("an account taken off the allow-list leaves no answer of its own standing, for this Worker or one deploy back", async () => {
+	const retry = NOW + auth.ACCESS_RETRY;
+	await env.DB.prepare("UPDATE people SET members_retry_at = ?1, members_answered = ?2 WHERE github_id = ?3")
+		.bind(retry, JSON.stringify({ retry, accounts: [MOQ_DEV, KIXEL_AI] }), IDS.other)
+		.run();
+	try {
+		await disallow(env, MOQ_DEV, NOW);
+		const answered = await env.DB.prepare("SELECT members_answered FROM people WHERE github_id = ?")
+			.bind(IDS.other)
+			.first<string>("members_answered");
+		expect(JSON.parse(answered ?? "null")).toEqual({ retry, accounts: [KIXEL_AI] });
+		const left = await env.DB.prepare("SELECT DISTINCT account_id FROM membership_reads").all<{ account_id: number }>();
+		expect(left.results.map((r) => r.account_id)).toEqual([KIXEL_AI]);
+	} finally {
+		await env.DB.prepare("INSERT OR IGNORE INTO accounts (github_id, login, added_at) VALUES (?, 'moq-dev', 0)")
+			.bind(MOQ_DEV)
+			.run();
+	}
+});
+
+test("an account's cached answers go with its last installation, however it is removed", async () => {
+	const retry = NOW + auth.ACCESS_RETRY;
+	await env.DB.prepare("UPDATE people SET members_retry_at = ?1, members_answered = ?2 WHERE github_id = ?3")
+		.bind(retry, JSON.stringify({ retry, accounts: [MOQ_DEV, KIXEL_AI] }), IDS.other)
+		.run();
+	const accounts = async () =>
+		(
+			await env.DB.prepare("SELECT DISTINCT account_id FROM membership_reads ORDER BY account_id").all<{
+				account_id: number;
+			}>()
+		).results.map((r) => r.account_id);
+	const answered = async () =>
+		JSON.parse(
+			(await env.DB.prepare("SELECT members_answered FROM people WHERE github_id = ?")
+				.bind(IDS.other)
+				.first<string>("members_answered")) ?? "null",
+		).accounts;
+	const both = [MOQ_DEV, KIXEL_AI].sort((a, b) => a - b);
+	expect(await accounts()).toEqual(both);
+	// A second installation of kixel-ai keeps its answers standing when one goes.
+	await env.DB.prepare("INSERT INTO installations (id, account, account_id, updated_at) VALUES (99, 'kixel-ai', ?, 0)")
+		.bind(KIXEL_AI)
+		.run();
+	github.installations.delete(31);
+	await deliver("installation", { action: "deleted", installation: { id: 31 } });
+	expect(await accounts()).toEqual(both);
+	expect(await answered()).toEqual([MOQ_DEV, KIXEL_AI]);
+	// The last one goes as a Worker one deploy back removes it: the row alone, with nothing else cleared.
+	await env.DB.prepare("DELETE FROM installations WHERE id = 99").run();
+	expect(await accounts()).toEqual([MOQ_DEV]);
+	expect(await answered()).toEqual([MOQ_DEV]);
+});
+
 test("a transcript read for someone else, or a run posted by a writer, needs a membership read just now", async () => {
 	github.installationsDown = true;
 	vi.setSystemTime(NOW + 2 * 60_000);
@@ -593,6 +649,104 @@ test("an account GitHub cannot read holds up only what depends on it", async () 
 	github.memberships.set("moq-dev/other", "none");
 	vi.setSystemTime(later + auth.ACCESS_RETRY + 1);
 	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: other })).status).toBe(200);
+});
+
+test("an account GitHub cannot read backs off alone, so a step about another account still reads it", async () => {
+	github.memberships.set("moq-dev/other", "down");
+	const asked = () => [github.asked.get("moq-dev/other") ?? 0, github.asked.get("kixel-ai/other") ?? 0];
+	const later = NOW + auth.ACCESS_AGE + 1;
+	vi.setSystemTime(later);
+	expect(await auth.reread(env, IDS.other, later - 1, later)).toBe(false);
+	const [moq, kixel] = asked();
+	// Within moq-dev's minute, a step about kixel-ai's repository reads kixel-ai again, and only it, as does a review
+	// upload's charged read.
+	const soon = later + 30_000;
+	vi.setSystemTime(soon);
+	expect(await auth.reread(env, IDS.other, soon - 1, soon, [INTERNAL])).toBe(true);
+	expect(asked()).toEqual([moq, kixel + 1]);
+	const review: auth.ReviewCheck = {};
+	expect(await auth.reread(env, IDS.other, soon, soon + 1, [INTERNAL], review)).toBe(true);
+	expect(review.result).toEqual({ answered: [KIXEL_AI], refused: [] });
+	expect(asked()).toEqual([moq, kixel + 2]);
+	// A step about moq-dev's waits out its backoff, whoever asks, and no read is whole meanwhile.
+	expect(await auth.reread(env, IDS.other, soon, soon + 1, [CLOSED])).toBe(false);
+	expect(await auth.reread(env, IDS.other, soon, soon + 1)).toBe(false);
+	expect(asked()).toEqual([moq, kixel + 2]);
+	// A Worker one deploy back reads the person-wide backoff, which still says moq-dev is in doubt.
+	const legacy = await env.DB.prepare("SELECT members_retry_at, members_answered FROM people WHERE github_id = ?")
+		.bind(IDS.other)
+		.first<{ members_retry_at: number; members_answered: string }>();
+	expect(legacy?.members_retry_at).toBe(later + auth.ACCESS_RETRY);
+	expect(JSON.parse(legacy?.members_answered ?? "null")).toMatchObject({ retry: later + auth.ACCESS_RETRY });
+	expect(JSON.parse(legacy?.members_answered ?? "null").accounts).not.toContain(MOQ_DEV);
+	// Once it passes, moq-dev is asked once more, and its answer makes the membership whole again.
+	github.memberships.set("moq-dev/other", "none");
+	const retry = later + auth.ACCESS_RETRY + 1;
+	vi.setSystemTime(retry);
+	// A step about moq-dev's stands on its answer that they are not a member, as a transcript read's does.
+	expect(await auth.reread(env, IDS.other, retry - 1, retry, [CLOSED])).toBe(true);
+	expect(asked()).toEqual([moq + 1, kixel + 2]);
+	expect(await auth.reread(env, IDS.other, soon, retry)).toBe(true);
+	expect(asked()).toEqual([moq + 1, kixel + 2]);
+	const person = await env.DB.prepare(
+		"SELECT members_at, members_retry_at, members_answered FROM people WHERE github_id = ?",
+	)
+		.bind(IDS.other)
+		.first();
+	expect(person).toEqual({ members_at: soon + 1, members_retry_at: null, members_answered: null });
+});
+
+test("an account that failed since its last answer is asked again once its retry passes, however recent that answer", async () => {
+	const asked = () => github.asked.get("moq-dev/other") ?? 0;
+	const start = NOW + auth.ACCESS_AGE + 1;
+	expect(await auth.reread(env, IDS.other, start - 1, start, [CLOSED])).toBe(true);
+	github.memberships.set("moq-dev/other", "down");
+	expect(await auth.reread(env, IDS.other, start, start + 1, [CLOSED])).toBe(false);
+	const failed = asked();
+	github.memberships.set("moq-dev/other", "none");
+	// Its answer at `start` is newer than this step needs, but the failure since leaves it unsettled.
+	const retry = start + 1 + auth.ACCESS_RETRY;
+	expect(await auth.reread(env, IDS.other, start - 1, retry - 1, [CLOSED])).toBe(false);
+	expect(asked()).toBe(failed);
+	expect(await auth.reread(env, IDS.other, start - 1, retry, [CLOSED])).toBe(true);
+	expect(asked()).toBe(failed + 1);
+});
+
+test("a transcript read by a nonmaintainer answers as for a missing session, whichever account is down", async () => {
+	await env.DB.batch([
+		env.DB.prepare(
+			"INSERT INTO session_owners (harness, session, sender, repository_id) VALUES ('claude', 'held', ?, ?)",
+		).bind(IDS.member, CLOSED),
+		env.DB.prepare("UPDATE people SET transcripts_at = ? WHERE github_id = ?").bind(NOW, IDS.member),
+	]);
+	github.memberships.set("kixel-ai/other", "down");
+	const later = NOW + auth.ACCESS_AGE + 1;
+	vi.setSystemTime(later);
+	const read = (session: string) =>
+		transcripts.read(env, { authorization: `Bearer ${token("other")}`, harness: "claude", session }, Date.now());
+	// moq-dev answers that they are not its member, but the outage elsewhere is what a missing session meets too.
+	await expect(read("missing")).rejects.toBeInstanceOf(auth.Unknown);
+	await expect(read("held")).rejects.toBeInstanceOf(auth.Unknown);
+	github.memberships.delete("kixel-ai/other");
+	vi.setSystemTime(later + auth.ACCESS_RETRY + 1);
+	expect((await read("missing")).status).toBe(404);
+	expect((await read("held")).status).toBe(404);
+});
+
+test("a partial read an older Tokens object recorded settles what it answered for /forge", async () => {
+	const doubted = async () =>
+		(await auth.doubted(env, IDS.other).all<{ account_id: number }>()).results.map((r) => r.account_id);
+	await env.DB.batch(auth.lapse(env, IDS.other, NOW));
+	expect((await doubted()).sort()).toEqual([MOQ_DEV].sort());
+	// The older object answered for moq-dev on a later retry and wrote only the person-wide columns.
+	const retry = NOW + 2 * auth.ACCESS_RETRY;
+	await env.DB.prepare("UPDATE people SET members_retry_at = ?1, members_answered = ?2 WHERE github_id = ?3")
+		.bind(retry, JSON.stringify({ retry, accounts: [MOQ_DEV] }), IDS.other)
+		.run();
+	expect(await doubted()).toEqual([]);
+	// One that is not this Worker's latest retry says nothing.
+	await env.DB.batch(auth.lapse(env, IDS.other, retry));
+	expect(await doubted()).toEqual([MOQ_DEV]);
 });
 
 test("an account GitHub cannot read lists as it stands while the person's membership of it is on record", async () => {
