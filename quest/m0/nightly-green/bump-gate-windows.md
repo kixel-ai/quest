@@ -2,7 +2,7 @@
 
 ## Goal
 
-The Windows nightly's suite no longer runs `bumpPass with a gate` in `test/land-bump.test.ts`, whose background gate cannot run on Windows, and the suite passes on `windows-2022` and `windows-11-arm`. Linux and macOS still run every test in that block.
+The Windows nightly's suite no longer runs `bumpPass with a gate` in `test/land-bump.test.ts`, whose background gate cannot run on Windows, so its two failures leave the Windows nightly. Linux and macOS still run every test in that block. A failure the arm64 leg shows once it reaches the suite, outside this block, gets its own quest in this epic.
 
 ## Plan
 

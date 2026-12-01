@@ -17,8 +17,8 @@ Cause, from the logs: the arm64 cache entry was saved from a runner whose worksp
 
 - Pass `no-cache: true` to every `setup-bun` step that can run on Windows: `platform.yml`, `install-check.yml`, and any `release.yml` job with a Windows leg. The cache saves one ~46 MB download per job, which is worth nothing next to a red release (rejected: a cache key per drive, which `setup-bun` does not expose; a retry, which hides the bug).
 - Leave Linux and macOS steps on the cache unless they share a matrix step with Windows, where one setting for the step is simpler.
-- Verify by dispatching `windows.yml` and `install-check.yml` on the branch until a `windows-11-arm` job draws a `D:` workspace (its setup log shows `D:/a/`) and still passes setup.
+- Verify by dispatching `windows.yml` on the branch, and `install-check.yml` on the branch with the latest published release tag as its input (it installs that release; only its workflow and `setup-bun` step come from the branch), until a `windows-11-arm` job draws a `D:` workspace (its setup log shows `D:/a/`) and still passes setup.
 
 ## Related
 
-- [The gated pin-bump tests pass on Windows](/quest/m0/nightly-green/bump-gate-windows.md) - the Windows nightly's other cause; the arm64 leg never reached the tests, so it may show more failures once this lands
+- [Keep the gated pin-bump tests off Windows](/quest/m0/nightly-green/bump-gate-windows.md) - the Windows nightly's other cause; the arm64 leg never reached the tests, so it may show more failures once this lands
