@@ -173,8 +173,11 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 			throw new Unknown();
 		// Only a sender who still agrees shares with maintainers, so what a failed turning off left is theirs alone.
 		const id = row?.agreed != null ? row.repository_id : null;
-		const maintains = await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)
-			.bind(reader, id)
+		// Checked since the re-read, should the repository have moved to an account it did not ask.
+		const maintains = await env.DB.prepare(
+			`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain, "?1", "?3")}`,
+		)
+			.bind(reader, id, now - READ_AGE)
 			.all();
 		if (maintains.results.length === 0) return none;
 	}

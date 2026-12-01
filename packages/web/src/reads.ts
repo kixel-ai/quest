@@ -17,7 +17,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { GitHubDeadline, GitHubForge, type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-core/github";
 import { Access, holds } from "./access";
-import { doubted, reread, Unknown } from "./auth";
+import { doubted, refresh, Unknown } from "./auth";
 import { base64url, fromBase64, sha256 } from "./crypto";
 import * as fanout from "./fanout";
 import type { Api } from "./github";
@@ -94,24 +94,39 @@ export async function info(
 ): Promise<{ status: 200; info: ForgeInfo } | { status: 401; error: string }> {
 	const asker = await bearer(env, authorization, now);
 	if (asker === null) return { status: 401, error: REFUSED };
-	const person = await env.DB.prepare("SELECT login, members_retry_at FROM people WHERE github_id = ?")
+	const person = await env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
 		.bind(asker.githubId)
-		.first<{ login: string; members_retry_at: number | null }>();
+		.first<{ login: string }>();
 	// A token outlives no person: blocking one deletes their tokens.
 	if (person === null) return { status: 401, error: REFUSED };
 	const login = person.login;
 	// A listing missing an account GitHub could not confirm yet would have `quest` drop that account's queued records
-	// as unserved, so it is asked again once that account answers. One still on record lists as it stands. Both are
-	// read in one batch, so a row a concurrent read removes is never missing from the listing alone.
-	if (person.members_retry_at !== null) await reread(env, asker.githubId, now - 1, now);
-	const [doubt, listing] = await env.DB.batch([
-		doubted(env, asker.githubId),
-		env.DB.prepare(
-			`SELECT lower(r.owner || '/' || r.name) AS name, r.slug FROM repositories r WHERE ${holds(Access.write)}
-			ORDER BY name`,
-		).bind(asker.githubId),
-	]);
-	if ((doubt?.results.length ?? 0) > 0) throw new Unknown();
+	// as unserved, so that account alone is asked again, once its backoff allows. One still on record lists as it stands.
+	// Both are read in one batch, so a row a concurrent read removes is never missing from the listing alone.
+	const list = () =>
+		env.DB.batch([
+			doubted(env, asker.githubId),
+			env.DB.prepare(
+				`SELECT lower(r.owner || '/' || r.name) AS name, r.slug FROM repositories r WHERE ${holds(Access.write)}
+				ORDER BY name`,
+			).bind(asker.githubId),
+			// An older Tokens object records a whole read only here, never in `membership_reads`.
+			env.DB.prepare("SELECT 1 FROM people WHERE github_id = ? AND members_at > ?").bind(asker.githubId, now - 1),
+		]);
+	let [doubt, listing] = await list();
+	const unsure = (doubt?.results ?? []) as { account_id: number }[];
+	if (unsure.length > 0) {
+		await refresh(
+			env,
+			asker.githubId,
+			now - 1,
+			now,
+			unsure.map((row) => row.account_id),
+		);
+		let whole: D1Result | undefined;
+		[doubt, listing, whole] = await list();
+		if ((doubt?.results.length ?? 0) > 0 && (whole?.results.length ?? 0) === 0) throw new Unknown();
+	}
 	const writable = (listing?.results ?? []) as { name: string; slug: string | null }[];
 	const slugs = Object.fromEntries(writable.flatMap(({ name, slug }) => (slug === null ? [] : [[name, slug]])));
 	return { status: 200, info: { login, repositories: writable.map((row) => row.name), slugs } };
