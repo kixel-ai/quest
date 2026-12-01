@@ -652,10 +652,11 @@ test("below the reserve of a limit an asker's or a backfill's request on it is r
 	expect(github.sent).toBe(sent + 4);
 });
 
-test("review permission checks can use a slice of the reserve, with an hourly budget for each sender", async () => {
+test("review permission checks spend down to the members' slice, with an hourly budget for each sender", async () => {
 	await inGate(INSTALLATION, (sql) => {
 		const gate = new spend.Gate(sql);
-		const limit = { resource: "core", quota: 100, used: 75, reset: github.reset } as const;
+		// Eight points left after each check: twice the members' slice of four.
+		const limit = { resource: "core", quota: 100, used: 91, reset: github.reset } as const;
 		const own = gate.admit({ resource: "core", cost: 1, asker: null });
 		if (!("ticket" in own)) throw new Error("expected the Worker's own request to pass");
 		gate.settle(own.ticket, { limit, free: false });
@@ -667,8 +668,10 @@ test("review permission checks can use a slice of the reserve, with an hourly bu
 		gate.settle(first.ticket, { limit, free: true });
 		expect(gate.admit(alice)).toHaveProperty("ticket");
 		for (const asker of [BOB, 3, 4, 5]) expect(gate.admit({ ...alice, asker })).toHaveProperty("ticket");
+		// Five checks in flight leave three points, inside the slice, which the Worker's other callers share.
 		expect(gate.admit({ ...alice, asker: 6 })).toMatchObject({ refused: "reserve" });
-		expect(gate.admit({ resource: "core", cost: 1, asker: null })).toHaveProperty("ticket");
+		expect(gate.admit({ resource: "core", cost: 1, asker: null })).toMatchObject({ refused: "reserve" });
+		expect(gate.admit({ resource: "core", cost: 1, asker: null, members: true })).toHaveProperty("ticket");
 		vi.setSystemTime(Date.now() + HOUR);
 		expect(gate.admit(alice)).toHaveProperty("ticket");
 	});
