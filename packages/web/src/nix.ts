@@ -700,10 +700,11 @@ async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>):
 		}
 		await discard(res);
 		if (res.status !== 404) throw new Error(`nix-public-ci answered ${res.status} to GET ${key}`);
-		const release = await reader(env, "public-release").fetch(objectUrl("public-release", key), { method: "HEAD" });
+		// A GET, as `serves` reads: no read key's HEAD is trusted to answer a miss with a 404.
+		const release = await reader(env, "public-release").fetch(objectUrl("public-release", key));
 		await discard(release);
 		if (release.status !== 200 && release.status !== 404) {
-			throw new Error(`nix-public-release answered ${release.status} to HEAD ${key}`);
+			throw new Error(`nix-public-release answered ${release.status} to GET ${key}`);
 		}
 		return [hash, release.status === 200 ? "release" : "missing"] as const;
 	});

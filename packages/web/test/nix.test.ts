@@ -305,13 +305,14 @@ describe("reads", () => {
 	});
 
 	test("a HEAD of a NAR only nix-public-ci holds finds it past the release's miss", async () => {
-		const key = NAR_KEY.replace(/^nar\/./, "nar/1");
-		put("nix-public-ci", key, NAR_BODY);
-		const nar = await read(`/${key}`, { method: "HEAD" });
+		// A miss in both buckets is a 404, not a 403 read as a deploy error.
+		expect((await read(`/${NAR_KEY}`, { method: "HEAD" })).status).toBe(404);
+		put("nix-public-ci", NAR_KEY, NAR_BODY);
+		const nar = await read(`/${NAR_KEY}`, { method: "HEAD" });
 		expect(nar.status).toBe(200);
 		expect(nar.body).toBeNull();
 		expect(nar.headers.get("Content-Length")).toBe(String(NAR_BODY.length));
-		expect((await read(`/${NAR_KEY.replace(/^nar\/./, "nar/2")}`, { method: "HEAD" })).status).toBe(404);
+		expect(requests.filter((r) => r.startsWith("HEAD "))).toEqual([]);
 	});
 
 	test("anything but a narinfo or a NAR is never asked of B2", async () => {
@@ -654,8 +655,8 @@ describe("pushes", () => {
 		expect(await ask("private", closed)).toEqual([HASH_A, HASH_B]);
 		put("nix-private", `${HASH_A}.narinfo`, narinfo());
 		expect(await ask("private", closed)).toEqual([HASH_B]);
-		// Only reads, signed by each bucket's read key.
-		expect(requests.every((r) => r.startsWith("HEAD ") || r.startsWith("GET "))).toBe(true);
+		// Only GETs, signed by each bucket's read key.
+		expect(requests.every((r) => r.startsWith("GET "))).toBe(true);
 	});
 
 	test("a missing query names a cache the job may write and a bounded list of store path hashes", async () => {
