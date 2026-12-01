@@ -1,4 +1,4 @@
-import { merge, riskFileId } from "@kixel-ai/quest-core/core";
+import { type ChangedFile, merge, riskFileId } from "@kixel-ai/quest-core/core";
 import { type Context, Hono } from "hono";
 import { fromBase64, sha256 } from "../src/crypto";
 import { EVENTS } from "../src/github";
@@ -323,7 +323,7 @@ export class FakeGitHub {
 	/** Heads whose diff from a base GitHub refuses to serve, as one too large. */
 	readonly undiffable = new Set<string>();
 	/** Files every comparison lists besides its own, as when GitHub's list reaches its cap of 300. */
-	compareFiles: { filename: string; status: string }[] = [];
+	compareFiles: ChangedFile[] = [];
 	/** Paths committed as symlinks, whose text is the path they point at. */
 	readonly symlinks = new Set<string>();
 	/** Runs once, given the query, before the next GraphQL query is answered, as a push landing mid-read. */
@@ -1363,23 +1363,38 @@ export class FakeGitHub {
 	}
 
 	/** What `head` changed since `common`, as REST lists a diff's files: a file deleted with its text added elsewhere is renamed. */
-	#changes(common: string | null, head: string): { filename: string; status: string; previous_filename?: string }[] {
+	#changes(common: string | null, head: string): ChangedFile[] {
 		const before = (common === null ? undefined : this.commits.get(common)?.files) ?? new Map<string, string>();
 		const after = this.commits.get(head)?.files ?? new Map<string, string>();
 		const added = [...after].filter(([path]) => !before.has(path));
-		const files: { filename: string; status: string; previous_filename?: string }[] = [];
+		// The lines one text holds more copies of than another, blank and repeated ones included, as a line diff counts
+		// what one side adds whatever order the lines are in.
+		const extra = (from: string, to: string) => {
+			const left = new Map<string, number>();
+			for (const line of from === "" ? [] : from.split("\n")) left.set(line, (left.get(line) ?? 0) + 1);
+			let count = 0;
+			for (const line of to === "" ? [] : to.split("\n")) {
+				const n = left.get(line) ?? 0;
+				if (n > 0) left.set(line, n - 1);
+				else count += 1;
+			}
+			return count;
+		};
+		const counts = (old: string, now: string) => ({ additions: extra(old, now), deletions: extra(now, old) });
+		const files: ChangedFile[] = [];
 		for (const [path, text] of before) {
 			const moved = added.find(([, t]) => t === text)?.[0];
 			if (!after.has(path))
 				files.push(
 					moved
-						? { filename: moved, status: "renamed", previous_filename: path }
-						: { filename: path, status: "removed" },
+						? { filename: moved, status: "renamed", additions: 0, deletions: 0, previous_filename: path }
+						: { filename: path, status: "removed", ...counts(text, "") },
 				);
-			else if (after.get(path) !== text) files.push({ filename: path, status: "modified" });
+			else if (after.get(path) !== text)
+				files.push({ filename: path, status: "modified", ...counts(text, after.get(path) ?? "") });
 		}
-		for (const [path] of added)
-			if (!files.some((f) => f.filename === path)) files.push({ filename: path, status: "added" });
+		for (const [path, text] of added)
+			if (!files.some((f) => f.filename === path)) files.push({ filename: path, status: "added", ...counts("", text) });
 		return files;
 	}
 
@@ -1600,7 +1615,7 @@ export class FakeGitHub {
 	 * Each merged PR's files as they were when it merged, which GitHub keeps once the base holds its head, by repository
 	 * and number, so an edit after the merge, which replaces the PR's object, keeps them.
 	 */
-	#mergedFiles = new Map<string, { filename: string; status: string; previous_filename?: string }[]>();
+	#mergedFiles = new Map<string, ChangedFile[]>();
 
 	/** Whether GitHub marks merged a PR whose head the default branch holds; it sometimes fails to. */
 	marksMerged = true;
@@ -1784,7 +1799,7 @@ export class FakeGitHub {
 	/** The files a PR changes, as GitHub lists them. */
 	#files(r: FakeRepo, pull: FakePull) {
 		return (
-			pull.files?.map((filename) => ({ filename, status: "modified" })) ??
+			pull.files?.map((filename): ChangedFile => ({ filename, status: "modified", additions: 1, deletions: 1 })) ??
 			this.#mergedFiles.get(`${r.id}#${pull.number}`) ??
 			(this.commits.has(pull.sha)
 				? this.#changes(this.#mergeBase(this.#branch(r, pull.base ?? r.defaultBranch) ?? r.commit, pull.sha), pull.sha)

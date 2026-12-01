@@ -82,7 +82,6 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"review-decision review_required",
 		"review-record -",
 		"risk -",
-		"class -",
 		"auto-merge -",
 		"merge-queue -",
 		"landing-stopped -",
@@ -155,7 +154,7 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		threads: page([]),
 	});
 	const status = await pullRequestStatus(pr, setup([body]).deps);
-	expect(statusLines(status).slice(3, 15)).toEqual([
+	expect(statusLines(status).slice(3, 14)).toEqual([
 		"draft true",
 		`head ${A}`,
 		"mergeable mergeable",
@@ -163,7 +162,6 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		"review-decision -",
 		"review-record -",
 		"risk -",
-		"class -",
 		"auto-merge squash kixelated 2026-10-07T12:00:00Z -",
 		"merge-queue awaiting_checks 2 2026-10-07T12:01:00Z",
 		"landing-stopped -",
@@ -854,22 +852,23 @@ describe("the review record", () => {
 	};
 	const none = (why: string) => [`example/project#1: a quest review status does not count: ${why}`];
 
-	test("counts a writer's passing status on the head, with the tier and class it attests", async () => {
+	test("counts a writer's passing status on the head, with the tier it attests", async () => {
 		for (const login of ["maintainer", "writer"]) {
 			const found = await read({ statuses: { [A]: passed(A, login) } });
 			expect(found).toMatchObject({
 				record: `review-record current ${A} local-review`,
 				// The status carries the final tier, not the classifier's own or its reason.
 				risk: "risk low current - -",
-				class: "class -",
+				class: undefined,
 				warnings: [],
 			});
 			expect(found.fixture.permissionRequests).toEqual([login]);
 		}
+		// A status from a quest before the `## Low` list names a class, which counts for nothing.
 		const classed = reviewStatus("SUCCESS", `Risk high, class wire, risk file ${RISK_ID}: passed`, A);
 		expect(await read({ statuses: { [A]: classed } })).toMatchObject({
 			risk: "risk high current - -",
-			class: "class wire",
+			class: undefined,
 		});
 	});
 
@@ -1030,7 +1029,6 @@ describe("the review record", () => {
 			expect(await read({ statuses })).toMatchObject({
 				record: "review-record -",
 				risk: "risk -",
-				class: "class -",
 				warnings: none(why),
 			});
 		const hidden = await read({ statuses: { [A]: passed(A) }, permissions: { maintainer: 403 } });
@@ -1056,14 +1054,10 @@ describe("the review record", () => {
 			expect(
 				await read({
 					statuses: {
-						[A]: reviewStatus(
-							"SUCCESS",
-							attestation({ tier: "low", class: "test", riskFile: RISK_ID }, outcome),
-							A,
-						),
+						[A]: reviewStatus("SUCCESS", attestation({ tier: "low", riskFile: RISK_ID }, outcome), A),
 					},
 				}),
-			).toMatchObject({ record: `review-record current ${A} ${review}`, class: "class test", warnings: [] });
+			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
 	test("is stale, with a warning, once the base's risk file is not the one the status was classified against", async () => {
@@ -1087,7 +1081,7 @@ describe("the review record", () => {
 			],
 		});
 		const current = { risk: "current", record: "current", warnings: [] };
-		// The base changed RISK.md after the review, so it may no longer hold the tier or offer the class, and the tier
+		// The base changed RISK.md after the review, so it may no longer hold the tier, and the tier
 		// decided how much review the head got.
 		const old = "0".repeat(12);
 		expect(await check(`Risk low, risk file ${old}: passed`, base({ oid: RISK_BLOB }))).toEqual(

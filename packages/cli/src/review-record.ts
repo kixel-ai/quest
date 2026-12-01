@@ -526,7 +526,6 @@ export async function recordRounds(
 			description: attestation(
 				{
 					tier: reviewed.risk.tier,
-					class: reviewed.risk.classified.class,
 					riskFile: riskFileId(reviewed.risk.classified.riskFile),
 				},
 				outcome,
@@ -610,7 +609,6 @@ export function reviewRun(
 			tier: risk.tier,
 			reason: risk.reason,
 			classified: risk.classified.tier,
-			class: risk.classified.class,
 			classifier:
 				by.kind === "model"
 					? { harness: by.harness, model: by.model, effort: by.effort, session: by.session }

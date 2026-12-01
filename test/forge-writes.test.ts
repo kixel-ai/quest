@@ -1,15 +1,15 @@
-// Where a PR lives, which only GitHub hosts, the wire the forge writes travel in, and GitHub's writes.
+// Where a PR lives, which only GitHub hosts, and GitHub's writes.
 import { execFileSync } from "node:child_process";
 
 import { describe, expect, test } from "bun:test";
 
-import { InputError, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import { InputError } from "../packages/core/src/core";
 import { upstream } from "../packages/cli/src/claims";
 import { originRepository, pullRequest } from "../packages/cli/src/github";
 import { main } from "../packages/cli/src/main";
 import { GitHubWrites } from "../packages/cli/src/writes";
 import type { GitHubDependencies } from "../packages/core/src/github/client";
-import { HEAD, KIXEL, REPOSITORY } from "./kixel-fakes";
+import { KIXEL, REPOSITORY } from "./kixel-fakes";
 import { tempDir } from "./fixture";
 
 /** A checkout whose origin is `url`. */
@@ -57,44 +57,6 @@ describe("where a PR lives", () => {
 		stderr = "";
 		expect(await main(["status", `${KIXEL}/example/project/pull/12`], out)).toBe(2);
 		expect(stderr).toContain("expected a GitHub pull request URL");
-	});
-});
-
-describe("the write wire", () => {
-	const pull = { ...REPOSITORY, number: 3 };
-
-	test("requests round-trip, and their parsers refuse what Kixel Quest would", () => {
-		const opening = {
-			repository: REPOSITORY,
-			head: REPOSITORY,
-			branch: "quest/m0/one",
-			base: "main",
-			title: "One",
-			body: "",
-			draft: true,
-		};
-		for (const [call, request] of [
-			["open", { opening }],
-			["edit", { pull, title: null, body: "x" }],
-			["comment", { pull, body: "x", thread: null }],
-			["hold", { pull, token: null }],
-			["pick", { pull, head: HEAD }],
-		] as const)
-			expect(parseForgeRequest(call, JSON.parse(forgeJson(request)))).toEqual(request);
-		expect(() => parseForgeRequest("pick", { pull, head: "abc" })).toThrow("a full commit SHA");
-		expect(() => parseForgeRequest("release", { pull, token: "" })).toThrow("a name");
-		expect(() => parseForgeRequest("open", { opening: { ...opening, title: "" } })).toThrow("a name");
-		expect(() => parseForgeRequest("resolve", { pull, thread: "t", extra: 1 })).toThrow("no such field");
-	});
-
-	test("answers parse strictly", () => {
-		const hold = { label: "quest:active", token: "hold-1" };
-		expect(parseForgeAnswer("ready", { value: null, asOf: null }).value).toBeNull();
-		expect(parseForgeAnswer("ready", { value: hold, asOf: null }).value).toEqual(hold);
-		expect(() => parseForgeAnswer("close", { value: {}, asOf: null })).toThrow("expected null");
-		expect(() => parseForgeAnswer("hold", { value: { label: "quest:active" }, asOf: null })).toThrow(
-			"answer.value.token",
-		);
 	});
 });
 

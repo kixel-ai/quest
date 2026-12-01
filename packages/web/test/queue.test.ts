@@ -943,7 +943,12 @@ test("a link to a quest the base moved, or one a cut-short comparison may hide, 
 	await ci();
 
 	await github.push(REPO, { "quest/m1/b.md": null });
-	github.compareFiles = Array.from({ length: 300 }, (_, i) => ({ filename: `src/${i}.txt`, status: "added" }));
+	github.compareFiles = Array.from({ length: 300 }, (_, i) => ({
+		filename: `src/${i}.txt`,
+		status: "added",
+		additions: 1,
+		deletions: 0,
+	}));
 	await pick(2);
 	expect(tested("quest/m1/y.md")).toBe(quest("y", ["b"]));
 });
