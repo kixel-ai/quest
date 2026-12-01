@@ -58,4 +58,4 @@ Remaining, in order:
 
 ## Parked
 
-- until moq-dev/moq pushes through the exchange and trusts `nix.kixel.quest-2` (the moq-dev/moq item under Waiting) - every remaining step waits on it, and an outside-party Waiting item alone leaves the quest ready, so `/quest-run` keeps starting it with nothing to do; delete this once moq's `cache.yml` and `release-nix.yml` stop reading `NIX_SIGNING_KEY` and `NIX_B2_*`.
+- until moq-dev/moq pushes through the exchange and trusts `nix.kixel.quest-2` (the moq-dev/moq item under Waiting) - every remaining step waits on it, and an outside-party Waiting item alone leaves the quest ready, so `/quest-run` keeps starting it with nothing to do; delete this once the moq-dev/moq Waiting item clears (both its checks pass).
