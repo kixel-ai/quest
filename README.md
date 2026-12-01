@@ -905,7 +905,8 @@ ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
 an emergency fix, such as one for a deploy that broke the queue, by merging its
 PR past the ruleset after running `just ci` on its head:
 `gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,
-so `main` still takes no direct push, and the merge deploys as any other does.
+so the queue's fast-forward stays the only direct push to `main`, and the merge
+deploys as any other does.
 
 The fixer resolves every mechanical cause itself and pushes onto the PR's branch:
 conflicts where both sides' intent survives, formatting and lint, generated files,

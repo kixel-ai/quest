@@ -27,12 +27,13 @@ jobs:
     # before the group expires; Kixel Quest's queue waits for the report.
     timeout-minutes: 60
     steps:
-      # The base the build diffs against and each pick's head branch. A merge
-      # group holds one PR: build concurrency and group size are both one in
-      # main's ruleset. A candidate holds one squash commit per pick, each
-      # titled `<title> (#<number>)`, on the base it was built on, which stays
-      # its merge base with main: only the queue moves main, by fast-forwarding
-      # it to a tested candidate.
+      # The base the build diffs against and, for each pick, its commit, the
+      # commit before it, and its head branch. A merge group holds one PR:
+      # build concurrency and group size are both one in main's ruleset. A
+      # candidate holds one squash commit per pick, each titled
+      # `<title> (#<number>)`, on the base it was built on, which stays its
+      # merge base with main: only the queue moves main, by fast-forwarding it
+      # to a tested candidate. The runner has no jq of its own, so gh's parses.
       - name: Find the base and the picks
         id: picks
         env:
@@ -43,35 +44,42 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: |
+          picks=()
           if [[ "$EVENT" == merge_group ]]; then
             base=$GROUP_BASE
             [[ "$GROUP_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)- ]] || { echo "::error::unexpected merge group ref" >&2; exit 1; }
-            numbers=("${BASH_REMATCH[1]}")
+            picks=("$SHA $GROUP_BASE ${BASH_REMATCH[1]}")
           else
-            compare=$(gh api "repos/$REPO/compare/main...$SHA")
-            base=$(jq -r .merge_base_commit.sha <<<"$compare")
-            [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no merge base with main" >&2; exit 1; }
-            # GitHub lists at most 250 commits; a candidate never holds that many picks.
-            jq -e '.total_commits > 0 and .total_commits == (.commits | length)' <<<"$compare" >/dev/null ||
-              { echo "::error::the candidate is not a short run of commits on main" >&2; exit 1; }
-            # Anything but the queue's squash commits would build a tree no pick names.
-            picks=$(jq -r '.commits[] | select(.parents | length == 1)
-              | .commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n' <<<"$compare")
-            mapfile -t numbers <<<"$picks"
-            count=$(jq '.commits | length' <<<"$compare")
-            [[ -n "$picks" && ${#numbers[@]} == "$count" ]] ||
-              { echo "::error::a candidate commit is not one pick's squash commit" >&2; exit 1; }
+            # The merge base, then `<commit> <parent> <number>` per commit, `-`
+            # for any part a pick's squash commit would not have. GitHub lists
+            # at most 250 commits; a candidate never holds that many picks.
+            listed=$(gh api "repos/$REPO/compare/main...$SHA" --jq '
+              if .total_commits > 0 and .total_commits == (.commits | length) then
+                .merge_base_commit.sha,
+                (.commits[] | "\(.sha) \(if (.parents | length) == 1 then .parents[0].sha else "-" end) \(
+                  (.commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n) // "-")")
+              else "-" end')
+            mapfile -t lines <<<"$listed"
+            base=${lines[0]}
+            [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the candidate is not a short run of commits on main" >&2; exit 1; }
+            for line in "${lines[@]:1}"; do
+              # Anything but the queue's squash commits would build a tree no pick names.
+              [[ "$line" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}\ [0-9]+$ ]] || { echo "::error::candidate commit ${line%% *} is not one pick's squash commit" >&2; exit 1; }
+              picks+=("$line")
+            done
           fi
-          branches=()
-          for number in "${numbers[@]}"; do
-            head_ref=$(gh api "repos/$REPO/pulls/$number" --jq .head.ref)
-            branches+=("$head_ref")
-          done
           echo "base=$base" >>"$GITHUB_OUTPUT"
-          # A branch name holds no newline, so one per line keeps each whole, and
-          # a fork's branch name cannot guess the delimiter to end the list early.
+          # A branch name holds no whitespace, so one pick per line keeps each
+          # whole, and a fork's branch name cannot guess the delimiter to end
+          # the list early.
           delimiter=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-          { echo "branches<<$delimiter"; printf '%s\n' "${branches[@]}"; echo "$delimiter"; } >>"$GITHUB_OUTPUT"
+          echo "picks<<$delimiter" >>"$GITHUB_OUTPUT"
+          for pick in "${picks[@]}"; do
+            read -r commit parent number <<<"$pick"
+            head_ref=$(gh api "repos/$REPO/pulls/$number" --jq .head.ref)
+            echo "$commit $parent $head_ref" >>"$GITHUB_OUTPUT"
+          done
+          echo "$delimiter" >>"$GITHUB_OUTPUT"
       # Validate quest completion with the base's CLI, which the PR cannot weaken.
       - name: Check out the base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,14 +96,19 @@ jobs:
       - name: Check that each pick leaves its quest accurate
         working-directory: ${{ runner.temp }}
         env:
-          BASE: ${{ steps.picks.outputs.base }}
-          BRANCHES: ${{ steps.picks.outputs.branches }}
+          PICKS: ${{ steps.picks.outputs.picks }}
+          SHA: ${{ github.sha }}
         run: |
-          # The base's skills would reject a PR that adds, removes, or changes a skill's stub. The PR's
-          # own binary checks the stubs against the PR's skills in `just gate` below, in this same job.
-          while IFS= read -r head_ref; do
-            ./quest-base/bin/quest --root "$GITHUB_WORKSPACE" check --no-stubs --base "$BASE" --branch "$head_ref"
-          done <<<"$BRANCHES"
+          # Each pick at its own commit against the one before it, so a later
+          # pick's edit to an earlier one's quest cannot pass it. The base's
+          # skills would reject a PR that adds, removes, or changes a skill's
+          # stub. The PR's own binary checks the stubs against the PR's skills
+          # in `just gate` below, in this same job.
+          while read -r commit parent head_ref; do
+            git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$commit"
+            ./quest-base/bin/quest --root "$GITHUB_WORKSPACE" check --no-stubs --base "$parent" --branch "$head_ref"
+          done <<<"$PICKS"
+          git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
       - name: Install dependencies
         run: nix develop --command just install
       # The gate tasks in quest.toml that the group changes since the base affects, run in parallel; a task that

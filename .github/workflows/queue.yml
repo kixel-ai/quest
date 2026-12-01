@@ -10,9 +10,9 @@ name: Queue
 # pushes that candidate to `quest-queue/main/candidate`. This workflow builds
 # each push there the same way and reports `Queue` on the candidate's commit,
 # and the queue fast-forwards main to the candidate once its required checks
-# pass. A push there runs main's build on the runner, so the branch's ruleset
-# lets only the queue write it. The next candidate's push replaces it, and the
-# queue cancels the runs of a candidate it gave up on.
+# pass. A push there runs main's build on the runner, so only the queue should
+# write that branch, which a ruleset is to enforce before main switches (see
+# quest/m0/self-queue.md). The next candidate's push replaces the last one.
 #
 # `main`'s ruleset requires this workflow's `Queue` context. On a pull request,
 # queue-pr.yml reports it as skipped; only the queue's build runs code, and
@@ -41,10 +41,13 @@ permissions:
   contents: read
   pull-requests: read
 
-# No concurrency group: each merge group has its own ref, so its run never has
-# another to replace, Kixel Quest's queue pushes its next candidate only once
-# the last one landed, failed, or was given up on, and cancelling a run would
-# report `Queue` cancelled.
+# Each merge group has its own ref, so its run never has another to replace,
+# and cancelling one would report `Queue` cancelled. A candidate's push
+# replaces one the queue gave up on, whose build would otherwise hold the
+# runner until the queue cancels it.
+concurrency:
+  group: queue-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   # The build, and the `Queue` context main's ruleset requires, run in

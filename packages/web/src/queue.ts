@@ -64,6 +64,13 @@ const candidateBranch = (base: string) => `quest-queue/${base}/candidate`;
 const scratchBranch = (base: string) => `quest-merge/${base}`;
 
 /**
+ * A pick's title with the markers that keep GitHub Actions from running on a push, such as `[skip ci]`, unbracketed:
+ * in a candidate's commit message one would keep CI from building it, and the candidate would wait on checks forever.
+ */
+const unskipped = (title: string) =>
+	title.replace(/\[(skip ci|ci skip|no ci|skip actions|actions skip)\]/gi, (_, marker: string) => `(${marker})`);
+
+/**
  * Which of a repository's queues a change concerns: one base's, as a pick may start a queue none serves yet; the gated
  * ones, `base`'s alone when given; every one, served or not, as when the rules that decide which it serves change; or
  * those testing a commit as a candidate or waiting on it as a pick's head.
@@ -1260,7 +1267,7 @@ export class Pass {
 					}
 				: undefined;
 			const squash = await this.client.post<{ sha: string }>(`${this.path}/git/commits`, {
-				message: `${entry.title} (#${number})${joined.notes.map((note) => `\n\n${note}`).join("")}`,
+				message: `${unskipped(entry.title)} (#${number})${joined.notes.map((note) => `\n\n${note}`).join("")}`,
 				tree: joined.tree,
 				parents: [tip],
 				...(author ? { author } : {}),
