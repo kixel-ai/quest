@@ -1839,11 +1839,6 @@ export class Repository extends DurableObject<Env> {
 		return marked > 0 && marked >= row.status_at;
 	}
 
-	/** Reply to the previous Worker's Cancel route while callers and objects can be on different versions. */
-	cancel(_number: number, _id: number, _person: number, _now: number): Promise<boolean> {
-		return Promise.resolve(false);
-	}
-
 	/** Reads one pull request again after acting on it, leaving it marked for the alarm when the read fails. */
 	async #reread(info: Info, number: number, now: number): Promise<void> {
 		try {

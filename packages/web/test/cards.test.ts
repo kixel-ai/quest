@@ -580,15 +580,7 @@ test("a Merge refuses immediately until an explicit tap can land the head", asyn
 	expect(github.merges).toEqual([]);
 	expect(github.picks).toEqual([]);
 	expect(await taps()).toEqual([]);
-	expect(await index().prepare("SELECT id FROM merge_intents").first()).toBeNull();
 
-	// An intent saved by an older Worker no longer hides the card or causes a merge.
-	await index()
-		.prepare(
-			"INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, tried_at) VALUES (?, 1, ?, 'main', '', 1, ?, 'waiting', 0)",
-		)
-		.bind(REPO, head, Date.now())
-		.run();
 	github.setPull(REPO, { number: 1, reviewDecision: "APPROVED" });
 	await edited(1);
 	await sweepQueues();
@@ -752,13 +744,24 @@ test.each(["merged", "gone"] as const)("a legacy %s intent keeps its time and at
 	const started = Date.now();
 	const elapsed = 60_000;
 	vi.setSystemTime(started + elapsed);
-	await index()
-		.prepare(
-			`INSERT INTO merge_intents (repository_id, number, head, base, consent, github_id, created_at, state, tried_at, ended_at)
-			VALUES (?, 1, ?, 'main', '', 1, ?, ?, ?, ?)`,
-		)
-		.bind(REPO, head, started, state, Date.now(), Date.now())
-		.run();
+	// An object from before the retirement holds the intent, a waiting one of another PR among them, and opens again.
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
+	await runInDurableObject(object, (_, { storage }) => {
+		storage.sql.exec(`CREATE TABLE merge_intents (id INTEGER PRIMARY KEY AUTOINCREMENT, repository_id INTEGER NOT NULL,
+			number INTEGER NOT NULL, head TEXT NOT NULL, github_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
+			state TEXT NOT NULL, ended_at INTEGER)`);
+		storage.sql.exec(
+			"INSERT INTO merge_intents (repository_id, number, head, github_id, created_at, state, ended_at) VALUES (?1, 1, ?2, 1, ?3, ?4, ?5), (?1, 2, ?2, 1, ?3, 'waiting', NULL)",
+			REPO,
+			head,
+			started,
+			state,
+			Date.now(),
+		);
+		store.openQueue(storage);
+		expect(storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'merge_intents'").toArray()).toEqual([]);
+		expect(storage.sql.exec("SELECT number FROM own_stretches").toArray()).toEqual([{ number: 1 }]);
+	});
 	if (state === "merged") {
 		// The previous Worker confirmed the merge, but never completed the closing read.
 		github.setPull(REPO, { number: 1, state: "closed", merged: true, mergedBy: "alice" });

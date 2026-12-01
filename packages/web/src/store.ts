@@ -136,7 +136,6 @@ export const TABLES = [
 	"card_answers",
 	"taps",
 	"own_pulls",
-	"merge_intents",
 	"pull_heads",
 	"quest_history",
 ] as const;
@@ -314,31 +313,6 @@ CREATE TABLE IF NOT EXISTS own_pulls (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, number)
 );
--- The previous Worker's inbox still queries this table during a mixed-version deploy.
-CREATE TABLE IF NOT EXISTS merge_intents (
-	-- Never reused, so a Cancel a page kept open names no later intent.
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	repository_id INTEGER NOT NULL,
-	number INTEGER NOT NULL,
-	head TEXT NOT NULL,
-	base TEXT NOT NULL,
-	-- The card and review the previous Worker recorded for the tap.
-	consent TEXT NOT NULL,
-	github_id INTEGER NOT NULL,
-	created_at INTEGER NOT NULL,
-	state TEXT NOT NULL CHECK (state IN ('waiting', 'merged', 'gone')),
-	-- Why it waits, or why it went.
-	reason TEXT,
-	-- When it last asked GitHub, so a waiting one asks again only once the index read the pull request since, or once due.
-	tried_at INTEGER NOT NULL,
-	-- When to ask again although nothing was read since, as while GitHub works out whether it can merge.
-	due_at INTEGER,
-	-- When it left waiting; null while it waits.
-	ended_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS merge_intents_pull ON merge_intents (repository_id, number);
-CREATE INDEX IF NOT EXISTS merge_intents_state ON merge_intents (state, ended_at);
-CREATE UNIQUE INDEX IF NOT EXISTS merge_intents_waiting ON merge_intents (repository_id, number) WHERE state = 'waiting';
 CREATE TABLE IF NOT EXISTS pull_heads (
 	repository_id INTEGER NOT NULL,
 	head_sha TEXT NOT NULL,
@@ -1201,6 +1175,32 @@ END;
 /** Creates the repository's queue tables where missing. */
 export function openQueue(storage: DurableObjectStorage): void {
 	storage.sql.exec(QUEUE_SCHEMA);
+	retireIntents(storage);
+}
+
+/**
+ * Drops the merge intent table an object made before the Merge tap stopped waiting, first keeping what a closed row
+ * not yet in the log would need: each finished wait of a PR with no closed row becomes an own stretch, which times its
+ * queue and pick as the intent did, and the last merge a tap confirmed becomes its direct merge, which attributes the tap.
+ * A PR already closed in the log has them there.
+ */
+function retireIntents(storage: DurableObjectStorage): void {
+	if (storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'merge_intents'").toArray().length === 0)
+		return;
+	storage.transactionSync(() => {
+		const open = `ended_at IS NOT NULL AND NOT EXISTS (
+			SELECT 1 FROM closed_pulls c WHERE c.repository_id = m.repository_id AND c.number = m.number)`;
+		storage.sql.exec(
+			`INSERT INTO own_stretches (repository_id, number, from_at, to_at)
+			SELECT repository_id, number, created_at, ended_at FROM merge_intents m WHERE ${open} ORDER BY created_at, id`,
+		);
+		storage.sql.exec(
+			`INSERT OR IGNORE INTO card_merges (repository_id, number, head, github_id, at)
+			SELECT repository_id, number, head, github_id, ended_at FROM merge_intents m
+			WHERE state = 'merged' AND ${open} ORDER BY created_at DESC, id DESC`,
+		);
+		storage.sql.exec("DROP TABLE merge_intents");
+	});
 }
 
 /** Inserts `rows` of `table`, skipping any it already holds, by its key or, for a table without one, whole. */
@@ -1234,7 +1234,6 @@ const CASCADED = [
 	"card_skips",
 	"card_answers",
 	"own_pulls",
-	"merge_intents",
 	"queues",
 	"queue_entries",
 	"queue_candidates",
@@ -1283,7 +1282,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 
 /**
  * Copies repository `id`'s rows of every index table from D1, once. People's answers, skips, and taps, the control
- * plane's own pull requests, merge intents, and histories are nowhere else; the quest tree, pull requests, and claims
+ * plane's own pull requests and histories are nowhere else; the quest tree, pull requests, and claims
  * keep the pages and the queue whole until the read the marker in src/reread/ asks for refreshes them.
  */
 export async function copy(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {
