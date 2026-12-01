@@ -755,7 +755,7 @@ person's own token, so they are made in their name.
 Its read API lives under `/forge`, with the token as a bearer token:
 `GET /forge` answers `{"login", "repositories"}`, the person the token names
 and the lowercase `owner/repo` of each repository served to them, and
-`POST /forge/<read>` takes one of `status`, `pulls`, `updated` (a hosted repository's recently updated PRs, which only Kixel Quest answers), `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
+`POST /forge/<read>` takes one of `status`, `pulls`, `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
 answers `{"value", "asOf"}`, the read's value and the time of the newest
 webhook behind it. Kixel Quest and a repository's pinned `quest` may each be
 newer than the other, so a client ignores answer fields it does not know and
@@ -764,7 +764,7 @@ the least, such as no review record counting from a server too old to say
 whether a maintainer attested it; a request with a field the server
 does not know is refused. A 400 with `{"error"}` refuses a bad argument, such as a
 malformed `--since`, which `quest` reports as a usage error. `quest/core` exports each read's types and their parsers;
-`quest/github`'s `GitHubForge` answers the same reads from GitHub, other than `updated` and `writers`, its `history` reads
+`quest/github`'s `GitHubForge` answers the same reads from GitHub, other than `writers`, its `history` reads
 a repository's history for `quest/core`'s `BaseMerges`, and `reviewStatuses` with `countedReview` read the `quest review`
 status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
@@ -795,8 +795,8 @@ at 100. It fails on a PR of 3,000 files or more, GitHub's REST limit, rather
 than print a possibly incomplete list.
 
 Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
-`quest/core` exports the `ForgeWrites` interface and each write's types and
-parsers, and the CLI's `GitHubWrites` implements it on GitHub.
+`quest/core` exports the `ForgeWrites` interface and each write's types, and
+the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
 
 ## Own a pull request
 
@@ -897,6 +897,19 @@ This repository lands through GitHub's merge queue. Its required `Queue` check
 passes a merge group only when the group's build, `just gate`
 on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
 re-enqueues healthy heads at the back of the queue.
+
+It is moving to Kixel Quest's queue, which squashes its picks in order onto
+`main` and pushes that candidate to `quest-queue/main/candidate`. The same
+build runs on each push there, checking every pick's quest with the base's
+`quest check` and running `just gate` against the base once for the whole
+candidate, and reports `Queue` on the candidate's commit; the queue
+fast-forwards `main` to a candidate whose required checks pass. Once `main`'s
+ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
+an emergency fix, such as one for a deploy that broke the queue, by merging its
+PR past the ruleset after running `just ci` on its head:
+`gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,
+so the queue's fast-forward stays the only direct push to `main`, and the merge
+deploys as any other does.
 
 The fixer resolves every mechanical cause itself and pushes onto the PR's branch:
 conflicts where both sides' intent survives, formatting and lint, generated files,
@@ -3382,10 +3395,12 @@ Flags work with or without a terminal.
   Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for transcripts and the
   decision records read from them. Enabling for an
   existing token with uploads disabled requires `quest login --transcripts`.
+  An explicit decline is saved in `transcript-declines.json` beside `login.json`,
+  so it takes effect locally while a token collection is still in flight.
 
-Explicit flags take effect before any prompt or hook change. Setup fails before
-asking anything or changing hooks while another host holds `login.json.lock`,
-as on a shared config volume, naming the lock and owner.
+Explicit flags take effect before any prompt or hook change. If another host
+holds a required lock on a shared config volume, setup names the lock and owner
+and fails before prompting or changing hooks.
 
 It sets Claude Code's `env.BASH_MAX_TIMEOUT_MS` and
 `env.BASH_DEFAULT_TIMEOUT_MS` to 3300000, so a foreground command such as

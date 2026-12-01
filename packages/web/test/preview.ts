@@ -307,7 +307,10 @@ async function questLogin(env: Env, session: string, label: string): Promise<str
 	if (code === null) throw new Error("quest login: no code");
 	if (!(await login.approve(env, { githubId: ALICE, session }, code.user_code, NOW)))
 		throw new Error("quest login: alice's approval was refused");
-	const collected = await login.collect(env, JSON.stringify({ device_code: code.device_code }), NOW);
+	const collected = await login.collect(
+		env,
+		JSON.stringify({ device_code: code.device_code, deadline: Date.now() + 20_000 }),
+	);
 	if (collected.status !== 200) throw new Error(`quest login: ${collected.body.error}`);
 	return collected.body.access_token;
 }
