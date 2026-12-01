@@ -1,42 +1,47 @@
-import { type Class, classesFor, matches, parseRiskFile, RISK_FILE, type RiskFile } from "@kixel-ai/quest-core/core";
+import {
+	type HighPath,
+	heldHigh,
+	type LowPath,
+	lowCovering,
+	lowPaths,
+	parseRiskFile,
+	RISK_FILE,
+} from "@kixel-ai/quest-core/core";
 import { fromBase64 } from "./crypto";
 import type { Api } from "./github";
 import { GATE } from "./queue";
 import { linked, markdown } from "./review";
 import type { HeadReview } from "./rounds";
 
-// The classes of change a repository lets land on its own: its risk file's `## Automatic` list, read from the base so a
-// PR cannot widen the rule it is judged by, as `quest/core` parses it, so `quest review` and the queue read it alike.
+// The paths a low change may touch and still land on its own: the risk file's `## Low` list and the built-in low paths,
+// read from the base so a PR cannot widen the rule it is judged by, as `quest/core` parses it, so `quest review` and the
+// queue read it alike.
 
-/** The risk file's section that lists the classes of change. */
-export const AUTOMATIC = "Automatic";
+/** The risk file's section that lists the low paths. */
+export const LOW = "Low";
 
-/**
- * Paths whose change never lands on its own, whatever a class's scope says: the risk file sets every later change's
- * rule, and `.github/` holds the workflows and settings that run with the repository's secrets and decide what merges.
- */
-const NEVER = [RISK_FILE, ".github/"];
-
-/** What the control plane's own pull request returning class `name` to a tap is, as the queue page names it. */
-export const returning = (name: string) => `return ${name} to a tap`;
+/** What the control plane's own pull request returning low path `pattern` to a tap is, as the queue page names it. */
+export const returning = (pattern: string) => `return \`${pattern}\` to a tap`;
 
 /**
- * The class `name`, which a PR's review record names, when the risk file's `classes` list it and every path the PR
- * changes, a rename at both its old and new path, fits its scope; null when not. An unscoped class takes the record's
- * word alone, but no class covers an empty change, or one that touches a path that never lands on its own.
+ * What a base's risk file says of landing on its own: its held-high and low paths, and each mistake that keeps it from
+ * being read. A retired `## Automatic` section grants nothing and is no mistake here, so the change converting a
+ * repository's file can still land; `quest check` reports it.
  */
-export function covering(classes: readonly Class[], name: string, paths: readonly string[]): Class | null {
-	if (paths.length === 0 || paths.some((path) => NEVER.some((never) => matches(never, path)))) return null;
-	const listed = classes.find((c) => c.name === name);
-	return listed && classesFor([listed], paths).length > 0 ? listed : null;
+export interface Rules {
+	high: HighPath[];
+	low: LowPath[];
+	problems: string[];
 }
 
 /**
- * The commit type a PR title opens with, as `fix` in `fix(queue)!: ...`, or null: the author's claim of its class, shown
- * beside the class its review record names as a hint that decides nothing.
+ * The low paths of `rules`, or of a base with no risk file when null, that cover every path a change touches, a rename
+ * at both its old and new path, in list order; null when one is uncovered, never lands on its own, or is held high, or
+ * when no path changed.
  */
-export function titleType(title: string): string | null {
-	return /^([a-z]+)(?:\([^)]*\))?!?: /.exec(title)?.[1] ?? null;
+export function covering(rules: Rules | null, paths: readonly string[]): LowPath[] | null {
+	const file = rules && { ...rules, retired: [] };
+	return lowCovering(lowPaths(file), heldHigh(file), paths);
 }
 
 /** The risk file's entry in `commit`'s tree: its blob, or its link when its mode is a symlink's; null without one. */
@@ -69,7 +74,7 @@ export async function readRisk(
 	const entry = await riskEntry(client, repo, commit);
 	if (entry === null) return null;
 	const unread = (problem: string) => ({ sha: entry.sha, problem });
-	if (entry.mode === "120000") return unread(`${RISK_FILE} is a symlink, which classes cannot be read from`);
+	if (entry.mode === "120000") return unread(`${RISK_FILE} is a symlink, which its rules cannot be read from`);
 	if (entry.type !== "blob") return unread(`${RISK_FILE} is not a file`);
 	const blob = await client.get<{ content: string; encoding: string }>(`${repo}/git/blobs/${entry.sha}`);
 	if (blob.encoding !== "base64") return unread(`${RISK_FILE} came in an unexpected encoding, ${blob.encoding}`);
@@ -83,27 +88,24 @@ export async function readRisk(
 	}
 }
 
-/** What a risk file's classes are: its `## Automatic` list, and each mistake that keeps the file from being read. */
-export type Classes = Pick<RiskFile, "classes" | "problems">;
-
-/** The classes a risk file `risk`, as {@link readRisk} read it, lists; one it could not read lists none, with why. */
-export function classesOf(risk: { sha: string; text: string } | { sha: string; problem: string }): {
+/** The rules a risk file `risk`, as {@link readRisk} read it, sets; one it could not read lists no low path, with why. */
+export function rulesOf(risk: { sha: string; text: string } | { sha: string; problem: string }): {
 	sha: string;
-	read: Classes;
+	read: Rules;
 } {
-	if (!("text" in risk)) return { sha: risk.sha, read: { classes: [], problems: [risk.problem] } };
-	const { classes, problems } = parseRiskFile(risk.text);
-	return { sha: risk.sha, read: { classes, problems } };
+	if (!("text" in risk)) return { sha: risk.sha, read: { high: [], low: [], problems: [risk.problem] } };
+	const { high, low, problems } = parseRiskFile(risk.text);
+	return { sha: risk.sha, read: { high, low, problems } };
 }
 
-/** The risk file's blob in `commit` and the classes it lists, or null where the commit has none. */
-export async function readClasses(
+/** The risk file's blob in `commit` and the rules it sets, or null where the commit has none. */
+export async function readRules(
 	client: Api,
 	repo: string,
 	commit: string,
-): Promise<{ sha: string; read: Classes } | null> {
+): Promise<{ sha: string; read: Rules } | null> {
 	const risk = await readRisk(client, repo, commit);
-	return risk === null ? null : classesOf(risk);
+	return risk === null ? null : rulesOf(risk);
 }
 
 /**
@@ -123,7 +125,7 @@ export function unmergeable(body: string, review: HeadReview): string | null {
 	if (linked(body).length > 0) return "it links follow-ups, which a tap answers";
 	if (status.autoMerge !== null) return "a person picked it";
 	if (status.signals.length > 0 || status.holds.length > 0) return "a signal or a hold holds it";
-	// A class lands only through a gated queue, which runs the required checks on the candidate, so a required one its head
+	// A low change lands on its own only through a gated queue, which runs the required checks on the candidate, so a required one its head
 	// never reports holds nothing; one that does run on the head, such as an optional workflow, is waited for.
 	const { failing, pending } = status.checks;
 	if (failing.length > 0 || pending.some((check) => !check.required && check.name !== GATE))
@@ -132,11 +134,11 @@ export function unmergeable(body: string, review: HeadReview): string | null {
 }
 
 /**
- * The risk file `text` with every `## Automatic` item naming class `name` removed, a repeated one included, so that
- * change no longer lands on its own, or null when the section lists no such class.
+ * The risk file `text` with every `## Low` item whose pattern is `pattern` removed, a repeated one included, so a change
+ * there no longer lands on its own, or null when the section lists no such item.
  */
-export function withoutClass(text: string, name: string): string | null {
-	const named = automaticItems(text).filter((item) => item.name === name);
+export function withoutLow(text: string, pattern: string): string | null {
+	const named = lowItems(text).filter((item) => item.pattern === pattern);
 	if (named.length === 0) return null;
 	// Whole lines, from the last item back so earlier offsets hold, so the list around each keeps its shape. A list's
 	// first item right under a paragraph leaves a blank line, as the next item may be one that cannot interrupt a
@@ -152,11 +154,11 @@ export function withoutClass(text: string, name: string): string | null {
 }
 
 /**
- * Each list item of the risk file `text`'s `## Automatic` section, with its offsets in `text`, the class name its
- * leading code span gives, and whether it opens its list: the section and items `quest/core`'s `parseRiskFile` reads,
- * its first `## Automatic` heading, however indented, up to the next heading of its depth or above.
+ * Each list item of the risk file `text`'s `## Low` section, with its offsets in `text`, the pattern its leading code
+ * span gives, and whether it opens its list: the section and items `quest/core`'s `parseRiskFile` reads, its first
+ * `## Low` heading, however indented, up to the next heading of its depth or above.
  */
-function automaticItems(text: string): { start: number; end: number; opens: boolean; name: string | null }[] {
+function lowItems(text: string): { start: number; end: number; opens: boolean; pattern: string | null }[] {
 	const nodes = markdown(text).children;
 	const at = nodes.findIndex(
 		(node) =>
@@ -165,7 +167,7 @@ function automaticItems(text: string): { start: number; end: number; opens: bool
 			text
 				.slice(node.position?.start.offset, node.position?.end.offset)
 				.replace(/^#+[ \t]*/, "")
-				.trim() === AUTOMATIC,
+				.trim() === LOW,
 	);
 	if (at < 0) return [];
 	const end = nodes.findIndex((node, index) => index > at && node.type === "heading" && node.depth <= 2);
@@ -179,8 +181,23 @@ function automaticItems(text: string): { start: number; end: number; opens: bool
 						start: item.position?.start.offset ?? 0,
 						end: item.position?.end.offset ?? 0,
 						opens: index === 0,
-						name: code?.type === "inlineCode" ? code.value : null,
+						pattern: code?.type === "inlineCode" ? code.value : null,
 					};
 				}),
 	);
+}
+
+/**
+ * The branch the control plane's pull request returning low path `pattern` of risk file blob `sha` to a tap is on: the
+ * pattern as a ref allows, with a hash of it so two patterns that read alike never share one.
+ */
+export async function returnBranch(pattern: string, sha: string): Promise<string> {
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pattern)));
+	const hash = [...digest.slice(0, 4)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	const slug = pattern
+		.replace(/[^A-Za-z0-9._-]+/g, "-")
+		.replace(/\.+/g, ".")
+		.replace(/^[-.]+|[-.]+$/g, "")
+		.slice(0, 40);
+	return `risk/return-${slug === "" ? "" : `${slug}-`}${hash}-${sha.slice(0, 12)}`;
 }

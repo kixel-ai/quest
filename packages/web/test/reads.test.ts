@@ -300,7 +300,7 @@ test("a status answers the review, risk, and author GitHub attests from either s
 		number: 1,
 		head: sha,
 		base: { ref: "main", sha: repo.commit },
-		risk: { tier: "low", reason: "posted", classified: "low", class: null, classifier: null },
+		risk: { tier: "low", reason: "posted", classified: "low", classifier: null },
 		outcome: "passed",
 		rounds: [
 			{

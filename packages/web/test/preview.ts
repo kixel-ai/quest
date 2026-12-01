@@ -125,7 +125,7 @@ function tree(slug: string, quests: number): Record<string, string> {
 /** A body `quest review` would leave: a summary, any follow-ups, a review record of `head` at `tier`, and its size. */
 function reviewed(repo: number, head: string, tier: string, size: string, followUps: string[]): string {
 	const listed = followUps.length === 0 ? "" : `## Follow-ups\n\n${followUps.join("\n")}\n\n`;
-	return `${title()}: moves the hot loop off the **main thread** and bounds the queue at \`1024\` entries.\n\nBefore, a slow peer stalled every session on the relay.\n\n${listed}## Models\n\n- Size: ${size}\n- Implementer: claude, claude-opus-5-5, high\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: ${tier}, \`${tier === "low" ? "docs only" : "touches the relay"}\`\n- Classified: ${tier} by default\n- Head: ${head}\n- Class: \`docs\`\n${github.riskFileLine(repo)}`;
+	return `${title()}: moves the hot loop off the **main thread** and bounds the queue at \`1024\` entries.\n\nBefore, a slow peer stalled every session on the relay.\n\n${listed}## Models\n\n- Size: ${size}\n- Implementer: claude, claude-opus-5-5, high\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: ${tier}, \`${tier === "low" ? "docs only" : "touches the relay"}\`\n- Classified: ${tier} by default\n- Head: ${head}\n${github.riskFileLine(repo)}`;
 }
 
 /** Calls the Worker as GitHub would deliver `event`. */

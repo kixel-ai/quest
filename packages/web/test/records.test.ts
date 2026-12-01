@@ -1068,7 +1068,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 	expect(sizes.find((t) => t.key === "M")?.forge?.queuedMs).toBe(queued);
 });
 
-test("a full read records again each closed PR recorded before its paths were read, and reads the classes", async () => {
+test("a full read records again each closed PR recorded before its paths were read, and reads the low paths", async () => {
 	const body = [
 		"Adds it,",
 		"in two lines.",
@@ -1114,7 +1114,7 @@ test("a full read records again each closed PR recorded before its paths were re
 	];
 	expect(await row()).toEqual(recorded);
 	expect(await sql("SELECT risk FROM repositories WHERE id = ?", EXAMPLE)).toEqual([
-		{ risk: JSON.stringify({ sha: null, classes: [], problems: [] }) },
+		{ risk: JSON.stringify({ sha: null, high: [], low: [], problems: [] }) },
 	]);
 
 	// As a row recorded before the index read paths, and a repository whose object read under the schema before.
@@ -1124,18 +1124,18 @@ test("a full read records again each closed PR recorded before its paths were re
 	await sweep();
 	expect(await row()).toEqual(recorded);
 	expect(await sql("SELECT risk FROM repositories WHERE id = ?", EXAMPLE)).toEqual([
-		{ risk: JSON.stringify({ sha: null, classes: [], problems: [] }) },
+		{ risk: JSON.stringify({ sha: null, high: [], low: [], problems: [] }) },
 	]);
 
-	// A tree the Worker one deploy back indexed the same day, which read no `## Automatic` classes, is read again.
+	// A tree the Worker one deploy back indexed the same day, which read no `## Low` list, is read again.
 	await env.DB.prepare("UPDATE repositories SET risk = NULL").run();
 	await runInDurableObject(object(EXAMPLE), async (_, state) => {
-		const { automatic: _read, ...tree } = (await state.storage.get<{ automatic?: true }>("tree")) ?? {};
+		const { lowPaths: _read, ...tree } = (await state.storage.get<{ lowPaths?: true }>("tree")) ?? {};
 		await state.storage.put("tree", tree);
 	});
 	await sweep();
 	expect(await sql("SELECT risk FROM repositories WHERE id = ?", EXAMPLE)).toEqual([
-		{ risk: JSON.stringify({ sha: null, classes: [], problems: [] }) },
+		{ risk: JSON.stringify({ sha: null, high: [], low: [], problems: [] }) },
 	]);
 });
 

@@ -64,11 +64,10 @@ interface ClosedEntry extends raw.Entry {
 		/** Historical stretches from when Merge taps could wait. */
 		intents?: { head: string; github_id: number; state: string; created_at: number; ended_at: number | null }[];
 		/**
-		 * The tier, reason, and class of the writer's posted run its open row counted as it closed, null when that row
-		 * counted none, and absent when no open row was left to read, as on a later read, which keeps what the first
-		 * recorded. `class` is absent from entries logged before it was kept, which take the body's.
+		 * The tier and reason of the writer's posted run its open row counted as it closed, null when that row counted
+		 * none, and absent when no open row was left to read, as on a later read, which keeps what the first recorded.
 		 */
-		posted?: { tier: string; reason: string; class?: string | null } | null;
+		posted?: { tier: string; reason: string } | null;
 	};
 	/** `threads` are its review threads, which a read from before online reviewers were recorded lacks. */
 	body: {
@@ -333,13 +332,13 @@ function landing(events: IssueEvent[], createdAt: number): { ready: number; pick
 }
 
 /**
- * The statement that records `pull`, just closed: its tier, reason, and class from the writer's posted run its open row
+ * The statement that records `pull`, just closed: its tier and reason from the writer's posted run its open row
  * counted, else from its body; its size, summary, and local reviewers from its body; the paths it changed, its
- * submitted reviews, its time picked or queued, the class of change it merged on its own under or the person whose
+ * submitted reviews, its time picked or queued, the low paths it merged on its own under or the person whose
  * Merge tap made the pick the queue landed or merged it, and what it reverts. The control plane's own PRs, and those
  * merging on their own, are queued without a pick, so their time is the stretches the queue kept as they left it, and
  * the one they are still in. A direct tap records its pick time without adding queue time. A later read never lowers the
- * time first recorded, nor forgets the class, the tap, or a posted run's tier and class, as a queue entry a prune or a repository's removal deleted can
+ * time first recorded, nor forgets the low paths, the tap, or a posted run's tier, as a queue entry a prune or a repository's removal deleted can
  * no longer be read. It also keeps when it was marked ready for review and first picked, which time its phases. What it
  * read is appended to the repository's log, and its row is derived by the time this resolves.
  */
@@ -385,11 +384,11 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 		db
 			.prepare(
 				`SELECT json_extract(risk, '$.tier') AS tier, json_extract(risk, '$.reason') AS reason,
-					json_extract(risk, '$.class') AS class, json_extract(review_record, '$.source') = 'post' AS posted
+					json_extract(review_record, '$.source') = 'post' AS posted
 				FROM pulls WHERE repository_id = ? AND number = ?`,
 			)
 			.bind(repo.id, pull.number)
-			.first<{ tier: string | null; reason: string | null; class: string | null; posted: number | null }>(),
+			.first<{ tier: string | null; reason: string | null; posted: number | null }>(),
 	]);
 	// A tap landed it only when the pick the queue landed is the one the tap made: one at an older head, or one dropped
 	// and made again, did not.
@@ -420,7 +419,7 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 				: {
 						posted:
 							open.posted === 1 && open.tier !== null && open.reason !== null
-								? { tier: open.tier, reason: open.reason, class: open.class }
+								? { tier: open.tier, reason: open.reason }
 								: null,
 					}),
 		},
@@ -461,7 +460,7 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 	const named = reverted(body, repo);
 	const createdAt = Date.parse(pull.created_at);
 	const phases = landing([...events, ...picks], createdAt);
-	// GitHub cuts a longer list short, which no class can be judged on.
+	// GitHub cuts a longer list short, which no low path can be judged on.
 	const paths =
 		files === null || files.length >= PULL_FILES
 			? null
@@ -481,7 +480,7 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 			head_sha = ?20, merged_class = coalesce(?21, merged_class), summary = ?22, paths = ?23, reviewers = ?24,
 			tapped_by = coalesce(?25, tapped_by), ready_at = ?26,
 			picked_at = CASE WHEN picked_at IS NULL THEN ?27 WHEN ?27 IS NULL THEN picked_at ELSE min(picked_at, ?27) END,
-			recorded_class = CASE WHEN ?30 IS NULL AND posted_risk = 1 THEN recorded_class ELSE ?28 END`,
+			recorded_class = ?28`,
 	).bind(
 		repo.id,
 		pull.number,
@@ -518,7 +517,8 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 				: (direct?.github_id ?? merged?.github_id ?? null),
 		phases.ready,
 		direct === undefined ? phases.picked : Math.min(phases.picked ?? direct.at, direct.at),
-		posted?.class === undefined ? (risk?.class ?? null) : posted.class,
+		// Nothing names a class since the `## Low` list replaced them.
+		null,
 		pull.user?.id ?? null,
 		posted === undefined ? null : posted === null ? 0 : 1,
 	);
