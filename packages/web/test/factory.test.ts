@@ -826,10 +826,13 @@ test("a kept trend set is read again once the person loses any repository it sum
 	expect(main(await alice.page(unclaimed))).toContain("$7.00");
 	// A set the kept trends lack, as one a later load's chart drew, is read again rather than missing.
 	const key = [...kept.keys()].find((k) => k.includes("/trends/")) ?? "";
-	const trends = JSON.parse(kept.get(key) ?? "{}") as { sets: { entries: [string, unknown][] } };
+	const whole = kept.get(key) ?? "{}";
+	const trends = JSON.parse(whole) as { sets: { entries: [string, unknown][] } };
 	trends.sets.entries = trends.sets.entries.filter(([id]) => id !== "trend:agents");
 	kept.set(key, JSON.stringify(trends));
 	expect(main(await alice.page(unclaimed))).toContain("$7.00");
+	// The kept set, still summing $7.00, is what the access check must refuse.
+	kept.set(key, whole);
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND account_id = 355263551").bind(ALICE).run();
 	const after = main(await alice.page(unclaimed));
 	expect(after).toContain("moq-dev/example#1");
