@@ -1,4 +1,4 @@
-# [M] Land Quest's own PRs through the Kixel Quest queue
+# [S] Land Quest's own PRs through the Kixel Quest queue
 
 ## Goal
 
@@ -6,13 +6,13 @@ The Kixel Quest queue lands Quest's own PRs. It builds picked heads squashed ont
 
 ## Plan
 
-Keep the current GitHub merge queue active while building and validating the replacement. Today `.github/workflows/queue-build.yml` checks `merge_group` candidates and reports `Queue`. The `main` check verifies the installed lifecycle after landing.
+Keep the current GitHub merge queue active while validating the replacement. `.github/workflows/queue.yml` already builds pushes to `quest-queue/main/candidate` with main's `queue-build.yml`, the same gate as a merge group's, and reports `Queue` on the candidate's commit. The README documents the admin recovery path. The `main` check verifies the installed lifecycle after landing.
 
-- Add a trusted workflow that checks the Kixel Quest queue's pushes to `quest-queue/main/candidate`. Run the existing candidate gate once on the candidate tree and report its check on the candidate SHA. Keep the workflow definition and runner authorization on a trusted ref, and restrict candidate writes to the queue.
-- Show a successful run and a deliberately failing run on a test candidate. Verify Kixel Quest reads the exact required check name on the candidate SHA and reacts to its result. The existing merge-group check remains required until this works.
-- Apply the ruleset through the host configuration. Require `quest land` alongside the verified candidate check, give the Kixel Quest App the necessary bypass, and keep the admin recovery path. Document that path in the README. Keep each migration's existing filename, including when another migration shares its number.
+- Show a successful run and a deliberately failing run on a test candidate. Push each to `quest-queue/main/candidate` as one commit on `main` titled `<title> (#<number>)`, naming a real PR, since the build reads each pick's head branch. Verify `Queue` succeeds on the first commit and fails on the second, as a check run from GitHub Actions (integration 15368). The existing merge-group check remains required until this works.
+- Apply the rulesets through the host configuration. `main`'s requires `quest land` alongside `Queue`, drops `merge_queue` (Kixel Quest refuses a base with a rule it does not uphold), gives the Kixel Quest App the bypass, and keeps the admins' pull-request bypass. A ruleset on `quest-queue/main/candidate` lets only the App write it, since a push there runs main's build on the runner. Keep each migration's existing filename, including when another migration shares its number.
+- After the switch, delete the `merge_group` trigger and `queue-pr.yml`, since Kixel Quest requires no check on a pick's head besides the release check, and update CONTRIBUTING.md and the README to describe only Kixel Quest's queue.
 - After the switch, verify that two picks behind main land together without a base merge, that main's tip is the tested candidate, and that a pick with a failing candidate check is dropped. Verify the next enabled deploy leaves the queue serving, or use the documented admin path to land a recovery fix.
 
 ## Waiting
 
-- Host configuration: once the candidate-push check is verified, apply the ruleset through `repo-settings`. Verify `repo-settings check` passes and `gh api repos/kixel-ai/quest/rules/branches/main` shows `quest land` and the verified candidate check.
+- Host configuration: once the candidate-push check is verified, apply the rulesets through `repo-settings`. Its `land_ruleset` names moq-bot for `quest land` and the bypass, so it needs a Kixel Quest App variant. Verify `repo-settings check` passes and `gh api repos/kixel-ai/quest/rules/branches/main` shows `quest land` and `Queue`.

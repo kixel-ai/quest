@@ -5,9 +5,18 @@ name: Queue
 # queue drops a PR, kixel-ai/quest's queue watcher on the host runs the land
 # fixer and re-enqueues it at the back of the queue.
 #
+# Kixel Quest's queue, which replaces it once main's ruleset requires the
+# unreported `quest land` check, squashes its picks in order onto main and
+# pushes that candidate to `quest-queue/main/candidate`. This workflow builds
+# each push there the same way and reports `Queue` on the candidate's commit,
+# and the queue fast-forwards main to the candidate once its required checks
+# pass. A push there runs main's build on the runner, so the branch's ruleset
+# lets only the queue write it. The next candidate's push replaces it, and the
+# queue cancels the runs of a candidate it gave up on.
+#
 # `main`'s ruleset requires this workflow's `Queue` context. On a pull request,
-# queue-pr.yml reports it as skipped; only the merge group build runs code, and
-# only a maintainer's pick enters the queue.
+# queue-pr.yml reports it as skipped; only the queue's build runs code, and
+# only a maintainer's pick enters either queue.
 #
 # A repository without GitHub's merge queue, such as a private one on GitHub
 # Team, lands through the watcher's own queue instead. Its base keeps requiring
@@ -25,21 +34,25 @@ name: Queue
 on:
   merge_group:
     types: [checks_requested]
+  push:
+    branches: [quest-queue/main/candidate]
 
 permissions:
   contents: read
   pull-requests: read
 
 # No concurrency group: each merge group has its own ref, so its run never has
-# another to replace, and cancelling one would report `Queue` cancelled.
+# another to replace, Kixel Quest's queue pushes its next candidate only once
+# the last one landed, failed, or was given up on, and cancelling a run would
+# report `Queue` cancelled.
 
 jobs:
   # The build, and the `Queue` context main's ruleset requires, run in
   # queue-build.yml so its runner group can admit that workflow alone; see that
   # file. No job here needs a GitHub-hosted runner, so landing never waits on
-  # one. It calls main's copy, not the merge group's, since the group admits
-  # that workflow only at refs/heads/main: a PR's edit to queue-build.yml runs
-  # only after it lands.
+  # one. It calls main's copy, not the merge group's or candidate's, since the
+  # group admits that workflow only at refs/heads/main: a PR's edit to
+  # queue-build.yml runs only after it lands.
   build:
     name: Queue build
     uses: kixel-ai/quest/.github/workflows/queue-build.yml@main # zizmor: ignore[unpinned-uses] the runner group admits only main's copy; see above.
