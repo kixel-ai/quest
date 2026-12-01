@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "bun:test";
 
 import { type Class, DEFAULT_CLASSES, REFERENCE_LINE, type Size } from "../packages/core/src/core";
-import { type Round, review, sessionFile } from "../packages/cli/src/review";
+import { type Round, review, savedLanded, savedRounds, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { tempDir } from "./fixture";
 import {
@@ -413,6 +413,94 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	expect(next.rounds.map((r) => r.round)).toEqual([1]);
 	// The earlier PR's open findings left with its sessions, so the remainder passes on its own reviewers' word.
 	expect(passed(next)).toBe(true);
+});
+
+fakes("a merged PR's review state belongs to no other PR, though the next head descends from it", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const merged = new Set<number>();
+	const asked: number[] = [];
+	const merge = async (pull: { number: number }) => {
+		asked.push(pull.number);
+		return merged.has(pull.number);
+	};
+	const at = async (size: Size, number: number) =>
+		(
+			await review(
+				{ root: s.repo, size },
+				{
+					env: process.env,
+					queue: () => {},
+					posting: async () => ({ repository: "acme/widget", number }),
+					merged: merge,
+				},
+			)
+		).level;
+	const common = join(s.repo, ".git");
+	const pull = (number: number) => ({ repository: "acme/widget", number });
+	expect(await at("L", 7)).toBe("L");
+	// The same PR never asks the forge, and one that replaced an unmerged PR continues its state.
+	expect(asked).toEqual([]);
+	expect(await at("S", 8)).toBe("L");
+	expect(asked).toEqual([7]);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	expect(
+		savedRounds(
+			s.repo,
+			common,
+			"feature",
+			head,
+			await savedLanded(s.repo, common, "feature", head, pull(9), merge),
+		),
+	).not.toBeNull();
+	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
+	merged.add(8);
+	expect(await savedLanded(s.repo, common, "feature", head, pull(8), merge)).toBe(false);
+	const landed = await savedLanded(s.repo, common, "feature", head, pull(9), merge);
+	expect(landed).toBe(true);
+	expect(savedRounds(s.repo, common, "feature", head, landed)).toBeNull();
+	// A reused branch with no PR yet is not the merged PR either, so its state starts over too.
+	expect(await savedLanded(s.repo, common, "feature", head, undefined, merge)).toBe(true);
+	const next = await review(
+		{ root: s.repo, size: "S" },
+		{
+			env: process.env,
+			queue: () => {},
+			posting: async () => pull(9),
+			merged: merge,
+		},
+	);
+	expect(next.level).toBe("S");
+	expect(next.rounds.map((r) => r.round)).toEqual([1]);
+	// A head the saved state cannot carry over to needs no forge lookup of its PR.
+	asked.length = 0;
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 6;\n");
+	git(s.repo, "commit", "-qam", "unrelated");
+	expect(await at("S", 10)).toBe("S");
+	expect(asked).toEqual([]);
+});
+
+fakes("an advisor's lookup of a merged PR follows any round's head, not only the last", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const pull = { repository: "acme/widget", number: 7 };
+	const run = () =>
+		review({ root: s.repo, size: "S" }, { env: process.env, queue: () => {}, posting: async () => pull });
+	await run();
+	const first = git(s.repo, "rev-parse", "HEAD");
+	write(s.repo, "src/lib.ts", "export const x = 8;\n");
+	git(s.repo, "commit", "-qam", "second");
+	await run();
+	// A new PR on the branch's name that descends from the first reviewed head only.
+	git(s.repo, "reset", "-q", "--hard", first);
+	write(s.repo, "src/lib.ts", "export const x = 9;\n");
+	git(s.repo, "commit", "-qam", "remainder");
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const common = join(s.repo, ".git");
+	expect(await savedLanded(s.repo, common, "feature", head, { ...pull, number: 9 }, async () => true)).toBe(true);
 });
 
 fakes(

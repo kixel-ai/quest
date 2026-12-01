@@ -57,9 +57,7 @@
 			{ "name": "LIVE", "class_name": "Live" },
 			{ "name": "QUEUE", "class_name": "Queue" },
 			{ "name": "LOG", "class_name": "Log" },
-			{ "name": "HOSTED_REFS", "class_name": "Refs" },
 			{ "name": "RUNS", "class_name": "Runs" },
-			{ "name": "HOSTED_MIRROR", "class_name": "Mirror" },
 			{ "name": "PAGER", "class_name": "Pager" }
 		]
 	},

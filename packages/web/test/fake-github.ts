@@ -90,6 +90,7 @@ export interface FakeJob {
 export interface FakeRun {
 	id: number;
 	sha: string;
+	suite?: number;
 	status: string;
 	attempt?: number;
 	event?: string;
@@ -137,6 +138,9 @@ export const STORAGE_HOST = "storage.fake";
 
 /** How many runs GitHub lists at most for a search by commit or creation time. */
 const RUN_SEARCH_CAP = 1000;
+
+// Some fixtures use alphanumeric commit names in place of hex IDs.
+const suiteId = (sha: string) => 1 + Number.parseInt(sha.slice(0, 10), 36);
 
 /** A check run on a commit, with its conclusion once complete. */
 export interface FakeCheck {
@@ -247,6 +251,13 @@ export class FakeGitHub {
 		}
 		throw new Error(`no run ${id}`);
 	}
+
+	/** The Actions suite for the fixture runs grouped at a commit. */
+	suite(sha: string, repoId?: number) {
+		const repos = repoId === undefined ? [...this.repos.values()] : [this.repos.get(repoId)];
+		const run = repos.flatMap((repo) => repo?.runs ?? []).find((run) => run.sha === sha);
+		return { id: run?.suite ?? suiteId(sha), head_sha: sha, head_branch: run?.branch, app: { slug: "github-actions" } };
+	}
 	readonly log: Logged[] = [];
 	/** Each fetch of an artifact from storage, and whether it carried a token, which must not leave GitHub. */
 	readonly storage: { path: string; authorized: boolean }[] = [];
@@ -328,7 +339,7 @@ export class FakeGitHub {
 	/** Requests matching it are answered 429 with an hour's `Retry-After`, as when a rate limit is spent. */
 	limit: ((method: string, path: string) => boolean) | null = null;
 	/** Answers a request with the error it returns, if any, as a ruleset's refusal or a 403 rate limit. */
-	refuse: ((method: string, path: string) => { status: 403 | 404 | 422; message: string } | null) | null = null;
+	refuse: ((method: string, path: string) => { status: 403 | 404 | 410 | 422; message: string } | null) | null = null;
 	/** Runs before each request until it returns true, as something racing the queue's next call. */
 	beforeRequest: ((method: string, path: string) => boolean | Promise<boolean>) | null = null;
 	#codes = new Map<string, { userId: number; challenge: string; redirectUri: string }>();
@@ -796,6 +807,7 @@ export class FakeGitHub {
 		repo.get("/actions/runs", (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const sha = c.req.query("head_sha");
+			const suite = c.req.query("check_suite_id");
 			const range = c.req.query("created");
 			const created = range === undefined ? undefined : /^(.+)\.\.(.+)$/.exec(range);
 			if (created === null) return c.json({ message: `unsupported created ${range}` }, 422);
@@ -803,6 +815,7 @@ export class FakeGitHub {
 				.filter(
 					(run) =>
 						(sha === undefined || run.sha === sha) &&
+						(suite === undefined || (run.suite ?? suiteId(run.sha)) === Number(suite)) &&
 						(created === undefined ||
 							(Date.parse(run.created ?? run.started ?? "") >= Date.parse(created[1] ?? "") &&
 								Date.parse(run.created ?? run.started ?? "") <= Date.parse(created[2] ?? ""))),
@@ -1035,6 +1048,16 @@ export class FakeGitHub {
 			if (!pull?.autoMerge) return c.json([]);
 			const timestamp = new Date(Date.parse(pull.autoMerge) - 60_000).toISOString();
 			return c.json([{ activity_type: "push", after: pull.sha, ref: `refs/heads/${branch}`, timestamp }]);
+		});
+		// An issue or pull request by number, as REST's issues endpoint gives either: a pull request's has `pull_request`.
+		repo.get("/issues/:number", (c) => {
+			const r = this.#repo(c) as FakeRepo;
+			const number = Number(c.req.param("number"));
+			if (r.pulls.has(number))
+				return c.json({ number, pull_request: { url: `${c.req.url}`.replace("/issues/", "/pulls/") } });
+			const issue = this.issues.get(`${r.id}/${number}`);
+			if (!issue) return c.json({ message: "Not Found" }, 404);
+			return c.json({ number, title: issue.title, body: issue.body, state: issue.state.toLowerCase() });
 		});
 		// What `quest wait` reads of a PR's activity: its comments, as the timeline and the comments list give them, its
 		// head commit, and no review comments.
@@ -1293,8 +1316,8 @@ export class FakeGitHub {
 					},
 				});
 			}
-			// Quest's status reads the `quest review` status on the head a body record names, which nothing sets here: a
-			// head's review is a posted run alone.
+			// The `quest review` status on the head a body record names, which a body record never sets here: it counts for
+			// nothing. Statuses a test attests are served through `ReviewTiers` below.
 			if (query.includes("query ReviewStatus(") || query.includes("query ReviewAttested(")) {
 				return c.json({ data: { repository: { object: { status: null } } } });
 			}
@@ -2020,6 +2043,7 @@ export class FakeGitHub {
 			updated_at: run.updated ?? run.started ?? run.created ?? new Date().toISOString(),
 			pull_requests: (run.pulls ?? []).map((number) => ({ number, base: { repo: { id: repo.id } } })),
 			workflow_id: run.workflow ?? 1,
+			check_suite_id: run.suite ?? suiteId(run.sha),
 			head_repository:
 				run.fork === null
 					? null

@@ -27,6 +27,8 @@ import * as alert from "./alert";
 import * as auth from "./auth";
 import { Cache } from "./cache";
 import * as cards from "./cards";
+import { refused } from "./caused";
+import * as coverage from "./coverage";
 import { fromBase64, randomToken } from "./crypto";
 import * as decisions from "./decisions";
 import { closed, type Reader, recordedSize, reopened, scores, stream } from "./forge";
@@ -40,7 +42,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, POSTS, posted, postIndexBackfilling } from "./records";
+import { type Checked, derived, indexFix, POSTS, posted, postIndexBackfilling } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -56,7 +58,7 @@ import {
 	withoutClass,
 } from "./risk";
 import * as rounds from "./rounds";
-import { type Read, Reads, type Unread } from "./runs";
+import { type Read, Reads, readKey, type Unread } from "./runs";
 import { Shared } from "./shared";
 import * as slugs from "./slugs";
 import * as spend from "./spend";
@@ -87,6 +89,7 @@ interface Change {
 	statuses?: boolean;
 	pulls?: number[];
 	heads?: string[];
+	runs?: Read[];
 	/** A branch a push moved, which marks the status of the open PRs based on it. */
 	base?: string;
 	/** A commit a check finished or a status settled on, which marks the status of the open PRs at it. */
@@ -96,12 +99,22 @@ interface Change {
 	 * review record carried to a later head names an older one, whose status decides whether it counts.
 	 */
 	reviewed?: boolean;
+	/**
+	 * A writer's review post named `pulls`, not a webhook, so a number may be no pull request's, as an issue's: a read
+	 * that finds no pull request at a number only posts marked clears its mark.
+	 */
+	posted?: true;
 }
+
+/** The trigger of a mark a review post made, which tells it from a webhook's. */
+const POSTED = "review_post";
 
 /** What kind of delivery can ask the index to do this work. */
 function webhookTrigger(marks: Change): string {
+	if (marks.posted) return POSTED;
 	if (marks.pulls?.length) return "pull_request_activity";
 	if (marks.tree || marks.claims || marks.base !== undefined) return "push";
+	if (marks.runs?.some((read) => read.kind === "run")) return "workflow_run";
 	if (marks.heads?.length) return marks.commit === undefined ? "workflow_job" : "check_suite";
 	if (marks.commit !== undefined) return marks.reviewed ? "review_status" : "check_run_or_status";
 	return "rules_change";
@@ -124,11 +137,18 @@ interface Marks {
 	 * again by its status alone. Marks stored before these were kept have none.
 	 */
 	checked?: number[];
-	/** Commits whose runs to read, as a check suite finishing names them. */
+	/** Every marked SHA, so a Worker rolled back before handoff can still read scoped deliveries. */
 	heads?: string[];
+	/** Only commit-wide reads. Older Workers stored them in `heads`. */
+	unscopedHeads?: string[];
+	/** Runs or suites whose webhooks queued a read. */
+	runs?: Read[];
 	/** By pending work item, the version that last asked for it; a read's cleanup keeps only those newer than it. */
 	due?: Record<string, number>;
-	/** By pending work item, each trigger that asked for it and the version it last did, for route accounting alone. */
+	/**
+	 * By pending work item, each trigger that asked for it and the version it last did: for route accounting, and to
+	 * tell a pull request only review posts marked, which may be no pull request's number, from one a webhook marked.
+	 */
 	triggers?: Record<string, Record<string, number>>;
 	/**
 	 * The version of the newest mark that is more than CI progress, whose read waits only `BURST`; any newer is CI
@@ -139,6 +159,13 @@ interface Marks {
 
 /** The version of the newest mark in `marks` that is more than CI progress. */
 const activityOf = (marks: Marks) => marks.activity ?? marks.version;
+
+function markedRuns(marks?: Marks): Read[] {
+	return [
+		...(marks?.unscopedHeads ?? marks?.heads ?? []).map((sha) => ({ kind: "head" as const, sha })),
+		...(marks?.runs ?? []),
+	];
+}
 
 /** When each trigger last marked something, so a re-mark is charged to every one that came since a read began. */
 type Stamps = Record<string, number>;
@@ -158,8 +185,23 @@ function markKeys(marks: Partial<Marks>): string[] {
 		...(["all", "tree", "claims", "statuses"] as const).filter((key) => marks[key]),
 		...(marks.pulls ?? []).map((number) => `pull:${number}`),
 		...(marks.checked ?? []).map((number) => `check:${number}`),
-		...(marks.heads ?? []).map((sha) => `head:${sha}`),
+		...runKeys(marks),
 	];
+}
+
+/** The units of run-read work a mark asks for, which a read hands to the run queue before it reads anything else. */
+function runKeys(marks: Partial<Marks>): string[] {
+	return [
+		...(marks.heads ?? []).map((sha) => `head:${sha}`),
+		...(marks.unscopedHeads ?? []).map((sha) => `unscoped:${sha}`),
+		...(marks.runs ?? []).map((read) => `read:${readKey(read)}`),
+	];
+}
+
+/** Whether only review posts marked pull request `number` in `marks`; a mark with no trigger kept may be a webhook's. */
+function postedOnly(marks: Marks, number: number): boolean {
+	const triggers = Object.keys(marks.triggers?.[`pull:${number}`] ?? {});
+	return triggers.length > 0 && triggers.every((trigger) => trigger === POSTED);
 }
 
 /** `marks` with `lists` replaced and the work `keys` name no longer due. */
@@ -308,6 +350,9 @@ const PENDING_SUMMARY =
 /** The most held attempts a pending release check names, so its summary stays within what GitHub accepts. */
 const HELD_SHOWN = 10;
 
+/** Changed with `heldSummary`'s wording, so each head already held is reported again with the new one. */
+const HELD_WORDING = 2;
+
 /** What a pending release check shows while `held`, default-branch run attempts it gave up reading, hold it. */
 function heldSummary(info: Info, held: Unread[]): string {
 	// Text a repository's authors or GitHub control goes into code spans, which no markup in it can leave.
@@ -317,7 +362,7 @@ function heldSummary(info: Info, held: Unread[]): string {
 		return `- [run ${u.run} attempt ${u.attempt}](${run}), ${code(u.workflow || "a workflow")} on ${code(u.branch || "the default branch")}: ${code(u.error)}`;
 	});
 	if (held.length > HELD_SHOWN) lines.push(`- and ${held.length - HELD_SHOWN} more`);
-	return `${PENDING_SUMMARY}\n\nThese runs on the default branch could not be read for a day, so Kixel Quest cannot tell whether they hold this release. Each holds it until a read of it succeeds. A run that had not finished is read again once GitHub reports it changed; a finished one waits for a maintainer to retry or clear it, which a later deploy adds.\n\n${lines.join("\n")}`;
+	return `${PENDING_SUMMARY}\n\nThese runs on the default branch could not be read for a day, so Kixel Quest cannot tell whether they hold this release. Each holds it until a read of it succeeds. A run that had not finished is read again once GitHub reports it changed; a finished one waits for a maintainer to Retry or Clear it under Unread runs on Kixel Quest's factory page.\n\n${lines.join("\n")}`;
 }
 
 /**
@@ -534,6 +579,7 @@ export class Repository extends DurableObject<Env> {
 		const unmoved = store.open(this.ctx.storage);
 		store.openQueue(this.ctx.storage);
 		if (unmoved) await store.copy(this.env, this.ctx.storage, id, Date.now());
+		if ((await this.ctx.storage.get<Info>("info")) !== undefined) coverage.begin(this.ctx.storage, Date.now());
 		const unverified = this.ctx.storage.sql
 			.exec<{ number: number }>(
 				`SELECT number FROM pulls WHERE repository_id = ? AND json_extract(review_record, '$.source') = 'post'
@@ -596,6 +642,8 @@ export class Repository extends DurableObject<Env> {
 			}
 			return [{ results, meta: { changes: 0, last_row_id: 0 } }];
 		}
+		if (queries.length === 1 && query?.coverage === true)
+			return store.execute(this.ctx.storage, [{ sql: coverage.READ, params: [] }]);
 		await this.#catchUp();
 		// Only a read of the views waits on them, so the index answers while the raw store is down.
 		if (queries.some((query) => VIEWING.test(query.sql))) await this.#ready();
@@ -824,23 +872,6 @@ export class Repository extends DurableObject<Env> {
 		});
 	}
 
-	// The previous deploy can still call these while its hosted requests drain.
-	settled(): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	erase(): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	closedHosted(_closing: unknown): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	reconcile(_now: number): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
 	/** Starts indexing the repository, or records its new name, default branch, or visibility. */
 	track(info: Info): Promise<void> {
 		const track = async () => {
@@ -897,6 +928,9 @@ export class Repository extends DurableObject<Env> {
 			if (anew) await this.#clear(true);
 			// Stored only once its row is, so a failed write is tracked again in full.
 			await this.ctx.storage.put("info", info);
+			if (old !== undefined && old.installationId !== info.installationId)
+				coverage.restart(this.ctx.storage, Date.now());
+			else coverage.begin(this.ctx.storage, Date.now());
 			if (written && written.meta.changes > 0) {
 				this.#changed = true;
 				await notify(this.env, before);
@@ -915,8 +949,6 @@ export class Repository extends DurableObject<Env> {
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
 	async forge(read: reads.Fallthrough): Promise<reads.Served> {
-		// A status counts the review posts here, so only it waits on the views.
-		if (read.call === "status") await this.#ready();
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);
@@ -1037,7 +1069,7 @@ export class Repository extends DurableObject<Env> {
 
 	/** Marks what `marks` names, and the open PRs on its base or at its commit; returns every pull request it marked. */
 	async #ask(info: Info, marks: Change, trigger = "index"): Promise<number[]> {
-		const { base, commit, reviewed, ...given } = marks;
+		const { base, commit, reviewed, posted: _, ...given } = marks;
 		const rest: Partial<Marks> = given;
 		// Remembered before the rows are found, so a read writing a row meanwhile still sees the mark.
 		for (const [column, key, at] of [
@@ -1132,7 +1164,7 @@ export class Repository extends DurableObject<Env> {
 		const daily = full || (await this.ctx.storage.get<string>("statuses")) !== today;
 		await this.#reporting(info, async () => {
 			// Reconcile the run reads once a day; otherwise read again any parked attempt the old read code enqueued.
-			if (daily) await this.#enqueueRuns([{ kind: "reconcile", day: today }]);
+			if (daily) await this.#enqueueRuns(info.id, [{ kind: "reconcile", day: today }]);
 			else await this.#runReads();
 			const client = await this.#client(info, now, "index");
 			if (full) await this.ctx.storage.put("prompts:stale", true);
@@ -2009,8 +2041,8 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/** Keeps `reads` for a batch to read soon. */
-	async #enqueueRuns(reads: Read[]): Promise<void> {
-		if (await (await this.#runReads()).enqueue(reads)) await this.#schedule("runs", Date.now());
+	async #enqueueRuns(id: number, reads: Read[]): Promise<void> {
+		if (await (await this.#runReads()).enqueue(id, reads)) await this.#schedule("runs", Date.now());
 	}
 
 	/**
@@ -2076,19 +2108,15 @@ export class Repository extends DurableObject<Env> {
 		try {
 			await this.#reporting(info, async () => {
 				// First, so a failing read of the pull requests holds none of them.
-				const marked = (marks.heads ?? []).map((sha) => ({ kind: "head" as const, sha }));
+				const marked = markedRuns(marks);
 				if (marked.length > 0) {
-					await this.#enqueueRuns(marked);
+					await this.#enqueueRuns(info.id, marked);
 					// Handed off, so a pull request read that fails below does not hand them again on each retry.
 					const left = await this.ctx.storage.get<Marks>("marks");
 					if (left?.version === marks.version)
 						await this.ctx.storage.put(
 							"marks",
-							forget(
-								left,
-								{ heads: [] },
-								marked.map(({ sha }) => `head:${sha}`),
-							),
+							forget(left, { heads: [], unscopedHeads: [], runs: [] }, runKeys(marks)),
 						);
 				}
 				const client = await this.#client(info, now, "index");
@@ -2105,7 +2133,10 @@ export class Repository extends DurableObject<Env> {
 					const bases: Bases = new Map();
 					const probes = new Map<string, Pages>();
 					const whole = new Set(marks.pulls);
-					for (const number of whole) await this.#readPull(info, client, number, { bases, probes });
+					for (const number of whole) {
+						const missing = () => this.#noPull(info, client, number, postedOnly(marks, number));
+						await this.#readPull(info, client, number, { bases, probes, missing });
+					}
 					for (const number of new Set(marks.checked))
 						if (!whole.has(number)) await this.#refresh(info, client, number, bases, probes);
 				}
@@ -2152,6 +2183,8 @@ export class Repository extends DurableObject<Env> {
 					pulls: left.pulls.filter((number) => due[`pull:${number}`] !== undefined),
 					checked: left.checked?.filter((number) => due[`check:${number}`] !== undefined),
 					heads: left.heads?.filter((head) => due[`head:${head}`] !== undefined),
+					unscopedHeads: left.unscopedHeads?.filter((head) => due[`unscoped:${head}`] !== undefined),
+					runs: left.runs?.filter((read) => due[`read:${readKey(read)}`] !== undefined),
 					due,
 					triggers,
 				});
@@ -2251,7 +2284,9 @@ export class Repository extends DurableObject<Env> {
 		const version = old.version + 1;
 		const due = { ...old.due };
 		const tagged = { ...old.triggers };
-		for (const key of markKeys(marks)) {
+		// A delivery naming its runs reads only them; any other commit-wide.
+		const added: Partial<Marks> = { ...marks, unscopedHeads: marks.runs ? [] : marks.heads };
+		for (const key of markKeys(added)) {
 			due[key] = version;
 			const tags = { ...tagged[key], ...Object.fromEntries(triggers.map((trigger) => [trigger, version])) };
 			tagged[key] = Object.keys(tags).length > 0 ? tags : { index: version };
@@ -2266,6 +2301,8 @@ export class Repository extends DurableObject<Env> {
 			pulls: [...new Set([...old.pulls, ...(marks.pulls ?? [])])],
 			checked: [...new Set([...(old.checked ?? []), ...(marks.checked ?? [])])],
 			heads: [...new Set([...(old.heads ?? []), ...(marks.heads ?? [])])],
+			unscopedHeads: [...new Set([...(old.unscopedHeads ?? old.heads ?? []), ...(added.unscopedHeads ?? [])])],
+			runs: [...new Map([...(old.runs ?? []), ...(marks.runs ?? [])].map((read) => [readKey(read), read])).values()],
 			due,
 			triggers: tagged,
 		});
@@ -2586,10 +2623,63 @@ export class Repository extends DurableObject<Env> {
 		for (const { number } of results) {
 			const pull = await client.get<Pull>(`${this.#path(info)}/pulls/${number}`);
 			// Reopened since: its next read records it open, and again when it closes.
-			if (pull.state === "closed") {
-				await closed(this.#db, this.#reader(info, client), pull);
-			}
+			if (pull.state === "closed") await this.#closed(info, client, pull);
 		}
+	}
+
+	/**
+	 * Records `pull`, read closed. The first read of a landing, merged or as the queue's landing of its head, first
+	 * appends its `## Caused by` lines to the posts log as the index's own upload and, once its closed row is read, marks
+	 * that landing in `indexed_fixes`, so a read that fails between appends them again (an idempotent replace under the
+	 * same keys) and derives them rather than never, and a later edit of its description changes none of what it records.
+	 */
+	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
+		// The queue's landing of a head, which it may have moved to the landed commit since, as for one GitHub leaves
+		// unmerged; the landing indexed before; and, for one merged, whether its closed row was already merged, as a
+		// merged PR never reopens and one merged before the index read bodies is left as it was.
+		const [queued, marked, merged] = await this.#db.batch<{ landing: string }>([
+			this.#db
+				.prepare(
+					`SELECT coalesce(commit_sha, head) AS landing FROM queue_entries WHERE repository_id = ?1 AND number = ?2
+					AND base = ?3 AND state = 'landed' AND ?4 IN (head, commit_sha)`,
+				)
+				.bind(info.id, pull.number, pull.base.ref, pull.head.sha),
+			this.#db
+				.prepare("SELECT landing FROM indexed_fixes WHERE repository_id = ?1 AND number = ?2")
+				.bind(info.id, pull.number),
+			this.#db
+				.prepare(
+					"SELECT '' AS landing FROM closed_pulls WHERE repository_id = ?1 AND number = ?2 AND merged_at IS NOT NULL",
+				)
+				.bind(info.id, pull.number),
+		]);
+		const landing =
+			pull.merged_at !== null ? (pull.merge_commit_sha ?? pull.head.sha) : (queued?.results[0]?.landing ?? null);
+		const known =
+			marked?.results[0]?.landing === landing || (pull.merged_at !== null && (merged?.results.length ?? 0) > 0);
+		const fresh = landing !== null && !known;
+		let appended = false;
+		if (fresh) {
+			const fix = {
+				repository: `${info.owner}/${info.name}`.toLowerCase(),
+				number: pull.number,
+				created: new Date(Date.parse(pull.created_at)).toISOString(),
+				body: pull.body ?? "",
+			};
+			appended = await indexFix(this.env, fix, info.id, Date.now());
+		}
+		await closed(this.#db, this.#reader(info, client), pull);
+		// Marked only once the closed row is read, so a read that fails before appends the lines again and derives them.
+		if (fresh)
+			await this.#db
+				.prepare(
+					`INSERT INTO indexed_fixes (repository_id, number, landing) VALUES (?1, ?2, ?3)
+					ON CONFLICT (repository_id, number) DO UPDATE SET landing = ?3`,
+				)
+				.bind(info.id, pull.number, landing)
+				.run();
+		// Derived now rather than at the next sweep; a failure is owed to the next post or sweep.
+		if (appended) await derived(this.env, [info.id]);
 	}
 
 	/**
@@ -2660,16 +2750,24 @@ export class Repository extends DurableObject<Env> {
 
 	/**
 	 * Reads one pull request and its status, keeping its row while it is open. `read` shares the bases' required checks
-	 * across one read of many pull requests.
+	 * across one read of many pull requests, and `missing` says whether a 404 on the pull request means none has the
+	 * number, which reads nothing more, rather than failing the read.
 	 */
 	async #readPull(
 		info: Info,
 		client: Cached,
 		number: number,
-		read: { bases?: Bases; probes?: Map<string, Pages> } = {},
+		read: { bases?: Bases; probes?: Map<string, Pages>; missing?: () => Promise<boolean> } = {},
 	): Promise<void> {
 		const fetched = this.#tick();
-		const pull = await this.#finishClose(info, client, await client.get<Pull>(`${this.#path(info)}/pulls/${number}`));
+		let found: Pull;
+		try {
+			found = await client.get<Pull>(`${this.#path(info)}/pulls/${number}`);
+		} catch (err) {
+			if (err instanceof GitHubError && err.status === 404 && read.missing && (await read.missing())) return;
+			throw err;
+		}
+		const pull = await this.#finishClose(info, client, found);
 		if (pull.state === "open") {
 			const checks = await this.#checks(info, client, number, pull.head.sha, read.probes ?? new Map());
 			await this.#write(info, client, { pull, fetched, checks, bases: read.bases, statusOnly: false });
@@ -2677,7 +2775,7 @@ export class Repository extends DurableObject<Env> {
 		}
 		// Its closed row is derived before its open row goes, so a read that fails between leaves it with both, never
 		// neither, and the next read finishes.
-		await closed(this.#db, this.#reader(info, client), pull);
+		await this.#closed(info, client, pull);
 		const [gone] = await this.#db.batch([
 			this.#db.prepare("DELETE FROM pulls WHERE repository_id = ? AND number = ?").bind(info.id, number),
 			this.#db.prepare("DELETE FROM card_skips WHERE repository_id = ? AND number = ?").bind(info.id, number),
@@ -2686,6 +2784,34 @@ export class Repository extends DurableObject<Env> {
 		if ((gone?.meta.changes ?? 0) > 0) this.#changed = true;
 		await this.#recorded(pull, fetched, false);
 		await this.ctx.storage.delete([`checks:${number}`, `follow-ups:${number}`, `pull:${number}`]);
+	}
+
+	/**
+	 * Whether a 404 on pull request `number` means no pull request has the number, so a read of its mark is done: one
+	 * only review posts marked (`byPosts`) that has no open row names an issue's or no one's number, and any other mark
+	 * is an issue's number only once GitHub's issues endpoint answers it as an issue that is no pull request, or as a
+	 * deleted one, which a pull request never is (a 410 for issues disabled is no answer). Otherwise the 404 may be a replica catching up, and the read retries.
+	 */
+	async #noPull(info: Info, client: Cached, number: number, byPosts: boolean): Promise<boolean> {
+		if (byPosts)
+			return (
+				(await this.#db
+					.prepare("SELECT 1 FROM pulls WHERE repository_id = ? AND number = ?")
+					.bind(info.id, number)
+					.first()) === null
+			);
+		const answer = await client.send("GET", `${this.#path(info)}/issues/${number}`, undefined, [404, 410]);
+		if (answer.status === 410) {
+			// GitHub also answers 410 when the repository has issues disabled, which says nothing about the number.
+			const gone = await answer.json<{ message?: unknown } | null>();
+			return typeof gone?.message === "string" && /\bdeleted\b/i.test(gone.message);
+		}
+		if (!answer.ok) {
+			await answer.body?.cancel();
+			return false;
+		}
+		const issue = await answer.json<{ pull_request?: unknown } | null>();
+		return typeof issue === "object" && issue !== null && issue.pull_request === undefined;
 	}
 
 	/**
@@ -2785,9 +2911,11 @@ export class Repository extends DurableObject<Env> {
 			{ number: pull.number, base: pull.base.ref },
 			status,
 		);
-		status = head.status;
+		// Cards and the queue weigh the review that posted runs count; the status the index serves keeps what GitHub
+		// attests, as `quest status` reads it there.
+		const counted = head.status;
 		// The tier of the review that counts.
-		const risk = status.risk !== null && "tier" in status.risk ? status.risk : null;
+		const risk = counted.risk !== null && "tier" in counted.risk ? counted.risk : null;
 		const followUps = pull.draft ? null : await this.#followUps(info, client, pull, body);
 		const held = pull.labels.some((label) => isHoldLabel(label.name));
 		const fork = pull.head.repo?.id !== info.id;
@@ -2802,10 +2930,11 @@ export class Repository extends DurableObject<Env> {
 				`INSERT INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, quest, draft, held,
 				handed_back, waits, updated_at, reviews, review_record, checks, auto_merge, merge_queue, landing_stopped, fork,
 				risk, signals, summary, review, follow_ups, status, status_at, marked_at, open_pull, merges, size,
-				local_reviews, author_id, review_head)
+				local_reviews, author_id, review_head, caused_by)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
-			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34, base = ?6,
+				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
+			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34,
+				caused_by = ?36, base = ?6,
 				head_ref = ?7, head_sha = ?8, quest = ?9, draft = ?10, held = ?11, handed_back = ?12, waits = ?13, updated_at = ?14,
 				reviews = ?15, review_record = ?16, checks = ?17, auto_merge = ?18, merge_queue = ?19, landing_stopped = ?20,
 				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25, follow_ups = ?26,
@@ -2833,8 +2962,8 @@ export class Repository extends DurableObject<Env> {
 				// With where it came from, so a card says whether its author's body states it, and when it was given, which a
 				// drop for a review taken away is weighed against.
 				json(
-					status.reviewRecord && {
-						...status.reviewRecord,
+					counted.reviewRecord && {
+						...counted.reviewRecord,
 						source: head.source,
 						at: head.at,
 						pushVerified: true,
@@ -2862,6 +2991,7 @@ export class Repository extends DurableObject<Env> {
 				JSON.stringify(localReviews(body)),
 				pull.user?.id ?? null,
 				head.reviewed,
+				refused(body) ?? "",
 			);
 		await this.#db.batch([
 			open,
@@ -3638,8 +3768,8 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Reports the release check by head SHA. A listed release waits for run ingestion and fails while a default-branch
-	 * scheduled workflow's latest completed run has failed. Other heads pass. A partial pull read may report failures
+	 * Reports the release check by head SHA. A listed release waits for reads that could ingest a scheduled run on the
+	 * default branch and fails while such a workflow's latest completed run has failed. A partial pull read may report failures
 	 * but cannot grant a pass on incomplete information.
 	 */
 	#releases(info: Info, now: number, unread = false): Promise<void> {
@@ -3660,10 +3790,17 @@ export class Repository extends DurableObject<Env> {
 					if (release.isRelease(releases, pull.head_ref)) releaseHeads.add(pull.head_sha);
 				}
 				const reads = releaseHeads.size > 0 ? await this.#runReads() : undefined;
-				const held = reads?.holding() ?? [];
+				const pending = async () => {
+					const marks = await this.ctx.storage.get<Marks>("marks");
+					return Boolean(
+						reads?.pendingRelease(info.id, info.defaultBranch, markedRuns(marks)) || reads?.holding(info.id).length,
+					);
+				};
+				const releaseVersion = reads?.releaseVersion;
+				let recheck = false;
 				let scheduled: release.Check | undefined;
 				let api: Api | undefined;
-				if (reads && held.length === 0 && !reads.pending())
+				if (reads && !(await pending()))
 					scheduled = await release.scheduled(
 						this.#db,
 						info,
@@ -3679,11 +3816,15 @@ export class Repository extends DurableObject<Env> {
 					if (!listed && shown === undefined) continue;
 					let made = !listed ? release.unlisted() : isRelease ? scheduled : release.other(releases);
 					if (partial && made?.conclusion === "success") continue;
-					if (isRelease && made?.conclusion === "success") {
+					if (isRelease && listed && made) {
 						if (JSON.stringify(made) !== shown) api ??= await this.#client(info, now);
 						// Webhooks can mark runs while GitHub answers about workflow configuration or the previous head.
-						const marks = await this.ctx.storage.get<Marks>("marks");
-						if (marks?.heads?.length || reads?.pending()) made = undefined;
+						if (await pending()) made = undefined;
+						else if (reads?.releaseVersion !== releaseVersion) {
+							if (!recheck) await this.#markRan(false);
+							recheck = true;
+							continue;
+						}
 					}
 					if (made) {
 						const state = JSON.stringify(made);
@@ -3703,8 +3844,12 @@ export class Repository extends DurableObject<Env> {
 					// A waiting head shows pending even after a failure, since the unread run may supersede it.
 					// Reported again when the attempts it names change. Kept as JSON with no `conclusion`, which a deploy before
 					// this one parses as a head that is not failing and reports pending again.
+					const held = reads?.holding(info.id) ?? [];
+					// `summary` names the held summary's wording, so a check posted with an earlier one is posted again.
 					const state =
-						held.length === 0 ? PENDING : JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`) });
+						held.length === 0
+							? PENDING
+							: JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`), summary: HELD_WORDING });
 					if (shown === state) continue;
 					api ??= await this.#client(info, now);
 					await api.post(`${this.#path(info)}/check-runs`, {
