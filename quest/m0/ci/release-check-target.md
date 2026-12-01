@@ -10,12 +10,12 @@ Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan): ✅ a 
 
 Found by that plan's review:
 
-- `packages/web/src/repository.ts` matches `RISK.md`'s release patterns against the pull request's source branch, so a promotion or a backport such as moq's `backport/kt-maven-b2` gets the passing "not a release" result. Match the target branch.
+- `packages/web/src/repository.ts` matches `RISK.md`'s release patterns against the pull request's source branch, so a promotion or a backport such as moq's `backport/kt-maven-b2` gets the passing "not a release" result. Keep source matching, which holds release-plz's `release-plz-*` pull requests into `main` today, and add an explicit target selector to `RISK.md`'s grammar for protected release branches, so a pull request is held when either its source or its target matches.
 - `packages/web/src/release.ts` takes the newest completed result of every scheduled workflow. hang.live's hourly probe checks the live site from `release`, so a production outage would hold the staging-green fix. Take only workflows that test the code under release: by default skip a workflow whose scheduled job checks out a ref other than the default branch, or let `RISK.md` name the nightly workflows. Pick whichever fits the existing `RISK.md` grammar.
 - Treat a `cancelled` run as no verdict, so [nightly batch](/quest/m0/ci/nightly-batch.md)'s self-cancelled skips never pass the check.
 - `packages/cli/src/land-queue.ts` waits for required checks on the synthetic build commit, but the App reports this check only on the pull request head. Have the watcher read App checks on the head, or the `release` queue in moq.pro would time out on every pick once the ruleset requires it.
 
-Tests: a promotion and a backport into `release` both fail while the nightly is red and pass once it is green; a failing production probe holds nothing; a cancelled newest run falls back to the newest run with a verdict; the land watcher lands a green pick whose head carries a passing check.
+Tests: a release-plz pull request into `main` is still held; a promotion and a backport into `release` both fail while the nightly is red and pass once it is green; a failing production probe holds nothing; a cancelled newest run falls back to the newest run with a verdict; the land watcher lands a green pick whose head carries a passing check.
 
 ## Related
 

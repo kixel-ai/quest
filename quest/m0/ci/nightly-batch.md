@@ -23,7 +23,7 @@ Guidance:
 
 - "Tested" means a scheduled run that concluded `success` or `failure` with its test jobs run, so a red commit is not rerun until `main` moves, while a cancelled run (a self-cancelled skip, or a pending run the next one replaced) leaves its commit untested. Count only `schedule` runs, so dispatched measurement runs do not hide a commit.
 - Concurrency: one group per workflow on `main` with `cancel-in-progress: false`, so GitHub keeps one run active and replaces the pending one with the newest. A run longer than the interval, such as rind's `miri`, then coalesces on its own.
-- Read runs through the REST API with the caller's read-only `GITHUB_TOKEN` (`actions: read`). Fail loud when the API errors; never treat an unreadable history as "untested" or "green".
+- Read runs through the REST API with the caller's `GITHUB_TOKEN`: the batch job needs `actions: write` to cancel its own run, and only that job gets it; nightly-green and every test job keep `actions: read`. Fail loud when the API errors; never treat an unreadable history as "untested" or "green".
 - Write the batch range (`base..head` and its PR numbers) to the job summary, so triage starts from it.
 - One entry workflow per repository, calling its other nightly workflows as reusable workflows (as `windows.yml` calls `platform.yml`), so every suite batches the same commit. Separately batched workflows would test different commits and almost never all pass on one, which would block every release.
 - Kixel Quest's `kixel.quest release` check reads the same runs, so it must also skip cancelled runs (`release-check-target.md`).

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Each `main` merge-queue candidate runs every `nightly` task, skipping each task whose result the remote task cache holds for its inputs, so nightly-only breakage is caught before it merges. The separate coalesced nightly retires; a release, whether a `release` queue candidate or a direct cut, uses the full-nightly verdict the queue attached to the exact `main` commit it ships.
+Each `main` merge-queue candidate runs every `nightly` task, skipping each task whose result the remote task cache holds for its inputs, so nightly-only breakage is caught before it merges. The separate coalesced nightly retires; a release, whether a `release` queue candidate or a direct cut, uses the full-nightly verdict the queue attached to the exact `main` commit it ships, or runs one on its own candidate when no `main` commit has its tree.
 
 ## Plan
 
@@ -13,6 +13,7 @@ Start once its requirements land, then measure before switching any repository:
 - Measure queue time with the cached full nightly against today's queue time, per repository, and record it in the enabling PR, as `quest context pr` asks.
 - Only tasks with valid cache hits skip. Tasks that cannot be cached, such as quest's own Windows suite (`nix = false`, an unpinned toolchain), run on every candidate, so include them in the measurement; a repository whose uncached platform tasks are too slow keeps them in a coalesced nightly.
 - Once the scheduled nightly retires, nightly-green and daily cuts read the queue's verdict on each landed commit instead of scheduled runs, so newer commits stay releasable.
+- A `release` candidate reuses a landed `main` commit's verdict only when the trees match. A backport produces a tree no `main` commit has, so the `release` queue runs the required nightly tasks on that candidate itself, through the same cache.
 
 ## Required
 
