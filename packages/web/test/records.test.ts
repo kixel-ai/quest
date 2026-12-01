@@ -1793,6 +1793,25 @@ test("one command rebuilds every dropped view to the same rows and the same fact
 	expect(await browser.page("/factory")).toBe(page);
 });
 
+test("a rebuild from a seed written before closed PRs recorded plan additions infers them from its paths", async () => {
+	await env.DB.prepare("UPDATE people SET admin = 1").run();
+	const admin = await issue(ALICE, "host", NOW);
+	await merge(2);
+	const rows = await viewRows();
+	expect(await sql("SELECT number, plans_added FROM closed_pulls WHERE paths IS NOT NULL")).toEqual([
+		{ number: 2, plans_added: 0 },
+	]);
+	await intoSeeds(EXAMPLE);
+	// The seed as a Worker wrote it before the column existed.
+	const key = `log/repository/${EXAMPLE}/${"0".repeat(16)}-closed_pulls-${"0".repeat(8)}.json`;
+	const seed = JSON.parse((await (await env.RAW.get(key))?.text()) ?? "null") as { body: Record<string, unknown>[] };
+	for (const row of seed.body) delete row.plans_added;
+	await env.RAW.put(key, JSON.stringify(seed));
+	await dropViews(EXAMPLE);
+	expect((await rebuild(admin)).lines.at(-1)).toMatch(/^rebuilt /);
+	expect(await viewRows()).toEqual(rows);
+});
+
 test("a refused append fails the post or the read, and leaves no row without a raw source", async () => {
 	const alice = await issue(ALICE, "host", NOW);
 	expect((await send(alice, { records: [session("first")], breakages: [] })).status).toBe(200);

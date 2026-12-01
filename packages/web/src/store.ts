@@ -976,9 +976,15 @@ CREATE TABLE IF NOT EXISTS run_unread (
 
 /**
  * Columns the record views and the index gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
- * is added where its table lacks it, so an object made before and one made after hold the same tables.
+ * is added where its table lacks it, so an object made before and one made after hold the same tables. A `fill` gives
+ * the statement, on the table it names, that infers the column for rows written without it.
  */
-const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, type: string, fill?: string][] = [
+const ADDED: [
+	table: (typeof RECORD_TABLES)[number] | "pulls",
+	name: string,
+	type: string,
+	fill?: (table: string) => string,
+][] = [
 	["pulls", "review_head", "TEXT"],
 	// A writer flag from a review recorded before GitHub push access was checked cannot govern a merge.
 	["review_records", "push_verified", "INTEGER NOT NULL DEFAULT 0"],
@@ -1005,10 +1011,20 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 		"closed_pulls",
 		"plans_added",
 		"INTEGER",
-		`UPDATE closed_pulls SET plans_added = 0 WHERE paths IS NOT NULL
+		(table) => `UPDATE ${table} SET plans_added = 0 WHERE plans_added IS NULL AND paths IS NOT NULL
 			AND NOT EXISTS (SELECT 1 FROM json_each(paths) WHERE substr(value, 1, ${PLANS.length}) = '${PLANS}')`,
 	],
 ];
+
+/**
+ * The statements that infer, in table `into`, which `has` the columns of, each column a seed of `table` holding only
+ * `seeded` was written before {@link ADDED} gave it, so a rebuild from that seed keeps what the object's fill gave.
+ */
+export function seedFills(table: string, seeded: string[], has: Set<string>, into: string): string[] {
+	return ADDED.flatMap(([on, name, , fill]) =>
+		on === table && fill !== undefined && has.has(name) && !seeded.includes(name) ? [fill(into)] : [],
+	);
+}
 
 /**
  * Notes when the rows were copied from D1, whether those the deploy window left there were caught up since, and the
@@ -1097,7 +1113,7 @@ export function open(storage: DurableObjectStorage): boolean {
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)
 			storage.transactionSync(() => {
 				storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-				if (fill !== undefined) storage.sql.exec(fill);
+				if (fill !== undefined) storage.sql.exec(fill(table));
 			});
 	// A queue made before these columns were added lacks them, which `CREATE TABLE IF NOT EXISTS` does not add.
 	const have = new Set(
