@@ -729,7 +729,9 @@ async function* batches(
 			}),
 		);
 		// By series, which the points' primary key and indexes lead with: in the files' order, each point lands on a random
-		// page of every index, which took twice as long. The sort is stable, so a series' points keep their files' order.
+		// page of every index, which took twice as long. The sort is stable, so a series' points keep their files' order,
+		// and splits a batch's statements by id; each statement then orders by the id stored, which a series seeded
+		// before ids were hashed kept.
 		const sorted = rows.sort((a, b) => (ids.get(a.key) ?? 0) - (ids.get(b.key) ?? 0)).map((r) => r.row);
 		const statements = [
 			...chunks(named).map((part) =>
@@ -753,7 +755,7 @@ async function* batches(
 					FROM json_each(?6) p CROSS JOIN ${shadow}metric_series s ON s.repository_id = ?1 AND s.branch = ?2
 						AND s.main = ?8 AND s.benchmark = p.value ->> 0 AND s.measure = p.value ->> 1
 						AND s.unit = p.value ->> 2
-					WHERE true ON CONFLICT DO NOTHING`,
+					WHERE true ORDER BY s.id, p.key ON CONFLICT DO NOTHING`,
 					)
 					.bind(repositoryId, branch, attempt.id, attempt.attempt, attempt.at, part, artifacts, main ? 1 : 0),
 			),
