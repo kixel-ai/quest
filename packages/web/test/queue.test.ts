@@ -161,6 +161,13 @@ afterEach(async () => {
 	}
 });
 
+test("a pick's title cannot keep CI from building its candidate", async () => {
+	await open(1, "src/one.txt", { title: "Docs [skip ci] and [CI Skip]" });
+	await pick(1);
+
+	expect(github.commits.get(candidate() as string)?.message).toBe("Docs (skip ci) and (CI Skip) (#1)");
+});
+
 test("two picked PRs land in one candidate, and the base becomes exactly the tested commit", async () => {
 	const base = repo().commit;
 	await open(1, "src/one.txt");
