@@ -898,6 +898,19 @@ passes a merge group only when the group's build, `just gate`
 on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
 re-enqueues healthy heads at the back of the queue.
 
+It is moving to Kixel Quest's queue, which squashes its picks in order onto
+`main` and pushes that candidate to `quest-queue/main/candidate`. The same
+build runs on each push there, checking every pick's quest with the base's
+`quest check` and running `just gate` against the base once for the whole
+candidate, and reports `Queue` on the candidate's commit; the queue
+fast-forwards `main` to a candidate whose required checks pass. Once `main`'s
+ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
+an emergency fix, such as one for a deploy that broke the queue, by merging its
+PR past the ruleset after running `just ci` on its head:
+`gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,
+so the queue's fast-forward stays the only direct push to `main`, and the merge
+deploys as any other does.
+
 The fixer resolves every mechanical cause itself and pushes onto the PR's branch:
 conflicts where both sides' intent survives, formatting and lint, generated files,
 lockfiles rebuilt from the base's copy, base renames, and build or test failures with
