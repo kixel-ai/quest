@@ -1,0 +1,29 @@
+# [M] Retire the legacy Cloudflare D1/DO Worker and /forge client plumbing
+
+## Goal
+
+Once the stateless B2 cache Worker (`packages/cache`) serves `nix.kixel.quest`, `/mbx/credentials`, and `/tasks/*` and the self-hosted ClickHouse visibility server serves `https://kixel.quest` with backfilled data, remove the legacy Cloudflare D1/DO monolith (`packages/web` Worker, 68 D1 migrations, Durable Objects, R2 log replay, DO RPC skew deploy scripts) and all dead `/forge`, `quest login` OAuth, and transcript-upload code from `packages/cli` and `packages/core`.
+
+Non-goals: deleting the frozen R2 `kixel-quest-raw` bucket (keep cold until explicitly retired) or breaking `packages/cache` routes.
+
+## Plan
+
+Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ retire the legacy Cloudflare D1/DO `kixel.quest` Worker cleanly after cutover.
+
+- Delete the legacy Cloudflare Worker code (`packages/web` D1/DO/R2/inbox/queue/proxy/short-links/alerts/login modules, `migrations/`, `scripts/deploy.ts`/`skew.ts`/`rollout.ts`, and `vitest-pool-workers` monolith suite).
+- Remove dead client code in `packages/cli` and `packages/core`: `KixelQuestForge` (`/forge` proxy), `quest login`/`logout` OAuth device flow, and `transcripts.ts` upload path.
+- Update root `README.md`, `AGENTS.md`, `RISK.md`, `justfile`, `quest.toml`, and `.github/workflows/` to reflect `packages/cache` (stateless CF Worker) and `packages/server` (self-hosted ClickHouse visibility app).
+- Decommission the legacy `kixel-quest` Cloudflare Worker route on `kixel.quest` once the Cloudflare Tunnel route is verified live.
+
+Tests: `just check` and `just test` pass with zero references to D1, Durable Objects, `/forge`, or `quest login` device flow remaining.
+
+## Waiting
+
+- Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access, `packages/cache` serves `nix.kixel.quest` / `mbx` / `tasks` in production, and all hosts use the new static bearer tokens.
+
+## Required
+
+- [Stateless B2 cache Worker](/quest/m0/visibility/cache-worker.md) - caches split out before deleting `packages/web`
+- [Push-first ingest server](/quest/m0/visibility/ingest.md) - live telemetry and webhooks moved off Cloudflare
+- [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - historical data preserved before decommission
+- [Thin visibility web UI](/quest/m0/visibility/ui.md) - dashboards live on `https://kixel.quest`

@@ -4,7 +4,7 @@
 
 Extend `POST /heartbeats` (and `quest`'s periodic host sender in the monorepo) to record per-host resource snapshots (CPU utilization %, core count, load average, memory/swap usage, disk free and cache size, and active agent slots) into the immutable R2 raw log and compact hourly/daily rollups, extract and aggregate already-stored non-shared `shell[].cpu` alongside `gated[].cpu` without double-counting overlapping cgroups, and surface distilled per-host resource trends and saturation anomalies so the operator can audit and optimize compute bottlenecks over time.
 
-Non-goals: GPU metrics, Prometheus/Netdata sidecars, or full remote job execution (covered by [Hosts](/quest/m1/host.md), which reuses this rollup schema).
+Non-goals: GPU metrics, Prometheus/Netdata sidecars, or full remote job execution.
 
 ## Plan
 

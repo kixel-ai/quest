@@ -12,8 +12,3 @@ Only the path from a host to its person's proxy moves. Hosts keep dialing the co
 
 The mesh side shipped in the host service (checked 2026-11-22, `/quest-run`): `kixel ai serve` (the earlier change) serves the accounts in the owner's personal mesh and admits only devices granted `ai`, and per-app local tokens (the earlier change) are how a host's jobs get a token limited to that app.
 Both were planned with this quest as their consumer, so check what they shipped against what this needs when it starts. The daemon's offline half (trust sync, self-rooted meshes, LAN approval) became follow-ups there that this doesn't need.
-
-## Required
-
-- [AI accounts](/quest/m1/ai-accounts.md) - the account addresses this changes
-- [Reviews and platform runs over the mesh](/quest/m2/capabilities.md) - joins each host to its person's mesh

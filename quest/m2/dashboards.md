@@ -17,7 +17,3 @@ Kept from 2026-11-08 (maintainer, in kixel-ai/quest's `/quest-plan`):
 - Recommendation, for the implementer to confirm: the control plane holds the dashboard token and queries the dashboards itself, so no job holds it.
 
 Tests: a seeded dashboard series is readable from the same metrics views as a CI series.
-
-## Required
-
-- [GitHub forwarder](/quest/m1/forwarder.md) - the pattern for holding the dashboard token in the control plane

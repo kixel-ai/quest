@@ -18,4 +18,4 @@ Start once its requirements land, then measure before switching any repository:
 ## Required
 
 - [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - cached passes are what make the full suite affordable per candidate
-- [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - the nightly this folds in, and the data on how much of it a batch changes
+- [Warm, scoped nightly batches](/quest/m0/ci/nightly-batch.md) - the nightly this folds in, and the data on how much of it a batch changes

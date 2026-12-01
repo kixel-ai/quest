@@ -20,4 +20,4 @@ Tests: a PR with a posted run and no body record reports its tier, reviewers, fi
 
 ## Waiting
 
-- Worker rollout: an endpoint answers a repository's posted review runs and outcomes for a window of PRs, which today no read answers (only the Worker's cards and queue weigh them). Check that kixel.quest's `src/` routes a read of posted runs.
+- ClickHouse ingest rollout: [ClickHouse schema and views](/quest/m0/visibility/schema.md) exposes a repository's posted review runs and outcomes via the read-only query endpoint (replacing the retired `/forge` proxy).

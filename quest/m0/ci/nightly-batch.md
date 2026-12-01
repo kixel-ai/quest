@@ -2,7 +2,7 @@
 
 ## Goal
 
-Until Kixel Quest coalesces nightly runs itself ([nightly-release](/quest/m1/ci/nightly-release.md)), Quest ships thin reusable GitHub Actions pieces that every repository's nightly entry workflow calls:
+Quest ships thin reusable GitHub Actions pieces that every repository's nightly entry workflow calls:
 
 - **Warm cached batch:** each repository's single nightly entry workflow runs on a coalesced schedule (default every 6 h, shorten once warm batches hit 5–15 min). When the newest scheduled run that tested something already tested the current `main` commit:
   - if its suite verdict was **red**, cancel immediately and wait for `main` to move (never re-running a known-red SHA);
@@ -47,4 +47,3 @@ Tests: unit tests against recorded API responses verifying an already-tested gre
 ## Related
 
 - [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - creates `quest`'s `stable` branch, switches `release.yml` to `stable`, and gates every PR targeting `stable`
-- [Coalesced nightly runs and stable merge queue](/quest/m1/ci/nightly-release.md) - replaces these GitHub Actions pieces with Kixel Quest scheduling

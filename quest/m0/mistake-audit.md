@@ -201,7 +201,7 @@ Check first next run:
   marker files under `src/reread/` (the earlier Worker change); count any
   hand-edited revision since. Migration renumbering
   (at least four renames on main since 2026-11-18, some before
-  [self-queue](/quest/m0/self-queue.md) decided on 2026-11-24 that a shared
+  the retired `self-queue` quest decided on 2026-11-24 that a shared
   number is fine) is the baseline; count renumbers after its rule lands.
 - Unbounded lists rendered inline in the Worker's pages: 2
   escapes, fixed with a size test for `/factory` alone

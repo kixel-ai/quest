@@ -6,7 +6,7 @@ Add `POST /host-metrics` ingestion and an authenticated transcript-preference sy
 
 ## Plan
 
-Decided 2026-11-29 in the [host metrics epic](/quest/m0/host-metrics/README.md): ✅ sequence server ingestion, `SessionRecord` shell wire updates, preference sync, and `/factory` views after [kixel-ai/quest#1057](https://github.com/kixel-ai/quest/pull/1057) (monorepo merge), superseding `quest/m0/insight/host-resource-telemetry.md` so schema, CLI, ingestion, and views land atomically in the unified workspace.
+Decided 2026-11-29 in the [host metrics epic](/quest/m0/host-metrics/README.md), amended 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ land `POST /ingest/host-metrics` directly in `packages/server` writing to ClickHouse (no D1/DO/R2 replay, no server transcript-preference sync since transcripts stay local, and no `/forge` index hits) and render the host health, command/wait, and cache-savings panels on `/ops` in the [visibility web UI](/quest/m0/visibility/ui.md), deleting the superseded `quest/m0/insight/host-resource-telemetry.md`.
 
 Implementation guidance (agent's choices, revisit if needed):
 
@@ -33,6 +33,7 @@ Tests: `POST /host-metrics` validates, stores in R2, derives hourly/daily host, 
 ## Required
 
 - [Host rollups](/quest/m0/host-metrics/host-rollups.md) - defines `HostMetricsUpload` in core and sends hourly payloads from `quest records sender`
+- [Thin visibility web UI](/quest/m0/visibility/ui.md) - hosts `/ops` backed by ClickHouse
 
 ## Related
 

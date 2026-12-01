@@ -40,6 +40,9 @@ Agent's choices:
 
 Tests: with seeded PRs, a fix opened on day 6 and still open counts as a 7-day escape and still counts once merged, an open fix by an author without push access to the culprit's repository counts only once merged, from its opening date, as does a fix in another repository than its culprit's, an edit to a merged fix's attribution changes nothing, a closed fix replaced by one carrying `replaces` keeps its day, even when the closed fix was in another repository, and a PR younger than a window shows no rate for it; a cell's mean cost equals its sessions' plus its fixes' cost over its merged PRs; a fix's cost moves its culprit's cell; a thin cell is drawn and marked; an arm's PRs-needed matches a hand computation; and a claimed-only cell shows in coverage.
 
+Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): build `/routing` directly in the thin ClickHouse visibility web app (`packages/server`, client charting library over `v_model_cells` and `v_pr_cost`) rather than server-side SVG in the retired Cloudflare Worker.
+
 ## Required
 
+- [Thin visibility web UI](/quest/m0/visibility/ui.md) - hosts `/routing` on ClickHouse
 - [Finder](/quest/m0/insight/finder.md) - which seat missed each escape
