@@ -549,6 +549,8 @@ test("a merged PR counts toward each low path that covers it, when the low paths
 	await closed(EXAMPLE, 5, NOW - DAY, { paths: ["quest/e.txt", "notes/e.md"] });
 	// Its paths are unread, so no low path can be judged for them.
 	await closed(EXAMPLE, 6, NOW - DAY, { paths: null });
+	// A medium PR needed a pick whatever its paths, so it counts toward none.
+	await closed(EXAMPLE, 7, NOW - DAY, { tier: "medium", paths: ["docs/f.md"] });
 	const report = await factory.report(env, ALICE, WEEK, NOW);
 	const merged = (pattern: string) =>
 		opened(report, report.low.find((c) => c.pattern === pattern)?.merged.set ?? "").map((l) => l.number);
@@ -674,7 +676,8 @@ test("the home page's numbers and flagged low paths are the factory page's, for 
 			const docs = next() > 0.5;
 			await closed(n % 3 === 0 ? OTHER : EXAMPLE, n, at(), {
 				merged: next() > 0.2,
-				tier: ["low", "medium", "high", null][int(4)],
+				// Mostly low, which alone counts toward a low path.
+				tier: ["low", "low", "low", "medium", "high", null][int(6)],
 				paths: docs ? [`docs/${n}.md`] : next() > 0.9 ? null : [`src/${n}.ts`],
 				mergedLow: docs && next() > 0.5 ? "docs/" : null,
 			});

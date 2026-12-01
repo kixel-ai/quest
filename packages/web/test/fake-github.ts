@@ -323,7 +323,7 @@ export class FakeGitHub {
 	/** Heads whose diff from a base GitHub refuses to serve, as one too large. */
 	readonly undiffable = new Set<string>();
 	/** Files every comparison lists besides its own, as when GitHub's list reaches its cap of 300. */
-	compareFiles: { filename: string; status: string }[] = [];
+	compareFiles: { filename: string; status: string; additions: number }[] = [];
 	/** Paths committed as symlinks, whose text is the path they point at. */
 	readonly symlinks = new Set<string>();
 	/** Runs once, given the query, before the next GraphQL query is answered, as a push landing mid-read. */
@@ -1363,23 +1363,33 @@ export class FakeGitHub {
 	}
 
 	/** What `head` changed since `common`, as REST lists a diff's files: a file deleted with its text added elsewhere is renamed. */
-	#changes(common: string | null, head: string): { filename: string; status: string; previous_filename?: string }[] {
+	#changes(
+		common: string | null,
+		head: string,
+	): { filename: string; status: string; additions: number; previous_filename?: string }[] {
 		const before = (common === null ? undefined : this.commits.get(common)?.files) ?? new Map<string, string>();
 		const after = this.commits.get(head)?.files ?? new Map<string, string>();
 		const added = [...after].filter(([path]) => !before.has(path));
-		const files: { filename: string; status: string; previous_filename?: string }[] = [];
+		// The lines a file's new text holds that its old one does not, as GitHub counts additions.
+		const additions = (old: string, now: string) => {
+			const lines = new Set(old.split("\n"));
+			return now.split("\n").filter((line) => line !== "" && !lines.has(line)).length;
+		};
+		const files: { filename: string; status: string; additions: number; previous_filename?: string }[] = [];
 		for (const [path, text] of before) {
 			const moved = added.find(([, t]) => t === text)?.[0];
 			if (!after.has(path))
 				files.push(
 					moved
-						? { filename: moved, status: "renamed", previous_filename: path }
-						: { filename: path, status: "removed" },
+						? { filename: moved, status: "renamed", additions: 0, previous_filename: path }
+						: { filename: path, status: "removed", additions: 0 },
 				);
-			else if (after.get(path) !== text) files.push({ filename: path, status: "modified" });
+			else if (after.get(path) !== text)
+				files.push({ filename: path, status: "modified", additions: additions(text, after.get(path) ?? "") });
 		}
-		for (const [path] of added)
-			if (!files.some((f) => f.filename === path)) files.push({ filename: path, status: "added" });
+		for (const [path, text] of added)
+			if (!files.some((f) => f.filename === path))
+				files.push({ filename: path, status: "added", additions: additions("", text) });
 		return files;
 	}
 

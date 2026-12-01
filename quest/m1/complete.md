@@ -12,7 +12,7 @@ The dashboard shows each open PR's step and what it waits on, so a PR is never j
 Decided 2026-11-10 (maintainer, `/quest-plan`): ✅ a daemon, "the complete one would get blocked on decisions needed in the web UI" (rejected: a `/quest-complete` or `/quest-run` session per repository).
 Only the PR waits on a person; the loop and every other PR keep moving.
 
-- Port the rules from `/quest-run`'s pull request section and `/quest-complete` in kixel-ai/quest (`assets/skills/run.md`, `complete.md`), which already say what needs no decision. Leave out the standing pick: here every merge of code is a tap on its merge card (`src/cards.ts`), unless its class of change merges on its own (`src/risk.ts`).
+- Port the rules from `/quest-run`'s pull request section and `/quest-complete` in kixel-ai/quest (`assets/skills/run.md`, `complete.md`), which already say what needs no decision. Leave out the standing pick: here every merge of code is a tap on its merge card (`src/cards.ts`), unless it is low and its paths are low paths, which merge on their own (`src/risk.ts`).
 - A merge pick covers the PR until it lands or needs the person, as it does in `/quest-run`: a picked PR the queue drops for a conflict or failed checks is iterated and queued again without asking, and a new head that changes what the person saw summarized gets a new card.
 - A queue drop that needs a fix runs a fixer brief (ported from `kixel-ai/quest`'s `assets/land-fix.md`, which retires with `quest land`) as a job, replacing host configuration's `quest-land-fixer@` unit (`nixos/`).
 - An iterate that ends without changing the PR's head or state has stalled: it becomes a prompt with what the agent tried, rather than another iterate.

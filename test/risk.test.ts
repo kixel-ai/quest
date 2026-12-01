@@ -273,6 +273,13 @@ test("a change is low-covered only when a low path names every path it changes, 
 	expect(covering(["RISK.md"])).toBeNull();
 	expect(covering([".github/CODEOWNERS"])).toBeNull();
 	expect(covering([".github/dependabot.yml"])).toBeNull();
+	// Nor any CODEOWNERS GitHub reads, though `**` would name it.
+	for (const path of ["CODEOWNERS", "docs/CODEOWNERS"])
+		expect(lowCovering([{ pattern: "**", reason: "anything" }], [], [path])).toBeNull();
+	// A pattern listed twice, or the built-in one listed again, covers once.
+	expect(lowPaths(parseRiskFile("## Low\n\n- `quest/` - plans\n- `quest/` - again\n")).map((l) => l.pattern)).toEqual(
+		["quest/"],
+	);
 	// Nor is a change that touches no path.
 	expect(covering([])).toBeNull();
 	// A directory named without a trailing / or /** names the path itself only.

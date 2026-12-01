@@ -3,7 +3,7 @@
 ## Goal
 
 Once a day the maintainer is sent a short digest of the factory page (`/factory`, built by `src/factory.tsx`): what shipped and how it landed, cost and blocked time against the day before, what broke and which guardrail missed it, alerts auto-fixed or resolved since the prior digest, and how many decisions wait on them. Each item links to its place in the app.
-A breakage of a default branch or of production, and a flagged class of change, is sent at once and not held for the digest.
+A breakage of a default branch or of production, and a flagged low path, is sent at once and not held for the digest.
 
 A source the digest could not read is named as unread, never shown as a quiet day, and each item is checked again just before sending.
 

@@ -40,6 +40,8 @@ export interface Rules {
  * when no path changed.
  */
 export function covering(rules: Rules | null, paths: readonly string[]): LowPath[] | null {
+	// A file that cannot be read lets nothing land on its own, so nothing counts as covered by it either.
+	if (rules !== null && rules.problems.length > 0) return null;
 	const file = rules && { ...rules, retired: [] };
 	return lowCovering(lowPaths(file), heldHigh(file), paths);
 }
@@ -111,7 +113,7 @@ export async function readRules(
 /**
  * Why a pull request with `body` and `review` cannot merge on its own, whatever its files, or null when it can: a
  * review that counts, a writer's posted run or a body record a maintainer's `quest review` status attests, stands for
- * its head and records it low, it links no follow-ups and is no person's pick, no signal or hold label holds it, and no
+ * its head, a local reviewer passed it, and it records it low, it links no follow-ups and is no person's pick, no signal or hold label holds it, and no
  * check on its head fails, required or not, nor is still running unless required, which the candidate runs.
  */
 export function unmergeable(body: string, review: HeadReview): string | null {
@@ -120,6 +122,7 @@ export function unmergeable(body: string, review: HeadReview): string | null {
 	if (status.author?.access !== "write") return "its author cannot push to the base repository";
 	const state = status.reviewRecord?.state;
 	if (state !== "current" && state !== "diff-identical") return "its review record does not stand for its head";
+	if (!status.reviewRecord?.localReview) return "no local reviewer passed its head";
 	if (status.risk === null || !("tier" in status.risk) || status.risk.tier !== "low")
 		return "its review record does not record it low";
 	if (linked(body).length > 0) return "it links follow-ups, which a tap answers";

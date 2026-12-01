@@ -1,4 +1,4 @@
-import { BUILT_IN_LOW, type LowPath, TIERS } from "@kixel-ai/quest-core/core";
+import { BUILT_IN_LOW, type LowPath, lowCovering, TIERS } from "@kixel-ai/quest-core/core";
 import type { Child } from "hono/jsx";
 import { Access } from "./access";
 import * as coverage from "./coverage";
@@ -545,7 +545,7 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 						.prepare(
 							`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.paths,
 							${CULPRIT} AS culprit
-						FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.closed_at >= ?1 AND c.closed_at < ?2`,
+						FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.tier = 'low' AND c.closed_at >= ?1 AND c.closed_at < ?2`,
 						)
 						.bind(now - 2 * span, now, `${repo.owner}/${repo.name}`)
 						.all<{
@@ -664,7 +664,7 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 5;
+const KEPT_SHAPE = 6;
 
 /**
  * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
@@ -1016,7 +1016,8 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 		}),
 	];
 
-	// Each low path, judged over the merged PRs whose every path the repository's low paths cover now and it names one of.
+	// Each low path, judged over the merged low PRs whose every path the repository's low paths cover now and it names
+	// one of: what landed, or would have, on its own through it.
 	const low: LowRow[] = [];
 	for (const list of lists)
 		for (const item of lowOf(list)) {
@@ -1024,8 +1025,21 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 			const name = item.pattern;
 			const members = (f: Facts) =>
 				merged(f).filter(
-					(p) => p.repository === repository && (lowOfPull(p)?.some((each) => each.pattern === name) ?? false),
+					(p) =>
+						p.repository === repository &&
+						p.tier === "low" &&
+						(lowOfPull(p)?.some((each) => each.pattern === name) ?? false),
 				);
+			// The other low paths that would still land a PR it counts once it is returned: those naming a path it names.
+			const without = { ...list, low: list.low.filter((each) => each.pattern !== name) };
+			const still = (p: Closed): string[] => {
+				const { paths } = p;
+				const kept = paths && covering(without, paths);
+				if (!paths || !kept) return [];
+				const names = (low: LowPath, path: string) => lowCovering([low], [], [path]) !== null;
+				const mine = paths.filter((path) => names(item, path));
+				return kept.filter((each) => mine.some((path) => names(each, path))).map((each) => each.pattern);
+			};
 			const id = (prefix: string) => `${prefix}low:${repository}:${name}`;
 			const [n, b] = both.map(({ prefix, facts: f, when }) => {
 				const pulls = members(f);
@@ -1043,7 +1057,7 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 					),
 					part: culprits.length,
 					of: pulls.length,
-					also: pulls.flatMap((p) => lowOfPull(p)?.map((each) => each.pattern) ?? []),
+					also: pulls.flatMap(still),
 				};
 			}) as [
 				{ merged: Count; own: Count; culprits: Count; part: number; of: number; also: string[] },

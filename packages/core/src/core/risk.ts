@@ -57,14 +57,18 @@ export const BUILT_IN_LOW: readonly LowPath[] = [
 	{ pattern: PLANS, reason: "a low change only removes or cuts plans, which no user reads" },
 ];
 
-/** The low paths a base with risk file `file`, or none, lists: {@link BUILT_IN_LOW}, then its `## Low` list. */
-export const lowPaths = (file: RiskFile | null): LowPath[] => [...BUILT_IN_LOW, ...(file?.low ?? [])];
+/** The low paths a base with risk file `file`, or none, lists: {@link BUILT_IN_LOW}, then its `## Low` list, each pattern once. */
+export function lowPaths(file: RiskFile | null): LowPath[] {
+	const all = [...BUILT_IN_LOW, ...(file?.low ?? [])];
+	return all.filter((each, index) => all.findIndex((other) => other.pattern === each.pattern) === index);
+}
 
 /**
  * Paths a change never lands on its tier alone through, whatever a `## Low` pattern says: the risk file sets every later
- * change's rule, and `.github/` holds the workflows and settings, such as `CODEOWNERS`, that decide what merges.
+ * change's rule, and `.github/` holds the workflows and settings that decide what merges, as `CODEOWNERS` does at any
+ * of the places GitHub reads it.
  */
-export const NEVER_LOW: readonly string[] = [RISK_FILE, ".github/"];
+export const NEVER_LOW: readonly string[] = [RISK_FILE, ".github/", "CODEOWNERS", "docs/CODEOWNERS"];
 
 /**
  * The low paths of `low` that name any of `paths`, in `low`'s order, when each of `paths` is named by one and none is

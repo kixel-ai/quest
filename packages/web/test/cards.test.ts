@@ -1688,18 +1688,25 @@ test("a path no low path covers, one held high or under .github, a fork, or a ch
 	await open(2, { "docs/b.md": "b\n", "test/b.test.ts": "b\n" });
 	expect(await entry(2)).toMatchObject({ source: "class", picked_by: "docs/, **/*.md, test/" });
 
-	github.compareFiles = Array.from({ length: 299 }, (_, i) => ({ filename: `docs/${i}.md`, status: "added" }));
+	github.compareFiles = Array.from({ length: 299 }, (_, i) => ({
+		filename: `docs/${i}.md`,
+		status: "added",
+		additions: 1,
+	}));
 	const capped = await open(7, { "docs/f.md": "f\n" });
 	expect((await cards())[7]).toBe(capped);
 	expect(await entry(7)).toBeNull();
 });
 
-test("the built-in quest/ low path lands a low change in a repository with no risk file", async () => {
-	const head = await open(1, { "quest/m0/done.md": "# [S] Done\n\n## Goal\n\nDone.\n" });
+test("the built-in quest/ low path lands a low change removing plans in a repository with no risk file", async () => {
+	const head = await open(1, { "quest/m0/owner.md": null });
 	expect(await cards()).toEqual({});
 	expect(await entry(1)).toMatchObject({ head, source: "class", picked_by: "quest/" });
 	const other = await open(2, { "docs/a.md": "a\n" });
-	expect(await cards()).toEqual({ 2: other });
+	// Adding to plans, a new one or a line in one, is never low, whatever tier its record names, as an override may.
+	const added = await open(3, { "quest/m0/done.md": "# [S] Done\n\n## Goal\n\nDone.\n" });
+	const changed = await open(4, { "quest/m0/README.md": "# m0\n\n## Goal\n\nFirst, then more.\n" });
+	expect(await cards()).toEqual({ 2: other, 3: added, 4: changed });
 });
 
 test("a base risk file still listing the retired `## Automatic` classes grants nothing from them, and reads", async () => {
@@ -1709,7 +1716,7 @@ test("a base risk file still listing the retired `## Automatic` classes grants n
 	expect(await entry(1)).toBeNull();
 	expect(await alice.page("/inbox")).not.toContain("It cannot merge on its own");
 	// Its built-in low path still lands, so the file reads.
-	await open(2, { "quest/m0/done.md": "done\n" });
+	await open(2, { "quest/m0/owner.md": null });
 	expect(await entry(2)).toMatchObject({ source: "class", picked_by: "quest/" });
 });
 
@@ -2723,9 +2730,12 @@ describe("posted review rounds", () => {
 		const base = repo().commit;
 		const head = await open(1, { "docs/a.md": "a\n" }, { body: () => plain(), attested: false });
 		expect(await entry(1)).toBeNull();
+		// A run no local reviewer passed counts as its review, but lands nothing on its own.
 		await review([
 			posted(head, base, { tier: "low", class: "docs", outcome: "passed with no local reviewer", rounds: [] }),
 		]);
+		expect(await entry(1)).toBeNull();
+		await review([posted(head, base, { tier: "low", class: "docs" })]);
 		expect(await entry(1)).toMatchObject({ source: "class", head, picked_by: "docs/, **/*.md" });
 		await ci();
 		expect(pull(1).merged).toBe(true);

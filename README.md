@@ -2449,8 +2449,10 @@ a pattern in the base's `RISK.md` `## Low` list names, or the built-in `quest/`,
 for a change that only removes or cuts plans, since one adding to them is never
 low. A low pattern names a whole path, so `**/*.md` never covers
 `notes.md/run.ts`, and covers a directory's contents only when it ends in `/`
-or `/**`. No path `RISK.md` or under `.github/`, whose `CODEOWNERS` and
-workflows decide what merges, nor any path held high, is ever low. Any other
+or `/**`. No path `RISK.md`, under `.github/`, or a `CODEOWNERS` GitHub reads
+(at the root or in `docs/`), whose rules and workflows decide what merges, nor
+any path held high, is ever low, and neither is a change adding to plans,
+whatever tier an override records. Any other
 head waits for the maintainer's pick, dependency and pin bumps included. The
 land gate reads the list from the base's tip, so a change cannot widen its own;
 a base still listing the retired `## Automatic` classes is read with that

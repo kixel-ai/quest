@@ -8,6 +8,7 @@ import {
 	isQuest,
 	type OpenPull,
 	onMaintainer,
+	PLANS,
 	parse,
 	questBranch,
 	RISK_FILE,
@@ -2970,7 +2971,7 @@ export class Repository extends DurableObject<Env> {
 		let compare: {
 			base_commit: { sha: string };
 			merge_base_commit: { sha: string };
-			files?: { filename: string; previous_filename?: string }[];
+			files?: { filename: string; previous_filename?: string; status: string; additions: number }[];
 		};
 		try {
 			// A page of one commit still carries the whole comparison's file list.
@@ -2990,6 +2991,11 @@ export class Repository extends DurableObject<Env> {
 		if (file !== null && file.read.problems.length > 0) return { error: file.read.problems.join("; ") };
 		const { files } = compare;
 		if (files === undefined || files.length >= COMPARE_FILES) return null;
+		// A change adding to plans is never low, a move into them included, whatever tier an override recorded, so the
+		// built-in plans path covers only what removes or cuts them.
+		const plans = (f: (typeof files)[number]) =>
+			f.filename.startsWith(PLANS) && (f.additions > 0 || ["added", "renamed", "copied"].includes(f.status));
+		if (files.some(plans)) return null;
 		const paths = files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
 		const found = covering(file?.read ?? null, paths);
 		if (found === null) return null;
