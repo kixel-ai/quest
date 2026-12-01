@@ -1546,3 +1546,136 @@ test("a daily pass resumed on a new day reads again what the last day wrote", as
 	await sweep();
 	expect(github.log.filter((r) => r.path.endsWith("/check-runs?per_page=100"))).toHaveLength(2);
 });
+
+/** The pull request numbers whose marks wait for the next read. */
+const marked = () =>
+	runInDurableObject(
+		object(),
+		async (_, state) => (await state.storage.get<{ pulls: number[] }>("marks"))?.pulls ?? [],
+	);
+
+/** The error the repository's last read left, or null. */
+const readError = async () =>
+	(await env.DB.prepare("SELECT error FROM repositories WHERE id = ?").bind(REPO).first<{ error: string | null }>())
+		?.error ?? null;
+
+/** Answers 404 for `paths`, as a replica that has not caught up with a new pull request does. */
+const lagging = (...paths: string[]) => {
+	github.refuse = (_, path) => (paths.includes(path) ? { status: 404, message: "Not Found" } : null);
+};
+
+const pullPath = (number: number) => `/repos/moq-dev/example/pulls/${number}`;
+const issuePath = (number: number) => `/repos/moq-dev/example/issues/${number}`;
+const opened = (number: number) =>
+	deliver("pull_request", { action: "opened", installation, repository, pull_request: { number } });
+
+test("a review post naming a number no pull request has clears its mark once read", async () => {
+	await installed();
+	github.issues.set(`${REPO}/9`, { title: "A bug", body: "", state: "OPEN" });
+	github.log.length = 0;
+	// An issue's number, and one nothing has.
+	await object().changed({ pulls: [9, 12], posted: true });
+	expect(await settle()).toBe(true);
+	expect(await marked()).toEqual([]);
+	expect(await reading()).toBe(false);
+	expect(await readError()).toBeNull();
+	// A post's number needs no issues read.
+	expect(github.log.filter((r) => r.path.includes("/issues/"))).toEqual([]);
+});
+
+test("a webhook's mark of a number a replica answers 404 for is read again", async () => {
+	await installed();
+	// The issues endpoint lags too, as for a pull request just opened, or names a pull request.
+	for (const [number, lag] of [
+		[7, [pullPath(7), issuePath(7)]],
+		[8, [pullPath(8)]],
+	] as const) {
+		github.setPull(REPO, { number, head: "quest/m0/asks" });
+		lagging(...lag);
+		await opened(number);
+		await settle();
+		expect(await marked()).toEqual([number]);
+		expect(await readError()).toMatch(/404/);
+		github.refuse = null;
+		await settle();
+		expect(await marked()).toEqual([]);
+		expect((await pulls()).map((p) => p.number)).toContain(number);
+	}
+});
+
+test("a pull request both a post and a webhook marked is read again on a 404", async () => {
+	await installed();
+	// A post alone clears a number with no row, as when it races the pull request's own webhook, which reads it.
+	github.setPull(REPO, { number: 6, head: "quest/m0/asks" });
+	lagging(pullPath(6), issuePath(6));
+	await object().changed({ pulls: [6], posted: true });
+	await settle();
+	expect(await marked()).toEqual([]);
+	for (const [number, postFirst] of [
+		[7, true],
+		[8, false],
+	] as const) {
+		github.setPull(REPO, { number, head: "quest/m0/asks" });
+		lagging(pullPath(number), issuePath(number));
+		const post = () => object().changed({ pulls: [number], posted: true });
+		if (postFirst) await post();
+		await opened(number);
+		if (!postFirst) await post();
+		await settle();
+		expect(await marked()).toEqual([number]);
+		await settle();
+		expect(await marked()).toEqual([number]);
+		github.refuse = null;
+		await settle();
+		expect(await marked()).toEqual([]);
+		expect((await pulls()).map((p) => p.number)).toContain(number);
+	}
+});
+
+test("a webhook's mark made while a post's mark of the same number is read is read again", async () => {
+	await installed();
+	github.setPull(REPO, { number: 7, head: "quest/m0/asks" });
+	lagging(pullPath(7), issuePath(7));
+	await object().changed({ pulls: [7], posted: true });
+	github.beforeRequest = async (_, path) => {
+		if (path !== pullPath(7)) return false;
+		await opened(7);
+		return true;
+	};
+	await settle();
+	expect(github.beforeRequest).toBeNull();
+	// The post's read cleared its own mark, but not the webhook's, which a lagging replica keeps failing.
+	expect(await marked()).toEqual([7]);
+	await settle();
+	expect(await marked()).toEqual([7]);
+	expect(await readError()).toMatch(/404/);
+	github.refuse = null;
+	await settle();
+	expect(await marked()).toEqual([]);
+});
+
+test("a mark with no origin clears on a 404 only for an issue's number", async () => {
+	await installed();
+	// As a review post a Worker one deploy back sends, or one the object stored before it kept origins.
+	github.issues.set(`${REPO}/9`, { title: "A bug", body: "", state: "OPEN" });
+	await object().changed({ pulls: [9] });
+	await settle();
+	expect(await marked()).toEqual([]);
+	expect(await readError()).toBeNull();
+	// The issues endpoint is inconclusive, so it may be a pull request a replica has not caught up with.
+	await object().changed({ pulls: [12] });
+	await settle();
+	expect(await marked()).toEqual([12]);
+	expect(await readError()).toMatch(/404/);
+	// A repository with issues disabled answers 410 too, which says nothing about the number.
+	github.refuse = (_, path) =>
+		path === issuePath(12) ? { status: 410, message: "Issues are disabled for this repo" } : null;
+	await settle();
+	expect(await marked()).toEqual([12]);
+	expect(await readError()).toMatch(/404/);
+	// One deleted since was an issue's, never a pull request's.
+	github.refuse = (_, path) => (path === issuePath(12) ? { status: 410, message: "This issue was deleted" } : null);
+	await settle();
+	expect(await marked()).toEqual([]);
+	expect(await readError()).toBeNull();
+});
