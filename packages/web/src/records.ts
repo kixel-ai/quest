@@ -1245,11 +1245,11 @@ export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha
 	WHERE u.outcome = 'failure' AND u.before = 'success'`;
 
 /**
- * The CTEs every query reading `CULPRIT` or `FOUND` holds: each PR a revert names its culprit, and each red run that
+ * The CTEs every query reading `CULPRIT` or `FOUND` holds: each revert and the culprit it names, and each red run that
  * starts a break, with the closed PR whose merge it names as its `culprit` when it is `adjacent`. Materialized once,
  * where a subquery of each closed PR would read them all again for each PR.
  */
-export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id, culprit FROM (${REVERTS})),
+export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id, culprit, fix FROM (${REVERTS})),
 	red AS MATERIALIZED (SELECT u.*, CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
 		WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END AS culprit FROM (${RED}) u)`;
 
@@ -1816,18 +1816,19 @@ const FIRST_RED = `SELECT repository_id, culprit, min(started_at) AS at, id AS r
 /**
  * Every breakage in a repository's object, one row each (its repository_id, source, culprit, fix, incident, found,
  * reviewer, severity, replaces, at, run, culprit record, and a `key` that tells it apart from its source's others),
- * filtered by repository ?2, culprit PR ?3, and found in [?4, ?5) when given. A red run whose culprit a report or a
- * revert names is the same break, so it counts once, as that fix: found as early as the red run, which it links. Its
- * query holds {@link REPOSITORY} and {@link CULPRITS} among its CTEs.
+ * filtered by repository ?2, culprit PR ?3, and found in [?4, ?5) when given. A red run whose culprit a report found by
+ * `check` or an unreported revert names is the same break, so it counts once, as that fix: found as early as the red
+ * run, which it links, and by `check`. A report found any other way names a culprit but not which of its breaks, so
+ * the red run stays its own. Its query holds {@link REPOSITORY} and {@link CULPRITS} among its CTEs.
  */
 export const FOUND = `
 		SELECT b.repository_id, 'reported' AS source, b.culprit, b.fix, b.incident, b.found, b.reviewer, b.severity,
 			b.replaces, min(b.at, coalesce(e.at, b.at)) AS at, e.run, b.culprit_record AS record, b.key
 		FROM breakages b JOIN repositories r ON r.id = b.repository_id
-		LEFT JOIN (${FIRST_RED}) e ON e.repository_id = b.repository_id AND e.culprit = b.culprit
+		LEFT JOIN (${FIRST_RED}) e ON e.repository_id = b.repository_id AND e.culprit = b.culprit AND b.found = 'check'
 		WHERE ${filters("b.culprit = ?3", "min(b.at, coalesce(e.at, b.at))")}
 		UNION ALL
-		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, NULL, NULL, NULL, NULL,
+		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, CASE WHEN e.run IS NOT NULL THEN 'check' END, NULL, NULL, NULL,
 			min(v.merged_at, coalesce(e.at, v.merged_at)), e.run, NULL, '#' || v.fix || ' #' || v.culprit
 		FROM (${REVERTS}) v JOIN repositories r ON r.id = v.repository_id
 		LEFT JOIN (${FIRST_RED}) e ON e.repository_id = v.repository_id AND e.culprit = v.culprit
@@ -1837,13 +1838,15 @@ export const FOUND = `
 			CAST(u.id AS TEXT)
 		FROM red u JOIN repositories r ON r.id = u.repository_id
 		WHERE ${filters("u.culprit = ?3", "u.started_at")}
-			AND NOT EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id = u.repository_id AND b.culprit = u.culprit)
-			AND NOT EXISTS (SELECT 1 FROM reverted v WHERE v.repository_id = u.repository_id AND v.culprit = u.culprit)`;
+			AND NOT EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id = u.repository_id AND b.culprit = u.culprit
+				AND b.found = 'check')
+			AND NOT EXISTS (SELECT 1 FROM reverted v WHERE v.repository_id = u.repository_id AND v.culprit = u.culprit
+				AND NOT ${REPORTED_REVERT})`;
 
 /**
  * Every breakage of what the person can read, newest first: those reported, each merged PR's reverts, and each run on
- * a default branch that starts a break (`RED`) that no report or revert already counts, under the PR whose merge it
- * tested.
+ * a default branch that starts a break (`RED`) that no report or revert already counts (as {@link FOUND} folds them),
+ * under the PR whose merge it tested.
  */
 export async function breakages(env: Env, githubId: number, filter: Filter = {}): Promise<Breakage[]> {
 	const repos = await fanout.repositories(env, githubId, Access.read, filter.repository ?? null);

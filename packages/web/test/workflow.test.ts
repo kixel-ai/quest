@@ -448,10 +448,11 @@ test("a fix's and a revert's spend is charged to the PR each redoes, split among
 	expect(await of("#1")).toMatchObject({ "rework/reverts/count/": 0, "rework/spend/usd/": 2 });
 });
 
-test("a red run on a culprit's merge counts once with the fix that reports or reverts it, found when it went red", async () => {
+test("a red run counts once with a fix that reports it found by check or reverts it unreported, found when it went red", async () => {
 	behindTheLog();
-	// PR 2 broke main and PR 3 fixed it forward, reporting it; PR 4 broke it again and PR 5 reverted it unreported.
-	for (const n of [1, 2, 3, 4, 5])
+	// PR 2 broke main and PR 3 fixed it forward, reporting it; PR 4 broke it again and PR 5 reverted it unreported. PR 6
+	// broke main too, and PR 7 fixed a bug of its that a customer reported, which a culprit alone can't tell apart.
+	for (const n of [1, 2, 3, 4, 5, 6, 7])
 		await closed(n, {
 			merged_at: NOW + n * MIN,
 			closed_at: NOW + n * MIN,
@@ -461,7 +462,7 @@ test("a red run on a culprit's merge counts once with the fix that reports or re
 		`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
 			runner_ms, jobs, on_default) VALUES (?, ?, 1, 'check', 'push', 'main', ?, ?, ?, 0, ?, 1)`,
 	);
-	const outcomes = ["success", "failure", "success", "failure", "success"];
+	const outcomes = ["success", "failure", "success", "failure", "success", "failure", "success"];
 	await viewsOf(EXAMPLE).batch(
 		outcomes.map((conclusion, i) =>
 			run.bind(
@@ -474,11 +475,26 @@ test("a red run on a culprit's merge counts once with the fix that reports or re
 			),
 		),
 	);
-	const culprit = { number: 2, merged: at(2), tier: null, size: null, writers: [], reviewers: [] };
-	await upload([], [{ repository: "moq-dev/example", culprit, fix: 3, incident: null, found: "check", at: at(3) }]);
+	const culprit = (number: number) => ({
+		number,
+		merged: at(number),
+		tier: null,
+		size: null,
+		writers: [],
+		reviewers: [],
+	});
+	await upload(
+		[],
+		[
+			{ repository: "moq-dev/example", culprit: culprit(2), fix: 3, incident: null, found: "check", at: at(3) },
+			{ repository: "moq-dev/example", culprit: culprit(6), fix: 7, incident: null, found: "customer", at: at(30) },
+		],
+	);
 	await sweep();
 	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.fix, b.found, b.at, b.run])).toEqual([
-		["revert", 4, 5, null, NOW + 4 * MIN + 1, 13],
+		["reported", 6, 7, "customer", NOW + 30 * MIN, null],
+		["red", 6, null, "check", NOW + 6 * MIN + 1, 15],
+		["revert", 4, 5, "check", NOW + 4 * MIN + 1, 13],
 		["reported", 2, 3, "check", NOW + 2 * MIN + 1, 11],
 	]);
 	expect(
@@ -490,6 +506,15 @@ test("a red run on a culprit's merge counts once with the fix that reports or re
 	).toEqual([
 		{ subject: "reported pull:2:3", at: NOW + 2 * MIN + 1 },
 		{ subject: "revert #5 #4", at: NOW + 4 * MIN + 1 },
+		{ subject: "red 15", at: NOW + 6 * MIN + 1 },
+		{ subject: "reported pull:6:7", at: NOW + 30 * MIN },
+	]);
+	// The unreported revert's red run found it, so it counts as found by check.
+	expect([...(await points())].filter(([key]) => key.includes(" bugs/"))).toEqual([
+		["red 15 bugs/escaped/count/found:check", 1],
+		["reported pull:2:3 bugs/escaped/count/found:check", 1],
+		["reported pull:6:7 bugs/escaped/count/found:customer", 1],
+		["revert #5 #4 bugs/escaped/count/found:check", 1],
 	]);
 });
 
