@@ -752,6 +752,8 @@ export interface Keeper {
 	 * they read, else of `read`'s, so a chart a load drew after the kept one still opens its sets.
 	 */
 	trendSet(id: string, read: () => Promise<Trends>): Promise<PullSet | undefined>;
+	/** Drops the kept report, so the next load reads what an action on the page just changed. */
+	forget(): Promise<void>;
 }
 
 /** The {@link Keeper} of person `person`'s page of `scope` ending at `now`, which keeps what it reads after answering. */
@@ -795,6 +797,9 @@ export function keeper(c: Ctx, person: number, scope: Scope, now: number): Keepe
 				if (kept.repositories.every((r) => ids.has(r))) return set;
 			}
 			return (await read()).sets.get(id);
+		},
+		async forget() {
+			await caches.default.delete(keptAt(at, "report"));
 		},
 	};
 }

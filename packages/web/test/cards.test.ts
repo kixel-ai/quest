@@ -1623,6 +1623,22 @@ test("the factory page flags a class whose culprits rose, and a tap returns it t
 	expect(repo().branches.get(branch)).toBe(repo().commit);
 	await env.DB.prepare("UPDATE org_memberships SET role = ? WHERE github_id = 1").bind("admin").run();
 
+	// A page loaded this minute kept its report, which still offers the tap; the tap drops it, so the page it returns to
+	// links the pull request instead. The Cache API is off in tests, so one that holds what it is given stands in.
+	const kept = new Map<string, string>();
+	const keeping: Promise<void>[] = [];
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: (key: string, res: Response) => {
+			const put = (async () => void kept.set(key, await res.text()))();
+			keeping.push(put);
+			return put;
+		},
+		delete: async (key: string) => kept.delete(key),
+	} as unknown as Cache);
+	expect(await factory()).toContain("Return it to a tap?");
+	await Promise.all(keeping);
+	expect([...kept.keys()].some((k) => k.includes("/report/"))).toBe(true);
 	expect((await alice.post("/factory/classes", form)).status).toBe(302);
 	const opened = [...repo().pulls.values()].filter((p) => p.head.startsWith("risk/return-docs-"));
 	expect(opened).toMatchObject([{ user: "alice", title: "risk: return docs to a tap", state: "open" }]);

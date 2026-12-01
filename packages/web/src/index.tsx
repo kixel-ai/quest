@@ -847,9 +847,13 @@ app.post("/factory/classes", person, async (c) => {
 	} catch (err) {
 		return failed(c, "Not returned", err);
 	}
-	// Back to the page the form was on, narrowed to a repository when it was.
+	// Back to the page the form was on, narrowed to a repository when it was, which would otherwise build from the
+	// report it kept this minute and offer the tap again instead of linking the pull request just opened.
 	const scope = form.get("scope");
-	const back = factory.factoryHref({ days, repository: typeof scope === "string" ? scope : null });
+	const repository = typeof scope === "string" ? scope : null;
+	const page = await factoryScope(c, String(days), repository ?? undefined);
+	if (page !== null) await factory.keeper(c, me.githubId, page, factory.end(Date.now())).forget();
+	const back = factory.factoryHref({ days, repository });
 	return c.redirect(`${back}#class-${row.repositoryId}-${encodeURIComponent(name)}`);
 });
 
