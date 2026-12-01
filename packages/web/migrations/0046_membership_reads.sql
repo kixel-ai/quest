@@ -21,3 +21,14 @@ SELECT p.github_id, a.github_id, p.members_at,
 FROM people p JOIN accounts a
 WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
 	AND (p.members_at IS NOT NULL OR p.members_retry_at IS NOT NULL);
+
+-- An account's cached answers go with its last installation, so a reinstall asks again. A trigger, so an Installation
+-- object one deploy back that removes the installation clears them too, in both copies.
+CREATE TRIGGER membership_reads_uninstall AFTER DELETE ON installations
+WHEN OLD.account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM installations WHERE account_id = OLD.account_id)
+BEGIN
+	DELETE FROM membership_reads WHERE account_id = OLD.account_id;
+	UPDATE people SET members_answered = json_set(members_answered, '$.accounts',
+		json((SELECT json_group_array(value) FROM json_each(members_answered, '$.accounts') WHERE value IS NOT OLD.account_id)))
+	WHERE OLD.account_id IN (SELECT value FROM json_each(members_answered, '$.accounts'));
+END;

@@ -190,11 +190,6 @@ export class Installation extends DurableObject<Env> {
 	async #drop(installationId: number): Promise<void> {
 		for (const id of await this.#indexed(installationId)) await repository(this.env, id).remove(id, installationId);
 		await this.env.DB.batch([
-			// The account's cached answers go with its last installation, so a reinstall asks again.
-			this.env.DB.prepare(
-				`DELETE FROM membership_reads WHERE account_id = (SELECT account_id FROM installations WHERE id = ?1)
-				AND NOT EXISTS (SELECT 1 FROM installations i WHERE i.account_id = membership_reads.account_id AND i.id <> ?1)`,
-			).bind(installationId),
 			this.env.DB.prepare("DELETE FROM repositories WHERE installation_id = ?").bind(installationId),
 			this.env.DB.prepare("DELETE FROM installations WHERE id = ?").bind(installationId),
 		]);

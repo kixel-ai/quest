@@ -473,17 +473,37 @@ test("an account taken off the allow-list leaves no answer of its own standing, 
 	}
 });
 
-test("an account's cached answers go with its last installation", async () => {
+test("an account's cached answers go with its last installation, however it is removed", async () => {
+	const retry = NOW + auth.ACCESS_RETRY;
+	await env.DB.prepare("UPDATE people SET members_retry_at = ?1, members_answered = ?2 WHERE github_id = ?3")
+		.bind(retry, JSON.stringify({ retry, accounts: [MOQ_DEV, KIXEL_AI] }), IDS.other)
+		.run();
 	const accounts = async () =>
 		(
 			await env.DB.prepare("SELECT DISTINCT account_id FROM membership_reads ORDER BY account_id").all<{
 				account_id: number;
 			}>()
 		).results.map((r) => r.account_id);
-	expect(await accounts()).toEqual([MOQ_DEV, KIXEL_AI].sort((a, b) => a - b));
+	const answered = async () =>
+		JSON.parse(
+			(await env.DB.prepare("SELECT members_answered FROM people WHERE github_id = ?")
+				.bind(IDS.other)
+				.first<string>("members_answered")) ?? "null",
+		).accounts;
+	const both = [MOQ_DEV, KIXEL_AI].sort((a, b) => a - b);
+	expect(await accounts()).toEqual(both);
+	// A second installation of kixel-ai keeps its answers standing when one goes.
+	await env.DB.prepare("INSERT INTO installations (id, account, account_id, updated_at) VALUES (99, 'kixel-ai', ?, 0)")
+		.bind(KIXEL_AI)
+		.run();
 	github.installations.delete(31);
 	await deliver("installation", { action: "deleted", installation: { id: 31 } });
+	expect(await accounts()).toEqual(both);
+	expect(await answered()).toEqual([MOQ_DEV, KIXEL_AI]);
+	// The last one goes as a Worker one deploy back removes it: the row alone, with nothing else cleared.
+	await env.DB.prepare("DELETE FROM installations WHERE id = 99").run();
 	expect(await accounts()).toEqual([MOQ_DEV]);
+	expect(await answered()).toEqual([MOQ_DEV]);
 });
 
 test("a transcript read for someone else, or a run posted by a writer, needs a membership read just now", async () => {
