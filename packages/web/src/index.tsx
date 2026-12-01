@@ -811,20 +811,20 @@ app.get("/factory/pulls", person, async (c) => {
 	);
 });
 
-// Returns a class of change to a tap: a pull request removing it from its risk file, in the person's name, which lands
-// as their decision. Only a maintainer of its repository, who taps its merge cards, may.
-app.post("/factory/classes", person, async (c) => {
+// Returns a low path to a tap: a pull request removing it from its risk file's `## Low` list, in the person's name,
+// which lands as their decision. Only a maintainer of its repository, who taps its merge cards, may.
+app.post("/factory/low", person, async (c) => {
 	const me = c.get("person");
 	if (me.maintains.size === 0) return c.notFound();
 	const form = await readForm(c);
-	const [repo, name, sha] = ["repo", "class", "sha"].map((field) => form.get(field));
+	const [repo, name, sha] = ["repo", "pattern", "sha"].map((field) => form.get(field));
 	const days = factory.parseSpan(String(form.get("days") ?? ""));
-	if (typeof name !== "string" || typeof sha !== "string" || days === null) return c.text("Not a class.", 400);
+	if (typeof name !== "string" || typeof sha !== "string" || days === null) return c.text("Not a low path.", 400);
 	const now = Date.now();
-	const row = (await factory.report(c.env, me.githubId, { days, repository: null }, now)).classes.find(
-		(r) => String(r.repositoryId) === repo && r.name === name && r.sha === sha && me.maintains.has(r.repositoryId),
+	const row = (await factory.report(c.env, me.githubId, { days, repository: null }, now)).low.find(
+		(r) => String(r.repositoryId) === repo && r.pattern === name && r.sha === sha && me.maintains.has(r.repositoryId),
 	);
-	if (!row) return c.text("That class changed since the page showed it, or is no longer listed. Look again.", 409);
+	if (!row) return c.text("That low path changed since the page showed it, or is no longer listed. Look again.", 409);
 	const token = await auth.userToken(c.env, me.githubId, now);
 	try {
 		const result = await repos
@@ -839,7 +839,7 @@ app.post("/factory/classes", person, async (c) => {
 	// Back to the page the form was on, narrowed to a repository when it was.
 	const scope = form.get("scope");
 	const back = factory.factoryHref({ days, repository: typeof scope === "string" ? scope : null });
-	return c.redirect(`${back}#class-${row.repositoryId}-${encodeURIComponent(name)}`);
+	return c.redirect(`${back}#${factory.lowAnchor(row)}`);
 });
 
 // Retries or clears a run attempt whose read was given up, as listed on the factory page. Only a maintainer of its
@@ -1633,13 +1633,13 @@ app.get("/inbox", timing.timed, person, async (c) => {
 const sha = (repository: string, commit: string | null) =>
 	commit && <a href={`${github.GITHUB}/${repository}/commit/${commit}`}>{commit.slice(0, 7)}</a>;
 
-/** How an entry joined the queue: a person's pick, the control plane's own pull request, or a class of change. */
+/** How an entry joined the queue: a person's pick, the control plane's own pull request, or a low change. */
 function picked(entry: queues.View["entries"][number]): string {
 	switch (entry.source) {
 		case "own":
 			return entry.picked_by ?? "its own";
 		case "class":
-			return `merges on its own as ${entry.picked_by === null ? "a class" : factory.withHint(entry.picked_by, entry.title)}`;
+			return `merges on its own as low${entry.picked_by === null ? "" : ` under ${entry.picked_by}`}`;
 		default:
 			return `picked by ${entry.picked_by ?? "unknown"}`;
 	}

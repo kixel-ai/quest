@@ -111,7 +111,7 @@ export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.
 		AND a.reviewed = json_extract(u.review_record, '$.head')))
 	AND NOT EXISTS (SELECT 1 FROM own_pulls o WHERE o.repository_id = u.repository_id AND o.number = u.number
 		AND o.kind <> 'investigation')
-	AND (json_extract(u.merges, '$.class') IS NULL OR NOT EXISTS (SELECT 1 FROM queues c
+	AND (json_extract(u.merges, '$.low') IS NULL OR NOT EXISTS (SELECT 1 FROM queues c
 		WHERE c.repository_id = u.repository_id AND c.base = u.base AND c.gated = 1 AND c.refusal IS NULL))
 	AND NOT EXISTS (SELECT 1 FROM queues n WHERE n.repository_id = u.repository_id AND n.base = u.base AND n.native = 1)
 	AND NOT EXISTS (SELECT 1 FROM queue_entries e WHERE e.repository_id = u.repository_id AND e.base = u.base
@@ -160,8 +160,8 @@ export interface Card {
 	landing: { kind: "queue"; error: string | null } | { kind: "direct" } | { kind: "unread" };
 	summary: string | null;
 	review: string | null;
-	/** Why it cannot merge on its own though it is low risk: its base's risk file lists its classes wrongly. */
-	classError: string | null;
+	/** Why it cannot merge on its own though it is low risk: its base's risk file cannot be read. */
+	lowError: string | null;
 	followUps: FollowUps | null;
 	/** A tap already pushed its follow-ups' answers as this head, so a tap now only picks it. */
 	answered: boolean;
@@ -336,7 +336,7 @@ async function read(env: Env, db: Db, where: string, repositoryId: number, numbe
 							: { kind: "direct" },
 				summary: row.summary,
 				review: row.review,
-				classError: row.merges === null ? null : ((JSON.parse(row.merges) as Merges).error ?? null),
+				lowError: row.merges === null ? null : ((JSON.parse(row.merges) as Merges).error ?? null),
 				followUps: row.follow_ups === null ? null : readFollowUps(row.follow_ups),
 				answered: row.answered !== 0,
 				skipped: row.skipped_at === null ? null : { by: more.skipped_by, at: row.skipped_at },
@@ -438,11 +438,11 @@ export function blocked(card: Card): string | null {
 }
 
 /**
- * Whether a pull request merges on its own, as its row's `merges` records it: the `## Automatic` class its review
- * record names, which its base lists and whose scope covers its diff, the risk file blob that class was read from, and when it first qualified at this head; or why its base's risk
- * file could not be read for classes.
+ * Whether a pull request merges on its own, as its row's `merges` records it: the low paths, joined by `, `, that cover
+ * every path it changes, the risk file blob they were read from or null where its base has none, and when it first
+ * qualified at this head; or why its base's risk file could not be read.
  */
-export type Merges = { class: string; risk: string; at: string; error?: undefined } | { error: string };
+export type Merges = { low: string; risk: string | null; at: string; error?: undefined } | { error: string };
 
 /**
  * What the card's form says it showed, so a tap is refused when its reviewed head, risk tier or reason, review record,
