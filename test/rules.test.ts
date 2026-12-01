@@ -10,6 +10,7 @@ import { CHECKED_CONTEXT, RULES, USER_ASKED, broken } from "../packages/cli/src/
 import { CONTEXT } from "../packages/cli/src/skills";
 import { parse } from "../packages/cli/src/shell";
 import { tempDir } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const DASH = String.fromCharCode(0x2014);
 const DENIED_REWRITE = `${RULES.rewrite} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
@@ -187,6 +188,14 @@ test("commit messages may not add em dashes", () => {
 	expect(bash(`git commit -m "fix: a ${DASH} b"`)).toEqual([RULES.emDash]);
 	expect(bash(`git commit -F - <<'EOF'\nfix: a ${DASH} b\nEOF`)).toEqual([RULES.emDash]);
 	expect(bash('git commit -m "fix: a, b"')).toEqual([]);
+});
+
+test("a shell launched by sudo -D checks absolute commit-message files for a single command", () => {
+	writeFileSync(join(cwd, "message"), `fix: a ${DASH} b\n`);
+	const commit = `git commit -F "${abs("message")}"`;
+	expect(bash(`sudo -D /other/checkout sh -c '${commit}'`)).toEqual([RULES.emDash]);
+	expect(bash("sudo -D /other/checkout sh -c 'git commit -F message'")).toEqual([]);
+	expect(bash(`sudo -D /other/checkout sh -c 'true && ${commit}'`)).toEqual([]);
 });
 
 test("a new GitHub post needs the footer and no em dashes; edits and bodies off the line pass", () => {
@@ -451,5 +460,42 @@ test("gh calls pass in a checkout with no origin, one on GitHub, or one on Kixel
 		expect(run("gh pr view 3")).toEqual([]);
 		expect(run("gh api 'repos/{owner}/{repo}/pulls'")).toEqual([]);
 		execFileSync("git", ["-C", cwd, "remote", "remove", "origin"]);
+	}
+});
+
+test("checkout-dependent rules follow a worktree run's target and skip unknown targets", () => {
+	const target = tempDir();
+	const state = tempDir();
+	mkdirSync(join(target, ".git"));
+	mkdirSync(join(target, ".config"));
+	writeFileSync(join(target, "Cargo.toml"), "[workspace]\n");
+	writeFileSync(join(target, ".config", "nextest.toml"), "slow-timeout = { terminate-after = 1 }\n");
+	writeFileSync(
+		join(state, "registry.json"),
+		JSON.stringify({
+			version: 1,
+			records: [{ id: "known", name: "checkout", path: target, phase: "released" }],
+		}),
+	);
+	stubEnv("QUEST_WORKTREE_HOME", state);
+	try {
+		expect(bash("quest worktree run checkout -- bash -eo pipefail -c 'cargo test'")[0]).toContain(RULES.nextest);
+		expect(bash("quest worktree run known -- cargo test")[0]).toContain(RULES.nextest);
+		expect(bash("quest worktree run known cargo test")[0]).toContain(RULES.nextest);
+		writeFileSync(join(cwd, "body.md"), `Comment\n\n${FOOTER}\n`);
+		writeFileSync(join(target, "body.md"), "Missing footer\n");
+		expect(bash("quest worktree run checkout -- gh pr comment 5 --body-file body.md")).toEqual([RULES.footer]);
+		expect(bash("quest worktree run checkout -- gh pr comment 5 --body-file - < body.md")).toEqual([]);
+		mkdirSync(join(cwd, ".git"));
+		mkdirSync(join(cwd, ".config"));
+		writeFileSync(join(cwd, "Cargo.toml"), "[workspace]\n");
+		writeFileSync(join(cwd, ".config", "nextest.toml"), "slow-timeout = { terminate-after = 1 }\n");
+		expect(bash("quest worktree run unknown -- cargo test")).toEqual([]);
+		expect(bash("quest worktree run $TARGET -- cargo test")).toEqual([]);
+		expect(bash("quest worktree run unknown -- git push origin main")).toEqual([RULES.refspec]);
+		expect(bash("sudo -n cargo test")[0]).toContain(RULES.nextest);
+		expect(bash("sudo -D /other/checkout cargo test")).toEqual([]);
+	} finally {
+		unstubAllEnvs();
 	}
 });

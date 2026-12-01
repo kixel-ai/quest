@@ -43,6 +43,7 @@ import {
 	Refusal,
 	TASK_TIERS,
 	type TaskTier,
+	gateBoundary,
 } from "@kixel-ai/quest-core/core";
 import {
 	AgentInputError,
@@ -295,10 +296,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"its time queued and running under $XDG_STATE_HOME/quest/waits for the session's record; a log it cannot " +
 				"write fails the gate.",
 		)
+		.addOption(new Option("--metrics-out <path>").hideHelp())
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[]) => {
-			pending = gate([command, ...args]).catch((error: unknown) => {
+		.action((command: string, args: string[], { metricsOut }: { metricsOut?: string }) => {
+			pending = gate([command, ...args], { metricsOut }).catch((error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});
@@ -409,7 +411,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						report: options.report,
 						cache: options.cache,
 					},
-					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now },
+					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
 				).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
 					return 1;
@@ -3039,7 +3041,7 @@ export function argumentBoundary(argv: string[]): string[] {
 	if (argv[index] === "fmt")
 		return argv[index + 1] === "--" ? argv : [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
 	if (argv[index] !== "gate") return argv;
-	const command = skip(index + 1);
+	const command = gateBoundary(argv, index + 1);
 	if (!argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
 }

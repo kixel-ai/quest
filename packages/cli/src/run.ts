@@ -8,6 +8,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import {
 	type Host,
 	MANIFEST_FILE,
+	SHIM_FIRST,
 	type Manifest,
 	type ManifestTask,
 	type TaskResult,
@@ -16,8 +17,9 @@ import {
 	pickTasks,
 } from "@kixel-ai/quest-core/core";
 import { git } from "./git";
+import { gateContext } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
-import { programCommand, requireProgram } from "./program";
+import { programCommand, questExecutable, requireProgram } from "./program";
 import { reportProblem } from "./reports";
 import {
 	type CargoCrate,
@@ -33,6 +35,8 @@ import {
 	treeFiles,
 	workspaceManifest,
 } from "./task-cache";
+
+import { hostMetricsConsent } from "./telemetry-config";
 
 /** What `quest run` was asked for. */
 export interface RunOptions {
@@ -62,6 +66,8 @@ export interface RunIO {
 	stderr(text: string): void;
 	env: NodeJS.ProcessEnv;
 	now(): number;
+	/** This invocation of Quest, when the CLI owns the task gate. */
+	entry?: string[];
 }
 
 /** The operating system `platform` names, as a manifest's `os` writes it. */
@@ -132,9 +138,6 @@ export const NIX_CACHE = "https://nix.kixel.quest";
 
 /** The public key Kixel Quest signs the public cache's paths with, which a repository opting in trusts. */
 export const NIX_CACHE_KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
-
-/** A POSIX `sh` script, which reads no inherited `BASH_ENV` the way Bash does, that runs its arguments with `$MBX_CARGO_SHIM_DIR` first on PATH. */
-const SHIM_FIRST = 'export PATH="$MBX_CARGO_SHIM_DIR:$PATH"; exec "$@"';
 
 /** A Nix token: a name, a string's literal text (interpolations left out), a path, or one punctuation character. */
 type NixToken = { kind: "name" | "string" | "path" | "punct"; text: string };
@@ -560,8 +563,10 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly, and a keyed one in
 	// the captured environment, the shell its digest names however stale the entered one is.
 	const direct = inDevShell(io.env, top);
+	const capture = hostMetricsConsent(io.env) !== undefined;
+	const [gateExe, ...gatePrefix] =
+		capture && io.entry ? questExecutable(io.entry) : [requireProgram("quest", io.env)];
 	const programs = {
-		quest: requireProgram("quest", io.env),
 		bash: requireProgram("bash", io.env),
 		nix: nix ?? (!direct && tasks.some((task) => task.nix) ? requireProgram("nix", io.env) : null),
 	};
@@ -731,6 +736,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
+	if (capture) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
 	const callers: NodeJS.ProcessEnv = { ...io.env };
 	delete callers.QUEST_BASE;
@@ -743,7 +749,11 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const envOf = (unit: Unit): NodeJS.ProcessEnv => ({
 		...(keyed.has(unit) ? { ...keyedEnv, ...Object.fromEntries(variables(io.env, unit.task.pass)) } : callers),
 		...quest,
-		...(unit.crate === null ? {} : { QUEST_CRATE: unit.crate.name }),
+		...(capture
+			? { QUEST_RUN_TASK: unit.task.name, QUEST_CRATE: unit.crate?.name }
+			: unit.crate === null
+				? {}
+				: { QUEST_CRATE: unit.crate.name }),
 	});
 
 	const width = Math.max(...units.map((unit) => unit.name.length));
@@ -866,7 +876,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 					return;
 				}
 				const started = io.now();
-				const argv = programCommand(programs.quest, ["gate", ...command(unit)], io.env);
+				const argv = programCommand(gateExe!, [...gatePrefix, "gate", ...command(unit)], io.env);
 				io.stderr(`quest: ${unit.name} started\n`);
 				const child = spawn(argv.file, argv.args, {
 					cwd: top,
