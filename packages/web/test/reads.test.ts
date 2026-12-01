@@ -1245,6 +1245,26 @@ test("a repository's first derivation rebuilds runs an older Worker replayed in 
 	expect((await answer(token, "reviews", request)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
 });
 
+test("a reviews read whose first derivation R2 fails to serve is retried shortly, not failed", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = reviewRun(1);
+	await postReviews(token, [run]);
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(EXAMPLE)));
+	await runInDurableObject(object, (_, state) => state.storage.delete("raw:derived"));
+	const get = env.RAW.get.bind(env.RAW);
+	const unserved = vi.spyOn(env.RAW, "get").mockImplementation(async (key, options) => {
+		const found = await get(key, options);
+		const down = () => Promise.reject(new Error("R2 is down"));
+		return found && Object.assign(found, { text: down, json: down });
+	});
+	const request = { repository: WINDOW, numbers: [1], cursor: null };
+	const refused = await ask(token, "reviews", request);
+	unserved.mockRestore();
+	expect(refused.status).toBe(503);
+	expect(refused.headers.get("Retry-After")).toBe("60");
+	expect((await answer(token, "reviews", request)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
+});
+
 test("a reviews read refuses a window holding a run no rebuild kept whole, until a changed derivation rebuilds it", async () => {
 	const token = await issue(ALICE, "fedora", NOW);
 	const run = reviewRun(1);

@@ -918,6 +918,10 @@ export class Repository extends DurableObject<Env> {
 	 * upload waiting on this never waits behind a reconcile.
 	 */
 	async replayPosts(): Promise<{ key: string }> {
+		// So a first derivation that fails, as on R2 refusing a read, fails this, which the reviews read retries, rather
+		// than its view reads.
+		await this.#catchUp();
+		await this.#ready();
 		const { key } = await this.#posts(() => this.#replayPosts());
 		const marked = await this.#db
 			.prepare("SELECT 1 FROM workflow_marks WHERE repository_id = ? LIMIT 1")
