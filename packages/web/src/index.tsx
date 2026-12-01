@@ -836,6 +836,12 @@ app.post("/factory/classes", person, async (c) => {
 		(r) => String(r.repositoryId) === repo && r.name === name && r.sha === sha && me.maintains.has(r.repositoryId),
 	);
 	if (!row) return c.text("That class changed since the page showed it, or is no longer listed. Look again.", 409);
+	// The page this redirects back to would build from the report it kept this minute and offer the tap again instead of
+	// linking the pull request it opens, so drop that report first, where failing to changes nothing.
+	const scope = form.get("scope");
+	const repository = typeof scope === "string" ? scope : null;
+	const page = await factoryScope(c, String(days), repository ?? undefined);
+	if (page !== null) await factory.keeper(c, me.githubId, page, factory.end(now)).forget();
 	const token = await auth.userToken(c.env, me.githubId, now);
 	try {
 		const result = await repos
@@ -847,12 +853,7 @@ app.post("/factory/classes", person, async (c) => {
 	} catch (err) {
 		return failed(c, "Not returned", err);
 	}
-	// Back to the page the form was on, narrowed to a repository when it was, which would otherwise build from the
-	// report it kept this minute and offer the tap again instead of linking the pull request just opened.
-	const scope = form.get("scope");
-	const repository = typeof scope === "string" ? scope : null;
-	const page = await factoryScope(c, String(days), repository ?? undefined);
-	if (page !== null) await factory.keeper(c, me.githubId, page, factory.end(Date.now())).forget();
+	// Back to the page the form was on, narrowed to a repository when it was.
 	const back = factory.factoryHref({ days, repository });
 	return c.redirect(`${back}#class-${row.repositoryId}-${encodeURIComponent(name)}`);
 });
