@@ -1345,6 +1345,43 @@ describe("usage", () => {
 		expect(of(10)).toContain(UPSTREAM);
 	});
 
+	test("lends a deleted folder only the repository its sessions fetched from", async () => {
+		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const BORROWER = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+		const folder = removed();
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		const { root, deps, sessions } = setup({
+			pulls: [
+				// The fork also heads a PR from #10's branch.
+				pr(21, "quest/m0/a", "", "2026-11-06T09:00:00Z", {
+					head: { ref: "quest/m0/a", repo: { full_name: "fork/proj" } },
+				}),
+			],
+			sessions: [
+				// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
+				exported(FORKED, "gpt-6.2-sol", "high", 1, {
+					cwd: folder,
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches: on("quest/m0/fork"),
+				}),
+				// No start or log of its own, so it borrows the folder's evidence.
+				exported(BORROWER, "claude-opus-5-5", "high", 1, {
+					cwd: folder,
+					repositories: null,
+					branches: on("quest/m0/a"),
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			session === FORKED ? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null } : null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)?.sessions.map((s) => s.session);
+		// It matches as on main, by the upstream alone, rather than going unmatched between the upstream and the fork.
+		expect(of(10)).toContain(BORROWER);
+		expect(of(21) ?? []).not.toContain(BORROWER);
+	});
+
 	test("judges each merged PR's escapes at the injected clock", async () => {
 		const { root, deps } = setup();
 		const base = deps(null);

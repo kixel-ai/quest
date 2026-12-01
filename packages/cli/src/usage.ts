@@ -404,6 +404,19 @@ export const ownRepositories = (session: Session, started?: StartedOf): string[]
 		: (start?.repositories ?? resolved);
 };
 
+/**
+ * The repositories `session` fetched from, as another session in its folder may borrow them: those its transcript
+ * recorded, else its own start's origin, else those token-max resolved from its checkout now. A fork origin pushes to
+ * stays its own, since a borrower naming both the upstream and the fork would match and route as neither.
+ */
+const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => {
+	const resolved = session.repositories?.length ? session.repositories : null;
+	if (session.recorded && resolved) return resolved;
+	const start = startOf(session, started);
+	if (start === null) return resolved;
+	return start.origin === null ? null : [start.origin];
+};
+
 /** The install hint printed when token-max is missing. */
 export const TOKEN_MAX_MISSING =
 	"token-max is not installed, so no session tokens or cost are reported; install it with `cargo install --locked token-max`";
@@ -992,18 +1005,17 @@ const add = (to: Tokens, from: Tokens) => {
 const zero = (): Tokens => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0, complete: true });
 
 /**
- * Which repositories the directory `cwd` on `host` belongs to: those its checkout had when the session started, as the
- * start hook kept them, else those token-max resolved for the session, else those either gave another session in that
- * exact directory on the same host, as after the checkout is deleted; null when nothing tells, since a branch name
- * alone may be another repository's. A directory above it never tells, since a nested clone may be another
- * repository's. The start comes first, since a later checkout at the same path may be another repository's.
+ * Which repositories the directory `cwd` on `host` belongs to: the session's own ({@link ownRepositories}), else those
+ * another session in that exact directory on the same host fetched from ({@link fetchedFrom}), as after the checkout
+ * is deleted; null when nothing tells, since a branch name alone may be another repository's. A directory above it
+ * never tells, since a nested clone may be another repository's.
  */
 export function owners(sessions: Session[], started?: StartedOf): (session: Session) => string[] | null {
 	const own = (session: Session) => ownRepositories(session, started);
 	const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
 	const known = new Map<string, Set<string>>();
 	for (const session of sessions) {
-		const names = own(session);
+		const names = fetchedFrom(session, started);
 		if (session.cwd !== null && names !== null) {
 			const all = known.get(where(session)) ?? new Set();
 			for (const name of names) all.add(name);
