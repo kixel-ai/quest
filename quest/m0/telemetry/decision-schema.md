@@ -24,4 +24,4 @@ Tests: the parser refuses a new post with the dropped fields, and the replay rea
 
 ## Waiting
 
-- Maintainer (action): deploy `main` with the expand step to kixel.quest (the `deploy` workflow). Check that a `POST /decisions` holding an asked and an unasked decision of one session and index answers `{"decisions": 2, ...}`.
+- kixel.quest: Check that a `POST /decisions` holding an asked and an unasked decision of one session and index answers `{"decisions": 2, ...}`. It needs a `quest login` token. The expand step ([#1088](https://github.com/kixel-ai/quest/pull/1088), `4c9ace7d`) is deployed: the [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985`, which has it as an ancestor, made Worker version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z.

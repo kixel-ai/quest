@@ -53,7 +53,7 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 
 ## Waiting
 
-- Worker rollout: Deploy `POST /reviews` support for `level`, `disputes`, `rulesVersion`, finding `body`, round `notes`, and same-upload `"refuted"` outcomes for the sender’s own findings. Verify against the deployed Worker that the fields round-trip and a same-upload refutation succeeds without prior records.
+- kixel.quest: Verify against the deployed Worker, with a `quest login` token, that a `POST /reviews` run carrying `level`, `disputes`, `rulesVersion`, finding `body`, and round `notes` is stored with them, and that a same-upload `"refuted"` outcome for the sender's own finding succeeds without prior records. The support is deployed: the [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985` made Worker version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z, and at that commit `parseReviews` in `packages/core/src/core/reviews.ts` takes these fields and `packages/web/src/rounds.ts` stores them. `POST /forge/reviews` ([#1102](https://github.com/kixel-ai/quest/pull/1102)) reads posted runs back.
 
 ## Required
 

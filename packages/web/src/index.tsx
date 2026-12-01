@@ -2017,12 +2017,18 @@ export default {
 	},
 	async scheduled(_controller, env, ctx) {
 		// The posts log is replayed for an upload whose derive failed after it was appended.
+		const now = Date.now();
+		// Read before this sweep's attempt can finish the first backfill.
+		const backfilling = records.postIndexSeeded(env).then((seeded) => !seeded);
+		const indexed = alert.checked(records.indexPosts(env));
+		// When indexing fails, repository replay reads the unindexed tail directly.
+		const posts = { indexed: indexed.catch(() => undefined), backfilling };
+		const sweeps = [indexed, alert.checked(records.replayPosts(env)), alert.checked(repos.sweep(env, now, posts))];
 		ctx.waitUntil(
-			Promise.all(
-				[repos.sweep(env, Date.now()), records.replayPosts(env), records.indexNamed(env)].map((sweep) =>
-					alert.checked<unknown>(sweep),
-				), // each, since the runtime logs only the first to fail
-			),
+			Promise.allSettled(sweeps).then((results) => {
+				const failed = results.find((result) => result.status === "rejected");
+				if (failed) throw failed.reason;
+			}),
 		);
 	},
 } satisfies ExportedHandler<Env>;

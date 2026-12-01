@@ -723,6 +723,54 @@ test("a review, a failing check, a pick, a queue entry, and a drop each change t
 	expect(await settle()).toBe(false);
 });
 
+test("a governing review its repository derives only after the read its post marked has its PR read again", async () => {
+	await installed();
+	const [, review] = changes();
+	// Its repository's own replay of the post fails, as when its storage is down; D1's still derives it.
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await review?.change();
+	// The read the post marked runs without the review.
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject({ reviewRecord: null });
+	await index().prepare("DROP TRIGGER failing").run();
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject(review?.facts ?? {});
+});
+
+test("a replayed governing review naming no pull request's number clears its mark once read", async () => {
+	await installed();
+	const head = (5).toString(16).padStart(40, "a");
+	await new Browser().signIn(github, "alice");
+	const repo = github.repos.get(REPO);
+	if (!repo) throw new Error("no fake repository");
+	github.commits.set(head, { files: new Map(repo.files), parents: [repo.commit], message: "change" });
+	github.setPull(REPO, {
+		number: 5,
+		sha: head,
+		body: `Done.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n${github.riskFileLine(REPO)}`,
+	});
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await attest(github, REPO, 5);
+	// The number turns out to be an issue's, which the upload's own mark reads and clears.
+	repo.pulls.delete(5);
+	github.issues.set(`${REPO}/5`, { title: "A bug", body: "", state: "OPEN" });
+	expect(await settle()).toBe(true);
+	expect(await marked()).toEqual([]);
+	await index().prepare("DROP TRIGGER failing").run();
+	// With issues disabled since, only the replay's mark being a post's tells the 404 apart from a lagging replica.
+	github.refuse = (_, path) =>
+		path === issuePath(5) ? { status: 410, message: "Issues are disabled for this repo" } : null;
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await marked()).toEqual([]);
+	expect(await readError()).toBeNull();
+});
+
 test("a burst of deliveries is read once it ends, and one of only CI progress once a longer wait ends", async () => {
 	await installed();
 	const alarm = async () =>

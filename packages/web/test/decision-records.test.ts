@@ -232,7 +232,9 @@ test("a posted decision, its load, and its disputes read back from their rows", 
 	// The sweep's index of which repositories each post names derives it too, rather than skipping it.
 	await sweep();
 	expect((await env.DB.prepare("SELECT stream FROM raw_skipped").all()).results).toEqual([]);
-	expect((await env.DB.prepare("SELECT count(*) AS n FROM posts_named").first<{ n: number }>())?.n).toBeGreaterThan(0);
+	expect(
+		(await env.DB.prepare("SELECT count(*) AS n FROM posts_by_repository").first<{ n: number }>())?.n,
+	).toBeGreaterThan(0);
 });
 
 test("a resend by its sender replaces the decision and its disputes, and counts once", async () => {

@@ -202,6 +202,14 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 	];
 }
 
+/** The PRs of repository `repositoryId` whose review post `entry` holds a run that can gate them. */
+export function governed(entry: raw.Entry, repositoryId: number): number[] {
+	const { repositories, writers, pushVerified } = entry.context as Context;
+	if (!writers.includes(repositoryId) || pushVerified !== true) return [];
+	const { runs } = parseReviews(JSON.parse(entry.body as string));
+	return runs.filter((run) => repositories[run.repository] === repositoryId).map((run) => run.number);
+}
+
 /** A window holding a run derived by a Worker from before runs were kept whole, which a rebuild of the posts log fills. */
 export class Unkept extends Error {}
 

@@ -1761,6 +1761,7 @@ test("the sender posts each session's asked decisions after its records, retryin
 
 test("a failed read of the PRs' body history backs the group off before anything is sent, so nothing goes twice", async () => {
 	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
 	const root = checkout();
 	queue(stopped(root), env);
 	const { deps, uploads, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
@@ -1791,6 +1792,7 @@ test("a failed read of the PRs' body history backs the group off before anything
 
 test("decisions never hold back records or refuse the token: what they fail on is said once and dropped", async () => {
 	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
 	const root = checkout();
 	const pass = async (answer: number | { refused: string[] }, files = [askedTranscript()]) => {
 		queue(stopped(root), env);
@@ -1816,49 +1818,159 @@ test("decisions never hold back records or refuse the token: what they fail on i
 	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "refused"))).toBe(false);
 });
 
-test("a decision post over Kixel Quest's size limit is split", async () => {
+test("decisions are posted only while the origin's transcript consent is on, with no PR body history read without it", async () => {
 	const env = home();
+	const root = checkout();
+	const sent = async (stage: string) => {
+		queue(stopped(root), env);
+		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+		const github = deps.github;
+		let graphql = 0;
+		deps.github = () => {
+			const base = github();
+			return {
+				...base,
+				fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+					if (new URL(String(input)).pathname === "/graphql") graphql++;
+					return (base.fetch as typeof fetch)(input, init);
+				}) as typeof fetch,
+			};
+		};
+		const posts = decisionsAnswer(deps, [{ refused: [] }]);
+		const [pass] = await sendPass(deps);
+		return { stage, records: pass!.records, decisions: pass!.decisions, posts: posts.length, graphql };
+	};
+	// No consent yet: records only.
+	expect(await sent("declined")).toEqual({ stage: "declined", records: 1, decisions: 0, posts: 0, graphql: 0 });
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);
-	queue(stopped(checkout()), env);
-	const long = "x".repeat(150);
-	const many = Array.from({ length: 6000 }, (_, i) => ({
-		question: `${long} ${i}?`,
-		header: "H",
-		multiSelect: false,
-		options: [{ label: `${long} (Recommended)` }],
-	}));
-	const path = transcriptFile(
-		[
-			{
-				type: "assistant",
-				timestamp: "2026-11-06T10:05:00Z",
-				message: {
-					content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
-				},
-			},
-			{
-				type: "user",
-				timestamp: "2026-11-06T10:06:00Z",
-				cwd: "/w",
-				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }] },
-				toolUseResult: {
-					questions: many,
-					answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
-				},
-			},
-		]
-			.map((line) => JSON.stringify(line))
-			.join("\n") + "\n",
-	);
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
-	// A malformed answer to one post is said, and the rest are still sent.
-	const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
-	await sendPass(deps);
-	expect(posts.length).toBeGreaterThan(1);
-	const sizes = posts.map((p) => JSON.stringify(p.body).length);
-	expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
-	expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
+	const agreed = await sent("agreed");
+	expect([agreed.records, agreed.decisions, agreed.posts]).toEqual([1, 1, 1]);
+	expect(agreed.graphql).toBeGreaterThan(0);
+	// Opting out stops the next pass's decisions.
+	await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+	expect(await sent("opted out")).toEqual({ stage: "opted out", records: 1, decisions: 0, posts: 0, graphql: 0 });
 });
+
+test("decisions stop with the consent they are read under: a transcript 403, or an opt-out while a pass is in flight", async () => {
+	const run = async (change: "refused" | "opt-out") => {
+		const env = home();
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		const root = checkout();
+		let graphql = 0;
+		let n = 0;
+		// A new session each pass, so no decision of the last is cached with its PR's history.
+		const pass = async () => {
+			const id = `s${++n}`;
+			queue({ ...stopped(root), session: id }, env);
+			const { deps } = sender(
+				env,
+				200,
+				[session(id, "quest/m0/a", { files: [askedTranscript()] })],
+				() => {},
+				[],
+				["acme/proj"],
+				change === "refused" ? 403 : 200,
+			);
+			const github = deps.github;
+			deps.github = () => {
+				const base = github();
+				return {
+					...base,
+					fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+						if (new URL(String(input)).pathname === "/graphql") graphql++;
+						return (base.fetch as typeof fetch)(input, init);
+					}) as typeof fetch,
+				};
+			};
+			if (change === "opt-out") {
+				const upload = deps.fetch;
+				deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+					const response = await upload(input, init);
+					if (String(input) === ENDPOINT)
+						await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+					return response;
+				}) as typeof globalThis.fetch;
+			}
+			const posts = decisionsAnswer(deps, [{ refused: [] }]);
+			const [sent] = await sendPass(deps);
+			expect(sent!.decisions).toBe(0);
+			return posts.length;
+		};
+		// The decisions were built before the consent went, but are not posted.
+		expect(await pass()).toBe(0);
+		expect(graphql).toBeGreaterThan(0);
+		graphql = 0;
+		expect(await pass()).toBe(0);
+		expect(graphql).toBe(0);
+	};
+	await run("refused");
+	await run("opt-out");
+});
+
+test.each([false, true])(
+	"a decision post over Kixel Quest's size limit is split (opt-out after the first: %p)",
+	async (optOut) => {
+		const env = home();
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		queue(stopped(checkout()), env);
+		const long = "x".repeat(150);
+		const many = Array.from({ length: 6000 }, (_, i) => ({
+			question: `${long} ${i}?`,
+			header: "H",
+			multiSelect: false,
+			options: [{ label: `${long} (Recommended)` }],
+		}));
+		const path = transcriptFile(
+			[
+				{
+					type: "assistant",
+					timestamp: "2026-11-06T10:05:00Z",
+					message: {
+						content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
+					},
+				},
+				{
+					type: "user",
+					timestamp: "2026-11-06T10:06:00Z",
+					cwd: "/w",
+					message: {
+						role: "user",
+						content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }],
+					},
+					toolUseResult: {
+						questions: many,
+						answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
+					},
+				},
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n") + "\n",
+		);
+		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
+		// A malformed answer to one post is said, and the rest are still sent.
+		const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
+		if (optOut) {
+			const post = deps.fetch;
+			deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+				const response = await post(input, init);
+				if (String(input) === `${URL_}/decisions`)
+					await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+				return response;
+			}) as typeof globalThis.fetch;
+		}
+		const [sent] = await sendPass(deps);
+		if (optOut) {
+			// Withdrawn while the first post was in flight: the rest are not sent, nor counted.
+			expect(posts).toHaveLength(1);
+			expect(sent!.decisions).toBeLessThan(6000);
+			return;
+		}
+		expect(posts.length).toBeGreaterThan(1);
+		const sizes = posts.map((p) => JSON.stringify(p.body).length);
+		expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
+		expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
+	},
+);
 
 test("a session `quest` routed is sent with its routing, and one it did not route with none", async () => {
 	const env = home();

@@ -12,4 +12,4 @@ Decided 2026-11-30 (maintainer, /quest-run): ✅ keep this follow-up (rejected: 
 
 ## Waiting
 
-- kixel.quest: Wait for a Worker with `Tokens.reviewMembership` to serve production and for earlier versions without it to leave the live set. Verify the deployed commit and the Durable Object version data used by `packages/web/scripts/deploy.ts`.
+- kixel.quest: Wait for Worker versions without `Tokens.reviewMembership` to leave the live set. A Worker with it serves production: the [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) made version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985`, which has [#1097](https://github.com/kixel-ai/quest/pull/1097)'s merge commit `b116b054` as an ancestor. It replaced `2400f60c-71c4-4507-a438-906d24a3bfd4`. Check the Durable Object version data `packages/web/scripts/deploy.ts` reads, with the Cloudflare API token, for any live version older than `beb49741`.

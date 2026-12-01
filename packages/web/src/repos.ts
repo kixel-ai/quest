@@ -6,6 +6,7 @@ import { notify } from "./live";
 import type { Info } from "./repository";
 import * as slugs from "./slugs";
 import * as spend from "./spend";
+import type { Holder } from "./store";
 import { FAILURE } from "./visible";
 
 /** How long a webhook delivery's id is remembered, far beyond the days GitHub lets a delivery be redelivered. */
@@ -389,7 +390,12 @@ async function refreshAll(env: Env, ids: number[], now: number): Promise<void> {
  * repository's own sweep reads only what changed. Every one is attempted even when another fails, and any failure
  * fails the sweep.
  */
-export async function sweep(env: Env, now: number): Promise<void> {
+export async function sweep(
+	env: Env,
+	now: number,
+	posts?: { indexed: Promise<void>; backfilling: Promise<boolean> },
+): Promise<void> {
+	const backfilling = await posts?.backfilling;
 	await env.DB.prepare("DELETE FROM deliveries WHERE received_at < ?")
 		.bind(now - DELIVERY_RETENTION)
 		.run();
@@ -423,8 +429,29 @@ export async function sweep(env: Env, now: number): Promise<void> {
 	).all<{ id: number }>();
 	const ids = new Set([...listed.items.map((i) => i.id), ...results.map((row) => row.id)]);
 	await settle([...ids].map((id) => installation(env, id).refresh(id, now)));
-	await settle((await list(env)).map((repo) => repository(env, repo.id).sweep(now)));
+	await settle(
+		(await list(env)).map(async ({ id }) => {
+			const object = repository(env, id);
+			// Owed posts, as governing reviews, derive before the reconcile reads them, through the index once this sweep's
+			// attempt at it settles, failed or not. During its first backfill, an object that already replays the posts log
+			// reads past its own cursor, ahead of the index, directly, so only one that never has waits for it.
+			if (!backfilling || !(await replaysPosts(env, id))) await posts?.indexed;
+			const replayed = await object.replayPosts().then(
+				() => null,
+				(err: unknown) => err,
+			);
+			await object.sweep(now);
+			if (replayed !== null) throw replayed;
+		}),
+	);
 	if (failures.length > 0) throw new AggregateError(failures, `the sweep failed for ${failures.length} of its reads`);
+}
+
+/** Whether repository `id`'s object has begun replaying the posts log, as its cursor of it says. */
+async function replaysPosts(env: Env, id: number): Promise<boolean> {
+	const holder: Holder = repository(env, id);
+	const [found] = await holder.sql([{ sql: "SELECT 1 FROM raw_cursors WHERE stream = 'posts'", params: [] }]);
+	return (found?.results.length ?? 0) > 0;
 }
 
 /** Whether a delivery is new, recording it; a repeat changes nothing. */
