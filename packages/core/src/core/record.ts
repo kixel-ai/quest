@@ -481,7 +481,7 @@ export function parseUpload(value: unknown): RecordUpload {
 	return { records, breakages };
 }
 
-// A heartbeat: what a host's sender posts each hour, so a host that stopped sending shows, which a missing record
+// A heartbeat is posted every 45 to 60 minutes, so a host that stopped sending shows, which a missing record
 // alone cannot.
 
 /** One session a host saw end. */

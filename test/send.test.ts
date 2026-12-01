@@ -16,6 +16,7 @@ import {
 import { hook } from "../packages/cli/src/hooks";
 import {
 	HEARTBEAT_INTERVAL,
+	RECORDS_INTERVAL,
 	type Pending,
 	type SendDependencies,
 	heartbeat,
@@ -798,13 +799,13 @@ test("a failing group backs off, doubling, without widening the others' window",
 	const root = checkout();
 	queue(stopped(root), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	// Within its wait, the group sits the pass out: no token-max run, no upload.
 	failing.clock.now += 30_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	expect(failing.windows).toHaveLength(1);
 	failing.clock.now += 30_000;
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 2 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	failing.clock.now += 60_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	// Another repository's stop, queued later, is sent from its own start meanwhile.
@@ -834,7 +835,7 @@ test("an unreadable backoff file reads as none, so it blocks no group", async ()
 	const env = home();
 	queue(stopped(checkout()), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "backoff");
 	const [name] = readdirSync(dir);
 	expect(readdirSync(dir)).toEqual([name]);
@@ -944,7 +945,7 @@ test("Claude Code's and Codex's Stop queue the session", () => {
 	expect(hook({ ...base, session_id: "e1", transcript_path: null, turn_id: "t1" }, deps)).toBe("");
 });
 
-test("the sender passes every interval, records its PID, and outlives a failed pass", async () => {
+test("the sender retries on the next records pass, keeping the minute tick", async () => {
 	const env = home();
 	writeFileSync(senderPid(env), "");
 	const root = checkout();
@@ -956,20 +957,78 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 		slept.push(ms);
 		clock.now += ms;
 		status = 200;
-		if (slept.length === 3) throw new Error("stopped");
+		if (slept.length === 15) expect(uploads).toHaveLength(1);
+		if (slept.length === 16) throw new Error("stopped");
 	};
 	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
-	expect(slept).toEqual([60_000, 60_000, 60_000]);
-	// The failed pass keeps the session; the next sends it, and the last finds the queue empty. A failed pass still
-	// beats, naming the session whose upload failed, and the next beat waits an hour.
+	expect(slept).toEqual(Array(16).fill(60_000));
+	// The failed pass keeps the session; the next sends it, and clears the queue. A failed pass still beats,
+	// naming the session whose upload failed.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
-		expect.stringContaining("answered 500"),
+		expect.stringContaining("tried again in 15 minutes"),
 		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
 		`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
+});
+
+test("a busy sender scans at startup and at most four times in the first hour", async () => {
+	const env = home();
+	const root = checkout();
+	const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const scans: number[] = [];
+	const start = clock.now;
+	const list = deps.sessions;
+	deps.sessions = (since) => {
+		scans.push(clock.now - start);
+		return list(since);
+	};
+	queue(stopped(root), env);
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now - start === HEARTBEAT_INTERVAL) throw new Error("stopped");
+		if ((clock.now - start) % RECORDS_INTERVAL === 60_000) queue(stopped(root), env);
+	};
+	await expect(runSender(deps, () => {})).rejects.toThrow("stopped");
+	expect(scans).toEqual([0, RECORDS_INTERVAL, 2 * RECORDS_INTERVAL, 3 * RECORDS_INTERVAL]);
+});
+
+test.each([200, 500])("a heartbeat due after a records pass names its new stop (first response %i)", async (status) => {
+	const env = home();
+	const root = checkout();
+	const { deps, beats, beat, clock, windows, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const start = clock.now;
+	clock.now = start - 35 * 60_000;
+	await heartbeat(deps);
+	clock.now = start;
+	beat.status = status;
+	const log: string[] = [];
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now === start + 3 * 60_000) queue(stopped(root), env);
+		if (clock.now === start + RECORDS_INTERVAL) {
+			expect(beats).toHaveLength(1);
+			expect(windows).toEqual([]);
+			expect(pending(env)).toHaveLength(1);
+		}
+		if (clock.now === start + RECORDS_INTERVAL + 60_000) {
+			expect(beats).toHaveLength(2);
+			expect(uploads).toHaveLength(1);
+			expect(pending(env)).toEqual([]);
+			beat.status = 200;
+		}
+		if (clock.now === start + RECORDS_INTERVAL + 2 * 60_000) throw new Error("stopped");
+	};
+	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
+	expect(windows).toHaveLength(1);
+	expect(beats.slice(1).map((attempt) => attempt.body.ended)).toEqual(
+		Array(status === 500 ? 2 : 1).fill([{ repository: "acme/proj", harness: "claude", session: "s1" }]),
+	);
+	expect(log[0]).toBe(`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`);
+	if (status === 500) expect(log[1]).toContain("heartbeats answered 500");
+	expect(log.at(-1)).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
 });
 
 test("a stop with no sender running queues the session and says so once per outage", () => {
@@ -1516,14 +1575,20 @@ test.each([
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two", [GONE]: "three" });
 	const root = checkout();
 	queue({ ...stopped(root), session: "s1" }, env);
-	queue({ ...stopped(root), session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const laterStop = stopped(root);
+	writeFileSync(laterStop.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...laterStop, session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
 	queue({ ...stopped(root), session: "s3" }, { ...env, QUEST_KIXEL_URL: GONE });
 	// The person removed one token after its record was queued.
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
 	const sessions = [session("s1", "quest/m0/a"), session("s2", "quest/m0/a"), session("s3", "quest/m0/a")];
-	const { deps, uploads } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
+	const { deps, uploads, windows } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
 	const hosts = viaHosts(deps);
 	expect(await sendPass(deps)).toHaveLength(2);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
 	// Queue files are named by random IDs, so the Kixel Quests are reached in no fixed order.
 	const reached = hosts.filter((h) => h.path === "/records").map((h) => [h.host, h.token]);
 	expect(reached.sort()).toEqual([
@@ -1531,6 +1596,90 @@ test.each([
 		[OTHER, "Bearer two"],
 	]);
 	expect(uploads.map((u) => parseUpload(u.body).records.map((r) => r.session)).sort()).toEqual([["s1"], ["s2"]]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a resumed session's uploaded cost is independent of another destination's cutoff", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), env);
+	const resumed = { ...stopped(root), session: "resumed" };
+	const cutoff = Date.parse("2026-11-06T10:30:00Z");
+	writeFileSync(resumed.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	const other = { ...env, QUEST_KIXEL_URL: OTHER };
+	queue(resumed, other);
+
+	const old = session("s1", "quest/m0/a");
+	const recent = session("resumed", "quest/m0/a");
+	const { deps, uploads, clock } = sender(env, 200, []);
+	viaHosts(deps);
+	deps.sessions = (since) => {
+		if (since.getTime() >= cutoff) return [recent];
+		// token-max aggregates both requests at the wider cutoff, with the same session end.
+		return [old, { ...recent, cost: 5, models: [{ ...recent.models[0]!, input: 2, cost: 5 }] }];
+	};
+	await sendPass(deps);
+
+	clock.now += RECORDS_INTERVAL;
+	queue(resumed, other);
+	await sendPass(deps);
+
+	const costs = uploads
+		.filter((upload) => upload.token === "Bearer two")
+		.flatMap((upload) => parseUpload(upload.body).records.map((record) => record.models[0]?.cost));
+	expect(costs).toEqual([2, 2]);
+});
+
+test("a failed scan leaves other destinations running and backs off the groups that set its cutoff", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), { ...env, QUEST_KIXEL_URL: OTHER });
+	const latest = stopped(root);
+	writeFileSync(latest.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...latest, session: "s2" }, env);
+	const otherRoot = checkout();
+	execFileSync("git", ["-C", otherRoot, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue({ ...latest, cwd: otherRoot, session: "s3" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const sessions = [
+		session("s1", "main"),
+		session("s2", "main"),
+		session("s3", "main", { repositories: ["acme/other"] }),
+	];
+	const { deps, clock, windows } = sender(env, 200, sessions, undefined, [], ["acme/proj", "acme/other"]);
+	const hosts = viaHosts(deps);
+	const list = deps.sessions;
+	let unreadable = true;
+	deps.sessions = (since) => {
+		const result = list(since);
+		if (unreadable && since.getTime() === Date.parse("2026-11-06T10:00:00Z"))
+			throw new Error("old checkout is unreadable");
+		return result;
+	};
+
+	await expect(sendPass(deps)).rejects.toThrow(
+		`acme/proj to ${OTHER}: old checkout is unreadable (tried again in 30 minutes)`,
+	);
+	expect(hosts.filter((host) => host.path === "/records").map((host) => host.host)).toEqual([URL_]);
+	expect(pending(env)).toHaveLength(2);
+	// The remaining work in the first pass can outlast the failing group's one-minute timed wait.
+	clock.now += RECORDS_INTERVAL + 2 * deps.interval;
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/other"],
+	]);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
+	expect(pending(env)).toHaveLength(1);
+
+	unreadable = false;
+	clock.now += RECORDS_INTERVAL;
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/proj"],
+	]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -2064,10 +2213,10 @@ test("invalid routing fails at its source, with a review seat still queued", () 
 test("the sender's hourly heartbeat names each session it saw end, once, and beats with none", async () => {
 	const env = home();
 	const root = checkout();
-	queue(stopped(root), env);
 	const { deps, beats, beat, clock } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
 	// Nothing ended yet still beats, so a quiet host shows it runs.
 	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 0 }]);
+	queue(stopped(root), env);
 	await sendPass(deps);
 	// Within the hour, the sessions wait for the next beat.
 	expect(await heartbeat(deps)).toEqual([]);

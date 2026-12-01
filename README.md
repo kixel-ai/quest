@@ -2938,10 +2938,11 @@ unserved repository costs no GitHub requests, and the next stop says so once.
 
 The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
 and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
-sender per user, `quest records sender`, sends the queue each minute at low
-priority, so a busy host's stops never spend its GitHub quota. Its service
-manager runs exactly one, so passes never overlap and a session's uploads reach
-the store in order:
+sender per user, `quest records sender`, sends the queue at startup and every
+15 minutes at low priority. Each pass scans transcripts at most once per
+destination, from the earliest eligible session start for that destination.
+Its service manager runs exactly one, so passes never overlap and a session's
+uploads reach the store in order:
 
 ```console
 $ quest records install
@@ -2962,13 +2963,13 @@ stops still queue, and the next stop says so once per outage.
 
 A session whose routing was saved by `quest records route`,
 `quest agent start --size`, or `quest review` is sent with its `routing`.
-Other sessions carry `null`. Once an hour has passed since its last answered heartbeat,
-the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
-session whose stop it queued for a repository Kixel Quest serves since then,
-whether or not its record has reached the store yet, so a host that stopped
-sending shows, which a missing record alone cannot. A failed heartbeat keeps its
-sessions for the next and is said by the next stop; a 401 or 403 stops records
-and heartbeats until `quest login` signs in again.
+Other sessions carry `null`. Every 45 to 60 minutes, the sender posts
+`{"ended": [...]}` to Kixel Quest's `/heartbeats`, after a records pass when
+possible. The heartbeat names the sessions the sender found served since the
+last heartbeat, even if a record upload failed. This lets the factory show when
+a host goes quiet or a named record is missing. A failed heartbeat keeps its
+sessions, retries on the next minute tick, and is said by the next stop. A 401
+or 403 stops records and heartbeats until `quest login` signs in again.
 
 The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
@@ -2995,9 +2996,10 @@ sessions from the queue, unless the hook queued one again meanwhile. A 401 or
 403 drops them and sends Kixel Quest nothing more until `quest login` signs in
 again; a token a new sign-in replaced during the pass keeps them queued.
 Any other failure keeps them queued, and the next stop says so once. A failing
-repository backs off, waiting a minute and doubling up to six
-hours, and sits out the passes meanwhile, so it never widens the others'
-window. token-max missing is retried each pass.
+repository retries on the first records pass after its backoff, which starts
+at one minute and doubles up to six hours. If a scan fails, the groups that set
+its cutoff also sit out the next pass so the destination can scan a narrower
+window. The sender checks for a missing token-max again on the next pass.
 
 After a repository's records, and only while the person's transcript consent holds, the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`

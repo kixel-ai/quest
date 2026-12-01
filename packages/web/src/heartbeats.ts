@@ -4,9 +4,8 @@ import { chunks } from "./chunks";
 import * as raw from "./raw";
 import { bearer, POSTS, readable, replayPosts } from "./records";
 
-// `POST /heartbeats`: what each host's `quest` posts every hour, the sessions it saw end since its last, appended to the
-// `posts` stream as sent. A host that stops sending sends no records either, so only its heartbeat going quiet shows
-// it, and a session a heartbeat names that no record matches is a record the store never received.
+// Each host posts to `/heartbeats` every 45 to 60 minutes. The service appends the sessions named to the `posts` stream.
+// A quiet heartbeat shows that a host stopped sending, and an unmatched session shows a record the store never received.
 
 /** The kind of entry a heartbeat is. */
 export const KIND = "heartbeat";
