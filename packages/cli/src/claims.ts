@@ -83,7 +83,7 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 			: (await repositoryInfo(client, pushed)).repository;
 	// The README where this checkout's tree sits, which may be below the top level.
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
-	const up = await destination(client, self, prefix);
+	const up = await base(client, self, prefix);
 	let forge: Promise<Forge> | undefined;
 	let writes: ForgeWrites | undefined;
 	const { owner, repo } = up.repository;
@@ -119,7 +119,7 @@ export function defaultBranch(root: string, remote: string): string {
 type Info = Awaited<ReturnType<typeof repositoryInfo>>;
 
 /** `self`, or the nearest fork ancestor whose default branch keeps the quest tree at `prefix`. */
-export async function destination(client: GitHub, self: Info, prefix: string): Promise<Info> {
+async function base(client: GitHub, self: Info, prefix: string): Promise<Info> {
 	let up = self;
 	while (up.parent !== null && (await has(client, up.parent, `${prefix}quest/README.md`)))
 		up = await repositoryInfo(client, up.parent);
@@ -128,31 +128,31 @@ export async function destination(client: GitHub, self: Info, prefix: string): P
 
 /** The repository a checkout of `repository`, whose tree sits at `prefix`, opens its PRs on, as `upstream` finds it. */
 export async function baseRepository(client: GitHub, repository: Repository, prefix: string): Promise<Repository> {
-	return (await destination(client, await repositoryInfo(client, repository), prefix)).repository;
+	return (await destination(client, repository, prefix)).repository;
 }
 
-/** A GitHub repository's identity, default branch, clone URLs, and fork parent. */
-export async function repositoryInfo(
+/**
+ * {@link baseRepository}, and whether it is `fixed`: only a repository that is no fork opens its PRs on itself
+ * whatever its parents adopt, where a fork's moves to its upstream once that keeps the quest tree.
+ */
+export async function destination(
+	client: GitHub,
+	repository: Repository,
+	prefix: string,
+): Promise<{ repository: Repository; fixed: boolean }> {
+	const self = await repositoryInfo(client, repository);
+	return { repository: (await base(client, self, prefix)).repository, fixed: self.parent === null };
+}
+
+/** A repository as GitHub names it, its default branch and clone URLs, and its parent when it is a fork. */
+async function repositoryInfo(
 	client: GitHub,
 	named: Repository,
-): Promise<{
-	repository: Repository;
-	id: number;
-	defaultBranch: string;
-	https: string;
-	ssh: string;
-	parent: Repository | null;
-}> {
+): Promise<{ repository: Repository; defaultBranch: string; https: string; ssh: string; parent: Repository | null }> {
 	const info = object(await (await client.request(repositoryPath(named))).json());
 	const parent = info.fork === true && info.parent !== undefined && info.parent !== null ? object(info.parent) : null;
 	return {
 		repository: { owner: string(object(info.owner).login), repo: string(info.name) },
-		get id() {
-			const id = info.id;
-			if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)
-				throw new Error(`${named.owner}/${named.repo}: GitHub returned no valid repository ID`);
-			return id;
-		},
 		defaultBranch: string(info.default_branch),
 		https: string(info.clone_url),
 		ssh: string(info.ssh_url),

@@ -1911,9 +1911,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record of a session quest agent start --size or quest review routed carries that routing. Once an hour " +
-				'has passed since its last answered heartbeat, it posts one to /heartbeats, {"ended": [...]}, naming ' +
-				"each session whose stop it queued for a repository Kixel Quest serves since then, sent or not, so Kixel " +
+				"A record of a session quest agent start --size or quest review routed carries that routing. Every 45 to 60 " +
+				'minutes, it posts to /heartbeats, {"ended": [...]}, after a records pass when possible, naming ' +
+				"each session the sender found served since its last heartbeat, even if the record upload failed, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +

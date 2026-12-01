@@ -143,12 +143,10 @@ function sender(
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 	const github = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
-		if (url.pathname === "/repositories/1") return json({ full_name: "acme/proj" });
 		// A transferred repository: GitHub redirects its former name to the current one.
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
 		if (named)
 			return json({
-				id: named === "proj" ? 1 : 2,
 				owner: { login: "acme" },
 				name: named,
 				default_branch: "main",
@@ -598,7 +596,7 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 });
 
 /** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub. */
-function forkOfAcme(deps: SendDependencies, upstreamHasQuest = () => true): void {
+function forkOfAcme(deps: SendDependencies): void {
 	const github = deps.github;
 	deps.github = () => ({
 		...github(),
@@ -607,7 +605,6 @@ function forkOfAcme(deps: SendDependencies, upstreamHasQuest = () => true): void
 			if (url.pathname === "/repos/me/proj")
 				return new Response(
 					JSON.stringify({
-						id: 3,
 						owner: { login: "me" },
 						name: "proj",
 						default_branch: "main",
@@ -617,9 +614,7 @@ function forkOfAcme(deps: SendDependencies, upstreamHasQuest = () => true): void
 						parent: { owner: { login: "acme" }, name: "proj" },
 					}),
 				);
-			if (url.pathname === "/repos/acme/proj/contents/quest/README.md" && upstreamHasQuest())
-				return new Response("{}");
-			if (url.pathname === "/repos/me/proj/pulls") return Response.json([]);
+			if (url.pathname === "/repos/acme/proj/contents/quest/README.md") return new Response("{}");
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
@@ -652,87 +647,6 @@ test("a fork's stops are named once its next attempt finds where they go, not wh
 	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
-test("a records pass routes an announced fork stop and a fresh upstream stop separately", async () => {
-	const env = home();
-	const root = checkout();
-	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
-	const sessions = [
-		session("s1", "main", { repositories: ["me/proj"] }),
-		session("s2", "quest/m0/a", { repositories: ["me/proj", "acme/proj"] }),
-	];
-	const { deps, beats, uploads, windows } = sender(env, 200, sessions, undefined, [], ["acme/proj", "me/proj"]);
-	let adopted = false;
-	forkOfAcme(deps, () => adopted);
-	queue(stopped(root), env);
-	await heartbeat(deps);
-	expect(beats[0]?.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
-
-	adopted = true;
-	queue({ ...stopped(root), session: "s2" }, env);
-	await sendPass(deps);
-	const batches = uploads.map(({ body }) => parseUpload(body).records);
-	expect(batches).toHaveLength(2);
-	expect(batches).toContainEqual([expect.objectContaining({ repository: "me/proj", session: "s1", pulls: [] })]);
-	expect(batches).toContainEqual([expect.objectContaining({ repository: "acme/proj", session: "s2", pulls: [7] })]);
-	expect(windows).toHaveLength(1);
-	expect(pending(env)).toEqual([]);
-});
-
-test("an announced fork stop uploads upstream when the fork is no longer served", async () => {
-	const env = home();
-	const root = checkout();
-	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
-	const served = ["me/proj"];
-	const { deps, beats, uploads } = sender(
-		env,
-		200,
-		[session("s1", "main", { repositories: ["me/proj"] })],
-		undefined,
-		[],
-		served,
-	);
-	let adopted = false;
-	forkOfAcme(deps, () => adopted);
-	queue(stopped(root), env);
-	await heartbeat(deps);
-	expect(beats[0]?.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
-
-	adopted = true;
-	served.splice(0, 1, "acme/proj");
-	expect(await sendPass(deps)).toEqual([expect.objectContaining({ repository: "acme/proj", records: 1 })]);
-	expect(parseUpload(uploads[0]?.body).records).toEqual([
-		expect.objectContaining({ repository: "acme/proj", session: "s1" }),
-	]);
-	expect(pending(env)).toEqual([]);
-});
-
-test("a resumed session keeps all queued stops on its announced fork while it is served", async () => {
-	const env = home();
-	const root = checkout();
-	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
-	const { deps, beats, uploads } = sender(
-		env,
-		200,
-		[session("s1", "main", { repositories: ["me/proj"] })],
-		undefined,
-		[],
-		["acme/proj", "me/proj"],
-	);
-	let adopted = false;
-	forkOfAcme(deps, () => adopted);
-	queue(stopped(root), env);
-	await heartbeat(deps);
-	expect(beats[0]?.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
-
-	adopted = true;
-	queue(stopped(root), env);
-	await sendPass(deps);
-	expect(uploads.flatMap(({ body }) => parseUpload(body).records)).toEqual([
-		expect.objectContaining({ repository: "me/proj", session: "s1" }),
-	]);
-	expect(pending(env)).toEqual([]);
-});
-
 test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
 	const env = home();
 	const root = checkout();
@@ -754,16 +668,6 @@ test("a review recorded on a fork's own PR is sent on that fork, where its PR op
 	pass.deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-			if (new URL(String(input)).pathname === "/repos/ann/proj")
-				return Response.json({
-					id: 4,
-					owner: { login: "ann" },
-					name: "proj",
-					default_branch: "main",
-					clone_url: "https://github.com/ann/proj.git",
-					ssh_url: "git@github.com:ann/proj.git",
-					fork: false,
-				});
 			if (new URL(String(input)).pathname === "/repos/ann/proj/pulls")
 				return new Response(
 					JSON.stringify([
@@ -1053,8 +957,8 @@ test("the sender retries on the next records pass, keeping the minute tick", asy
 	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
 	expect(slept).toEqual(Array(16).fill(60_000));
-	// The failed pass keeps the session; the next sends it, and the last finds the queue empty. A failed pass still
-	// beats, naming the session whose upload failed, and the next beat waits an hour.
+	// The failed pass keeps the session; the next sends it, and clears the queue. A failed pass still beats,
+	// naming the session whose upload failed.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
 		expect.stringContaining("tried again in 15 minutes"),
@@ -1064,27 +968,61 @@ test("the sender retries on the next records pass, keeping the minute tick", asy
 	expect(pending(env)).toEqual([]);
 });
 
-test("a due heartbeat names new stops before the next transcript scan", async () => {
+test("a busy sender scans at startup and at most four times in the first hour", async () => {
 	const env = home();
 	const root = checkout();
-	const { deps, beats, clock, windows, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const scans: number[] = [];
 	const start = clock.now;
-	clock.now = start - HEARTBEAT_INTERVAL + 5 * 60_000;
+	const list = deps.sessions;
+	deps.sessions = (since) => {
+		scans.push(clock.now - start);
+		return list(since);
+	};
+	queue(stopped(root), env);
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now - start === HEARTBEAT_INTERVAL) throw new Error("stopped");
+		if ((clock.now - start) % RECORDS_INTERVAL === 60_000) queue(stopped(root), env);
+	};
+	await expect(runSender(deps, () => {})).rejects.toThrow("stopped");
+	expect(scans).toEqual([0, RECORDS_INTERVAL, 2 * RECORDS_INTERVAL, 3 * RECORDS_INTERVAL]);
+});
+
+test.each([200, 500])("a heartbeat due after a records pass names its new stop (first response %i)", async (status) => {
+	const env = home();
+	const root = checkout();
+	const { deps, beats, beat, clock, windows, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const start = clock.now;
+	clock.now = start - 35 * 60_000;
 	await heartbeat(deps);
 	clock.now = start;
+	beat.status = status;
+	const log: string[] = [];
 	deps.sleep = async (ms) => {
 		clock.now += ms;
 		if (clock.now === start + 3 * 60_000) queue(stopped(root), env);
-		if (clock.now === start + 6 * 60_000) {
-			expect(beats.at(-1)?.body.ended).toEqual([{ repository: "acme/proj", harness: "claude", session: "s1" }]);
+		if (clock.now === start + RECORDS_INTERVAL) {
+			expect(beats).toHaveLength(1);
 			expect(windows).toEqual([]);
 			expect(pending(env)).toHaveLength(1);
 		}
-		if (clock.now === start + 16 * 60_000) throw new Error("stopped");
+		if (clock.now === start + RECORDS_INTERVAL + 60_000) {
+			expect(beats).toHaveLength(2);
+			expect(uploads).toHaveLength(1);
+			expect(pending(env)).toEqual([]);
+			beat.status = 200;
+		}
+		if (clock.now === start + RECORDS_INTERVAL + 2 * 60_000) throw new Error("stopped");
 	};
-	await expect(runSender(deps, () => {})).rejects.toThrow("stopped");
+	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(windows).toHaveLength(1);
-	expect(uploads).toHaveLength(1);
+	expect(beats.slice(1).map((attempt) => attempt.body.ended)).toEqual(
+		Array(status === 500 ? 2 : 1).fill([{ repository: "acme/proj", harness: "claude", session: "s1" }]),
+	);
+	expect(log[0]).toBe(`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`);
+	if (status === 500) expect(log[1]).toContain("heartbeats answered 500");
+	expect(log.at(-1)).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
 });
 
 test("a stop with no sender running queues the session and says so once per outage", () => {
@@ -1320,57 +1258,6 @@ test("a session remembered under a repository's former name is resent once a PR 
 	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
 	await sendPass(next.deps);
 	expect(pending(env)).toHaveLength(1);
-});
-
-test("a fork's sender cursor and remembered sessions survive an upstream rename", async () => {
-	const env = home();
-	const root = checkout();
-	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
-	queue(stopped(root), env);
-	const first = session("s1", "fix/x", { files: [transcript()], repositories: ["me/proj"] });
-	const s2 = session("s2", "main", { repositories: ["me/proj"] });
-	const pr = {
-		...opened(9, "fix/x", "2026-11-06T12:30:00Z"),
-		html_url: "https://github.com/acme/renamed/pull/9",
-		head: { ref: "fix/x", repo: { full_name: "me/proj" } },
-	};
-	const served = ["acme/proj"];
-	const pass = sender(env, 200, [first, s2], undefined, [], served);
-	forkOfAcme(pass.deps);
-	const github = pass.deps.github;
-	let renamed = false;
-	pass.deps.github = () => ({
-		...github(),
-		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-			const { pathname } = new URL(String(input));
-			if (renamed && ["/repos/acme/proj", "/repos/acme/renamed", "/repositories/1"].includes(pathname))
-				return Response.json({
-					id: 1,
-					owner: { login: "acme" },
-					name: "renamed",
-					full_name: "acme/renamed",
-					default_branch: "main",
-					clone_url: "https://github.com/acme/renamed.git",
-					ssh_url: "git@github.com:acme/renamed.git",
-					fork: false,
-				});
-			if (renamed && pathname === "/repos/acme/renamed/pulls") return Response.json([pr]);
-			return (github().fetch as typeof fetch)(input, init);
-		}) as typeof fetch,
-	});
-	await sendPass(pass.deps);
-	expect(remembered(env)).toEqual(["s1"]);
-
-	renamed = true;
-	served.splice(0, 1, "acme/renamed");
-	Object.assign(s2, later(env, root, "s2"), { repositories: ["me/proj"] });
-	pass.clock.now = Date.parse("2026-11-06T14:00:00Z");
-	await sendPass(pass.deps);
-	expect(pending(env)).toHaveLength(1);
-	await sendPass(pass.deps);
-	expect(parseUpload(pass.uploads.at(-1)?.body).records).toEqual([
-		expect.objectContaining({ repository: "acme/renamed", session: "s1", pulls: [9] }),
-	]);
 });
 
 test("a remembered repository GitHub fails to answer for holds the group's upload back, not repeats it", async () => {
@@ -1629,7 +1516,9 @@ test("a failed oldest scan window sits out the next pass, letting newer stops up
 		return result;
 	};
 
-	await expect(sendPass(deps)).rejects.toThrow(`${OTHER}: old checkout is unreadable (tried again in 30 minutes)`);
+	await expect(sendPass(deps)).rejects.toThrow(
+		`acme/proj to ${OTHER}: old checkout is unreadable (tried again in 30 minutes)`,
+	);
 	clock.now += RECORDS_INTERVAL;
 	expect((await sendPass(deps)).map((sent) => sent.endpoint)).toEqual([ENDPOINT]);
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z"), new Date("2026-11-06T10:30:00Z")]);

@@ -2957,14 +2957,13 @@ stops still queue, and the next stop says so once per outage.
 
 A session `quest agent start --size` or a `quest review` seat routed is sent
 with its `routing`, as [Headless agents](#headless-agents) describes; any other
-session's is `null`. Once an hour has passed since its last answered heartbeat,
-the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
-session whose stop it queued for a repository Kixel Quest serves since then,
-whether or not its record has reached the store yet, so a host that stopped
-sending shows, which a missing record alone cannot. The factory counts a named
-session as missing once its heartbeat is 20 minutes old. A failed heartbeat
-keeps its sessions for the next and is said by the next stop. A 401 or 403 stops
-records and heartbeats until `quest login` signs in again.
+session's is `null`. Every 45 to 60 minutes, the sender posts
+`{"ended": [...]}` to Kixel Quest's `/heartbeats`, after a records pass when
+possible. The heartbeat names the sessions the sender found served since the
+last heartbeat, even if a record upload failed. This lets the factory show when
+a host goes quiet or a named record is missing. A failed heartbeat keeps its
+sessions, retries on the next minute tick, and is said by the next stop. A 401
+or 403 stops records and heartbeats until `quest login` signs in again.
 
 The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from

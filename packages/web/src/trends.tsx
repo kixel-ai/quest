@@ -38,9 +38,6 @@ const ROLES: readonly string[] = [
 
 const DAY = 24 * 60 * 60 * 1000;
 
-// One 15-minute records pass plus slack for building and uploading the records.
-const RECORD_GRACE = 20 * 60 * 1000;
-
 /** The fewest days a chart spans, so the one-day span still shows a trend. */
 export const FEWEST = 7;
 
@@ -173,7 +170,7 @@ export interface HostCoverage {
 	beat: number | null;
 	/** Whether its token stands and it sent heartbeats, then none for {@link QUIET}: a retired host is never quiet. */
 	quiet: boolean;
-	/** Sessions its heartbeats in the span named that still have no record after the upload grace. */
+	/** Sessions its heartbeats in the span said ended that no record matches. */
 	missing: number;
 }
 
@@ -307,8 +304,8 @@ async function hostCoverage(
 	const [named, namers, beats] = await env.DB.batch<Record<string, unknown>>([
 		env.DB.prepare(
 			`SELECT harness, session, repository_id, sender, host, at FROM heartbeat_sessions
-			WHERE repository_id IN (SELECT value FROM json_each(?1)) AND at >= ?2 AND at <= ?3`,
-		).bind(ids, from, now - RECORD_GRACE),
+			WHERE repository_id IN (SELECT value FROM json_each(?1)) AND at >= ?2 AND at < ?3`,
+		).bind(ids, from, now),
 		env.DB.prepare(
 			`SELECT DISTINCT sender, host FROM heartbeat_sessions WHERE repository_id IN (SELECT value FROM json_each(?1))`,
 		).bind(ids),
@@ -1347,10 +1344,7 @@ function HostTable(props: { hosts: HostCoverage[]; now: number }) {
 							)}{" "}
 							{h.quiet && <Badge tone="danger">Quiet</Badge>}{" "}
 							{h.missing > 0 && (
-								<Badge
-									tone="danger"
-									title="Sessions its heartbeats named at least 20 minutes ago that still have no record"
-								>
+								<Badge tone="danger" title="Sessions its heartbeats said ended that no record matches">
 									{`${h.missing} not received`}
 								</Badge>
 							)}
