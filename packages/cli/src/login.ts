@@ -1,6 +1,6 @@
 // `quest login`: this host gets a token to post with once a person signed in at Kixel Quest approves the code it shows,
 // as OAuth's device authorization grant (RFC 8628) does, which Kixel Quest's `/login/device` and `/login/token` serve.
-import { type Login, holdingCollections, kixelUrl, loginFor, tokenFor, updateLogin } from "./tokens";
+import { type Login, holdingLogins, kixelUrl, loginFor, tokenFor, updateLogin } from "./tokens";
 
 const REQUEST_TIMEOUT = 30_000;
 // Leave room for the client and database clocks to disagree before the client can time out.
@@ -56,7 +56,7 @@ export async function login(deps: LoginDependencies, transcriptsOverride?: boole
 	const deadline = deps.now() + code.expires_in * 1000;
 	for (;;) {
 		await deps.sleep(code.interval * 1000);
-		const consent = await holdingCollections(deps.env, async (change) => {
+		const consent = await holdingLogins(deps.env, async (change) => {
 			const now = deps.now();
 			if (now >= deadline) throw new Error(expired);
 			// Collecting the token would turn on transcript storage at Kixel Quest despite the newer decline.
@@ -73,7 +73,7 @@ export async function login(deps: LoginDependencies, transcriptsOverride?: boole
 			);
 			if (token === null) return null;
 			let consent = transcripts;
-			await change(url, (current) => {
+			change(url, (current) => {
 				consent = transcripts && !declinedSince(current);
 				return { token, transcripts: consent, decline: current?.decline };
 			});

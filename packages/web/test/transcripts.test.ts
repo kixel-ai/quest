@@ -318,9 +318,7 @@ test.each(["on the way to the Worker", "on the way to D1"])(
 		if (where === "on the way to the Worker") vi.setSystemTime(deadline);
 		const refused = await post("/login/token", body);
 		expect(refused.status).toBe(400);
-		expect(await refused.json()).toEqual({
-			error: where === "on the way to the Worker" ? "expired_token" : "authorization_pending",
-		});
+		expect(await refused.json()).toEqual({ error: "authorization_pending" });
 		expect(
 			await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?").bind(ALICE).first("transcripts_at"),
 		).toBeNull();

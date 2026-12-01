@@ -205,6 +205,10 @@ test("setup declines while a token collection is still in flight and the new tok
 			);
 			expect(result.status, result.error?.message ?? result.stderr).toBe(0);
 			expect(loginFor(KIXEL, env)).toMatchObject({ token: null, transcripts: false });
+			// Another host's decline lock cannot block saving the replacement token.
+			const lock = join(dirname(tokensPath(env)), "transcript-declines.json.lock");
+			mkdirSync(lock);
+			writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
 		}
 		return server.fetch(input, init);
 	};
@@ -269,10 +273,13 @@ test("logout revokes the host's token at Kixel Quest, and a host holding none re
 test("logout clears a pre-login transcript choice without requesting a revoke", async () => {
 	const env = user();
 	const server = new FakeLogin();
-	saveLogin(KIXEL, { token: null, transcripts: true }, env);
-	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: false });
-	expect(server.revoked).toEqual([]);
-	expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({});
+	for (const transcripts of [true, false]) {
+		await setupTelemetry({ transcripts }, { env, say: () => {} });
+		expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: false });
+		expect(server.revoked).toEqual([]);
+		expect(loginFor(KIXEL, env)).toBeNull();
+		expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({});
+	}
 });
 
 test("a refused revoke fails logout, keeping the token, and running it again retries", async () => {

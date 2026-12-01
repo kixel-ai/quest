@@ -152,8 +152,7 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	if (fields === null || typeof deadline !== "number" || !Number.isSafeInteger(deadline) || deadline <= 0)
 		return { status: 400, body: { error: "invalid_request" } };
 	const expired = { status: 400, body: { error: "expired_token" } } as const;
-	const now = Date.now();
-	if (deadline <= now) return expired;
+	const pending = { status: 400, body: { error: "authorization_pending" } } as const;
 	const device = fields.device_code as string;
 	let sealed: Sealed;
 	try {
@@ -161,14 +160,16 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	} catch {
 		return { status: 400, body: { error: "invalid_grant" } };
 	}
+	const now = Date.now();
+	if (sealed.expires <= now) return expired;
+	if (deadline <= now) return pending;
 	const expires = Math.min(sealed.expires, deadline);
-	if (expires <= Date.now()) return expired;
 	const approver = "(SELECT github_id FROM logins WHERE user_code = ?1 AND expires_at > ?2)";
 	// A machine asks every few seconds until its code is approved, and each of those asks only reads.
-	const pending = await env.DB.prepare(`SELECT ${approver} IS NULL AS pending`)
+	const approval = await env.DB.prepare(`SELECT ${approver} IS NULL AS pending`)
 		.bind(sealed.code, now)
 		.first<{ pending: number }>();
-	if (pending?.pending !== 0) return { status: 400, body: { error: "authorization_pending" } };
+	if (approval?.pending !== 0) return pending;
 	// The approver may have left every allowed account since approving: read again if stale, and keep their host's
 	// token as it was unless they still belong, so a lapse cannot sign a machine out.
 	const who = await env.DB.prepare(
@@ -177,11 +178,10 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	)
 		.bind(sealed.code, now)
 		.first<{ github_id: number; members_at: number | null }>();
-	if (who === null) return { status: 400, body: { error: "authorization_pending" } };
+	if (who === null) return pending;
 	await current(env, who.github_id, who.members_at, now);
 	const token = randomToken();
 	const hash = await sha256(token);
-	if (expires <= Date.now()) return expired;
 	// Check the deadline where the write runs, since the request to D1 can also arrive late.
 	// The rest of the transaction only acts on the token this insert actually issued.
 	const owner = "(SELECT github_id FROM record_tokens WHERE hash = ?1)";
@@ -208,8 +208,7 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 		// Left in place when no token was issued, so the machine's next ask is answered by the same approval, not by none.
 		env.DB.prepare(`DELETE FROM logins WHERE user_code = ?2 AND github_id = ${owner}`).bind(hash, sealed.code),
 	]);
-	if (issued?.meta.changes !== 1)
-		return expires <= Date.now() ? expired : { status: 400, body: { error: "authorization_pending" } };
+	if (issued?.meta.changes !== 1) return sealed.expires <= Date.now() ? expired : pending;
 	return { status: 200, body: { access_token: token, token_type: "Bearer" } };
 }
 
