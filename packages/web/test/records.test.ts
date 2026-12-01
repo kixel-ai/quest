@@ -757,9 +757,15 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
 			runner_ms, jobs, on_default) VALUES (?, ?, ?, ?, 'push', 'main', ?, ?, ?, 0, ?, 1)`,
 	);
-	// A failed run's job failed on its own, unless its runner was killed.
+	// A failed run's job failed on its own, unless its runner was killed; a row seeded before the raw log has no `failed`.
 	const failed = (conclusion: string) =>
-		JSON.stringify(conclusion === "success" ? [] : [{ conclusion: "failure", failed: conclusion === "failure" }]);
+		JSON.stringify(
+			conclusion === "success"
+				? []
+				: conclusion === "seeded"
+					? [{ conclusion: "failure" }]
+					: [{ conclusion: "failure", failed: conclusion === "failure" }],
+		);
 	// Each workflow's push runs, in the order GitHub created them, each on the merge of the PR it names.
 	const runs: [string, number, string | null][] = [
 		// PR 7 broke check: it passed on PR 8's merge, failed on PR 7's twice, and failed again on PR 9's.
@@ -801,6 +807,12 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		// Main is still red on PR 36's merge, the newest run: the break counts now.
 		["deploy", 35, "success"],
 		["deploy", 36, "failure"],
+		// PR 38 broke ship, and a rerun whose runner was killed leaves the failed attempt before it standing.
+		["ship", 37, "success"],
+		["ship", 38, "failure"],
+		// A row seeded before the raw log judges its job by its conclusion: PR 40 broke docs.
+		["docs", 39, "success"],
+		["docs", 40, "seeded"],
 	];
 	await index().batch([
 		// PR 5 reverts PR 6's merge by commit and closed first.
@@ -819,16 +831,19 @@ test("a revert read before its culprit closed, and the first red run of a break,
 							1,
 							workflow,
 							sha(pull),
-							conclusion === "killed" ? "failure" : conclusion,
+							conclusion === "killed" || conclusion === "seeded" ? "failure" : conclusion,
 							NOW + 100 + i,
 							failed(conclusion),
 						),
 					],
 		),
 		run.bind(EXAMPLE, 101, 2, "check", sha(7), "failure", NOW + 200, failed("failure")),
+		run.bind(EXAMPLE, 131, 2, "ship", sha(38), "failure", NOW + 201, failed("killed")),
 	]);
 	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.fix, b.run])).toEqual([
 		["red", 7, null, 101],
+		["red", 40, null, 133],
+		["red", 38, null, 131],
 		["red", 36, null, 129],
 		["red", null, null, 127],
 		["red", 30, null, 123],
@@ -839,9 +854,9 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["revert", 6, 5, null],
 	]);
 	const [low] = await records.rollup(env, ALICE, "tier");
-	expect([low?.key, low?.forge?.closed, low?.forge?.culprits]).toEqual(["low", 32, 4]);
+	expect([low?.key, low?.forge?.closed, low?.forge?.culprits]).toEqual(["low", 36, 6]);
 	const culprits = (await records.closedPulls(env, ALICE, { since: NOW, until: NOW + 100 })).filter((p) => p.culprit);
-	expect(culprits.map((p) => p.number).sort((a, b) => a - b)).toEqual([6, 7, 30, 36]);
+	expect(culprits.map((p) => p.number).sort((a, b) => a - b)).toEqual([6, 7, 30, 36, 38, 40]);
 	// The URL read when it closed named the repository as it was; its link names it as it is.
 	expect(culprits.map((p) => p.url)).toContain("https://github.com/moq-dev/example/pull/7");
 	// The closed PRs merged around a red run's are seeks by base and merge time, never a range over the repository's

@@ -1069,11 +1069,13 @@ export const REVERTS = `SELECT x.repository_id, x.number AS fix, x.merged_at, j.
 	WHERE y.repository_id = x.repository_id AND y.merge_sha = j.value AND x.merged_at IS NOT NULL AND y.number <> x.number`;
 
 /**
- * Each push run on its default branch, as first read, that starts a break: its latest attempt failed where its
- * workflow's last finished run before it passed. It counts as soon as it fails, so a break shows while the default
+ * Each push run on its default branch, as first read, that starts a break: its latest finished attempt failed where
+ * its workflow's last finished run before it passed. It counts as soon as it fails, so a break shows while the default
  * branch is still red, and one the next merge fixed forward still names its culprit; a rerun attempt that passed is
- * what clears a flake. A run that failed only because its runner was killed, or whose failing jobs were all cancelled,
- * is no finished run: none of its jobs failed on its own (`failed`, as `jobs.failedOnItsOwn` judges it). Runs are
+ * what clears a flake. An attempt that failed only because its runner was killed, or whose failing jobs were all
+ * cancelled, is not finished: none of its jobs failed on its own (`failed`, as `jobs.failedOnItsOwn` judges it), so a
+ * rerun whose runner was killed leaves the attempt before it standing. A job with no `failed`, as in rows seeded before
+ * the raw log, is judged by its conclusion alone, as `failedOnItsOwn` judges a job with no annotations. Runs are
  * ordered by id, as GitHub creates them on each push.
  * `adjacent` says whether the run just before it passed on the commit its own merged onto, the previous PR merged
  * into the same base, which makes its commit the first bad one; after a cancelled or killed run, a commit no run was
@@ -1093,10 +1095,12 @@ export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha
 	FROM (
 	SELECT u.*, lag(u.outcome) OVER w AS before FROM (
 		SELECT u.*, lag(u.outcome) OVER w AS just_before, lag(u.head_sha) OVER w AS just_before_sha FROM (
-			SELECT u.*, CASE WHEN u.conclusion = 'success' THEN 'success' WHEN u.conclusion = 'failure'
-				AND EXISTS (SELECT 1 FROM json_each(u.jobs) j WHERE j.value ->> 'failed') THEN 'failure' END AS outcome
-			FROM runs u WHERE u.event = 'push' AND u.on_default = 1
-			AND u.attempt = (SELECT max(z.attempt) FROM runs z WHERE z.repository_id = u.repository_id AND z.id = u.id)) u
+			SELECT u.* FROM (SELECT u.*, row_number() OVER (PARTITION BY u.repository_id, u.id
+				ORDER BY u.outcome IS NULL, u.attempt DESC) AS latest FROM (
+				SELECT u.*, CASE WHEN u.conclusion = 'success' THEN 'success' WHEN u.conclusion = 'failure'
+					AND EXISTS (SELECT 1 FROM json_each(u.jobs) j WHERE coalesce(j.value ->> 'failed',
+						j.value ->> 'conclusion' NOT IN ('success', 'skipped', 'neutral', 'cancelled'))) THEN 'failure' END AS outcome
+				FROM runs u WHERE u.event = 'push' AND u.on_default = 1) u) u WHERE u.latest = 1) u
 		WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u
 	WHERE u.outcome IS NOT NULL
 	WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u

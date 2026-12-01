@@ -14,6 +14,7 @@ test("a job fails on its own unless its runner was killed under it or it was can
 		["failure", ["Process completed with exit code 143."], false],
 		["failure", ["Process completed with exit code 129."], false],
 		["failure", ["Process completed with exit code 1430."], true],
+		["failure", ["AssertionError: child exit code 143", "Process completed with exit code 1."], true],
 		[
 			"failure",
 			["The runner has received a shutdown signal. This can happen when the runner service is stopped."],
