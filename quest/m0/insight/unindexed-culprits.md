@@ -1,14 +1,18 @@
-# [S] Breakages keep the merge metadata of culprits the index never saw close
+# [S] Breakages keep the merge metadata of culprits ClickHouse never saw close
 
 ## Goal
 
-A breakage whose culprit merged before Kixel Quest indexed its repository, so it has no `closed_pulls` row, still shows the culprit's merge time, tier, and size on `/factory` and in the breakages view, instead of "merge time unknown".
+A breakage whose culprit merged before ClickHouse ingested its repository (so it has no `pulls` row) still shows the culprit's merge time, tier, and size on `/quality`, `/routing`, and `v_escaped_bugs`, instead of "merge time unknown".
 
 ## Plan
 
-Found in review of [kixel-ai/quest#1131](https://github.com/kixel-ai/quest/pull/1131), which stopped the host sender's breakage uploads. Those uploads were the only source of a breakage's culprit record (`f.record` in `breakages()` in `packages/web/src/records.ts`). The index's own row (`breakagesOf` in `packages/web/src/caused.ts`) stores only the culprit's number.
+Found in review of [kixel-ai/quest#1131](https://github.com/kixel-ai/quest/pull/1131), which stopped the host sender's breakage uploads. Amended 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): implement this in `packages/server` against ClickHouse rather than the retired Cloudflare Worker (`packages/web`).
 
-- When `#closed` in `packages/web/src/repository.ts` indexes a merged fix, read each named culprit that has no `closed_pulls` row from GitHub through the same paced client. Record it as a closed row, or put its merge metadata on the breakage.
+- When `POST /webhooks/github` in `packages/server` records a merged fix's `## Caused by` breakages in ClickHouse, check whether each named culprit already has a merged row in `pulls`. For any culprit missing from `pulls`, fetch that single PR's merge metadata once from GitHub (using the server's repo-read token) and insert its `pulls` row (or store its merge metadata on `breakages`).
 - A culprit link to no PR is left out, as the host did.
 
-Tests: a fix naming a culprit with no closed row records that culprit's merge time, tier, and size; a culprit already indexed is not read again.
+Tests: a fix naming a culprit with no `pulls` row fetches and records that culprit's merge time, tier, and size once; a culprit already in ClickHouse makes zero GitHub API calls.
+
+## Required
+
+- [Push-first ingest server](/quest/m0/visibility/ingest.md) - parses merged PR `## Caused by` breakages into ClickHouse

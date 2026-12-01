@@ -8,9 +8,9 @@ Non-goals: Grafana, WebSocket live-reload pushing full page re-fetches, interact
 
 ## Plan
 
-Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ single thin custom web app (Bun/Hono + client charts) for quests and metrics, with Cloudflare Access handling human auth (rejected: Grafana + tiny custom quest UI; Grafana only).
+Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ single thin custom web app (Bun/Hono + client charts) for quests and metrics, with Cloudflare Access handling human auth on UI routes (and `packages/server` verifying the `Cf-Access-Jwt-Assertion` JWT on every UI and UI-JSON route while `/webhooks/github`, `/ingest/*`, and `/api/query` use Access Bypass with their own HMAC/OIDC/bearer auth) (rejected: Grafana + tiny custom quest UI; Grafana only).
 
-Keep the frontend minimal and read-only, querying ClickHouse curated views (`v_*`) with standard JSON API endpoints + lightweight client charts (e.g., uPlot or Chart.js/ECharts — no 5k LOC of hand-written SSR SVG):
+Keep the frontend minimal and read-only, querying ClickHouse curated views (`v_*`) with standard JSON API endpoints + lightweight client charts (e.g., uPlot or Chart.js/ECharts; no 5k LOC of hand-written SSR SVG):
 
 1. **Overview & Quests (`/`):**
    - Cross-repo pulse (merged PRs, total spend, escaped bugs, open waiting items over 1d / 7d / 30d).
@@ -27,7 +27,7 @@ Keep the frontend minimal and read-only, querying ClickHouse curated views (`v_*
    - Host resource utilization, gate/admit wait times, cache savings, and GitHub API quota headroom (`host_metrics`, `quota_samples`).
 5. **SQL Explorer link / query helper:** read-only SQL scratchpad (or copyable `quest query` command for each chart) so any chart can be drilled into immediately.
 
-Tests: HTTP/UI integration tests against seeded ClickHouse views verify every route returns 200 with accurate aggregates, empty/partial states render cleanly, and query latency stays well under 100ms.
+Tests: HTTP/UI integration tests against seeded ClickHouse views verify every UI route enforces `Cf-Access-Jwt-Assertion`, returns 200 with accurate aggregates, renders empty/partial states cleanly, and keeps query latency well under 100ms.
 
 ## Required
 

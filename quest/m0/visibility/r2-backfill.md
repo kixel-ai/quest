@@ -12,7 +12,7 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 
 - Write an idempotent backfill script in `packages/server` (or ClickHouse `s3()` SQL job) reading `log/posts/*.json` and `log/repository/*/*.json` from `kixel-quest-raw` over R2's S3 API.
 - Skip retired negative-ID repository streams and `hosted-closed-pull` entries.
-- Re-use the same normalizers as `packages/server` ingest so backfilled rows match live rows identically (deduplicated by natural keys so re-running the backfill is safe).
+- Re-use the same normalizers as `packages/server` ingest so backfilled rows match live rows identically (deduplicated by natural keys so re-running the backfill is safe), stripping retired legacy decision fields (`outcome`, `disputes`) from pre-contract R2 decision entries before parsing.
 - Verify totals (session count, total API spend, merged PR count, breakage count, review run count, benchmark series count) against the current production D1/DO numbers before cutover, and record the parity check in the PR.
 
 Tests: fixture tests replay sample R2 log objects (posts, closed PRs, runs, metrics archives, retired entries) into ClickHouse and assert exact row counts and idempotency on a second run.

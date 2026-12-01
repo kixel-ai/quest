@@ -11,15 +11,15 @@ Non-goals: deleting the frozen R2 `kixel-quest-raw` bucket (keep cold until expl
 Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ retire the legacy Cloudflare D1/DO `kixel.quest` Worker cleanly after cutover.
 
 - Delete the legacy Cloudflare Worker code (`packages/web` D1/DO/R2/inbox/queue/proxy/short-links/alerts/login modules, `migrations/`, `scripts/deploy.ts`/`skew.ts`/`rollout.ts`, and `vitest-pool-workers` monolith suite).
-- Remove dead client code in `packages/cli` and `packages/core`: `KixelQuestForge` (`/forge` proxy), `quest login`/`logout` OAuth device flow, and `transcripts.ts` upload path.
+- Remove dead client code in `packages/cli` and `packages/core`: legacy `login.json` Worker posting, `KixelQuestForge` (`/forge` proxy), `quest login`/`logout` OAuth device flow, and `transcripts.ts` upload path (leaving `QUEST_INGEST_URL`/`QUEST_INGEST_TOKEN`/`QUEST_QUERY_TOKEN` and `config.json` `decisions` opt-in as the sole path).
 - Update root `README.md`, `AGENTS.md`, `RISK.md`, `justfile`, `quest.toml`, and `.github/workflows/` to reflect `packages/cache` (stateless CF Worker) and `packages/server` (self-hosted ClickHouse visibility app).
-- Decommission the legacy `kixel-quest` Cloudflare Worker route on `kixel.quest` once the Cloudflare Tunnel route is verified live.
+- Decommission the legacy `kixel-quest` Cloudflare Worker catch-all route on `kixel.quest/*` once the Cloudflare Tunnel route is verified live, leaving `packages/cache` serving `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` so downstream workflows and CLI task-cache callers keep working unbroken.
 
 Tests: `just check` and `just test` pass with zero references to D1, Durable Objects, `/forge`, or `quest login` device flow remaining.
 
 ## Waiting
 
-- Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access, `packages/cache` serves `nix.kixel.quest` / `mbx` / `tasks` in production, and all hosts use the new static bearer tokens.
+- Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, and all hosts use the new static bearer tokens.
 
 ## Required
 

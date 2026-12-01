@@ -22,13 +22,11 @@ Decided in the [epic](/quest/m0/insight/README.md) and shared with [routing evid
 - Keep axes apart, with no blended score.
 - No review-score axis, as the review scores quest (the earlier change) decided.
 
-Agent's choices:
+Agent's choices (aligned with the 2026-12-01 visibility reset):
 
-- Draw SVG server-side, as the metrics pages' sparklines are (`src/series.tsx`), with every plotted number also in a table below the chart. No client charting library.
-- Serve it as its own page under `/factory`, such as `/factory/routing`, keeping `/factory`'s span and repository filter (`?days=`, `?repo=`), and link it from `/factory`'s guardrails and risk tiers section (`#guardrails`) rather than adding its charts there.
-- Compute intervals and power in the Worker from rows, with no model call. Seed the bootstrap per page, so a reload gives the same interval.
-- Take each closed PR's writers, and whether an advisor ran, from its writing sessions, not `Closed.writers`, which lists an advisor such as Fable as a writer beside the model it advised; record both apart from the spend breakdown if the posts don't yet carry them. Its fixes' total cost is `Closed.rework` (`attribute()` in `src/records.ts`), charged to its writers' cells by their writing sessions' shares, with an advisor's spend in the advised writer's cell. A session's routing decision, with its passed-over entries, is `session_records.record ->> '$.routing'`.
-- `rollup()` in `src/records.ts` already groups by size, role, model, and effort but no page uses it, and the workflow series (`src/workflow.ts`) splits cost by size, role, model, and phase one dimension at a time. Extend these to crossed cells, rather than building beside them.
+- Serve `/routing` in the thin ClickHouse visibility web app (`packages/server`), querying `v_model_cells` and `v_pr_cost` with a lightweight client charting library (plus every plotted number in a table below the chart and a copyable `quest query` command) and repo/window filters (`?days=`, `?repo=`).
+- Compute bootstrap intervals and power in `packages/server` from ClickHouse view rows, with no model call. Seed the bootstrap per page, so a reload gives the same interval.
+- Take each closed PR's writers, and whether an advisor ran, from its `sessions` rows in ClickHouse; charge its fixes' total cost to its writers' cells by their writing sessions' shares (via `v_pr_cost`), with an advisor's spend in the advised writer's cell.
 
 Agent's choices:
 
