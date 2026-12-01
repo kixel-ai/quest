@@ -507,6 +507,19 @@ interface Ran {
  */
 const DERIVED = "raw:derived";
 
+/**
+ * The slug tracking repository ?1 named ?4 gives it, as `available`: the one it holds or chose, else ?7, its name
+ * normalized, unless another repository without a slug shares that name; none while another repository or choice holds
+ * it.
+ */
+const SLUG = `WITH chosen(slug) AS (SELECT coalesce(
+	(SELECT slug FROM repositories WHERE id = ?1),
+	(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
+	(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories WHERE id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
+available(slug) AS (SELECT slug FROM chosen
+	WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
+	AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))`;
+
 /** Where the object notes the derivation whose rebuild last failed, and when, which it tries again after a while. */
 const REDERIVE_FAILED = "raw:rederive-failed";
 
@@ -992,15 +1005,7 @@ export class Repository extends DurableObject<Env> {
 				.first<{ slug: string | null }>();
 			const [written, assigned] = await this.env.DB.batch([
 				this.env.DB.prepare(
-					`WITH chosen(slug) AS (SELECT coalesce(
-					(SELECT slug FROM repositories WHERE id = ?1),
-					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
-					(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories
-						WHERE id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
-				available(slug) AS (SELECT slug FROM chosen
-					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
-					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))
-				INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, slug)
+					`${SLUG} INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, slug)
 				SELECT ?1, ?2, ?3, ?4, ?5, ?6, (SELECT slug FROM available)
 				WHERE (SELECT slug FROM available) IS NOT NULL OR EXISTS (SELECT 1 FROM repositories WHERE id = ?1)
 				ON CONFLICT (id) DO UPDATE SET installation_id = ?2, owner = ?3, name = ?4, default_branch = ?5,
@@ -1054,8 +1059,8 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Whether tracking `info` would change nothing: this object and D1's rows already hold it, its slug assigned and its
-	 * coverage begun.
+	 * Whether tracking `info` would change nothing: this object and D1's rows already hold it, with the slug it would be
+	 * given, and its coverage begun.
 	 */
 	async #tracked(info: Info): Promise<boolean> {
 		const old = await this.ctx.storage.get<Info>("info");
@@ -1069,15 +1074,25 @@ export class Repository extends DurableObject<Env> {
 			!coverage.begun(this.ctx.storage)
 		)
 			return false;
-		// What each statement of the tracking batch checks, so it would write nothing.
+		// What each statement of the tracking batch checks, so it would write nothing: the row as it is, with the slug it
+		// would be given; that slug's choice assigned; and a block exactly when it has none, as it would write it.
 		const row = await this.env.DB.prepare(
-			`SELECT 1 AS yes FROM repositories r WHERE r.id = ?1 AND r.installation_id = ?2 AND r.owner = ?3 AND r.name = ?4
-			AND r.default_branch = ?5 AND r.private = ?6 AND r.slug IS NOT NULL
-			AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = r.slug AND c.repository_id <> ?1)
-			AND EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.repository_id = ?1 AND c.assigned = 1)
-			AND NOT EXISTS (SELECT 1 FROM repository_slug_blocks b WHERE b.repository_id = ?1)`,
+			`${SLUG} SELECT 1 AS yes FROM repositories r WHERE r.id = ?1 AND r.installation_id = ?2 AND r.owner = ?3
+			AND r.name = ?4 AND r.default_branch = ?5 AND r.private = ?6 AND r.slug IS (SELECT slug FROM available)
+			AND (r.slug IS NULL OR EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.repository_id = ?1 AND c.assigned = 1))
+			AND (SELECT count(*) FROM repository_slug_blocks b WHERE b.repository_id = ?1) = (r.slug IS NULL)
+			AND (r.slug IS NOT NULL OR EXISTS (SELECT 1 FROM repository_slug_blocks b WHERE b.repository_id = ?1
+				AND b.installation_id = ?2 AND b.owner = ?3 AND b.name = ?4))`,
 		)
-			.bind(info.id, info.installationId, info.owner, info.name, info.defaultBranch, info.private ? 1 : 0)
+			.bind(
+				info.id,
+				info.installationId,
+				info.owner,
+				info.name,
+				info.defaultBranch,
+				info.private ? 1 : 0,
+				slugs.normalize(info.name),
+			)
 			.first<number>("yes");
 		return row === 1;
 	}

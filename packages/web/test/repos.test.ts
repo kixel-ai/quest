@@ -629,9 +629,28 @@ test("a removal while a sweep runs ends, and the sweep after it finds no reposit
 	expect(await rows("repositories")).toBe(0);
 });
 
-test("tracking a repository already tracked as it is never waits behind its sweep", async () => {
+test.each([
+	["holds its slug", async () => {}],
+	[
+		"is blocked from its slug",
+		async () => {
+			// Another repository reserved its name, so it stays indexed without a short name.
+			await env.DB.batch([
+				env.DB.prepare("DELETE FROM repository_slug_choices WHERE repository_id = ?").bind(REPO),
+				env.DB.prepare("UPDATE repositories SET slug = NULL WHERE id = ?").bind(REPO),
+				env.DB.prepare("INSERT INTO repository_slug_choices (repository_id, slug) VALUES (?, 'example')").bind(
+					REPO + 50,
+				),
+				env.DB.prepare(
+					"INSERT INTO repository_slug_blocks (repository_id, installation_id, owner, name) VALUES (?, ?, 'moq-dev', 'example')",
+				).bind(REPO, INSTALLATION),
+			]);
+		},
+	],
+])("tracking a repository already tracked as it is, which %s, never waits behind its sweep", async (_, setup) => {
 	await installed();
 	await sweep();
+	await setup();
 	const { listed, release } = holdListing();
 	const { ran } = await sweeping(listed);
 	const info = { id: REPO, installationId: INSTALLATION, owner: "moq-dev", name: "example", defaultBranch: "main" };
