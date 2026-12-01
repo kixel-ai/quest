@@ -222,7 +222,6 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 					tier: "high",
 					reason: "Touches auth.",
 					classified: "high",
-					class: null,
 					classifier: null,
 					riskFile: "none",
 				},

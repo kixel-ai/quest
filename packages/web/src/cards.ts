@@ -9,7 +9,7 @@ import { RELEASE } from "./release";
 import { type LocalReview, section } from "./review";
 import { type ShownRound, shownRounds } from "./rounds";
 import { itemPath } from "./slugs";
-import { type Db, standIn } from "./store";
+import { type Db, type Statement, standIn } from "./store";
 
 /** How a follow-up's quest stands at the head against the base: added, edited, or as the base has it. */
 export type Change = "new" | "edit" | "same";
@@ -82,6 +82,10 @@ function cut(text: string): string | null {
 	return chars.length <= BRIEF_LIMIT ? text : `${chars.slice(0, BRIEF_LIMIT - 1).join("")}…`;
 }
 
+/** When the queue last dropped `e`'s pick at its head, as `u` in {@link READY} reads it. */
+const DROPPED = `(SELECT max(d.at) FROM queue_drops d WHERE d.repository_id = e.repository_id AND d.number = e.number
+	AND d.base = e.base AND d.head = e.head)`;
+
 /**
  * Which open pull requests, as `u` in a query, could land at their head as a tap picks it: ready for review, not held
  * by a session, reviewed at the head (or carrying the review a tap's answers were pushed on) by a run a writer posted
@@ -90,8 +94,9 @@ function cut(text: string): string | null {
  * than the release check, which the queue reads on the head (pull requests run none, so a head may report no check at all), no signal holding the head, not one the control plane opened itself, not one that
  * merges on its own through a gated queue its rules let run, which alone lands such a pull request, or already has
  * auto-merge,
- * and not queued, or dropped at this head, unless the drop was for a review a writer's post took away, its pick is
- * disarmed, and the review that counts now is known to have come after. Whatever queue its base has, broken or none:
+ * and not queued, or dropped at this head, unless its pick is disarmed and the drop was for a review a writer's post
+ * took away, and the review that counts now is known to have come after, or for its description's `## Caused by` lines,
+ * which a read since found the queue would take. Whatever queue its base has, broken or none:
  * how a tap lands it is decided when it is tapped. The repository's object decides it all, over its index and queue.
  */
 export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.merge_queue IS NULL AND u.signals = 0
@@ -106,14 +111,14 @@ export const READY = `u.draft = 0 AND u.held = 0 AND u.auto_merge IS NULL AND u.
 		AND a.reviewed = json_extract(u.review_record, '$.head')))
 	AND NOT EXISTS (SELECT 1 FROM own_pulls o WHERE o.repository_id = u.repository_id AND o.number = u.number
 		AND o.kind <> 'investigation')
-	AND (json_extract(u.merges, '$.class') IS NULL OR NOT EXISTS (SELECT 1 FROM queues c
+	AND (json_extract(u.merges, '$.low') IS NULL OR NOT EXISTS (SELECT 1 FROM queues c
 		WHERE c.repository_id = u.repository_id AND c.base = u.base AND c.gated = 1 AND c.refusal IS NULL))
 	AND NOT EXISTS (SELECT 1 FROM queues n WHERE n.repository_id = u.repository_id AND n.base = u.base AND n.native = 1)
 	AND NOT EXISTS (SELECT 1 FROM queue_entries e WHERE e.repository_id = u.repository_id AND e.base = u.base
 		AND e.number = u.number AND (e.state IN ('waiting', 'queued', 'testing') OR (e.state = 'dropped' AND e.head = u.head_sha
-			AND NOT coalesce(e.reason = 'unreviewed' AND e.told = ${TOLD} AND json_extract(u.review_record, '$.at') > (SELECT
-				max(d.at) FROM queue_drops d WHERE d.repository_id = e.repository_id AND d.number = e.number AND d.base = e.base
-				AND d.head = e.head), 0))))`;
+			AND NOT coalesce(e.told = ${TOLD} AND CASE e.reason
+				WHEN 'unreviewed' THEN json_extract(u.review_record, '$.at') > ${DROPPED}
+				WHEN 'caused_by' THEN u.caused_by = '' AND u.status_at > ${DROPPED} END, 0))))`;
 
 /** A merge card, as the inbox shows it. */
 export interface Card {
@@ -155,8 +160,8 @@ export interface Card {
 	landing: { kind: "queue"; error: string | null } | { kind: "direct" } | { kind: "unread" };
 	summary: string | null;
 	review: string | null;
-	/** Why it cannot merge on its own though it is low risk: its base's risk file lists its classes wrongly. */
-	classError: string | null;
+	/** Why it cannot merge on its own though it is low risk: its base's risk file cannot be read. */
+	lowError: string | null;
 	followUps: FollowUps | null;
 	/** A tap already pushed its follow-ups' answers as this head, so a tap now only picks it. */
 	answered: boolean;
@@ -199,6 +204,7 @@ interface Row {
 
 /** What D1 adds to a card's row: its repository and who skipped it. */
 interface Posted {
+	repository_id: number;
 	number: number;
 	owner: string;
 	name: string;
@@ -220,7 +226,9 @@ export async function list(
 	{ only = null }: { only?: number | null } = {},
 ): Promise<Card[]> {
 	const repos = await fanout.repositories(env, person, Access.maintain, only);
-	return (await fanout.each(env, repos, (db, repo) => read(env, db, `${READY} AND ${SKIPPED[which]}`, repo.id))).flat();
+	const rows = await fanout.each(env, repos, (db, repo) => rowsOf(db, `${READY} AND ${SKIPPED[which]}`, repo.id));
+	// The rest of every repository's cards from D1 in one read, rather than one after each repository's.
+	return cardsOf(env, rows.flat());
 }
 
 /** Which cards: those waiting on a tap, those someone skipped, or both. */
@@ -232,22 +240,17 @@ export async function find(env: Env, db: Db, repositoryId: number, number: numbe
 }
 
 /**
- * How many cards wait in each of `repos`, by repository id, as {@link list} would show them, reading only what decides
- * whether each shows, since every page's header counts them.
+ * The statement counting the cards that wait in repository `repositoryId`, whose database `db` is, as {@link list} would
+ * show them, as `n`, reading only what decides whether each shows, since every page's header counts them.
  */
-export async function counts(env: Env, repos: fanout.Repository[]): Promise<Map<number, number>> {
-	const counted = await fanout.each(env, repos, async (db, repo) => {
-		const n = await db
-			.prepare(
-				`SELECT COUNT(*) AS n FROM pulls u
-				LEFT JOIN card_skips s ON s.repository_id = u.repository_id AND s.number = u.number
-				WHERE ${READY} AND ${SKIPPED.waiting} AND u.repository_id = ?`,
-			)
-			.bind(repo.id)
-			.first<number>("n");
-		return n ?? 0;
-	});
-	return new Map(repos.map((repo, i) => [repo.id, counted[i] ?? 0]));
+export function waiting(db: Db, repositoryId: number): Statement {
+	return db
+		.prepare(
+			`SELECT COUNT(*) AS n FROM pulls u
+			LEFT JOIN card_skips s ON s.repository_id = u.repository_id AND s.number = u.number
+			WHERE ${READY} AND ${SKIPPED.waiting} AND u.repository_id = ?`,
+		)
+		.bind(repositoryId);
 }
 
 const SKIPPED: Record<Which, string> = { waiting: "s.number IS NULL", skipped: "s.number IS NOT NULL", any: "1" };
@@ -257,7 +260,12 @@ const SKIPPED: Record<Which, string> = { waiting: "s.number IS NULL", skipped: "
  * by number.
  */
 async function read(env: Env, db: Db, where: string, repositoryId: number, number?: number): Promise<Card[]> {
-	const { results: rows } = await db
+	return cardsOf(env, await rowsOf(db, where, repositoryId, number));
+}
+
+/** The index's rows of {@link read}'s cards. */
+async function rowsOf(db: Db, where: string, repositoryId: number, number?: number): Promise<Row[]> {
+	const { results } = await db
 		.prepare(
 			`SELECT u.repository_id, u.number, u.title, u.url, u.author, u.base, u.head_sha, u.head_ref, u.fork, u.risk,
 				u.review_record, u.reviews, u.summary, u.review, u.merges, u.follow_ups, u.local_reviews, u.size,
@@ -274,20 +282,26 @@ async function read(env: Env, db: Db, where: string, repositoryId: number, numbe
 		)
 		.bind(repositoryId, number ?? null)
 		.all<Row>();
+	return results;
+}
+
+/** The cards of the index's `rows`, of any repositories, in their order, with their repositories and skippers from D1. */
+async function cardsOf(env: Env, rows: Row[]): Promise<Card[]> {
 	if (rows.length === 0) return [];
 	// The repository and who skipped it are in D1, which is handed the rows that show.
 	const { results: posted } = await env.DB.prepare(
 		`WITH ${standIn("pulls", HANDED, 1)}
-		SELECT u.number, r.owner, r.name, r.slug, k.login AS skipped_by
+		SELECT u.repository_id, u.number, r.owner, r.name, r.slug, k.login AS skipped_by
 		FROM pulls u
 		JOIN repositories r ON r.id = u.repository_id
 		LEFT JOIN people k ON k.github_id = u.skipped_by`,
 	)
 		.bind(JSON.stringify(rows.map((row) => Object.fromEntries(HANDED.map((column) => [column, row[column]])))))
 		.all<Posted>();
-	const by = new Map(posted.map((row) => [row.number, row]));
+	const key = (repository: number, number: number) => `${repository} ${number}`;
+	const by = new Map(posted.map((row) => [key(row.repository_id, row.number), row]));
 	return rows.flatMap((row) => {
-		const more = by.get(row.number);
+		const more = by.get(key(row.repository_id, row.number));
 		if (!more) return [];
 		const reviewed =
 			row.review_record === null
@@ -331,7 +345,7 @@ async function read(env: Env, db: Db, where: string, repositoryId: number, numbe
 							: { kind: "direct" },
 				summary: row.summary,
 				review: row.review,
-				classError: row.merges === null ? null : ((JSON.parse(row.merges) as Merges).error ?? null),
+				lowError: row.merges === null ? null : ((JSON.parse(row.merges) as Merges).error ?? null),
 				followUps: row.follow_ups === null ? null : readFollowUps(row.follow_ups),
 				answered: row.answered !== 0,
 				skipped: row.skipped_at === null ? null : { by: more.skipped_by, at: row.skipped_at },
@@ -433,11 +447,11 @@ export function blocked(card: Card): string | null {
 }
 
 /**
- * Whether a pull request merges on its own, as its row's `merges` records it: the `## Automatic` class its review
- * record names, which its base lists and whose scope covers its diff, the risk file blob that class was read from, and when it first qualified at this head; or why its base's risk
- * file could not be read for classes.
+ * Whether a pull request merges on its own, as its row's `merges` records it: the low paths, joined by `, `, that cover
+ * every path it changes, the risk file blob they were read from or null where its base has none, and when it first
+ * qualified at this head; or why its base's risk file could not be read.
  */
-export type Merges = { class: string; risk: string; at: string; error?: undefined } | { error: string };
+export type Merges = { low: string; risk: string | null; at: string; error?: undefined } | { error: string };
 
 /**
  * What the card's form says it showed, so a tap is refused when its reviewed head, risk tier or reason, review record,

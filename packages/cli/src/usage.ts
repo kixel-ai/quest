@@ -4,14 +4,23 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
+	addsPlans,
 	breakageKey,
+	type ChangedFile,
+	changedPaths,
 	type BreakageRecord,
 	type DecisionRecord,
 	handedBack,
+	heldHigh,
+	lowCovering,
+	lowPaths,
+	parseRiskFile,
 	questBranch,
 	type RecordedRisk,
 	recordedRisk,
 	type Repository,
+	RISK_FILE,
+	type RiskFile,
 	type Role,
 	ROLES,
 	type Seat,
@@ -250,16 +259,15 @@ export interface TierRow {
 }
 
 /**
- * The PRs whose classifier found them in a class, built in or the risk file's `## Automatic` one: how many merged, how many
- * were later fixed, and how long they waited on a person, the numbers that argue for or against merging the class
- * without a pick.
+ * The merged PRs whose every changed path the base's low paths, built in or its risk file's `## Low` list, cover, by a
+ * pattern naming one of their paths: how many merged, how many were low and so needed no pick, how many were later
+ * fixed, and how long they waited on a person, the numbers that argue for or against listing the pattern.
  */
-export interface ClassRow {
-	class: string;
-	pulls: number;
-	/** Those whose tier is low, so the class lands them without a pick. */
-	low: number;
+export interface LowRow {
+	pattern: string;
 	merged: number;
+	/** Those whose tier is low, so they landed without a pick. */
+	low: number;
 	culprits: number;
 	person: number;
 }
@@ -291,7 +299,9 @@ export interface Usage {
 	/** The writer A/B's arms, while it runs. */
 	arms: ArmRow[];
 	tiers: TierRow[];
-	classes: ClassRow[];
+	low: LowRow[];
+	/** Merged PRs whose changed paths GitHub lists cut short, which count toward no low path. */
+	unreadPaths: number[];
 	online: OnlineRow[];
 	/** Legacy time-split rollup. New reports always leave it empty. */
 	splits: [];
@@ -568,7 +578,7 @@ function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
 }
 
 /** What {@link fixBreakages} reads. */
-export interface FixSources {
+interface FixSources {
 	client: GitHub;
 	repository: Repository;
 	pulls: Pull[];
@@ -582,10 +592,10 @@ export interface FixSources {
 /**
  * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
  * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
- * culprit. An incident several lines close keeps the line of the fix updated last, so no body can send one twice.
+ * culprit. An incident several lines close keeps the line of the fix updated last, so no incident counts twice.
  * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
  */
-export async function fixBreakages({
+async function fixBreakages({
 	client,
 	repository,
 	pulls,
@@ -696,7 +706,7 @@ function trustedFixAuthors(client: GitHub, repository: Repository) {
 }
 
 /** Read the body that could have been trusted at merge, even if the author edited the PR since. */
-export async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) {
+async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) {
 	const bodies = new Map<number, string | null>();
 	let pending = pulls.flatMap(({ number, state, closed, updated }) =>
 		// Timestamps are whole seconds, so an update in the merge's second may still follow it.
@@ -1537,16 +1547,72 @@ function tierRows(pulls: PullRow[]): TierRow[] {
 	});
 }
 
-/** One row per class, built in or `## Automatic`, the PRs' classifiers named, by name. */
-function classRows(pulls: PullRow[]): ClassRow[] {
-	const names = [...new Set(pulls.flatMap((each) => each.risk?.class ?? []))].sort();
-	return names.map((name) => {
-		const rows = pulls.filter((each) => each.risk?.class === name);
+/** How many changed files GitHub lists for a PR at most, so a list that long may be cut short. */
+const PULL_FILES = 3000;
+
+/** The risk file on `repository`'s default branch, or null where it has none; one that cannot be read fails. */
+async function defaultRisk(client: GitHub, repository: Repository): Promise<RiskFile | null> {
+	const response = await client.request(`${repositoryPath(repository)}/contents/${RISK_FILE}`, { allow: [404] });
+	if (response.status === 404) return null;
+	const content = object(await response.json()).content;
+	if (typeof content !== "string") throw new Error(`the default branch's ${RISK_FILE} is not a file`);
+	// The retired `## Automatic` section grants nothing, as the land gate reads the base.
+	const file = parseRiskFile(Buffer.from(content, "base64").toString("utf8"));
+	if (file.problems.length > 0)
+		throw new Error(`the default branch's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`);
+	return file;
+}
+
+/** Each of PRs `numbers`' changed files, or null where GitHub may have cut the list short. */
+async function changedFiles(
+	client: GitHub,
+	repository: Repository,
+	numbers: number[],
+): Promise<Map<number, ChangedFile[] | null>> {
+	const read = new Map<number, ChangedFile[] | null>();
+	for (let start = 0; start < numbers.length; start += 8)
+		await Promise.all(
+			numbers.slice(start, start + 8).map(async (number) => {
+				const files: ChangedFile[] = [];
+				let next: string | undefined = `${repositoryPath(repository)}/pulls/${number}/files?per_page=100`;
+				while (next) {
+					const page = await client.list(next);
+					for (const row of page.rows)
+						files.push({
+							filename: String(row.filename),
+							...(typeof row.previous_filename === "string"
+								? { previous_filename: row.previous_filename }
+								: {}),
+							status: String(row.status),
+							additions: Number(row.additions),
+							deletions: Number(row.deletions),
+						});
+					next = link(page.response, "next");
+				}
+				read.set(number, files.length >= PULL_FILES ? null : files);
+			}),
+		);
+	return read;
+}
+
+/**
+ * One row per low path of `file`, built in first, over the merged PRs among `pulls` adding nothing to plans whose every
+ * path in `files` the low paths cover, as the land gate judges it, and that the row's pattern names one path of.
+ */
+export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<number, ChangedFile[] | null>): LowRow[] {
+	const low = lowPaths(file);
+	const covered = pulls.flatMap((pull) => {
+		const changed = pull.state === "merged" ? files.get(pull.number) : null;
+		// One adding to plans never lands on its tier alone, as the land gate judges it.
+		const by = changed && !addsPlans(changed) ? lowCovering(low, heldHigh(file), changedPaths(changed)) : null;
+		return by === null ? [] : [{ pull, patterns: by.map((each) => each.pattern) }];
+	});
+	return [...new Set(low.map((each) => each.pattern))].map((pattern) => {
+		const rows = covered.filter((each) => each.patterns.includes(pattern)).map((each) => each.pull);
 		return {
-			class: name,
-			pulls: rows.length,
-			low: rows.filter((each) => each.risk!.tier === "low").length,
-			merged: rows.filter((each) => each.state === "merged").length,
+			pattern,
+			merged: rows.length,
+			low: rows.filter((each) => each.risk?.tier === "low").length,
 			culprits: rows.filter((each) => each.fixedBy.length > 0).length,
 			person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
 		};
@@ -1807,6 +1873,12 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
+	const risk = await defaultRisk(client, repository);
+	const files = await changedFiles(
+		client,
+		repository,
+		rows.filter((row) => row.state === "merged").map((row) => row.number),
+	);
 	const breakages = named(
 		await fixBreakages({
 			client,
@@ -1840,7 +1912,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			unreadFixes,
 		),
 		tiers: tierRows(rows),
-		classes: classRows(rows),
+		low: lowRows(rows, risk, files),
+		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
 		splits: [],
 		decisions,
@@ -1964,10 +2037,7 @@ export function usageLines(report: Usage): string[] {
 			"",
 			`#${row.number} ${row.size ?? "-"} ${row.risk?.tier ?? "-"} ${state}: ${row.title} (${row.branch})`,
 		);
-		if (row.risk)
-			lines.push(
-				`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk)}${row.risk.class === null ? "" : `; class ${row.risk.class}`}`,
-			);
+		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk)}`);
 		for (const i of row.implementers) {
 			const notes = [
 				i.size,
@@ -2091,17 +2161,20 @@ export function usageLines(report: Usage): string[] {
 				]),
 			),
 		);
-	if (report.classes.length)
+	if (report.low.length)
 		lines.push(
 			"",
-			"By automatic class:",
+			"By low path, over merged PRs it covers:",
 			...table(
-				report.classes.map((c) => [
+				report.low.map((l) => [
 					" ",
-					c.class,
-					`${c.pulls} PRs, ${c.low} low, ${c.merged} merged, ${c.culprits} later fixed; waited on a person ${duration(c.person)}`,
+					l.pattern,
+					`${l.merged} merged, ${l.low} low, ${l.culprits} later fixed; waited on a person ${duration(l.person)}`,
 				]),
 			),
+			...(report.unreadPaths.length
+				? [`  paths cut short, counted under none: ${report.unreadPaths.map((n) => `#${n}`).join(", ")}`]
+				: []),
 		);
 	if (report.online.length)
 		lines.push(

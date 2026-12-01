@@ -16,6 +16,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan`), amended 2026-11-29 after droppin
 - ✅ Milestone `m0`: multi-second production page loads slow every daily triage and merge session today.
 
 This epic's own work, once every child lands: measure `/`, `/inbox`, `/factory`, and `/queue` on production (desktop and phone) using the `Server-Timing` header, compare against the production baseline, and record the before/after numbers in the finishing PR.
+That measurement also stands as the after numbers for [quick-wins](https://github.com/kixel-ai/quest/pull/1081), whose PR recorded only the baseline (decided 2026-11-30, maintainer, `/quest-run`: ✅ fold them in here; rejected: a follow-up quest measuring right after it deploys, measuring on a preview with no signed-in production data).
 
 ## Related
 

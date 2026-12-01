@@ -1,12 +1,12 @@
 import {
+	ARMS,
+	type BreakageRecord,
+	breakageKey,
+	parseBreakage,
 	parseRouting,
 	ROLES,
 	type Role,
 	type Routing,
-	SIZES,
-	type Size,
-	TIERS,
-	type Tier,
 } from "@kixel-ai/quest-core/core";
 
 // What `quest` sends Kixel Quest: each agent session's record and each breakage, strictly parsed so the store never
@@ -49,109 +49,16 @@ function parser(what: string) {
 	return { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull, repository };
 }
 
-// A breakage: what a merged PR broke. It comes from a later PR naming the culprit under `## Caused by`, or from an
-// incident a deploy or alert reports. Reverts and red default-branch runs are left to the store, which reads them from
-// the forge itself.
-
-/** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */
-export const FINDERS = ["check", "reviewer", "queue", "canary", "person", "customer"] as const;
-export type Finder = (typeof FINDERS)[number];
-
-/** One writer or reviewer seat as the culprit's PR body records it. */
-export interface Seat {
-	harness: string;
-	model: string;
-	effort: string;
-}
-
-/** The PR that caused a breakage, with what its body records of how it was made and checked. */
-export interface Culprit {
-	number: number;
-	/** When it merged, ISO 8601 UTC; null when it never did, as a closed PR whose commits landed elsewhere. */
-	merged: string | null;
-	/** Its risk tier, from its `## Review` record; null when it records none or one this version cannot read. */
-	tier: Tier | null;
-	/** Its size, from its `## Models` record. */
-	size: Size | null;
-	/** The writers its `Implementer:` lines name. */
-	writers: Seat[];
-	/** The local reviewers its `## Review` record names, the guardrail it passed. */
-	reviewers: Seat[];
-}
-
-/**
- * One breakage. One naming an incident is keyed by its repository and that ID, else by its repository, culprit, and
- * fix, so a resend replaces it. An open incident closes when it is reported again with its culprit, or when a merged
- * fix's `## Caused by` names it: the fix's record, holding culprit, fix, and incident, then replaces it. A store
- * replacing an incident keeps its earlier `at`, and its finder when the fix names none, since the fix opened later.
- */
-export interface BreakageRecord {
-	/** The culprit's repository as lowercase `owner/repo`. */
-	repository: string;
-	/** Null only for an incident whose culprit is not known yet. */
-	culprit: Culprit | null;
-	/** The PR naming the culprit under `## Caused by`, or null for an incident a fix has not closed. */
-	fix: number | null;
-	/** The ID its reporter gave an incident, such as the alert's URL, or null for a fix naming no incident. */
-	incident: string | null;
-	/** Null when the fix's `## Caused by` line does not say. */
-	found: Finder | null;
-	/** When it was found, ISO 8601 UTC: the incident's report, else the fix PR's opening. */
-	at: string;
-}
-
-const breakage = parser("breakage record");
-
-const seat = (value: unknown): Seat => {
-	if (!breakage.isObject(value)) return breakage.fail("a seat");
-	breakage.exact(value, ["harness", "model", "effort"], "a seat");
-	return {
-		harness: breakage.text(value.harness, "a seat's harness"),
-		model: breakage.text(value.model, "a seat's model"),
-		effort: breakage.text(value.effort, "a seat's effort"),
-	};
-};
-
-const seats = (value: unknown, what: string): Seat[] => (Array.isArray(value) ? value.map(seat) : breakage.fail(what));
-
-function culprit(value: unknown): Culprit {
-	const { fail, isObject, instant, oneOf, exact, pull } = breakage;
-	if (!isObject(value)) return fail("the culprit");
-	exact(value, ["number", "merged", "tier", "size", "writers", "reviewers"], "the culprit");
-	return {
-		number: pull(value.number, "the culprit's number"),
-		merged: value.merged === null ? null : instant(value.merged, "the culprit's merge"),
-		tier: value.tier === null ? null : oneOf(value.tier, TIERS, "the culprit's tier"),
-		size: value.size === null ? null : oneOf(value.size, SIZES, "the culprit's size"),
-		writers: seats(value.writers, "the culprit's writers"),
-		reviewers: seats(value.reviewers, "the culprit's reviewers"),
-	};
-}
-
-/** `value` as a breakage, failing on any missing, extra, or ill-typed field, or one naming neither fix nor incident. */
-function parseBreakage(value: unknown): BreakageRecord {
-	const { fail, isObject, maybe, instant, oneOf, exact, pull, repository } = breakage;
-	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "culprit", "fix", "incident", "found", "at"], "the breakage");
-	const incident = maybe(value.incident, "the incident");
-	if (incident !== null && /[\r\n]/.test(incident)) fail("the incident spans lines");
-	const record: BreakageRecord = {
-		repository: repository(value.repository, "repository"),
-		culprit: value.culprit === null ? null : culprit(value.culprit),
-		fix: value.fix === null ? null : pull(value.fix, "the fix"),
-		incident,
-		found: value.found === null ? null : oneOf(value.found, FINDERS, "how it was found"),
-		at: instant(value.at, "when it was found"),
-	};
-	if (record.fix === null && record.incident === null) fail("it names neither a fix nor an incident");
-	if (record.fix !== null && record.culprit === null) fail("a fix names no culprit");
-	if (record.fix !== null && record.fix === record.culprit?.number) fail("a PR fixes itself");
-	return record;
-}
-
-/** The identity a store replaces a breakage by. */
-const breakageKey = (b: BreakageRecord): string =>
-	JSON.stringify(b.incident === null ? [b.repository, b.culprit?.number, b.fix] : [b.repository, b.incident]);
+// A breakage, as `quest` and the index's own reads of merged PRs send it: the shape and parser are Quest's.
+export {
+	type BreakageRecord,
+	breakageKey,
+	type Culprit,
+	FINDERS,
+	type Finder,
+	parseBreakage,
+	type Seat,
+} from "@kixel-ai/quest-core/core";
 
 // What a session record keeps of a command it ran: each program's name and, where it takes one, its subcommand, such
 // as `cd; cargo build; tail`. The sender keeps arguments on the host, since a command line can carry a secret, and
@@ -352,10 +259,30 @@ export interface RecordUpload {
 
 const record = parser("session record");
 
+/**
+ * Where an upload is read from: `sent` by its sender now, or `stored` in the posts log, which keeps what older Workers
+ * accepted.
+ */
+export type From = "sent" | "stored";
+
+/**
+ * A routing as the posts log holds it. Workers before cohorts were sent kept routings without `cohort`, so one lacking
+ * it reads as null with its arm kept, and the history they kept stays readable; a sent upload still needs it.
+ */
+function storedRouting(value: unknown): Routing {
+	if (!record.isObject(value) || "cohort" in value) return parseRouting(value);
+	const { arm, ...rest } = value;
+	return {
+		...parseRouting({ ...rest, arm: null, cohort: null }),
+		arm: arm === null ? null : record.oneOf(arm, ARMS, "the routing's arm"),
+	};
+}
+
 /** `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part. */
-function parseRecord(value: unknown): SessionRecord {
+function parseRecord(value: unknown, from: From): SessionRecord {
 	const { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull } = record;
 	if (!isObject(value)) return fail("not an object");
+	const routing = from === "stored" ? storedRouting : parseRouting;
 	const keys = [
 		"harness",
 		"session",
@@ -431,7 +358,7 @@ function parseRecord(value: unknown): SessionRecord {
 		gated: gated?.map(parseGated) ?? null,
 		shell: shell?.map(parseGroup) ?? null,
 		...(value.tools === undefined ? {} : { tools: parseTools(value.tools) }),
-		...(value.routing === undefined ? {} : { routing: value.routing === null ? null : parseRouting(value.routing) }),
+		...(value.routing === undefined ? {} : { routing: value.routing === null ? null : routing(value.routing) }),
 	};
 	const calls = parsed.shell?.flatMap((g) => g.calls) ?? [];
 	if (calls.some((c) => c.exit === undefined) && calls.some((c) => c.exit !== undefined))
@@ -519,10 +446,10 @@ function parseTools(value: unknown): ToolRequests[] {
 }
 
 /**
- * An upload's body, failing whole on any malformed record, one naming no session, or a session or breakage sent
- * twice.
+ * An upload's body as read `from` its sender or the posts log, failing whole on any malformed record, one naming no
+ * session, or a session or breakage sent twice.
  */
-export function parseUpload(value: unknown): RecordUpload {
+export function parseUpload(value: unknown, from: From): RecordUpload {
 	const { fail, isObject, exact } = record;
 	if (!isObject(value)) return fail("the upload is not an object");
 	exact(value, ["records", "breakages"], "the upload");
@@ -530,7 +457,7 @@ export function parseUpload(value: unknown): RecordUpload {
 	if (!Array.isArray(value.breakages)) return fail("the upload has no breakage list");
 	const breakages = value.breakages.map(parseBreakage);
 	if (new Set(breakages.map(breakageKey)).size !== breakages.length) fail("the upload holds a breakage twice");
-	const records = value.records.map(parseRecord);
+	const records = value.records.map((r) => parseRecord(r, from));
 	if (records.some((r) => r.session === null)) fail("an uploaded record names no session");
 	const ids = new Set(records.map((r) => `${r.harness}\0${r.session}`));
 	if (ids.size !== records.length) fail("the upload holds a session twice");

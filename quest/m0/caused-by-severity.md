@@ -16,7 +16,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan` of the agent audit's follow-ups), 
 
 Agent's choices:
 
-- Extend `culprits()` in `packages/cli/src/breakage.ts`, which [sessions](/quest/m0/telemetry/sessions.md) also changes to keep a reviewer's name; whichever lands second rebases onto the other's regex.
+- Extend `culprits()` in `packages/cli/src/breakage.ts`, which keeps a reviewer's name since [kixel-ai/quest#1083](https://github.com/kixel-ai/quest/pull/1083).
 - Kixel Quest's refusal waits on this wording, as its finder refusal waits on sessions' wording; the PR adds that as a follow-up for the Worker.
 
 - Read the culprit's risk tier from its posted review runs, since a PR reviewed after [kixel-ai/quest#931](https://github.com/kixel-ai/quest/pull/931) has no body record and `culpritOf()` gives it a null tier today.

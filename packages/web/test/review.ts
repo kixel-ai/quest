@@ -18,7 +18,7 @@ export async function attest(
 	// A millisecond after the last, so a later post outranks an earlier one.
 	if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + 1);
 	const token = await issue(githubId, `host-${Math.random()}`, Date.now());
-	// A post reads its sender's access afresh, which a test of access staleness would not have had from signing in.
+	// A post reads its sender's access again once it is stale, which a test of access staleness would not have had from signing in.
 	const access = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
 		.bind(githubId)
 		.first<number | null>("members_at");

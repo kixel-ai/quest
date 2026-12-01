@@ -723,6 +723,74 @@ test("a review, a failing check, a pick, a queue entry, and a drop each change t
 	expect(await settle()).toBe(false);
 });
 
+test("a governing review its repository derives only after the read its post marked has its PR read again", async () => {
+	await installed();
+	const [, review] = changes();
+	// Its repository's own replay of the post fails, as when its storage is down; D1's still derives it.
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await review?.change();
+	// The read the post marked runs without the review.
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject({ reviewRecord: null });
+	await index().prepare("DROP TRIGGER failing").run();
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject(review?.facts ?? {});
+});
+
+test("a governing review its repository owes when a deploy changes the derivation still has its PR read again", async () => {
+	await installed();
+	const [, review] = changes();
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await review?.change();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject({ reviewRecord: null });
+	await index().prepare("DROP TRIGGER failing").run();
+	// An older derivation, so the replay below also rebuilds the views, which must not derive the review unmarked.
+	await runInDurableObject(object(), (_, state) => state.storage.put("raw:derived", true));
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject(review?.facts ?? {});
+});
+
+test("a replayed governing review naming no pull request's number clears its mark once read", async () => {
+	await installed();
+	const head = (5).toString(16).padStart(40, "a");
+	await new Browser().signIn(github, "alice");
+	const repo = github.repos.get(REPO);
+	if (!repo) throw new Error("no fake repository");
+	github.commits.set(head, { files: new Map(repo.files), parents: [repo.commit], message: "change" });
+	github.setPull(REPO, {
+		number: 5,
+		sha: head,
+		body: `Done.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n${github.riskFileLine(REPO)}`,
+	});
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await attest(github, REPO, 5);
+	// The number turns out to be an issue's. With issues disabled, only the mark being a post's tells the 404 apart from a
+	// lagging replica, so the upload's own mark clears with no issues read.
+	repo.pulls.delete(5);
+	github.issues.set(`${REPO}/5`, { title: "A bug", body: "", state: "OPEN" });
+	github.refuse = (_, path) =>
+		path === issuePath(5) ? { status: 410, message: "Issues are disabled for this repo" } : null;
+	github.log.length = 0;
+	expect(await settle()).toBe(true);
+	expect(await marked()).toEqual([]);
+	expect(await readError()).toBeNull();
+	expect(github.log.filter((r) => r.path.includes("/issues/"))).toEqual([]);
+	await index().prepare("DROP TRIGGER failing").run();
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await marked()).toEqual([]);
+	expect(await readError()).toBeNull();
+});
+
 test("a burst of deliveries is read once it ends, and one of only CI progress once a longer wait ends", async () => {
 	await installed();
 	const alarm = async () =>
@@ -1131,14 +1199,6 @@ test("an installation the webhook never announced is found and dropped by the sw
 	for (const table of ["installations", "repositories", "quests", "pulls"]) expect(await rows(table)).toBe(0);
 });
 
-test("a refresh from an older Worker leaves the retired installation in place", async () => {
-	await env.DB.prepare("INSERT INTO installations (id, account, updated_at) VALUES (0, '', 0)").run();
-	const requests = github.log.length;
-	expect(await repos.installation(env, 0).refresh(0, Date.now())).toBe(false);
-	expect(await env.DB.prepare("SELECT id FROM installations WHERE id = 0").first("id")).toBe(0);
-	expect(github.log).toHaveLength(requests);
-});
-
 const STRANGER = 900;
 const stranger = { id: INSTALLATION + 1, account: { login: "stranger" } };
 
@@ -1325,17 +1385,35 @@ test("the repositories page lists what is indexed and sends adding to GitHub", a
 	).run();
 	const alice = new Browser();
 	expect((await alice.signIn(github, "alice")).headers.get("Location")).toBe("/");
+	// The Cache API is off in tests, so one that holds what it is given stands in for the data center's, and says when.
+	const kept = new Map<string, string>();
+	let stored = Promise.withResolvers<void>();
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: async (key: string, res: Response) => {
+			kept.set(key, await res.text());
+			stored.resolve();
+		},
+	} as unknown as Cache);
+	// The page answers without waiting on GitHub, which it asks for the install link after answering.
 	const page = await alice.page("/repos");
 	expect(page).toContain("moq-dev/example");
-	expect(page).toContain("https://github.com/apps/kixel-quest/installations/new");
-	// Renamed on GitHub after it was stored: the link follows GitHub, not the creation-time slug.
+	expect(page).toContain("GitHub has yet to answer with the App&#39;s install link");
+	await stored.promise;
+	stored = Promise.withResolvers<void>();
+	expect(await alice.page("/repos")).toContain("https://github.com/apps/kixel-quest/installations/new");
+	await stored.promise;
+	// Renamed on GitHub after it was stored: the link follows GitHub, not the creation-time slug, from the next load.
 	github.slug = "kixel-renamed";
+	stored = Promise.withResolvers<void>();
+	await alice.page("/repos");
+	await stored.promise;
 	expect(await alice.page("/repos")).toContain("https://github.com/apps/kixel-renamed/installations/new");
-	// GitHub failing only costs the link.
+	// GitHub failing only costs a newer link.
 	github.lose = (_, path) => path === "/app";
 	const down = await alice.page("/repos");
 	expect(down).toContain("moq-dev/example");
-	expect(down).not.toContain("/installations/new");
+	expect(down).toContain("https://github.com/apps/kixel-renamed/installations/new");
 });
 
 test("a late suspend delivery cannot drop an installation GitHub says is active", async () => {
@@ -1630,6 +1708,19 @@ test("a pull request both a post and a webhook marked is read again on a 404", a
 		expect(await marked()).toEqual([]);
 		expect((await pulls()).map((p) => p.number)).toContain(number);
 	}
+});
+
+test("a post's mark of a pull request with an open row is read again on a 404", async () => {
+	await installed();
+	expect((await pulls()).map((p) => p.number)).toContain(1);
+	lagging(pullPath(1));
+	await object().changed({ pulls: [1], posted: true });
+	await settle();
+	expect(await marked()).toEqual([1]);
+	expect(await readError()).toMatch(/404/);
+	github.refuse = null;
+	await settle();
+	expect(await marked()).toEqual([]);
 });
 
 test("a webhook's mark made while a post's mark of the same number is read is read again", async () => {

@@ -435,8 +435,8 @@ test("a `quest login` code approved by someone who left every account issues no 
 	expect(device).not.toBeNull();
 	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
-	const body = JSON.stringify({ device_code: device?.device_code });
-	const collected = await login.collect(env, body, NOW + 1);
+	const body = JSON.stringify({ device_code: device?.device_code, deadline: NOW + 20_000 });
+	const collected = await login.collect(env, body);
 	expect(collected.status).toBe(400);
 });
 
@@ -445,8 +445,8 @@ test("a `quest login` code collected after its approver lapsed keeps the host's 
 	const device = await login.start(env, JSON.stringify({ label: "host", transcripts: true }), ORIGIN, NOW);
 	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
-	const body = JSON.stringify({ device_code: device?.device_code });
-	expect((await login.collect(env, body, NOW + 1)).status).toBe(400);
+	const body = JSON.stringify({ device_code: device?.device_code, deadline: NOW + 20_000 });
+	expect((await login.collect(env, body)).status).toBe(400);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
 	// Nor is their agreement to share transcripts taken from a code that issued nothing.
 	expect(
@@ -461,7 +461,7 @@ test("a `quest login` code collected after its approver lapsed keeps the host's 
 		.bind(IDS.member, MOQ_DEV, NOW)
 		.run();
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
-	const again = await login.collect(env, body, NOW + 2);
+	const again = await login.collect(env, body);
 	expect(again).toEqual({ status: 200, body: expect.anything() });
 });
 
@@ -543,6 +543,32 @@ test("a transcript read for someone else, or a run posted by a writer, needs a m
 	);
 	await expect(read).rejects.toBeInstanceOf(auth.Unknown);
 	github.installationsDown = false;
+});
+
+test("a transcript asked for during one account's outage is answered alike whether or not its session exists", async () => {
+	await env.DB.prepare(
+		"INSERT INTO session_owners (harness, session, sender, repository_id) VALUES ('claude', 'real', ?, ?)",
+	)
+		.bind(IDS.owner, OPEN)
+		.run();
+	github.memberships.set("kixel-ai/member", "down");
+	vi.setSystemTime(NOW + 2 * 60_000);
+	const asks = (session: string) =>
+		transcripts.read(env, { authorization: `Bearer ${token("member")}`, harness: "claude", session }, Date.now());
+	// The session sits in the healthy organization, which would settle it alone, yet each is as unknown as the other.
+	await expect(asks("real")).rejects.toBeInstanceOf(auth.Unknown);
+	await expect(asks("missing")).rejects.toBeInstanceOf(auth.Unknown);
+	// An owner of the healthy account is not held up by the other's outage, and is answered alike too.
+	github.memberships.set("kixel-ai/owner", "down");
+	vi.setSystemTime(NOW + 4 * 60_000);
+	const owns = (session: string) =>
+		transcripts.read(env, { authorization: `Bearer ${token("owner")}`, harness: "claude", session }, Date.now());
+	expect(await owns("real")).toMatchObject({ status: 404 });
+	expect(await owns("missing")).toMatchObject({ status: 404 });
+	github.memberships.delete("kixel-ai/member");
+	vi.setSystemTime(NOW + 6 * 60_000);
+	expect(await asks("real")).toMatchObject({ status: 404 });
+	expect(await asks("missing")).toMatchObject({ status: 404 });
 });
 
 test("a person's membership is each allowed account's, with owners as admins", async () => {

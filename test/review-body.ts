@@ -61,7 +61,6 @@ export function reviewRecord({
 		`- Risk: ${risk.tier}, ${code(risk.reason)}`,
 		...(risk.overridden ? [`- Overridden: from ${risk.overridden} by the maintainer`] : []),
 		`- Classified: ${risk.classified.tier} by ${classifiedBy(risk.classified)}`,
-		...(risk.classified.class === null ? [] : [`- Class: \`${risk.classified.class}\``]),
 		// By 12 characters, since `quest status` reads the section's last full SHA as the reviewed head.
 		`- Risk file: ${riskFileId(risk.classified.riskFile)}`,
 		...(rounds.length === 0 ? [`- Local review: none, since the head is low risk`] : []),

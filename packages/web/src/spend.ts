@@ -33,7 +33,9 @@ export type Caller =
 	/** Listing an installation's repositories. */
 	| "installation"
 	/** Reading a person's membership in an allowed account. */
-	| "members";
+	| "members"
+	/** Reading the tag rulesets a Nix cache push's tag needs, admitted only above the reserve. */
+	| "nix";
 
 /** A person's forge read or review permission check, charged to their GitHub id. */
 export interface Asker {
@@ -142,7 +144,8 @@ export async function charged<T>(
 			: "storage" in caller
 				? { caller: "webhook", asker: null, webhook: { ...caller } }
 				: { caller: "forge", ...caller }),
-		background: caller === "backfill",
+		// A Nix push's ruleset reads come from any tag run, so they spend only above what the reserve keeps.
+		background: caller === "backfill" || caller === "nix",
 		members: caller === "members" || (typeof caller === "object" && "members" in caller && caller.members === true),
 		windows: new Map(),
 		pending: new Set(),
@@ -298,6 +301,7 @@ const SHAPES = [
 	"/branches/*/protection",
 	"/branches/*",
 	"/rules/branches/*",
+	"/rulesets",
 	"/rulesets/:x",
 	"/git/commits",
 	"/git/commits/:x",
@@ -809,7 +813,7 @@ export interface Spend {
 export async function spent(env: Env, now: number): Promise<Spend[]> {
 	const since = Math.floor((now - DAY) / 1000);
 	const [installations, windowRows, callerRows] = await Promise.all([
-		env.DB.prepare(`SELECT id, account FROM installations WHERE id > 0 ORDER BY account COLLATE NOCASE`)
+		env.DB.prepare(`SELECT id, account FROM installations ORDER BY account COLLATE NOCASE`)
 			.all<{ id: number; account: string }>()
 			.then((r) => r.results),
 		env.DB.prepare(
@@ -858,7 +862,7 @@ interface WindowRow {
 
 /** The points of installations' limits each person's `/forge` reads spent this clock hour and over the last day. */
 export async function asked(env: Env): Promise<{ login: string; hour: number; day: number }[]> {
-	const installations = await env.DB.prepare(`SELECT id FROM installations WHERE id > 0`).all<{
+	const installations = await env.DB.prepare(`SELECT id FROM installations`).all<{
 		id: number;
 	}>();
 	const gates = installations.results.map(({ id }) => env.INSTALLATION.get(env.INSTALLATION.idFromName(String(id))));
