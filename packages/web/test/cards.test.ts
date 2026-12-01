@@ -2129,7 +2129,7 @@ describe("posted review rounds", () => {
 		});
 		expect(response.status).toBe(503);
 		expect(response.headers.get("Retry-After")).toBeTruthy();
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 		legacy.mockRestore();
 		await review(runs);
 		expect(await cards()).toEqual({ 1: head });
@@ -2151,7 +2151,7 @@ describe("posted review rounds", () => {
 		expect(response.status).toBe(503);
 		expect(response.headers.get("Retry-After")).toBeTruthy();
 		expect(github.listings.get("alice")).toBe(listings);
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 		refresh.mockRestore();
 		await review(runs);
 		expect(await cards()).toEqual({ 1: head });
@@ -2226,7 +2226,7 @@ describe("posted review rounds", () => {
 			expect(response.status).toBe(503);
 			expect(Number(response.headers.get("Retry-After"))).toBe((hour + 1) * 3600 - Math.floor(now / 1000));
 			expect(github.listings.get("alice")).toBe(listings);
-			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+			expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 			expect(await auth.reread(env, 1, now - 1, now)).toBe(true);
 			expect(github.listings.get("alice")).toBe((listings ?? 0) + 1);
 		},
@@ -2336,7 +2336,7 @@ describe("posted review rounds", () => {
 		await records.derived(env, [REPO]);
 		await deliver("pull_request", { action: "synchronize", pull_request: { number: 1 } });
 		await settle();
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(1);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(1);
 		expect(await cards()).toEqual({});
 
 		vi.setSystemTime(Date.now() + 60_000);
@@ -2368,7 +2368,7 @@ describe("posted review rounds", () => {
 			});
 			expect(unavailable.status).toBe(503);
 			expect(unavailable.headers.get("Retry-After")).toBeTruthy();
-			expect(await postedRuns(index(), REPO, 1)).toHaveLength(0);
+			expect(await postedRuns(index(), REPO, [1])).toHaveLength(0);
 			expect(await env.DB.prepare("SELECT login FROM people WHERE github_id = 1").first("login")).toBe("alice");
 			await review(runs);
 			expect(await cards()).toEqual({ 1: head });
@@ -2391,7 +2391,7 @@ describe("posted review rounds", () => {
 			rounds: [seat({ round: 2, findings: [finding] })],
 		});
 		await review([run]);
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(2);
 		expect(await cards()).toEqual({ 1: head });
 
 		repo().writers = new Set(["alice"]);
@@ -2406,7 +2406,7 @@ describe("posted review rounds", () => {
 		});
 		expect(unavailable.status).toBe(503);
 		expect(unavailable.headers.get("Retry-After")).toBeTruthy();
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(2);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(2);
 		github.down = null;
 		await review([retry]);
 		expect(await cards()).toEqual({});
@@ -2421,7 +2421,7 @@ describe("posted review rounds", () => {
 		replacement.writers = new Set(["alice"]);
 		github.installations.get(INSTALLATION)?.repositories.add(replacement.id);
 		await review([posted(head, base)]);
-		expect(await postedRuns(index(), REPO, 1)).toHaveLength(1);
+		expect(await postedRuns(index(), REPO, [1])).toHaveLength(1);
 		expect(await cards()).toEqual({});
 	});
 
@@ -2939,7 +2939,7 @@ describe("posted review rounds", () => {
 		const head = await open(1, undefined, { body: () => plain(), attested: false });
 		const run = posted(head, base, { reason: "x".repeat(1_020_000) });
 		await review([run]);
-		expect(await postedRuns(fanout.index(env, REPO), REPO, 1)).toEqual(
+		expect(await postedRuns(fanout.index(env, REPO), REPO, [1])).toEqual(
 			parseReviews({ runs: [run], outcomes: [] }).runs,
 		);
 	});
@@ -3000,7 +3000,7 @@ describe("posted review rounds", () => {
 		vi.setSystemTime(Date.now() + 60_000);
 		const accepted = { ...older, outcome: "findings accepted" };
 		await review([accepted]);
-		const read = () => postedRuns(fanout.index(env, REPO), REPO, 1);
+		const read = () => postedRuns(fanout.index(env, REPO), REPO, [1]);
 		const parsed = (runs: Record<string, unknown>[]) =>
 			runs.flatMap((run) => parseReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
 		expect(await read()).toEqual(parsed([older, calibrated, accepted]));
@@ -3082,7 +3082,7 @@ describe("posted review rounds", () => {
 		await rebuild();
 		expect(await read()).toEqual(runs);
 		await viewsOf(REPO).prepare("UPDATE review_records SET run = NULL WHERE outcome = 'passed'").run();
-		await expect(read()).rejects.toThrow("#1's runs not yet kept whole by a rebuild of the posts log: 1");
+		await expect(read()).rejects.toThrow("runs not yet kept whole by a rebuild of the posts log, on #1");
 		await rebuild();
 		expect(await read()).toEqual(runs);
 	});

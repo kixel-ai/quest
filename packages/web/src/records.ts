@@ -380,7 +380,7 @@ function owners(env: Env, entry: raw.Entry, shadow: string): D1PreparedStatement
 function sessionLocations(entry: raw.Entry): { sender: number; parts: string[] } {
 	const { sender, repositories } = entry.context as UploadContext;
 	const ids = new Map(Object.entries(repositories));
-	const rows = parseUpload(JSON.parse(entry.body as string)).records.map((r) => ({
+	const rows = parseUpload(JSON.parse(entry.body as string), "stored").records.map((r) => ({
 		harness: r.harness,
 		session: r.session,
 		repository: ids.get(r.repository),
@@ -423,7 +423,7 @@ export function posted(repositoryId: number, db: D1Database): raw.Stream {
 			}
 			if (entry.kind !== UPLOAD) throw new Error(`the posts log holds no ${entry.kind}`);
 			const { sender, host, repositories, maintains } = entry.context as UploadContext;
-			const upload = parseUpload(JSON.parse(entry.body as string));
+			const upload = parseUpload(JSON.parse(entry.body as string), "stored");
 			const ids = new Map(Object.entries(repositories));
 			const here = (r: { repository: string }) => ids.get(r.repository) === repositoryId;
 			// One naming only other repositories changes nothing a page here shows, unless a session it sends again
@@ -529,7 +529,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const sender = token.githubId;
 	let upload: RecordUpload;
 	try {
-		upload = parseUpload(JSON.parse(body));
+		upload = parseUpload(JSON.parse(body), "sent");
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}

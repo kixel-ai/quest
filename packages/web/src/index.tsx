@@ -299,7 +299,8 @@ app.post(
 	async (c) => {
 		const call = c.req.param("call");
 		c.header("Cache-Control", "no-store");
-		if (call !== "writers" && !reads.isRead(call)) return c.json({ error: `Not a call served here: ${call}.` }, 404);
+		if (call !== "writers" && call !== "reviews" && !reads.isRead(call))
+			return c.json({ error: `Not a call served here: ${call}.` }, 404);
 		const now = Date.now();
 		const rawBody = await c.req.text();
 		const authorization = c.req.header("Authorization");
@@ -307,6 +308,7 @@ app.post(
 		const asker = await records.bearer(c.env, authorization, now);
 		let outcome: reads.Outcome;
 		if (call === "writers") outcome = await reads.writers(c.env, asker, rawBody, now);
+		else if (call === "reviews") outcome = await reads.reviews(c.env, asker, rawBody);
 		else {
 			outcome = await reads.read(c.env, asker, call, rawBody, now);
 		}

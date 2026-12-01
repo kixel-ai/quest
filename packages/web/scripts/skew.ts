@@ -80,6 +80,7 @@ async function typecheck(
 const GENERATED = {
 	"src/ui/assets.gen.ts": "export const ASSETS: { css: string; js: string } = { css: '', js: '' };\n",
 	"src/reread.gen.ts": "export const SCHEMA: string = '';\n",
+	"src/rederive.gen.ts": "export const DERIVATION: string = '';\n",
 	// Wrangler runs the tree's custom build before it generates types, and an old tree's build would bundle again.
 	"scripts/assets.ts": "",
 };

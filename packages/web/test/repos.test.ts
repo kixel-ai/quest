@@ -740,6 +740,23 @@ test("a governing review its repository derives only after the read its post mar
 	expect(await status(1)).toMatchObject(review?.facts ?? {});
 });
 
+test("a governing review its repository owes when a deploy changes the derivation still has its PR read again", async () => {
+	await installed();
+	const [, review] = changes();
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await review?.change();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject({ reviewRecord: null });
+	await index().prepare("DROP TRIGGER failing").run();
+	// An older derivation, so the replay below also rebuilds the views, which must not derive the review unmarked.
+	await runInDurableObject(object(), (_, state) => state.storage.put("raw:derived", true));
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject(review?.facts ?? {});
+});
+
 test("a replayed governing review naming no pull request's number clears its mark once read", async () => {
 	await installed();
 	const head = (5).toString(16).padStart(40, "a");
