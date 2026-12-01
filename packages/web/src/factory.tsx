@@ -366,14 +366,20 @@ interface Facts {
 }
 
 /** One period's facts, of one repository when `repository` names its id. */
-async function facts(env: Env, person: number, period: Period, repository: number | null): Promise<Facts> {
+async function facts(
+	env: Env,
+	person: number,
+	period: Period,
+	repository: number | null,
+	published: boolean,
+): Promise<Facts> {
 	const only = repository === null ? {} : { repository };
 	const [repositories, pulls, lifetime, reviewing, closed, broke, work] = await Promise.all([
 		rollup(env, person, "repository", { ...period, ...only }),
 		rollup(env, person, "pull", { ...period, ...only }),
 		rollup(env, person, "pull", { closed: period, ...only }),
 		rollup(env, person, "pull", { closed: period, role: "reviewing", ...only }),
-		closedPulls(env, person, { since: period.since, until: period.until, repository }),
+		closedPulls(env, person, { since: period.since, until: period.until, repository, published }),
 		breakages(env, person, { ...period, ...only }),
 		fanout
 			.repositories(env, person, Access.read, repository)
@@ -616,9 +622,11 @@ interface Read {
 	open: Map<string, string>;
 	/** Each repository in scope, and the spans its index read each source over. */
 	coverage: { repositoryId: number; spans: coverage.Span[] }[];
+	/** Every repository the person could read, in scope or not, which decides the breakages of other repositories' fixes. */
+	readable: number[];
 }
 
-/** Whether the person can still read every repository in the report. */
+/** Whether the person can still read every repository in the report, and every one its breakages relied on. */
 async function stillReadable(env: Env, person: number, read: Read): Promise<boolean> {
 	const { results } = await env.DB.prepare(
 		`SELECT r.id, r.owner || '/' || r.name AS name FROM repositories r WHERE ${VISIBLE}`,
@@ -633,37 +641,52 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 			[...f.repositories, ...f.pulls].every((t) => t.key === null || names.has(repository(t.key))) &&
 			[...f.lifetime.keys(), ...f.reviewing.keys()].every((key) => key === "" || names.has(repository(key))) &&
 			f.closed.every((p) => ids.has(p.repositoryId)) &&
-			f.broke.every((b) =>
-				[b.repository, b.fixRepository, b.replacesRepository].every((n) => n === null || names.has(n)),
-			) &&
+			f.broke.every((b) => names.has(b.repository)) &&
 			f.online.every((w) => ids.has(w.repositoryId)) &&
 			read.lists.every((l) => ids.has(l.repositoryId)) &&
 			read.coverage.every((c) => ids.has(c.repositoryId)) &&
+			read.readable.every((id) => ids.has(id)) &&
 			[...read.open.keys()].every((key) => ids.has(Number(key.split(" ")[0]))),
 	);
 }
 
-/** Reads what the person's report of `scope` at `now` is made of. */
-async function read(env: Env, person: number, scope: Scope, now: number): Promise<Read> {
+/**
+ * Reads what the person's report of `scope` at `now` is made of; `published`, for text posted in a repository, with its
+ * culprits flagged as {@link closedPulls} flags them there.
+ */
+async function read(env: Env, person: number, scope: Scope, now: number, published = false): Promise<Read> {
 	const only = scope.repository?.id ?? null;
 	const span = scope.days * 24 * 60 * 60 * 1000;
-	const [mine, before, { lists, returning: open }, spans] = await Promise.all([
-		facts(env, person, { since: now - span, until: now }, only),
-		facts(env, person, { since: now - 2 * span, until: now - span }, only),
+	const [mine, before, { lists, returning: open }, [spans, readable]] = await Promise.all([
+		facts(env, person, { since: now - span, until: now }, only, published),
+		facts(env, person, { since: now - 2 * span, until: now - span }, only, published),
 		listed(env, person, only),
-		fanout.repositories(env, person, Access.read, only).then((repos) =>
-			fanout.each(env, repos, async (_, repo) => ({
-				repositoryId: repo.id,
-				spans: await coverage.spans(env, repo.id),
-			})),
+		fanout.repositories(env, person, Access.read).then(
+			async (repos) =>
+				[
+					await fanout.each(env, fanout.only(repos, only), async (_, repo) => ({
+						repositoryId: repo.id,
+						spans: await coverage.spans(env, repo.id),
+					})),
+					repos.map((repo) => repo.id),
+				] as const,
 		),
 	]);
-	return { mine, before, lists, open, coverage: spans };
+	return { mine, before, lists, open, coverage: spans, readable };
 }
 
-/** Every number of the page for the person over the last `days` of its scope, each against the `days` before. */
-export async function report(env: Env, person: number, scope: Scope, now: number): Promise<Report> {
-	return build(await read(env, person, scope, now), scope, now);
+/**
+ * Every number of the page for the person over the last `days` of its scope, each against the `days` before;
+ * `published` for text posted in a repository, as a class returned to a tap posts its rates.
+ */
+export async function report(
+	env: Env,
+	person: number,
+	scope: Scope,
+	now: number,
+	{ published = false }: { published?: boolean } = {},
+): Promise<Report> {
+	return build(await read(env, person, scope, now, published), scope, now);
 }
 
 /**

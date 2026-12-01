@@ -871,13 +871,17 @@ test("a fix's line naming a culprit in another repository records it there, show
 	expect((await send(alice, { records: [], breakages: [alert] })).status).toBe(200);
 	const lines = (...items: string[]) => ["Fix.", "", "## Caused by", "", ...items, ""].join("\n");
 	const example = (n: number) => `https://github.com/moq-dev/example/pull/${n}`;
-	// A fix in the other repository, in another installation, by someone who cannot write the example repository: its
-	// line naming the alert leaves it open, and its other line is recorded under the culprit.
+	// A fix in the other repository, in another installation, by Bob, who can write the example repository.
+	await merge(4, lines(`- [moq-dev/example#3](${example(3)}) - broke it (found by check; replaces ${example(2)})`), {
+		repository: OTHER,
+		user: "bob",
+	});
+	// One by Carol, who cannot: neither line is recorded, and the alert stays open.
 	await merge(
-		4,
+		10,
 		lines(
-			`- [moq-dev/example#3](${example(3)}) - broke it (found by check; replaces ${example(2)})`,
 			`- [moq-dev/example#3](${example(3)}) - and the alert (found by canary; incident alert 1)`,
+			`- [moq-dev/example#2](${example(2)}) - blamed from outside (found by check)`,
 		),
 		{ repository: OTHER, user: "carol" },
 	);
@@ -919,6 +923,14 @@ test("a fix's line naming a culprit in another repository records it there, show
 	expect((await overview.pulse(env, BOB, later)).week).toMatchObject({ broke: 2, culprits: 1 });
 	expect((await culprits(ALICE)).find(([n]) => n === 6)).toEqual([6, true]);
 	expect((await culprits(BOB)).find(([n]) => n === 6)).toEqual([6, false]);
+	// What a class returned to a tap posts in the repository counts only what every reader there sees.
+	const published = await records.closedPulls(env, ALICE, {
+		since: NOW - 60_000,
+		until: later,
+		repository: EXAMPLE,
+		published: true,
+	});
+	expect(published.find((p) => p.number === 6)?.culprit).toBe(false);
 
 	// A rename keeps the link, as the row names the repository by id.
 	await env.DB.prepare("UPDATE repositories SET name = 'renamed' WHERE id = ?").bind(OTHER).run();
@@ -952,7 +964,22 @@ test("a fix's line naming a culprit in another repository records it there, show
 		replacesRepository: null,
 		at: Date.parse(at(-5)),
 	});
-	expect((await records.breakages(env, BOB)).some((b) => b.incident === "alert 1")).toBe(false);
+	// Bob still sees the alert reported against the example repository, its fix hidden.
+	expect((await records.breakages(env, BOB)).find((b) => b.incident === "alert 1")).toMatchObject({
+		culprit: 3,
+		fix: null,
+		fixRepository: null,
+	});
+
+	// An alert reported against the other repository, which its fix there blames on the example one, moves there.
+	const elsewhere = { ...alert, repository: "moq-dev/other", incident: "alert 2" };
+	expect((await send(alice, { records: [], breakages: [elsewhere] })).status).toBe(200);
+	await merge(11, lines(`- [moq-dev/example#3](${example(3)}) - x (found by canary; incident alert 2)`), {
+		repository: OTHER,
+	});
+	expect(
+		(await records.breakages(env, ALICE)).filter((b) => b.incident === "alert 2").map((b) => [b.repository, b.culprit]),
+	).toEqual([["moq-dev/example", 3]]);
 
 	// A host names no fix in another repository: the index reads that from the fix itself.
 	const res = await send(alice, {

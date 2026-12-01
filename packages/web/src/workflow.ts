@@ -641,11 +641,14 @@ function exits(shell: ShellGroup[] | null): SessionFacts["calls"] {
 		.sort((a, b) => a.start - b.start);
 }
 
-/** Every escaped bug of the repository that every reader of it sees: none fixed in another repository, as `FIXES`. */
+/**
+ * Every escaped bug of the repository that every reader of it sees: none fixed in another repository, as `FIXES`, but
+ * an incident, reported against this one, whatever fixed it.
+ */
 async function escaped(env: Env, repositoryId: number): Promise<Bug[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT 'reported' AS source, b.key, b.culprit, b.found, b.at FROM breakages b WHERE b.repository_id = ?1
-			AND b.fix_repository IS NULL
+			AND (b.fix_repository IS NULL OR b.incident IS NOT NULL)
 		UNION ALL SELECT 'revert', '#' || v.fix || ' #' || v.culprit, v.culprit, NULL, v.merged_at FROM (${REVERTS}) v
 			WHERE v.repository_id = ?1 AND NOT ${REPORTED_REVERT}
 		UNION ALL SELECT 'red', CAST(u.id AS TEXT), CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c

@@ -2640,11 +2640,15 @@ export class Repository extends DurableObject<Env> {
 		// The queue's landing of a head, which it may have moved to the landed commit since, as for one GitHub leaves
 		// unmerged; the landing indexed before; and, for one merged, whether its closed row was already merged, as a
 		// merged PR never reopens and one merged before the index read bodies is left as it was.
-		const [queued, marked, merged] = await this.#db.batch<{ landing: string }>([
+		// The landing's merge tap, as `forge` matches one, names who merged a queued fix.
+		const [queued, marked, merged] = await this.#db.batch<{ landing: string; tapper?: number | null }>([
 			this.#db
 				.prepare(
-					`SELECT coalesce(commit_sha, head) AS landing FROM queue_entries WHERE repository_id = ?1 AND number = ?2
-					AND base = ?3 AND state = 'landed' AND ?4 IN (head, commit_sha)`,
+					`SELECT coalesce(q.commit_sha, q.head) AS landing, (SELECT t.github_id FROM taps t
+						WHERE t.repository_id = q.repository_id AND t.number = q.number AND t.action = 'merge' AND t.head = q.head
+						AND t.picked_at = q.picked_at ORDER BY t.at DESC LIMIT 1) AS tapper
+					FROM queue_entries q WHERE q.repository_id = ?1 AND q.number = ?2
+					AND q.base = ?3 AND q.state = 'landed' AND ?4 IN (q.head, q.commit_sha)`,
 				)
 				.bind(info.id, pull.number, pull.base.ref, pull.head.sha),
 			this.#db
@@ -2669,7 +2673,9 @@ export class Repository extends DurableObject<Env> {
 				created: new Date(Date.parse(pull.created_at)).toISOString(),
 				body: pull.body ?? "",
 			};
-			const closers = [pull.user?.id, pull.merged_by?.id].filter((id): id is number => id !== undefined);
+			const closers = [pull.user?.id, pull.merged_by?.id, queued?.results[0]?.tapper].filter(
+				(id): id is number => typeof id === "number",
+			);
 			appended = await indexFix(this.env, fix, info.id, closers, Date.now());
 		}
 		await closed(this.#db, this.#reader(info, client), pull);

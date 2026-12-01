@@ -821,7 +821,10 @@ app.post("/factory/classes", person, async (c) => {
 	const days = factory.parseSpan(String(form.get("days") ?? ""));
 	if (typeof name !== "string" || typeof sha !== "string" || days === null) return c.text("Not a class.", 400);
 	const now = Date.now();
-	const row = (await factory.report(c.env, me.githubId, { days, repository: null }, now)).classes.find(
+	// Its why is posted in the repository, so its rates count only breakages every reader there sees.
+	const row = (
+		await factory.report(c.env, me.githubId, { days, repository: null }, now, { published: true })
+	).classes.find(
 		(r) => String(r.repositoryId) === repo && r.name === name && r.sha === sha && me.maintains.has(r.repositoryId),
 	);
 	if (!row) return c.text("That class changed since the page showed it, or is no longer listed. Look again.", 409);

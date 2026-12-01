@@ -202,13 +202,14 @@ const REFIXED = `(excluded.fix IS NOT NULL
 
 /**
  * Appends to the posts log, as {@link INDEX_SENDER}'s upload, the breakages merged `fix`'s `## Caused by` lines
- * record, however it merged, so a host's copy is not their only source, and returns the ids of the culprits'
- * repositories, whose objects derive it at their next replay of the posts log, as a rebuild does again. The fix is in
+ * record, however it merged, so a host's copy is not their only source, and returns the ids of the repositories it
+ * names, whose objects derive it at their next replay of the posts log, as a rebuild does again. The fix is in
  * repository `id`. A breakage lives in its culprit's repository, which must be indexed here, and {@link breakages} shows
- * one whose fix is in another repository only to who can read both. A line closing an incident of a repository in
- * another installation needs one of `closers`, the fix's author and merger, to be able to write there, or the incident
- * stays open. A line naming none of those, or one no store would take, is left out, and a replaced fix in a repository
- * not indexed here is left off its line; nothing is appended when no line is left.
+ * one whose fix is in another repository only to who can read both, but for an incident, whose fix alone it hides. A
+ * line naming a culprit in another installation needs one of `closers`, the fix's author, merger, and whoever tapped its
+ * merge, to be able to write there, as no maintainer of the culprit's repository can remove it. A line naming none of
+ * those, or one no store would take, is left out, and a replaced fix in a repository not indexed here is left off its
+ * line; nothing is appended when no line is left.
  */
 export async function indexFix(env: Env, fix: Fix, id: number, closers: number[], now: number): Promise<number[]> {
 	const found = breakagesOf(fix).flatMap((b) => {
@@ -235,7 +236,8 @@ export async function indexFix(env: Env, fix: Fix, id: number, closers: number[]
 	const ids = new Map<string, number>([[fix.repository, id], ...indexed.map((row) => [row.name, row.id] as const)]);
 	const foreign = indexed.filter((row) => row.installed === 0).map((row) => row.id);
 	const writes = new Set<number>();
-	if (foreign.length > 0 && found.some((b) => b.incident !== null))
+	// One query per closer, at most three, so `holds` stays the one definition of who may write.
+	if (foreign.length > 0)
 		for (const closer of new Set(closers)) {
 			const { results } = await env.DB.prepare(
 				`SELECT r.id FROM repositories r WHERE r.id IN (SELECT value FROM json_each(?2)) AND ${holds(Access.write)}`,
@@ -248,9 +250,9 @@ export async function indexFix(env: Env, fix: Fix, id: number, closers: number[]
 	const breakages = found.flatMap((b): BreakageRecord[] => {
 		const home = ids.get(b.repository);
 		if (home === undefined) return [];
-		if (b.incident !== null && !closes(home)) {
+		if (!closes(home)) {
 			console.error(
-				`${fix.repository}#${fix.number}: no author or merger can write ${b.repository}, so its incident stays open`,
+				`${fix.repository}#${fix.number}: no author or merger can write ${b.repository}, so its line is left out`,
 			);
 			return [];
 		}
@@ -269,7 +271,8 @@ export async function indexFix(env: Env, fix: Fix, id: number, closers: number[]
 		repositories: Object.fromEntries([...named].map((name) => [name, ids.get(name) as number])),
 	};
 	await raw.append(env, POSTS, { kind: UPLOAD, at: now, context, body: JSON.stringify({ records: [], breakages }) });
-	return [...new Set(breakages.map((b) => ids.get(b.repository) as number))];
+	// The fix's own repository too, when a line moves an incident reported there.
+	return [...new Set(Object.values(context.repositories))];
 }
 
 /** How far the per-repository post index holds the log. */
@@ -484,14 +487,25 @@ export function posted(repositoryId: number, db: D1Database): raw.Stream {
 			// One naming only other repositories changes nothing a page here shows, unless a session it sends again
 			// leaves this one.
 			const elsewhere = upload.records.filter((r) => !here(r));
+			// An incident this repository's fix closes on a culprit in another moves there: its open report here goes.
+			const moved = upload.breakages.filter(
+				(b) => b.incident !== null && b.fixRepository && ids.get(b.fixRepository) === repositoryId,
+			);
 			const unseen =
 				!upload.records.some(here) &&
 				!upload.breakages.some(here) &&
+				moved.length === 0 &&
 				(await leaves(env, shadow, elsewhere, sender)) === false;
 			return {
 				...(unseen ? { unseen } : {}),
 				statements: [
 					...leaving(env, shadow, elsewhere, sender),
+					...chunks(moved.map((b) => `incident:${b.incident}`)).map((part) =>
+						env.DB.prepare(
+							`DELETE FROM ${shadow}breakages WHERE repository_id = ?1 AND culprit IS NULL
+							AND key IN (SELECT value FROM json_each(?2))`,
+						).bind(repositoryId, part),
+					),
 					...sessionStatements(env, shadow, upload.records.filter(here), ids, { sender, host: host ?? null }, entry.at),
 					...breakageStatements(
 						env,
@@ -1126,11 +1140,12 @@ export const REPOSITORY = "repositories AS (SELECT ?9 AS id, ?10 AS owner, ?11 A
 export const READABLE = "?12";
 
 /**
- * That breakage `b`, which lives in its culprit's repository, is one the person can see: its fix, if in another
- * repository, is in one of those `readable`, a placeholder for a JSON array of ids, names.
+ * That breakage `b`, which lives in its culprit's repository, is one the person can see: its fix is in that repository,
+ * or in one of those `readable`, a placeholder for a JSON array of ids, names. An incident, reported against the
+ * culprit's repository, stays in sight, its fix hidden from who cannot read it.
  */
-export function seen(readable: string, b = "b"): string {
-	return `(${b}.fix_repository IS NULL OR ${b}.fix_repository IN (SELECT value FROM json_each(${readable})))`;
+export function seen(readable: string): string {
+	return `(b.fix_repository IS NULL OR b.incident IS NOT NULL OR b.fix_repository IN (SELECT value FROM json_each(${readable})))`;
 }
 
 /**
@@ -1811,11 +1826,20 @@ function toClosed(row: Shown): Closed {
 	};
 }
 
-/** Every PR of what the person can read that closed from `since` until `until`, epoch ms, newest first. */
+/**
+ * Every PR of what the person can read that closed from `since` until `until`, epoch ms, newest first. `published`, for
+ * text posted in the PR's repository, flags a culprit only by breakages every reader of that repository sees, none
+ * whose fix is in another repository.
+ */
 export async function closedPulls(
 	env: Env,
 	githubId: number,
-	{ since, until, repository = null }: { since: number; until: number; repository?: number | null },
+	{
+		since,
+		until,
+		repository = null,
+		published = false,
+	}: { since: number; until: number; repository?: number | null; published?: boolean },
 ): Promise<Closed[]> {
 	const readable = await fanout.repositories(env, githubId, Access.read);
 	const parts = await fanout.each(env, fanout.only(readable, repository), async (db, repo) => {
@@ -1826,7 +1850,7 @@ export async function closedPulls(
 				LEFT JOIN failed fl ON fl.repository_id = c.repository_id AND fl.number = c.number
 				WHERE c.closed_at >= ?4 AND c.closed_at < ?5`,
 			)
-			.bind(...filterBinds(repo, { since, until }, readable))
+			.bind(...filterBinds(repo, { since, until }, published ? [] : readable))
 			.all<ClosedRow>();
 		const held = await withIndex(db, repo.id, results);
 		return results.map((row, i) => [row, held[i] as Held] as [ClosedRow, Held]);
@@ -1923,7 +1947,8 @@ export const FOUND = `
 /**
  * Every breakage of what the person can read, newest first: those reported, each merged PR's reverts, and each run on
  * a default branch that starts a break (`RED`), under the PR whose merge it tested. One whose fix is in a repository
- * the person cannot read is left out, and a replaced fix in one is left off its breakage.
+ * the person cannot read is left out, but an incident, which only loses its fix, and a replaced fix in one is left off
+ * its breakage.
  */
 export async function breakages(env: Env, githubId: number, filter: Filter = {}): Promise<Breakage[]> {
 	const readable = await fanout.repositories(env, githubId, Access.read);
@@ -1959,27 +1984,32 @@ export async function breakages(env: Env, githubId: number, filter: Filter = {})
 	const culprits = results.filter((pair): pair is [BreakageRow, Held] => pair[1] !== null);
 	const shown = await closedOf(env, culprits);
 	const pulls = new Map(culprits.map(([row], i) => [row, shown[i]]));
-	// The query left out a fix the person cannot read; a replaced fix they cannot read hides only that link.
+	// The query left out a breakage whose fix the person cannot read, but an incident, whose fix alone is hidden; a
+	// replaced fix they cannot read hides only that link.
 	const name = (id: number | null) => (id === null ? null : (names.get(id) ?? null));
-	const hidden = (row: BreakageRow) => row.replaces_repository !== null && !names.has(row.replaces_repository);
-	const found: Breakage[] = results.map(([row]) => ({
-		repository: row.breakage_repository,
-		source: row.source,
-		culprit: row.breakage_culprit,
-		fix: row.fix,
-		fixRepository: name(row.fix_repository),
-		incident: row.incident,
-		found: row.found,
-		reviewer: row.reviewer,
-		severity: row.severity,
-		replaces: hidden(row) ? null : row.replaces,
-		replacesRepository: hidden(row) ? null : name(row.replaces_repository),
-		at: row.at,
-		run: row.run,
-		merged: row.merged === null ? null : Math.round(row.merged),
-		tier: row.breakage_tier,
-		size: row.breakage_size,
-		pull: pulls.get(row) ?? null,
-	}));
+	const unseen = (id: number | null) => id !== null && !names.has(id);
+	const found: Breakage[] = results.map(([row]) => {
+		const fixed = !unseen(row.fix_repository);
+		const replaced = fixed && !unseen(row.replaces_repository);
+		return {
+			repository: row.breakage_repository,
+			source: row.source,
+			culprit: row.breakage_culprit,
+			fix: fixed ? row.fix : null,
+			fixRepository: fixed ? name(row.fix_repository) : null,
+			incident: row.incident,
+			found: row.found,
+			reviewer: row.reviewer,
+			severity: row.severity,
+			replaces: replaced ? row.replaces : null,
+			replacesRepository: replaced ? name(row.replaces_repository) : null,
+			at: row.at,
+			run: row.run,
+			merged: row.merged === null ? null : Math.round(row.merged),
+			tier: row.breakage_tier,
+			size: row.breakage_size,
+			pull: pulls.get(row) ?? null,
+		};
+	});
 	return found;
 }
