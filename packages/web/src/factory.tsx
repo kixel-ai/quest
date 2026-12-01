@@ -567,7 +567,7 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 				env.DB.prepare("SELECT id FROM repositories WHERE risk IS NOT NULL").all<{ id: number }>(),
 			]);
 			const listing = new Set(risked.map((row) => row.id));
-			const parts = await fanout.each(env, repos, async (db, repo) => {
+			const parts = await fanout.latest(env, { name: `flagged:${days}`, person }, repos, async (db, repo) => {
 				if (!listing.has(repo.id)) return null;
 				const [{ results: rows }, spans] = await Promise.all([
 					db

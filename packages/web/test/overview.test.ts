@@ -350,3 +350,60 @@ test("the queue and list pages are live, scroll nothing sideways, and the queue 
 	const pills = [...page.matchAll(/title="([a-z]+): (passed|failing|pending)"/g)].map((m) => `${m[1]} ${m[2]}`);
 	expect(pills).toEqual(["test failing", "build pending", "lint passed"]);
 });
+
+test("a slow or failing repository gives the part it last gave the person, recent enough, and the next read keeps its own", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date("2030-03-04T12:00:00Z") });
+	// The Cache API is off in tests, so one that holds what it is given stands in for the data center's.
+	const kept = new Map<string, string>();
+	let put = Promise.withResolvers<void>();
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: async (key: string, res: Response) => {
+			kept.set(key, await res.text());
+			put.resolve();
+		},
+	} as unknown as Cache);
+	const list = [
+		{ id: 1, owner: "moq-dev", name: "fast" },
+		{ id: 2, owner: "moq-dev", name: "slow" },
+	];
+	const keeping = { name: "test", person: ALICE };
+	const read = (answers: Record<number, () => Promise<string>>) =>
+		fanout.latest(env, keeping, list, (_, repo) => (answers[repo.id] as () => Promise<string>)());
+
+	// With nothing kept, every repository is waited on, however long it takes.
+	let late = Promise.withResolvers<string>();
+	const first = read({ 1: async () => "fast 1", 2: () => late.promise });
+	await vi.advanceTimersByTimeAsync(fanout.PATIENCE * 2);
+	late.resolve("slow 1");
+	expect(await first).toEqual(["fast 1", "slow 1"]);
+	await put.promise;
+
+	// Kept, a repository past its patience gives its last part, and the read that ends later is kept for the next.
+	put = Promise.withResolvers();
+	late = Promise.withResolvers();
+	const second = read({ 1: async () => "fast 2", 2: () => late.promise });
+	await vi.advanceTimersByTimeAsync(fanout.PATIENCE);
+	expect(await second).toEqual(["fast 2", "slow 1"]);
+	late.resolve("slow 2");
+	await put.promise;
+	put = Promise.withResolvers();
+	expect(await read({ 1: async () => "fast 3", 2: async () => "slow 3" })).toEqual(["fast 3", "slow 3"]);
+	await put.promise;
+
+	// A failing read gives the kept part too, until that part is older than it may be, when the failure fails the read.
+	const failing = { 1: async () => "fast 4", 2: () => Promise.reject(new Error("Network connection lost.")) };
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	expect(await read(failing)).toEqual(["fast 4", "slow 3"]);
+	vi.setSystemTime(Date.now() + fanout.KEPT_AGE + 1);
+	await expect(read(failing)).rejects.toThrow("Network connection lost.");
+
+	// Each person's parts are their own.
+	put = Promise.withResolvers();
+	expect(await fanout.latest(env, { ...keeping, person: ALICE + 1 }, list, async () => "theirs")).toEqual([
+		"theirs",
+		"theirs",
+	]);
+	await put.promise;
+	expect([...kept.keys()]).toHaveLength(2);
+});

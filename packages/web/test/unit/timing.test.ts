@@ -17,6 +17,12 @@ test("each part reports its time, and a fan-out inside one its slowest repositor
 		await Promise.all([
 			timing.part("fan", () => Promise.all([repo("a/fast", 10), repo("a/slow", 30), repo("a/mid", 20)])),
 			timing.part("plain", () => after(5)),
+			// Two repositories gave their kept parts rather than wait.
+			timing.part("kept", async () => {
+				await repo("b/fast", 3);
+				timing.kept();
+				timing.kept();
+			}),
 		]);
 		// Outside any part, a repository's time has nowhere to go.
 		timing.repository("a/stray", 99);
@@ -25,7 +31,7 @@ test("each part reports its time, and a fan-out inside one its slowest repositor
 	const response = app.request("/");
 	await vi.runAllTimersAsync();
 	expect((await response).headers.get("Server-Timing")).toBe(
-		'plain;dur=5, fan;dur=30;desc="longest a/slow 30ms", total;dur=30',
+		'kept;dur=3;desc="longest b/fast 3ms, 2 kept", plain;dur=5, fan;dur=30;desc="longest a/slow 30ms", total;dur=30',
 	);
 });
 

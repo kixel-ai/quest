@@ -39,7 +39,7 @@ export async function tally(env: Env, person: number, now: number): Promise<Tall
 	const repos = new Map<string, Counts>();
 	const maintained = await fanout.repositories(env, person, Access.maintain);
 	// Each repository's cards and prompts in one call to its object.
-	const parts = await fanout.each(env, maintained, async (db, repo) => {
+	const parts = await fanout.latest(env, { name: "tally", person }, maintained, async (db, repo) => {
 		const [cards, prompts] = await db.batch<{ queue: Queue | null; n: number }>([
 			waitingCards(db, repo.id),
 			db
@@ -101,7 +101,7 @@ export interface Pulse {
  */
 export async function pulse(env: Env, person: number, now: number): Promise<Pulse> {
 	const repos = await fanout.repositories(env, person, Access.read);
-	const parts = await fanout.each(env, repos, async (db, repo) => {
+	const parts = await fanout.latest(env, { name: "pulse", person }, repos, async (db, repo) => {
 		const [part, spans] = await Promise.all([pulseOf(db, repo, now), coverage.spans(env, repo.id)]);
 		return { ...part, spans };
 	});
@@ -226,7 +226,7 @@ type GatedQueue = Omit<BrokenQueue, "error"> & { error: string | null; elsewhere
 /** The gated queues of each repository person `person` maintains, read from its object, by repository, then base. */
 async function gatedQueues(env: Env, person: number): Promise<GatedQueue[]> {
 	const repos = await fanout.repositories(env, person, Access.maintain);
-	const parts = await fanout.each(env, repos, async (db, repo) =>
+	const parts = await fanout.latest(env, { name: "queues", person }, repos, async (db, repo) =>
 		(await gated(db, repo.id)).map((row) => ({ repository: `${repo.owner}/${repo.name}`, ...row })),
 	);
 	return parts.flat();
