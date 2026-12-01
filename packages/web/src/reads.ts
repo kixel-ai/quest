@@ -38,9 +38,9 @@ import { VISIBLE } from "./visible";
 
 /**
  * The reads `quest/core` names that this does not answer from the index or GitHub: `writers` and `reviews`, which only
- * {@link writers} and {@link reviews} answer, and `updated`, which GitHub does not support.
+ * {@link writers} and {@link reviews} answer.
  */
-const OTHER = ["writers", "reviews", "updated"] as const;
+const OTHER = ["writers", "reviews"] as const;
 
 /** A read `quest` makes that the index or GitHub can answer, as its path names it. */
 export type Read = Exclude<(typeof FORGE_READS)[number], (typeof OTHER)[number]>;
@@ -148,7 +148,7 @@ async function lookup(
 	return env.DB.prepare(
 		`SELECT r.id, r.installation_id AS installationId, r.private, ${VISIBLE} AS visible,
 			${holds(Access.write)} AS writable
-		FROM repositories r WHERE ${where} AND r.id > 0`,
+		FROM repositories r WHERE ${where}`,
 	)
 		.bind(githubId, ...keys)
 		.first<Indexed & { visible: number; writable: number; private: number }>();

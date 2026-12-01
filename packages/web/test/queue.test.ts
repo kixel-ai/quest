@@ -161,6 +161,13 @@ afterEach(async () => {
 	}
 });
 
+test("a pick's title cannot keep CI from building its candidate", async () => {
+	await open(1, "src/one.txt", { title: "Docs [skip ci] and [CI Skip]" });
+	await pick(1);
+
+	expect(github.commits.get(candidate() as string)?.message).toBe("Docs (skip ci) and (CI Skip) (#1)");
+});
+
 test("two picked PRs land in one candidate, and the base becomes exactly the tested commit", async () => {
 	const base = repo().commit;
 	await open(1, "src/one.txt");
@@ -936,7 +943,12 @@ test("a link to a quest the base moved, or one a cut-short comparison may hide, 
 	await ci();
 
 	await github.push(REPO, { "quest/m1/b.md": null });
-	github.compareFiles = Array.from({ length: 300 }, (_, i) => ({ filename: `src/${i}.txt`, status: "added" }));
+	github.compareFiles = Array.from({ length: 300 }, (_, i) => ({
+		filename: `src/${i}.txt`,
+		status: "added",
+		additions: 1,
+		deletions: 0,
+	}));
 	await pick(2);
 	expect(tested("quest/m1/y.md")).toBe(quest("y", ["b"]));
 });

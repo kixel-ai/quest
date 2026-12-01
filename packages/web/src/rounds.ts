@@ -95,7 +95,8 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 			run.risk.tier,
 			run.risk.reason,
 			run.risk.classified,
-			run.risk.class,
+			// The column outlived the classes the `## Low` list replaced; nothing reads it.
+			null,
 			c?.harness ?? null,
 			c?.model ?? null,
 			c?.effort ?? null,
@@ -222,7 +223,7 @@ function refuseUnkept(numbers: number[]): void {
 }
 
 /** The columns of `review_records` that {@link kept} reads a run back from. */
-const KEPT = `number, head, base_ref, base, tier, reason, classified, class, classifier_harness, classifier_model,
+const KEPT = `number, head, base_ref, base, tier, reason, classified, classifier_harness, classifier_model,
 	classifier_effort, classifier_session, risk_file, outcome, run`;
 
 /** The rows of PRs `numbers` that {@link kept} reads, by number, in the order the Worker received their posts. */
@@ -251,7 +252,6 @@ function kept(rows: KeptRun[]): ReviewRun[] {
 				tier: d.tier,
 				reason: d.reason,
 				classified: d.classified,
-				class: d.class,
 				classifier:
 					d.classifier_harness === null
 						? null
@@ -364,7 +364,6 @@ interface KeptRun {
 	tier: ReviewRun["risk"]["tier"];
 	reason: string;
 	classified: ReviewRun["risk"]["classified"];
-	class: string | null;
 	classifier_harness: string | null;
 	classifier_model: string | null;
 	classifier_effort: string | null;
@@ -382,7 +381,6 @@ export interface Posted {
 	tier: "low" | "medium" | "high";
 	reason: string;
 	classified: "low" | "medium" | "high";
-	class: string | null;
 	/** The base's risk file its classifier read, as quest's `riskFileId` names it, or null when the run did not say. */
 	riskFile: string | null;
 	outcome: ReviewRun["outcome"];
@@ -401,7 +399,7 @@ async function candidates(db: Db, repositoryId: number, number: number, head: st
 	// When the PR first had each head, which the index keeps beside them.
 	const { results } = await db
 		.prepare(
-			`SELECT id, head, base_ref, base, tier, reason, classified, class, risk_file, outcome, at, (SELECT h.seen_at FROM pull_heads h
+			`SELECT id, head, base_ref, base, tier, reason, classified, risk_file, outcome, at, (SELECT h.seen_at FROM pull_heads h
 			WHERE h.repository_id = d.repository_id AND h.number = d.number AND h.head_sha = d.head) AS seen
 		FROM review_records d WHERE repository_id = ?1 AND number = ?2 AND writer = 1 AND push_verified = 1
 		ORDER BY head = ?3 DESC, seen IS NULL, seen DESC, at DESC, id DESC`,
@@ -415,7 +413,6 @@ async function candidates(db: Db, repositoryId: number, number: number, head: st
 			tier: Posted["tier"];
 			reason: string;
 			classified: Posted["classified"];
-			class: string | null;
 			risk_file: string | null;
 			outcome: Posted["outcome"];
 			at: number;
@@ -451,7 +448,7 @@ export interface HeadReview<S extends Reviewed = Status> {
 	/** Whether what counts is a run on an earlier head that the live head only cleanly merged the base into since. */
 	carried: boolean;
 	/**
-	 * Whether the class of what counts binds to the base's risk file as it is now: a run on the head itself, or one
+	 * Whether the tier of what counts binds to the base's risk file as it is now: a run on the head itself, or one
 	 * carried across clean merges of the base that names that file, as quest's land gate counts it.
 	 */
 	bound: boolean;
@@ -535,7 +532,6 @@ export async function counted<S extends Reviewed>(
 							tier: posted.tier,
 							reason: posted.reason,
 							classified: posted.classified,
-							class: posted.class,
 							state,
 						},
 					},
@@ -763,7 +759,7 @@ async function standing(
 ): Promise<"current" | "diff-identical" | "carried" | "kept" | "stale" | "unknown" | "moved" | null> {
 	if ((await reads.mergeBase(posted.head)) !== posted.base) return null;
 	// Its tier set how much review the head got, so a run classified against a risk file the base has since changed,
-	// which may no longer hold that tier or offer its class, covers it no longer. Only an open PR can still land, and a
+	// which may no longer hold that tier, covers it no longer. Only an open PR can still land, and a
 	// closed one's base may be gone.
 	if (state === "open" && posted.riskFile !== null && posted.riskFile !== (await reads.riskFile())) return "moved";
 	if (posted.head === head) return "current";
@@ -783,7 +779,7 @@ async function relation(head: string, then: string, reads: Reads, carries: () =>
 	if (then === head) return "same";
 	const [now, was] = [await reads.diff(head), await reads.diff(then)];
 	const same = now !== null && now === was;
-	// Walked even for the same diff, since only a carry across clean merges of the base binds a run's class to the
+	// Walked even for the same diff, since only a carry across clean merges of the base binds a run's tier to the
 	// head, and a merge of the base changes the diff's text wherever the base touched the PR's files.
 	if (await carries()) return same ? "kept" : "carried";
 	if (same) return "same";
