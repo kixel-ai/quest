@@ -45,4 +45,3 @@ The index's direct Git object cache starts cold at rollout. Record the first win
 ## Related
 
 - [Cut the reconcile's idle GitHub reads](/quest/m0/reconcile-reads.md) - the other large spender
-- [Read memberships even when an installation's limit is spent](/quest/m0/members-quota.md) - what a spent limit breaks
