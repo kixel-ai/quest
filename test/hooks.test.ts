@@ -267,7 +267,7 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 	expect(start({ session_id: "s1", source: "startup" })).toEqual({
 		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
 	});
-	const first = { repositories: ["up/proj", "me/proj"], branch: "quest/m0/a" };
+	const first = { origin: "up/proj", repositories: ["up/proj", "me/proj"], branch: "quest/m0/a" };
 	expect(readStarted(env, "claude", "s1")).toEqual(first);
 	// A resumed or compacted session began before, maybe elsewhere, so it keeps nothing new.
 	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "other"]);
@@ -280,6 +280,13 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 		{ env },
 	);
 	expect(readStarted(env, "claude", "a1")).toEqual({ ...first, branch: "other" });
+	// A resumed subagent starts again under the same ID and keeps its first start.
+	execFileSync("git", ["-C", root, "checkout", "-q", "quest/m0/a"]);
+	hook(
+		{ hook_event_name: "SubagentStart", cwd: root, session_id: "s1", agent_id: "a1", transcript_path: transcript },
+		{ env },
+	);
+	expect(readStarted(env, "claude", "a1")).toEqual({ ...first, branch: "other" });
 	// Codex names no harness in its input, so its flag does; a detached checkout started on no branch. A URL rewrite
 	// reads as Quest reads it.
 	execFileSync("git", ["-C", root, "checkout", "-q", "--detach"]);
@@ -287,7 +294,7 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 	execFileSync("git", ["-C", root, "config", "--unset", "remote.origin.pushurl"]);
 	execFileSync("git", ["-C", root, "config", "url.https://github.com/.insteadOf", "gh:"]);
 	start({ session_id: "t1", source: "startup" }, { env, codex: true });
-	expect(readStarted(env, "codex", "t1")).toEqual({ repositories: ["acme/proj"], branch: null });
+	expect(readStarted(env, "codex", "t1")).toEqual({ origin: "acme/proj", repositories: ["acme/proj"], branch: null });
 	expect(readStarted(env, "claude", "t1")).toBeNull();
 	// An origin off GitHub has no PR for a record to name; an ephemeral session keeps no transcript to report.
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://gitlab.com/acme/proj.git"]);
@@ -295,15 +302,23 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/acme/proj.git"]);
 	start({ session_id: "s3", source: "startup", transcript_path: null });
 	expect([readStarted(env, "claude", "s2"), readStarted(env, "claude", "s3")]).toEqual([null, null]);
-	// A day later, a new start drops each whose transcript is gone, and an unreadable one reads as none.
+	// A day later, a new start drops each whose transcript is gone, but not a Codex rollout archived since, which
+	// token-max still reads; an unreadable one reads as none.
+	const codex = tempDir();
+	const rollout = join(codex, "sessions", "2026", "11", "06", "rollout-2026-11-06T10-00-00-t2.jsonl");
+	mkdirSync(join(codex, "archived_sessions"), { recursive: true });
+	writeFileSync(join(codex, "archived_sessions", "rollout-2026-11-06T10-00-00-t2.jsonl"), "");
+	const kept = { origin: "acme/proj", repositories: ["acme/proj"], branch: null };
+	saveStarted(env, "codex", "t2", { ...kept, transcript: rollout });
 	const later = join(tempDir(), "later.jsonl");
 	writeFileSync(later, "");
 	rmSync(transcript);
 	const dir = join(env.XDG_STATE_HOME, "quest", "started");
 	const day = Date.now() + 25 * 3_600_000;
-	saveStarted(env, "claude", "s4", { repositories: ["acme/proj"], branch: null, transcript: later }, day);
+	saveStarted(env, "claude", "s4", { ...kept, transcript: later }, day);
 	expect(readStarted(env, "claude", "s1")).toBeNull();
-	expect(readStarted(env, "claude", "s4")).toEqual({ repositories: ["acme/proj"], branch: null });
+	expect(readStarted(env, "codex", "t2")).toEqual(kept);
+	expect(readStarted(env, "claude", "s4")).toEqual(kept);
 	for (const name of readdirSync(dir)) if (name.endsWith(".json")) writeFileSync(join(dir, name), "{");
 	expect(readStarted(env, "claude", "s4")).toBeNull();
 	// A start that cannot be kept still loads the rules, and tells the person.

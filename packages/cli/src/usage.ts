@@ -90,6 +90,8 @@ export interface Session {
 	cwd: string | null;
 	/** The GitHub repositories, as lowercase `owner/repo`, its host resolved for it; null when it could not. */
 	repositories: string[] | null;
+	/** Whether its transcript recorded `repositories`, as Codex does when a session starts, rather than its checkout now. */
+	recorded?: boolean;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
 	branches: { name: string; first: number; last: number }[];
 	/** Epoch milliseconds of its first and last request in the window. */
@@ -359,14 +361,19 @@ export async function currentStarts(
 		const start = read(session.harness, session.id);
 		if (start === null) continue;
 		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
-		starts.set(id(session.harness, session.id), { ...start, repositories });
+		starts.set(id(session.harness, session.id), { ...start, origin: await current(start.origin), repositories });
 	}
 	return (harness, session) => starts.get(id(harness, session)) ?? null;
 }
 
-/** The repositories `session`'s own start or token-max names for it, without another session's in its folder. */
-export const ownRepositories = (session: Session, started?: StartedOf): string[] | null =>
-	startOf(session, started)?.repositories ?? (session.repositories?.length ? session.repositories : null);
+/**
+ * The repositories named for `session` itself, without another session's in its folder: those its transcript
+ * recorded, else its own start's, else those token-max resolved from its checkout now.
+ */
+export const ownRepositories = (session: Session, started?: StartedOf): string[] | null => {
+	const resolved = session.repositories?.length ? session.repositories : null;
+	return session.recorded && resolved ? resolved : (startOf(session, started)?.repositories ?? resolved);
+};
 
 /** The install hint printed when token-max is missing. */
 export const TOKEN_MAX_MISSING =
@@ -429,6 +436,14 @@ export function parseSessions(text: string): Session[] {
 				review: flag(row.review, "a review mark"),
 				cwd: optional(row.cwd, "a directory"),
 				// A repository that is not on GitHub can head no PR here, so only GitHub's count.
+				recorded:
+					row.repositoriesSource === undefined ||
+					row.repositoriesSource === null ||
+					row.repositoriesSource === "checkout"
+						? false
+						: row.repositoriesSource === "recorded"
+							? true
+							: fail("a known repository source"),
 				repositories:
 					repositories === null
 						? null
@@ -1041,7 +1056,7 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
 	const began: Reached[] =
-		start?.branch == null ? [] : [{ name: start.branch, first: session.start, repositories: start.repositories }];
+		start?.branch == null ? [] : [{ name: start.branch, first: session.start, repositories: known }];
 	const seen = [...session.branches].sort((a, b) => b.last - a.last);
 	return [...pinned, ...seen.map((b) => ({ name: b.name, first: b.first, repositories: known })), ...began];
 }
@@ -1081,8 +1096,9 @@ function attribute(
 
 /**
  * Each of `sessions` whose latest branch, its pinned one first, heads no PR among `pulls`, by the rule
- * {@link attribute} uses, with that branch, so a PR that opens on it later can be noticed. A review that recorded on a
- * PR, a session whose repository is unknown and that has no pin, or one that named no branch has none to wait for.
+ * {@link attribute} uses, with that branch and the one it started on when that heads none either, so a PR that opens
+ * on either later can be noticed. A review that recorded on a PR, a session whose repository is unknown and that has
+ * no pin, or one that named no branch has none to wait for.
  */
 export function unheaded(
 	sessions: Session[],
@@ -1090,14 +1106,19 @@ export function unheaded(
 	pulls: Pull[],
 	pins?: Pins,
 	started?: StartedOf,
-): Map<Session, Reached> {
+): Map<Session, Reached[]> {
 	const branches = byBranch(pulls);
 	const owned = owners(evidence, started);
-	const waiting = new Map<Session, Reached>();
+	const waiting = new Map<Session, Reached[]>();
 	for (const session of sessions) {
 		if ((pinOf(session, pins)?.pull ?? null) !== null) continue;
-		const reached = reaches(session, owned(session), pins, startOf(session, started))[0];
-		if (reached !== undefined && headed(branches, reached) === null) waiting.set(session, reached);
+		const start = startOf(session, started);
+		const tried = reaches(session, owned(session), pins, start);
+		const latest = tried[0];
+		if (latest === undefined || headed(branches, latest) !== null) continue;
+		// The start's branch, tried last, when it is not the latest too.
+		const began = start?.branch != null && tried.length > 1 ? tried.at(-1)! : undefined;
+		waiting.set(session, began && headed(branches, began) === null ? [latest, began] : [latest]);
 	}
 	return waiting;
 }

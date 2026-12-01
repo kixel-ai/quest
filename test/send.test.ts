@@ -1290,7 +1290,12 @@ test("a session whose checkout is deleted names the repository and PR it started
 	const root = checkout();
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
 	// s2's start names the repository's former name, which GitHub now serves as acme/proj.
-	saveStarted(env, "claude", "s2", { repositories: ["old/proj"], branch: "fix/y", transcript: transcript() });
+	saveStarted(env, "claude", "s2", {
+		origin: "old/proj",
+		repositories: ["old/proj"],
+		branch: "fix/y",
+		transcript: transcript(),
+	});
 	for (const id of ["s1"])
 		hook(
 			{
@@ -1315,7 +1320,15 @@ test("a session whose checkout is deleted names the repository and PR it started
 		session("s3", "fix/x", { ...gone, cwd: join(root, "elsewhere") }),
 		// Its parent's sub-agent in the same deleted folder, which no stop names, goes with it.
 		session("sub", "HEAD", { ...gone, parent: "s1" }),
+		// A sub-agent in a deleted checkout of its own, whose origin pushes to a fork, goes by the origin it fetched from.
+		session("isolated", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
 	];
+	saveStarted(env, "claude", "isolated", {
+		origin: "acme/proj",
+		repositories: ["acme/proj", "me/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
 	const pulls = [opened(9, "fix/x", "2026-11-06T10:20:00Z"), opened(10, "fix/y", "2026-11-06T10:20:00Z")];
 	const { deps, uploads } = sender(env, 200, sessions, () => {}, pulls);
 	await sendPass(deps);
@@ -1324,7 +1337,32 @@ test("a session whose checkout is deleted names the repository and PR it started
 		["s2", [10], "fix/y"],
 		["s3", [], "fix/x"],
 		["sub", [9], "fix/x"],
+		["isolated", [9], "fix/x"],
 	]);
+});
+
+test("a session sent before a PR opened on the branch it started on is resent with that PR", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+	const file = transcript();
+	hook(
+		{ hook_event_name: "SessionStart", cwd: root, session_id: "s1", source: "startup", transcript_path: file },
+		{ env },
+	);
+	queue(stopped(root), env);
+	// Its transcript names only the branch it moved to.
+	const first = session("s1", "fix/x", { files: [file] });
+	await sendPass(sender(env, 200, [first]).deps);
+	expect(remembered(env)).toEqual(["s1"]);
+	const s2 = later(env, root, "s2");
+	const pr = opened(9, "fix/y", "2026-11-06T13:30:00Z");
+	const next = sender(env, 200, [first, s2], () => {}, [pr]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	await sendPass(next.deps);
+	const resend = sender(env, 200, [first, s2], () => {}, [pr]);
+	await sendPass(resend.deps);
+	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
 });
 
 test("a session remembered under a repository's former name is resent once a PR opens on its branch there", async () => {

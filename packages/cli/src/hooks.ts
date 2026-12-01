@@ -31,7 +31,8 @@ import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { saveStarted } from "./routing";
+import { readStarted, saveStarted } from "./routing";
+import type { Repository } from "@kixel-ai/quest-core/core";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -512,21 +513,20 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 /**
  * Keep the GitHub repositories the checkout's origin fetches from and pushes to, as Quest resolves them, and its
  * branch for the session, so its record still names them once the checkout is deleted, for as long as its transcript
- * stays. A checkout whose origin is not on GitHub has no PR for a record to name, so nothing is kept.
+ * stays. A checkout whose origin does not fetch from GitHub has no PR for a record to name, so nothing is kept.
  */
 function keepStart(root: string, harness: string, session: string, transcript: string, env: NodeJS.ProcessEnv): void {
-	const origin = readRemote(root, "origin");
+	// A resumed Claude Code subagent starts again under its agent ID, and its first start is the one its record names.
+	if (readStarted(env, harness, session) !== null) return;
+	const remote = readRemote(root, "origin");
+	if (remote === null) return;
+	const name = (named: Repository | null) => (named ? `${named.owner}/${named.repo}`.toLowerCase() : null);
+	const origin = name(remoteRepository(remote).repository);
 	if (origin === null) return;
-	const repositories = [
-		...new Set(
-			[remoteRepository(origin).repository, remoteRepository(origin, true).repository].flatMap((named) =>
-				named ? [`${named.owner}/${named.repo}`.toLowerCase()] : [],
-			),
-		),
-	];
-	if (repositories.length === 0) return;
+	const push = name(remoteRepository(remote, true).repository);
+	const repositories = [...new Set([origin, ...(push === null ? [] : [push])])];
 	const branch = git(root, ["branch", "--show-current"]);
-	saveStarted(env, harness, session, { repositories, branch: branch === "" ? null : branch, transcript });
+	saveStarted(env, harness, session, { origin, repositories, branch: branch === "" ? null : branch, transcript });
 }
 
 /** Points to the rules a start hook's context had no room to name. */

@@ -1770,7 +1770,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
 				"price; its sub-agents are sessions of their own. Each Claude Code or Codex session gets the record quest records " +
 				"sender would send for it. It belongs to the PR whose head branch it last names, else the one it started on, when " +
-				"a repository its checkout's origin named at its start (as the start hook keeps it on this host), else one " +
+				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
+				"hook keeps it on this host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
 				"this one; a session " +
 				"on no such branch belongs to its parent's PRs unless its own repository is known to be another, else, as a coordinator, to every PR its sub-agents worked on, " +
@@ -1897,7 +1898,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"builds it, from token-max's sessions on this host since the earliest queued session's first instant and " +
 				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
-				"latest branch, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
+				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
 				"sessions queued, retried after a minute and then twice as long each time up to six hours, and the next " +

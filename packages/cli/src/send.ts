@@ -712,6 +712,9 @@ async function sendTo(
 					const named = remote === null ? null : remoteRepository(remote).repository;
 					return named !== null && (await current(key(named))) === here;
 				}
+				// Its own start names the origin it fetched from, as a live checkout's does.
+				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
+				if (start !== null) return repositories.has(start.origin);
 				const names = known(s);
 				return names !== null && names.every((r) => repositories.has(r));
 			};
@@ -1195,7 +1198,7 @@ function remember(
 		byId: Map<string, Session>;
 		/** Where the upload's PR read began. */
 		from: number;
-		waiting: Map<Session, Reached>;
+		waiting: Map<Session, Reached[]>;
 	},
 ): void {
 	const children = new Map<string, Session[]>();
@@ -1213,8 +1216,7 @@ function remember(
 		const waiting = [
 			...new Map(
 				[...tree].flatMap((s) => {
-					const reached = sent.waiting.get(s);
-					return reached ? [[JSON.stringify(reached), reached] as const] : [];
+					return (sent.waiting.get(s) ?? []).map((reached) => [JSON.stringify(reached), reached] as const);
 				}),
 			).values(),
 		];

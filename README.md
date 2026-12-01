@@ -2636,8 +2636,9 @@ carries its own cost, not its coordinator's. `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
-session must also be this repository's, as its checkout's origin named when it
-started, which the start hook keeps on its host, else the repositories
+session must also be this repository's, as a Codex log recorded at its start,
+else as its checkout's origin named when it started, which the start hook keeps
+on its host, else the repositories
 token-max resolved for it on its own host, or, once its checkout is deleted,
 those either gave another session in that exact directory, as a Codex log records
 (never a parent's, which a nested clone may not share); otherwise it stays
@@ -2774,7 +2775,8 @@ latest upload, since one sender sends a session's uploads in order. The type is
 - `pulls` are the PRs it worked on, attributed as `quest usage` attributes
   them; a session with none yet, such as planning before its PR opens, keeps
   its `branch`, and the next record names the PR. The sender remembers a sent
-  session while its latest branch, or a sub-agent's, heads no PR, and resends
+  session while its latest branch or the one it started on, or a sub-agent's,
+  heads no PR, and resends
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.

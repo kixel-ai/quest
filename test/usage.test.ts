@@ -95,6 +95,7 @@ describe("parseSessions", () => {
 			parent: null,
 			review: false,
 			cwd: WORK,
+			recorded: false,
 			repositories: ["acme/proj"],
 			branches: [
 				{
@@ -1197,6 +1198,7 @@ describe("usage", () => {
 		const STARTED = "88888888-8888-8888-8888-888888888888";
 		const REUSED = "99999999-9999-9999-9999-999999999999";
 		const BEFORE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+		const RECORDED = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 		const branches = [{ name: "quest/m0/a", first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
 		const { root, deps, sessions } = setup({
 			sessions: [
@@ -1209,15 +1211,24 @@ describe("usage", () => {
 					repositories: ["https://github.com/other/repo.git"],
 					branches,
 				}),
+				// A Codex log recorded its repository at its start, which stands over a start this host kept.
+				exported(RECORDED, "gpt-6.2-sol", "high", 1, {
+					cwd: removed(),
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches,
+				}),
 			],
 		});
 		const started = (harness: string, session: string) =>
-			harness === "claude" && [STARTED, REUSED].includes(session)
-				? { repositories: ["acme/proj"], branch: "t3/scratch" }
-				: null;
+			[STARTED, REUSED].includes(session)
+				? { origin: "acme/proj", repositories: ["acme/proj"], branch: "t3/scratch" }
+				: session === RECORDED
+					? { origin: "other/repo", repositories: ["other/repo"], branch: null }
+					: null;
 		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
 		const on = report.pulls.find((p) => p.number === 10)!.sessions.map((s) => s.session);
-		expect(on).toEqual(expect.arrayContaining([STARTED, REUSED]));
+		expect(on).toEqual(expect.arrayContaining([STARTED, REUSED, RECORDED]));
 		// One that started before Quest's hooks kept starts has no repository to count toward, as before.
 		expect(on).not.toContain(BEFORE);
 		// A survived checkout's sessions count as they did without starts kept.
@@ -1225,7 +1236,7 @@ describe("usage", () => {
 		const kept = (r: typeof report) =>
 			r.pulls.map((p) => [
 				p.number,
-				p.sessions.map((s) => s.session).filter((id) => ![STARTED, REUSED].includes(id!)),
+				p.sessions.map((s) => s.session).filter((id) => ![STARTED, REUSED, RECORDED].includes(id!)),
 			]);
 		expect(kept(report)).toEqual(kept(without));
 	});

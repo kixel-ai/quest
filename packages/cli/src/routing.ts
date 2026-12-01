@@ -21,8 +21,12 @@ import { type Routing, parseRouting } from "@kixel-ai/quest-core/core";
 /** How long a session's state is kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
 
-/** Where a session started: its checkout's GitHub repositories as lowercase `owner/repo`, and its branch, or null when detached. */
+/**
+ * Where a session started: the GitHub repository its checkout's origin fetches from, every one it fetches from or
+ * pushes to, as lowercase `owner/repo`, and its branch, or null when detached.
+ */
 export interface Started {
+	origin: string;
 	repositories: string[];
 	branch: string | null;
 }
@@ -124,7 +128,7 @@ export function saveStarted(
 			const each = join(dir, name);
 			try {
 				const kept = parseStarted(JSON.parse(readFileSync(each, "utf8")));
-				if (kept === null || !existsSync(kept.transcript)) rmSync(each, { force: true });
+				if (kept === null || !transcriptStays(kept.transcript)) rmSync(each, { force: true });
 			} catch {
 				// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
 				rmSync(each, { force: true });
@@ -149,13 +153,22 @@ export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: st
 		throw error;
 	}
 	const kept = parseStarted(value);
-	return kept === null ? null : { repositories: kept.repositories, branch: kept.branch };
+	return kept === null ? null : { origin: kept.origin, repositories: kept.repositories, branch: kept.branch };
+}
+
+/** Whether `transcript` is still there, or, for a Codex rollout, archived to `archived_sessions`, which token-max reads too. */
+function transcriptStays(transcript: string): boolean {
+	if (existsSync(transcript)) return true;
+	const archived = /^(.*)\/sessions\/(?:\d{4}\/\d{2}\/\d{2}\/)?(rollout-[^/]+)$/.exec(transcript);
+	return archived !== null && existsSync(join(archived[1]!, "archived_sessions", archived[2]!));
 }
 
 function parseStarted(value: unknown): KeptStart | null {
-	const { repositories, branch, transcript } = (value ?? {}) as Partial<KeptStart>;
+	const { origin, repositories, branch, transcript } = (value ?? {}) as Partial<KeptStart>;
 	if (
+		typeof origin !== "string" ||
 		!Array.isArray(repositories) ||
+		!repositories.includes(origin) ||
 		repositories.length === 0 ||
 		!repositories.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r) && r === r.toLowerCase()) ||
 		(branch !== null && (typeof branch !== "string" || branch === "")) ||
@@ -163,5 +176,5 @@ function parseStarted(value: unknown): KeptStart | null {
 		transcript === ""
 	)
 		return null;
-	return { repositories, branch, transcript };
+	return { origin, repositories, branch, transcript };
 }
