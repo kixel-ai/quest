@@ -1546,6 +1546,8 @@ test("automatic landing refuses an author who cannot push, including after the c
 });
 
 test("the factory page flags a class whose culprits rose, and a tap returns it through a pull request that lands itself", async () => {
+	// Read for a month, so the week before has the history a rise is judged against.
+	await index().prepare("UPDATE coverage SET since = since - 30 * 86400000").run();
 	await riskFile(RISK);
 	await open(1, { "docs/guide.md": "guide\n" });
 	await ci();

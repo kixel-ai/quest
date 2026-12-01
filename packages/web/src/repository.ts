@@ -27,6 +27,7 @@ import * as alert from "./alert";
 import * as auth from "./auth";
 import { Cache } from "./cache";
 import * as cards from "./cards";
+import * as coverage from "./coverage";
 import { fromBase64, randomToken } from "./crypto";
 import * as decisions from "./decisions";
 import { closed, type Reader, recordedSize, reopened, scores, stream } from "./forge";
@@ -551,6 +552,7 @@ export class Repository extends DurableObject<Env> {
 		const unmoved = store.open(this.ctx.storage);
 		store.openQueue(this.ctx.storage);
 		if (unmoved) await store.copy(this.env, this.ctx.storage, id, Date.now());
+		if ((await this.ctx.storage.get<Info>("info")) !== undefined) coverage.begin(this.ctx.storage, Date.now());
 		const unverified = this.ctx.storage.sql
 			.exec<{ number: number }>(
 				`SELECT number FROM pulls WHERE repository_id = ? AND json_extract(review_record, '$.source') = 'post'
@@ -613,6 +615,8 @@ export class Repository extends DurableObject<Env> {
 			}
 			return [{ results, meta: { changes: 0, last_row_id: 0 } }];
 		}
+		if (queries.length === 1 && query?.coverage === true)
+			return store.execute(this.ctx.storage, [{ sql: coverage.READ, params: [] }]);
 		await this.#catchUp();
 		// Only a read of the views waits on them, so the index answers while the raw store is down.
 		if (queries.some((query) => VIEWING.test(query.sql))) await this.#ready();
@@ -866,6 +870,9 @@ export class Repository extends DurableObject<Env> {
 			if (anew) await this.#clear(true);
 			// Stored only once its row is, so a failed write is tracked again in full.
 			await this.ctx.storage.put("info", info);
+			if (old !== undefined && old.installationId !== info.installationId)
+				coverage.restart(this.ctx.storage, Date.now());
+			else coverage.begin(this.ctx.storage, Date.now());
 			if (written && written.meta.changes > 0) {
 				this.#changed = true;
 				await notify(this.env, before);
