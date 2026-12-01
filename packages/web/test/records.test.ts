@@ -964,22 +964,19 @@ test("a fix's line naming a culprit in another repository records it there, show
 		replacesRepository: null,
 		at: Date.parse(at(-5)),
 	});
-	// Bob still sees the alert reported against the example repository, its fix hidden.
-	expect((await records.breakages(env, BOB)).find((b) => b.incident === "alert 1")).toMatchObject({
-		culprit: 3,
-		fix: null,
-		fixRepository: null,
-	});
+	// What the other repository's fix says, the culprit it closes the alert on included, is the other's to show.
+	expect((await records.breakages(env, BOB)).some((b) => b.incident === "alert 1")).toBe(false);
 
-	// An alert reported against the other repository, which its fix there blames on the example one, moves there.
-	const elsewhere = { ...alert, repository: "moq-dev/other", incident: "alert 2" };
+	// An alert reported against the other repository, which its fix there blames on the example one, moves there,
+	// keeping when and by what it was found.
+	const elsewhere = { ...alert, repository: "moq-dev/other", incident: "alert 2", at: at(-30) };
 	expect((await send(alice, { records: [], breakages: [elsewhere] })).status).toBe(200);
-	await merge(11, lines(`- [moq-dev/example#3](${example(3)}) - x (found by canary; incident alert 2)`), {
-		repository: OTHER,
-	});
+	await merge(11, lines(`- [moq-dev/example#3](${example(3)}) - x (incident alert 2)`), { repository: OTHER });
 	expect(
-		(await records.breakages(env, ALICE)).filter((b) => b.incident === "alert 2").map((b) => [b.repository, b.culprit]),
-	).toEqual([["moq-dev/example", 3]]);
+		(await records.breakages(env, ALICE))
+			.filter((b) => b.incident === "alert 2")
+			.map((b) => [b.repository, b.culprit, b.found, b.at]),
+	).toEqual([["moq-dev/example", 3, "canary", Date.parse(at(-30))]]);
 
 	// A host names no fix in another repository: the index reads that from the fix itself.
 	const res = await send(alice, {

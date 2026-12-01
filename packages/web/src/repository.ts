@@ -42,7 +42,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, derived, indexFix, POSTS, posted, postIndexBackfilling } from "./records";
+import { type Checked, derived, indexFix, POSTS, posted, postIndexBackfilling, type Reported } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -2676,7 +2676,15 @@ export class Repository extends DurableObject<Env> {
 			const closers = [pull.user?.id, pull.merged_by?.id, queued?.results[0]?.tapper].filter(
 				(id): id is number => typeof id === "number",
 			);
-			appended = await indexFix(this.env, fix, info.id, closers, Date.now());
+			// The incidents still open here, which a line blaming a culprit elsewhere moves there.
+			const { results: open } = await this.#db
+				.prepare(
+					"SELECT incident, at, found FROM breakages WHERE repository_id = ? AND culprit IS NULL AND incident IS NOT NULL",
+				)
+				.bind(info.id)
+				.all<{ incident: string } & Reported>();
+			const reported = new Map(open.map(({ incident, ...report }) => [incident, report]));
+			appended = await indexFix(this.env, fix, info.id, { closers, reported }, Date.now());
 		}
 		await closed(this.#db, this.#reader(info, client), pull);
 		// Marked only once the closed row is read, so a read that fails before appends the lines again and derives them.

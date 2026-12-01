@@ -1,6 +1,6 @@
 import type { Role } from "@kixel-ai/quest-core/core";
 import { Access, ELIGIBLE, holds } from "./access";
-import { ACCESS_AGE, current, type ReviewCheck, Unknown } from "./auth";
+import { ACCESS_AGE, current, type ReviewCheck, reread, Unknown } from "./auth";
 import { breakagesOf, type Fix } from "./caused";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
@@ -17,6 +17,7 @@ export { chunks, fits } from "./chunks";
 
 import {
 	type BreakageRecord,
+	type Finder,
 	parseBreakage,
 	parseUpload,
 	type RecordUpload,
@@ -200,18 +201,31 @@ const HOST_OVER_INDEX = `(was.sender = ${INDEX_SENDER} AND excluded.sender <> ${
 const REFIXED = `(excluded.fix IS NOT NULL
 	AND (was.fix IS NOT excluded.fix OR was.fix_repository IS NOT excluded.fix_repository))`;
 
+/** An incident reported against a fix's own repository and still open there: when it was found, and by what. */
+export interface Reported {
+	at: number;
+	found: Finder | null;
+}
+
 /**
  * Appends to the posts log, as {@link INDEX_SENDER}'s upload, the breakages merged `fix`'s `## Caused by` lines
  * record, however it merged, so a host's copy is not their only source, and returns the ids of the repositories it
  * names, whose objects derive it at their next replay of the posts log, as a rebuild does again. The fix is in
  * repository `id`. A breakage lives in its culprit's repository, which must be indexed here, and {@link breakages} shows
- * one whose fix is in another repository only to who can read both, but for an incident, whose fix alone it hides. A
- * line naming a culprit in another installation needs one of `closers`, the fix's author, merger, and whoever tapped its
- * merge, to be able to write there, as no maintainer of the culprit's repository can remove it. A line naming none of
- * those, or one no store would take, is left out, and a replaced fix in a repository not indexed here is left off its
- * line; nothing is appended when no line is left.
+ * one whose fix is in another repository only to who can read both. A line naming a culprit in another repository
+ * needs one of `closers`, the fix's author, merger, and whoever tapped its merge, to be able to write there as GitHub
+ * last said within {@link ACCESS_AGE}, since no maintainer of the culprit's repository can remove what it records. An
+ * incident it names that is `reported` open in the fix's own repository moves to the culprit's, keeping when and by
+ * what it was found. A line naming none of those, or one no store would take, is left out, and a replaced fix in a
+ * repository not indexed here is left off its line; nothing is appended when no line is left.
  */
-export async function indexFix(env: Env, fix: Fix, id: number, closers: number[], now: number): Promise<number[]> {
+export async function indexFix(
+	env: Env,
+	fix: Fix,
+	id: number,
+	who: { closers: number[]; reported: Map<string, Reported> },
+	now: number,
+): Promise<number[]> {
 	const found = breakagesOf(fix).flatMap((b) => {
 		try {
 			return [parseBreakage(b)];
@@ -226,41 +240,51 @@ export async function indexFix(env: Env, fix: Fix, id: number, closers: number[]
 	);
 	const { results: indexed } = names.length
 		? await env.DB.prepare(
-				`SELECT r.id, lower(r.owner || '/' || r.name) AS name, r.installation_id = f.installation_id AS installed
-				FROM repositories r JOIN repositories f ON f.id = ?2
+				`SELECT r.id, lower(r.owner || '/' || r.name) AS name FROM repositories r
 				WHERE lower(r.owner || '/' || r.name) IN (SELECT value FROM json_each(?1)) AND r.id > 0`,
 			)
-				.bind(JSON.stringify(names), id)
-				.all<{ id: number; name: string; installed: number }>()
+				.bind(JSON.stringify(names))
+				.all<{ id: number; name: string }>()
 		: { results: [] };
 	const ids = new Map<string, number>([[fix.repository, id], ...indexed.map((row) => [row.name, row.id] as const)]);
-	const foreign = indexed.filter((row) => row.installed === 0).map((row) => row.id);
+	const elsewhere = [
+		...new Set(found.flatMap((b) => (b.repository === fix.repository ? [] : [ids.get(b.repository) ?? 0]))),
+	].filter((repository) => repository !== 0);
 	const writes = new Set<number>();
-	// One query per closer, at most three, so `holds` stays the one definition of who may write.
-	if (foreign.length > 0)
-		for (const closer of new Set(closers)) {
+	// One query per closer, at most three, so `holds` stays the one definition of who may write. A membership GitHub
+	// could not confirm lately grants nothing, so a line it leaves out stays to a host's report.
+	if (elsewhere.length > 0)
+		for (const closer of new Set(closers(who.closers))) {
+			if (!(await reread(env, closer, now - ACCESS_AGE, now, elsewhere).catch(() => false))) continue;
 			const { results } = await env.DB.prepare(
 				`SELECT r.id FROM repositories r WHERE r.id IN (SELECT value FROM json_each(?2)) AND ${holds(Access.write)}`,
 			)
-				.bind(closer, JSON.stringify(foreign))
+				.bind(closer, JSON.stringify(elsewhere))
 				.all<{ id: number }>();
 			for (const row of results) writes.add(row.id);
 		}
-	const closes = (repository: number) => !foreign.includes(repository) || writes.has(repository);
 	const breakages = found.flatMap((b): BreakageRecord[] => {
 		const home = ids.get(b.repository);
 		if (home === undefined) return [];
-		if (!closes(home)) {
+		if (home !== id && !writes.has(home)) {
 			console.error(
 				`${fix.repository}#${fix.number}: no author or merger can write ${b.repository}, so its line is left out`,
 			);
 			return [];
 		}
-		if (b.replacesRepository && !ids.has(b.replacesRepository)) {
-			const { replaces: _, replacesRepository: __, ...rest } = b;
+		const report = home !== id && b.incident !== null ? who.reported.get(b.incident) : undefined;
+		const moved = report
+			? {
+					...b,
+					at: new Date(Math.min(report.at, Date.parse(b.at))).toISOString(),
+					found: b.found ?? report.found,
+				}
+			: b;
+		if (moved.replacesRepository && !ids.has(moved.replacesRepository)) {
+			const { replaces: _, replacesRepository: __, ...rest } = moved;
 			return [rest];
 		}
-		return [b];
+		return [moved];
 	});
 	if (breakages.length === 0) return [];
 	const named = new Set(
@@ -274,6 +298,9 @@ export async function indexFix(env: Env, fix: Fix, id: number, closers: number[]
 	// The fix's own repository too, when a line moves an incident reported there.
 	return [...new Set(Object.values(context.repositories))];
 }
+
+/** The ids of `people`, without the unknown author GitHub names as none. */
+const closers = (people: number[]) => people.filter((person) => person > 0);
 
 /** How far the per-repository post index holds the log. */
 const INDEXED_AT = "indexed/posts";
@@ -1141,11 +1168,11 @@ export const READABLE = "?12";
 
 /**
  * That breakage `b`, which lives in its culprit's repository, is one the person can see: its fix is in that repository,
- * or in one of those `readable`, a placeholder for a JSON array of ids, names. An incident, reported against the
- * culprit's repository, stays in sight, its fix hidden from who cannot read it.
+ * or in one of those `readable`, a placeholder for a JSON array of ids, names. What a fix elsewhere says, an incident it
+ * closes included, is that fix's to show.
  */
 export function seen(readable: string): string {
-	return `(b.fix_repository IS NULL OR b.incident IS NOT NULL OR b.fix_repository IN (SELECT value FROM json_each(${readable})))`;
+	return `(b.fix_repository IS NULL OR b.fix_repository IN (SELECT value FROM json_each(${readable})))`;
 }
 
 /**
@@ -1828,7 +1855,7 @@ function toClosed(row: Shown): Closed {
 
 /**
  * Every PR of what the person can read that closed from `since` until `until`, epoch ms, newest first. `published`, for
- * text posted in the PR's repository, flags a culprit only by breakages every reader of that repository sees, none
+ * text posted in the PR's repository, flags a culprit only by breakages every reader of that repository sees: none
  * whose fix is in another repository.
  */
 export async function closedPulls(
@@ -1947,8 +1974,7 @@ export const FOUND = `
 /**
  * Every breakage of what the person can read, newest first: those reported, each merged PR's reverts, and each run on
  * a default branch that starts a break (`RED`), under the PR whose merge it tested. One whose fix is in a repository
- * the person cannot read is left out, but an incident, which only loses its fix, and a replaced fix in one is left off
- * its breakage.
+ * the person cannot read is left out, and a replaced fix in one is left off its breakage.
  */
 export async function breakages(env: Env, githubId: number, filter: Filter = {}): Promise<Breakage[]> {
 	const readable = await fanout.repositories(env, githubId, Access.read);
@@ -1984,19 +2010,16 @@ export async function breakages(env: Env, githubId: number, filter: Filter = {})
 	const culprits = results.filter((pair): pair is [BreakageRow, Held] => pair[1] !== null);
 	const shown = await closedOf(env, culprits);
 	const pulls = new Map(culprits.map(([row], i) => [row, shown[i]]));
-	// The query left out a breakage whose fix the person cannot read, but an incident, whose fix alone is hidden; a
-	// replaced fix they cannot read hides only that link.
+	// The query left out a breakage whose fix the person cannot read; a replaced fix they cannot read hides only that link.
 	const name = (id: number | null) => (id === null ? null : (names.get(id) ?? null));
-	const unseen = (id: number | null) => id !== null && !names.has(id);
 	const found: Breakage[] = results.map(([row]) => {
-		const fixed = !unseen(row.fix_repository);
-		const replaced = fixed && !unseen(row.replaces_repository);
+		const replaced = row.replaces_repository === null || names.has(row.replaces_repository);
 		return {
 			repository: row.breakage_repository,
 			source: row.source,
 			culprit: row.breakage_culprit,
-			fix: fixed ? row.fix : null,
-			fixRepository: fixed ? name(row.fix_repository) : null,
+			fix: row.fix,
+			fixRepository: name(row.fix_repository),
 			incident: row.incident,
 			found: row.found,
 			reviewer: row.reviewer,

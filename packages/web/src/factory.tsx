@@ -657,21 +657,19 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 async function read(env: Env, person: number, scope: Scope, now: number, published = false): Promise<Read> {
 	const only = scope.repository?.id ?? null;
 	const span = scope.days * 24 * 60 * 60 * 1000;
-	const [mine, before, { lists, returning: open }, [spans, readable]] = await Promise.all([
+	const [mine, before, { lists, returning: open }, spans] = await Promise.all([
 		facts(env, person, { since: now - span, until: now }, only, published),
 		facts(env, person, { since: now - 2 * span, until: now - span }, only, published),
 		listed(env, person, only),
-		fanout.repositories(env, person, Access.read).then(
-			async (repos) =>
-				[
-					await fanout.each(env, fanout.only(repos, only), async (_, repo) => ({
-						repositoryId: repo.id,
-						spans: await coverage.spans(env, repo.id),
-					})),
-					repos.map((repo) => repo.id),
-				] as const,
+		fanout.repositories(env, person, Access.read, only).then((repos) =>
+			fanout.each(env, repos, async (_, repo) => ({
+				repositoryId: repo.id,
+				spans: await coverage.spans(env, repo.id),
+			})),
 		),
 	]);
+	// Read after the facts, so access lost while they were read is missing here and drops the kept report.
+	const readable = (await fanout.repositories(env, person, Access.read)).map((repo) => repo.id);
 	return { mine, before, lists, open, coverage: spans, readable };
 }
 
