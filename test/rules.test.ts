@@ -29,30 +29,37 @@ test("parse splits commands and attaches redirections and here-documents", () =>
 			`A=1 git push 'a b' "c\\"d" && echo x | tee out.log >/dev/null 2>&1; cat > .tmp/body.md <<'EOF'\nline $x\nEOF\ngh x`,
 		).commands,
 	).toEqual([
-		{ argv: ["A=1", "git", "push", "a b", 'c"d'], redirects: [] },
-		{ argv: ["echo", "x"], redirects: [] },
+		{ argv: ["A=1", "git", "push", "a b", 'c"d'], argvEnd: 25, redirects: [] },
+		{ argv: ["echo", "x"], argvEnd: 35, redirects: [] },
 		{
 			argv: ["tee", "out.log"],
+			argvEnd: 49,
 			redirects: [
 				{ op: ">", target: "/dev/null" },
 				{ op: ">&", target: "1", fd: 2 },
 			],
 		},
-		{ argv: ["cat"], redirects: [{ op: ">", target: ".tmp/body.md" }], stdin: "line $x\n" },
-		{ argv: ["gh", "x"], redirects: [] },
+		{ argv: ["cat"], argvEnd: 70, redirects: [{ op: ">", target: ".tmp/body.md" }], stdin: "line $x\n" },
+		{ argv: ["gh", "x"], argvEnd: 110, redirects: [] },
 	]);
 	expect(parse("echo $(git push) # git rebase").commands).toEqual([
-		{ argv: ["echo", "$(git push)"], redirects: [], expanded: [1], runs: true },
+		{ argv: ["echo", "$(git push)"], argvEnd: 16, redirects: [], expanded: [1], runs: true },
 	]);
-	expect(parse("cat 3<<EOF 4<<<x\n`date`\nEOF").commands).toEqual([{ argv: ["cat"], redirects: [], runs: true }]);
-	expect(parse("cat 3< in").commands).toEqual([{ argv: ["cat"], redirects: [{ op: "<", target: "in", fd: 3 }] }]);
+	expect(parse("cat 3<<EOF 4<<<x\n`date`\nEOF").commands).toEqual([
+		{ argv: ["cat"], argvEnd: 3, redirects: [], runs: true },
+	]);
+	expect(parse("cat 3< in").commands).toEqual([
+		{ argv: ["cat"], argvEnd: 3, redirects: [{ op: "<", target: "in", fd: 3 }] },
+	]);
 	expect(parse("cat <<EOF\n$x\nEOF").commands).toEqual([
-		{ argv: ["cat"], redirects: [], stdin: "$x\n", stdinExpanded: true },
+		{ argv: ["cat"], argvEnd: 3, redirects: [], stdin: "$x\n", stdinExpanded: true },
 	]);
 	expect(parse("echo '$x' \"a $y\"").commands).toEqual([
-		{ argv: ["echo", "$x", "a $y"], redirects: [], expanded: [2] },
+		{ argv: ["echo", "$x", "a $y"], argvEnd: 16, redirects: [], expanded: [2] },
 	]);
-	expect(parse("cat <<-END\n\tbody\n\tEND").commands).toEqual([{ argv: ["cat"], redirects: [], stdin: "body\n" }]);
+	expect(parse("cat <<-END\n\tbody\n\tEND").commands).toEqual([
+		{ argv: ["cat"], argvEnd: 3, redirects: [], stdin: "body\n" },
+	]);
 });
 
 test.each([
