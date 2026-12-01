@@ -376,10 +376,10 @@ export interface Hold {
 	token: string;
 }
 
-/** How a merge method is named; a forge whose queue fast-forwards its base takes none. */
+/** How a merge method is named. */
 export type Method = "merge" | "squash" | "rebase";
 
-/** What `quest merge` picks: the head the person saw, and how to land it where the forge offers a choice. */
+/** What `quest merge` picks: the head the person saw, and how to land it. */
 export interface Pick {
 	/** The full head SHA, which must still be the PR's head. */
 	head: string;
@@ -437,7 +437,7 @@ export interface ForgeCalls {
 /** A call Kixel Quest serves. */
 export type ForgeCall = keyof ForgeCalls;
 
-/** Every call, as its path names it. */
+/** The reads, which are every call, as their paths name them. */
 export const FORGE_READS = [
 	"status",
 	"pulls",
