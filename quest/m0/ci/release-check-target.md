@@ -39,7 +39,3 @@ Tests: unit tests for `manifest.ts` (`[repo].stable` default, diagnostic on lega
 - [Spike main/stable promotion on rind](/quest/m0/ci/spike-stable-release-plz.md) - proves the two-step library flow, bump-only fast path, backports, and automated `stable -> main` back-sync end-to-end
 - [Nightly batch](/quest/m0/ci/nightly-batch.md) - provides the warm hosted batch and pinned `quest-sync/main-to-stable` Promotion PR refresh helper wired here
 - [Gate promotions to stable on zero unresolved test skips](/quest/m0/ci/zero-skip-gate.md) - enforces zero unresolved skips on `main -> stable` promotions
-
-## Related
-
-- [Coalesced nightly runs and stable merge queue](/quest/m1/ci/nightly-release.md) - moves `stable` queue orchestration and scheduling into Kixel Quest

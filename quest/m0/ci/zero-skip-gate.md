@@ -5,7 +5,7 @@
 Add `quest check --release` (enforced on every `main -> stable` promotion candidate) so promotions from `main` to `stable` fail if any unresolved child skip quest exists under `quest/m0/flaky/` or `quest/m0/broken/` (excluding epic `README.md` files), or if any real test source contains a framework skip annotation referencing a quest skip path, forcing every quarantined test to be fixed or deliberately deleted before shipping. Ordinary PRs targeting `main` remain unblocked, and backports targeting `stable` are never blocked by skips sitting on `main`. Additionally:
 
 - `quest check --base <ref>` rejects new quest-referencing skip annotations introduced by ordinary PRs unless authored by a trusted authenticated bot identity (the repository's `quest land` watcher / Kixel Quest App identity) or carrying explicit maintainer sign-off—never trusting a user-chosen branch name.
-- Automatic flaky test-disable PRs (`quest land` and [alert triage](/quest/m1/alert-triage.md)) are restricted strictly to `main`; flakes on `stable` queue candidates never auto-open a disable PR against `stable` and instead surface for a root-cause fix or revert so a skipped test can never land on `stable` and trigger publishing or deployment.
+- Automatic flaky test-disable PRs (`quest land`) are restricted strictly to `main`; flakes on `stable` queue candidates never auto-open a disable PR against `stable` and instead surface for a root-cause fix or revert so a skipped test can never land on `stable` and trigger publishing or deployment.
 
 Non-goals: auto-skipping deterministically broken tests on `main` (those are fixed or reverted, never skipped), or adding maintainer waiver files/expiry machinery.
 
@@ -14,7 +14,7 @@ Non-goals: auto-skipping deterministically broken tests on `main` (those are fix
 Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI redesign):
 
 - ✅ Block `main -> stable` promotions on both `quest/m0/flaky/` (queue and nightly confirmed-flake auto-skips) and `quest/m0/broken/` (any explicitly tracked broken-test skip) with no waiver escape hatch (rejected: blocking only on `broken/` while letting flaky debt accumulate across releases; adding a time-boxed waiver config in `quest.toml`).
-- ✅ Deterministic nightly failures on `main` are fixed or reverted, never auto-skipped; only confirmed flaky tests on `main` are auto-skipped into `quest/m0/flaky/` (by `quest land` today and [alert triage](/quest/m1/alert-triage.md) in `m1`). Checking both `quest/m0/flaky/` and `quest/m0/broken/` ensures any manually tracked skip is equally release-blocking.
+- ✅ Deterministic nightly failures on `main` are fixed or reverted, never auto-skipped; only confirmed flaky tests on `main` are auto-skipped into `quest/m0/flaky/` by `quest land`. Checking both `quest/m0/flaky/` and `quest/m0/broken/` ensures any manually tracked skip is equally release-blocking.
 
 Implementation notes:
 
@@ -30,5 +30,4 @@ Tests: unit and CLI tests verifying `quest check --release` passes on a clean tr
 
 ## Related
 
-- [Automated alert and nightly triage agents](/quest/m1/alert-triage.md) - adds confirmed-flake nightly auto-skipping on `main` into `quest/m0/flaky/`
 - [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - runs `quest check --release` on every `main -> stable` promotion candidate

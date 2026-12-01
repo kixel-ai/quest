@@ -18,7 +18,7 @@ The CLI's evidence and experiment design live here. The [routing view](/quest/m0
 
 ## Plan
 
-Decided 2026-11-22 (maintainer, `/quest-plan` in the earlier change): ✅ Kixel Quest reads experiments out itself, putting a decision prompt in the inbox when one reaches its sample, with the tally and its routing chart (rejected: a recurring agent quest; the view only). Delete this quest once its [readouts](/quest/m0/insight/readouts.md) land; until then, run as below.
+Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): inbox-prompt readouts were cut along with the web inbox; once the [routing view](/quest/m0/insight/routing-view.md) and `quest query` ClickHouse views are live, readouts run directly against ClickHouse. Until then, run as below.
 
 Decided 2026-11-11 (user, /quest-plan, from an audit of PRs merged
 2026-11-01 to 11-11 in moq-dev/moq, a private deployment repository and kixel-ai/quest):
