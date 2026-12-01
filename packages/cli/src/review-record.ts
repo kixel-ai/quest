@@ -14,7 +14,7 @@ import {
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
 import { pullsFrom } from "@kixel-ai/quest-core/github/claims";
-import { object, repositoryPath } from "@kixel-ai/quest-core/github/client";
+import { GitHub, object, repositoryPath } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
@@ -376,6 +376,16 @@ async function openPull(
 	};
 }
 
+/**
+ * Whether `pull`, as Kixel Quest names it, merged, read from the PR itself on the person's token, as its body is, since
+ * the forge's list holds only open PRs; it throws where GitHub cannot say.
+ */
+export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
+	const [owner, repo] = pull.repository.split("/");
+	const response = await new GitHub(deps.github()).request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
+	return typeof object(await response.json()).merged_at === "string";
+}
+
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
 export async function pullModels(
 	root: string,
@@ -515,7 +525,6 @@ export async function recordRounds(
 			description: attestation(
 				{
 					tier: reviewed.risk.tier,
-					class: reviewed.risk.classified.class,
 					riskFile: riskFileId(reviewed.risk.classified.riskFile),
 				},
 				outcome,
@@ -599,7 +608,6 @@ export function reviewRun(
 			tier: risk.tier,
 			reason: risk.reason,
 			classified: risk.classified.tier,
-			class: risk.classified.class,
 			classifier:
 				by.kind === "model"
 					? { harness: by.harness, model: by.model, effort: by.effort, session: by.session }

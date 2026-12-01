@@ -15,6 +15,7 @@ import ts from "../../../assets/context/ts.md";
 import uniffi from "../../../assets/context/uniffi.md";
 import { git } from "./git";
 import { patchHeader, questCommand, shellCommands } from "./rules";
+import { guideSections } from "./skills";
 import { logDirectory } from "./waits";
 
 /** Shared base review rules loaded by `quest review` before a repository's own `REVIEW.md`. */
@@ -31,6 +32,11 @@ export interface ContextPack {
 export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "nix", description: "Nix dev shells and installing tools", body: nix },
 	{ name: "pr", description: "Pull request hygiene, review records, and culprit attribution", body: pr },
+	{
+		name: "prompting",
+		description: "Writing and trimming agent instructions and skills",
+		body: guideSections(["Prompting"]),
+	},
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
 	{ name: "rust", description: "Rust crate conventions, async polls, semver, and testing", body: rust },
 	{ name: "ts", description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification", body: ts },
@@ -59,15 +65,22 @@ const TS_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".svelte", ".js", ".jsx"
 const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
 const NIX_EXTS = new Set([".nix", ".just"]);
 const JUSTFILES = new Set(["justfile", ".justfile"]);
+const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
+const PROMPTING_DIR = /(^|\/)(\.(claude|agents)\/(rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
 
 /** The context packs relevant to a file path being read, created, or edited. */
-function packsForPath(path: string, found: Set<string>): void {
-	const base = basename(path);
+function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: string, root?: string): void {
+	const abs = cwd ? resolve(cwd, path) : path;
+	const normAbs = abs.replaceAll("\\", "/");
+	const rel = root && inside(abs, root) ? relative(root, abs).replaceAll("\\", "/") : null;
+	const base = basename(normAbs);
 	const ext = extname(base).toLowerCase();
 	if (RUST_EXTS.has(ext) || base === "Cargo.toml") found.add("rust");
 	if (TS_EXTS.has(ext) || base === "package.json" || base === "tsconfig.json") found.add("ts");
-	if (UNIFFI_PATH.test(path)) found.add("uniffi");
+	if (UNIFFI_PATH.test(rel ?? path.replaceAll("\\", "/"))) found.add("uniffi");
 	if (NIX_EXTS.has(ext) || JUSTFILES.has(base.toLowerCase())) found.add("nix");
+	if (writing && (PROMPTING_FILES.has(base) || (ext === ".md" && PROMPTING_DIR.test(rel ?? normAbs))))
+		found.add("prompting");
 }
 
 /** The file paths a Read, Write, Edit, MultiEdit, or Codex `apply_patch` call touches, as given. */
@@ -116,9 +129,10 @@ function packsForCommand(command: string, found: Set<string>): void {
 }
 
 /** The context pack names triggered by a `PreToolUse` tool call, in canonical order. */
-export function packsForToolCall(tool: string, input: Record<string, unknown>): string[] {
+export function packsForToolCall(tool: string, input: Record<string, unknown>, cwd?: string, root?: string): string[] {
 	const found = new Set<string>();
-	for (const path of toolPaths(tool, input)) packsForPath(path, found);
+	const writing = tool !== "Read";
+	for (const path of toolPaths(tool, input)) packsForPath(path, found, writing, cwd, root);
 	if (tool === "Bash" && typeof input.command === "string") packsForCommand(input.command, found);
 	return CONTEXT_PACKS.filter((pack) => found.has(pack.name)).map((pack) => pack.name);
 }

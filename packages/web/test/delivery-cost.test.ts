@@ -24,8 +24,8 @@ const TREE = {
 	"README.md": "# Example\n",
 	"quest/README.md": "# Example\n\n## Goal\n\nShip it.\n",
 	"quest/m0/README.md": "# m0\n\n## Goal\n\nFirst.\n",
-	// A class every pull request's record names but none's paths fit, so each low-risk one is compared with the base but none lands.
-	"RISK.md": "# Risk\n\n## Automatic\n\n- `docs` (`docs/`) - prose nothing builds or runs\n",
+	// A low path none's paths fit, so each low-risk one is compared with the base but none lands.
+	"RISK.md": "# Risk\n\n## Low\n\n- `docs/` - prose nothing builds or runs\n",
 };
 let github: FakeGitHub;
 let deliveries = 0;
@@ -64,9 +64,9 @@ function repo(): FakeRepo {
 /** The GraphQL queries one pull request's status read costs. */
 const STATUS = 5;
 
-/** A body recording a low-risk review of `head` in class `docs`. */
+/** A body recording a low-risk review of `head`. */
 const body = (head: string) =>
-	`Adds the widget.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n- Class: \`docs\`\n`;
+	`Adds the widget.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n`;
 
 /**
  * Delivers what `act` sends once the repository's reads have settled: the REST requests GitHub charged for it, and its
@@ -188,7 +188,7 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 
 	// A push to the base reads its tree, the listing of pull requests whose ETags it moved, the base's root tree for the
 	// risk file its posted runs were classified against, and each pull request's status alone, which compares its
-	// reviewed head with the base for the merge base its posted run names; a class check reads that same comparison
+	// reviewed head with the base for the merge base its posted run names; a low path check reads that same comparison
 	// unchanged.
 	const pushed = () => deliver("push", { ref: `refs/heads/${BASE}`, created: false, deleted: false });
 	await github.push(REPO, { "other.txt": "x\n" });
@@ -250,7 +250,10 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 	github.setChecks(REPO, head, [{ name: "ci", conclusion: "failure" }]);
 	await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
 	await deliver("status", { sha: head, state: "success" });
-	await deliver("check_suite", { action: "completed", check_suite: { head_sha: head } });
+	await deliver("check_suite", {
+		action: "completed",
+		check_suite: { id: 100, head_sha: head, head_branch: "widget-1", app: { slug: "github-actions" } },
+	});
 	await settle();
 	expect(probes(before)).toHaveLength(2);
 	const indexed = (await rows()).results;

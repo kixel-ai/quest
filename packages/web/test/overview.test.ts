@@ -251,7 +251,7 @@ test("a red push to the default branch tells open pages, even one read only when
 			jobs: [{ name: "test", runner: "fedora", started, completed: ended, conclusion }],
 		});
 		// Their job deliveries were lost; only the suites' came.
-		await deliver("check_suite", { action: "completed", check_suite: { head_sha: sha.repeat(40) } });
+		await deliver("check_suite", { action: "completed", check_suite: github.suite(sha.repeat(40)) });
 	}
 	await alarm(REPO);
 	expect(await told).toBe("changed");

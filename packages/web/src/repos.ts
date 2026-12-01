@@ -6,6 +6,7 @@ import { notify } from "./live";
 import type { Info } from "./repository";
 import * as slugs from "./slugs";
 import * as spend from "./spend";
+import type { Holder } from "./store";
 import { FAILURE } from "./visible";
 
 /** How long a webhook delivery's id is remembered, far beyond the days GitHub lets a delivery be redelivered. */
@@ -74,8 +75,6 @@ export class Installation extends DurableObject<Env> {
 	}
 
 	async #refresh(installationId: number, now: number, installer: string | null): Promise<boolean> {
-		// A previous Worker can still ask to refresh the retired placeholder when revoking an account.
-		if (installationId === 0) return false;
 		const db = this.env.DB;
 		// An installation whose account was taken off the allow-list is dropped before GitHub is asked anything, so the
 		// removal holds even while GitHub fails; only recording it as pending waits on GitHub's answer. A row indexed
@@ -176,7 +175,6 @@ export class Installation extends DurableObject<Env> {
 				name: repo.name,
 				defaultBranch: repo.default_branch,
 				private: repo.private,
-				generation: -1,
 			} satisfies Info;
 			await repository(this.env, repo.id).track(info);
 		}
@@ -216,7 +214,7 @@ export interface Indexed {
 /** Every GitHub repository the App indexes, by name. */
 export async function list(env: Env): Promise<Indexed[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, owner, name, slug, indexed_at, ${FAILURE} AS error FROM repositories r WHERE r.id > 0 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE`,
+		`SELECT id, owner, name, slug, indexed_at, ${FAILURE} AS error FROM repositories r ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE`,
 	).all<{
 		id: number;
 		owner: string;
@@ -360,9 +358,7 @@ export async function disallow(env: Env, githubId: number, now: number): Promise
 	// A refresh records an installation as indexed only while its account is allowed, so one this misses is recorded
 	// after the removal finds the account gone. A row not refreshed since the account was recorded on it may be any
 	// account's.
-	const { results } = await env.DB.prepare(
-		"SELECT id FROM installations WHERE id > 0 AND (account_id = ? OR account_id IS NULL)",
-	)
+	const { results } = await env.DB.prepare("SELECT id FROM installations WHERE account_id = ? OR account_id IS NULL")
 		.bind(githubId)
 		.all<{ id: number }>();
 	await refreshAll(
@@ -389,7 +385,12 @@ async function refreshAll(env: Env, ids: number[], now: number): Promise<void> {
  * repository's own sweep reads only what changed. Every one is attempted even when another fails, and any failure
  * fails the sweep.
  */
-export async function sweep(env: Env, now: number): Promise<void> {
+export async function sweep(
+	env: Env,
+	now: number,
+	posts?: { indexed: Promise<void>; backfilling: Promise<boolean> },
+): Promise<void> {
+	const backfilling = await posts?.backfilling;
 	await env.DB.prepare("DELETE FROM deliveries WHERE received_at < ?")
 		.bind(now - DELIVERY_RETENTION)
 		.run();
@@ -419,12 +420,33 @@ export async function sweep(env: Env, now: number): Promise<void> {
 	);
 	const listed = await client.all<Installed>("/app/installations?per_page=100");
 	const { results } = await env.DB.prepare(
-		`SELECT id FROM installations WHERE id > 0 UNION SELECT id FROM pending_installations`,
+		`SELECT id FROM installations UNION SELECT id FROM pending_installations`,
 	).all<{ id: number }>();
 	const ids = new Set([...listed.items.map((i) => i.id), ...results.map((row) => row.id)]);
 	await settle([...ids].map((id) => installation(env, id).refresh(id, now)));
-	await settle((await list(env)).map((repo) => repository(env, repo.id).sweep(now)));
+	await settle(
+		(await list(env)).map(async ({ id }) => {
+			const object = repository(env, id);
+			// Owed posts, as governing reviews, derive before the reconcile reads them, through the index once this sweep's
+			// attempt at it settles, failed or not. During its first backfill, an object that already replays the posts log
+			// reads past its own cursor, ahead of the index, directly, so only one that never has waits for it.
+			if (!backfilling || !(await replaysPosts(env, id))) await posts?.indexed;
+			const replayed = await object.replayPosts().then(
+				() => null,
+				(err: unknown) => err,
+			);
+			await object.sweep(now);
+			if (replayed !== null) throw replayed;
+		}),
+	);
 	if (failures.length > 0) throw new AggregateError(failures, `the sweep failed for ${failures.length} of its reads`);
+}
+
+/** Whether repository `id`'s object has begun replaying the posts log, as its cursor of it says. */
+async function replaysPosts(env: Env, id: number): Promise<boolean> {
+	const holder: Holder = repository(env, id);
+	const [found] = await holder.sql([{ sql: "SELECT 1 FROM raw_cursors WHERE stream = 'posts'", params: [] }]);
+	return (found?.results.length ?? 0) > 0;
 }
 
 /** Whether a delivery is new, recording it; a repeat changes nothing. */

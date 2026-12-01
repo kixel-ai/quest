@@ -365,7 +365,7 @@ export function MergeCard(props: { card: cards.Card }) {
 					<p>{queueError}</p>
 				</Callout>
 			)}
-			{card.classError && <Callout tone="warning">It cannot merge on its own: {card.classError}</Callout>}
+			{card.lowError && <Callout tone="warning">It cannot merge on its own: {card.lowError}</Callout>}
 			{card.answered && !blocked && (
 				<Callout tone="success">Its follow-ups' answers are recorded at this head, so Merge only lands it.</Callout>
 			)}

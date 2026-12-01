@@ -27,6 +27,8 @@
 	// NIX_B2_*: a Backblaze B2 application key per Nix cache bucket and access, scoped to that bucket (src/nix.ts).
 	// NIX_SIGNING_KEY_*: each Nix cache's Ed25519 secret key (`nix key generate-secret`), which only the Worker holds.
 	// MBX_B2_KEY*: a B2 application key with only `writeKeys`, which mints each job's mbx-public key (src/mbx.ts).
+	// TASKS_B2_*: a B2 application key per task result bucket and access, scoped to that bucket (src/tasks.ts).
+	// TASKS_RUNNER_TOKEN_SHA256: the hex SHA-256 of the token the merge queue's outer runner records passes with.
 	"secrets": {
 		"required": [
 			"TOKEN_KEY",
@@ -46,7 +48,16 @@
 			"NIX_SIGNING_KEY_PUBLIC",
 			"NIX_SIGNING_KEY_PRIVATE",
 			"MBX_B2_KEY_ID",
-			"MBX_B2_KEY"
+			"MBX_B2_KEY",
+			"TASKS_B2_PUBLIC_READ_KEY_ID",
+			"TASKS_B2_PUBLIC_READ_KEY",
+			"TASKS_B2_PRIVATE_READ_KEY_ID",
+			"TASKS_B2_PRIVATE_READ_KEY",
+			"TASKS_B2_PUBLIC_WRITE_KEY_ID",
+			"TASKS_B2_PUBLIC_WRITE_KEY",
+			"TASKS_B2_PRIVATE_WRITE_KEY_ID",
+			"TASKS_B2_PRIVATE_WRITE_KEY",
+			"TASKS_RUNNER_TOKEN_SHA256"
 		]
 	},
 	"durable_objects": {
@@ -57,9 +68,7 @@
 			{ "name": "LIVE", "class_name": "Live" },
 			{ "name": "QUEUE", "class_name": "Queue" },
 			{ "name": "LOG", "class_name": "Log" },
-			{ "name": "HOSTED_REFS", "class_name": "Refs" },
 			{ "name": "RUNS", "class_name": "Runs" },
-			{ "name": "HOSTED_MIRROR", "class_name": "Mirror" },
 			{ "name": "PAGER", "class_name": "Pager" }
 		]
 	},
@@ -72,7 +81,9 @@
 		{ "tag": "v6", "new_sqlite_classes": ["Refs"] },
 		{ "tag": "v7", "new_sqlite_classes": ["Runs"] },
 		{ "tag": "v8", "new_sqlite_classes": ["Mirror"] },
-		{ "tag": "v9", "new_sqlite_classes": ["Pager"] }
+		{ "tag": "v9", "new_sqlite_classes": ["Pager"] },
+		// Irreversible: deletes the retired hosted forge's objects and their storage.
+		{ "tag": "v10", "deleted_classes": ["Refs", "Mirror"] }
 	],
 	// The slow reconcile sweep behind the webhooks.
 	"triggers": { "crons": ["*/15 * * * *"] },

@@ -41,7 +41,9 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	if (upload.runs.length === 0 && upload.outcomes.length === 0) return done;
 	const names = [...new Set([...upload.runs, ...upload.outcomes].map((p) => p.repository))];
 	let found = await readable(env, sender, names);
-	// Refresh organization access before checking which runs may change the merge gate.
+	// Organization access read within ACCESS_AGE stands for runs that may change the merge gate, as for any bearer:
+	// re-reading every organization on each upload spent the sender's hourly review budget, and push access, which is
+	// what lets a run govern, is still read fresh below.
 	const ran = new Set(upload.runs.map((run) => run.repository));
 	const governing = found.filter((row) => row.level >= Access.write && ran.has(row.name));
 	if (governing.length > 0) {
@@ -49,7 +51,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			!(await reread(
 				env,
 				sender,
-				now - 1,
+				now - ACCESS_AGE,
 				now,
 				governing.map((row) => row.id),
 				membership,
@@ -106,14 +108,16 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		appended = await raw.append(env, POSTS, entry, checked.key);
 	}
 	await derived(env, named);
-	// A writer's run may change a PR's review, which its repository reads again soon, as when a webhook names it.
+	// A writer's run may change a PR's review, which its repository reads again soon, as when a webhook names it. The mark
+	// says a post made it, so a 404 on a number with no open row clears it without an issues read, where a webhook's mark
+	// retries.
 	const runs = new Map<number, number[]>();
 	for (const run of upload.runs) {
 		const id = ids.get(run.repository) as number;
 		if (!context.writers.includes(id)) continue;
 		runs.set(id, [...(runs.get(id) ?? []), run.number]);
 	}
-	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)] });
+	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)], posted: true });
 	return done;
 }
 

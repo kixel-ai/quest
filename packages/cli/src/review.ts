@@ -28,8 +28,6 @@ import {
 	LEVELS,
 	type Level,
 	ALWAYS_HIGH,
-	type Class,
-	DEFAULT_CLASSES,
 	type FindingOutcome,
 	heldHigh,
 	highHits,
@@ -44,10 +42,10 @@ import {
 	type Size,
 	TIERS,
 	type Tier,
+	type PassedReason,
+	type Routing,
 	branchQuest,
-	classesFor,
 	codeSpan,
-	offeredClasses,
 	parse,
 	parseReviews,
 	parseRiskFile,
@@ -142,6 +140,18 @@ export class ReviewLimitError extends ReviewerUnavailableError {
 		const resets = until === null ? "unknown" : new Date(until).toISOString().replace(/\.\d{3}Z$/, "Z");
 		super(harness, `usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`);
 	}
+}
+
+/**
+ * Why a record says a model was passed over: its CLI is missing, logged out, or at its usage limit; null for any other
+ * reason, as a CLI this host cannot run sandboxed, which no record names.
+ */
+export function passedReason(error: ReviewerUnavailableError | undefined): PassedReason | null {
+	if (error instanceof ReviewLimitError) return "limited";
+	if (error === undefined || error instanceof ReviewDeniedError) return null;
+	if (error.reason === "not installed") return "missing";
+	if (error.reason === "logged out" || error.reason === "login rejected") return "logged-out";
+	return null;
 }
 
 /** agy ended a turn on an action its rules deny, such as a read outside its directory, which its reply reported. */
@@ -285,8 +295,6 @@ export type Classification =
 /** The head's tier as set before review, and the classifier's turn, empty when no model ran or it was reused. */
 export interface Classified extends Assessment {
 	by: Classification;
-	/** The class, built in or the risk file's `## Automatic` one, the classifier found every changed file in, or null. */
-	class: string | null;
 	/** The blob of the base's risk file the tier was set against, or null where the base has none. */
 	riskFile: string | null;
 	usage: Usage[];
@@ -633,6 +641,12 @@ export interface ReviewDependencies {
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
 	identify?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
 	/**
+	 * Whether `pull` merged, asked only of a saved review's PR that is not the run's own, so a branch name a merged PR
+	 * left reviews its next PR afresh. It throws where the forge cannot say; without it, as in a build that reads no
+	 * forge, no PR counts as merged.
+	 */
+	merged?: (pull: PostedOn) => Promise<boolean>;
+	/**
 	 * The author and body of the open PR from `branch` into `base` when its author cannot push to the base, or null when
 	 * they can or there is no PR; it throws where the forge cannot say. Without it, no reviewer is told of a contributor.
 	 */
@@ -657,6 +671,8 @@ export interface Started {
 	role: "classifying" | "reviewing";
 	/** The session's tokens, for one token-max cannot read, as agy's, which the sender prices itself. */
 	untracked?: Untracked;
+	/** What a reviewer's seat was routed for. */
+	routing?: Routing;
 }
 
 /** A session a round started, before the run adds the branch it reviews. */
@@ -749,19 +765,68 @@ const sameFinding = (a: FindingOutcome, b: FindingOutcome) =>
 const continued = (root: string, floor: State["floor"], head: string, baseSha: string): boolean =>
 	descends(root, floor.head, head) && !descends(root, floor.head, baseSha);
 
-/** Whether the state `floor` heads belongs to the PR `pull` and `head` stand for: its head continues, its PR is `pull`, or neither names one. */
+/**
+ * Whether the state `floor` heads belongs to the PR `pull` and `head` stand for: its head continues, its PR is `pull`, or
+ * neither names one. A state whose PR `landed`, that is merged and is not `pull`, belongs to no other PR, whatever its
+ * ancestry, since a squash merge leaves the base without its commits.
+ */
 const holds = (
 	root: string,
 	floor: State["floor"],
 	head: string,
 	baseSha: string,
 	pull: PostedOn | undefined,
+	landed: boolean,
 ): boolean =>
-	continued(root, floor, head, baseSha) ||
+	(!landed && continued(root, floor, head, baseSha)) ||
 	(pull !== undefined && floor.pull !== undefined && samePull(pull, floor.pull)) ||
 	(floor.pull === undefined && pull === undefined);
 
-/** The level the branch's saved reviews reached for `pull` and `head`, or null when none belongs to them, as before the first review. */
+/**
+ * Whether the PR of the review saved for `floor` is not `pull` and merged, as `merged` says; false when it names no PR,
+ * or when `carries` says the state could not carry over anyway, so the forge is asked only when the answer matters. A
+ * branch with no PR of its own yet, as a reused branch has before its replacement opens, is not the saved PR either.
+ */
+const landedFor = async (
+	floor: State["floor"] | undefined,
+	pull: PostedOn | undefined,
+	carries: boolean,
+	merged: ReviewDependencies["merged"],
+): Promise<boolean> =>
+	carries &&
+	floor?.pull !== undefined &&
+	(pull === undefined || !samePull(pull, floor.pull)) &&
+	(await merged?.(floor.pull)) === true;
+
+/** Whether the PR of the review saved for `branch` is not `pull` and merged, so none of its state carries over to `pull`. */
+export async function savedLanded(
+	root: string,
+	common: string,
+	branch: string,
+	head: string,
+	pull: PostedOn | undefined,
+	merged: ReviewDependencies["merged"],
+): Promise<boolean> {
+	let state: State | undefined;
+	try {
+		state = savedState(sessionFile(common, branch), undefined);
+	} catch (error) {
+		// Its caller reads the rounds next, which words this for a command with no `--new`.
+		if (error instanceof ReviewInputError) return false;
+		throw error;
+	}
+	// As `savedRounds` finds them: any round on the head's history.
+	const carries =
+		state !== undefined &&
+		(descends(root, state.floor.head, head) ||
+			state.sessions.some((session) => session.rounds.some((round) => descends(root, round.head, head))));
+	return landedFor(state?.floor, pull, carries, merged);
+}
+
+/**
+ * The level the branch's saved reviews reached for `pull` and `head`, or null when none belongs to them, as before the
+ * first review. `landed` is {@link savedLanded}'s answer.
+ */
 export function reviewedLevel(
 	root: string,
 	common: string,
@@ -769,6 +834,7 @@ export function reviewedLevel(
 	head: string,
 	baseSha: string,
 	pull: PostedOn | undefined,
+	landed: boolean,
 ): Level | null {
 	let state: State | undefined;
 	try {
@@ -778,7 +844,7 @@ export function reviewedLevel(
 		if (error instanceof ReviewInputError) return null;
 		throw error;
 	}
-	return state !== undefined && holds(root, state.floor, head, baseSha, pull) ? state.floor.level : null;
+	return state !== undefined && holds(root, state.floor, head, baseSha, pull, landed) ? state.floor.level : null;
 }
 
 /**
@@ -2389,38 +2455,18 @@ function replied(reply: { structured?: unknown; text?: string }, what: string): 
 	}
 }
 
-/**
- * The classifier's reply schema: the assessment, its tier no lower than `floor`, and the class the change falls in
- * when any class is offered.
- */
-function classSchema(classes: string[], floor: Tier) {
+/** The classifier's reply schema: the assessment, its tier no lower than `floor`. */
+function floorSchema(floor: Tier) {
 	const tier = { type: "string", enum: TIERS.slice(TIERS.indexOf(floor)) };
-	const properties = { ...ASSESSMENT.properties, tier };
-	if (classes.length === 0) return { ...ASSESSMENT, properties };
-	return {
-		...ASSESSMENT,
-		required: [...ASSESSMENT.required, "class"],
-		properties: { ...properties, class: { type: ["string", "null"], enum: [...classes, null] } },
-	};
+	return { ...ASSESSMENT, properties: { ...ASSESSMENT.properties, tier } };
 }
 
-/**
- * The classifier's assessment in `value`, whose tier must be no lower than `floor`, and the class it names, which
- * must be one of `classes`, or null.
- */
-export function classed(
-	value: unknown,
-	classes: string[],
-	floor: Tier,
-	what: string,
-): Assessment & { class: string | null } {
-	const named = record(value)?.class ?? null;
-	if (named !== null && !classes.includes(named as string))
-		throw new Error(`${what} names ${JSON.stringify(named)}, which is no class the risk file offers this change`);
+/** The classifier's assessment in `value`, whose tier must be no lower than `floor`. */
+export function floored(value: unknown, floor: Tier, what: string): Assessment {
 	const assessed = assessment(value, what);
 	if (riskier(floor, assessed.tier))
 		throw new Error(`${what} names ${assessed.tier}, below the ${floor} its change is held to`);
-	return { ...assessed, class: named as string | null };
+	return assessed;
 }
 
 /** The tier and reason `value` holds, with its reason on one line, failing as `what` when it holds none. */
@@ -2823,7 +2869,6 @@ export function classifyPrompt(
 	change: Change,
 	file: { sha: string; text: string | null },
 	diff: { stat: string; patch: string | null; file: string; size: number },
-	classes: readonly Class[] = [],
 	planned: readonly string[] = [],
 ): string {
 	const { stat, patch, file: patchFile, size } = diff;
@@ -2849,23 +2894,6 @@ export function classifyPrompt(
 			? [
 					`It adds to plans under \`${PLANS}\`, which agents start without a person reading them, so its tier ` +
 						`is medium or high: ${planned.map(codeSpan).join(", ")}.`,
-				]
-			: []),
-		...(classes.length > 0
-			? [
-					"Also report as `class` the one class below whose rule every changed file meets, judged by what the " +
-						"diff does rather than its title or description, or null when no single class covers the whole " +
-						"change or you are unsure. These are the classes, built in or the risk file's `## Automatic` ones, whose path scope, the " +
-						"parentheses between a class's name and ` - ` where it has one, already holds every changed path, " +
-						"so judge only the rule for a scoped class; for one with no scope, no path was checked, so judge " +
-						"from the rule whether each changed path belongs. A class lets a low change land without a " +
-						"person, so between a class and null, pick null.\n\n" +
-						classes
-							.map(({ name, scope, rule }) => {
-								const within = scope === null ? "" : ` (${scope.map(codeSpan).join(", ")})`;
-								return `- \`${name}\`${within} - ${rule}`;
-							})
-							.join("\n"),
 				]
 			: []),
 	].join("\n\n");
@@ -2996,9 +3024,16 @@ export function sessionFile(common: string, branch: string, own = false): string
 /**
  * The review rounds saved for `branch` under the clone's common Git directory `common`, as prompt text: each
  * reviewer's rounds with their findings, then the findings refuted or accepted; null when none are saved on `head`'s
- * history.
+ * history, or when their PR `landed` ({@link savedLanded}).
  */
-export function savedRounds(root: string, common: string, branch: string, head: string): string | null {
+export function savedRounds(
+	root: string,
+	common: string,
+	branch: string,
+	head: string,
+	landed: boolean,
+): string | null {
+	if (landed) return null;
 	const value = load(sessionFile(common, branch));
 	if (value === undefined) return null;
 	let state: State;
@@ -3122,8 +3157,7 @@ export function parseState(value: unknown): State {
 			(typeof state.classified?.key === "string" &&
 				TIERS.includes(state.classified.value?.tier) &&
 				typeof state.classified.value.reason === "string" &&
-				["model", "paths"].includes(state.classified.value.by?.kind) &&
-				(state.classified.value.class === null || typeof state.classified.value.class === "string"))) &&
+				["model", "paths"].includes(state.classified.value.by?.kind))) &&
 		typeof state.floor === "object" &&
 		state.floor !== null &&
 		LEVELS.includes(state.floor.level) &&
@@ -3261,11 +3295,11 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 	// Plain `ls-tree` output, `<mode> <type> <object>\t<path>`, since Git before 2.36 has no `--object-only`.
 	const riskFile = git(root, ["ls-tree", baseSha, "--", RISK_FILE]).split(/\s/)[2] ?? null;
 	const text = riskFile === null ? null : git(root, ["cat-file", "blob", riskFile]);
-	// The paths too, since they set the tier and the offered classes along with the risk file.
+	// The paths too, since they set the tier along with the risk file.
 	// And the diff's form, so a tier set from a diff the head's attributes could shape is set again, and the built-in
 	// defaults, so a release that changes them classifies every head again.
 	const { empty } = change;
-	const defaults = [ALWAYS_HIGH, DEFAULT_CLASSES, PLANS];
+	const defaults = [ALWAYS_HIGH, PLANS];
 	const key = digest(JSON.stringify([change.mergeBase, change.head, text, changed, empty, DIFF_FLAGS, defaults]));
 	if (input.saved?.key === key) return { key, value: { ...input.saved.value, riskFile, usage: [] } };
 	if (input.savedOnly)
@@ -3281,15 +3315,11 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 		const { path, rule } = hits[0]!;
 		const more = hits.length > 1 ? `, as are ${hits.length - 1} more of its paths` : "";
 		const reason = `it changes ${path}, which is always high${more}: ${rule.reason}`;
-		return { key, value: { tier: "high", reason, by: { kind: "paths" }, class: null, riskFile, usage: [] } };
+		return { key, value: { tier: "high", reason, by: { kind: "paths" }, riskFile, usage: [] } };
 	}
-	// A plan an unreviewed change adds cascades into the work agents start from it, so adding to plans is never low,
-	// and only a change that removes plan text keeps the classes, which a low change needs to land on its own.
+	// A plan an unreviewed change adds cascades into the work agents start from it, so adding to plans is never low.
 	const planned = addedPlans(root, empty, range);
 	const floor: Tier = planned.length > 0 ? "medium" : "low";
-	// Only the classes whose scope holds every changed path, so the classifier cannot widen one.
-	const offered = floor === "low" ? classesFor(offeredClasses(file), changed) : [];
-	const classes = offered.map((each) => each.name);
 
 	// With no attributes and every file as text, so the head can hide none of its hunks by marking them binary.
 	const diff = (args: string[]) => modelDiff(root, empty, [...args, range]);
@@ -3313,13 +3343,7 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 		// their length, so it goes down the file path too.
 		const bytes = stat.length + size <= DIFF_BUDGET ? readFileSync(patchFile) : null;
 		const patch = bytes && !bytes.includes(0) ? text8(bytes) : null;
-		const prompt = classifyPrompt(
-			change,
-			{ sha: baseSha, text },
-			{ stat, patch, file: patchFile, size },
-			offered,
-			planned,
-		);
+		const prompt = classifyPrompt(change, { sha: baseSha, text }, { stat, patch, file: patchFile, size }, planned);
 		answer = await ask(CLASSIFIERS, {
 			spent,
 			readable: scratch,
@@ -3328,11 +3352,11 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 			env: input.env,
 			signal: input.signal,
 			instructions: CLASSIFY_INSTRUCTIONS,
-			schema: classSchema(classes, floor),
+			schema: floorSchema(floor),
 			prompt,
 			who: "classifier",
 			task: "set the risk tier",
-			parse: (value) => classed(value, classes, floor, "the classifier's reply"),
+			parse: (value) => floored(value, floor, "the classifier's reply"),
 		});
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
@@ -3345,7 +3369,6 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 			tier,
 			reason,
 			by: { kind: "model", ...answer.entry, session: answer.session },
-			class: answer.value.class,
 			riskFile,
 			usage: answer.usage ? [{ turn: "classify", ...answer.usage }] : [],
 		},
@@ -3590,9 +3613,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const head = git(root, ["rev-parse", "HEAD"]);
 	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
 	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
-	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post.
+	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post, and so does
+	// any PR after one that merged, whose squashed commits the base never holds.
 	const earned = saved?.floor;
 	const continues = earned !== undefined && continued(root, earned, head, baseSha);
+	const landed = await landedFor(earned, pull, continues, deps.merged);
 	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
 	// unrelated work under a reused name: only the author can say which, with --responses or --new.
 	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !continues;
@@ -3602,7 +3627,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		);
 	const prior =
 		earned !== undefined &&
-		(holds(root, earned, head, baseSha, pull) ||
+		(holds(root, earned, head, baseSha, pull, landed) ||
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
@@ -3659,7 +3684,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		plan(fill(usable.ladder, usable.explore, (entry) => !avoided(entry)));
 	}
 
-	// Both sides of a rename, so moving a file out of a high path, a class's scope, or an instructed directory counts,
+	// Both sides of a rename, so moving a file out of a high path or an instructed directory counts,
 	// and every submodule update, whatever the local config hides.
 	const changed = git(root, [
 		"diff",
@@ -3872,11 +3897,23 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
+	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
+	// run for a reason a record names.
+	const routing = (entry: Asked): Routing => ({
+		size: level,
+		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
+		arm: null,
+		cohort: null,
+		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
+			const reason = passedReason(failed(each));
+			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
+		}),
+	});
 	let planned = plan(seat());
 	let done: Seated[];
 	for (;;) {
 		try {
-			done = await runSeats(shared, planned.seats, options.responses, options.signal);
+			done = await runSeats({ ...shared, routing }, planned.seats, options.responses, options.signal);
 			break;
 		} catch (error) {
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
@@ -4190,6 +4227,8 @@ interface Shared {
 	diffs: string;
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
+	/** What a seat running `entry` was routed for. */
+	routing?: (entry: Asked) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
@@ -4391,6 +4430,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				cwd: root,
 				start: started,
 				role: "reviewing",
+				// A resumed session keeps the routing it opened with.
+				...(shared.routing && !resume && { routing: shared.routing(picked) }),
 				...(isolated && {
 					untracked: { model: context.model, effort: context.effort, ...spentOn(session), end: Date.now() },
 				}),
@@ -4501,7 +4542,6 @@ export function roundLines({
 		`risk ${risk.tier} ${flat(risk.reason)}`,
 		...(risk.overridden ? [`overridden ${risk.overridden} by the maintainer`] : []),
 		`classified ${classified.tier} ${by.kind} ${flat(classified.reason)}`,
-		...(classified.class === null ? [] : [`class ${classified.class}`]),
 		...(by.kind === "model" ? [`classifier ${by.harness} ${by.model} ${by.effort} ${by.session}`] : []),
 		...classified.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 		// Held when an earlier head of the branch reviewed higher than this one's size and risk reach.

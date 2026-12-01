@@ -316,7 +316,10 @@ async function refusal(path: string, response: Response): Promise<Error> {
 	return new Error(`Kixel Quest answered ${response.status} to POST ${path}: ${reason}`);
 }
 
-/** Posts `body` to Kixel Quest's `path`, sending it again on a 500, and returns the JSON answer. */
+/**
+ * Posts `body` to Kixel Quest's `path`, sending it again on a 500, or a 503 when it could not read GitHub, and returns
+ * the JSON answer.
+ */
 async function post(io: PushIO, token: Token, path: string, body: unknown): Promise<Record<string, unknown>> {
 	const text = JSON.stringify(body);
 	const response = await resend(
@@ -327,7 +330,7 @@ async function post(io: PushIO, token: Token, path: string, body: unknown): Prom
 				headers: { Authorization: `Bearer ${await token.get()}`, "Content-Type": "application/json" },
 				body: text,
 			}),
-		(status) => status === 500,
+		(status) => status === 500 || status === 503,
 	);
 	if (!response.ok) throw await refusal(path, response);
 	return (await response.json()) as Record<string, unknown>;

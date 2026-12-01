@@ -13,8 +13,9 @@ The `Runs` Durable Object class, its `RUNS` binding, and its `Handed` type are d
   If any lacks one, `just rebuild` seeds its log while `views.rebuild` still finds it in those tables, which it reads only while D1 has them.
 - Before dropping, compare each repository's daily workflow snapshots in D1 (`workflow_points` with `pull IS NULL` on a `ship` series) with its object's, installed or not: no log holds snapshots, and #1094 removed their copy at an object's first derivation, so the drop loses any the object lacks. Ask before dropping if any are missing.
 - Add a migration dropping the 17 tables with their indexes and triggers, and the `workflow_drop` trigger on `queue_drops`, which writes `workflow_marks`. `session_owners` stays: the posts log derives it in D1. A draft is in #1094's history.
-- Once that deploy succeeds, replace the `## Waiting` item with a `## Scheduled` date a full day past it, in UTC.
 
-## Waiting
+Decided 2026-12-01 (maintainer, /quest-run): ✅ the deploy that shipped #1094 succeeded. The [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) ran on public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985`, which has #1094's merge commit `1d45d902274735f8bac68d3831d5dea49f8c8d48` as an ancestor, and Worker version `beb49741-6525-47f4-8643-bd97586daa62` has served production since 2026-12-01 00:07:47Z. Link that run in `## Validation`, and merge no sooner than 2026-12-02 00:07:47Z UTC, a full day later.
 
-- kixel-ai/quest deploy: a successful `deploy` run on `main` that shipped [#1094](https://github.com/kixel-ai/quest/pull/1094); check with `gh run list --workflow deploy --branch main`
+## Scheduled
+
+- 2026-12-02 - a full day past the deploy that shipped #1094, which ended 2026-12-01 00:07:47Z UTC
