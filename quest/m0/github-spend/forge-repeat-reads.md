@@ -13,7 +13,7 @@ Decided 2026-11-30 (maintainer, reopened after the plan's first review): ✅ kee
 Since the webhook and reconcile cuts, `forge` is the largest caller on kixel-ai: 1,793 of about 6,470 paid requests in the three windows ending 2026-12-01 01:59Z to 03:59Z. Nearly all of these routes had no 304: `pulls?per_page,state`, `rules/branches/*`, `branches/*`, `issues/:x/comments?since`, `issues/:x/timeline`, `pulls/:x/comments?since`, `activity`, `pulls/:x`, `pulls/:x/commits`.
 
 - Find each route's caller in the forge read path and in `onGitHub` in `packages/web/src/briefs.ts`, which charges viewers' brief reads as `forge`.
-- Send what can be conditional through the installation's conditional client, so an unchanged answer is a 304. A `since=` read changes its URL every time and is never a 304, so answer it from the index when the webhooks that change it (`issue_comment`, `pull_request_review_comment`, `pull_request`) have been read since, or ask without `since` conditionally and filter.
+- Send what can be conditional through the installation's conditional client, so an unchanged answer is a 304. A `since=` read changes its URL every time and is never a 304: ask without `since` with paginated conditional reads, and filter by the cursor. Answer from the index only where it can show it holds every event in the interval, since a dropped webhook followed by a later delivered one would otherwise let `quest wait` advance its reply cursor (`packages/core/src/github/wait.ts`) past the missing reply.
 - Index what is cheap to keep current from webhooks, such as a PR's commits and comments, where a repeat read would otherwise pay.
 - Keep the person's per-installation forge budget and the reserve as they are.
 
