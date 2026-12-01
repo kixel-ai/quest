@@ -8,10 +8,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# A newer main holds everything an older one would publish.
+# Runs never overlap, and GitHub keeps only the newest pending one, which holds everything an older one would publish.
+# A run is never cancelled, which could leave uploaded NARs no narinfo names.
 concurrency:
-  group: nix-cache
-  cancel-in-progress: true
+  group: nix-cache-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -36,6 +37,7 @@ jobs:
       # reused path the Worker answers neither refreshed nor release.
       - name: Check a second push uploads nothing
         run: |
+          set -o pipefail
           out=$(nix develop --command bun run --silent quest cache push 2>&1 | tee /dev/stderr)
           if ! grep -q ' 0 for public-ci to upload$' <<< "$out"; then
             echo "::error::a second quest cache push still found paths to upload" >&2
