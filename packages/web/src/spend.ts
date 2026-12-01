@@ -107,6 +107,14 @@ interface Window {
 	routes: Map<string, { requests: number; free: number }>;
 }
 
+/** A REST request whose response named no limit: when it was sent, epoch seconds, and the window its gate admitted it in. */
+interface Unreported {
+	installation: number;
+	route: string;
+	at: number;
+	window: Ticket["window"];
+}
+
 /** What one scope spent, by window. */
 interface Tally {
 	env: Env;
@@ -124,7 +132,7 @@ interface Tally {
 	 * REST requests whose responses named no limit, as GitHub's own error pages do, and when each was sent, epoch
 	 * seconds: GitHub still charged them, so once the scope ends each counts toward the window it was sent in.
 	 */
-	unreported: { installation: number; route: string; at: number }[];
+	unreported: Unreported[];
 	/** Requests still in flight, which a failed op can leave behind in a sibling of a `Promise.all`. */
 	pending: Set<Promise<unknown>>;
 	/** Set once the tally is being recorded: a request after that could not be counted. */
@@ -176,11 +184,7 @@ export function webhookTriggers(triggers: readonly string[]): void {
 async function settle(env: Env, tally: Tally): Promise<void> {
 	while (tally.pending.size > 0) await Promise.allSettled([...tally.pending]);
 	tally.closed = true;
-	try {
-		await place(env, tally);
-	} catch (error) {
-		console.error("placing unreported GitHub spend failed:", error);
-	}
+	place(tally);
 	if (tally.webhook) {
 		try {
 			recordWebhook(tally.webhook, tally.windows.values());
@@ -234,6 +238,7 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 			await settle({ limit: null, free: true });
 			throw signal.reason;
 		}
+		const at = Math.floor(Date.now() / 1000);
 		let res: Response;
 		try {
 			res = await fetch(input, { ...init, signal });
@@ -243,13 +248,10 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 			throw err;
 		}
 		const report = { limit: limitOf(res), free: await free(res) };
-		note(
-			tally,
-			installation,
-			report,
-			route(input, init),
-			resource === "core" && !res.headers.has("x-ratelimit-resource"),
-		);
+		const path = route(input, init);
+		if (resource === "core" && !report.free && !res.headers.has("x-ratelimit-resource"))
+			tally.unreported.push({ installation, route: path, at, window: admission.ticket.window });
+		else note(tally, installation, report, path);
 		await settle(report);
 		return res;
 	};
@@ -548,6 +550,11 @@ export interface Ticket extends Ask {
 	hour: number;
 	/** Whether this gate charged the review allowance. A gate one deploy back omits it. */
 	reviewCharged?: true;
+	/**
+	 * The window it was admitted against, the most used one responses reported running then; absent when none was, and
+	 * from a gate one deploy back.
+	 */
+	window?: { reset: number; quota: number; used: number };
 }
 
 /** An admitted request's ticket to settle, or why it was refused and how many seconds until it may be sent. */
@@ -653,7 +660,13 @@ export class Gate {
 			);
 			this.#sql.exec("DELETE FROM gate_spend WHERE hour <= ?", hour - 24);
 		}
-		const ticket: Ticket = { ...ask, id: crypto.randomUUID(), hour, ...(review ? { reviewCharged: true } : {}) };
+		const ticket: Ticket = {
+			...ask,
+			id: crypto.randomUUID(),
+			hour,
+			...(review ? { reviewCharged: true } : {}),
+			...(running ? { window: { reset: limit.reset, quota: limit.quota, used: limit.used } } : {}),
+		};
 		this.#sql.exec(
 			"INSERT INTO gate_tickets (id, resource, cost, at) VALUES (?, ?, ?, ?)",
 			ticket.id,
@@ -717,16 +730,9 @@ export class Gate {
 	}
 }
 
-/**
- * Counts a response toward its window of the limit it names, unless it cost nothing; a REST response that named no limit
- * at all (`unreported`) is kept for {@link place}.
- */
-function note(tally: Tally, installation: number, report: Report, route: string, unreported: boolean): void {
+/** Counts a response toward its window of the limit it names, unless it cost nothing. */
+function note(tally: Tally, installation: number, report: Report, route: string): void {
 	const { limit } = report;
-	if (limit === null && unreported && !report.free) {
-		tally.unreported.push({ installation, route, at: Math.floor(Date.now() / 1000) });
-		return;
-	}
 	// A limit of zero is no window the charts can divide by; the gate still reads it.
 	if (limit === null || limit.quota <= 0) return;
 	const { resource, reset, quota, used } = limit;
@@ -753,37 +759,25 @@ function note(tally: Tally, installation: number, report: Report, route: string,
 }
 
 /**
- * Counts each of the scope's unreported requests toward the window it was sent in, as this scope's responses or recorded
- * ones reported it: the most used of its installation's REST windows resetting within the hour after it, since the next
- * window resets more than an hour after any request in this one. One sent before any response reported its window is
- * dropped, as every unreported request was before.
+ * Counts each of the scope's unreported requests toward the window it was sent in: the one its gate admitted it against,
+ * else, when no response had reported one yet, the first this scope's responses reported resetting within the hour after
+ * it was sent (jitter allowed), since the next window resets more than an hour after any request in this one. One no
+ * response reported a window for by the scope's end is dropped, as every unreported request was before.
  */
-async function place(env: Env, tally: Tally): Promise<void> {
-	if (tally.unreported.length === 0) return;
-	const installations = [...new Set(tally.unreported.map((u) => u.installation))];
-	const since = Math.min(...tally.unreported.map((u) => u.at));
-	const { results } = await env.DB.prepare(
-		`SELECT installation_id, reset, quota, used FROM github_windows
-		WHERE installation_id IN (SELECT value FROM json_each(?1)) AND reset > ?2 AND reset <= ?3 AND used > 0`,
-	)
-		.bind(JSON.stringify(installations), since, Math.max(...tally.unreported.map((u) => u.at)) + HOUR / 1000)
-		.all<{ installation_id: number; reset: number; quota: number; used: number }>();
-	const known = [
-		...results.map((row) => ({
-			installation: row.installation_id,
-			reset: row.reset,
-			quota: row.quota,
-			used: row.used,
-		})),
-		...[...tally.windows.values()].filter((w) => w.resource === "core" && w.used > 0),
-	];
-	for (const { installation, route, at } of tally.unreported) {
-		const window = known
-			.filter((w) => w.installation === installation && w.reset > at && w.reset <= at + HOUR / 1000)
-			.reduce<(typeof known)[number] | undefined>((a, b) => (a === undefined || b.used > a.used ? b : a), undefined);
-		if (window === undefined) continue;
-		const { reset, quota, used } = window;
-		note(tally, installation, { limit: { resource: "core", reset, quota, used }, free: false }, route, false);
+function place(tally: Tally): void {
+	const seen = [...tally.windows.values()].filter((w) => w.resource === "core" && w.used > 0);
+	for (const { installation, route, at, window } of tally.unreported) {
+		const found =
+			window ??
+			seen
+				.filter((w) => w.installation === installation && w.reset > at && w.reset <= at + HOUR / 1000 + JITTER)
+				.reduce<Window | undefined>((a, b) => (a === undefined || b.reset < a.reset ? b : a), undefined);
+		if (found === undefined) {
+			console.warn(`an unreported GitHub request on installation ${installation} has no window to count in: ${route}`);
+			continue;
+		}
+		const { reset, quota, used } = found;
+		note(tally, installation, { limit: { resource: "core", reset, quota, used }, free: false }, route);
 	}
 }
 
