@@ -730,11 +730,33 @@ export class Repository extends DurableObject<Env> {
 		return run;
 	}
 
-	/** Derives the posts log into the views here, and tells whoever can read the repository when it derived an entry a page shows. */
+	/**
+	 * Derives the posts log into the views here, and tells whoever can read the repository when it derived an entry a
+	 * page shows. Once the views were first derived, each PR a governing review it derives names is read again, since a
+	 * read its post marked may have run before the review was here, as when the upload's own replay failed.
+	 */
 	async #replayPosts(): Promise<raw.Replayed> {
-		const done = await raw.replay(this.env, this.#postsStream());
-		if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
-		return done;
+		const stream = this.#postsStream();
+		const reviewed = new Set<number>();
+		const watched: raw.Stream =
+			(await this.ctx.storage.get<boolean>(DERIVED)) === true
+				? {
+						...stream,
+						derive: (env, entry, shadow, location) => {
+							// Possibly for an entry the replay then fails to commit, which only reads the PR once more.
+							if (entry.kind === rounds.KIND) for (const n of rounds.governed(entry, this.#id())) reviewed.add(n);
+							return stream.derive(env, entry, shadow, location);
+						},
+					}
+				: stream;
+		try {
+			const done = await raw.replay(this.env, watched);
+			if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
+			return done;
+		} finally {
+			// Batches that committed before a failure keep their reviews, which no later replay derives again.
+			if (reviewed.size > 0) await this.changed({ pulls: [...reviewed] });
+		}
 	}
 
 	/**

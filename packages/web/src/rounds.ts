@@ -200,6 +200,14 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 	];
 }
 
+/** The PRs of repository `repositoryId` whose review post `entry` holds a run that can gate them. */
+export function governed(entry: raw.Entry, repositoryId: number): number[] {
+	const { repositories, writers, pushVerified } = entry.context as Context;
+	if (!writers.includes(repositoryId) || pushVerified !== true) return [];
+	const { runs } = parseReviews(JSON.parse(entry.body as string));
+	return runs.filter((run) => repositories[run.repository] === repositoryId).map((run) => run.number);
+}
+
 /**
  * The runs posted on pull `number` of repository `repositoryId`, whose index `db` is, each as the deployed quest's
  * `parseReviews` reads its posted entry, in the order the Worker received their posts (each entry's `at`, then its

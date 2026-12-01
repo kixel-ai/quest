@@ -723,6 +723,23 @@ test("a review, a failing check, a pick, a queue entry, and a drop each change t
 	expect(await settle()).toBe(false);
 });
 
+test("a governing review its repository derives only after the read its post marked has its PR read again", async () => {
+	await installed();
+	const [, review] = changes();
+	// Its repository's own replay of the post fails, as when its storage is down; D1's still derives it.
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await review?.change();
+	// The read the post marked runs without the review.
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject({ reviewRecord: null });
+	await index().prepare("DROP TRIGGER failing").run();
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject(review?.facts ?? {});
+});
+
 test("a burst of deliveries is read once it ends, and one of only CI progress once a longer wait ends", async () => {
 	await installed();
 	const alarm = async () =>
