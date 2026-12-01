@@ -1857,12 +1857,15 @@ test("decisions stop with the consent they are read under: a transcript 403, or 
 		saveLogin(URL_, { token: "secret", transcripts: true }, env);
 		const root = checkout();
 		let graphql = 0;
+		let n = 0;
+		// A new session each pass, so no decision of the last is cached with its PR's history.
 		const pass = async () => {
-			queue(stopped(root), env);
+			const id = `s${++n}`;
+			queue({ ...stopped(root), session: id }, env);
 			const { deps } = sender(
 				env,
 				200,
-				[session("s1", "quest/m0/a", { files: [askedTranscript()] })],
+				[session(id, "quest/m0/a", { files: [askedTranscript()] })],
 				() => {},
 				[],
 				["acme/proj"],
@@ -1889,7 +1892,8 @@ test("decisions stop with the consent they are read under: a transcript 403, or 
 				}) as typeof globalThis.fetch;
 			}
 			const posts = decisionsAnswer(deps, [{ refused: [] }]);
-			await sendPass(deps);
+			const [sent] = await sendPass(deps);
+			expect(sent!.decisions).toBe(0);
 			return posts.length;
 		};
 		// The decisions were built before the consent went, but are not posted.
@@ -1903,49 +1907,70 @@ test("decisions stop with the consent they are read under: a transcript 403, or 
 	await run("opt-out");
 });
 
-test("a decision post over Kixel Quest's size limit is split", async () => {
-	const env = home();
-	saveLogin(URL_, { token: "secret", transcripts: true }, env);
-	queue(stopped(checkout()), env);
-	const long = "x".repeat(150);
-	const many = Array.from({ length: 6000 }, (_, i) => ({
-		question: `${long} ${i}?`,
-		header: "H",
-		multiSelect: false,
-		options: [{ label: `${long} (Recommended)` }],
-	}));
-	const path = transcriptFile(
-		[
-			{
-				type: "assistant",
-				timestamp: "2026-11-06T10:05:00Z",
-				message: {
-					content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
+test.each([false, true])(
+	"a decision post over Kixel Quest's size limit is split (opt-out after the first: %p)",
+	async (optOut) => {
+		const env = home();
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		queue(stopped(checkout()), env);
+		const long = "x".repeat(150);
+		const many = Array.from({ length: 6000 }, (_, i) => ({
+			question: `${long} ${i}?`,
+			header: "H",
+			multiSelect: false,
+			options: [{ label: `${long} (Recommended)` }],
+		}));
+		const path = transcriptFile(
+			[
+				{
+					type: "assistant",
+					timestamp: "2026-11-06T10:05:00Z",
+					message: {
+						content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
+					},
 				},
-			},
-			{
-				type: "user",
-				timestamp: "2026-11-06T10:06:00Z",
-				cwd: "/w",
-				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }] },
-				toolUseResult: {
-					questions: many,
-					answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
+				{
+					type: "user",
+					timestamp: "2026-11-06T10:06:00Z",
+					cwd: "/w",
+					message: {
+						role: "user",
+						content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }],
+					},
+					toolUseResult: {
+						questions: many,
+						answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
+					},
 				},
-			},
-		]
-			.map((line) => JSON.stringify(line))
-			.join("\n") + "\n",
-	);
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
-	// A malformed answer to one post is said, and the rest are still sent.
-	const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
-	await sendPass(deps);
-	expect(posts.length).toBeGreaterThan(1);
-	const sizes = posts.map((p) => JSON.stringify(p.body).length);
-	expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
-	expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
-});
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n") + "\n",
+		);
+		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
+		// A malformed answer to one post is said, and the rest are still sent.
+		const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
+		if (optOut) {
+			const post = deps.fetch;
+			deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+				const response = await post(input, init);
+				if (String(input) === `${URL_}/decisions`)
+					await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+				return response;
+			}) as typeof globalThis.fetch;
+		}
+		const [sent] = await sendPass(deps);
+		if (optOut) {
+			// Withdrawn while the first post was in flight: the rest are not sent, nor counted.
+			expect(posts).toHaveLength(1);
+			expect(sent!.decisions).toBeLessThan(6000);
+			return;
+		}
+		expect(posts.length).toBeGreaterThan(1);
+		const sizes = posts.map((p) => JSON.stringify(p.body).length);
+		expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
+		expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
+	},
+);
 
 test("a session `quest` routed is sent with its routing, and one it did not route with none", async () => {
 	const env = home();

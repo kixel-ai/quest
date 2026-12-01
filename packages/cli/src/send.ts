@@ -791,9 +791,20 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
-			// Consent may have been withdrawn, here or at the origin, since the decisions were built.
-			if (decisions.length > 0 && transcriptsAllowed(url, token, deps.env))
-				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
+			// Consent may be withdrawn, here or at the origin, after the decisions were built, so each post rechecks it.
+			let posted = 0;
+			if (decisions.length > 0) {
+				const sentDecisions = await sendDecisions(
+					deps,
+					`${url}/decisions`,
+					token,
+					key(repository),
+					decisions,
+					() => transcriptsAllowed(url, token, deps.env),
+				);
+				notes.push(...sentDecisions.notes);
+				posted = sentDecisions.posted;
+			}
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
 			for (const path of due.forget) rmSync(path, { force: true });
@@ -806,7 +817,7 @@ async function sendTo(
 				repository: key(repository),
 				records: upload.records.length,
 				breakages: upload.breakages.length,
-				decisions: decisions.length,
+				decisions: posted,
 				refused: false,
 			});
 		} catch (error) {
@@ -981,7 +992,8 @@ const DECISION_BYTES = 900_000;
 
 /**
  * POST `decisions` to `endpoint` with `token`, in posts under Kixel Quest's size limit, after checking its own
- * `parseDecisions` takes them, and return what to say. A failure that may pass, 5xx or 429, throws, so the group's
+ * `parseDecisions` takes them, and return what to say and how many it posted; `allowed` is asked before each post, and
+ * the rest are not sent once it is false. A failure that may pass, 5xx or 429, throws, so the group's
  * records and decisions are sent again after its backoff. Any other refusal drops them and is said once per
  * repository, since decisions never hold back the records already stored or refuse the token those were taken with.
  */
@@ -991,7 +1003,8 @@ async function sendDecisions(
 	token: string,
 	repository: string,
 	decisions: DecisionRecord[],
-): Promise<string[]> {
+	allowed: () => boolean,
+): Promise<{ notes: string[]; posted: number }> {
 	try {
 		parseDecisions({ decisions });
 	} catch (error) {
@@ -1013,7 +1026,10 @@ async function sendDecisions(
 		return text === null ? [] : [text];
 	};
 	const notes: string[] = [];
+	let posted = 0;
 	for (const post of posts) {
+		if (!allowed()) break;
+		posted += post.length;
 		const response = await deps.fetch(endpoint, {
 			method: "POST",
 			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -1054,7 +1070,7 @@ async function sendDecisions(
 				),
 			);
 	}
-	return notes;
+	return { notes, posted };
 }
 
 /** The longest a failing group waits between tries. */
