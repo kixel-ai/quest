@@ -5,7 +5,8 @@
 Until Kixel Quest coalesces nightly runs itself ([nightly-release](/quest/m1/ci/nightly-release.md)), Quest ships two thin reusable GitHub Actions pieces that every repository's nightly and release workflows call:
 
 - **Batch:** each repository's single nightly entry workflow runs on a 6-hourly schedule. When the newest scheduled run that actually tested something already tested the current `main` commit, the batch step cancels its own run, so a skip never ends as a success or counts as tested. Otherwise the run tests the batch: the commits since that run's commit.
-- **Nightly-green:** given a commit, it passes only when the entry workflow's tests ran and passed on exactly that commit. It can also name the newest `main` commit that did, for cron release cuts. A promotion (a `main -> release` pull request) checks the promoted `main` commit, its head; a direct cut checks the commit it publishes.
+- **Scoped suites:** each suite the entry workflow calls declares its input paths and a tier, `batch` or `weekly`. In a batch, a `batch` suite runs only when its inputs changed since the last commit it was tested on; `weekly` suites run once a week from the same entry workflow, with a full, uncached pass of anything a suite caches between batches.
+- **Nightly-green:** given a commit, it passes only when every `batch` suite has a passing tested run on that commit or on an ancestor whose inputs for that suite are identical (an empty `git diff <ancestor> <commit> -- <inputs>`), and every `weekly` suite's newest tested run, on an ancestor, passed. It can also name the newest `main` commit that is green, for cron release cuts. A promotion (a `main -> release` pull request) checks the promoted `main` commit, its head; a direct cut checks the commit it publishes.
 
 This repository adopts both: `windows.yml` becomes its nightly entry workflow, run as a batch, and `release.yml` publishes only nightly-green commits: the daily cut picks the newest one, and a manual dispatch fails on a commit that is not green.
 
@@ -19,19 +20,25 @@ Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan):
 - ✅ 6 h default interval, overridable per repository (rejected: continuous; daily).
 - ✅ Every release path publishes only a nightly-green `main` commit.
 
+Amended 2026-12-01 (maintainer, reviewing rind's plan, [kixel-ai/rind#1284](https://github.com/kixel-ai/rind/pull/1284)), after measuring that running every suite in every 6 h batch would multiply rind's scheduled load 4 to 10 times (its dailies are about 2,000 job-minutes a run, its weeklies about 3,800, and `fuzz`'s 183 jobs alone would fill the organization's 60 concurrent hosted jobs every batch):
+
+- ✅ Scope each batch to what changed: a suite runs only when its inputs changed since the commit it last tested, and nightly-green carries a suite's verdict forward while its inputs stay the same (rejected: every suite in every batch; a longer per-repository interval, which slows the signal back toward a day).
+- ✅ Weekly suites stay weekly, called from the entry workflow, and still gate releases: a release needs each weekly suite's newest run on an ancestor to have passed (rejected: weekly suites in every batch; their own crons outside nightly-green).
+
 Guidance:
 
 - "Tested" means a scheduled run that concluded `success` or `failure` with its test jobs run, so a red commit is not rerun until `main` moves, while a cancelled run (a self-cancelled skip, or a pending run the next one replaced) leaves its commit untested. Count only `schedule` runs, so dispatched measurement runs do not hide a commit.
 - Concurrency: one group per workflow on `main` with `cancel-in-progress: false`, so GitHub keeps one run active and replaces the pending one with the newest. A run longer than the interval, such as rind's `miri`, then coalesces on its own.
 - Read runs through the REST API with the caller's `GITHUB_TOKEN`: the batch job needs `actions: write` to cancel its own run, and only that job gets it; nightly-green and every test job keep `actions: read`. Fail loud when the API errors; never treat an unreadable history as "untested" or "green".
 - Write the batch range (`base..head` and its PR numbers) to the job summary, so triage starts from it.
-- One entry workflow per repository, calling its other nightly workflows as reusable workflows (as `windows.yml` calls `platform.yml`), so every suite batches the same commit. Separately batched workflows would test different commits and almost never all pass on one, which would block every release.
+- One entry workflow per repository, calling its other nightly workflows as reusable workflows (as `windows.yml` calls `platform.yml`), so one batch step decides for every suite. Separately scheduled workflows would each pick their own commit, and without input-scoped reuse almost never all pass on one.
+- A suite's inputs are path patterns, as `quest.toml`'s `paths` already declares; a suite that declares none runs in every batch. A red suite whose inputs have not changed is not rerun, so it stays red until a change to its inputs lands.
+- Count a skipped suite as neither tested nor passed: nightly-green reads past it to the newest tested run of that suite.
 - Kixel Quest's `kixel.quest release` check reads the same runs, so it must also skip cancelled runs (`release-check-target.md`).
 
-Tests: unit tests against recorded API responses: an already-tested `main` cancels its run; a new commit runs and reports the right range; a failed run counts as tested and a cancelled one does not; a failed run followed by a skip leaves nightly-green failing on that commit; nightly-green names the newest commit whose tests passed and checks a promotion's head; an API error fails the step. On the real surface: `windows.yml` cancels its second scheduled run with `main` unchanged, the daily cut publishes the newest green commit, and a dispatch on a red commit fails.
+Tests: unit tests against recorded API responses: an already-tested `main` cancels its run; a batch whose range touches only one suite's inputs runs only that suite; nightly-green passes a commit whose unchanged suite last passed on an ancestor, fails it when that suite's inputs changed since, and fails it when a weekly suite's newest run failed; a new commit runs and reports the right range; a failed run counts as tested and a cancelled one does not; a failed run followed by a skip leaves nightly-green failing on that commit; nightly-green names the newest commit whose tests passed and checks a promotion's head; an API error fails the step. On the real surface: `windows.yml` cancels its second scheduled run with `main` unchanged, the daily cut publishes the newest green commit, and a dispatch on a red commit fails.
 
 ## Related
 
 - [The release check holds what targets a release branch](/quest/m0/ci/release-check-target.md) - the same run rules in Kixel Quest's check
-
 - [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - replaces both pieces with Kixel Quest scheduling
