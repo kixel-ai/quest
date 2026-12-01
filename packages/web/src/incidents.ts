@@ -265,7 +265,9 @@ export function stream(env: Env, repositoryId: number): raw.Stream {
 		tables: ALERT_VIEWS.map((name) => ({ name, fresh: true as const })),
 		others: [{ name: "alert_routes", fresh: true }],
 		db: asD1(fanout.index(env, repositoryId)),
-		async derive(env, entry, shadow, key) {
+		async derive(env, entry, shadow, location) {
+			// A refusal asks of an entry not yet appended, which the log's own prefix stands in for: it holds no stamp.
+			const key = location?.key ?? `log/${logName(repositoryId)}/`;
 			if (entry.kind === HIT) return { statements: hitStatements(env, shadow, repositoryId, entry, key) };
 			if (CHANGES.includes(entry.kind as ChangeKind)) return { statements: changeStatements(env, shadow, entry, key) };
 			throw new Error(`an alerts log holds no ${entry.kind}`);
