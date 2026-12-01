@@ -11,15 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
-import {
-	type StopInput,
-	attended,
-	broken,
-	questRoot,
-	runningTasks,
-	standaloneCommand,
-	usesQuest,
-} from "./rules";
+import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import {
@@ -38,6 +30,8 @@ import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
+import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
+import { saveRouting } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -401,7 +395,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			if (root === null) return "";
 			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
 			if (rules.length === 0) {
-				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string")
+				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
 					logCall(
 						startLine(
 							caller(value),
@@ -412,6 +406,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						),
 						deps.env,
 					);
+					if (deps.codex) {
+						const result = codexRoute(
+							value.tool_input,
+							value.tool_input.command,
+							value.session_id,
+							deps.env,
+						);
+						if (result !== undefined)
+							return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+					}
+				}
 				const packs = packsForToolCall(value.tool_name, value.tool_input, value.cwd, root);
 				const touched = toolPaths(value.tool_name, value.tool_input);
 				const matched =
@@ -501,6 +506,47 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		}
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
+	}
+}
+
+/** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */
+function codexRoute(
+	input: Record<string, unknown>,
+	command: string,
+	session: string | undefined,
+	env: NodeJS.ProcessEnv,
+) {
+	const prefix = /^[ \t]*(?:bun[ \t]+run[ \t]+--silent[ \t]+)?quest[ \t]+records[ \t]+route\b/.exec(command);
+	if (!prefix) return undefined;
+	try {
+		const args = command.slice(prefix[0].length);
+		if (!/^(?:[ \t]+[a-zA-Z0-9._/:=@+-]+)*[ \t]*$/.test(args))
+			throw new Error("give the briefed routing command as one Bash call with literal arguments");
+		if (typeof session !== "string" || session === "") throw new Error("the Codex hook has no session_id");
+		const parser = routeCommand()
+			.helpOption(false)
+			.exitOverride()
+			.configureOutput({ writeOut: () => {}, writeErr: () => {} })
+			.action(() => {});
+		parser.parse(
+			args
+				.trim()
+				.split(/[ \t]+/)
+				.filter(Boolean),
+			{ from: "user" },
+		);
+		const routing = routeOptions(parser.opts<RouteOptions>());
+		if (routing.picked.harness !== "codex") throw new Error("a Codex routing call must give --harness codex");
+		saveRouting(env, "codex", session, routing);
+		return {
+			permissionDecision: "allow",
+			updatedInput: { ...input, command: "printf '%s\\n' 'Quest recorded session routing.'" },
+		};
+	} catch (error) {
+		return {
+			permissionDecision: "deny",
+			permissionDecisionReason: error instanceof Error ? error.message : String(error),
+		};
 	}
 }
 

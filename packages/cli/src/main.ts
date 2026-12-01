@@ -40,9 +40,7 @@ import {
 	HOST,
 	type Host,
 	InputError,
-	PASSED_REASONS,
 	Refusal,
-	type Routing,
 	TASK_TIERS,
 	type TaskTier,
 	gateBoundary,
@@ -130,10 +128,11 @@ import {
 } from "./hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
-import { envSessions, logWait, pullWaitKind, readWaits } from "./waits";
+import { logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
+import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { saveRouting } from "./routing";
 import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
@@ -1892,64 +1891,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
-	recordsCommand
-		.command("route")
-		.summary("Record the current agent session's routing")
-		.description(
-			"Run the briefed command before starting work in a delegated session. The harness names the session in " +
-				"its environment; the record sender reads its routing from this host. Give --arm and --cohort together " +
-				"when the session runs a writer A/B arm. Repeat --passed in rank order, using these reasons: " +
-				PASSED_REASONS.join(", ") +
-				". Use missing when no supported dispatch path can run the entry. In Claude Code, run it as a standalone " +
-				"Bash call with quest setup's PreToolUse hook installed so it receives its own session ID.",
-		)
-		.addOption(
-			new Option("--size <size>", "Size or review level that ranked the entry")
-				.choices(LEVELS)
-				.makeOptionMandatory(),
-		)
-		.addOption(
-			new Option("--harness <name>", "Harness running this session").choices(HARNESSES).makeOptionMandatory(),
-		)
-		.requiredOption("--model <model>", "Model of the selected entry", nonEmpty)
-		.requiredOption("--effort <effort>", "Reasoning effort of the selected entry", effortLevel)
-		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))
-		.option("--cohort <cohort>", "Writer A/B cohort", nonEmpty)
-		.option("--passed <harness/model/effort=reason>", "An entry passed over, with its reason", passedEntry)
+	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
-		.action(
-			({
-				size,
-				harness,
-				model,
-				effort,
-				arm = null,
-				cohort = null,
-				passed = [],
-				claudeSession,
-			}: Routing["picked"] & {
-				size: Level;
-				arm?: Routing["arm"];
-				cohort?: Routing["cohort"];
-				passed?: Routing["passed"];
-				claudeSession?: string;
-			}) => {
-				const session = envSessions().find((entry) => entry.harness === harness);
-				if (!session) throw new UsageError(`the environment names no ${harness} session`);
-				const id = harness === "claude" ? claudeSession : session.session;
-				if (!id)
-					throw new UsageError(
-						"run the routing command as a standalone Bash call with the Quest hook installed",
-					);
-				saveRouting(process.env, harness, id, {
-					size,
-					picked: { harness, model, effort },
-					arm,
-					cohort,
-					passed,
-				});
-			},
-		);
+		.action((options: RouteOptions & { claudeSession?: string }) => {
+			if (options.harness === "codex")
+				throw new UsageError(
+					"run the routing command in a standalone Bash call with Quest's trusted Codex hook",
+				);
+			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
+			if (!options.claudeSession)
+				throw new UsageError("run the routing command as a standalone Bash call with the Quest hook installed");
+			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
+		});
 	recordsCommand
 		.command("sender")
 		.summary("Run the user's record sender until stopped, as its service does")
@@ -2981,9 +2934,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
 				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
-				`user asked for passes with the \`${USER_ASKED}\` prefix. Around each shell call it lets through, ` +
+				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
-				"PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
+				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
+				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
@@ -3047,14 +3001,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 function effortLevel(value: string): string {
 	if (value === "max") throw new InvalidArgumentError("max is never run; use a stronger model instead");
 	return nonEmpty(value);
-}
-
-/** One passed entry, appended in the order the coordinator ranked it. */
-function passedEntry(value: string, previous: Routing["passed"] = []): Routing["passed"] {
-	const match = /^([^/]+)\/(.+)\/([^/=]+)=([^=]+)$/.exec(value);
-	const reason = PASSED_REASONS.find((reason) => reason === match?.[4]);
-	if (!match || !reason) throw new InvalidArgumentError("give harness/model/effort=reason with a listed reason");
-	return [...previous, { harness: match[1]!, model: match[2]!, effort: match[3]!, reason }];
 }
 
 /** An empty path names no directory, so it is a usage error rather than `.`. */

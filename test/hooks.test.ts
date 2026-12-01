@@ -28,6 +28,7 @@ import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
 import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
 import { readCalls } from "../packages/cli/src/calls";
+import { readRouting } from "../packages/cli/src/routing";
 import { logDirectory } from "../packages/cli/src/waits";
 import { run, tempDir } from "./fixture";
 import { git } from "../packages/cli/src/git";
@@ -297,6 +298,47 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 		}
 	},
 );
+
+test("Codex's trusted hook saves only a literal route for the calling session", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const env = { ...deps.env, CODEX_THREAD_ID: "parent" };
+	const command = "quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh";
+	const call = {
+		hook_event_name: "PreToolUse",
+		cwd,
+		session_id: "child",
+		turn_id: "turn",
+		tool_use_id: "tool",
+		tool_name: "Bash",
+	};
+	const run = (command: string) => hook({ ...call, tool_input: { command } }, { ...deps, env, codex: true });
+	for (const invalid of [
+		`${command} && echo extra`,
+		`${command} --model $(echo model)`,
+		`${command} --claude-session parent`,
+		`${command} --harness claude`,
+		`${command} --arm B`,
+		`${command} --help`,
+	])
+		expect(JSON.parse(run(invalid)).hookSpecificOutput.permissionDecision).toBe("deny");
+	expect(run(`echo ${command}`)).toBe("");
+	expect(readRouting(env, "codex", "child")).toBeNull();
+	const args = "--arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
+	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
+		hookEventName: "PreToolUse",
+		permissionDecision: "allow",
+		updatedInput: { command: "printf '%s\\n' 'Quest recorded session routing.'" },
+	});
+	expect(readRouting(env, "codex", "child")).toEqual({
+		size: "M",
+		picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+		arm: "B",
+		cohort: "m-writer-effort",
+		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
+	});
+	expect(readRouting(env, "codex", "parent")).toBeNull();
+});
 
 test("PreToolUse denies a call that breaks a checked rule, only where the repository uses Quest", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
