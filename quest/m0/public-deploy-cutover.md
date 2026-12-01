@@ -17,4 +17,5 @@ Preserve or move remaining drafts and claim references from the previous reposit
 
 - kixel-ai/kixel.quest: Compare the previous repository's `main` with `packages/web` for Worker changes since the [fold](https://github.com/kixel-ai/quest/pull/1057) (2026-11-30 17:37 UTC), and port any before archiving, renumbering migrations after this repository's. The last check found none.
 - kixel-ai/quest: Confirm that [outside collaborator support](https://github.com/kixel-ai/quest/pull/1100), the public equivalent of the previous repository's fix, lands; another session owns it.
-- Maintainer (action): Once the ports are complete, approve archiving the previous repository. Verify GitHub reports it archived.
+- Maintainer (action): Sign in at https://kixel.quest and check that the factory page opens, as the first-deploy runbook requires; the deploy's smoke checks ran signed out.
+- Maintainer (action): Once the ports and the signed-in check are complete, approve archiving the previous repository. Verify GitHub reports it archived.
