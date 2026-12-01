@@ -445,8 +445,6 @@ export class Repository extends DurableObject<Env> {
 	#taking: Promise<void> | null = null;
 	/** The first derivation of the views here under way, which calls that overlap it share. */
 	#deriving: Promise<void> | null = null;
-	/** Whether the views here were derived whole, as `DERIVED` says, kept once true, so no read asks storage again. */
-	#derived = false;
 	/** The GitHub answers people's reads share, which the webhooks this hears stop serving. */
 	#shared = new Shared(this.env);
 	/** The answers to this object's own GETs, revalidated by ETag. */
@@ -546,18 +544,14 @@ export class Repository extends DurableObject<Env> {
 	 * whole, and copies the daily snapshots of the workflow series, which are in no log, from D1, where they were before.
 	 */
 	async #ready(): Promise<void> {
-		if (this.#derived) return;
-		if ((await this.ctx.storage.get<boolean>(DERIVED)) === true) {
-			this.#derived = true;
-			return;
-		}
+		// Read synchronously, as every read of the views asks, without waiting on storage.
+		if (this.ctx.storage.kv.get<boolean>(DERIVED) === true) return;
 		this.#deriving ??= (async () => {
 			const id = this.#id();
 			await workflow.copySnapshots(this.env, this.ctx.storage, id);
 			await this.#log(id).rebuild();
 			await this.#posts(() => this.#replayPosts());
 			await this.ctx.storage.put(DERIVED, true);
-			this.#derived = true;
 		})().finally(() => {
 			this.#deriving = null;
 		});
@@ -1111,7 +1105,6 @@ export class Repository extends DurableObject<Env> {
 	 */
 	async #clear(removed: boolean): Promise<void> {
 		await store.clear(this.ctx.storage, removed, Date.now());
-		this.#derived = false;
 		this.#shared = new Shared(this.env);
 		this.#cache = new Cache(this.ctx.storage.sql);
 	}

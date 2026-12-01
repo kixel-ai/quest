@@ -93,12 +93,10 @@ export async function resetRaw(): Promise<void> {
 	// Each repository's views of the logs, what was judged of its measurements, and its writers' notes of where they
 	// stood, which derive again once read.
 	const ids = [...streams].filter((name) => name.startsWith("repository/")).map((name) => Number(name.slice(11)));
-	for (const id of new Set([...ids, ...(await indexed())])) {
-		const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
-		await runInDurableObject(object, (_, state) => forgetViews(state.storage));
-		// What it remembers of them goes too, as a fresh object's would: aborting it always fails the call that asks.
-		await runInDurableObject(object, (_, state) => state.abort()).catch(() => {});
-	}
+	for (const id of new Set([...ids, ...(await indexed())]))
+		await runInDurableObject(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))), (_, state) =>
+			forgetViews(state.storage),
+		);
 	seeded = await storedViews();
 }
 
