@@ -1220,7 +1220,7 @@ describe("usage", () => {
 				}),
 			],
 		});
-		const started = (harness: string, session: string) =>
+		const started = (_harness: string, session: string) =>
 			[STARTED, REUSED].includes(session)
 				? { origin: "acme/proj", repositories: ["acme/proj"], branch: "t3/scratch" }
 				: session === RECORDED
