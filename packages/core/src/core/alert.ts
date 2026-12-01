@@ -87,18 +87,20 @@ export function parseAlert(value: unknown): AlertEvent {
 	return parsed;
 }
 
-/**
- * An https URL: a host name, an optional port, then an optional path, query, or fragment, with no space or control
- * character.
- */
-const HTTPS =
-	/^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::(\d{1,5}))?(?:[/?#][^\s\\]*)?$/u;
+/** The URL parser every runtime this module runs in has, which its narrow types leave out. */
+const URL = (globalThis as unknown as { URL: new (url: string) => { protocol: string; host: string } }).URL;
 
 function https(value: unknown): string {
-	const match = typeof value === "string" && value.length <= URL_LIMIT ? HTTPS.exec(value) : null;
-	if (match === null || LINE_BREAKING.test(value as string) || Number(match[1] ?? 443) > 65535)
-		return alert.fail(`url is not an https URL of at most ${URL_LIMIT} characters`);
-	return value as string;
+	const fail = () => alert.fail(`url is not an https URL of at most ${URL_LIMIT} characters`);
+	if (typeof value !== "string" || value.length > URL_LIMIT || !value.startsWith("https://")) return fail();
+	if (LINE_BREAKING.test(value) || /[\s\\]/.test(value)) return fail();
+	try {
+		const parsed = new URL(value);
+		if (parsed.protocol !== "https:" || parsed.host === "") return fail();
+	} catch {
+		return fail();
+	}
+	return value;
 }
 
 function metadata(value: unknown): Record<string, string> {

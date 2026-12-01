@@ -308,6 +308,20 @@ test("a key stops posting once its repository moves to another account", async (
 		error: "The key's repository is not indexed here under the account that minted it.",
 	});
 	expect(await rows("SELECT hit_count FROM alerts")).toEqual([{ hit_count: 1 }]);
+	// The new account's owners see the key, which they never minted, as inactive.
+	await env.DB.prepare(
+		"UPDATE org_memberships SET account_id = account_id + 1000 WHERE github_id = ? AND account_id IN (SELECT account_id - 1000 FROM installations)",
+	)
+		.bind(ALICE)
+		.run();
+	expect(main(await alice.page("/alerts/keys"))).toContain("inactive: the repository moved to another account");
+});
+
+test("a link may name its host by IPv6 address and port", async () => {
+	const key = await mint("probe:prod");
+	const url = "https://[fd00::10]:8443/checks/1";
+	await raised(key, { url });
+	expect(await rows("SELECT url FROM alerts")).toEqual([{ url }]);
 });
 
 test("a key is minted only by a maintainer of its repository, for a source and label in bounds", async () => {

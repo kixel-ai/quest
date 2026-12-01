@@ -127,6 +127,15 @@ export function cut(text: string, limit: number): { text: string; truncated: boo
 	return { text: text.slice(0, end), truncated: true };
 }
 
+/**
+ * When the entry at `key` was appended, epoch ms, as its key's stamp says: the log's order, which the time a request
+ * began need not follow. An entry not yet appended, as a refusal asks of, has only the time it was made.
+ */
+function stamped(entry: raw.Entry, key: string): number {
+	const stamp = /\/(\d{16})\.json$/.exec(key)?.[1];
+	return stamp === undefined ? entry.at : Number(stamp);
+}
+
 /** A hit's alert, as its entry's body holds it as sent. */
 function hitEvent(entry: raw.Entry): AlertEvent {
 	if (typeof entry.body !== "string") throw new Error("an alert hit's body is not the alert's text");
@@ -152,7 +161,7 @@ function linkOf(body: unknown): Link {
 function hitStatements(env: Env, shadow: string, repositoryId: number, entry: raw.Entry, key: string) {
 	const context = entry.context as HitContext;
 	const event = hitEvent(entry);
-	const at = entry.at;
+	const at = stamped(entry, key);
 	const incident = context.opened
 		? [
 				env.DB.prepare(
@@ -176,7 +185,7 @@ function hitStatements(env: Env, shadow: string, repositoryId: number, entry: ra
 				exists(env, shadow, context.alert, context, event.fingerprint),
 				// A hit on a resolved incident reopens it at the hit's severity; otherwise severity only rises.
 				env.DB.prepare(
-					`UPDATE ${shadow}alerts SET hit_count = hit_count + 1, last_seen_at = max(last_seen_at, ?2), env = ?3, title = ?4, url = ?5,
+					`UPDATE ${shadow}alerts SET hit_count = hit_count + 1, last_seen_at = ?2, env = ?3, title = ?4, url = ?5,
 						severity = CASE WHEN status = 'resolved' OR ${rank("?6")} > ${rank("severity")} THEN ?6 ELSE severity END,
 						status_at = CASE WHEN status = 'resolved' THEN ?2 ELSE status_at END,
 						status_by = CASE WHEN status = 'resolved' THEN NULL ELSE status_by END,
@@ -211,9 +220,9 @@ function hitStatements(env: Env, shadow: string, repositoryId: number, entry: ra
 }
 
 /** What a change writes into the incident it names, which must exist. */
-function changeStatements(env: Env, shadow: string, entry: raw.Entry) {
+function changeStatements(env: Env, shadow: string, entry: raw.Entry, key: string) {
 	const { alert, by } = entry.context as ChangeContext;
-	const at = entry.at;
+	const at = stamped(entry, key);
 	const status = (to: Status) =>
 		env.DB.prepare(`UPDATE ${shadow}alerts SET status = ?2, status_at = ?3, status_by = ?4 WHERE id = ?1`).bind(
 			alert,
@@ -258,7 +267,7 @@ export function stream(env: Env, repositoryId: number): raw.Stream {
 		db: asD1(fanout.index(env, repositoryId)),
 		async derive(env, entry, shadow, key) {
 			if (entry.kind === HIT) return { statements: hitStatements(env, shadow, repositoryId, entry, key) };
-			if (CHANGES.includes(entry.kind as ChangeKind)) return { statements: changeStatements(env, shadow, entry) };
+			if (CHANGES.includes(entry.kind as ChangeKind)) return { statements: changeStatements(env, shadow, entry, key) };
 			throw new Error(`an alerts log holds no ${entry.kind}`);
 		},
 	};
@@ -539,6 +548,8 @@ export interface Key {
 	createdAt: number;
 	revokedAt: number | null;
 	lastUsedAt: number | null;
+	/** Its repository is now installed under another account than the one it was minted under, so it posts nothing. */
+	moved: boolean;
 }
 
 /** The longest label a key takes. */
@@ -548,7 +559,8 @@ const LABEL_LIMIT = 100;
 export async function keys(env: Env, person: number): Promise<Key[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT k.id, k.repository_id, r.owner || '/' || r.name AS repository, k.source, k.label, p.login AS created_by,
-			k.created_at, k.revoked_at, k.last_used_at
+			k.created_at, k.revoked_at, k.last_used_at,
+			NOT EXISTS (SELECT 1 FROM installations i WHERE i.id = r.installation_id AND i.account_id = k.account_id) AS moved
 		FROM alert_keys k JOIN repositories r ON r.id = k.repository_id LEFT JOIN people p ON p.github_id = k.created_by
 		WHERE ${holds(Access.maintain)}
 		ORDER BY k.revoked_at IS NOT NULL, k.id DESC`,
@@ -564,6 +576,7 @@ export async function keys(env: Env, person: number): Promise<Key[]> {
 			created_at: number;
 			revoked_at: number | null;
 			last_used_at: number | null;
+			moved: number;
 		}>();
 	return results.map((row) => ({
 		id: row.id,
@@ -575,6 +588,7 @@ export async function keys(env: Env, person: number): Promise<Key[]> {
 		createdAt: row.created_at,
 		revokedAt: row.revoked_at,
 		lastUsedAt: row.last_used_at,
+		moved: row.moved === 1,
 	}));
 }
 

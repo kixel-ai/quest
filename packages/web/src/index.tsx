@@ -1090,6 +1090,9 @@ async function AlertKeys(props: { c: Ctx; minted?: { secret: string; key: incide
 										`made ${date(key.createdAt)}${key.createdBy === null ? "" : ` by ${key.createdBy}`}`,
 										key.lastUsedAt === null ? "never used" : `last used ${date(key.lastUsedAt)}`,
 										key.revokedAt === null ? null : `revoked ${date(key.revokedAt)}`,
+										key.revokedAt === null && key.moved
+											? "inactive: the repository moved to another account than it was minted under"
+											: null,
 									]
 										.filter(Boolean)
 										.join(", ")}
