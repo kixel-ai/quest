@@ -190,6 +190,14 @@ test("commit messages may not add em dashes", () => {
 	expect(bash('git commit -m "fix: a, b"')).toEqual([]);
 });
 
+test("a shell launched by sudo -D checks absolute commit-message files for a single command", () => {
+	writeFileSync(join(cwd, "message"), `fix: a ${DASH} b\n`);
+	const commit = `git commit -F "${abs("message")}"`;
+	expect(bash(`sudo -D /other/checkout sh -c '${commit}'`)).toEqual([RULES.emDash]);
+	expect(bash("sudo -D /other/checkout sh -c 'git commit -F message'")).toEqual([]);
+	expect(bash(`sudo -D /other/checkout sh -c 'true && ${commit}'`)).toEqual([]);
+});
+
 test("a new GitHub post needs the footer and no em dashes; edits and bodies off the line pass", () => {
 	expect(bash(`gh pr comment 5 --body "Done.\n\n${FOOTER}"`)).toEqual([]);
 	expect(bash('gh pr comment 5 --body "Done."')).toEqual([RULES.footer]);

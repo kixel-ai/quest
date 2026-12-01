@@ -406,7 +406,7 @@ function shell(
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			// The script's own parse finds its expansions.
-			shell(script.replace(/\0$/, ""), check, env, alone && !moved, unknown || moved, detached, cwd);
+			shell(script.replace(/\0$/, ""), check, env, alone, unknown, detached, moved ? null : cwd);
 			continue;
 		}
 

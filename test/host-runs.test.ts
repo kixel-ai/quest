@@ -106,3 +106,11 @@ test("just headers survive multiline expressions and quotes inside shell recipe 
 	expect(declaresRecipe(text, "hidden")).toBe(false);
 	expect(declaresRecipe(text, "also_hidden")).toBe(false);
 });
+
+test("just attributes recipes after a backslash-continued header and a comment ending in a backslash", () => {
+	const text = ["check\\", "mode='default':", "    @echo don\\'t", "# comment \\", "lint:", "    @echo 'done'"].join(
+		"\n",
+	);
+	expect(declaresRecipe(text, "lint")).toBe(true);
+	expect(declaresRecipe(text, "check")).toBe(true);
+});

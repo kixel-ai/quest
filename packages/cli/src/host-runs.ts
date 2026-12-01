@@ -96,7 +96,7 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 	// Recipe bodies are shell text, so an apostrophe there must not open a Just string.
 	const bodyLine = /(?:[ \t]+[^\n]*|\r?)\n/y;
 	const token =
-		/("""[\s\S]*?"""|'''[\s\S]*?'''|```[\s\S]*?```|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|`[^`]*`)|#[^\r\n]*|(\r?\n)|([^"'\x60#\r\n]+|[\s\S])/y;
+		/("""[\s\S]*?"""|'''[\s\S]*?'''|```[\s\S]*?```|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|`[^`]*`)|#[^\r\n]*|(\\\r?\n)|(\r?\n)|([^"'\x60#\\\r\n]+|[\s\S])/y;
 	const source = `${text}\n`;
 	let inBody = false;
 	let line = "";
@@ -110,11 +110,12 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 			inBody = false;
 		}
 		token.lastIndex = index;
-		const [, quoted, newline, raw] = token.exec(source)!;
+		const [, quoted, continued, newline, raw] = token.exec(source)!;
 		index = token.lastIndex;
 		if (!newline) {
-			// Consume whole multiline literals and keep adjacent words separate.
-			line += quoted === undefined ? (raw ?? "") : "''";
+			// A continuation separates tokens without ending the logical line.
+			if (continued) line += " ";
+			else line += quoted === undefined ? (raw ?? "") : "''";
 			continue;
 		}
 		const header = /^@?([A-Za-z_][A-Za-z0-9_-]*)(?:[ \t]+[^:]*)?:(?!=)/.exec(line);
