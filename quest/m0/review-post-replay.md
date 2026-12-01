@@ -39,8 +39,10 @@ saved for the next one, never ranks above a newer review of its head.
   (`packages/web/src/rounds.ts`, read by the queue in
   `packages/web/src/queue.ts`) order by it instead of by arrival. Until
   then, the CLI re-reads the head's `quest review` status for the run's diff
-  before every send and before setting success, which leaves only one
-  request's latency for a newer review to land first.
+  before every send, and the head's newest status for any diff before
+  setting success, which leaves only one request's latency for a newer review
+  to land first.
+- Maintainer decision (https://github.com/kixel-ai/quest/pull/1118#issuecomment-7299771613): ✅ the CLI accepts that one-GitHub-request window between the status read and the success write, the same as a first-try send on `main`; ranking runs by when they ran closes it.
 - Test: a response lost after storage, followed by a retry, leaves one run in
   `GET` for that PR.
 - Test: a run that arrives after a newer run of the same head ranks below it.

@@ -2232,7 +2232,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. " +
 				"A run on another base whose branch has no open PR there fails, naming the saved run's --base, while that run's PR is open. A branch whose open PR is now another drops the saved run, keeping its outcomes, and so does a refusal other than a temporary one, a server error, or a 401. " +
 				"Before each send, a run or saved run that set a failing status checks it is still the newest quest review status of its diff (matched by its target URL) and never overturns a newer one: " +
-				"one found before a send fails it unsent, keeping its outcomes, and one found once it is stored leaves the status as it is, printing `; status skipped: <why>`. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
+				"one found before a send fails it unsent, keeping its outcomes. A passing run sets success once stored only while its failing status is still the newest quest review status on the head for any diff, checking again before GitHub is asked again after a rate limit; " +
+				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
 				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
@@ -2413,15 +2414,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								record !== undefined && "url" in record && record.post !== undefined,
 								record !== undefined && "url" in record ? (record.left ?? []) : [],
 							);
-						const next = !accepting
-							? own && nextStep(rounds).startsWith("next done")
-								? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-								: nextStep(rounds)
-							: attested
-								? "next done: the maintainer accepted the findings left open on this head"
-								: failure !== undefined
-									? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-									: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
+						const next =
+							status !== undefined && "superseded" in status
+								? "next stop: a newer quest review of this head governs it; run quest status"
+								: !accepting
+									? own && nextStep(rounds).startsWith("next done")
+										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+										: nextStep(rounds)
+									: attested
+										? "next done: the maintainer accepted the findings left open on this head"
+										: failure !== undefined
+											? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
+											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
 						if (options.json)
 							print(
 								JSON.stringify({
@@ -2443,7 +2447,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									"url" in record
 										? record.queued !== undefined
 											? `record queued: ${record.queued}`
-											: `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
+											: `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : "superseded" in status ? `; status superseded: ${status.superseded}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
 										: `record skipped: ${record.skipped}`,
 								);
 							print(next);
@@ -2451,7 +2455,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						if (reviewed.resent !== undefined && !reviewed.resent.whole)
 							warn(`sent the run saved for an earlier head to ${reviewed.resent.url}`);
 						if (failure === undefined)
-							return (status !== undefined && "refused" in status) ||
+							return (status !== undefined && ("refused" in status || "superseded" in status)) ||
 								(accepting && !attested) ||
 								(record !== undefined && "url" in record && record.queued !== undefined)
 								? 1

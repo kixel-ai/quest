@@ -691,7 +691,7 @@ export interface Unsent {
 /** Where a saved run went once sent: its PR's URL, and why its passing head's status was not set, if it was not. */
 export interface Resent {
 	url: string;
-	status?: { skipped: string } | { refused: string };
+	status?: { skipped: string } | { refused: string } | { superseded: string };
 }
 
 /** What `quest review` printed of a run, saved with it while it is unsent, so the run that sends it prints the same. */

@@ -40,6 +40,9 @@ function refusing(refusals: (Response | (() => Response | null))[]): { attempts:
 const unsent = (repo: string) =>
 	JSON.parse(readFileSync(sessionFile(join(repo, ".git"), "feature"), "utf8")).unsent as unknown;
 
+const SUPERSEDED = "; status superseded: a newer quest review status on ";
+const NEXT_SUPERSEDED = "next stop: a newer quest review of this head governs it; run quest status";
+
 const PASS = JSON.stringify({ score: 9, rationale: "Lands.", recommendation: null, findings: [] });
 
 test("a temporary refusal waits its Retry-After, once, and a long one waits for the next run", async () => {
@@ -323,7 +326,7 @@ fakes("a review of the same diff during the Retry-After wait stops the retry", a
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
-fakes("a review of the same diff while the resend is stored keeps the saved run from setting success", async () => {
+fakes("a pass superseded after its resend is stored exits 1 with next stop", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
@@ -336,9 +339,58 @@ fakes("a review of the same diff while the resend is stored keeps the saved run 
 		},
 	]);
 	const second = await quest("--root", s.repo, "review");
-	expect(second.code, second.stderr).toBe(0);
+	expect(second.code).toBe(1);
 	expect(writes.posts).toHaveLength(1);
-	expect(second.stdout).toContain("; status skipped: a newer quest review status on ");
+	expect(second.stdout).toContain(SUPERSEDED);
+	expect(second.stdout).toEndWith(`\n${NEXT_SUPERSEDED}\n`);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a pass superseded after its post is stored in the run exits 1 with next stop", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([
+		() => {
+			writes.statuses.push({ ...writes.statuses[0]! });
+			return null;
+		},
+	]);
+	const result = await quest("--root", s.repo, "review", "--json");
+	expect(result.code).toBe(1);
+	expect(writes.posts).toHaveLength(1);
+	const printed = JSON.parse(result.stdout) as { record: { status: { superseded: string } }; next: string };
+	expect(printed.record.status.superseded).toStartWith("a newer quest review status on ");
+	expect(printed.next).toBe(NEXT_SUPERSEDED);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a rate-limited success write sets nothing once a newer status lands during its wait", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	// GitHub rate-limits the success write once, and another checkout's review lands while it waits.
+	const github = globalThis.fetch;
+	let limits = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (
+			/\/statuses\/[0-9a-f]{40}$/.test(new URL(input).pathname) &&
+			JSON.parse(String(init?.body)).state === "success" &&
+			limits++ === 0
+		) {
+			writes.statuses.push({ ...writes.statuses[0]! });
+			return new Response('{"message":"slow down"}', { status: 429, headers: { "retry-after": "0" } });
+		}
+		return github(input, init);
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(1);
+	expect(limits).toBe(1);
+	expect(writes.posts).toHaveLength(1);
+	expect(result.stdout).toContain(SUPERSEDED);
+	expect(result.stdout).toEndWith(`\n${NEXT_SUPERSEDED}\n`);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
 });
 
@@ -361,7 +413,7 @@ fakes("a review during the in-run Retry-After wait stops the retry", async () =>
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
-fakes("a newer status on the head for another diff leaves the saved run to send", async () => {
+fakes("a newer status on the head for another diff still sends the saved run but sets no success", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
@@ -375,7 +427,10 @@ fakes("a newer status on the head for another diff leaves the saved run to send"
 	});
 	expect(writes.statuses[1]!.target_url).not.toBe(ours.target_url);
 	const second = await quest("--root", s.repo, "review");
-	expect(second.code, second.stderr).toBe(0);
+	expect(second.code).toBe(1);
 	expect(writes.posts).toHaveLength(1);
-	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure", "success"]);
+	// The newer status governs the shared context, so the pass would replace it.
+	expect(second.stdout).toContain(SUPERSEDED);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
 });

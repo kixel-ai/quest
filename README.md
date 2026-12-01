@@ -2365,8 +2365,12 @@ the saved run, keeping its outcomes, and so does a refusal other than a
 temporary one, a server error, or a 401. Before each send, a run or saved run
 that set a failing status checks it is still the newest `quest review` status
 of its diff (matched by its target URL) and never overturns a newer one: one
-found before a send fails it unsent, keeping its outcomes, and one found once it
-is stored leaves the status as it is, printing `; status skipped: <why>`. Any other refusal of a
+found before a send fails it unsent, keeping its outcomes. A passing run sets
+success once stored only while its failing status is still the newest `quest
+review` status on the head for any diff, checking again before GitHub is asked
+again after a rate limit. Otherwise it leaves the status as it is, prints `;
+status superseded: <why>` and `next stop: a newer quest review of this head
+governs it; run quest status`, and exits 1. Any other refusal of a
 post, or a status GitHub refuses, fails the command after the round's report,
 with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
