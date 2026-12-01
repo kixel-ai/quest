@@ -173,13 +173,14 @@ export const ADVICE: Record<Level, Ladder> = {
 /**
  * The writer A/B's running cohort, which every Implementer line on an armed PR names, or null when no A/B runs.
  */
-export const COHORT: string | null = null;
+export const COHORT: string | null = "m-writer-effort";
 
 /**
- * The writer A/B: each armed size's quests split between its first writer and an alternative. Empty while no A/B
- * runs; kept for the next cohort (quest/m0/m-writer-effort.md).
+ * Each armed size's quests split between its first writer and an alternative. Empty while no A/B runs.
  */
-export const ARMS: Partial<Record<Size, Record<Arm, Model>>> = {};
+export const ARMS: Partial<Record<Size, Record<Arm, Model>>> = {
+	M: { A: WRITERS.M[0]!, B: opus("medium") },
+};
 
 /** Whether two entries run the same harness, model, and effort. */
 export const sameEntry = (a: Model, b: Model): boolean =>
@@ -195,10 +196,7 @@ export const sameEntry = (a: Model, b: Model): boolean =>
  * prose wait leaves it a decision to settle, so it runs the next size's list and no arm, which keeps each arm at its
  * PR's size; an action is only a step for the maintainer, not part of the work.
  */
-export function questWriters(
-	doc: Doc,
-	ab: { cohort: string | null; arms: Partial<Record<Size, Record<Arm, Model>>> } = { cohort: COHORT, arms: ARMS },
-): {
+export function questWriters(doc: Doc): {
 	arm: Arm | null;
 	cohort: string | null;
 	explore: boolean;
@@ -209,13 +207,13 @@ export function questWriters(
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const explore = explores("writer", doc.path);
 	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
-	const at = decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
+	const at = rankedSize(doc);
 	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[at] }, explore) };
-	const arms = decision || ab.cohort === null ? undefined : ab.arms[sized];
+	const arms = decision || COHORT === null ? undefined : ARMS[sized];
 	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[at] };
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
-	return { arm, cohort: ab.cohort, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
+	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }
 
 /**
@@ -231,4 +229,15 @@ export function writerAt(size: Size, model: string): Model | null {
 	});
 	listed.sort((a, b) => a.distance - b.distance || b.index - a.index);
 	return listed[0]?.entry ?? null;
+}
+
+/**
+ * The size whose writers rank quest `doc`'s: its own, or the next while a `Maintainer:` decision or prose wait leaves
+ * a decision to settle, as {@link questWriters} ranks them.
+ */
+export function rankedSize(doc: Doc): Size {
+	const sized = size(doc);
+	if (sized === null) throw new Error(`${doc.path} has no size`);
+	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
+	return decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
 }

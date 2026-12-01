@@ -1,5 +1,6 @@
 import { Access } from "./access";
 import * as cards from "./cards";
+import * as coverage from "./coverage";
 import { type Flagged, flagged, type Span } from "./factory";
 import * as fanout from "./fanout";
 import { deferred, MAINTAINED, QUEUE_OF, QUEUES, type Queue } from "./inbox";
@@ -83,6 +84,8 @@ export interface Period {
 	spendBefore: number;
 	complete: boolean;
 	completeBefore: boolean;
+	/** Which sources the index read the span before whole for, in every repository. */
+	history: coverage.History;
 }
 
 /** How the factory did over the last day and the last week, each against the one before. */
@@ -97,7 +100,10 @@ export interface Pulse {
  */
 export async function pulse(env: Env, person: number, now: number): Promise<Pulse> {
 	const repos = await fanout.repositories(env, person, Access.read);
-	const parts = await fanout.each(env, repos, (db, repo) => pulseOf(db, repo, now));
+	const parts = await fanout.each(env, repos, async (db, repo) => {
+		const [part, spans] = await Promise.all([pulseOf(db, repo, now), coverage.spans(env, repo.id)]);
+		return { ...part, spans };
+	});
 	const sum = (rows: Record<string, number>[]) => {
 		const out: Record<string, number> = {};
 		for (const row of rows)
@@ -108,6 +114,7 @@ export async function pulse(env: Env, person: number, now: number): Promise<Puls
 	const c = sum(parts.map((part) => part.closed));
 	const s = sum(parts.map((part) => part.spent));
 	const b = sum(parts.map((part) => part.broke));
+	const spans = parts.map((part) => part.spans);
 	const period = (days: Span, key: "day" | "week"): Period => ({
 		days,
 		merged: c[key] ?? 0,
@@ -119,6 +126,7 @@ export async function pulse(env: Env, person: number, now: number): Promise<Puls
 		spendBefore: s[`${key}_before`] ?? 0,
 		complete: (s[`${key}_complete`] ?? 1) === 1,
 		completeBefore: (s[`${key}_before_complete`] ?? 1) === 1,
+		history: coverage.history(spans, { since: now - 2 * days * DAY, until: now - days * DAY }),
 	});
 	return {
 		day: period(1, "day"),
@@ -199,7 +207,8 @@ export interface FailingRead {
 export interface Anomalies {
 	queues: BrokenQueue[];
 	reads: FailingRead[];
-	classes: Flagged[];
+	/** The low paths whose breakage rose. */
+	low: Flagged[];
 	/** How many gated queues this app runs without an error. */
 	running: number;
 	/** How many gated bases another app's queue lands, which this one leaves alone. */
@@ -208,7 +217,7 @@ export interface Anomalies {
 
 /** Whether nothing needs steering, so the home page leaves the section out. */
 export function healthy(a: Anomalies): boolean {
-	return a.queues.length + a.reads.length + a.classes.length === 0;
+	return a.queues.length + a.reads.length + a.low.length === 0;
 }
 
 type GatedQueue = Omit<BrokenQueue, "error"> & { error: string | null; elsewhere: string | null };
@@ -224,7 +233,7 @@ async function gatedQueues(env: Env, person: number): Promise<GatedQueue[]> {
 
 /** What needs attention in the repositories the person can read, merge queues only where they maintain. */
 export async function anomalies(env: Env, person: number, now: number): Promise<Anomalies> {
-	const [queues, { results: reads }, classes] = await Promise.all([
+	const [queues, { results: reads }, low] = await Promise.all([
 		gatedQueues(env, person),
 		env.DB.prepare(
 			`SELECT r.owner || '/' || r.name AS repository, CASE WHEN ${MAINTAINED} THEN ${FAILURE} END AS error,
@@ -240,6 +249,6 @@ export async function anomalies(env: Env, person: number, now: number): Promise<
 		running: queues.filter((q) => q.error === null && q.elsewhere === null).length,
 		elsewhere: queues.filter((q) => q.error === null && q.elsewhere !== null).length,
 		reads,
-		classes,
+		low,
 	};
 }

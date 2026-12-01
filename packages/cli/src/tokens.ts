@@ -1,24 +1,26 @@
 // This host's Kixel Quest sign-ins, which `quest login` writes, and the Kixel Quest they pair with: one built-in URL,
 // or the one `QUEST_KIXEL_URL` names. The forge reads and the record sender both send a token only to the URL the
 // user's file pairs it with.
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { configDirectory, isObject, readObject, writeObject } from "./user-config";
+import { acquire, unlock, waiting } from "./worktree";
 
 /** Kixel Quest's own URL. */
 export const KIXEL_QUEST = "https://kixel.quest";
 /** The variable naming another Kixel Quest, such as one running locally. */
 export const KIXEL_QUEST_URL = "QUEST_KIXEL_URL";
 
-/** One sign-in: the token this host posts with, and whether its person agreed to upload transcripts. */
+/** One origin's transcript choice, and its token when this host is signed in. */
 export interface Login {
-	token: string;
+	token: string | null;
 	transcripts: boolean;
+	/** The latest setup decline, so repeating a saved no supersedes a pending yes. */
+	decline?: string;
 }
 
-const configDirectory = (env: NodeJS.ProcessEnv) => join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "quest");
-
-/** The host's sign-ins, by the Kixel Quest URL each token may be sent to: `{"https://...": {"token", "transcripts"}}`. */
+/** The host's sign-ins and choices, by Kixel Quest origin. */
 export function tokensPath(env: NodeJS.ProcessEnv = process.env): string {
 	return join(configDirectory(env), "login.json");
 }
@@ -49,9 +51,10 @@ export function tokenFor(url: string, env: NodeJS.ProcessEnv = process.env): str
 	return loginFor(url, env)?.token ?? null;
 }
 
-/** This host's sign-in to `url`, or null. */
+/** This host's sign-in or pre-login choice for `url`, or null. */
 export function loginFor(url: string, env: NodeJS.ProcessEnv = process.env): Login | null {
-	return readLogins(env)[url] ?? null;
+	const logins = readLogins(env);
+	return effectiveLogin(logins[url] ?? null, readDeclines(env)[url]);
 }
 
 /** The token this host signed in to `url` with, failing with what to run when it has none. */
@@ -64,96 +67,127 @@ export function requireToken(url: string, env: NodeJS.ProcessEnv = process.env):
 /** What a host holding no token for `url` is told. */
 export const notSignedIn = (url: string) => `this host is not signed in to ${url}; run \`quest login\``;
 
-/** Pair `login` with `url`, replacing any earlier sign-in there. */
+/** Pair `login` with `url`, replacing any earlier entry there. */
 export function saveLogin(url: string, login: Login, env: NodeJS.ProcessEnv = process.env): void {
-	write(tokensPath(env), { ...readLogins(env), [url]: login });
+	changeLogin(url, env, () => login);
 }
 
-/** Forget the sign-in to `url`, returning whether there was one. */
-export function removeLogin(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
+/** Read and update one origin together, preserving changes from other Quest commands. */
+export function updateLogin(
+	url: string,
+	env: NodeJS.ProcessEnv,
+	update: (current: Login | null) => Login | null,
+): Promise<void> {
+	return holdingLogins(env, () =>
+		waiting(() =>
+			changeDeclines(env, (declines) => {
+				const current = applyLogin(url, env, update, declines[url]);
+				if (current !== null || !Object.hasOwn(declines, url)) return false;
+				delete declines[url];
+				return true;
+			}),
+		),
+	);
+}
+
+/** Save a transcript decline without waiting for any in-flight collection. */
+export function declineTranscripts(url: string, env: NodeJS.ProcessEnv): Promise<void> {
+	readLogins(env);
+	return waiting(() =>
+		changeDeclines(env, (declines) => {
+			declines[url] = randomUUID();
+			return true;
+		}),
+	);
+}
+
+/** Hold the sign-ins lock across a collection so its replacement token can always be saved. */
+export async function holdingLogins<T>(
+	env: NodeJS.ProcessEnv,
+	action: (change: (url: string, update: (current: Login | null) => Login | null) => void) => Promise<T>,
+): Promise<T> {
+	const lock = lockPath(tokensPath(env));
+	const owner = await waiting(() => acquire(lock, "sign-ins file"));
+	try {
+		return await action((url, update) => applyLogin(url, env, update, readDeclines(env)[url]));
+	} finally {
+		unlock(lock, owner);
+	}
+}
+
+function changeLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
+	const lock = lockPath(tokensPath(env));
+	const owner = acquire(lock, "sign-ins file");
+	try {
+		applyLogin(url, env, update, readDeclines(env)[url]);
+	} finally {
+		unlock(lock, owner);
+	}
+}
+
+function lockPath(path: string): string {
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	return `${path}.lock`;
+}
+
+function applyLogin(
+	url: string,
+	env: NodeJS.ProcessEnv,
+	update: (current: Login | null) => Login | null,
+	decline: string | undefined,
+): Login | null {
 	const logins = readLogins(env);
-	if (!(url in logins)) return false;
-	delete logins[url];
-	write(tokensPath(env), logins);
-	return true;
+	const current = effectiveLogin(logins[url] ?? null, decline);
+	const next = update(current);
+	if (next === current) return next;
+	if (next === null) delete logins[url];
+	else logins[url] = { ...next, decline: decline ?? next.decline };
+	writeObject(tokensPath(env), logins);
+	return next;
+}
+
+const declinesPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "transcript-declines.json");
+
+function readDeclines(env: NodeJS.ProcessEnv): Record<string, string> {
+	const path = declinesPath(env);
+	const declines = readObject(path);
+	if (Object.values(declines).some((value) => typeof value !== "string"))
+		throw new Error(`${path}: each decline marker must be a string`);
+	return declines as Record<string, string>;
+}
+
+function changeDeclines(env: NodeJS.ProcessEnv, update: (declines: Record<string, string>) => boolean): void {
+	const path = declinesPath(env);
+	const lock = lockPath(path);
+	const owner = acquire(lock, "transcript declines file");
+	try {
+		const declines = readDeclines(env);
+		if (update(declines)) writeObject(path, declines);
+	} finally {
+		unlock(lock, owner);
+	}
+}
+
+// A decline can land between a sign-in's read and write. A token can only acknowledge the marker it saw.
+function effectiveLogin(login: Login | null, decline: string | undefined): Login | null {
+	if (decline === undefined || decline === login?.decline) return login;
+	return { token: login?.token ?? null, transcripts: false, decline };
 }
 
 function readLogins(env: NodeJS.ProcessEnv): Record<string, Login> {
 	const path = tokensPath(env);
-	if (!existsSync(path)) return moveTokens(env);
 	const logins = readObject(path);
 	for (const [url, login] of Object.entries(logins)) {
-		const { token, transcripts } = (login ?? {}) as Partial<Login>;
 		if (
-			typeof login !== "object" ||
-			login === null ||
-			typeof token !== "string" ||
-			token === "" ||
-			typeof transcripts !== "boolean"
+			!isObject(login) ||
+			(login.token !== null && (typeof login.token !== "string" || login.token === "")) ||
+			typeof login.transcripts !== "boolean"
 		)
-			throw new Error(`${path}: the sign-in to ${url} is not {"token": "...", "transcripts": true or false}`);
+			throw new Error(
+				`${path}: the sign-in to ${url} is not {"token": "..." or null, "transcripts": true or false}`,
+			);
+		if (login.decline !== undefined && typeof login.decline !== "string")
+			throw new Error(`${path}: the decline revision for ${url} must be a string`);
 	}
 	return logins as Record<string, Login>;
-}
-
-/**
- * Move the tokens an earlier quest read from `records.json`, `{"https://...": "token"}`, into the sign-ins file, as
- * sign-ins whose person was never asked about transcripts, so they upload none.
- */
-function moveTokens(env: NodeJS.ProcessEnv): Record<string, Login> {
-	const old = join(configDirectory(env), "records.json");
-	const path = tokensPath(env);
-	let text: string;
-	try {
-		text = readFileSync(old, "utf8");
-	} catch (error) {
-		// None, or another quest moved it first, which writes the sign-ins before removing it.
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return existsSync(path) ? readLogins(env) : {};
-		throw error;
-	}
-	const logins: Record<string, Login> = {};
-	for (const [url, token] of Object.entries(parseObject(old, text))) {
-		if (typeof token !== "string" || token === "") throw new Error(`${old}: the token for ${url} is not a string`);
-		logins[url] = { token, transcripts: false };
-	}
-	// Linked rather than renamed, so a move racing another quest's never overwrites a sign-in written since.
-	const next = stage(path, logins);
-	try {
-		linkSync(next, path);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		rmSync(old, { force: true });
-		return readLogins(env);
-	} finally {
-		rmSync(next, { force: true });
-	}
-	rmSync(old, { force: true });
-	return logins;
-}
-
-const readObject = (path: string) => parseObject(path, readFileSync(path, "utf8"));
-
-function parseObject(path: string, text: string): Record<string, unknown> {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(text);
-	} catch (error) {
-		throw new Error(`${path} is not JSON: ${(error as Error).message}`);
-	}
-	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-		throw new Error(`${path} does not hold an object by Kixel Quest URL`);
-	return parsed as Record<string, unknown>;
-}
-
-/** Write `logins` whole, readable only by the user, then rename, so no reader sees half a file. */
-function write(path: string, logins: Record<string, Login>): void {
-	renameSync(stage(path, logins), path);
-}
-
-/** `logins` written beside `path`, readable only by the user, returning where. */
-function stage(path: string, logins: Record<string, Login>): string {
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	const next = `${path}.${process.pid}.new`;
-	writeFileSync(next, `${JSON.stringify(logins, null, "\t")}\n`, { mode: 0o600 });
-	return next;
 }

@@ -20,7 +20,7 @@ Implementation guidance (agent's choices, revisit if needed):
     - Update `login.json[url].transcripts` to match the confirmed server state.
     - When enabling `transcripts: true`, delete the cached refusal marker `$XDG_STATE_HOME/quest/records/transcripts-refused/<digest(url\0token)>` so `sendTranscripts` resumes immediately instead of staying suppressed after a prior 403.
 - **Distilled `/factory` views (`packages/web/src/factory.tsx`):**
-  - **Host health & saturation:** per-host CPU %, cgroup workload group shares (`gated`, `worktree`, `nix`, `other`, plus configured `agents`/`ci`/`land` when reported), RAM/swap/OOM headroom, PSI stalls (`cpu`/`mem`/`io`), disk free + cache sizes, network overlay vs physical RX/TX bytes, and saturation alerts, normalized by hardware spec (`HostSpec`), with per-host drill-downs.
+  - **Host health & saturation:** per-host CPU %, cgroup workload group shares (every group the shared workload enum defines that a host reports: `gated`, `worktree`, `nix`, `sender`, `other`, plus configured `agents`/`ci`/`land`), RAM/swap/OOM headroom, PSI stalls (`cpu`/`mem`/`io`), disk free + cache sizes, network overlay vs physical RX/TX bytes, and saturation alerts, normalized by hardware spec (`HostSpec`), with per-host drill-downs.
   - **Compute & waits by command:** unwrapped command, `quest.toml` task/crate, and `justfile` recipe CPU-hours, peak RAM, I/O, PSI, failure waste, and `gate-queue` / `agent-admit` wait time broken down by `waitReason` (`load` vs `memory` vs `queue`), covering both agent and non-agent runs.
   - **Setup CPU & cost savings (clearly labeled with provenance):**
     - **Estimated CPU/wall savings** (explicitly labeled as estimates from the producing run): `quest run` hits broken down by lookup location (`hit-local` vs `hit-remote`) and baseline provenance (`local` vs `remote`, with opted-out producer hits counted as hits with `null` savings rather than fabricated timings), diff-skipped tasks (estimated from historical task median on the same OS/arch), and prompt-cache dollar savings derived from `cacheRead`.
@@ -30,15 +30,10 @@ Implementation guidance (agent's choices, revisit if needed):
 
 Tests: `POST /host-metrics` validates, stores in R2, derives hourly/daily host, command (`gateRuns` + `admitWaits`), and cache-savings rollups, and survives `just rebuild`; `ShellCall.exit` is stored under `host-runs/exits/` (never in `calls/` or top-level `host-runs/YYYY-MM-DD.jsonl`) and joined by `(harness, session, call)` in `send.ts` at final serialization time right before posting (never pre-attached across async breakage/resend awaits), so opting out deletes `host-runs/exits/` and toggling `hostMetrics` back on mid-pass or before sender restart never uploads pre-opt-out exit statuses, while retries after opt-out strip `exit` to `null`; `POST /records` deduplicates new `ShellGroup.groupId` CPU without altering `shared` semantics and separates ambiguous historical `shared: true` records from deduplicated totals; `POST /tokens/preferences` syncs transcript consent on the active token, updates `login.json`, and clears any cached `transcripts-refused` marker when re-enabling; `/factory` renders host saturation, command/wait-reason breakdowns (including non-agent `gateRuns`), and clearly labeled estimated savings (showing lookup location and provenance separately, and leaving opted-out producer hits without fabricated savings) vs raw hit/byte counts without scanning raw session JSON at render time; `quest check` passes with `host-resource-telemetry.md` removed.
 
-## Waiting
-
-- kixel-ai/quest: monorepo merge PR #1057 lands so `packages/web/` and `quest/m0/insight/host-resource-telemetry.md` live in this repository. Check that `packages/web/` exists on `main`.
-
 ## Required
 
 - [Host rollups](/quest/m0/host-metrics/host-rollups.md) - defines `HostMetricsUpload` in core and sends hourly payloads from `quest records sender`
 
 ## Related
 
-- [Sessions](/quest/m0/telemetry/sessions.md) - adds `host` and routing decisions to `SessionRecord`
 - [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - feeds remote task-cache hits and `TaskResult.resources` (`provenance: "remote"`) into the same savings rollups

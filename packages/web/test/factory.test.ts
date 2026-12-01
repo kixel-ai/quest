@@ -1,7 +1,8 @@
 import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
-import type { Class } from "@kixel-ai/quest-core/core";
+import type { LowPath } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
+import * as coverage from "../src/coverage";
 import * as factory from "../src/factory";
 import * as fanout from "../src/fanout";
 import * as metrics from "../src/metrics";
@@ -100,10 +101,11 @@ async function closed(
 	fields: {
 		merged?: boolean;
 		tier?: string | null;
-		mergedClass?: string | null;
-		/** The class its review record names, `docs` unless given. */
-		recordedClass?: string | null;
+		/** The low paths it merged on its own under. */
+		mergedLow?: string | null;
 		paths?: string[] | null;
+		/** Whether it adds to plans; by default whether its paths are read. */
+		plansAdded?: boolean | null;
 		reviewers?: LocalReview[] | null;
 		queued?: number;
 	} = {},
@@ -115,7 +117,7 @@ async function closed(
 		.prepare(
 			`INSERT INTO closed_pulls (repository_id, number, title, url, author, base, head_ref, head_sha, created_at,
 			closed_at, merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits,
-			merged_class, summary, paths, reviewers, recorded_class)
+			merged_class, summary, paths, reviewers, plans_added)
 		VALUES (?1, ?2, ?3, ?4, 'alice', 'main', ?5, ?6, ?7, ?7, ?8, NULL, ?9, 'why', NULL, '[]', ?10, '[]', '[]', ?11,
 			?12, ?13, ?14, ?15)`,
 		)
@@ -130,11 +132,17 @@ async function closed(
 			fields.merged === false ? null : closedAt,
 			fields.tier === undefined ? "low" : fields.tier,
 			fields.queued ?? 0,
-			fields.mergedClass ?? null,
+			fields.mergedLow ?? null,
 			`What #${number} does.`,
 			fields.paths === undefined ? JSON.stringify(["src/a.ts"]) : fields.paths && JSON.stringify(fields.paths),
 			fields.reviewers === undefined ? "[]" : fields.reviewers && JSON.stringify(fields.reviewers),
-			fields.recordedClass === undefined ? "docs" : fields.recordedClass,
+			fields.plansAdded === undefined
+				? fields.paths === null
+					? null
+					: 0
+				: fields.plansAdded === null
+					? null
+					: Number(fields.plansAdded),
 		)
 		.run();
 }
@@ -158,14 +166,33 @@ async function run(id: number, startedAt: number, ms: number, pulls: number[], c
 	]);
 }
 
-/** Lists `docs/` as a class of change in the repository's risk file, as the index read it. */
-async function docsClass(repository: number, extra: Class[] = []): Promise<void> {
-	const classes = {
+/** Has the index of `repository` have read each source since `since` alone, or `spans` in place of it. */
+async function indexed(
+	repository: number,
+	since: number | null,
+	spans: { since: number; until: number | null }[] = [],
+): Promise<void> {
+	const db = fanout.index(env, repository);
+	const all = [...(since === null ? [] : [{ since, until: null }]), ...spans];
+	await db.batch([
+		db.prepare("DELETE FROM coverage"),
+		...coverage.SOURCES.flatMap((source) =>
+			all.map((span) =>
+				db.prepare("INSERT INTO coverage (source, since, until) VALUES (?, ?, ?)").bind(source, span.since, span.until),
+			),
+		),
+	]);
+}
+
+/** Lists `docs/` as a low path in the repository's risk file, as the index read it. */
+async function docsLow(repository: number, extra: LowPath[] = []): Promise<void> {
+	const rules = {
 		sha: "f".repeat(40),
-		classes: [{ name: "docs", scope: ["docs/"], rule: "prose" }, ...extra],
+		high: [{ pattern: "docs/secret/", reason: "keys" }],
+		low: [{ pattern: "docs/", reason: "prose" }, ...extra],
 		problems: [],
 	};
-	await env.DB.prepare("UPDATE repositories SET risk = ? WHERE id = ?").bind(JSON.stringify(classes), repository).run();
+	await env.DB.prepare("UPDATE repositories SET risk = ? WHERE id = ?").bind(JSON.stringify(rules), repository).run();
 }
 
 /** The PRs a number opens, by their amounts. */
@@ -233,6 +260,8 @@ beforeEach(async () => {
 	for (const id of [INSTALLATION, INSTALLATION + 1])
 		await deliver("installation", { action: "created", installation: { id } });
 	for (const id of [EXAMPLE, OTHER]) await elapse(env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id))));
+	// Read from long before any period a test compares, unless a test says otherwise.
+	for (const id of [EXAMPLE, OTHER]) await indexed(id, NOW - 365 * DAY);
 	for (const login of ["alice", "bob"]) await new Browser().signIn(github, login);
 	await resetRaw();
 });
@@ -325,7 +354,7 @@ test("each axis's total, in either period, equals the sum of the PRs behind it a
 });
 
 test("a first culprit with nothing merged the period before is flagged without a rate to compare", async () => {
-	await docsClass(EXAMPLE);
+	await docsLow(EXAMPLE);
 	await closed(EXAMPLE, 7, NOW - DAY, { tier: "low", paths: ["docs/a.md"] });
 	await upload(
 		[],
@@ -345,43 +374,215 @@ test("a first culprit with nothing merged the period before is flagged without a
 		/id="anomalies"[\s\S]*Culprits: <a [^>]*>1 of 1 \(100%\)<\/a> merged, with no merges the period before/,
 	);
 	expect(html).not.toContain("The culprit rate rose:");
-	// So is its class, there and on the home page, without claiming its breakage rose.
-	expect(html).toMatch(/First culprits for class[\s\S]*: 1 of 1 \(100%\), with none merged the period before\./);
+	// So is its low path, there and on the home page, without claiming its breakage rose.
+	expect(html).toMatch(/First culprits for low path[\s\S]*: 1 of 1 \(100%\), with none merged the period before\./);
 	expect(html).toContain("It broke with nothing it covers merged the period before. Return it to a tap?");
 	expect(html).not.toContain("Breakage rose");
 	expect(html).not.toContain("Its breakage rose");
 	const home = main(await (await signedIn("alice")).page("/"));
-	expect(home).toContain("docs changes broke</a>");
+	expect(home).toContain("low changes under <code>docs/</code> broke</a>");
 	expect(home).toContain("with none merged the week before to compare.");
 });
 
-test("a tapped PR counts toward the class its record names, where its paths fit the scope", async () => {
-	await docsClass(EXAMPLE, [{ name: "chore", scope: null, rule: "bumps" }]);
-	await closed(EXAMPLE, 1, NOW - DAY, { paths: ["docs/a.md"] });
-	// Its paths fit docs, but its record names no class.
-	await closed(EXAMPLE, 2, NOW - DAY, { paths: ["docs/b.md"], recordedClass: null });
-	// Its record names docs, but a path falls outside docs' scope.
-	await closed(EXAMPLE, 3, NOW - DAY, { paths: ["docs/c.md", "src/c.ts"] });
-	// An unscoped class takes its record's word for any paths.
-	await closed(EXAMPLE, 4, NOW - DAY, { paths: ["src/d.ts"], recordedClass: "chore" });
-	// Its paths are unread, so no scope can be judged for them.
-	await closed(EXAMPLE, 5, NOW - DAY, { paths: null, recordedClass: "chore" });
+test("a week the index read whole before a repository's first merged PR compares against zero", async () => {
+	// Read for a month, with nothing merged until yesterday.
+	await indexed(EXAMPLE, NOW - 30 * DAY);
+	await closed(EXAMPLE, 7, NOW - DAY);
 	const report = await factory.report(env, ALICE, WEEK, NOW);
-	const merged = (name: string) =>
-		opened(report, report.classes.find((c) => c.name === name)?.merged.set ?? "").map((l) => l.number);
-	expect(merged("docs")).toEqual([1]);
-	expect(merged("chore")).toEqual([4]);
-	expect(report.unread.amount).toBe(1);
+	expect(report.shipped.history).toBe(true);
+	expect(report.shipped.before.amount).toBe(0);
+	expect(report.guardrails.find((row) => row.label === "CI")?.before).toBe("none merged");
+	const html = main(await (await signedIn("alice")).page("/factory"));
+	expect(html).toMatch(/Merged PRs[\s\S]*▲ <\/span>new/);
+	expect(html).not.toContain(coverage.NO_HISTORY);
 });
 
-test("a breakage shows under its culprit's tier and class, and a class whose culprits rose is flagged", async () => {
-	await docsClass(EXAMPLE);
+test("the index's history of a repository begins when it starts indexing it", async () => {
+	await indexed(EXAMPLE, null);
+	await deliver("installation", { action: "created", installation: { id: INSTALLATION } });
+	const { results } = await index().prepare(coverage.READ).all<coverage.Span>();
+	expect(results.sort((a, b) => a.source.localeCompare(b.source))).toEqual(
+		[...coverage.SOURCES].sort().map((source) => ({ source, since: NOW, until: null, unread: 0 })),
+	);
+	// Tracked again, it keeps the span it opened.
+	vi.setSystemTime(NOW + DAY);
+	await deliver("installation", { action: "created", installation: { id: INSTALLATION } });
+	expect((await index().prepare(coverage.READ).all()).results).toHaveLength(coverage.SOURCES.length);
+	expect((await factory.report(env, ALICE, WEEK, NOW + DAY)).shipped.history).toBe(false);
+	expect((await factory.report(env, ALICE, WEEK, NOW + 14 * DAY)).shipped.history).toBe(true);
+
+	// Another installation taking it over starts it again, since the index may have missed what happened between.
+	vi.setSystemTime(NOW + 20 * DAY);
+	github.installations.set(INSTALLATION, { account: "moq-dev", repositories: new Set(), suspended: false });
+	github.installations.set(INSTALLATION + 2, {
+		account: "moq-dev",
+		repositories: new Set([EXAMPLE]),
+		suspended: false,
+	});
+	await deliver("installation", { action: "created", installation: { id: INSTALLATION + 2 } });
+	expect((await index().prepare(coverage.READ).all<coverage.Span>()).results.map((s) => s.since)).toEqual(
+		coverage.SOURCES.map(() => NOW + 20 * DAY),
+	);
+});
+
+test("a run attempt the index failed to read leaves every period it spans without the history of runs", async () => {
+	await indexed(EXAMPLE, NOW - 30 * DAY);
+	const days = (n: 1 | 7, at = NOW) => factory.report(env, ALICE, { days: n, repository: null }, at);
+	// Given up on, from its start the day before yesterday until GitHub last updated it yesterday.
+	await index()
+		.prepare(
+			`INSERT INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at,
+			started_at) VALUES (5, 1, 'main', 'ci', 1, 'GitHub failed', ?, 'completed', 'failure', ?, ?)`,
+		)
+		.bind(NOW - 1, iso(NOW - 23 * 60 * 60 * 1000), iso(NOW - 25 * 60 * 60 * 1000))
+		.run();
+	const day = await days(1);
+	expect(day.shipped.history).toBe(true);
+	expect(day.broke.history).toBe(false);
+	expect(day.cost.find((row) => row.id === "runner")?.history).toBe(false);
+	expect(day.cost.find((row) => row.id === "price")?.history).toBe(true);
+	// The week before ended before it began.
+	expect((await days(7)).broke.history).toBe(true);
+	// With no start known, it reaches back as far as a run can last.
+	await index().prepare("UPDATE run_unread SET started_at = NULL").run();
+	expect((await days(7)).broke.history).toBe(false);
+
+	// A read failing still spans from its attempt's start, as last seen, to its first failure.
+	await index().prepare("DELETE FROM run_unread").run();
+	const known = {
+		branch: "main",
+		workflow: "ci",
+		seen: { status: "completed", conclusion: null, updated: "", started: iso(NOW - 4 * DAY) },
+	};
+	await index()
+		.prepare("INSERT INTO run_reads (key, read, due, failed_at, known) VALUES ('k', '{}', ?, ?, ?)")
+		.bind(NOW + DAY, NOW - 3 * DAY, JSON.stringify(known))
+		.run();
+	expect((await days(7)).broke.history).toBe(true);
+	expect((await days(7, NOW + 5 * DAY)).broke.history).toBe(false);
+	// With nothing learnt by its own requests, the start the run that named it gave still bounds it.
+	await index()
+		.prepare("UPDATE run_reads SET known = NULL, read = ?")
+		.bind(JSON.stringify({ kind: "run", id: 5, attempt: 1, known }))
+		.run();
+	expect((await days(7)).broke.history).toBe(true);
+	// Parked once given up on the default branch, it spans only as listed unread, from its start to its last update.
+	await index()
+		.prepare("UPDATE run_reads SET read = ?, parked = 1")
+		.bind(JSON.stringify({ kind: "run", id: 5, attempt: 1 }))
+		.run();
+	await index()
+		.prepare(
+			`INSERT INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at,
+			started_at) VALUES (5, 1, 'main', 'ci', 1, 'GitHub failed', ?, 'completed', 'failure', ?, ?)`,
+		)
+		.bind(NOW - 2 * DAY, iso(NOW - 3 * DAY), iso(NOW - 4 * DAY))
+		.run();
+	expect((await days(7)).broke.history).toBe(true);
+});
+
+test("a period after a lone backfilled row, which the index never read, has no history to compare", async () => {
+	await docsLow(EXAMPLE);
+	// The index began reading three days ago; a session and a PR from ten days ago arrived as backfills.
+	await indexed(EXAMPLE, NOW - 3 * DAY);
+	await closed(EXAMPLE, 3, NOW - 10 * DAY, { paths: ["docs/old.md"] });
+	await upload([session("old", NOW - 10 * DAY, { pulls: [3] }), session("new", NOW - DAY, { pulls: [7] })]);
+	await closed(EXAMPLE, 7, NOW - DAY, { paths: ["docs/a.md"] });
+	await upload(
+		[],
+		[
+			{
+				repository: "moq-dev/example",
+				culprit: { number: 7, merged: iso(NOW - DAY), tier: "low", size: null, writers: [], reviewers: [] },
+				fix: 9,
+				incident: null,
+				found: "customer",
+				at: iso(NOW - 60 * 60 * 1000),
+			},
+		],
+	);
+	const report = await factory.report(env, ALICE, WEEK, NOW);
+	expect(report.shipped.history).toBe(false);
+	expect(report.shipped.culpritHistory).toBe(false);
+	expect(report.broke.history).toBe(false);
+	expect(report.cost.every((row) => !row.history)).toBe(true);
+	// The culprit's rate goes amber, not red, and names no rise.
+	const ci = report.guardrails.find((row) => row.label === "CI");
+	expect(ci).toMatchObject({ before: coverage.NO_HISTORY, tone: "warning" });
+	expect(report.tiers.find((row) => row.tier === "low")).toMatchObject({
+		before: coverage.NO_HISTORY,
+		tone: "warning",
+	});
+	const docs = report.low.find((row) => row.pattern === "docs/");
+	expect(docs).toMatchObject({ before: coverage.NO_HISTORY, flagged: false, first: false, tone: "warning" });
+	expect(await factory.flagged(env, ALICE, 7, NOW)).toEqual([]);
+	const pulse = await overview.pulse(env, ALICE, NOW);
+	expect(pulse.week.history).toEqual({ pulls: false, runs: false, posts: false });
+	// The day before is held whole.
+	expect(pulse.day.history).toEqual({ pulls: true, runs: true, posts: true });
+
+	const html = main(await (await signedIn("alice")).page("/factory"));
+	expect(html).toContain(coverage.NO_HISTORY);
+	expect(html).not.toMatch(/>(▲ |▼ )?<\/span>new</);
+	expect(html).not.toMatch(/[+−]\d+%|<1%/);
+	expect(html).not.toContain('id="anomalies"');
+	expect(html).not.toContain("before 0");
+	// Every low path of the repository with no history says so, rather than that nothing merged; another repository's
+	// built-in one has history of its own.
+	const example = report.low.filter((row) => row.repository === "moq-dev/example");
+	expect(example.map((row) => row.before)).toEqual([coverage.NO_HISTORY, coverage.NO_HISTORY]);
+
+	// A backfill recorded as read whole, up to where the index's own reading began, gives the week its history.
+	await indexed(EXAMPLE, NOW - 3 * DAY, [{ since: NOW - 20 * DAY, until: NOW - 3 * DAY }]);
+	const filled = await factory.report(env, ALICE, WEEK, NOW);
+	expect(filled.shipped.history).toBe(true);
+	expect(filled.low.find((row) => row.pattern === "docs/")).toMatchObject({ flagged: true, before: "0 of 1 (0%)" });
+	// One repository with no history leaves the period across both without it.
+	await indexed(OTHER, NOW - DAY);
+	expect((await factory.report(env, ALICE, WEEK, NOW)).shipped.history).toBe(false);
+	expect(
+		(await factory.report(env, ALICE, { days: 7, repository: { id: EXAMPLE, name: "moq-dev/example" } }, NOW)).shipped
+			.history,
+	).toBe(true);
+});
+
+test("a merged PR counts toward each low path that covers it, when the low paths cover all its paths", async () => {
+	await docsLow(EXAMPLE, [{ pattern: "**/*.md", reason: "prose" }]);
+	await closed(EXAMPLE, 1, NOW - DAY, { paths: ["docs/a.md"] });
+	await closed(EXAMPLE, 2, NOW - DAY, { paths: ["docs/b.txt"] });
+	// A path no low path covers leaves it out of every one.
+	await closed(EXAMPLE, 3, NOW - DAY, { paths: ["docs/c.md", "src/c.ts"] });
+	// So does a path held high, though a low path names it.
+	await closed(EXAMPLE, 4, NOW - DAY, { paths: ["docs/secret/d.md"] });
+	// The built-in plans path counts in every repository.
+	await closed(EXAMPLE, 5, NOW - DAY, { paths: ["quest/e.txt", "notes/e.md"] });
+	// Its paths are unread, so no low path can be judged for them.
+	await closed(EXAMPLE, 6, NOW - DAY, { paths: null });
+	// A medium PR needed a pick whatever its paths, so it counts toward none.
+	await closed(EXAMPLE, 7, NOW - DAY, { tier: "medium", paths: ["docs/f.md"] });
+	// One adding to plans needed a pick whatever tier it recorded, so it counts toward none.
+	await closed(EXAMPLE, 8, NOW - DAY, { paths: ["quest/g.md"], plansAdded: true });
+	// Whether one adds to plans is unread, so no low path can be judged for it either.
+	await closed(EXAMPLE, 9, NOW - DAY, { paths: ["docs/h.md"], plansAdded: null });
+	const report = await factory.report(env, ALICE, WEEK, NOW);
+	const merged = (pattern: string) =>
+		opened(report, report.low.find((c) => c.pattern === pattern)?.merged.set ?? "").map((l) => l.number);
+	expect(merged("docs/")).toEqual([1, 2]);
+	expect(merged("**/*.md")).toEqual([1, 5]);
+	expect(merged("quest/")).toEqual([5]);
+	expect(report.low.find((c) => c.pattern === "docs/")).toMatchObject({ also: ["**/*.md"], builtIn: false });
+	expect(report.low.find((c) => c.pattern === "quest/")).toMatchObject({ builtIn: true, sha: null });
+	expect(report.unread.amount).toBe(2);
+});
+
+test("a breakage shows under its culprit's tier and low paths, and a low path whose culprits rose is flagged", async () => {
+	await docsLow(EXAMPLE);
 	const seat = { seat: "Codex, gpt-6.1-sol, high effort", shadow: false, findings: 0, fixed: 0, refuted: 0 };
 	const reviewers = [{ ...seat, rounds: 1, score: 9, rationale: "Fine." }];
 	await closed(EXAMPLE, 7, NOW - DAY, { tier: "low", paths: ["docs/a.md"], reviewers });
 	await closed(EXAMPLE, 8, NOW - DAY, { tier: "high", paths: ["src/x.ts"] });
 	// The week before, a docs PR broke nothing.
-	await closed(EXAMPLE, 6, NOW - 8 * DAY, { tier: "low", paths: ["docs/b.md"], mergedClass: "docs" });
+	await closed(EXAMPLE, 6, NOW - 8 * DAY, { tier: "low", paths: ["docs/b.md"], mergedLow: "docs/" });
 	await upload(
 		[],
 		[
@@ -398,7 +599,7 @@ test("a breakage shows under its culprit's tier and class, and a class whose cul
 	const report = await factory.report(env, ALICE, WEEK, NOW);
 	const [broke] = report.broke.rows;
 	expect(broke).toMatchObject({ culprit: 7, tier: "low", found: "customer", merged: NOW - DAY });
-	expect(broke && report.broke.classes.get(broke)).toBe("docs");
+	expect(broke && report.broke.low.get(broke)).toBe("docs/");
 	const low = report.tiers.find((row) => row.label === "Low risk");
 	expect([low?.merged.value, low?.culprits.value, low?.culprits.amount, low?.before]).toEqual([
 		"1",
@@ -407,9 +608,9 @@ test("a breakage shows under its culprit's tier and class, and a class whose cul
 		"0 of 1 (0%)",
 	]);
 	expect(report.tiers.find((row) => row.label === "High risk")?.rate).toBe("0 of 1 (0%)");
-	const [docs] = report.classes;
+	const docs = report.low.find((row) => row.pattern === "docs/");
 	expect(docs).toMatchObject({
-		name: "docs",
+		pattern: "docs/",
 		rate: "1 of 1 (100%)",
 		before: "0 of 1 (0%)",
 		flagged: true,
@@ -420,7 +621,7 @@ test("a breakage shows under its culprit's tier and class, and a class whose cul
 
 	const html = await (await signedIn("alice")).page("/factory");
 	expect(html).toContain("found by a customer</span>");
-	expect(html).toContain("class docs</span>");
+	expect(html).toContain("low docs/</span>");
 	expect(html).toContain("23h 0m after it merged");
 	expect(html).toContain('id="anomalies"');
 	expect(html).toContain("1 of 1 (100%) now, 0 of 1 (0%) before.");
@@ -428,11 +629,11 @@ test("a breakage shows under its culprit's tier and class, and a class whose cul
 	expect(html).toContain("Its breakage rose. Return it to a tap?");
 	// Bob can read the repository but does not maintain it, so he is shown the flag and not the button.
 	expect(await (await signedIn("bob")).page("/factory")).toContain("Its breakage rose; a maintainer can return it");
-	// Its drill-down lists it as the page does, finder, class, and fix included.
+	// Its drill-down lists it as the page does, finder, low paths, and fix included.
 	const list = await (await signedIn("alice")).page(`/factory/pulls?days=7&until=${NOW}&set=${report.broke.count.set}`);
 	for (const shown of [
 		"found by a customer</span>",
-		"class docs</span>",
+		"low docs/</span>",
 		"23h 0m after it merged",
 		'href="/example/9">#9</a>',
 	])
@@ -454,17 +655,17 @@ test("a breakage shows under its culprit's tier and class, and a class whose cul
 		.bind(EXAMPLE, NOW - 8 * DAY, NOW)
 		.run();
 	await closed(EXAMPLE, 11, NOW - DAY, { tier: "low", paths: ["docs/d.md"] });
-	expect((await factory.report(env, ALICE, WEEK, NOW)).classes[0]).toMatchObject({
+	expect((await factory.report(env, ALICE, WEEK, NOW)).low.find((row) => row.pattern === "docs/")).toMatchObject({
 		rate: "1 of 2 (50%)",
 		before: "1 of 2 (50%)",
 		flagged: false,
 	});
 });
 
-test("the home page's numbers and flagged classes are the factory page's, for the day and the week", async () => {
+test("the home page's numbers and flagged low paths are the factory page's, for the day and the week", async () => {
 	// It writes closed PRs, breakages, and runs itself, after the repository's log began.
 	behindTheLog();
-	const seen = { flagged: 0, culprits: 0, incomplete: 0, broke: 0 };
+	const seen = { flagged: 0, culprits: 0, incomplete: 0, broke: 0, history: 0, none: 0 };
 	for (const seed of [3, 17, 42, 99]) {
 		for (const id of [EXAMPLE, OTHER])
 			await viewsOf(id).batch(
@@ -480,15 +681,18 @@ test("the home page's numbers and flagged classes are the factory page's, for th
 			);
 		const next = random(seed);
 		const int = (n: number) => Math.floor(next() * n);
-		await docsClass(EXAMPLE);
+		// Each repository read from some time in the last three weeks, so some periods before have no history.
+		for (const id of [EXAMPLE, OTHER]) await indexed(id, NOW - int(21 * DAY));
+		await docsLow(EXAMPLE);
 		const at = () => NOW - 1 - int(15 * DAY);
 		for (let n = 1; n <= 40; n++) {
 			const docs = next() > 0.5;
 			await closed(n % 3 === 0 ? OTHER : EXAMPLE, n, at(), {
 				merged: next() > 0.2,
-				tier: ["low", "medium", "high", null][int(4)],
+				// Mostly low, which alone counts toward a low path.
+				tier: ["low", "low", "low", "medium", "high", null][int(6)],
 				paths: docs ? [`docs/${n}.md`] : next() > 0.9 ? null : [`src/${n}.ts`],
-				mergedClass: docs && next() > 0.5 ? "docs" : null,
+				mergedLow: docs && next() > 0.5 ? "docs/" : null,
 			});
 		}
 		for (let i = 0; i < 12; i++)
@@ -545,9 +749,13 @@ test("the home page's numbers and flagged classes are the factory page's, for th
 			expect(period.complete, why).toBe(!price?.now.value.startsWith("at least"));
 			expect(period.completeBefore, why).toBe(!price?.before.value.startsWith("at least"));
 			expect(price?.exact, why).toBe(period.complete && period.completeBefore);
-			const flagged = report.classes
+			expect(period.history.pulls, why).toBe(report.shipped.history);
+			expect(coverage.has(period.history, coverage.SOURCES), why).toBe(report.broke.history);
+			expect(period.history.posts, why).toBe(price?.history);
+			seen[report.shipped.history ? "history" : "none"] += 1;
+			const flagged = report.low
 				.filter((c) => c.flagged)
-				.map(({ repository, name, rate, before, first }) => ({ repository, name, rate, before, first }));
+				.map(({ repository, pattern, rate, before, first }) => ({ repository, name: pattern, rate, before, first }));
 			expect(await factory.flagged(env, ALICE, days, NOW), why).toEqual(flagged);
 			seen.flagged += flagged.length;
 			seen.culprits += period.culprits;
@@ -618,13 +826,13 @@ test("a guardrail with no catches shows its cost and a zero, never a blank", asy
 test("a person sees only the repositories they can read, and each number opens its PRs", async () => {
 	// It writes closed PRs and runs itself, after the repository's log began.
 	behindTheLog();
-	await docsClass(OTHER);
+	await docsLow(OTHER);
 	await closed(EXAMPLE, 1, NOW - DAY, {
 		reviewers: localReviews(
 			"## Review\n\nRewritten by `quest review` after each round.\n\n- Reviewer: Codex, gpt-6.1-sol, high effort\n- Score: 5/10, `Needs rework.`\n- Rounds: 3; findings 0: fixed 0, refuted 0, open 0\n",
 		),
 	});
-	await closed(OTHER, 2, NOW - DAY, { paths: ["docs/x.md"], mergedClass: "docs" });
+	await closed(OTHER, 2, NOW - DAY, { paths: ["docs/x.md"], mergedLow: "docs/" });
 	await upload(
 		[session("o", NOW - DAY, { repository: "moq-dev/other", pulls: [2], cost: 4 })],
 		[
@@ -646,7 +854,8 @@ test("a person sees only the repositories they can read, and each number opens i
 			.sort(),
 	).toEqual(["moq-dev/example", "moq-dev/other"]);
 	expect(opened(bob, "shipped").map((l) => l.repository)).toEqual(["moq-dev/example"]);
-	expect(bob.classes).toEqual([]);
+	// Only the low paths of the repository it can read, built in or listed.
+	expect(bob.low.every((row) => row.repository === "moq-dev/example")).toBe(true);
 	expect(bob.broke.rows).toEqual([]);
 	for (const set of bob.sets.values()) for (const l of set.lines) expect(l.repository).not.toBe("moq-dev/other");
 	const bobs = await signedIn("bob");

@@ -20,6 +20,7 @@ import { createGzip } from "node:zlib";
 
 import { loginFor } from "./tokens";
 import type { Session } from "./usage";
+import { logDirectory } from "./waits";
 
 /** The most Kixel Quest takes gzipped: Cloudflare's limit on a request body. */
 export const TRANSCRIPT_LIMIT = 100 * 1024 * 1024;
@@ -42,6 +43,22 @@ export interface TranscriptUploads {
 }
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+const refusalPath = (state: string, url: string, token: string) =>
+	join(state, "transcripts-refused", digest(`${url}\0${token}`));
+
+/** Whether the sender has seen the origin refuse transcript uploads for this token. */
+export function transcriptsRefused(url: string, token: string, env: NodeJS.ProcessEnv): boolean {
+	return existsSync(refusalPath(logDirectory("records", env), url, token));
+}
+
+/**
+ * Whether the person signed in with `token` agreed to transcript uploads at `url` and the origin has not refused them
+ * for it: the one consent both transcripts and the decision records read from them are sent under.
+ */
+export function transcriptsAllowed(url: string, token: string, env: NodeJS.ProcessEnv): boolean {
+	const login = loginFor(url, env);
+	return login?.token === token && login.transcripts && !transcriptsRefused(url, token, env);
+}
 
 /**
  * Upload each of `sessions`' transcripts not yet sent as they stand, when the person signed in with `token` agreed,
@@ -52,13 +69,12 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
  */
 export async function sendTranscripts(uploads: TranscriptUploads): Promise<string[]> {
 	const { env, url, token, state } = uploads;
-	const login = loginFor(url, env);
-	// A sign-in during the pass answered again, and its own token's pass will send them.
-	if (login?.token !== token || !login.transcripts) return [];
-	const refused = join(state, "transcripts-refused", digest(`${url}\0${token}`));
-	if (existsSync(refused)) return [];
+	const allowed = () => transcriptsAllowed(url, token, env);
+	if (!allowed()) return [];
+	const refused = refusalPath(state, url, token);
 	const refusedRecords = refusedOf(await uploads.acknowledged.json(), url);
 	const notes: string[] = [];
+	if (!allowed()) return notes;
 	// One sender runs per user, so a compression file left here is a crashed pass's.
 	rmSync(join(state, "transcripts", "gzip"), { recursive: true, force: true });
 	for (const s of uploads.sessions) {
@@ -85,6 +101,8 @@ export async function sendTranscripts(uploads: TranscriptUploads): Promise<strin
 		}
 		if (existsSync(sent) && readFileSync(sent, "utf8") === stamp) continue;
 		const body = await gzipped(s.files, state);
+		// Consent or the token may have changed while compressing or between uploads.
+		if (!allowed()) return notes;
 		if (body === "missing") continue;
 		if (body === "over") {
 			notes.push(`${s.harness} session ${s.id}'s transcript is over 100 MiB gzipped, so it was not uploaded`);

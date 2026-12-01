@@ -14,8 +14,8 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Class, DEFAULT_CLASSES, REFERENCE_LINE, type Size } from "../packages/core/src/core";
-import { type Round, review, sessionFile } from "../packages/cli/src/review";
+import { ALWAYS_HIGH, type HighPath, REFERENCE_LINE, type Size } from "../packages/core/src/core";
+import { type Round, review, savedLanded, savedRounds, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { tempDir } from "./fixture";
 import {
@@ -115,7 +115,6 @@ fakes(
 					tier: "medium",
 					reason: "It changes what the library returns.",
 					classified: "medium",
-					class: null,
 					classifier,
 					riskFile: "none",
 				},
@@ -413,6 +412,94 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	expect(next.rounds.map((r) => r.round)).toEqual([1]);
 	// The earlier PR's open findings left with its sessions, so the remainder passes on its own reviewers' word.
 	expect(passed(next)).toBe(true);
+});
+
+fakes("a merged PR's review state belongs to no other PR, though the next head descends from it", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const merged = new Set<number>();
+	const asked: number[] = [];
+	const merge = async (pull: { number: number }) => {
+		asked.push(pull.number);
+		return merged.has(pull.number);
+	};
+	const at = async (size: Size, number: number) =>
+		(
+			await review(
+				{ root: s.repo, size },
+				{
+					env: process.env,
+					queue: () => {},
+					posting: async () => ({ repository: "acme/widget", number }),
+					merged: merge,
+				},
+			)
+		).level;
+	const common = join(s.repo, ".git");
+	const pull = (number: number) => ({ repository: "acme/widget", number });
+	expect(await at("L", 7)).toBe("L");
+	// The same PR never asks the forge, and one that replaced an unmerged PR continues its state.
+	expect(asked).toEqual([]);
+	expect(await at("S", 8)).toBe("L");
+	expect(asked).toEqual([7]);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	expect(
+		savedRounds(
+			s.repo,
+			common,
+			"feature",
+			head,
+			await savedLanded(s.repo, common, "feature", head, pull(9), merge),
+		),
+	).not.toBeNull();
+	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
+	merged.add(8);
+	expect(await savedLanded(s.repo, common, "feature", head, pull(8), merge)).toBe(false);
+	const landed = await savedLanded(s.repo, common, "feature", head, pull(9), merge);
+	expect(landed).toBe(true);
+	expect(savedRounds(s.repo, common, "feature", head, landed)).toBeNull();
+	// A reused branch with no PR yet is not the merged PR either, so its state starts over too.
+	expect(await savedLanded(s.repo, common, "feature", head, undefined, merge)).toBe(true);
+	const next = await review(
+		{ root: s.repo, size: "S" },
+		{
+			env: process.env,
+			queue: () => {},
+			posting: async () => pull(9),
+			merged: merge,
+		},
+	);
+	expect(next.level).toBe("S");
+	expect(next.rounds.map((r) => r.round)).toEqual([1]);
+	// A head the saved state cannot carry over to needs no forge lookup of its PR.
+	asked.length = 0;
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 6;\n");
+	git(s.repo, "commit", "-qam", "unrelated");
+	expect(await at("S", 10)).toBe("S");
+	expect(asked).toEqual([]);
+});
+
+fakes("an advisor's lookup of a merged PR follows any round's head, not only the last", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const pull = { repository: "acme/widget", number: 7 };
+	const run = () =>
+		review({ root: s.repo, size: "S" }, { env: process.env, queue: () => {}, posting: async () => pull });
+	await run();
+	const first = git(s.repo, "rev-parse", "HEAD");
+	write(s.repo, "src/lib.ts", "export const x = 8;\n");
+	git(s.repo, "commit", "-qam", "second");
+	await run();
+	// A new PR on the branch's name that descends from the first reviewed head only.
+	git(s.repo, "reset", "-q", "--hard", first);
+	write(s.repo, "src/lib.ts", "export const x = 9;\n");
+	git(s.repo, "commit", "-qam", "remainder");
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const common = join(s.repo, ".git");
+	expect(await savedLanded(s.repo, common, "feature", head, { ...pull, number: 9 }, async () => true)).toBe(true);
 });
 
 fakes(
@@ -1126,52 +1213,29 @@ fakes(
 	20_000,
 );
 
-fakes(
-	"the classifier is offered only the classes whose scope holds every changed path",
-	async () => {
-		const s = setup();
-		const classes = [
-			"- `code` (`src/**`, `AGENTS.md`) - only code",
-			"- `docs` (`docs/**`, `**/*.md`) - only documentation",
-			"- `any` - anything",
-		];
-		moveBase(s.repo, (dir) => write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n${classes.join("\n")}\n`));
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		const offered = async () => {
-			const result = await quest("--root", s.repo, "review");
-			expect(result.code, result.stderr).toBe(0);
-			const call = classifying(s.calls()).at(-1)!;
-			const schema = JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!);
-			return { names: schema.properties.class?.enum, prompt: call.stdin };
-		};
-
-		// The change touches src/lib.ts, so `docs` is never offered, and each offered class shows its scope.
-		const inside = await offered();
-		expect(inside.names).toEqual(["code", "any", null]);
-		expect(inside.prompt).toContain("already holds every changed path");
-		expect(inside.prompt).toContain("\n\n- `code` (`src/**`, `AGENTS.md`) - only code\n- `any` - anything");
-
-		// A rename out of src/ counts its old path too, so `docs` holds only the new one and is not offered. The file
-		// keeps the base's content, so git would report it as a rename.
-		write(s.repo, "src/lib.ts", "export const x = 1;\n");
-		git(s.repo, "add", "src/lib.ts");
-		git(s.repo, "mv", "src/lib.ts", "docs/lib.md");
-		git(s.repo, "commit", "-qm", "move the library to the docs");
-		expect(git(s.repo, "diff", "--name-status", "-M", "origin/main", "HEAD", "--", "src", "docs")).toBe(
-			"R100\tsrc/lib.ts\tdocs/lib.md",
-		);
-		expect((await offered()).names).toEqual(["any", null]);
-	},
-	20_000,
-);
+fakes("a base risk file still listing the retired ## Automatic classes is reviewed, granting nothing", async () => {
+	const s = setup();
+	moveBase(s.repo, (dir) =>
+		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`code\` (\`src/**\`) - only code\n- not a class\n`),
+	);
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only code." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	expect(result.stdout).toContain("\nrisk low Only code.\n");
+	const call = classifying(s.calls()).at(-1)!;
+	expect(Object.keys(JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!).properties).sort()).toEqual([
+		"reason",
+		"tier",
+	]);
+});
 
 fakes(
-	"a base with no risk file offers the built-in quest class to a change removing plans, and holds workflows high",
+	"a base with no risk file classifies a change removing plans, and holds workflows high",
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) => write(dir, "quest/m0/plan.md", "# [S] A plan\n\n## Goal\n\nDone.\n"));
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: "quest" }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes." }));
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		git(s.repo, "checkout", "-qb", "plans", "origin/main");
 		git(s.repo, "rm", "-q", "quest/m0/plan.md");
@@ -1181,36 +1245,30 @@ fakes(
 		expect(removed.stdout).toContain("risk low Only a plan goes.\nclassified low model Only a plan goes.\n");
 		const [call, ...more] = classifying(s.calls());
 		expect(more).toEqual([]);
-		expect(JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!).properties.class.enum).toEqual([
-			"quest",
-			null,
-		]);
 		expect(call!.stdin).toContain("The repository has no risk file");
-		expect(call!.stdin).toContain("- `quest` (`quest/**`) - only plans under `quest/` are removed or cut");
 
 		// A change to the built-in defaults classifies the same head again.
-		const [quests] = DEFAULT_CLASSES as Class[];
-		const rule = quests!.rule;
-		quests!.rule = "a changed rule";
+		const [held] = ALWAYS_HIGH as HighPath[];
+		const reason = held!.reason;
+		held!.reason = "a changed reason";
 		try {
 			expect((await quest("--root", s.repo, "review")).code).toBe(0);
 		} finally {
-			quests!.rule = rule;
+			held!.reason = reason;
 		}
 		expect(classifying(s.calls())).toHaveLength(2);
 
-		// Adding a plan is at least medium, which the classifier judges with no class offered, as under a risk file.
+		// Adding a plan is at least medium, as under a risk file.
 		git(s.repo, "checkout", "-qB", "plans", "origin/main");
 		write(s.repo, "quest/m0/new.md", "# [S] New\n");
 		git(s.repo, "add", ".");
 		git(s.repo, "commit", "-qm", "new plan");
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It adds a plan.", class: null }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It adds a plan." }));
 		const added = await quest("--root", s.repo, "review");
 		expect(added.code, added.stderr).toBe(0);
 		expect(added.stdout).toContain("\nrisk medium It adds a plan.\n");
 		const adding = classifying(s.calls())[2]!;
 		expect(adding.stdin).toContain("It adds to plans under `quest/`");
-		expect(adding.stdin).not.toContain("- `quest` (`quest/**`)");
 
 		// A workflow is high by its path, with no model.
 		for (const path of [".github/workflows/ci.yml", ".github/actions/setup/action.yml"]) {
@@ -1228,39 +1286,14 @@ fakes(
 	30_000,
 );
 
-fakes("a risk file's class named like a built-in one replaces it", async () => {
-	const s = setup();
-	moveBase(s.repo, (dir) => {
-		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`quest\` (\`quest/m0/**\`) - OWN-RULE\n`);
-		for (const milestone of ["m0", "m1"]) write(dir, `quest/${milestone}/plan.md`, "# [S] A plan\n");
-	});
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a plan goes.", class: null }));
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const offered = async (path: string) => {
-		git(s.repo, "checkout", "-qB", "plans", "origin/main");
-		git(s.repo, "rm", "-q", path);
-		git(s.repo, "commit", "-qm", "plan done");
-		const result = await quest("--root", s.repo, "review");
-		expect(result.code, result.stderr).toBe(0);
-		const call = classifying(s.calls()).at(-1)!;
-		return { names: JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!).properties.class?.enum, call };
-	};
-	const inside = await offered("quest/m0/plan.md");
-	expect(inside.names).toEqual(["quest", null]);
-	expect(inside.call.stdin).toContain("- `quest` (`quest/m0/**`) - OWN-RULE");
-	expect(inside.call.stdin).not.toContain("which no user reads");
-	// Its narrower scope holds no plan outside m0, which the built-in one would have.
-	expect((await offered("quest/m1/plan.md")).names).toBeUndefined();
-});
-
-fakes("a change adding to plans is at least medium and offered no class, where one removing them is not", async () => {
+fakes("a change adding to plans is at least medium, where one removing them is not", async () => {
 	const s = setup();
 	const plan = "# [S] A plan\n\n## Goal\n\nDone.\n\n## Plan\n\nSteps.\n";
 	moveBase(s.repo, (dir) => {
-		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`any\` - anything\n`);
+		write(dir, "RISK.md", `${riskFile([])}\n## Low\n\n- \`**\` - anything\n`);
 		write(dir, "quest/m0/plan.md", plan);
 	});
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It plans more work.", class: null }));
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It plans more work." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	const classified = async (change: () => void) => {
 		git(s.repo, "checkout", "-qB", "plans", "origin/main");
@@ -1271,26 +1304,24 @@ fakes("a change adding to plans is at least medium and offered no class, where o
 		expect(result.code, result.stderr).toBe(0);
 		const call = classifying(s.calls()).at(-1)!;
 		const schema = JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!);
-		return { tiers: schema.properties.tier.enum, classes: schema.properties.class?.enum, prompt: call.stdin };
+		return { tiers: schema.properties.tier.enum, prompt: call.stdin };
 	};
 
-	// A new quest, and a line added to one, each hold the tier at medium or above with no class to land in.
+	// A new quest, and a line added to one, each hold the tier at medium or above.
 	for (const change of [
 		() => write(s.repo, "quest/m0/follow-up.md", "# [XS] More work\n\n## Goal\n\nMore.\n"),
 		() => write(s.repo, "quest/m0/plan.md", plan.replace("Steps.", "Steps.\nAnd more steps.")),
 	]) {
 		const added = await classified(change);
 		expect(added.tiers).toEqual(["medium", "high"]);
-		expect(added.classes).toBeUndefined();
 		expect(added.prompt).toContain("It adds to plans under `quest/`");
 	}
 	// A move adds the plan at its new path.
 	const moved = await classified(() => git(s.repo, "mv", "quest/m0/plan.md", "quest/m0/moved.md"));
 	expect(moved.prompt).toContain("so its tier is medium or high: `quest/m0/moved.md`.");
 
-	// Cutting a plan's lines keeps every tier and class.
+	// Cutting a plan's lines keeps every tier.
 	const cut = await classified(() => write(s.repo, "quest/m0/plan.md", plan.replace("\n## Plan\n\nSteps.\n", "")));
 	expect(cut.tiers).toEqual(["low", "medium", "high"]);
-	expect(cut.classes).toEqual(["quest", "any", null]);
 	expect(cut.prompt).not.toContain("It adds to plans");
 });

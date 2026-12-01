@@ -100,7 +100,7 @@ export async function sweepFails(sweep: () => Promise<void>, name = "moq-dev/exa
 /** Keeps `reads` in repository `id`'s run-read queue, due now, as its marks and sweep do. */
 export async function enqueue(id: number, reads: Read[]): Promise<void> {
 	await runInDurableObject(repository(id), async (_, state) => {
-		await new Reads(state.storage).enqueue(reads);
+		await new Reads(state.storage).enqueue(id, reads);
 		await state.storage.put("due:runs", Date.now());
 		const set = await state.storage.getAlarm();
 		if (set === null || set > Date.now()) await state.storage.setAlarm(Date.now());
@@ -109,7 +109,10 @@ export async function enqueue(id: number, reads: Read[]): Promise<void> {
 
 /** Whether any read waits in repository `id`'s run-read queue, one waiting out a failure included. */
 export function pending(id: number): Promise<boolean> {
-	return runInDurableObject(repository(id), (_, state) => new Reads(state.storage).pending());
+	return runInDurableObject(
+		repository(id),
+		(_, state) => state.storage.sql.exec("SELECT 1 FROM run_reads LIMIT 1").toArray().length > 0,
+	);
 }
 
 /**

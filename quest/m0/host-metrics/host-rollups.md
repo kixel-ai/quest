@@ -13,13 +13,14 @@ Implementation guidance (agent's choices, revisit if needed):
 - **Core wire schema (`src/core/host-metrics.ts`, exported from `src/core/index.ts`):**
   - Follow `src/core/quota.ts`'s strict parser pattern (`parseHostMetrics(value, now)`): exact fields, bounded array/string limits, 7-day max sample age, no arbitrary command arguments or paths that could leak secrets.
   - `HostSpec`: `{ host, os, arch, cpuModel, physicalCores, logicalCores, memTotalBytes, diskTotalBytes, isBattery }`.
-  - Fixed workload group enum defined directly in `src/core/host-metrics.ts`: `["gated", "worktree", "nix", "agents", "ci", "land", "other"]`.
+  - Fixed workload group enum defined directly in `src/core/host-metrics.ts`: `["gated", "worktree", "nix", "sender", "agents", "ci", "land", "other"]`.
   - Self-contained Linux cgroup v2 path classification (first match wins, implemented directly here):
     1. User-configured slice/unit prefixes from `config.json` `telemetry.cgroupGroups` (optional map of group name in `["land", "ci", "agents", "nix"]` to cgroup path prefixes, so hosts running dedicated CI, land, Nix-build, or agent slices get exact attribution without hardcoding any host's layout).
     2. Built-in defaults matching only cgroups Quest actually creates or standard systemd units:
        - `gated`: path contains `/quest-gate-` or equals the user manager's `background.slice`
        - `worktree`: path contains `/quest-worktree-`
        - `nix`: path ends with `/nix-daemon.service`
+       - `sender`: path ends with `/quest-records.service` (the record sender's own unit; a sender run from a shell shares that shell's scope, which stays in its existing group), so the sender's own cost per host and hour shows on `/factory` and a regression like the 5–23 CPU-minutes an hour measured on 2026-11-30 is caught (decided 2026-11-30, maintainer, `/quest-plan`; rejected: leaving it in `other` with no automated signal)
        - `other`: all remaining cgroups
     - Omit empty unconfigured optional groups (`agents`, `ci`, `land`) from a host's rollup when zero prefixes are configured and no matching cgroup exists, so `/factory` does not show misleading 0% buckets on default contributor hosts.
   - `HostRollup` (one hourly bucket `[start, end]`):
@@ -38,10 +39,9 @@ Implementation guidance (agent's choices, revisit if needed):
   - On macOS/Windows, sample OS-level CPU/RAM/loadavg/disk/network best-effort without heavy subprocesses, setting Linux-only fields (`psi`, cgroup `groups`) to `null`.
   - Expire queued payloads older than 7 days, apply `Retry-After` / exponential backoff on 5xx, 404 (while `POST /host-metrics` is not yet deployed), or network errors, and stop on 401 (matching `src/cli/quota.ts`).
 
-Tests: `parseHostMetrics` accepts valid payloads and rejects unknown fields, negative counters, invalid group/command/recipe names, or samples older than 7 days; Linux sampler computes accurate deltas across fixture `/proc` and `/sys/fs/cgroup` trees (including exclusive cgroup CPU subtraction, reboot/counter-reset filtering, built-in `gated`/`worktree`/`nix`/`other` classification, optional `cgroupGroups` prefixes, and cheap `statfs`/flat `questTasksBytes`/read-only SQLite `nixStoreBytes` stats with zero recursive tree walks); macOS/Windows fallback produces valid rollups with `null` Linux-only fields; draining top-level `host-runs/YYYY-MM-DD.jsonl` and `cache-savings/YYYY-MM-DD.jsonl` ignores subdirectories such as `host-runs/exits/` and skips entries older than 7 days without stalling cursors or rejecting fresh rollups; sender does zero sampling/uploading and clears pending uploads when `hostMetrics` is `false`; uploader queues, expires after 7 days, backs off on 404/503, and stops on 401.
+Tests: `parseHostMetrics` accepts valid payloads and rejects unknown fields, negative counters, invalid group/command/recipe names, or samples older than 7 days; Linux sampler computes accurate deltas across fixture `/proc` and `/sys/fs/cgroup` trees (including exclusive cgroup CPU subtraction, reboot/counter-reset filtering, built-in `gated`/`worktree`/`nix`/`sender`/`other` classification (`/quest-records.service` landing in `sender`), optional `cgroupGroups` prefixes, and cheap `statfs`/flat `questTasksBytes`/read-only SQLite `nixStoreBytes` stats with zero recursive tree walks); macOS/Windows fallback produces valid rollups with `null` Linux-only fields; draining top-level `host-runs/YYYY-MM-DD.jsonl` and `cache-savings/YYYY-MM-DD.jsonl` ignores subdirectories such as `host-runs/exits/` and skips entries older than 7 days without stalling cursors or rejecting fresh rollups; sender does zero sampling/uploading and clears pending uploads when `hostMetrics` is `false`; uploader queues, expires after 7 days, backs off on 404/503, and stops on 401.
 
 ## Required
 
-- [Opt-in setup](/quest/m0/host-metrics/opt-in-setup.md) - checks host-wide `hostMetrics` opt-in and clears pending queues on opt-out
 - [Command resource capture](/quest/m0/host-metrics/command-resources.md) - produces `host-runs/` gate runs and pre-launch `agent-admit` waits
 - [Cache savings](/quest/m0/host-metrics/cache-savings.md) - produces `cache-savings/` logs and configured cache `/metrics` deltas
