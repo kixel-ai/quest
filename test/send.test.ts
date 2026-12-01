@@ -1851,6 +1851,58 @@ test("decisions are posted only while the origin's transcript consent is on, wit
 	expect(await sent("opted out")).toEqual({ stage: "opted out", records: 1, decisions: 0, posts: 0, graphql: 0 });
 });
 
+test("decisions stop with the consent they are read under: a transcript 403, or an opt-out while a pass is in flight", async () => {
+	const run = async (change: "refused" | "opt-out") => {
+		const env = home();
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		const root = checkout();
+		let graphql = 0;
+		const pass = async () => {
+			queue(stopped(root), env);
+			const { deps } = sender(
+				env,
+				200,
+				[session("s1", "quest/m0/a", { files: [askedTranscript()] })],
+				() => {},
+				[],
+				["acme/proj"],
+				change === "refused" ? 403 : 200,
+			);
+			const github = deps.github;
+			deps.github = () => {
+				const base = github();
+				return {
+					...base,
+					fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+						if (new URL(String(input)).pathname === "/graphql") graphql++;
+						return (base.fetch as typeof fetch)(input, init);
+					}) as typeof fetch,
+				};
+			};
+			if (change === "opt-out") {
+				const upload = deps.fetch;
+				deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+					const response = await upload(input, init);
+					if (String(input) === ENDPOINT)
+						await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+					return response;
+				}) as typeof globalThis.fetch;
+			}
+			const posts = decisionsAnswer(deps, [{ refused: [] }]);
+			await sendPass(deps);
+			return posts.length;
+		};
+		// The decisions were built before the consent went, but are not posted.
+		expect(await pass()).toBe(0);
+		expect(graphql).toBeGreaterThan(0);
+		graphql = 0;
+		expect(await pass()).toBe(0);
+		expect(graphql).toBe(0);
+	};
+	await run("refused");
+	await run("opt-out");
+});
+
 test("a decision post over Kixel Quest's size limit is split", async () => {
 	const env = home();
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);

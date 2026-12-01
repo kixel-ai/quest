@@ -60,8 +60,7 @@ import {
 	updatedPulls,
 } from "./usage";
 import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
-import { telemetryConfig } from "./telemetry-config";
-import { sendTranscripts } from "./transcripts";
+import { sendTranscripts, transcriptsAllowed } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
@@ -760,7 +759,7 @@ async function sendTo(
 				breakages: await fixBreakages({ client, repository, pulls, attribution: attributed }),
 			};
 			const decisions = await groupDecisions({
-				consented: telemetryConfig(url, deps.env).transcripts,
+				consented: transcriptsAllowed(url, token, deps.env),
 				env: deps.env,
 				now: deps.now(),
 				repository,
@@ -792,7 +791,8 @@ async function sendTo(
 					acknowledged: response,
 				})),
 			);
-			if (decisions.length > 0)
+			// Consent may have been withdrawn, here or at the origin, since the decisions were built.
+			if (decisions.length > 0 && transcriptsAllowed(url, token, deps.env))
 				notes.push(...(await sendDecisions(deps, `${url}/decisions`, token, key(repository), decisions)));
 			clearBackoff(deps.env, id);
 			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
