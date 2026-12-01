@@ -613,6 +613,7 @@ export class FakeGitHub {
 		repo.get("/git/ref/heads/*", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const branch = refName(c.req.path, "/git/ref/heads/");
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const sha = this.#branch(r, branch);
 			if (sha === undefined) return c.json({ message: "Not Found" }, 404);
 			return this.#conditional(c, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } });
@@ -723,6 +724,7 @@ export class FakeGitHub {
 		}
 		repo.get("/git/matching-refs/heads/quest/", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const refs = [...r.branches]
 				.filter(([branch]) => branch.startsWith("quest/"))
 				.map(([branch, sha]) => ({ ref: `refs/heads/${branch}`, object: { sha, type: "commit" } }));
@@ -1407,8 +1409,8 @@ export class FakeGitHub {
 		({ publicKey: this.#publicKey, pem: this.pem } = await appKey);
 	}
 
-	/** Creates a repository whose default branch holds `files`. */
-	async createRepo(id: number, owner: string, name: string, files: Record<string, string>): Promise<FakeRepo> {
+	/** Creates a repository with `files` committed to its default branch, or with no commit at all when null. */
+	async createRepo(id: number, owner: string, name: string, files: Record<string, string> | null): Promise<FakeRepo> {
 		const repo: FakeRepo = {
 			id,
 			owner,
@@ -1432,7 +1434,7 @@ export class FakeGitHub {
 			maintainers: new Set(this.users.keys()),
 		};
 		this.repos.set(id, repo);
-		await this.push(id, files);
+		if (files !== null) await this.push(id, files);
 		return repo;
 	}
 

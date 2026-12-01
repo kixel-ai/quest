@@ -220,7 +220,11 @@ function forget(marks: Marks, lists: Partial<Marks>, keys: string[]): Marks {
 }
 
 /** The quest tree last indexed: the commit it was read from, its files, and the day its states were derived on. */
+/** The commit a repository with no commits is held at. */
+const EMPTY = "";
+
 interface Tree {
+	/** {@link EMPTY} in a repository with no commits. */
 	commit: string;
 	files: { path: string; sha: string }[];
 	/** Every path at the top of the tree and under `quest/`, so a link there is checked against what exists; absent on a tree
@@ -2577,17 +2581,33 @@ export class Repository extends DurableObject<Env> {
 
 	/**
 	 * Reads the default branch's quest tree, fetching only blobs not already held, and rewrites its rows; false
-	 * when nothing changed since the last read.
+	 * when nothing changed since the last read. A repository with no commits is held as a tree of nothing at commit
+	 * `EMPTY`, indexed with no commit.
 	 */
 	async #readTree(info: Info, client: Cached, now: number, conditional: boolean): Promise<boolean> {
 		const repo = this.#path(info);
 		const old = await this.ctx.storage.get<Tree>("tree");
 		const refPath = `${repo}/git/ref/heads/${encodeURIComponent(info.defaultBranch)}`;
-		const ref = await client.conditional<{ object: { sha: string } }>(
-			refPath,
-			// Without a held tree a 304 names no commit, as after a read of everything drops it and then fails.
-			conditional && old ? ((await this.ctx.storage.get<string>(`etag:${refPath}`)) ?? null) : null,
-		);
+		let ref: { body: { object: { sha: string } }; etag: string | null } | null;
+		try {
+			ref = await client.conditional<{ object: { sha: string } }>(
+				refPath,
+				// Without a held tree a 304 names no commit, as after a read of everything drops it and then fails.
+				conditional && old ? ((await this.ctx.storage.get<string>(`etag:${refPath}`)) ?? null) : null,
+			);
+		} catch (err) {
+			// GitHub answers a ref of a repository with no commits 409, "Git Repository is empty".
+			if (!(err instanceof GitHubError) || err.status !== 409) throw err;
+			if (old?.commit === EMPTY) return false;
+			if (old) throw err;
+			await this.env.DB.prepare("UPDATE repositories SET indexed_at = ? WHERE id = ?").bind(now, info.id).run();
+			this.#changed = true;
+			await this.ctx.storage.put({
+				tree: { commit: EMPTY, files: [], paths: [], lowPaths: true, day: day(now) } satisfies Tree,
+				releases: { patterns: [], problems: [] } satisfies release.Releases,
+			});
+			return true;
+		}
 		const commit = ref?.body.object.sha ?? old?.commit;
 		if (commit === undefined) throw new Error(`${info.owner}/${info.name}: no commit on ${info.defaultBranch}`);
 		// The ETag is kept only once its commit is indexed, so a failed read is not skipped as unchanged next time.
@@ -2645,7 +2665,7 @@ export class Repository extends DurableObject<Env> {
 		const docs = files.map((file) => parse(file.path, texts.get(file.path) ?? ""));
 		const claims = (await this.ctx.storage.get<Record<string, string | null>>("claims")) ?? {};
 		// The first tree read of a repository finds quests of any age, so only later reads see them appear.
-		const known = await this.env.DB.prepare("SELECT 1 FROM repositories WHERE id = ? AND commit_sha IS NOT NULL")
+		const known = await this.env.DB.prepare("SELECT 1 FROM repositories WHERE id = ? AND indexed_at IS NOT NULL")
 			.bind(info.id)
 			.first();
 		await this.#db.batch(
@@ -3444,6 +3464,8 @@ export class Repository extends DurableObject<Env> {
 	 * the pull requests changed.
 	 */
 	async #readClaims(info: Info, client: Cached, when: "always" | "changed"): Promise<void> {
+		// A repository with no commits has no branches, and GitHub answers their listing 409.
+		if ((await this.ctx.storage.get<Tree>("tree"))?.commit === EMPTY) return;
 		// Taken before the read, so a webhook during it leaves the claims stale rather than passing for newer.
 		const began = this.#tick();
 		const path = `${this.#path(info)}/git/matching-refs/heads/quest/`;

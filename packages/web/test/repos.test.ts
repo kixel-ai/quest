@@ -544,6 +544,31 @@ test("a push and a pull request event each change the right row from the webhook
 	expect(github.log.length).toBe(reads);
 });
 
+test("an empty repository indexes without failing, and the sweep finds its first push without a webhook", async () => {
+	await github.createRepo(REPO, "moq-dev", "example", null);
+	const refs = () => github.log.filter((r) => r.path.endsWith("/git/ref/heads/main")).map((r) => r.status);
+	const row = () =>
+		env.DB.prepare("SELECT error, commit_sha, indexed_at FROM repositories WHERE id = ?")
+			.bind(REPO)
+			.first<{ error: string | null; commit_sha: string | null; indexed_at: number | null }>();
+	await installed();
+	expect(refs()).toEqual([409]);
+	// Indexed, with no commit, and no read left to retry.
+	expect(await row()).toEqual({ error: null, commit_sha: null, indexed_at: Date.now() });
+	expect(await reading()).toBe(false);
+	await sweep();
+	expect(refs()).toEqual([409, 409]);
+	expect((await row())?.error).toBeNull();
+
+	// Its first push, whose webhook never arrives.
+	await github.push(REPO, TREE);
+	await sweep();
+	await settle();
+	expect(refs().slice(2)).toEqual([200]);
+	expect((await quests())["quest/m0/ready.md"]?.state).toBe("ready");
+	expect((await row())?.error).toBeNull();
+});
+
 test("the sweep corrects what a missed webhook left stale, and costs only 304s when nothing changed", async () => {
 	await installed();
 	github.log.length = 0;
