@@ -2378,7 +2378,8 @@ the saved report with a `resent round <n> of this head, ...` line per round and
 Otherwise the run reviews the current diff after it. A contributor's PR body
 edited since the saved run read it drops the run, keeping its outcomes, and
 the branch is reviewed again. Until a `Retry-After` Kixel Quest named ends, a
-run sends or drops nothing and fails with nothing spent. A PR replaced or retargeted,
+run on a branch with an open PR sends or drops nothing and fails with nothing
+spent; with no PR open, the saved run is dropped, keeping its outcomes. A PR replaced or retargeted,
 or a contributor's PR body edited, during a retry's wait stops the send, keeping a saved run. A run whose branch
 has no open PR on its base fails, naming the `--base` the saved run's PR is
 open on, while it is still open on another. A status GitHub refused or

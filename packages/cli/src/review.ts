@@ -3733,9 +3733,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 					`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${live}, so no reviewer ran; review it again with --base ${live}`,
 				);
 		}
-		// Kixel Quest's wait holds the run whatever happens to it next, so none is dropped before it ends, which would
-		// spend a round whose post Kixel Quest refuses again.
-		if (unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
+		// While the branch has an open PR, Kixel Quest's wait holds the run whatever happens to it next, so none is dropped
+		// before it ends, which would spend a round whose post Kixel Quest refuses again. With none open, nothing is
+		// posted, so the run is dropped and the branch reviewed.
+		if (pull !== undefined && unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
 			throw new Error(
 				`the run saved for ${kept.head} is still not stored, so no reviewer ran: Kixel Quest asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
 			);

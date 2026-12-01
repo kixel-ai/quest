@@ -303,6 +303,23 @@ fakes("a saved run whose PR closed is dropped when another base is reviewed", as
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
+fakes("a saved run whose PR closed is dropped and reviewed before its Retry-After ends", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [{ number: 7, body: "" }];
+	const writes = onGitHub(s.repo, pulls);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429, "30")]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	pulls.pop();
+	const next = await quest("--root", s.repo, "review");
+	expect(next.code, next.stderr).toBe(0);
+	// The dropped run's round still covers this head, so the review settles on it.
+	expect(next.stdout).toContain("unchanged round 1 reviewed this head");
+	expect(next.stdout).toContain("\nrecord skipped: ");
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
 fakes("a review of the same diff during the Retry-After wait stops the retry", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
