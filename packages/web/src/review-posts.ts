@@ -107,7 +107,8 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	}
 	await derived(env, named);
 	// A writer's run may change a PR's review, which its repository reads again soon, as when a webhook names it. The mark
-	// says a post made it, so a number no pull request has clears on a 404 instead of failing the repository's reads.
+	// says a post made it, so a 404 on a number with no open row clears it without an issues read, where a webhook's mark
+	// retries.
 	const runs = new Map<number, number[]>();
 	for (const run of upload.runs) {
 		const id = ids.get(run.repository) as number;

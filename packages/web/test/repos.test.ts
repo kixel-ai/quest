@@ -1683,6 +1683,19 @@ test("a pull request both a post and a webhook marked is read again on a 404", a
 	}
 });
 
+test("a post's mark of a pull request with an open row is read again on a 404", async () => {
+	await installed();
+	expect((await pulls()).map((p) => p.number)).toContain(1);
+	lagging(pullPath(1));
+	await object().changed({ pulls: [1], posted: true });
+	await settle();
+	expect(await marked()).toEqual([1]);
+	expect(await readError()).toMatch(/404/);
+	github.refuse = null;
+	await settle();
+	expect(await marked()).toEqual([]);
+});
+
 test("a webhook's mark made while a post's mark of the same number is read is read again", async () => {
 	await installed();
 	github.setPull(REPO, { number: 7, head: "quest/m0/asks" });
