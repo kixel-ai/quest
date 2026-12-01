@@ -264,7 +264,7 @@ function sampled(usage = 5_000) {
 	return { env, sample, lines: () => readCalls(Date.parse("2026-11-15T00:00:00Z"), env) };
 }
 
-test.each(["quest", "bun run --silent quest", "quest --root 'path with spaces'", "~/.nix-profile/bin/quest"])(
+test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # inside'", "~/.nix-profile/bin/quest"])(
 	"Claude's Bash hook supplies the native child's session ID for %s records route",
 	(executable) => {
 		const cwd = checkout(`${REFERENCE_LINE}\n`);
@@ -280,13 +280,17 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with spaces'",
 		};
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records sender" } }, deps)).toBe("");
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: `cd repo && ${command}` } }, deps)).toBe("");
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: `bash -c "${command}"` } }, deps)).toBe("");
 		for (const agent of [undefined, "child"]) {
-			expect(JSON.parse(hook({ ...call, agent_id: agent }, deps))).toEqual({
-				hookSpecificOutput: {
-					hookEventName: "PreToolUse",
-					updatedInput: { ...call.tool_input, command: `${command} --claude-session '${agent ?? "parent"}'` },
-				},
-			});
+			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
+				const original = { ...call.tool_input, command: `${command}${suffix}` };
+				expect(JSON.parse(hook({ ...call, agent_id: agent, tool_input: original }, deps))).toEqual({
+					hookSpecificOutput: {
+						hookEventName: "PreToolUse",
+						updatedInput: { ...original, command: `${command} --claude-session '${agent ?? "parent"}'${suffix}` },
+					},
+				});
+			}
 		}
 	},
 );

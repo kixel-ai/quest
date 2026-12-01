@@ -17,7 +17,7 @@ import {
 	questCommand,
 	questRoot,
 	runningTasks,
-	shellCommands,
+	standaloneCommand,
 	usesQuest,
 } from "./rules";
 import { stubFindings } from "./setup";
@@ -510,17 +510,13 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
 	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
-	const [argv, other] = shellCommands(command);
-	if (!argv || other || basename(argv[0]!) !== "quest") return undefined;
-	const [group, action] = questCommand(argv.slice(1));
+	const call = standaloneCommand(command);
+	if (!call || basename(call.argv[0]!) !== "quest") return undefined;
+	const [group, action] = questCommand(call.argv.slice(1));
 	if (group !== "records" || action !== "route") return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	const updated = `${command.trimEnd()} --claude-session ${quoted}`;
-	const [routed, extra] = shellCommands(updated);
-	// In a comment or nested shell, the new argument would never reach the CLI.
-	if (!routed || extra || routed.length !== argv.length + 2 || routed.at(-1) !== session) return undefined;
-	return { ...input, command: updated };
+	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
 }
 
 /** Points to the rules a start hook's context had no room to name. */

@@ -392,6 +392,15 @@ function dropXargsOptions(args: string[]): string[] {
 	return args.slice(i);
 }
 
+/** The unwrapped arguments and insertion point of a single command at the top level of `line`. */
+export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
+	const [simple, other] = parse(line).commands;
+	if (simple?.argvEnd === undefined || other) return undefined;
+	const env = new Set<string>();
+	const argv = ungate(unwrap(simple.argv, env), env);
+	if (argv) return { argv, end: simple.argvEnd };
+}
+
 /**
  * Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`,
  * adding the names of the wrappers peeled off (`env`, `nix`, ...) to `wrappers` when given.
