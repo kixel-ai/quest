@@ -473,6 +473,7 @@ test("a request naming no limit sent within the jitter after the window before's
 	const sent = Math.floor(Date.now() / 1000) + 600;
 	// The window before is reported only under a reset a second before the send, though it may really end after it.
 	github.reset = sent - 1;
+	github.used.set(INSTALLATION, 50);
 	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1"));
 	vi.setSystemTime(sent * 1000);
 	github.bare = "/actions/runs/";
@@ -490,6 +491,15 @@ test("a request naming no limit sent within the jitter after the window before's
 	github.used.set(INSTALLATION, 1);
 	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/3"));
 	expect(await spentBy(INSTALLATION)).toContainEqual({ reset: sent + 1, caller: "runs", requests: 1 });
+	// Each reset keeps what it reported, for the charts that show each as its own point.
+	const used = await env.DB.prepare("SELECT reset, used FROM github_windows WHERE installation_id = ? ORDER BY reset")
+		.bind(INSTALLATION)
+		.all();
+	expect(used.results).toEqual([
+		{ reset: sent - 1, used: 51 },
+		{ reset: sent + 1, used: 2 },
+		{ reset: sent - 1 + 3600, used: 1 },
+	]);
 });
 
 test("empty windows that move with the clock never join two hours into one", async () => {

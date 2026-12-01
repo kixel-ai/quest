@@ -767,11 +767,8 @@ export class Gate {
 		const windows = this.#sql
 			.exec<{ reset: number; quota: number; used: number }>("SELECT reset, quota, used FROM gate_used ORDER BY reset")
 			.toArray();
-		const merged = runs(windows).map((run) => ({
-			first: run[0].reset,
-			...run[run.length - 1],
-			used: Math.max(...run.map((w) => w.used)),
-		}));
+		// Each window as its last reset, with what that reset reported, since the charts show each reset as reported.
+		const merged = runs(windows).map((run) => ({ first: run[0].reset, ...run[run.length - 1] }));
 		const placed: Placed[] = [];
 		for (const request of unplaced) {
 			const { at } = request;
