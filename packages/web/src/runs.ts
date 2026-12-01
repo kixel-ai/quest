@@ -457,7 +457,7 @@ export class Reads {
 			known.seen.conclusion,
 			known.seen.updated,
 			event ?? null,
-			known.seen.started ?? null,
+			known.seen.started ?? seen.find((k) => k.seen.started)?.seen.started ?? null,
 		);
 		if (main)
 			this.#storage.sql.exec("UPDATE run_reads SET parked = version + 1, due = ? WHERE seq = ?", at + PARK, row.seq);

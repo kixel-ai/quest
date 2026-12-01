@@ -452,6 +452,25 @@ test("a run attempt the index failed to read leaves every period it spans withou
 		.run();
 	expect((await days(7)).broke.history).toBe(true);
 	expect((await days(7, NOW + 5 * DAY)).broke.history).toBe(false);
+	// With nothing learnt by its own requests, the start the run that named it gave still bounds it.
+	await index()
+		.prepare("UPDATE run_reads SET known = NULL, read = ?")
+		.bind(JSON.stringify({ kind: "run", id: 5, attempt: 1, known }))
+		.run();
+	expect((await days(7)).broke.history).toBe(true);
+	// Parked once given up on the default branch, it spans only as listed unread, from its start to its last update.
+	await index()
+		.prepare("UPDATE run_reads SET read = ?, parked = 1")
+		.bind(JSON.stringify({ kind: "run", id: 5, attempt: 1 }))
+		.run();
+	await index()
+		.prepare(
+			`INSERT INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at,
+			started_at) VALUES (5, 1, 'main', 'ci', 1, 'GitHub failed', ?, 'completed', 'failure', ?, ?)`,
+		)
+		.bind(NOW - 2 * DAY, iso(NOW - 3 * DAY), iso(NOW - 4 * DAY))
+		.run();
+	expect((await days(7)).broke.history).toBe(true);
 });
 
 test("a period after a lone backfilled row, which the index never read, has no history to compare", async () => {

@@ -51,12 +51,16 @@ const RUN_LIMIT = 35 * 24 * 60 * 60 * 1000;
 /**
  * The statement reading a repository's spans, and the run attempts it has not read, each from its start to its end:
  * each given up, ending when GitHub last updated it or else when given up, and each whose read is failing, ending at
- * its first failure, which follows it. An attempt with no start known reaches back as far as any can.
+ * its first failure, which follows it. A failing read's start is what its own requests learnt, or else what the run
+ * that named it said. A read parked once given up is left to its `run_unread` row. An attempt with no start known
+ * reaches back as far as any can.
  */
 export const READ = `SELECT source, since, until, 0 AS unread FROM coverage
 UNION ALL SELECT 'runs', coalesce(unixepoch(started) * 1000, ended - ${RUN_LIMIT}), ended, 1 FROM (
 	SELECT started_at AS started, coalesce(unixepoch(updated_at) * 1000, given_up_at) AS ended FROM run_unread
-	UNION ALL SELECT known ->> '$.seen.started', failed_at FROM run_reads WHERE failed_at IS NOT NULL
+	UNION ALL SELECT coalesce(known ->> '$.seen.started', read ->> '$.known.seen.started'), failed_at FROM run_reads
+	WHERE failed_at IS NOT NULL AND (parked = 0 OR NOT EXISTS (SELECT 1 FROM run_unread
+		WHERE run_id = run_reads.read ->> '$.id' AND attempt = run_reads.read ->> '$.attempt'))
 )`;
 
 /**
