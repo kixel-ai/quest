@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { notify } from "./live";
 import { chunks, fits } from "./records";
+import * as store from "./store";
 
 // The raw store: an R2 bucket that keeps everything the views derive from, as it arrived, forever: each post, and each
 // read of a repository from its forge. Each is one immutable object in a stream's log, `log/<stream>/<stamp>.json`,
@@ -466,6 +467,10 @@ function rows(
 				)
 				.bind(...columns.map((column) => row[column] ?? null)),
 		),
+		...(body[0] === undefined
+			? []
+			: store.seedFills(table, Object.keys(body[0]), to.has.get(table) ?? new Set(), `${to.shadow}${table}`)
+		).map((sql) => db.prepare(sql)),
 		...(kept?.after ?? []),
 	];
 }

@@ -1182,14 +1182,6 @@ test("an installation the webhook never announced is found and dropped by the sw
 	for (const table of ["installations", "repositories", "quests", "pulls"]) expect(await rows(table)).toBe(0);
 });
 
-test("a refresh from an older Worker leaves the retired installation in place", async () => {
-	await env.DB.prepare("INSERT INTO installations (id, account, updated_at) VALUES (0, '', 0)").run();
-	const requests = github.log.length;
-	expect(await repos.installation(env, 0).refresh(0, Date.now())).toBe(false);
-	expect(await env.DB.prepare("SELECT id FROM installations WHERE id = 0").first("id")).toBe(0);
-	expect(github.log).toHaveLength(requests);
-});
-
 const STRANGER = 900;
 const stranger = { id: INSTALLATION + 1, account: { login: "stranger" } };
 

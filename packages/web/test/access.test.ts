@@ -432,8 +432,8 @@ test("a `quest login` code approved by someone who left every account issues no 
 	expect(device).not.toBeNull();
 	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
-	const body = JSON.stringify({ device_code: device?.device_code });
-	const collected = await login.collect(env, body, NOW + 1);
+	const body = JSON.stringify({ device_code: device?.device_code, deadline: NOW + 20_000 });
+	const collected = await login.collect(env, body);
 	expect(collected.status).toBe(400);
 });
 
@@ -442,8 +442,8 @@ test("a `quest login` code collected after its approver lapsed keeps the host's 
 	const device = await login.start(env, JSON.stringify({ label: "host", transcripts: true }), ORIGIN, NOW);
 	expect(await login.approve(env, approver, device?.user_code, NOW)).toBe(true);
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(IDS.member).run();
-	const body = JSON.stringify({ device_code: device?.device_code });
-	expect((await login.collect(env, body, NOW + 1)).status).toBe(400);
+	const body = JSON.stringify({ device_code: device?.device_code, deadline: NOW + 20_000 });
+	expect((await login.collect(env, body)).status).toBe(400);
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(401);
 	// Nor is their agreement to share transcripts taken from a code that issued nothing.
 	expect(
@@ -458,7 +458,7 @@ test("a `quest login` code collected after its approver lapsed keeps the host's 
 		.bind(IDS.member, MOQ_DEV, NOW)
 		.run();
 	expect((await ask("moq-dev/closed", token("member"))).status).toBe(200);
-	const again = await login.collect(env, body, NOW + 2);
+	const again = await login.collect(env, body);
 	expect(again).toEqual({ status: 200, body: expect.anything() });
 });
 

@@ -29,7 +29,7 @@ const run = (over: Record<string, unknown> = {}) => ({
 	number: 1,
 	head: A,
 	base: { ref: "main", sha: B },
-	risk: { tier: "medium", reason: "touches the queue", classified: "low", class: null, classifier: null },
+	risk: { tier: "medium", reason: "touches the queue", classified: "low", classifier: null },
 	outcome: "findings open",
 	rounds: [round()],
 	...over,

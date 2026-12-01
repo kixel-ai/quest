@@ -25,6 +25,7 @@ import {
 	parseRiskFile,
 	questBranch,
 	RISK_FILE,
+	type RiskFile,
 	TIERS,
 	type Tier,
 	renderBlocker,
@@ -502,9 +503,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and accepts any audit name in ## Audit and ## Skipped audits, for a binary built from a base that " +
 				"checks a PR whose stubs follow the PR's own skills and audits. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
-				"backticked path pattern, ` - `, and a reason, and each item of its ## Automatic list that is not a " +
-				"backticked class name, an optional scope of backticked path patterns joined by `, ` in parentheses, " +
-				"` - `, and a rule. It also reads the repository's quest.toml, if any, as quest run does, and reports " +
+				"backticked path pattern, ` - `, and a reason, each item of its ## Low list that is not one, and a " +
+				"## Automatic section, whose classes the ## Low list replaced. It also reads the repository's quest.toml, if any, as quest run does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
 				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
 				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys.\n\n" +
@@ -549,7 +549,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const risk = join(root(), RISK_FILE);
 			const repository = [
 				...(options.stubs && own ? stubFindings(root()) : []),
-				...(own && existsSync(risk) ? parseRiskFile(readFileSync(risk, "utf8")).problems : []),
+				...(own && existsSync(risk) ? riskProblems(parseRiskFile(readFileSync(risk, "utf8"))) : []),
 				...(manifest ? manifestProblems(workingTree(root())) : []),
 			];
 			if (findings.length === 0 && repository.length === 0) {
@@ -945,7 +945,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print a pull request's head, checks, merge state, reviews, reactions, and unresolved review threads " +
 				"in one call. It reports facts; it does not decide whether the PR is ready.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, class, auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest link-list conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
@@ -954,7 +954,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub, as with QUEST_FORGE=github), " +
 				"and stale, with a warning, once the PR is open and RISK.md at the base's tip is not the file the status names; risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
-				"reason last, - when none counts; the status carries the final tier and class but not the classifier's tier or the reason, which print -; class gives the built-in or RISK.md ## Automatic class the review's classifier named, or -; auto-merge gives its method, who enabled it and when, and the head it was " +
+				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
 				"activity, which GitHub lists up to minutes late); landing-stopped is the latest exit from the merge queue, auto-merge, or " +
@@ -1796,7 +1796,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
 				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR whose every Implementer line names the same arm, cohort, harness, model, effort (unknown matching any but reported as an unknown effort), and advisor, under its first line's writer with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and shadow or second, with their " +
-				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same for each RISK.md ## Automatic class the classifiers named, with how many were low, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
+				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window, who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +
 				"other failures.",
@@ -1892,7 +1892,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Run the user's record sender until stopped, as its service does")
 		.description(
 			"Send each session record the stop hook queued, with the records of its sub-agents on this host, to " +
-				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": [...]}, the breakages the merged PRs among them name under ## Caused by, with the token ` +
+				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
 				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
 				`then again every ${SEND_INTERVAL / 1000} seconds until stopped, at low priority. A record is built as quest usage ` +
 				"builds it, from token-max's sessions on this host since the earliest queued session's first instant and " +
@@ -2185,12 +2185,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"limit that resets first if every one whose CLI is installed hit its own, else as an outage naming why each failed when none could run, and otherwise as a usage error. A later round on the same head, base " +
 				"RISK.md, and built-in defaults reuses the tier unless --new. Reviewers never judge it. " +
 				"A change that adds or changes a line under quest/, a new quest or a move included, is at least medium whatever " +
-				"RISK.md says, since agents start that work unattended: the classifier may answer only medium or high and is offered no class. " +
-				"The classifier also names the class every changed file falls in, or none: the built-in `quest` (`quest/**`), " +
-				"for a change that only removes or cuts plans, unless RISK.md lists a class by that name, which replaces it, and RISK.md's ## Automatic list, " +
-				"offered only the classes whose scope, backticked patterns in parentheses after the class's name, holds " +
-				"every changed path, either side of a rename: each path must match one pattern whole, so a directory " +
-				"needs a trailing / or /**, and a change that touches no path falls in no class. " +
+				"RISK.md says, since agents start that work unattended: the classifier may answer only medium or high. " +
 				"The tier combines with size to pick the level, so every low head runs a local reviewer. Each seat past the first is its own session, which reviews every head. " +
 				"Neon runs through agy, and Grok through grok, with no shell, reading an export of the head and the diffs quest writes; grok runs in its strict sandbox in a directory named for its session, which it resumes only from there, so a round under another agent directory starts a new session. " +
 				"--model and --effort pin the first reviewer and fill the level's other seats from the rest of its models in order, so the seat count holds, though the reviewer it displaces may move to another seat; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
@@ -2198,7 +2193,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"tier grows riskier than the one overridden, other than to the override's own tier.\n\n" +
 				"Prints the size and where it came from, base, and head, its risk tier and reason, the classifier's tier, " +
 				"an overridden line with the tier the maintainer overrode, " +
-				"how it was set (model or paths), and reason, a class line naming the class, and for a model a classifier line (harness, model, " +
+				"how it was set (model or paths), and reason, and for a model a classifier line (harness, model, " +
 				"effort, session) and its usage line, a level line, ending in held when an earlier run's level holds it above this head's, an explored line (harness, model, effort) naming the first model the PR moves last, a skipped line (harness, model, effort, reason) for each reviewer passed over, then for each reviewer its harness, model, and " +
 				"effort, followed by second or third for those seats, session, round, an " +
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
@@ -2215,11 +2210,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A fork's own PR can record with a GitHub status alone. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
 				"After each run it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
 				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
-				"its description the head's risk tier, class, and risk file and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
+				"its description the head's risk tier and risk file and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR was replaced after the round was sized, as by one opening upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
-				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier, class, and who set it, " +
+				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier and who set it, " +
 				"and each reviewer's round, its seat (pick, second, or third), session, round number, score and rationale, and findings with their file, line, and severity, " +
 				"with the outcome of each finding of an earlier posted round that this run fixed or refuted, sent to the PR that round was posted on, and kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
@@ -3065,4 +3060,9 @@ function positiveInteger(name: string): (value: string) => number {
 		}
 		return count;
 	};
+}
+
+/** What `quest check` reports of a risk file: what keeps it from being read, and any retired section it still holds. */
+function riskProblems(file: RiskFile): string[] {
+	return [...file.problems, ...file.retired];
 }

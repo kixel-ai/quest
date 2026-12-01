@@ -1,4 +1,4 @@
-// Sending each session's record, and the breakages its PRs name, to Kixel Quest, for each repository it serves. The stop hook only queues the session;
+// Sending each session's record to Kixel Quest, for each repository it serves. The stop hook only queues the session;
 // one sender per user, run by its service manager, rebuilds each queued session's record, with its sub-agents', and
 // posts them, keeping what failed for the next pass, and queues a sent session again once a PR opens on a branch its
 // record could not name a PR for. A record replaces its earlier copy, so a resend never doubles.
@@ -47,8 +47,6 @@ import {
 	type Reached,
 	type Reviewed,
 	type Session,
-	fixBodies,
-	fixBreakages,
 	currentNamer,
 	currentNames,
 	fold,
@@ -288,7 +286,6 @@ export interface Sent {
 	endpoint: string;
 	repository: string;
 	records: number;
-	breakages: number;
 	decisions: number;
 	/** The endpoint refused the token, so the records were dropped. */
 	refused: boolean;
@@ -332,7 +329,7 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 				log(
 					each.refused
 						? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
-						: `sent ${each.records} records, ${each.breakages} breakages, and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
+						: `sent ${each.records} records and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
 				);
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
@@ -575,7 +572,7 @@ async function sendTo(
 		remedy: "its records stay queued",
 	});
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
-	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
+	const refuseAll = (status: number, repository: string, records: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
 		if (tokenFor(url, deps.env) !== token) return;
 		refuse(deps.env, url, token);
@@ -584,7 +581,7 @@ async function sendTo(
 		notes.push(
 			`${url} refused this host's token (${status}), so it is sent no more session records until \`quest login\` signs in again`,
 		);
-		sent.push({ endpoint: `${url}/records`, repository, records, breakages, decisions: 0, refused: true });
+		sent.push({ endpoint: `${url}/records`, repository, records, decisions: 0, refused: true });
 	};
 	const bases = new Map<string, Repository>();
 	for (const [id, group] of [...groups]) {
@@ -616,7 +613,7 @@ async function sendTo(
 			if (unserved !== null) notes.push(unserved);
 		} catch (error) {
 			if (error instanceof Refused) {
-				refuseAll(error.status, origin, 0, 0);
+				refuseAll(error.status, origin, 0);
 				return true;
 			}
 			failed(id, origin, error);
@@ -643,9 +640,9 @@ async function sendTo(
 			const { kept } = fold(exported);
 			const byId = new Map(kept.flatMap((s) => (s.id === null ? [] : [[`${s.harness}\0${s.id}`, s] as const])));
 			const repository = bases.get(id)!;
-			// PRs are read from the last upload's read, if earlier, so a fix that merged after its sessions were sent,
-			// as through the merge queue, still reaches the store with the next session. A resend reads from its earlier
-			// upload's read too, if earlier, so it drops no PR that upload named.
+			// PRs are read from the last upload's read, if earlier, so a PR opened on a sent session's branch since
+			// then is seen and the session resent. A resend reads from its earlier upload's read too, if earlier, so it
+			// drops no PR that upload named.
 			const read = deps.now() - CLOCK_SKEW;
 			const from = Math.min(
 				since,
@@ -748,20 +745,8 @@ async function sendTo(
 				routing: (harness, session) => readRouting(deps.env, harness, session),
 				started,
 			});
-			const { attributed, unread } = await fixBodies(client, repository, pulls);
-			for (const number of unread) {
-				const repo = key(repository);
-				const notice = once(
-					deps.env,
-					`unread-fix:${repo}#${number}`,
-					`Merge-time attribution unavailable for ${repo}#${number}. Its breakages were omitted.`,
-				);
-				if (notice) notes.push(notice);
-			}
-			const upload: RecordUpload = {
-				records: [...records.values()],
-				breakages: await fixBreakages({ client, repository, pulls, attribution: attributed }),
-			};
+			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
+			const upload: RecordUpload = { records: [...records.values()], breakages: [] };
 			const decisions = await groupDecisions({
 				consented: transcriptsAllowed(url, token, deps.env),
 				env: deps.env,
@@ -777,7 +762,7 @@ async function sendTo(
 			const endpoint = `${url}/records`;
 			const response = await post(deps.fetch, endpoint, token, upload);
 			if (response.status === 401 || response.status === 403) {
-				refuseAll(response.status, key(repository), upload.records.length, upload.breakages.length);
+				refuseAll(response.status, key(repository), upload.records.length);
 				break;
 			}
 			if (!response.ok)
@@ -826,7 +811,6 @@ async function sendTo(
 				endpoint,
 				repository: key(repository),
 				records: upload.records.length,
-				breakages: upload.breakages.length,
 				decisions: posted,
 				refused: false,
 			});
