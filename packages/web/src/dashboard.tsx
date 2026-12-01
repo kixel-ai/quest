@@ -1,6 +1,7 @@
 import { questBranch } from "@kixel-ai/quest-core/core";
 import type { Child } from "hono/jsx";
 import { Access } from "./access";
+import * as coverage from "./coverage";
 import * as fanout from "./fanout";
 import { GITHUB } from "./github";
 import { QUEUES, type Queue } from "./inbox";
@@ -461,7 +462,7 @@ function Strip(props: { pulse: Pulse; anomalies: Anomalies; maintainer: boolean 
 				tone="success"
 				detail={
 					<>
-						<Delta now={day.merged} before={day.mergedBefore} better="up" />
+						<Delta now={day.merged} before={day.history.pulls ? day.mergedBefore : null} better="up" />
 						<span>7d {week.merged}</span>
 					</>
 				}
@@ -473,7 +474,11 @@ function Strip(props: { pulse: Pulse; anomalies: Anomalies; maintainer: boolean 
 				tone="danger"
 				detail={
 					<>
-						<Delta now={day.broke} before={day.brokeBefore} better="down" />
+						<Delta
+							now={day.broke}
+							before={coverage.has(day.history, coverage.SOURCES) ? day.brokeBefore : null}
+							better="down"
+						/>
 						<span title="Culprits among the PRs merged in the last 7 days">
 							{week.culprits} culprit{week.culprits === 1 ? "" : "s"} in 7d ({percent(week.culprits, week.merged)})
 						</span>
@@ -487,7 +492,11 @@ function Strip(props: { pulse: Pulse; anomalies: Anomalies; maintainer: boolean 
 				detail={
 					<>
 						{/* Lower bounds cannot be compared, so the move shows only between two whole prices. */}
-						{day.complete && day.completeBefore && <Delta now={day.spend} before={day.spendBefore} better="neither" />}
+						{!day.history.posts ? (
+							<Delta now={day.spend} before={null} better="neither" />
+						) : (
+							day.complete && day.completeBefore && <Delta now={day.spend} before={day.spendBefore} better="neither" />
+						)}
 						<span>7d {usd(week.spend, week.complete)}</span>
 					</>
 				}

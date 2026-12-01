@@ -28,6 +28,7 @@ import * as auth from "./auth";
 import { Cache } from "./cache";
 import * as cards from "./cards";
 import { refused } from "./caused";
+import * as coverage from "./coverage";
 import { fromBase64, randomToken } from "./crypto";
 import * as decisions from "./decisions";
 import { closed, type Reader, recordedSize, reopened, scores, stream } from "./forge";
@@ -552,6 +553,7 @@ export class Repository extends DurableObject<Env> {
 		const unmoved = store.open(this.ctx.storage);
 		store.openQueue(this.ctx.storage);
 		if (unmoved) await store.copy(this.env, this.ctx.storage, id, Date.now());
+		if ((await this.ctx.storage.get<Info>("info")) !== undefined) coverage.begin(this.ctx.storage, Date.now());
 		const unverified = this.ctx.storage.sql
 			.exec<{ number: number }>(
 				`SELECT number FROM pulls WHERE repository_id = ? AND json_extract(review_record, '$.source') = 'post'
@@ -614,6 +616,8 @@ export class Repository extends DurableObject<Env> {
 			}
 			return [{ results, meta: { changes: 0, last_row_id: 0 } }];
 		}
+		if (queries.length === 1 && query?.coverage === true)
+			return store.execute(this.ctx.storage, [{ sql: coverage.READ, params: [] }]);
 		await this.#catchUp();
 		// Only a read of the views waits on them, so the index answers while the raw store is down.
 		if (queries.some((query) => VIEWING.test(query.sql))) await this.#ready();
@@ -811,23 +815,6 @@ export class Repository extends DurableObject<Env> {
 		});
 	}
 
-	// The previous deploy can still call these while its hosted requests drain.
-	settled(): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	erase(): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	closedHosted(_closing: unknown): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
-	reconcile(_now: number): never {
-		throw new Error("The hosted forge has retired.");
-	}
-
 	/** Starts indexing the repository, or records its new name, default branch, or visibility. */
 	track(info: Info): Promise<void> {
 		return this.#serial(async () => {
@@ -884,6 +871,9 @@ export class Repository extends DurableObject<Env> {
 			if (anew) await this.#clear(true);
 			// Stored only once its row is, so a failed write is tracked again in full.
 			await this.ctx.storage.put("info", info);
+			if (old !== undefined && old.installationId !== info.installationId)
+				coverage.restart(this.ctx.storage, Date.now());
+			else coverage.begin(this.ctx.storage, Date.now());
 			if (written && written.meta.changes > 0) {
 				this.#changed = true;
 				await notify(this.env, before);
@@ -900,8 +890,6 @@ export class Repository extends DurableObject<Env> {
 	 * It runs beside any operation, since it writes nothing the index holds.
 	 */
 	async forge(read: reads.Fallthrough): Promise<reads.Served> {
-		// A status counts the review posts here, so only it waits on the views.
-		if (read.call === "status") await this.#ready();
 		return spend.charged(this.env, { asker: read.asker.githubId }, () =>
 			reads.fromGitHub(this.env, this.#db, this.#shared, read),
 		);
@@ -2810,9 +2798,11 @@ export class Repository extends DurableObject<Env> {
 			{ number: pull.number, base: pull.base.ref },
 			status,
 		);
-		status = head.status;
+		// Cards and the queue weigh the review that posted runs count; the status the index serves keeps what GitHub
+		// attests, as `quest status` reads it there.
+		const counted = head.status;
 		// The tier of the review that counts.
-		const risk = status.risk !== null && "tier" in status.risk ? status.risk : null;
+		const risk = counted.risk !== null && "tier" in counted.risk ? counted.risk : null;
 		const followUps = pull.draft ? null : await this.#followUps(info, client, pull, body);
 		const held = pull.labels.some((label) => isHoldLabel(label.name));
 		const fork = pull.head.repo?.id !== info.id;
@@ -2859,8 +2849,8 @@ export class Repository extends DurableObject<Env> {
 				// With where it came from, so a card says whether its author's body states it, and when it was given, which a
 				// drop for a review taken away is weighed against.
 				json(
-					status.reviewRecord && {
-						...status.reviewRecord,
+					counted.reviewRecord && {
+						...counted.reviewRecord,
 						source: head.source,
 						at: head.at,
 						pushVerified: true,

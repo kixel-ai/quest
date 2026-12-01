@@ -1,6 +1,7 @@
 import { type Class, TIERS } from "@kixel-ai/quest-core/core";
 import type { Child } from "hono/jsx";
 import { Access } from "./access";
+import * as coverage from "./coverage";
 import * as fanout from "./fanout";
 import { GITHUB } from "./github";
 import { type Glance, RECENT } from "./metrics";
@@ -109,6 +110,8 @@ interface AxisRow {
 	before: Count;
 	/** Whether both periods' totals are exact, so their change means something; a price can be a lower bound. */
 	exact: boolean;
+	/** Whether the index read the period before whole, so it compares at all. */
+	history: boolean;
 }
 
 /** A guardrail's cost beside what it caught and what still broke, over the PRs it checked. */
@@ -179,6 +182,9 @@ interface Shipped {
 	/** The merged PRs a breakage, revert, or red run names the culprit, as a rate of those merged, in both periods. */
 	culprits: Count;
 	culpritsBefore: Count;
+	/** Whether the index read the period before whole: its merges, and everything that names a culprit. */
+	history: boolean;
+	culpritHistory: boolean;
 	sizes: { size: Size | null; count: Count }[];
 	landings: { label: string; count: Count }[];
 }
@@ -196,7 +202,7 @@ export interface Report {
 	time: AxisRow[];
 	/** Each repository's price in the period, most first; only when the report spans every repository. */
 	spend: { repository: string; amount: number; value: string }[];
-	broke: { rows: Breakage[]; count: Count; before: Count; classes: Map<Breakage, string | null> };
+	broke: { rows: Breakage[]; count: Count; before: Count; history: boolean; classes: Map<Breakage, string | null> };
 	guardrails: GuardrailRow[];
 	classes: ClassRow[];
 	/** Each repository whose risk file lists its classes wrongly, with why. */
@@ -246,12 +252,12 @@ function rate(part: number, of: number): string {
 
 /**
  * A culprit rate's tone: gray with no sample, green with no culprit, red when it rose against before or has culprits
- * with no sample before, else amber.
+ * with no sample before, else amber, as with no history before (null) to compare.
  */
-function rateTone(now: { part: number; of: number }, before: { part: number; of: number }): Tone {
+function rateTone(now: Rate, before: Rate | null): Tone {
 	if (now.of === 0) return "neutral";
 	if (now.part === 0) return "success";
-	return now.part / now.of > (before.of === 0 ? 0 : before.part / before.of) ? "danger" : "warning";
+	return rose(now, before) ? "danger" : "warning";
 }
 
 /** The key the rollup groups a PR by. */
@@ -293,16 +299,26 @@ function depth(pull: Closed): string {
 const fixed = (pull: Closed) => (pull.tallies ?? []).filter((r) => !r.shadow).reduce((sum, r) => sum + r.fixed, 0);
 
 /** Each axis of cost, by its value in a group's totals. */
-const AXES: { id: string; label: string; of: (t: Totals) => number; show: (n: number) => string }[] = [
-	{ id: "price", label: "Price at API list rates", of: (t) => t.cost, show: usd },
-	{ id: "sessions", label: "Agent sessions", of: (t) => t.sessions, show: count },
-	{ id: "input", label: "Input tokens", of: (t) => t.tokens.input, show: tokens },
-	{ id: "output", label: "Output tokens", of: (t) => t.tokens.output, show: tokens },
-	{ id: "cache-read", label: "Cache read tokens", of: (t) => t.tokens.cacheRead, show: tokens },
-	{ id: "cache-write", label: "Cache write tokens", of: (t) => t.tokens.cacheWrite, show: tokens },
-	{ id: "runner", label: "CI runner time", of: (t) => t.forge?.runnerMs ?? 0, show: duration },
-	{ id: "runs", label: "CI run attempts", of: (t) => t.forge?.runs ?? 0, show: count },
-	{ id: "wall", label: "Session wall time", of: (t) => t.time?.wallMs ?? 0, show: duration },
+/** An axis: what it sums of a group's totals, how it reads, and the source the index reads it from. */
+interface Axis {
+	id: string;
+	label: string;
+	of: (t: Totals) => number;
+	show: (n: number) => string;
+	source: coverage.Source;
+}
+
+/** Each axis of cost. */
+const AXES: Axis[] = [
+	{ id: "price", label: "Price at API list rates", of: (t) => t.cost, show: usd, source: "posts" },
+	{ id: "sessions", label: "Agent sessions", of: (t) => t.sessions, show: count, source: "posts" },
+	{ id: "input", label: "Input tokens", of: (t) => t.tokens.input, show: tokens, source: "posts" },
+	{ id: "output", label: "Output tokens", of: (t) => t.tokens.output, show: tokens, source: "posts" },
+	{ id: "cache-read", label: "Cache read tokens", of: (t) => t.tokens.cacheRead, show: tokens, source: "posts" },
+	{ id: "cache-write", label: "Cache write tokens", of: (t) => t.tokens.cacheWrite, show: tokens, source: "posts" },
+	{ id: "runner", label: "CI runner time", of: (t) => t.forge?.runnerMs ?? 0, show: duration, source: "runs" },
+	{ id: "runs", label: "CI run attempts", of: (t) => t.forge?.runs ?? 0, show: count, source: "runs" },
+	{ id: "wall", label: "Session wall time", of: (t) => t.time?.wallMs ?? 0, show: duration, source: "posts" },
 ];
 
 const WAIT_LABELS: Record<(typeof WAIT_KINDS)[number], string> = {
@@ -314,14 +330,23 @@ const WAIT_LABELS: Record<(typeof WAIT_KINDS)[number], string> = {
 };
 
 /** Where time goes: each timed wait and the time a PR sat picked or queued. */
-const TIMES: { id: string; label: string; of: (t: Totals) => number; show: (n: number) => string }[] = [
-	...WAIT_KINDS.map((kind) => ({
-		id: `wait-${kind}`,
-		label: WAIT_LABELS[kind],
-		of: (t: Totals) => t.time?.waits[kind] ?? 0,
+const TIMES: Axis[] = [
+	...WAIT_KINDS.map(
+		(kind): Axis => ({
+			id: `wait-${kind}`,
+			label: WAIT_LABELS[kind],
+			of: (t: Totals) => t.time?.waits[kind] ?? 0,
+			show: duration,
+			source: "posts",
+		}),
+	),
+	{
+		id: "queued",
+		label: "PRs picked or queued before landing",
+		of: (t) => t.forge?.queuedMs ?? 0,
 		show: duration,
-	})),
-	{ id: "queued", label: "PRs picked or queued before landing", of: (t) => t.forge?.queuedMs ?? 0, show: duration },
+		source: "pulls",
+	},
 ];
 
 /** What one period's numbers are made of. */
@@ -475,9 +500,12 @@ interface Rate {
 	of: number;
 }
 
-/** Whether a culprit rate rose against the period before: some culprits now, at a higher rate than then or with none merged then. */
-function rose(now: Rate, before: Rate): boolean {
-	return now.part > 0 && now.part / now.of > (before.of === 0 ? 0 : before.part / before.of);
+/**
+ * Whether a culprit rate rose against the period before: some culprits now, at a higher rate than then or with none
+ * merged then; never against a period with no history (null).
+ */
+function rose(now: Rate, before: Rate | null): boolean {
+	return before !== null && now.part > 0 && now.part / now.of > (before.of === 0 ? 0 : before.part / before.of);
 }
 
 /** A class of change whose culprit rate rose, as the page flags it. */
@@ -500,7 +528,8 @@ const brokeHow = (first: boolean) =>
  */
 export async function flagged(env: Env, person: number, days: Span, now: number): Promise<Flagged[]> {
 	const span = days * 24 * 60 * 60 * 1000;
-	const [{ lists }, results] = await Promise.all([
+	const prior = { since: now - 2 * span, until: now - span };
+	const [{ lists }, read] = await Promise.all([
 		listed(env, person, null),
 		(async () => {
 			// Only a repository that lists its classes of change, as D1 records it.
@@ -509,30 +538,38 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 				env.DB.prepare("SELECT id FROM repositories WHERE risk IS NOT NULL").all<{ id: number }>(),
 			]);
 			const listing = new Set(risked.map((row) => row.id));
-			const parts = await fanout.each(env, repos, async (db, repo) =>
-				!listing.has(repo.id)
-					? []
-					: (
-							await db
-								.prepare(
-									`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.merged_class, c.recorded_class, c.paths,
-									${CULPRIT} AS culprit
-								FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.closed_at >= ?1 AND c.closed_at < ?2`,
-								)
-								.bind(now - 2 * span, now, `${repo.owner}/${repo.name}`)
-								.all<{
-									repository: string;
-									closed_at: number;
-									merged_class: string | null;
-									recorded_class: string | null;
-									paths: string | null;
-									culprit: number;
-								}>()
-						).results,
-			);
-			return parts.flat();
+			const parts = await fanout.each(env, repos, async (db, repo) => {
+				if (!listing.has(repo.id)) return null;
+				const [{ results: rows }, spans] = await Promise.all([
+					db
+						.prepare(
+							`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.merged_class, c.recorded_class, c.paths,
+							${CULPRIT} AS culprit
+						FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.closed_at >= ?1 AND c.closed_at < ?2`,
+						)
+						.bind(now - 2 * span, now, `${repo.owner}/${repo.name}`)
+						.all<{
+							repository: string;
+							closed_at: number;
+							merged_class: string | null;
+							recorded_class: string | null;
+							paths: string | null;
+							culprit: number;
+						}>(),
+					coverage.spans(env, repo.id),
+				]);
+				return { repository: `${repo.owner}/${repo.name}`, rows, spans };
+			});
+			return parts.filter((part) => part !== null);
 		})(),
 	]);
+	const results = read.flatMap((part) => part.rows);
+	// A class compares only where its repository's period before has the history every culprit is named from.
+	const compared = new Set(
+		read
+			.filter((part) => coverage.has(coverage.history([part.spans], prior), coverage.SOURCES))
+			.map((part) => part.repository),
+	);
 	const classesOf = new Map(lists.map((list) => [list.repository, list.classes]));
 	const rates = new Map<string, { now: Rate; before: Rate }>();
 	const keyOfClass = (repository: string, name: string) => JSON.stringify([repository, name]);
@@ -554,6 +591,7 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 	}
 	return lists.flatMap((list) =>
 		[...new Set(list.classes.map((c) => c.name))].flatMap((name) => {
+			if (!compared.has(list.repository)) return [];
 			const found = rates.get(keyOfClass(list.repository, name));
 			if (!found || !rose(found.now, found.before)) return [];
 			const r = { repository: list.repository, name };
@@ -575,6 +613,8 @@ interface Read {
 	before: Facts;
 	lists: Listed[];
 	open: Map<string, string>;
+	/** Each repository in scope, and the spans its index read each source over. */
+	coverage: { repositoryId: number; spans: coverage.Span[] }[];
 }
 
 /** Whether the person can still read every repository in the report. */
@@ -595,6 +635,7 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 			f.broke.every((b) => names.has(b.repository)) &&
 			f.online.every((w) => ids.has(w.repositoryId)) &&
 			read.lists.every((l) => ids.has(l.repositoryId)) &&
+			read.coverage.every((c) => ids.has(c.repositoryId)) &&
 			[...read.open.keys()].every((key) => ids.has(Number(key.split(" ")[0]))),
 	);
 }
@@ -603,12 +644,18 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 async function read(env: Env, person: number, scope: Scope, now: number): Promise<Read> {
 	const only = scope.repository?.id ?? null;
 	const span = scope.days * 24 * 60 * 60 * 1000;
-	const [mine, before, { lists, returning: open }] = await Promise.all([
+	const [mine, before, { lists, returning: open }, spans] = await Promise.all([
 		facts(env, person, { since: now - span, until: now }, only),
 		facts(env, person, { since: now - 2 * span, until: now - span }, only),
 		listed(env, person, only),
+		fanout.repositories(env, person, Access.read, only).then((repos) =>
+			fanout.each(env, repos, async (_, repo) => ({
+				repositoryId: repo.id,
+				spans: await coverage.spans(env, repo.id),
+			})),
+		),
 	]);
-	return { mine, before, lists, open };
+	return { mine, before, lists, open, coverage: spans };
 }
 
 /** Every number of the page for the person over the last `days` of its scope, each against the `days` before. */
@@ -669,8 +716,16 @@ export async function kept(
 }
 
 /** The report of `scope` at `now` from what it read. */
-function build({ mine, before, lists, open }: Read, scope: Scope, now: number): Report {
+function build({ mine, before, lists, open, coverage: covered }: Read, scope: Scope, now: number): Report {
 	const { days } = scope;
+	// What the index read whole of the period before, over every repository in scope, and over each one.
+	const history = coverage.history(
+		covered.map((c) => c.spans),
+		before.period,
+	);
+	const historyOf = (repositoryId: number) =>
+		coverage.history([covered.find((c) => c.repositoryId === repositoryId)?.spans ?? []], before.period);
+	const culpritHistory = coverage.has(history, coverage.SOURCES);
 	const span = days * 24 * 60 * 60 * 1000;
 	const current = { since: now - span, until: now };
 	const sets = new Sets();
@@ -700,6 +755,8 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 		before: shippedBefore,
 		culprits: culpritsNow,
 		culpritsBefore,
+		history: history.pulls,
+		culpritHistory,
 		sizes: [...SIZES, null].map((size) => ({
 			size,
 			count: sets.add(
@@ -726,7 +783,7 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 	// Where the cost goes: each axis of what happened in the period, the PRs behind it, and what no PR holds.
 	// `only` narrows it to some sessions, such as advising's, under a name of its own.
 	const axis = (
-		row: (typeof AXES)[number],
+		row: Axis,
 		only?: { id: string; label: string; of: (f: Facts) => Pick<Facts, "repositories" | "pulls"> },
 	): AxisRow => {
 		const id = only?.id ?? row.id;
@@ -774,7 +831,7 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 		const exact =
 			row.id !== "price" ||
 			[mine, before].every((whole) => (only ? only.of(whole) : whole).repositories.every((t) => t.complete));
-		return { id, label, now: nowCount as Count, before: beforeCount as Count, exact };
+		return { id, label, now: nowCount as Count, before: beforeCount as Count, exact, history: history[row.source] };
 	};
 	const cost = AXES.map((row) => axis(row));
 	// `quest advise` is a rare, costly escalation, so its spend shows apart, and only once there is some.
@@ -820,6 +877,7 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 		rows: mine.broke,
 		count: brokeNow,
 		before: brokeBefore,
+		history: culpritHistory,
 		classes: new Map(mine.broke.map((b) => [b, classOfPull(b.pull)])),
 	};
 
@@ -870,8 +928,8 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 			// A PR whose record is unread may have caught anything.
 			none: row.caught.amount === 0 && label !== UNREAD,
 			culprits: row.culprits,
-			before: earlier.culprits.value,
-			tone: rateTone(row.sample, earlier.sample),
+			before: culpritHistory ? earlier.culprits.value : coverage.NO_HISTORY,
+			tone: rateTone(row.sample, culpritHistory ? earlier.sample : null),
 		};
 	};
 	const guardrails = [
@@ -998,6 +1056,8 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 			const repositoryId =
 				list?.repositoryId ?? mine.closed.find((p) => p.repository === repository)?.repositoryId ?? 0;
 			const when = days === 1 ? "day" : `${days} days`;
+			const compared = coverage.has(historyOf(repositoryId), coverage.SOURCES);
+			const prior = compared ? b : null;
 			classes.push({
 				repositoryId,
 				repository,
@@ -1008,13 +1068,13 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 				own: n.own,
 				culprits: n.culprits,
 				rate: rate(n.part, n.of),
-				before: rate(b.part, b.of),
-				flagged: listedClass !== null && rose(n, b),
-				first: b.of === 0,
-				why: `Of the merged PRs it covers, ${rate(n.part, n.of)} were culprits in the last ${when}, ${b.of === 0 ? "with none merged" : `against ${rate(b.part, b.of)}`} the ${when} before.`,
+				before: compared ? rate(b.part, b.of) : coverage.NO_HISTORY,
+				flagged: listedClass !== null && rose(n, prior),
+				first: compared && b.of === 0,
+				why: `Of the merged PRs it covers, ${rate(n.part, n.of)} were culprits in the last ${when}, ${!compared ? `with ${coverage.NO_HISTORY} for` : b.of === 0 ? "with none merged" : `against ${rate(b.part, b.of)}`} the ${when} before.`,
 				returning: open.get(`${repositoryId} ${returning(name)}`) ?? null,
 				sha: listedClass === null ? null : (list?.sha ?? null),
-				tone: rateTone(n, b),
+				tone: rateTone(n, prior),
 			});
 		}
 	classes.sort((a, b) => Number(b.flagged) - Number(a.flagged));
@@ -1064,8 +1124,8 @@ function build({ mine, before, lists, open }: Read, scope: Scope, now: number): 
 			cost: n.cost,
 			culprits: n.culprits,
 			rate: n.rate,
-			before: b.rate,
-			tone: rateTone(n.sample, b.sample),
+			before: culpritHistory ? b.rate : coverage.NO_HISTORY,
+			tone: rateTone(n.sample, culpritHistory ? b.sample : null),
 		};
 	});
 
@@ -1260,6 +1320,13 @@ const BROKE = 8;
 /** Which way each cost axis moving is good news: none, since spend can buy more work. */
 const COST_BETTER: Better = "neither";
 
+/** How an axis moved against the period before, where both its totals are exact or the period before has no history. */
+function AxisDelta(props: { row: AxisRow }) {
+	const { row } = props;
+	if (!row.history) return <Delta now={row.now.amount} before={null} better={COST_BETTER} />;
+	return row.exact ? <Delta now={row.now.amount} before={row.before.amount} better={COST_BETTER} /> : null;
+}
+
 /** Each cost axis against the period before, three columns so a phone fits them. */
 function Axes(props: { at: At; rows: AxisRow[] }) {
 	return (
@@ -1278,12 +1345,10 @@ function Axes(props: { at: At; rows: AxisRow[] }) {
 						<td>
 							<span class="inline-flex flex-wrap items-center gap-1.5">
 								<Num at={props.at} count={row.now} />
-								{row.exact && <Delta now={row.now.amount} before={row.before.amount} better={COST_BETTER} />}
+								<AxisDelta row={row} />
 							</span>
 						</td>
-						<td class="text-muted">
-							<Num at={props.at} count={row.before} />
-						</td>
+						<td class="text-muted">{row.history ? <Num at={props.at} count={row.before} /> : coverage.NO_HISTORY}</td>
 					</tr>
 				))}
 			</tbody>
@@ -1372,6 +1437,7 @@ function Anomalies(props: { report: Report; metrics: Glance[] }) {
 	const culprits = { now: r.shipped.culprits, before: r.shipped.culpritsBefore };
 	const merged = { now: r.shipped.count.amount, before: r.shipped.before.amount };
 	const rose =
+		r.shipped.culpritHistory &&
 		culprits.now.amount > 0 &&
 		culprits.now.amount / merged.now > (merged.before === 0 ? 0 : culprits.before.amount / merged.before);
 	const unread = props.metrics.reduce((n, g) => n + g.unread, 0);
@@ -1464,8 +1530,8 @@ export function Factory(props: {
 			href={href(at, row.now.set)}
 			detail={
 				<>
-					{row.exact && <Delta now={row.now.amount} before={row.before.amount} better={COST_BETTER} />}
-					<span>before {row.before.value}</span>
+					<AxisDelta row={row} />
+					{row.history && <span>before {row.before.value}</span>}
 				</>
 			}
 		/>
@@ -1511,8 +1577,8 @@ export function Factory(props: {
 					tone="success"
 					detail={
 						<>
-							<Delta now={r.shipped.count.amount} before={r.shipped.before.amount} better="up" />
-							<span>before {r.shipped.before.value}</span>
+							<Delta now={r.shipped.count.amount} before={beforeOf(r.shipped)} better="up" />
+							{r.shipped.history && <span>before {r.shipped.before.value}</span>}
 						</>
 					}
 				/>
@@ -1523,7 +1589,7 @@ export function Factory(props: {
 					tone="danger"
 					detail={
 						<>
-							<Delta now={r.broke.count.amount} before={r.broke.before.amount} better="down" />
+							<Delta now={r.broke.count.amount} before={r.broke.history ? r.broke.before.amount : null} better="down" />
 							<span>culprits {r.shipped.culprits.value}</span>
 						</>
 					}
@@ -1544,7 +1610,8 @@ export function Factory(props: {
 						<>
 							What broke{" "}
 							<span class="font-normal text-muted">
-								<Num at={at} count={r.broke.count} /> found, the {when} before <Num at={at} count={r.broke.before} />
+								<Num at={at} count={r.broke.count} /> found, the {when} before{" "}
+								{r.broke.history ? <Num at={at} count={r.broke.before} /> : coverage.NO_HISTORY}
 							</span>
 						</>
 					}
@@ -1569,7 +1636,8 @@ export function Factory(props: {
 					before merging. A local review's cost is its reviewers' sessions; an online reviewer's is what its runs
 					reported, unknown for one that reports none. CI's catches are the PRs a run failed on first; a tap's, the PRs
 					deleted from their card. A culprit rate is gray with nothing merged, green at none, red when it rose against
-					the period before or has culprits with nothing merged then to compare, and amber otherwise.
+					the period before or has culprits with nothing merged then to compare, and amber otherwise, as when Kixel
+					Quest did not read the period before whole.
 				</p>
 				<Table>
 					<thead>
@@ -1722,10 +1790,12 @@ export function Factory(props: {
 							amount: row.now.amount,
 							detail: (
 								<>
-									<Delta now={row.now.amount} before={row.before.amount} better={COST_BETTER} />
-									<span class="text-xs text-muted">
-										before <Num at={at} count={row.before} />
-									</span>
+									<Delta now={row.now.amount} before={row.history ? row.before.amount : null} better={COST_BETTER} />
+									{row.history && (
+										<span class="text-xs text-muted">
+											before <Num at={at} count={row.before} />
+										</span>
+									)}
 								</>
 							),
 						}))}
@@ -1744,7 +1814,7 @@ export function Factory(props: {
 						<Num at={at} count={r.shipped.count} />
 					</span>
 					<span class="text-muted">merged</span>
-					<Delta now={r.shipped.count.amount} before={r.shipped.before.amount} better="up" />
+					<Delta now={r.shipped.count.amount} before={beforeOf(r.shipped)} better="up" />
 					<span class="text-sm text-muted">
 						culprits <Num at={at} count={r.shipped.culprits} />
 					</span>
@@ -1854,6 +1924,9 @@ export function Factory(props: {
 		</>
 	);
 }
+
+/** What merged the period before, as a comparison takes it: null when it has no history. */
+const beforeOf = (shipped: Shipped) => (shipped.history ? shipped.before.amount : null);
 
 /** Each landing's tone, in `LANDINGS` order: a class blue, the control plane violet, a tap green, a pick elsewhere gray. */
 const LANDING_TONES: Tone[] = ["info", "accent", "success", "neutral"];

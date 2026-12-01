@@ -1,3 +1,5 @@
+import * as coverage from "./coverage";
+
 // A repository's own database: the SQLite of its `Repository` Durable Object, which holds its index rather than D1, so
 // one repository's load never reaches the rest of the site. Its statements read as D1's do, and keep each table's
 // `repository_id`, so a row read from it names its repository wherever its rows are merged with another's.
@@ -11,6 +13,8 @@ export interface Query {
 	params: Value[];
 	/** An exact indexed quest document read. Its SQL is an empty result on an older object. */
 	questDocument?: { commit: string; path: string };
+	/** A read of the index's coverage spans (src/coverage.ts). Its SQL is an empty result on an older object. */
+	coverage?: true;
 }
 
 /** What a statement returned: its rows, and how many it changed. */
@@ -958,6 +962,8 @@ CREATE TABLE IF NOT EXISTS run_unread (
 	conclusion TEXT,
 	updated_at TEXT NOT NULL,
 	event TEXT,
+	-- When the attempt started, as GitHub last reported it; null where it did not say.
+	started_at TEXT,
 	-- A maintainer cleared it: it holds nothing and is not listed, but is kept so the daily pass leaves it be.
 	cleared INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (run_id, attempt)
@@ -1072,6 +1078,7 @@ export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
 	storage.sql.exec(RECORDS);
+	storage.sql.exec(coverage.SCHEMA);
 	keySurfaced(storage);
 	for (const [table, name, type] of ADDED)
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)
@@ -1087,6 +1094,10 @@ export function open(storage: DurableObjectStorage): boolean {
 		if (!have.has(column)) storage.sql.exec(`ALTER TABLE run_reads ADD COLUMN ${column} ${type}`);
 	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'event'").toArray().length === 0)
 		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN event TEXT");
+	if (
+		storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'started_at'").toArray().length === 0
+	)
+		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN started_at TEXT");
 	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
 	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }
