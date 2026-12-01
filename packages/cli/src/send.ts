@@ -60,6 +60,7 @@ import {
 	updatedPulls,
 } from "./usage";
 import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
+import { telemetryConfig } from "./telemetry-config";
 import { sendTranscripts } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
@@ -759,6 +760,7 @@ async function sendTo(
 				breakages: await fixBreakages({ client, repository, pulls, attribution: attributed }),
 			};
 			const decisions = await groupDecisions({
+				consented: telemetryConfig(url, deps.env).transcripts,
 				env: deps.env,
 				now: deps.now(),
 				repository,
@@ -919,6 +921,8 @@ async function post(
 
 /** What `groupDecisions` reads a group's decisions with. */
 interface GroupDecisions {
+	/** Whether the person opted in to transcript uploads at this origin, which decisions are read from and sent under. */
+	consented: boolean;
 	env: NodeJS.ProcessEnv;
 	now: number;
 	repository: Repository;
@@ -934,10 +938,11 @@ interface GroupDecisions {
  * The decisions the sessions of `records` asked, each with what it was first sent with, and its PR's body as it stood
  * at the answer, read from GitHub. A session whose transcript quest cannot read for them is sent without them and
  * reported separately, so it never holds back its records. No question's words or option labels leave
- * this host.
+ * this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const { env, repository, records, pulls, queued, notes } = read;
+	if (!read.consented) return [];
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
