@@ -283,10 +283,10 @@ export const RETRY = 60 * 1000;
 
 /**
  * The work the object's one alarm runs, each at its own time: the index's reads and what follows them, a batch of the
- * run reads waiting, what follows a batch that read any, and each base's queue pass. Each keeps when it is next due
- * under {@link DUE} and its name.
+ * run reads waiting, what follows a batch that read any, the sweep, and each base's queue pass. Each keeps when it is
+ * next due under {@link DUE} and its name.
  */
-type Task = "index" | "runs" | "ran" | `queue:${string}`;
+type Task = "index" | "runs" | "ran" | "sweep" | `queue:${string}`;
 
 /** The storage key prefix under which each {@link Task} keeps when it is next due. */
 const DUE = "due:";
@@ -1051,8 +1051,30 @@ export class Repository extends DurableObject<Env> {
 	 * guarantee a webhook arrives, and a missed ruleset delivery would otherwise leave required checks stale until
 	 * the PR next changes. After the index gains a fact it reads everything once. Whether or not GitHub answers, it then
 	 * derives the workflow series from what is stored.
+	 * It only asks for one, due at `now`, and returns: the alarm runs it, so a request while one is due changes nothing,
+	 * and one while it runs has it run once more after, however many come, rather than each queueing another behind it.
 	 */
 	async sweep(now: number): Promise<void> {
+		await this.#schedule("sweep", now);
+	}
+
+	/**
+	 * The sweep task. A failure is logged here and recorded on the repository's row by the read that failed; the next
+	 * sweep, not the alarm's retry, tries again, so a sweep that fails is never repeated faster than one that succeeds.
+	 */
+	async #sweep(): Promise<void> {
+		const now = Date.now();
+		try {
+			await this.#sweepIndex(now);
+			await this.#readScores(now);
+		} catch (err) {
+			const info = await this.ctx.storage.get<Info>("info");
+			console.error(`${info ? `${info.owner}/${info.name}` : `repository ${this.#id()}`} sweep:`, err);
+		}
+	}
+
+	/** The sweep's operation on the index: the queues' pokes, the logs' replay, the reconcile, and the workflow series. */
+	async #sweepIndex(now: number): Promise<void> {
 		await this.#serial(async () => {
 			const info = await this.ctx.storage.get<Info>("info");
 			if (!info) return;
@@ -1077,7 +1099,6 @@ export class Repository extends DurableObject<Env> {
 				}
 			}
 		}, "reconcile");
-		await this.#readScores(now);
 	}
 
 	/**
@@ -1888,6 +1909,8 @@ export class Repository extends DurableObject<Env> {
 				return this.#runsBatch();
 			case "ran":
 				return this.#ran();
+			case "sweep":
+				return this.#sweep();
 			default:
 				return this.#pass(task.slice("queue:".length));
 		}

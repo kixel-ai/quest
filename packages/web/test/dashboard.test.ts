@@ -1,16 +1,7 @@
-import {
-	applyD1Migrations,
-	createExecutionContext,
-	createScheduledController,
-	env,
-	runInDurableObject,
-	SELF,
-	waitOnExecutionContext,
-} from "cloudflare:test";
+import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
 import { REVIEW_MARK } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
-import worker from "../src/index";
 import { FULL, notify, PAGES, readersOf } from "../src/live";
 import { Browser, main, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -71,12 +62,6 @@ async function settle(): Promise<void> {
 /** Moves the clock past when everyone's access was last read, so each person's next request reads it again. */
 function later(): void {
 	vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 1);
-}
-
-async function _sweep(): Promise<void> {
-	const ctx = createExecutionContext();
-	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
-	await waitOnExecutionContext(ctx);
 }
 
 function repository(id: number) {

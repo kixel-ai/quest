@@ -25,7 +25,7 @@ import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { issue } from "./issue";
 import { behindTheLog, dbFor, expectRebuilt, resetRaw, viewsOf } from "./raw";
-import { elapse } from "./runs";
+import { drainAll, elapse } from "./runs";
 
 const EXAMPLE = 100;
 const INSTALLATION = 7;
@@ -65,6 +65,7 @@ async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 async function pullEvent(action: string, number: number): Promise<void> {

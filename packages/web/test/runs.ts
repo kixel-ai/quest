@@ -1,5 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import type { Repository } from "../src/repository";
 import { type Read, Reads } from "../src/runs";
 
@@ -78,6 +78,23 @@ export async function alarm(id: number): Promise<boolean> {
 	const ran = await elapse(repository(id));
 	await drain(id);
 	return ran;
+}
+
+/** Asks repository `id`'s object for a sweep and runs it, as its alarm does. */
+export async function swept(id: number): Promise<void> {
+	await repository(id).sweep(Date.now());
+	await drain(id);
+}
+
+/** Runs `sweep`, expecting it to log that repository `name`'s sweep failed, as its alarm does rather than throw. */
+export async function sweepFails(sweep: () => Promise<void>, name = "moq-dev/example"): Promise<void> {
+	const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		await sweep();
+		expect(logged).toHaveBeenCalledWith(`${name} sweep:`, expect.anything());
+	} finally {
+		logged.mockRestore();
+	}
 }
 
 /** Keeps `reads` in repository `id`'s run-read queue, due now, as its marks and sweep do. */

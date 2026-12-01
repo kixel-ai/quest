@@ -8,7 +8,7 @@ import { GIVE_UP, gaveUp } from "../src/runs";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakePull, type FakeRun } from "./fake-github";
 import { expectRebuilt, resetRaw, viewsOf } from "./raw";
-import { alarm, drain, drainQueues, elapse } from "./runs";
+import { alarm, drain, drainQueues, elapse, swept } from "./runs";
 
 const REPO = 710;
 const INSTALLATION = 71;
@@ -177,16 +177,16 @@ test("a failing workflow holds a release only while it still runs on a schedule"
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "failure" });
 	expect(latest(pull.sha)?.output?.summary).toContain("Could not verify");
 	github.down = null;
-	await object().sweep(Date.now());
+	await swept(REPO);
 	await drain(REPO);
 	expect(latest(pull.sha)?.output?.summary).not.toContain("Could not verify");
 
 	github.workflowStates.set(1, "disabled_manually");
-	await object().sweep(Date.now());
+	await swept(REPO);
 	await drain(REPO);
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "success" });
 	github.workflowStates.set(1, "active");
-	await object().sweep(Date.now());
+	await swept(REPO);
 	await drain(REPO);
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "failure" });
 
@@ -421,7 +421,7 @@ test("a release failing when the repository stops listing releases passes, and i
 	await settle();
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "success", output: { title: "No releases listed" } });
 	const runs = releaseRuns(pull.sha).length;
-	await object().sweep(Date.now());
+	await swept(REPO);
 	expect(releaseRuns(pull.sha)).toHaveLength(runs);
 });
 
@@ -433,7 +433,7 @@ test("a risk file that can't be read keeps the release branches it named, even a
 	await github.push(REPO, { "RISK.md": "elsewhere/RISK.md" });
 	// A new schema reads everything again, dropping the indexed tree first.
 	await runInDurableObject(object(), (_, state) => state.storage.put("schema", -1));
-	await object().sweep(Date.now());
+	await swept(REPO);
 	// The daily pass hands its runs off, and a release head is checked again once they are read.
 	await drain(REPO);
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "failure" });
