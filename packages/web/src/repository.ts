@@ -950,7 +950,10 @@ export class Repository extends DurableObject<Env> {
 		return this.#serial(track, "action", false);
 	}
 
-	/** Whether tracking `info` would change nothing: this object and D1's rows already hold it, its slug assigned. */
+	/**
+	 * Whether tracking `info` would change nothing: this object and D1's rows already hold it, its slug assigned and its
+	 * coverage begun.
+	 */
 	async #tracked(info: Info): Promise<boolean> {
 		const old = await this.ctx.storage.get<Info>("info");
 		if (
@@ -959,7 +962,8 @@ export class Repository extends DurableObject<Env> {
 			old.owner !== info.owner ||
 			old.name !== info.name ||
 			old.defaultBranch !== info.defaultBranch ||
-			old.private !== info.private
+			old.private !== info.private ||
+			!coverage.begun(this.ctx.storage)
 		)
 			return false;
 		// What each statement of the tracking batch checks, so it would write nothing.
