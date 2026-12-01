@@ -801,6 +801,35 @@ test("a guardrail with no catches shows its cost and a zero, never a blank", asy
 	expect(html).not.toMatch(/<td[^>]*><\/td>/);
 });
 
+test("a kept trend set is read again once the person loses any repository it summed, even one no line names", async () => {
+	behindTheLog();
+	await closed(EXAMPLE, 1, NOW - DAY);
+	// Only moq-dev/other's session no PR claims puts it in the trends, on the line that names no repository.
+	await upload([
+		session("e", NOW - DAY, { cost: 2 }),
+		session("u", NOW - DAY, { repository: "moq-dev/other", pulls: [], cost: 7 }),
+	]);
+	const kept = new Map<string, string>();
+	const keeping: Promise<void>[] = [];
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: (key: string, res: Response) => {
+			const put = (async () => void kept.set(key, await res.text()))();
+			keeping.push(put);
+			return put;
+		},
+	} as unknown as Cache);
+	const alice = await signedIn("alice");
+	await alice.page("/factory");
+	await Promise.all(keeping);
+	const unclaimed = `/factory/pulls?days=7&until=${NOW}&set=trend:agents`;
+	expect(main(await alice.page(unclaimed))).toContain("$7.00");
+	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND account_id = 355263551").bind(ALICE).run();
+	const after = main(await alice.page(unclaimed));
+	expect(after).toContain("moq-dev/example#1");
+	expect(after).not.toContain("$7.00");
+});
+
 test("a person sees only the repositories they can read, and each number opens its PRs", async () => {
 	// It writes closed PRs and runs itself, after the repository's log began.
 	behindTheLog();

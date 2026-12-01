@@ -709,7 +709,7 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 5;
+const KEPT_SHAPE = 6;
 
 /**
  * Where a report's reads, or its trends' sets, are kept: one entry per shape, person, scope, and end, under a path no
@@ -746,7 +746,7 @@ export interface Keeper {
 	report(closed?: ClosedRead): Promise<Report>;
 	/** Keeps the trends' sets under the same end, for their drill-downs to open, and returns the trends. */
 	trends(trends: Trends): Trends;
-	/** The sets of the trends kept under the same end when the person can still read each line's repository, else `read`'s. */
+	/** The sets of the trends kept under the same end when the person can still read every repository they read, else `read`'s. */
 	trendSets(read: () => Promise<Trends>): Promise<Map<string, PullSet>>;
 }
 
@@ -754,14 +754,16 @@ export interface Keeper {
 export function keeper(c: Ctx, person: number, scope: Scope, now: number): Keeper {
 	const { env } = c;
 	const at = { origin: new URL(c.req.url).origin, person, scope, now };
+	// Serialized after answering too, since a report's reads run large.
 	const keep = (what: "report" | "trends", value: unknown) =>
 		c.executionCtx.waitUntil(
-			caches.default.put(
-				keptAt(at, what),
-				new Response(JSON.stringify(value, tagMaps), {
-					headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEEP_SECONDS}` },
-				}),
-			),
+			(async () =>
+				caches.default.put(
+					keptAt(at, what),
+					new Response(JSON.stringify(value, tagMaps), {
+						headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEEP_SECONDS}` },
+					}),
+				))(),
 		);
 	const found = async <T,>(what: "report" | "trends"): Promise<T | null> => {
 		const hit = await caches.default.match(keptAt(at, what));
@@ -778,15 +780,16 @@ export function keeper(c: Ctx, person: number, scope: Scope, now: number): Keepe
 			return build(fresh, scope, now, sets);
 		},
 		trends(trends) {
-			keep("trends", trends.sets);
+			keep("trends", { sets: trends.sets, repositories: trends.repositories });
 			return trends;
 		},
 		async trendSets(read) {
-			const kept = await found<Map<string, PullSet>>("trends");
+			const kept = await found<Pick<Trends, "sets" | "repositories">>("trends");
+			// Every repository it read, since a line with no repository, as sessions no PR claims, sums over all of them.
 			if (kept) {
-				const names = new Set(await repositories(env, person));
-				const lines = [...kept.values()].flatMap((set) => set.lines);
-				if (lines.every((l) => l.repository === null || names.has(l.repository))) return kept;
+				const readable = await fanout.repositories(env, person, Access.read, scope.repository?.id ?? null);
+				const ids = new Set(readable.map((r) => r.id));
+				if (kept.repositories.every((id) => ids.has(id))) return kept.sets;
 			}
 			return (await read()).sets;
 		},

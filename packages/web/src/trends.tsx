@@ -147,6 +147,8 @@ export interface Trends {
 	culprits: Chart;
 	milestones: Milestone[];
 	sets: Map<string, PullSet>;
+	/** The ids of the repositories whose rows it read, which its sets' lines with no repository sum over too. */
+	repositories: number[];
 }
 
 /**
@@ -1023,6 +1025,7 @@ export async function trends(
 		culprits: culpritsChart,
 		milestones,
 		sets,
+		repositories: repos.map((r) => r.id),
 	};
 }
 
