@@ -824,6 +824,12 @@ test("a kept trend set is read again once the person loses any repository it sum
 	await Promise.all(keeping);
 	const unclaimed = `/factory/pulls?days=7&until=${NOW}&set=trend:agents`;
 	expect(main(await alice.page(unclaimed))).toContain("$7.00");
+	// A set the kept trends lack, as one a later load's chart drew, is read again rather than missing.
+	const key = [...kept.keys()].find((k) => k.includes("/trends/")) ?? "";
+	const trends = JSON.parse(kept.get(key) ?? "{}") as { sets: { entries: [string, unknown][] } };
+	trends.sets.entries = trends.sets.entries.filter(([id]) => id !== "trend:agents");
+	kept.set(key, JSON.stringify(trends));
+	expect(main(await alice.page(unclaimed))).toContain("$7.00");
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND account_id = 355263551").bind(ALICE).run();
 	const after = main(await alice.page(unclaimed));
 	expect(after).toContain("moq-dev/example#1");

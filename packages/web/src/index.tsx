@@ -773,7 +773,7 @@ app.get("/factory/pulls", person, async (c) => {
 	// A trend's columns open sets of their own, which no split of the trends changes.
 	const kept = factory.keeper(c, me, scope, at);
 	const found = set.startsWith("trend:")
-		? (await kept.trendSets(() => trends.trends(c.env, me, scope, trends.DEFAULT_VIEW, at))).get(set)
+		? await kept.trendSet(set, () => trends.trends(c.env, me, scope, trends.DEFAULT_VIEW, at))
 		: (await kept.report()).sets.get(set);
 	if (!found || (page > 0 && page * factory.PULLS >= found.lines.length)) return c.notFound();
 	const shown = found.lines.slice(page * factory.PULLS, (page + 1) * factory.PULLS);
