@@ -79,6 +79,8 @@ export interface Pending {
 	root: string;
 	origin: string;
 	prefix: string;
+	/** The repository this fork's stop was named under, kept until this stop is settled. */
+	destination?: string;
 	/**
 	 * For a session `quest review` started, the PR it recorded on, the branch it reviewed, and the role it played
 	 * there, which the sender takes over what it infers from the session's checkout and the PR's `## Review` record.
@@ -233,16 +235,20 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 }
 
 /**
- * Write `pending` to the queue, returning the queue's directory. Each stop gets a file of its own, never rewritten, so
- * a sender removes only the stops it read. Written whole, then renamed, so the sender never reads half a file.
+ * Write `pending` to the queue, returning the queue's directory. Each stop gets a file of its own, so the sender
+ * removes only the stops it read.
  */
 function enqueue(env: NodeJS.ProcessEnv, pending: Pending): string {
 	const dir = join(stateDirectory(env), "pending");
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const path = join(dir, `${pending.queued}.json`);
+	writePending(join(dir, `${pending.queued}.json`), pending);
+	return dir;
+}
+
+/** A stop is written whole so the sender cannot read a partial file after a crash. */
+function writePending(path: string, pending: Pending): void {
 	writeFileSync(`${path}.new`, JSON.stringify(pending));
 	renameSync(`${path}.new`, path);
-	return dir;
 }
 
 /** The sender's last failure when the person has not seen it yet, marking it seen. */
@@ -550,7 +556,17 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	}
 	if (destinations.length > 0) {
 		const since = Math.min(...destinations.map((ready) => ready.since));
-		const listed = deps.sessions(new Date(since));
+		let listed: Session[] | null;
+		try {
+			listed = deps.sessions(new Date(since));
+		} catch (error) {
+			// The oldest group widened the shared window. Let newer windows run on the next pass.
+			for (const ready of destinations)
+				for (const [id, { group }] of ready.groups)
+					if (group.some(({ pending }) => pending.start === since))
+						ready.failed(id, group[0]!.pending.origin, error, RECORDS_INTERVAL);
+			return finish(deps, dir, out);
+		}
 		if (listed === null)
 			throw new Error(
 				"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
@@ -574,7 +590,7 @@ interface Prepared {
 	client: GitHub;
 	groups: Map<string, { repository: Repository; group: QueuedStop[] }>;
 	since: number;
-	failed(id: string, origin: string, error: unknown): void;
+	failed(id: string, origin: string, error: unknown, delay?: number): void;
 	refuseAll(status: number, repository: string, records: number, breakages: number): void;
 }
 
@@ -600,13 +616,13 @@ async function prepare(
 		else grouped.set(id, [q]);
 	}
 	const client = new GitHub(deps.github());
-	const failed = (id: string, origin: string, error: unknown) => {
+	const failed = (id: string, origin: string, error: unknown, delay = 0) => {
 		const message = `${origin} to ${url}: ${error instanceof Error ? error.message : String(error)}`;
 		if (!uploading) {
 			failures.push(message);
 			return;
 		}
-		failures.push({ message, deadline: backOff(deps, id) });
+		failures.push({ message, deadline: backOff(deps, id, delay) });
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
@@ -631,6 +647,7 @@ async function prepare(
 		sent.push({ endpoint: `${url}/records`, repository, records, breakages, decisions: 0, refused: true });
 	};
 	const groups: Prepared["groups"] = new Map();
+	const current = currentNamer(client);
 	let since = Infinity;
 	for (const [id, group] of grouped) {
 		const { origin, prefix, reviewed } = group[0]!.pending;
@@ -642,14 +659,23 @@ async function prepare(
 				continue;
 			}
 			const [owner, repo] = origin.split("/") as [string, string];
-			// A review recorded on a fork's own PR is sent on that fork, where its PR opened.
-			const fork = reviewed?.base?.split("/") as [string, string] | undefined;
-			const { repository, fixed } = fork
-				? { repository: { owner: fork[0], repo: fork[1] }, fixed: true }
+			// A fork stop named in a heartbeat must upload there even if its upstream later adopts Quest.
+			const announced = group.find(({ pending }) => pending.destination)?.pending.destination;
+			const named = (announced === undefined ? reviewed?.base : await current(announced))?.split("/") as
+				[string, string] | undefined;
+			const { repository, fixed } = named
+				? { repository: { owner: named[0], repo: named[1] }, fixed: announced === undefined }
 				: await destination(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
-				if (uploading && fixed) writeServed(deps.env, id, key(repository));
-				noteGroup(deps.env, url, group, key(repository));
+				const name = key(repository);
+				if (fixed) {
+					if (uploading) writeServed(deps.env, id, name);
+				} else {
+					for (const { path, pending } of group)
+						if (pending.read === undefined && pending.destination === undefined)
+							writePending(path, { ...pending, destination: name });
+				}
+				noteGroup(deps.env, url, group, name);
 				groups.set(id, { repository, group });
 				for (const { pending } of group) since = Math.min(since, pending.start);
 				continue;
@@ -1181,15 +1207,16 @@ function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
 /**
  * Record another failure of group `id`, doubling its wait from one interval up to `MAX_BACKOFF`, so a rejection that
  * resending cannot fix, such as a store refusing a newer record, costs a pass a few times a day while its records
- * stay queued. Returns the backoff deadline.
+ * stay queued. A shared scan failure adds one records interval so the next pass can use a narrower window.
+ * Returns the backoff deadline.
  */
-function backOff(deps: SendDependencies, id: string): number {
+function backOff(deps: SendDependencies, id: string, delay: number): number {
 	const failures = (readBackoff(deps.env, id)?.failures ?? 0) + 1;
 	const wait = Math.min(deps.interval * 2 ** Math.min(failures - 1, 30), MAX_BACKOFF);
 	mkdirSync(join(stateDirectory(deps.env), "backoff"), { recursive: true, mode: 0o700 });
 	// Written whole, then renamed, as queue files are, so a crash mid-write leaves the old file or none.
 	const path = backoffPath(deps.env, id);
-	const next = deps.now() + wait;
+	const next = deps.now() + delay + wait;
 	writeFileSync(`${path}.new`, JSON.stringify({ failures, next } satisfies Backoff));
 	renameSync(`${path}.new`, path);
 	return next;
@@ -1283,10 +1310,11 @@ function remember(
 			continue;
 		}
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		const { destination: _, ...stop } = pending;
 		writeFileSync(
 			`${path}.new`,
 			JSON.stringify({
-				pending: { ...pending, read: sent.from },
+				pending: { ...stop, read: sent.from },
 				files: root.files,
 				waiting,
 			} satisfies Remembered),

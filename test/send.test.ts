@@ -16,6 +16,7 @@ import {
 import { hook } from "../packages/cli/src/hooks";
 import {
 	HEARTBEAT_INTERVAL,
+	RECORDS_INTERVAL,
 	type Pending,
 	type SendDependencies,
 	heartbeat,
@@ -595,7 +596,7 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 });
 
 /** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub. */
-function forkOfAcme(deps: SendDependencies): void {
+function forkOfAcme(deps: SendDependencies, upstreamHasQuest = () => true): void {
 	const github = deps.github;
 	deps.github = () => ({
 		...github(),
@@ -613,7 +614,9 @@ function forkOfAcme(deps: SendDependencies): void {
 						parent: { owner: { login: "acme" }, name: "proj" },
 					}),
 				);
-			if (url.pathname === "/repos/acme/proj/contents/quest/README.md") return new Response("{}");
+			if (url.pathname === "/repos/acme/proj/contents/quest/README.md" && upstreamHasQuest())
+				return new Response("{}");
+			if (url.pathname === "/repos/me/proj/pulls") return Response.json([]);
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
@@ -644,6 +647,28 @@ test("a fork's stops are named once its next attempt finds where they go, not wh
 			.body.ended.map((e) => `${e.repository} ${e.session}`)
 			.sort(),
 	).toEqual(["acme/proj s1", "acme/proj s2"]);
+});
+
+test("an announced fork stop stays on the fork if upstream adopts Quest", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	const sessions = ["s1", "s2"].map((id) => session(id, "main", { repositories: ["me/proj"] }));
+	const { deps, beats, uploads } = sender(env, 200, sessions, undefined, [], ["acme/proj", "me/proj"]);
+	let adopted = false;
+	forkOfAcme(deps, () => adopted);
+	queue(stopped(root), env);
+	await heartbeat(deps);
+	expect(beats[0]?.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
+
+	adopted = true;
+	await sendPass(deps);
+	queue({ ...stopped(root), session: "s2" }, env);
+	await sendPass(deps);
+	expect(uploads.map(({ body }) => parseUpload(body).records.map((r) => r.repository))).toEqual([
+		["me/proj"],
+		["acme/proj"],
+	]);
 });
 
 test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
@@ -1561,6 +1586,30 @@ test.each([
 	]);
 	expect(uploads.map((u) => parseUpload(u.body).records.map((r) => r.session)).sort()).toEqual([["s1"], ["s2"]]);
 	expect(pending(env)).toEqual([]);
+});
+
+test("a failed oldest scan window sits out the next pass, letting newer stops upload", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), { ...env, QUEST_KIXEL_URL: OTHER });
+	const latest = stopped(root);
+	writeFileSync(latest.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...latest, session: "s2" }, env);
+	const { deps, clock, windows } = sender(env, 200, [session("s1", "main"), session("s2", "main")]);
+	viaHosts(deps);
+	const list = deps.sessions;
+	deps.sessions = (since) => {
+		const result = list(since);
+		if (since.getTime() === Date.parse("2026-11-06T10:00:00Z")) throw new Error("old checkout is unreadable");
+		return result;
+	};
+
+	await expect(sendPass(deps)).rejects.toThrow(`${OTHER}: old checkout is unreadable (tried again in 30 minutes)`);
+	clock.now += RECORDS_INTERVAL;
+	expect((await sendPass(deps)).map((sent) => sent.endpoint)).toEqual([ENDPOINT]);
+	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z"), new Date("2026-11-06T10:30:00Z")]);
+	expect(pending(env)).toHaveLength(1);
 });
 
 test("a Kixel Quest that refuses its token drops only its own records", async () => {
