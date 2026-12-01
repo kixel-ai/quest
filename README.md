@@ -2933,10 +2933,10 @@ unserved repository costs no GitHub requests, and the next stop says so once.
 The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
 and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
 sender per user, `quest records sender`, sends the queue at startup and every
-15 minutes at low priority. Each pass scans transcripts at most once for all
-destinations, so stops on a busy host share the scan. Its service manager runs
-exactly one, so passes never overlap and a session's uploads reach the store in
-order:
+15 minutes at low priority. Each pass scans transcripts at most once per
+destination, from the earliest eligible session start for that destination.
+Its service manager runs exactly one, so passes never overlap and a session's
+uploads reach the store in order:
 
 ```console
 $ quest records install

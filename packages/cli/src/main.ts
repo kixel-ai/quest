@@ -1900,8 +1900,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send each session record the stop hook queued, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
 				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
-				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. Each pass runs token-max at most once. A record is built as quest usage ` +
-				"builds it, from token-max's sessions on this host since the earliest queued session's first instant and " +
+				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. Each pass runs token-max at most once per destination. A record is built as quest usage ` +
+				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +

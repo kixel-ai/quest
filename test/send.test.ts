@@ -1488,7 +1488,10 @@ test.each([
 	const { deps, uploads, windows } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
 	const hosts = viaHosts(deps);
 	expect(await sendPass(deps)).toHaveLength(2);
-	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
 	// Queue files are named by random IDs, so the Kixel Quests are reached in no fixed order.
 	const reached = hosts.filter((h) => h.path === "/records").map((h) => [h.host, h.token]);
 	expect(reached.sort()).toEqual([
@@ -1499,7 +1502,39 @@ test.each([
 	expect(pending(env)).toEqual([]);
 });
 
-test("a failed oldest scan window sits out the next pass, letting newer stops upload", async () => {
+test("a resumed session's uploaded cost is independent of another destination's cutoff", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), env);
+	const resumed = { ...stopped(root), session: "resumed" };
+	const cutoff = Date.parse("2026-11-06T10:30:00Z");
+	writeFileSync(resumed.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	const other = { ...env, QUEST_KIXEL_URL: OTHER };
+	queue(resumed, other);
+
+	const old = session("s1", "quest/m0/a");
+	const recent = session("resumed", "quest/m0/a");
+	const { deps, uploads, clock } = sender(env, 200, []);
+	viaHosts(deps);
+	deps.sessions = (since) => {
+		if (since.getTime() >= cutoff) return [recent];
+		// token-max aggregates both requests at the wider cutoff, with the same session end.
+		return [old, { ...recent, cost: 5, models: [{ ...recent.models[0]!, input: 2, cost: 5 }] }];
+	};
+	await sendPass(deps);
+
+	clock.now += RECORDS_INTERVAL;
+	queue(resumed, other);
+	await sendPass(deps);
+
+	const costs = uploads
+		.filter((upload) => upload.token === "Bearer two")
+		.flatMap((upload) => parseUpload(upload.body).records.map((record) => record.models[0]?.cost));
+	expect(costs).toEqual([2, 2]);
+});
+
+test("a failed scan leaves other destinations running and backs off the groups that set its cutoff", async () => {
 	const env = home();
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
 	const root = checkout();
@@ -1507,8 +1542,16 @@ test("a failed oldest scan window sits out the next pass, letting newer stops up
 	const latest = stopped(root);
 	writeFileSync(latest.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
 	queue({ ...latest, session: "s2" }, env);
-	const { deps, clock, windows } = sender(env, 200, [session("s1", "main"), session("s2", "main")]);
-	viaHosts(deps);
+	const otherRoot = checkout();
+	execFileSync("git", ["-C", otherRoot, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue({ ...latest, cwd: otherRoot, session: "s3" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const sessions = [
+		session("s1", "main"),
+		session("s2", "main"),
+		session("s3", "main", { repositories: ["acme/other"] }),
+	];
+	const { deps, clock, windows } = sender(env, 200, sessions, undefined, [], ["acme/proj", "acme/other"]);
+	const hosts = viaHosts(deps);
 	const list = deps.sessions;
 	deps.sessions = (since) => {
 		const result = list(since);
@@ -1519,9 +1562,17 @@ test("a failed oldest scan window sits out the next pass, letting newer stops up
 	await expect(sendPass(deps)).rejects.toThrow(
 		`acme/proj to ${OTHER}: old checkout is unreadable (tried again in 30 minutes)`,
 	);
+	expect(hosts.filter((host) => host.path === "/records").map((host) => host.host)).toEqual([URL_]);
+	expect(pending(env)).toHaveLength(2);
 	clock.now += RECORDS_INTERVAL;
-	expect((await sendPass(deps)).map((sent) => sent.endpoint)).toEqual([ENDPOINT]);
-	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z"), new Date("2026-11-06T10:30:00Z")]);
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/other"],
+	]);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
 	expect(pending(env)).toHaveLength(1);
 });
 

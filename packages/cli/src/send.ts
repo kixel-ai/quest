@@ -537,44 +537,21 @@ interface Pass {
 
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
-	const destinations: Prepared[] = [];
+	let due = false;
 	for (const [url, records] of queuedByUrl(dir)) {
 		try {
 			const ready = await prepare(deps, url, records, out);
-			if (ready) destinations.push(ready);
+			if (ready) {
+				due = true;
+				await sendTo(deps, dir, ready, out);
+			}
 		} catch (error) {
 			// One Kixel Quest's failure never holds back another's records.
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
-	if (destinations.length > 0) {
-		const since = Math.min(...destinations.map((ready) => ready.since));
-		let listed: Session[] | null;
-		try {
-			listed = deps.sessions(new Date(since));
-		} catch (error) {
-			// The oldest group widened the shared window. Let newer windows run on the next pass.
-			for (const ready of destinations)
-				for (const [id, { group }] of ready.groups)
-					if (group.some(({ pending }) => pending.start === since))
-						ready.failed(id, group[0]!.pending.origin, error, RECORDS_INTERVAL);
-			return finish(deps, dir, out);
-		}
-		if (listed === null)
-			throw new Error(
-				"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
-			);
-		for (const ready of destinations) {
-			try {
-				await sendTo(deps, dir, ready, listed, out);
-			} catch (error) {
-				// One Kixel Quest's failure never holds back another's records.
-				out.failures.push(`${ready.url}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
-	}
 	// A pass with nothing to say leaves the last failure for the stop hook, which a quiet group's backoff still owes.
-	return destinations.length || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
+	return due || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
 }
 
 interface Prepared {
@@ -678,16 +655,23 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	return { url, token, client, groups: resolved, since, failed, refuseAll };
 }
 
-async function sendTo(
-	deps: SendDependencies,
-	dir: string,
-	ready: Prepared,
-	listed: Session[],
-	out: Pass,
-): Promise<void> {
+async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out: Pass): Promise<void> {
 	const { url, token, client, groups, since, failed, refuseAll } = ready;
 	const { sent, notes } = out;
-	const sessions = listed.filter((session) => session.end >= since);
+	let sessions: Session[] | null;
+	try {
+		sessions = deps.sessions(new Date(since));
+	} catch (error) {
+		// Let this destination's newer groups scan a narrower window on the next pass.
+		for (const [id, { group }] of groups)
+			if (group.some(({ pending }) => pending.start === since))
+				failed(id, group[0]!.pending.origin, error, RECORDS_INTERVAL);
+		return;
+	}
+	if (sessions === null)
+		throw new Error(
+			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
+		);
 	const current = currentNamer(client);
 	const waits = deps.waits(since);
 	const calls = deps.calls(since);
@@ -1171,7 +1155,7 @@ function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
 /**
  * Record another failure of group `id`, doubling its wait from one interval up to `MAX_BACKOFF`, so a rejection that
  * resending cannot fix, such as a store refusing a newer record, costs a pass a few times a day while its records
- * stay queued. A shared scan failure adds one records interval so the next pass can use a narrower window.
+ * stay queued. A scan failure adds one records interval so the destination can use a narrower window on the next pass.
  * Returns the backoff deadline.
  */
 function backOff(deps: SendDependencies, id: string, delay: number): number {
