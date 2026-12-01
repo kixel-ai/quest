@@ -13,7 +13,7 @@ Errors, the only two failures in the suite:
 - `bumpPass with a gate > a failing landed hook comments with its log and leaves the bump for a maintainer`: `test/land-bump.test.ts:808` expected `["bump failed moq-dev/widget 7"]`, got `["bump landing moq-dev/widget 7"]`.
 - `bumpPass with a gate > a launcher that reports its own failure is retried, not blamed on the bump`: `test/land-bump.test.ts:936` expected a rejection with `the gate launcher failed: container runtime is down`, but the promise resolved.
 
-Under the maintainer's 2026-12-01 release model the Windows suite becomes one of this repository's release checks once #1154's `release-checks.yml` lands, so these failures would then block every cut, not only redden a signal-only batch.
+Under the maintainer's 2026-12-01 release model the Windows suite becomes one of this repository's release checks once `stable`'s `release-gate` queue runs it ([Uniform main/stable promotion](/quest/m0/ci/release-check-target.md)), so these failures would then block every promotion to `stable`, not only redden a signal-only batch.
 
 Caused by [#1059](https://github.com/kixel-ai/quest/pull/1059), which added the block on 2026-11-30, so that day's run was the first on Windows. The arm64 leg failed earlier in setup ([Install Bun on Windows ARM runners](/quest/m0/scheduled-green/setup-bun-drive.md)), so it has not run these tests yet.
 
