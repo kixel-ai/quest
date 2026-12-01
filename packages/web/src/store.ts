@@ -562,7 +562,10 @@ CREATE TABLE IF NOT EXISTS runs (
 	-- When the attempt started, epoch ms.
 	started_at INTEGER NOT NULL,
 	runner_ms INTEGER NOT NULL,
-	-- Its jobs, as [{ name, runner, labels, started, completed, conclusion }].
+	-- Its jobs, as [{ name, runner, labels, started, completed, conclusion, failed }], \`failed\` whether it failed on
+	-- its own rather than being killed or cancelled, as \`jobs.failedOnItsOwn\` judges it: from annotations only on a
+	-- failed or cancelled push run on the default branch, the only run a read keeps them for, and from its conclusion alone on any
+	-- other. Rows seeded before the raw log have none.
 	jobs TEXT NOT NULL,
 	workflow_id INTEGER,
 	-- Its check suite, the same for every attempt; null for a row derived before it was kept, until a read or rebuild.

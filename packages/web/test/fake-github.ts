@@ -84,6 +84,8 @@ export interface FakeJob {
 	conclusion: string | null;
 	/** Its log, which GitHub serves from storage; none answers 410, as once its retention passed. */
 	log?: string;
+	/** The messages of its check run's annotations. */
+	annotations?: string[];
 }
 
 /** An Actions run at its latest attempt; one that only the queue reads needs no more than its id, head, and status. */
@@ -869,6 +871,17 @@ export class FakeGitHub {
 				workflow_run: { id: run.id, head_sha: run.sha },
 			}));
 			return c.json({ total_count: artifacts.length, artifacts: this.#page(c, artifacts) });
+		});
+		// A job's check run shares its id.
+		repo.get("/check-runs/:id/annotations", (c) => {
+			const job = this.#job(Number(c.req.param("id")));
+			if (job === undefined) return c.json({ message: "Not Found" }, 404);
+			return c.json(
+				this.#page(
+					c,
+					(job.annotations ?? []).map((message) => ({ message, annotation_level: "failure" })),
+				),
+			);
 		});
 		// A job's log, served from storage at a signed URL as an archive is.
 		repo.get("/actions/jobs/:id/logs", (c) => {

@@ -1218,15 +1218,21 @@ export const REVERTS = `SELECT x.repository_id, x.number AS fix, x.merged_at, j.
 	WHERE y.repository_id = x.repository_id AND y.merge_sha = j.value AND x.merged_at IS NOT NULL AND y.number <> x.number`;
 
 /**
- * Each push run on its default branch, as first read, that starts a break: its latest attempt failed where its
- * workflow's last finished run before it passed, and its next finished run failed too, so the failure outlasted the
- * run, as a runner killed mid-test or a flake's does not. Runs are ordered by id, as GitHub creates them on each push.
+ * Each push run on its default branch, as first read, that starts a break: its latest finished attempt failed where
+ * its workflow's last finished run before it passed. It counts as soon as it fails, so a break shows while the default
+ * branch is still red, and one the next merge fixed forward still names its culprit; a rerun attempt that passed is
+ * what clears a flake. A failed or cancelled attempt is finished only when one of its jobs failed on its own (`failed`,
+ * as `jobs.failedOnItsOwn` judges it), as one GitHub stopped at its timeout did: one that failed only because its runner
+ * was killed, or whose unfinished jobs were all cancelled short of their timeout, is not, so a rerun whose runner was
+ * killed leaves the attempt before it standing. A job with no `failed`, as in rows seeded before
+ * the raw log, is judged by its conclusion alone, as `failedOnItsOwn` judges a job with no annotations. Runs are
+ * ordered by id, as GitHub creates them on each push.
  * `adjacent` says whether the run just before it passed on the commit its own merged onto, the previous PR merged
- * into the same base, which makes its commit the first bad one; after a cancelled run, a commit no run was read for,
- * or a push no PR merged, a commit between may have broken it and the culprit is not known. Nor is it when another PR
- * merged into the base the same second as its PR or as the one before, since the queue lands a batch in one push that
- * GitHub often dates alike. Each closed PR it looks among is a seek of `closed_pulls_base_merged`, without which a red
- * run cost the square of its base's history.
+ * into the same base, which makes its commit the first bad one; after a cancelled or killed run, a commit no run was
+ * read for, or a push no PR merged, a commit between may have broken it and the culprit is not known. Nor is it when
+ * another PR merged into the base the same second as its PR or as the one before, since the queue lands a batch in one
+ * push that GitHub often dates alike. Each closed PR it looks among is a seek of `closed_pulls_base_merged`, without
+ * which a red run cost the square of its base's history.
  */
 export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha IS (SELECT CASE WHEN COUNT(*) = 1
 			THEN MAX(p.merge_sha) END FROM closed_pulls c
@@ -1237,21 +1243,27 @@ export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha
 			AND NOT EXISTS (SELECT 1 FROM closed_pulls s WHERE s.repository_id = c.repository_id AND s.base = c.base
 				AND s.merged_at = c.merged_at AND s.number <> c.number)) AS adjacent
 	FROM (
-	SELECT u.*, lag(u.conclusion) OVER w AS before, lead(u.conclusion) OVER w AS after FROM (
-		SELECT u.*, lag(u.conclusion) OVER w AS just_before, lag(u.head_sha) OVER w AS just_before_sha FROM runs u
-		WHERE u.event = 'push' AND u.on_default = 1
-		AND u.attempt = (SELECT max(z.attempt) FROM runs z WHERE z.repository_id = u.repository_id AND z.id = u.id)
+	SELECT u.*, lag(u.outcome) OVER w AS before FROM (
+		SELECT u.*, lag(u.outcome) OVER w AS just_before, lag(u.head_sha) OVER w AS just_before_sha FROM (
+			SELECT u.* FROM (SELECT u.*, row_number() OVER (PARTITION BY u.repository_id, u.id
+				ORDER BY u.outcome IS NULL, u.attempt DESC) AS latest FROM (
+				SELECT u.*, CASE WHEN u.conclusion = 'success' THEN 'success' WHEN u.conclusion IN ('failure', 'cancelled')
+					AND EXISTS (SELECT 1 FROM json_each(u.jobs) j WHERE coalesce(j.value ->> 'failed',
+						j.value ->> 'conclusion' NOT IN ('success', 'skipped', 'neutral', 'cancelled'))) THEN 'failure' END AS outcome
+				FROM runs u WHERE u.event = 'push' AND u.on_default = 1) u) u WHERE u.latest = 1) u
 		WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u
-	WHERE u.conclusion IN ('success', 'failure')
+	WHERE u.outcome IS NOT NULL
 	WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u
-	WHERE u.conclusion = 'failure' AND u.before = 'success' AND u.after = 'failure'`;
+	WHERE u.outcome = 'failure' AND u.before = 'success'`;
 
 /**
- * The CTEs every query reading `CULPRIT` holds: each PR a revert names its culprit, and each red run that starts a
- * break. Materialized once, where a subquery of each closed PR would read them all again for each PR.
+ * The CTEs every query reading `CULPRIT` or `FOUND` holds: each revert and the culprit it names, and each red run that
+ * starts a break, with the closed PR whose merge it names as its `culprit` when it is `adjacent`. Materialized once,
+ * where a subquery of each closed PR would read them all again for each PR.
  */
-export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id, culprit FROM (${REVERTS})),
-	red AS MATERIALIZED (${RED})`;
+export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id, culprit, fix FROM (${REVERTS})),
+	red AS MATERIALIZED (SELECT u.*, CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
+		WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END AS culprit FROM (${RED}) u)`;
 
 /**
  * Whether closed PR `c` is a culprit, as `breakages` lists them: reported, reverted, or its merge started a break. Its
@@ -1259,8 +1271,7 @@ export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id
  */
 export const CULPRIT = `(EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id = c.repository_id AND b.culprit = c.number)
 	OR EXISTS (SELECT 1 FROM reverted v WHERE v.repository_id = c.repository_id AND v.culprit = c.number)
-	OR (c.merge_sha IS NOT NULL AND EXISTS (SELECT 1 FROM red e WHERE e.repository_id = c.repository_id
-		AND e.head_sha = c.merge_sha AND e.adjacent)))`;
+	OR EXISTS (SELECT 1 FROM red e WHERE e.repository_id = c.repository_id AND e.culprit = c.number))`;
 
 /** Each closed PR in a group. */
 function pullUnits(by: Dimension): string | null {
@@ -1861,32 +1872,50 @@ type BreakageRow = ClosedRow & {
 };
 
 /** That revert `v` is a breakage its own `## Caused by` reports too, which counts it once, with its finder. */
-export const REPORTED_REVERT = `EXISTS (SELECT 1 FROM breakages rb WHERE rb.repository_id = v.repository_id
+const REPORTED_REVERT = `EXISTS (SELECT 1 FROM breakages rb WHERE rb.repository_id = v.repository_id
 	AND rb.culprit = v.culprit AND rb.fix = v.fix)`;
 
 /**
+ * Each culprit's first red run, as its `at` and `run`: SQLite takes a bare column from the row `min` picks. Its query
+ * holds `CULPRITS` among its CTEs.
+ */
+const FIRST_RED = `SELECT repository_id, culprit, min(started_at) AS at, id AS run FROM red WHERE culprit IS NOT NULL
+	GROUP BY repository_id, culprit`;
+
+/**
  * Every breakage in a repository's object, one row each (its repository_id, source, culprit, fix, incident, found,
- * reviewer, severity, replaces, at, run, and culprit record), filtered by repository ?2, culprit PR ?3, and found in
- * [?4, ?5) when given. Its query holds {@link REPOSITORY} among its CTEs.
+ * reviewer, severity, replaces, at, run, culprit record, and a `key` that tells it apart from its source's others),
+ * filtered by repository ?2, culprit PR ?3, and found in [?4, ?5) when given. A red run whose culprit a report found by
+ * `check` or an unreported revert names is the same break, so it counts once, as that fix: found as early as the red
+ * run, which it links, and by `check`. A report found any other way names a culprit but not which of its breaks, so
+ * the red run stays its own. Its query holds {@link REPOSITORY} and {@link CULPRITS} among its CTEs.
  */
 export const FOUND = `
 		SELECT b.repository_id, 'reported' AS source, b.culprit, b.fix, b.incident, b.found, b.reviewer, b.severity,
-			b.replaces, b.at, NULL AS run, b.culprit_record AS record
-		FROM breakages b JOIN repositories r ON r.id = b.repository_id WHERE ${filters("b.culprit = ?3", "b.at")}
+			b.replaces, min(b.at, coalesce(e.at, b.at)) AS at, e.run, b.culprit_record AS record, b.key
+		FROM breakages b JOIN repositories r ON r.id = b.repository_id
+		LEFT JOIN (${FIRST_RED}) e ON e.repository_id = b.repository_id AND e.culprit = b.culprit AND b.found = 'check'
+		WHERE ${filters("b.culprit = ?3", "min(b.at, coalesce(e.at, b.at))")}
 		UNION ALL
-		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, NULL, NULL, NULL, NULL, v.merged_at, NULL, NULL
-		FROM (${REVERTS}) v JOIN repositories r ON r.id = v.repository_id WHERE ${filters("v.culprit = ?3", "v.merged_at")}
-			AND NOT ${REPORTED_REVERT}
+		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, CASE WHEN e.run IS NOT NULL THEN 'check' END, NULL, NULL, NULL,
+			min(v.merged_at, coalesce(e.at, v.merged_at)), e.run, NULL, '#' || v.fix || ' #' || v.culprit
+		FROM (${REVERTS}) v JOIN repositories r ON r.id = v.repository_id
+		LEFT JOIN (${FIRST_RED}) e ON e.repository_id = v.repository_id AND e.culprit = v.culprit
+		WHERE ${filters("v.culprit = ?3", "min(v.merged_at, coalesce(e.at, v.merged_at))")} AND NOT ${REPORTED_REVERT}
 		UNION ALL
-		SELECT u.repository_id, 'red', CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
-			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, NULL, NULL, 'check', NULL, NULL, NULL,
-			u.started_at, u.id, NULL
-		FROM (${RED}) u JOIN repositories r ON r.id = u.repository_id
-		WHERE ${filters("u.adjacent AND u.head_sha IN (SELECT c.merge_sha FROM closed_pulls c WHERE c.repository_id = r.id AND c.number = ?3)", "u.started_at")}`;
+		SELECT u.repository_id, 'red', u.culprit, NULL, NULL, 'check', NULL, NULL, NULL, u.started_at, u.id, NULL,
+			CAST(u.id AS TEXT)
+		FROM red u JOIN repositories r ON r.id = u.repository_id
+		WHERE ${filters("u.culprit = ?3", "u.started_at")}
+			AND NOT EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id = u.repository_id AND b.culprit = u.culprit
+				AND b.found = 'check')
+			AND NOT EXISTS (SELECT 1 FROM reverted v WHERE v.repository_id = u.repository_id AND v.culprit = u.culprit
+				AND NOT ${REPORTED_REVERT})`;
 
 /**
  * Every breakage of what the person can read, newest first: those reported, each merged PR's reverts, and each run on
- * a default branch that starts a break (`RED`), under the PR whose merge it tested.
+ * a default branch that starts a break (`RED`) that no report or revert already counts (as {@link FOUND} folds them),
+ * under the PR whose merge it tested.
  */
 export async function breakages(env: Env, githubId: number, filter: Filter = {}): Promise<Breakage[]> {
 	const repos = await fanout.repositories(env, githubId, Access.read, filter.repository ?? null);
