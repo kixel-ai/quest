@@ -185,7 +185,7 @@ async function keptParts<T>(key: string): Promise<Parts<T>> {
 /**
  * Keeps each part `reads` gave, read from `start`, beside the part kept for each other repository in `list`, unless an
  * overlapping read kept a newer one first. The Cache API has no compare-and-set, so a read that keeps between this one's
- * match and put can lose its part, which costs only an older stand-in. A repository no longer listed is dropped. Once
+ * match and put can lose its part, which costs only an older stand-in. A repository no longer listed is dropped. Only once
  * kept, tells `person`'s open pages when a late part differs from the one `stoodIn` for it, so they read it.
  */
 async function keep<T>(
@@ -211,7 +211,12 @@ async function keep<T>(
 	const body = new Response(JSON.stringify(parts), {
 		headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEPT_AGE / 1000}` },
 	});
-	await caches.default.put(key, body).catch((error) => console.warn(`Cannot keep the parts at ${key}:`, error));
+	try {
+		await caches.default.put(key, body);
+	} catch (error) {
+		console.warn(`Cannot keep the parts at ${key}:`, error);
+		return;
+	}
 	const changed = [...stoodIn].some(([i, stood]) => {
 		const read = settled[i];
 		return read?.status === "fulfilled" && JSON.stringify(read.value.value) !== JSON.stringify(stood);
