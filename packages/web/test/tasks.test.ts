@@ -30,10 +30,14 @@ const KEYS: Record<string, { read: string; write: string }> = {
 	"tasks-private": { read: "TASKS_PRIVATE_READ", write: "TASKS_PRIVATE_WRITE" },
 };
 
-/** A stored object: its body and the `seconds` user metadata it was stored with, if any. */
-type Stored = { body: string; seconds: string | null };
-/** Each bucket's objects, by key. */
-let buckets: Map<string, Map<string, Stored>>;
+/** A stored object version: its body, the `seconds` user metadata it was stored with, if any, and its version id. */
+type Stored = { body: string; seconds: string | null; version: string };
+/** Each bucket's objects, by key, oldest version first. */
+let buckets: Map<string, Map<string, Stored[]>>;
+/** The versions B2 has numbered so far. */
+let versions = 0;
+/** An object stored without the Worker, in one version. */
+const stored = (body: string, seconds: string | null): Stored[] => [{ body, seconds, version: `v${++versions}` }];
 /** Buckets that answer 503 to everything. */
 let down: Set<string>;
 /** Buckets whose connections reset before any answer. */
@@ -60,15 +64,19 @@ async function fakeB2(request: Request): Promise<Response> {
 	if (!allowed.some((id) => credential.startsWith(`${id}/`))) return new Response(null, { status: 403 });
 	if (broken.has(bucket)) throw new TypeError("Network connection lost.");
 	if (down.has(bucket)) return new Response(null, { status: 503 });
-	const objects = buckets.get(bucket) ?? new Map<string, Stored>();
+	const objects = buckets.get(bucket) ?? new Map<string, Stored[]>();
 	buckets.set(bucket, objects);
 	if (request.method === "PUT") {
-		objects.set(key, { body: await request.text(), seconds: request.headers.get("x-amz-meta-seconds") });
+		const object = stored(await request.text(), request.headers.get("x-amz-meta-seconds"));
+		objects.set(key, [...(objects.get(key) ?? []), ...object]);
 		return new Response(null, { status: 200 });
 	}
-	const object = objects.get(key);
+	const asked = url.searchParams.get("versionId");
+	const all = objects.get(key) ?? [];
+	const object = asked === null ? all.at(-1) : all.find((each) => each.version === asked);
 	if (object === undefined) return new Response(null, { status: 404 });
-	const headers = object.seconds === null ? undefined : { "x-amz-meta-seconds": object.seconds };
+	const headers: Record<string, string> = { "x-amz-version-id": object.version };
+	if (object.seconds !== null) headers["x-amz-meta-seconds"] = object.seconds;
 	return new Response(request.method === "HEAD" ? null : object.body, { headers });
 }
 
@@ -136,8 +144,14 @@ async function post(path: string, body: unknown, auth: Auth): Promise<Response> 
 	});
 }
 
-const upload = (auth: Auth, digest: string, result: TaskResult, repository = "moq-dev/open") =>
-	post("upload", { repository, os: "linux", arch: "x86_64", digest, result }, auth);
+/** Each repository's GitHub id and visibility, as its runs see them. */
+const SEEN: Record<string, { repositoryId: number; visibility: string }> = {
+	"moq-dev/open": { repositoryId: PUBLIC_REPO, visibility: "public" },
+	"moq-dev/closed": { repositoryId: PRIVATE_REPO, visibility: "private" },
+};
+
+const upload = (auth: Auth, digest: string, result: TaskResult, repository = "moq-dev/open", seen = SEEN[repository]) =>
+	post("upload", { repository, ...seen, os: "linux", arch: "x86_64", digest, result }, auth);
 
 const lookup = (auth: Auth, units: TaskUnit[], repository = "moq-dev/open") =>
 	post("lookup", { repository, os: "linux", arch: "x86_64", units }, auth);
@@ -301,6 +315,19 @@ describe("writes", () => {
 		expect(requests.length).toBe(before);
 	});
 
+	test("a runner's pass for a repository that since changed visibility or id is not recorded", async () => {
+		const runner = bearer(RUNNER);
+		// Published after its candidate started: the private run's reports never reach the public bucket.
+		const published = { repositoryId: PUBLIC_REPO, visibility: "private" };
+		expect((await upload(runner, DIGEST_A, pass("test", null), "moq-dev/open", published)).status).toBe(409);
+		// Deleted and made anew under the same name.
+		const renamed = { repositoryId: 599, visibility: "public" };
+		expect((await upload(runner, DIGEST_A, pass("test", null), "moq-dev/open", renamed)).status).toBe(409);
+		// An Actions token's own repository, as it saw it.
+		expect((await upload(await job(), DIGEST_A, pass("test", null), "moq-dev/open", published)).status).toBe(409);
+		expect(requests).toEqual([]);
+	});
+
 	test("a private repository's protected main records only to tasks-private", async () => {
 		expect((await upload(await job(PRIVATE_JOB), DIGEST_A, pass("test", "alpha"), "moq-dev/closed")).status).toBe(200);
 		expect(requests).toEqual([`PUT tasks-private/${PRIVATE_REPO}/linux/x86_64/test/alpha/${DIGEST_A}.json`]);
@@ -326,10 +353,9 @@ describe("reads", () => {
 	test("a private repository's lookups read only tasks-private, for its readers alone", async () => {
 		await upload(bearer(RUNNER), DIGEST_A, pass("test", null), "moq-dev/closed");
 		// The same digest in the public bucket under the private repository's id is never read.
-		buckets.get("tasks-public")?.set(`${PRIVATE_REPO}/linux/x86_64/test/-/${DIGEST_B}.json`, {
-			body: JSON.stringify(pass("test", null)),
-			seconds: "42",
-		});
+		buckets
+			.get("tasks-public")
+			?.set(`${PRIVATE_REPO}/linux/x86_64/test/-/${DIGEST_B}.json`, stored(JSON.stringify(pass("test", null)), "42"));
 		requests = [];
 		const units = [
 			{ task: "test", crate: null, digest: DIGEST_A },
@@ -359,10 +385,7 @@ describe("reads", () => {
 		buckets.set(
 			"tasks-private",
 			new Map([
-				[
-					`${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`,
-					{ body: JSON.stringify(pass("test", null)), seconds: "42" },
-				],
+				[`${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`, stored(JSON.stringify(pass("test", null)), "42")],
 			]),
 		);
 		const res = await lookup(bearer(RUNNER), [{ task: "test", crate: null, digest: DIGEST_A }]);
@@ -411,9 +434,18 @@ describe("reads", () => {
 		expect((await upload(bearer(RUNNER), DIGEST_A, pass("test", null))).status).toBe(503);
 	});
 
+	test("a hit's download is the version the lookup answered for, even once replaced", async () => {
+		const units = [{ task: "test", crate: null, digest: DIGEST_A }];
+		expect((await upload(bearer(RUNNER), DIGEST_A, pass("test", null, 30))).status).toBe(200);
+		const answer = await lookup(null, units);
+		expect((await upload(bearer(RUNNER), DIGEST_A, pass("test", null, 12))).status).toBe(200);
+		expect(await passes(answer, units)).toEqual([pass("test", null, 30)]);
+		expect(await passes(await lookup(null, units), units)).toEqual([pass("test", null, 12)]);
+	});
+
 	test("a stored object without its seconds is a miss the next upload replaces", async () => {
 		const key = `${PUBLIC_REPO}/linux/x86_64/test/-/${DIGEST_A}.json`;
-		buckets.set("tasks-public", new Map([[key, { body: "{", seconds: null }]]));
+		buckets.set("tasks-public", new Map([[key, stored("{", null)]]));
 		const units = [{ task: "test", crate: null, digest: DIGEST_A }];
 		expect(await passes(await lookup(null, units), units)).toEqual([null]);
 		expect((await upload(bearer(RUNNER), DIGEST_A, pass("test", null, 7))).status).toBe(200);
@@ -424,6 +456,7 @@ describe("reads", () => {
 test("malformed requests are refused before any storage", async () => {
 	const unit = { task: "test", crate: null, digest: DIGEST_A };
 	const scope = { repository: "moq-dev/open", os: "linux", arch: "x86_64" };
+	const seen = SEEN["moq-dev/open"];
 	const lookups: unknown[] = [
 		"not json",
 		{ ...scope, units: [] },
@@ -434,6 +467,7 @@ test("malformed requests are refused before any storage", async () => {
 		{ ...scope, os: "windows", units: [unit] },
 		{ ...scope, repository: "Moq-dev/open", units: [unit] },
 		{ ...scope, units: [unit], extra: 1 },
+		{ ...scope, units: [{ ...unit, task: "t".repeat(201) }] },
 	];
 	for (const body of lookups) expect((await post("lookup", body, null)).status, JSON.stringify(body)).toBe(400);
 	const runner = bearer(RUNNER);
@@ -449,15 +483,24 @@ test("malformed requests are refused before any storage", async () => {
 		},
 		{ ...pass("test", null), seconds: -1 },
 		{ ...pass("test", null), outcome: "failed" },
+		pass("t".repeat(201), null),
+		pass("test", "crate/../x"),
 	];
 	for (const result of results)
-		expect((await post("upload", { ...scope, digest: DIGEST_A, result }, runner)).status, JSON.stringify(result)).toBe(
-			400,
-		);
+		expect(
+			(await post("upload", { ...scope, ...seen, digest: DIGEST_A, result }, runner)).status,
+			JSON.stringify(result),
+		).toBe(400);
+	// The repository's id and visibility as the run saw them are required.
+	for (const sent of [{ visibility: "public" }, { repositoryId: PUBLIC_REPO }, { ...seen, repositoryId: "600" }]) {
+		const res = await post("upload", { ...scope, ...sent, digest: DIGEST_A, result: pass("test", null) }, runner);
+		expect(res.status, JSON.stringify(sent)).toBe(400);
+	}
 	const huge = await post(
 		"upload",
 		{
 			...scope,
+			...seen,
 			digest: DIGEST_A,
 			result: { ...pass("test", null), reports: [{ name: "junit.xml", base64: "A".repeat(17 * 1024 * 1024) }] },
 		},

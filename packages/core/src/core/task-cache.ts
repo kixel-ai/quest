@@ -21,8 +21,15 @@ export const TASK_LOOKUP_LIMIT = 256;
 /** The largest upload body, in bytes: a pass and its reports in base64. A producer skips uploading a larger pass. */
 export const TASK_UPLOAD_LIMIT = 16 * 1024 * 1024;
 
-/** The longest task or crate name the cache keys a pass by, which `quest.toml` holds task names to as well. */
-export const TASK_NAME_LIMIT = 200;
+/** A repository's visibility, which says which bucket holds its passes. */
+export const TASK_VISIBILITIES = ["public", "private"] as const;
+export type TaskVisibility = (typeof TASK_VISIBILITIES)[number];
+
+/**
+ * The longest task or crate name the cache keys a pass by. A producer treats a longer one as uncacheable remotely;
+ * a pass on disk keeps any name `quest.toml` allows.
+ */
+const NAME_LIMIT = 200;
 
 /** A task name, as `quest.toml` allows one. */
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
@@ -76,8 +83,13 @@ export interface TaskLookupAnswer {
 	results: (TaskHit | null)[];
 }
 
-/** `POST /tasks/upload`'s body: one pass of a unit. */
+/**
+ * `POST /tasks/upload`'s body: one pass of a unit, with the repository's GitHub id and visibility as the recording run
+ * saw them, so a pass never lands in another repository's or visibility's bucket after a rename or a publish.
+ */
 export interface TaskUpload extends TaskScope {
+	repositoryId: number;
+	visibility: TaskVisibility;
 	digest: string;
 	result: TaskResult;
 }
@@ -93,8 +105,9 @@ function scope(value: Record<string, unknown>): TaskScope {
 	};
 }
 
+/** A name that is part of a storage key: short, and matching `pattern`, so no key escapes its prefix. */
 const named = (value: unknown, pattern: RegExp, field: string): string =>
-	typeof value === "string" && value.length <= TASK_NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
+	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
 
 const crateOf = (value: unknown, field: string): string | null => (value === null ? null : named(value, CRATE, field));
 
@@ -117,7 +130,7 @@ export function parseTaskLookup(value: unknown): TaskLookup {
 	return { ...scope(value), units };
 }
 
-/** A recorded pass, or an error naming the field it malforms. */
+/** A recorded pass, or an error naming the field it malforms. Its names are checked as keys only on the wire. */
 export function parseTaskResult(value: unknown): TaskResult {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("result is not an object");
@@ -133,8 +146,8 @@ export function parseTaskResult(value: unknown): TaskResult {
 	});
 	if (new Set(reports.map((report) => report.name)).size !== reports.length) fail("a report is named twice");
 	return {
-		task: named(value.task, TASK, "the result's task"),
-		crate: crateOf(value.crate, "the result's crate"),
+		task: wire.text(value.task, "the result's task"),
+		crate: wire.maybe(value.crate, "the result's crate"),
 		seconds,
 		reports,
 	};
@@ -144,11 +157,16 @@ export function parseTaskResult(value: unknown): TaskResult {
 export function parseTaskUpload(value: unknown): TaskUpload {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "os", "arch", "digest", "result"], "the upload");
+	exact(value, ["repository", "repositoryId", "os", "arch", "visibility", "digest", "result"], "the upload");
+	const result = parseTaskResult(value.result);
+	named(result.task, TASK, "the result's task");
+	crateOf(result.crate, "the result's crate");
 	return {
 		...scope(value),
+		repositoryId: wire.pull(value.repositoryId, "repositoryId"),
+		visibility: wire.oneOf(value.visibility, TASK_VISIBILITIES, "visibility"),
 		digest: named(value.digest, DIGEST, "digest"),
-		result: parseTaskResult(value.result),
+		result,
 	};
 }
 

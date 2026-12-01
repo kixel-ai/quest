@@ -24,6 +24,7 @@ import {
 	type TaskLookup,
 	type TaskScope,
 	type TaskUnit,
+	type TaskVisibility,
 } from "@kixel-ai/quest-core/core";
 import type { AwsClient } from "aws4fetch";
 import { Access, holds } from "./access";
@@ -32,10 +33,8 @@ import { amzDate, client, discard, ENDPOINT, each } from "./b2";
 import * as oidc from "./oidc";
 import * as records from "./records";
 
-/** Which of the two buckets a repository's passes live in. */
-type Visibility = "public" | "private";
-
-const BUCKET: Record<Visibility, string> = { public: "tasks-public", private: "tasks-private" };
+/** The bucket each visibility's passes live in. */
+const BUCKET: Record<TaskVisibility, string> = { public: "tasks-public", private: "tasks-private" };
 
 /** The largest lookup body: `TASK_LOOKUP_LIMIT` units of a few hundred bytes each. */
 export const LOOKUP_LIMIT = 256 * 1024;
@@ -56,21 +55,21 @@ const BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/r
 const EVENTS = new Set(["push", "schedule"]);
 
 /** The read-only key of `visibility`'s bucket. A missing secret is a deploy error, which `secrets.required` catches. */
-function reader(env: Env, visibility: Visibility): AwsClient {
+function reader(env: Env, visibility: TaskVisibility): AwsClient {
 	return visibility === "public"
 		? client(env.TASKS_B2_PUBLIC_READ_KEY_ID, env.TASKS_B2_PUBLIC_READ_KEY)
 		: client(env.TASKS_B2_PRIVATE_READ_KEY_ID, env.TASKS_B2_PRIVATE_READ_KEY);
 }
 
 /** The read+write key of `visibility`'s bucket. */
-function writer(env: Env, visibility: Visibility): AwsClient {
+function writer(env: Env, visibility: TaskVisibility): AwsClient {
 	return visibility === "public"
 		? client(env.TASKS_B2_PUBLIC_WRITE_KEY_ID, env.TASKS_B2_PUBLIC_WRITE_KEY)
 		: client(env.TASKS_B2_PRIVATE_WRITE_KEY_ID, env.TASKS_B2_PRIVATE_WRITE_KEY);
 }
 
 /** Where one unit's pass lives in its repository's bucket. Every part matches a pattern core checks, so none escapes. */
-const objectUrl = (visibility: Visibility, repository: number, scope: TaskScope, unit: TaskUnit) =>
+const objectUrl = (visibility: TaskVisibility, repository: number, scope: TaskScope, unit: TaskUnit) =>
 	`${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${unit.crate ?? "-"}/${unit.digest}.json`;
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -122,7 +121,7 @@ async function caller(env: Env, authorization: string | undefined, now: number):
 /** A repository the App is installed on under an allowed account. */
 interface Repo {
 	id: number;
-	visibility: Visibility;
+	visibility: TaskVisibility;
 }
 
 const INSTALLED = `FROM repositories r JOIN installations i ON i.id = r.installation_id
@@ -211,13 +210,13 @@ function body<T>(text: string, parse: (value: unknown) => T): T | Response {
 class Unavailable extends Error {}
 
 /** A B2 answer other than the ones each call expects: a refused key is a deploy error, else B2 is unavailable. */
-function failed(visibility: Visibility, status: number, what: string): Error {
+function failed(visibility: TaskVisibility, status: number, what: string): Error {
 	const message = `${BUCKET[visibility]} answered ${status} to ${what}`;
 	return status === 429 || status >= 500 ? new Unavailable(message) : new Error(message);
 }
 
 /** `b2`'s answer to `init` at `url`; a request B2 never answered, such as over a reset connection, is an outage. */
-async function send(visibility: Visibility, b2: AwsClient, url: string, init: RequestInit): Promise<Response> {
+async function send(visibility: TaskVisibility, b2: AwsClient, url: string, init: RequestInit): Promise<Response> {
 	try {
 		return await b2.fetch(url, init);
 	} catch (err) {
@@ -266,7 +265,12 @@ export async function lookup(
 				console.error("task cache object without its seconds", url);
 				return null;
 			}
+			// Pinned to the version this answered for, so the pass a later upload replaces it with never pairs with these
+			// seconds. B2 versions every object.
+			const version = res.headers.get("x-amz-version-id");
+			if (version === null) throw new Error(`${BUCKET[found.visibility]} named no version for ${url}`);
 			const signed = new URL(url);
+			signed.searchParams.set("versionId", version);
 			signed.searchParams.set("X-Amz-Expires", String(DOWNLOAD_AGE));
 			return { seconds, url: (await b2.sign(signed, { method: "GET", aws: { signQuery: true, datetime } })).url };
 		});
@@ -287,6 +291,14 @@ export async function upload(
 	if (sent instanceof Response) return sent;
 	const found = await admit(env, who, sent.repository, true);
 	if (found instanceof Response) return found;
+	if (found.id !== sent.repositoryId || found.visibility !== sent.visibility) {
+		return json(
+			{
+				error: `${sent.repository} is ${found.visibility} repository ${found.id} now, not the ${sent.visibility} ${sent.repositoryId} this run saw, so its pass is not recorded.`,
+			},
+			409,
+		);
+	}
 	const { result } = sent;
 	const unit = { task: result.task, crate: result.crate, digest: sent.digest };
 	return storage(async () => {

@@ -5,7 +5,6 @@ import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./risk";
-import { TASK_NAME_LIMIT } from "./task-cache";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
@@ -241,7 +240,6 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 function readTask(read: Reader, name: string, table: unknown): ManifestTask | null {
 	const where = `[tasks.${name}]`;
 	if (!NAME.test(name)) read.problem(where, "a task name holds only letters, digits, `_`, and `-`");
-	if (name.length > TASK_NAME_LIMIT) read.problem(where, `a task name is at most ${TASK_NAME_LIMIT} characters`);
 	if (!isTable(table)) {
 		read.problem(where, "expected a table");
 		return null;
