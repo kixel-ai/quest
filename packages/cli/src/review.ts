@@ -663,8 +663,8 @@ export interface ReviewDependencies {
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
-	/** Whether a PR is still open; without it, as in a build that posts nothing, a saved run waits. */
-	open?: (pull: PostedOn) => Promise<boolean>;
+	/** A PR's base branch while it is open, else null; without it, as in a build that posts nothing, a saved run waits. */
+	open?: (pull: PostedOn) => Promise<string | null>;
 	/**
 	 * Sends the run a temporary refusal left saved on `branch` to the PR it was meant for, now into `base`, returning that PR's URL and
 	 * any status it could not set, why it is not stored yet, or why Kixel Quest refused it for good; without it, as in a
@@ -686,6 +686,8 @@ export interface Unsent {
 	upload: ReviewUpload;
 	/** The id of the failing status the run set on its head before its post, absent where it set none. */
 	failure?: number;
+	/** Why the run's status was not set before its post, which its resend reports as the run would have. */
+	status?: { skipped: string } | { refused: string };
 }
 
 /** Where a saved run went once sent: its PR's URL, and why its passing head's status was not set, if it was not. */
@@ -3757,15 +3759,22 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
-		// Looked up on another base, the PR it was meant for may still be open there, so it waits for a run on that base.
-		if (
-			pull === undefined &&
-			unsent.baseRef !== baseRef &&
-			(deps.open === undefined || (await deps.open(unsent.pull)))
-		)
-			throw new Error(
-				`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${unsent.baseRef}, so no reviewer ran; review it again with --base ${unsent.baseRef}`,
-			);
+		// With no PR on this base, the one the run was meant for may still be open on another, as on the run's own base
+		// reviewed from elsewhere, or a base it was retargeted to, so it waits for a run there.
+		if (pull === undefined) {
+			const live =
+				deps.open === undefined
+					? unsent.baseRef !== baseRef
+						? unsent.baseRef
+						: null
+					: await deps
+							.open(unsent.pull)
+							.then((base) => (base === null ? null : `${parseBase(root, baseRef).remote}/${base}`));
+			if (live !== null && live !== baseRef)
+				throw new Error(
+					`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${live}, so no reviewer ran; review it again with --base ${live}`,
+				);
+		}
 		if (pull === undefined || !samePull(pull, unsent.pull)) dropped();
 		else {
 			const sent = await deps.resend(root, baseRef, branch, unsent);
@@ -3781,12 +3790,15 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			}
 			// Its rounds are posted now, so this run's round settles their findings on the PR.
 			const run = unsent.upload.runs[0]!;
+			const ofRun = (session: Session) =>
+				run.rounds.some((round) => round.session === session.session && round.round === session.last.round);
+			// A contributor's PR body its rounds did not read, edited since, needs a round that reads it.
+			const body = contributor === null ? null : digest(contributor.body);
+			const sameBody = rest.sessions.filter(ofRun).every((session) => session.given.body === body);
 			saved = {
 				...rest,
 				sessions: rest.sessions.map((session) =>
-					run.rounds.some((round) => round.session === session.session && round.round === session.last.round)
-						? { ...session, posted: unsent.pull }
-						: session,
+					ofRun(session) ? { ...session, posted: unsent.pull } : session,
 				),
 			};
 			save(statePath, saved);
@@ -3802,6 +3814,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			} catch {}
 			if (
 				sameDiff &&
+				sameBody &&
 				options.accept === undefined &&
 				options.responses === undefined &&
 				!options.fresh &&

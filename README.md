@@ -2358,9 +2358,11 @@ head, base, and merge base are the saved run's, and no `--responses`, `--new`,
 `--exclude-model` asks for more, that send is the whole run: it prints
 the saved report with a `resent round <n> of this head, ...` line per round and
 `record <url>`, setting the status to success once stored when it passed.
-Otherwise the run reviews the current diff after it. A run on another base
-whose branch has no open PR there fails, naming the saved run's `--base`,
-while that run's PR is still open. A branch whose open PR is now another drops
+Otherwise the run reviews the current diff after it, as it does when a
+contributor's PR body changed since the saved run read it. A run whose branch
+has no open PR on its base fails, naming the `--base` the saved run's PR is
+open on, while it is still open on another. A status GitHub refused or
+skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops
 the saved run, keeping its outcomes, and so does a refusal other than a
 temporary one, a server error, or a 401. Before each send, a run or saved run
 that set a failing status checks it is still the newest `quest review` status

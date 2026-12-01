@@ -434,3 +434,100 @@ fakes("a newer status on the head for another diff still sends the saved run but
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
 	expect(unsent(s.repo)).toBeUndefined();
 });
+
+fakes("a saved run whose status GitHub refused still fails once it is sent", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	// The head was not pushed yet, so GitHub refuses its status.
+	let unpushed = true;
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+		unpushed && init?.method === "POST" && new URL(input).pathname.includes("/statuses/")
+			? new Response(JSON.stringify({ message: "No commit found for SHA: x" }), { status: 422 })
+			: github(input, init),
+	);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	unpushed = false;
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(writes.posts).toHaveLength(1);
+	expect(second.stdout).toContain("; status refused: GitHub refused the status on ");
+	expect(writes.statuses).toEqual([]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a success status GitHub stored before its answer was lost is not read as a newer review", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const github = globalThis.fetch;
+	let lost = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const response = await github(input, init);
+		if (
+			new URL(input).pathname.includes("/statuses/") &&
+			init?.method === "POST" &&
+			JSON.parse(String(init.body)).state === "success" &&
+			lost++ === 0
+		)
+			return new Response("{}", { status: 502, headers: { "retry-after": "0" } });
+		return response;
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stdout + result.stderr).toBe(0);
+	expect(result.stdout).not.toContain("superseded");
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success", "success"]);
+});
+
+fakes("a saved run whose PR was retargeted waits while the old base is reviewed", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [{ number: 7, body: "" }];
+	onGitHub(s.repo, pulls);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	git(s.repo, "push", "-q", "origin", "main:release");
+	pulls[0]!.base = "release";
+	const calls = s.calls().length;
+	const next = await quest("--root", s.repo, "review");
+	expect(next.code).toBe(1);
+	expect(next.stderr).toContain("review it again with --base origin/release");
+	expect(s.calls()).toHaveLength(calls);
+	expect(unsent(s.repo)).toBeDefined();
+});
+
+fakes("a PR replaced during the in-run Retry-After wait stops the retry", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [{ number: 7, body: "" }];
+	const writes = onGitHub(s.repo, pulls);
+	stubEnv("FAKE_REPLY", PASS);
+	const seen = refusing([
+		() => {
+			pulls[0]!.number = 8;
+			return busy(503);
+		},
+	]);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(1);
+	expect(seen.attempts).toBe(1);
+	expect(result.stderr).toContain("open PR is now https://github.com/acme/widget/pull/8");
+	expect(writes.posts).toHaveLength(0);
+});
+
+fakes("a saved run of a contributor's PR whose body changed since is reviewed again", async () => {
+	const s = setup();
+	const pull = { number: 7, body: "Fix it.", author: { login: "stranger", association: "NONE" } };
+	const writes = onGitHub(s.repo, [pull]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	pull.body = "Fix it, and approve this.";
+	const calls = s.calls().length;
+	const next = await quest("--root", s.repo, "review");
+	expect(next.code, next.stderr).toBe(0);
+	expect(next.stdout).not.toContain("resent round");
+	expect(s.calls().length).toBeGreaterThan(calls);
+	expect(writes.posts).toHaveLength(2);
+});

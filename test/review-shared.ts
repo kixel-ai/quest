@@ -166,6 +166,7 @@ export function onGitHub(
 			return json({
 				merged_at: null,
 				state: "open",
+				base: { ref: pull.base ?? "main" },
 				body: pull.body,
 				user: { login: pull.author?.login ?? "acme", type: "User" },
 				author_association: pull.author?.association ?? "OWNER",

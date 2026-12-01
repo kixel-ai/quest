@@ -110,7 +110,7 @@ import {
 	pullBody,
 	pullContributor,
 	pullMerged,
-	pullOpen,
+	pullBase,
 	pullModels,
 	pullOn,
 	recordRounds,
@@ -2229,8 +2229,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
 				"if it still is not stored, the branch keeps the run, which prints `record queued: <why>` and exits 1, and the next run on the branch sends it to the PR it was meant for before any classifier or reviewer runs. " +
 				"When the head, base, and merge base are the saved run's and no --responses, --new, --override, --accept, --size, --harness, --model, --effort, or --exclude-model asks for more, that send is the whole run, printing its saved report with a " +
-				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. " +
-				"A run on another base whose branch has no open PR there fails, naming the saved run's --base, while that run's PR is open. A branch whose open PR is now another drops the saved run, keeping its outcomes, and so does a refusal other than a temporary one, a server error, or a 401. " +
+				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it, as it does when a contributor's PR body changed since the saved run read it. " +
+				"A run whose branch has no open PR on its base fails, naming the --base the saved run's PR is open on, while it is still open on another. A status GitHub refused or skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops the saved run, keeping its outcomes, and so does a refusal other than a temporary one, a server error, or a 401. " +
 				"Before each send, a run or saved run that set a failing status checks it is still the newest quest review status of its diff (matched by its target URL) and never overturns a newer one: " +
 				"one found before a send fails it unsent, keeping its outcomes. A passing run sets success once stored only while its failing status is still the newest quest review status on the head for any diff, checking again before GitHub is asked again after a rate limit; " +
 				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
@@ -2379,7 +2379,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						...(!own && {
 							resend: (dir: string, base: string, branch: string, unsent: Unsent) =>
 								resendRun(dir, base, branch, unsent, { ...forgeDependencies(), ...github }),
-							open: (pull: PostedOn) => pullOpen(pull, github),
+							open: (pull: PostedOn) => pullBase(pull, github),
 						}),
 					},
 				);

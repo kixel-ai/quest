@@ -243,6 +243,9 @@ export type Recorded =
 /** Why `quest review` set no status on the head it recorded. */
 type Unattested = { skipped: string } | { refused: string };
 
+/** A `quest review` commit status as GitHub lists it. */
+type ReviewStatus = { id: number; state: string; description: string | null; target_url: string | null };
+
 /** Why a passing run stored on Kixel Quest set no success: a newer `quest review` status on its head governs it. */
 type Superseded = { superseded: string };
 
@@ -288,8 +291,8 @@ async function openPull(
 			}): Promise<Unattested | { id: number }>;
 			/** The id of the newest `quest review` status on `head` for its diff from the merge base `from`; null when it has none. */
 			newest(head: string, from: string): Promise<number | null>;
-			/** The id of the newest `quest review` status on `head` for any diff, which the one context shows; null when it has none. */
-			latest(head: string): Promise<number | null>;
+			/** The newest `quest review` status on `head` for any diff, which the one context shows; null when it has none. */
+			latest(head: string): Promise<ReviewStatus | null>;
 	  }
 	| { skipped: string }
 > {
@@ -344,7 +347,7 @@ async function openPull(
 		const response = await github.client.request(
 			`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`,
 		);
-		const statuses = (await response.json()) as { id: number; context: string; target_url: string | null }[];
+		const statuses = (await response.json()) as (ReviewStatus & { context: string })[];
 		return statuses.filter((each) => each.context === REVIEW_CONTEXT);
 	};
 	return {
@@ -402,7 +405,7 @@ async function openPull(
 			const target = reviewTarget(repository, from, sha);
 			return (await reviewStatuses(sha)).find((each) => each.target_url === target)?.id ?? null;
 		},
-		latest: async (sha) => (await reviewStatuses(sha))[0]?.id ?? null,
+		latest: async (sha) => (await reviewStatuses(sha))[0] ?? null,
 	};
 }
 
@@ -416,11 +419,15 @@ export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promi
 	return typeof object(await response.json()).merged_at === "string";
 }
 
-/** Whether `pull`, as Kixel Quest names it, is still open, read from the PR itself on the person's token; it throws where GitHub cannot say. */
-export async function pullOpen(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
+/**
+ * The base branch of `pull`, as Kixel Quest names it, while it is open, else null, read from the PR itself on the
+ * person's token; it throws where GitHub cannot say.
+ */
+export async function pullBase(pull: PostedOn, deps: ClaimDependencies): Promise<string | null> {
 	const [owner, repo] = pull.repository.split("/");
 	const response = await new GitHub(deps.github()).request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
-	return object(await response.json()).state === "open";
+	const body = object(await response.json());
+	return body.state === "open" ? String(object(body.base).ref) : null;
 }
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
@@ -611,8 +618,14 @@ export async function recordRounds(
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
-	// Another checkout's review of the diff during a Retry-After wait governs it, so this run's post would overturn it.
-	const superseded = async () => ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
+	// Another checkout's review of the diff during a Retry-After wait governs it, so this run's post would overturn it,
+	// and a PR that replaced this one during it needs its own.
+	let waited = false;
+	const superseded = async () => {
+		const moved = waited ? await replaced(root, reviewed.base.ref, reviewed.branch, pull, deps) : null;
+		waited = true;
+		return moved ?? ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
+	};
 	const sending = await sendReviews(url, token, deps, upload, superseded);
 	if (sending !== null && "superseded" in sending) throw new Error(`${sending.superseded}, so the run is not sent`);
 	if (sending !== null) {
@@ -620,7 +633,13 @@ export async function recordRounds(
 		// An acceptance is attested only once posted, so one Kixel Quest has not stored yet has not happened.
 		if (reviewed.queue === undefined) throw new Error(queued);
 		reviewed.queue(
-			{ pull: at, baseRef: reviewed.base.ref, mergeBase, upload, ...("id" in failed && { failure: failed.id }) },
+			{
+				pull: at,
+				baseRef: reviewed.base.ref,
+				mergeBase,
+				upload,
+				...("id" in failed ? { failure: failed.id } : { status: failed }),
+			},
 			left,
 		);
 		return { ...on, queued, ...(status !== null && { status }) };
@@ -666,8 +685,12 @@ export async function resendRun(
 	// Another review of the diff since, as from another checkout, governs it now. Kixel Quest orders runs as they arrive,
 	// so a late post would overturn it there too, and is never sent.
 	const { failure } = unsent;
-	const superseded = () =>
-		failure === undefined ? Promise.resolve(null) : newerReview(pull, run.head, unsent.mergeBase, failure);
+	let waited = false;
+	const superseded = async () => {
+		const moved = waited ? await replaced(root, baseRef, branch, pull, deps) : null;
+		waited = true;
+		return moved ?? (failure === undefined ? null : newerReview(pull, run.head, unsent.mergeBase, failure));
+	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
 		sent = await sendReviews(url, token, deps, unsent.upload, superseded);
@@ -678,7 +701,8 @@ export async function resendRun(
 		throw error;
 	}
 	if (sent !== null) return "queued" in sent ? sent : { refused: `${sent.superseded}, so the run is not sent` };
-	// A status the token could not set before would fail the same way again.
+	// A status the token could not set before would fail the same way again, so it is reported as it was.
+	if (unsent.status !== undefined) return { url: pull.url, status: unsent.status };
 	if (run.outcome === "findings open" || failure === undefined) return { url: pull.url };
 	const status = await attestPass(pull, {
 		head: run.head,
@@ -690,6 +714,19 @@ export async function resendRun(
 		),
 	});
 	return status === null ? { url: pull.url } : { url: pull.url, status };
+}
+
+/** Why `branch`'s open PR into `baseRef` is no longer `pull`, as after a Retry-After wait; null while it still is. */
+async function replaced(
+	root: string,
+	baseRef: string,
+	branch: string,
+	pull: { url: string; repository: string; number: number },
+	deps: ClaimDependencies,
+): Promise<string | null> {
+	const now = await openPull(root, baseRef, branch, deps);
+	if (!("skipped" in now) && now.repository === pull.repository && now.number === pull.number) return null;
+	return `${branch}'s open PR is now ${"skipped" in now ? "none" : now.url}, not ${pull.url}`;
 }
 
 /** A newer `quest review` status found while setting a pass, which stops the write; only {@link attestPass} catches it. */
@@ -704,12 +741,19 @@ class NewerStatus extends Error {}
  * Returns why no success was set, or null once it is. Never throws for a newer status, as the post is already stored.
  */
 async function attestPass(
-	pull: Pick<Extract<Awaited<ReturnType<typeof openPull>>, { url: string }>, "attest" | "latest">,
+	pull: Pick<Extract<Awaited<ReturnType<typeof openPull>>, { url: string }>, "attest" | "latest" | "repository">,
 	{ head, from, failure, description }: { head: string; from: string; failure: number; description: string },
 ): Promise<Unattested | Superseded | null> {
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const target = reviewTarget({ owner, repo }, from, head);
 	const check = async () => {
-		if ((await pull.latest(head)) !== failure)
-			throw new NewerStatus(`a newer quest review status on ${head} than the one this run set governs it`);
+		const newest = await pull.latest(head);
+		// GitHub may have stored this very write before its answer was lost, which a retry sets again unchanged.
+		const own =
+			newest !== null &&
+			(newest.id === failure ||
+				(newest.state === "success" && newest.description === description && newest.target_url === target));
+		if (!own) throw new NewerStatus(`a newer quest review status on ${head} than the one this run set governs it`);
 	};
 	try {
 		await check();
