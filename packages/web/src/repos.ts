@@ -48,9 +48,9 @@ export class Installation extends DurableObject<Env> {
 		return this.#gate.admit(ask);
 	}
 
-	/** Settles a request `admit` let through. */
-	settle(ticket: spend.Ticket, report: spend.Report): void {
-		this.#gate.settle(ticket, report);
+	/** Settles a request `admit` let through, as `spend.Gate.settle`. */
+	settle(ticket: spend.Ticket, report: spend.Report): spend.Placed[] {
+		return this.#gate.settle(ticket, report);
 	}
 
 	/** Each person's points of this installation's limits this hour and over the last day. */

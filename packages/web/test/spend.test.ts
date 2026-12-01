@@ -104,8 +104,20 @@ beforeEach(async () => {
 			sql.exec("DELETE FROM gate_windows");
 			sql.exec("DELETE FROM gate_spend");
 			sql.exec("DELETE FROM gate_tickets");
+			sql.exec("DELETE FROM gate_used");
+			sql.exec("DELETE FROM gate_unplaced");
 		});
 });
+
+/** Each caller's requests in each of `installation`'s windows, as `github_spend` holds them. */
+const spentBy = async (installation: number) =>
+	(
+		await env.DB.prepare(
+			"SELECT reset, caller, requests FROM github_spend WHERE installation_id = ? ORDER BY reset, caller",
+		)
+			.bind(installation)
+			.all()
+	).results;
 
 const byAccount = async () => Object.fromEntries((await spend.spent(env, Date.now())).map((s) => [s.account, s]));
 
@@ -385,14 +397,9 @@ test("a response naming no limit, as GitHub's error pages, is charged to its cal
 			await client(INSTALLATION).get("/repos/kixel-ai/a/pulls/2");
 		}),
 	);
-	const spent = await env.DB.prepare(
-		"SELECT reset, requests FROM github_spend WHERE installation_id = ? ORDER BY reset",
-	)
-		.bind(INSTALLATION)
-		.all();
-	expect(spent.results).toEqual([
-		{ reset: first, requests: 2 },
-		{ reset: first + 3600, requests: 1 },
+	expect(await spentBy(INSTALLATION)).toEqual([
+		{ reset: first, caller: "webhook", requests: 2 },
+		{ reset: first + 3600, caller: "webhook", requests: 1 },
 	]);
 	// The pass's own route counts have it too.
 	const routes = await runInDurableObject(object, (_, state) =>
@@ -401,16 +408,65 @@ test("a response naming no limit, as GitHub's error pages, is charged to its cal
 			.toArray(),
 	);
 	expect(routes).toEqual([{ reset: first, route: expect.stringContaining("/actions/runs/:x"), requests: 1 }]);
+});
 
-	// An installation no response has reported a window for yet counts it in the first its scope then learns of.
+test("a request naming no limit that its scope cannot place waits for a later scope to report its window", async () => {
+	// The first request after a reset fails bare, before any response reports the new window.
 	github.bare = "/actions/runs/";
-	github.bareAt = null;
-	await spend.charged(env, "runs", async () => {
-		await expect(client(OTHER).get("/repos/moq-dev/b/actions/runs/1")).rejects.toThrow("502");
-		github.bare = null;
-		await client(OTHER).get("/repos/moq-dev/b/pulls/1");
+	await spend.charged(env, "runs", () =>
+		expect(client(OTHER).get("/repos/moq-dev/b/actions/runs/1")).rejects.toThrow("502"),
+	);
+	github.bare = null;
+	expect(await spentBy(OTHER)).toEqual([]);
+	// Another caller reports the window it was sent in, which resets well within the hour after it was sent.
+	await spend.charged(env, "webhook", () => client(OTHER).get("/repos/moq-dev/b/pulls/1"));
+	expect(await spentBy(OTHER)).toEqual([
+		{ reset: github.reset, caller: "runs", requests: 1 },
+		{ reset: github.reset, caller: "webhook", requests: 1 },
+	]);
+	expect((await byAccount())["moq-dev"]).toMatchObject({ outside: 0 });
+	const routes = await env.DB.prepare("SELECT caller, route, requests FROM github_routes WHERE installation_id = ?")
+		.bind(OTHER)
+		.all();
+	expect(routes.results).toContainEqual({
+		caller: "runs",
+		route: "GET /repos/:owner/:repo/actions/runs/:x",
+		requests: 1,
 	});
-	expect((await byAccount())["moq-dev"]).toMatchObject({ callers: [{ caller: "runs", requests: 2 }], outside: 0 });
+});
+
+test("a request naming no limit is placed only once its window is sure, and dropped once it never can be", async () => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const now = Date.now();
+	const bare = async () => {
+		github.bare = "/actions/runs/";
+		await spend.charged(env, "runs", () =>
+			expect(client(INSTALLATION).get("/repos/kixel-ai/a/actions/runs/1")).rejects.toThrow("502"),
+		);
+		github.bare = null;
+	};
+	// Sent with no window reported, and the next report resets an hour and a second on: a window no response reported
+	// may have held it, ending a second after it was sent, so it is not counted in the next.
+	await bare();
+	github.reset = Math.floor(now / 1000) + 3601;
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/1"));
+	expect(await spentBy(INSTALLATION)).toEqual([{ reset: github.reset, caller: "webhook", requests: 1 }]);
+	// Once every window that could have held it has been reported, it is dropped.
+	vi.setSystemTime(now + 2 * HOUR);
+	github.reset = Math.floor(Date.now() / 1000) + 3600;
+	github.used.set(INSTALLATION, 0);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/2"));
+	expect(warn).toHaveBeenCalledWith(expect.stringContaining("has no sure window"));
+	expect(await inGate(INSTALLATION, (sql) => sql.exec("SELECT * FROM gate_unplaced").toArray())).toEqual([]);
+
+	// Sent just after the window before resets, it is sure to be in the next one, however far its reset jitters.
+	const before = github.reset;
+	vi.setSystemTime(before * 1000 + 1000);
+	await bare();
+	github.reset = before + 3601 + 60;
+	github.used.set(INSTALLATION, 0);
+	await spend.charged(env, "webhook", () => client(INSTALLATION).get("/repos/kixel-ai/a/pulls/3"));
+	expect(await spentBy(INSTALLATION)).toContainEqual({ reset: github.reset, caller: "runs", requests: 1 });
 });
 
 test("empty windows that move with the clock never join two hours into one", async () => {
