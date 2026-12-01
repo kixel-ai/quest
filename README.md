@@ -152,7 +152,8 @@ your checkout, so a stale checkout cannot offer a finished or deleted quest.
 It then drops quests someone already holds: the quest's branch on the
 upstream repository, or an open PR from that branch in any repository, forks
 included. A branch whose tip is the head of a merged PR holds nothing, since
-its work landed; a closed, unmerged PR's branch still holds its quest. It
+its work landed, as is one Kixel Quest's queue closed after landing it (see
+`quest start`); any other closed, unmerged PR's branch still holds its quest. It
 lists each one it skips on stderr with its PR and how long ago that PR was
 last active, so you can decide whether a stale claim should be taken over.
 Claims by PR authors who cannot push to the upstream come last, grouped under
@@ -359,8 +360,12 @@ keeps the claim and the later one is closed. A branch left at a merged PR's
 head is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
-whether it is a merged PR's head, and leaves it in place. Off GitHub, it pushes
-the branch without a PR.
+whether it is a merged PR's head, and leaves it in place. A PR counts as merged
+when GitHub marks it so, or when Kixel Quest's queue closed it with its landing
+comment, at the head the queue tested or the commit that landed, with that
+commit on its base; `quest review` and `quest advise` read a saved review's PR
+the same way. A landing by the retiring host `quest land` daemon, which comments
+under a person's token, does not count. Off GitHub, it pushes the branch without a PR.
 
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit. Once work is on the branch, hand
