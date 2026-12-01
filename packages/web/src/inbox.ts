@@ -89,11 +89,13 @@ export function optionsOf(wait: Wait): Option[] {
 const GENERIC = JSON.stringify([{ label: "Take the recommendation", recommended: true }]);
 
 /**
- * What a stored prompt offers: nothing for a row the index wrote before choice lists and has not rewritten, so neither
- * its card nor taking every recommendation offers a choice its item never listed. Its stored kind stays, which the
- * Worker one deploy back and an answer's kind check still read.
+ * What a stored prompt offers: an action today's {@link ACTION_OPTIONS}, whatever labels its row was stored with, and
+ * nothing for a row the index wrote before choice lists and has not rewritten, so neither its card nor taking every
+ * recommendation offers a choice its item never listed. Its stored kind stays, which the Worker one deploy back and an
+ * answer's kind check still read.
  */
 function offered(kind: Kind, options: Option[]): Option[] {
+	if (kind === "action") return ACTION_OPTIONS;
 	return kind === "decision" && JSON.stringify(options) === GENERIC ? [] : options;
 }
 
@@ -131,10 +133,10 @@ export interface Ask {
 	options: Option[];
 }
 
-/** What a stored draft item asks; one stored before kinds reads as its flags say. */
+/** What a stored draft item asks; one stored before kinds reads as its flags say, and an action offers what one does today. */
 function asked(wait: DraftWait): Ask {
 	const kind = wait.kind ?? ((wait.action ?? wait.pc) ? "action" : "prose");
-	return { message: wait.text, kind, options: wait.options ?? (kind === "action" ? ACTION_OPTIONS : []) };
+	return { message: wait.text, kind, options: kind === "action" ? ACTION_OPTIONS : (wait.options ?? []) };
 }
 
 /**

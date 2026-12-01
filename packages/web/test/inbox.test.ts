@@ -382,7 +382,9 @@ test("a decision offers its choices with the recommended one marked, an action h
 
 	const action = await card(await id("reboot fedora"));
 	expect(choices(action)).toEqual(["Done", "Drop"]);
-	expect(action).toContain(">Skip<");
+	// Its Skip defers it, and takes the deck's `s` from Next.
+	expect(action).toMatch(/\/defer" data-key="s"[^>]*>\s*Skip</);
+	expect(await alice.page(`/inbox?item=prompt-${REPO}-${await id("reboot fedora")}`)).not.toContain('data-key="j s"');
 	expect(action).toMatch(/value="Drop"[^>]*data-confirm="Drop this wait\?/);
 	expect(action).not.toContain("Recommended");
 
@@ -399,6 +401,21 @@ test("a decision offers its choices with the recommended one marked, an action h
 	const reboot = await id("reboot fedora");
 	expect((await alice.post(`/inbox/${REPO}/${reboot}`, { choice: "Drop", text: "sold it" })).status).toBe(302);
 	expect((await prompts())["reboot fedora"]?.answer).toBe(JSON.stringify({ choice: "Drop", text: "sold it" }));
+});
+
+test("an action stored with older labels offers today's, so Drop still confirms", async () => {
+	await push({ "quest/m1/later.md": `${TREE["quest/m1/later.md"]}- Maintainer (PC): reboot fedora\n` });
+	const prompt = await id("reboot fedora");
+	const old = ["Done / I'll do it now", "Drop the wait"].map((label) => ({
+		label,
+		description: null,
+		recommended: false,
+	}));
+	await index().prepare("UPDATE prompts SET options = ? WHERE id = ?").bind(JSON.stringify(old), prompt).run();
+	const action = await card(prompt);
+	expect(choices(action)).toEqual(["Done", "Drop"]);
+	expect(action).toMatch(/value="Drop"[^>]*data-confirm="Drop this wait\?/);
+	expect((await alice.post(`/inbox/${REPO}/${prompt}`, { choice: "Drop the wait" })).status).toBe(400);
 });
 
 test("a prompt stored with the generic recommendation of before offers no choice until the index rewrites it", async () => {
