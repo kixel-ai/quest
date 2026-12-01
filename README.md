@@ -3035,6 +3035,7 @@ quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh 
 ```
 
 The command records routing for the child session identified by the harness.
+In Claude Code, Quest's PreToolUse hook supplies the child ID to the command.
 Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
 `--arm` and `--cohort`.
 
@@ -3468,6 +3469,9 @@ Claude Code's and Codex's `Stop` hooks queue the session's
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.
+For a standalone `quest records route` call, Claude Code's `PreToolUse` hook
+appends the calling agent's ID as an argument. Bash permission rules can
+match the command's prefix, such as `Bash(quest records route *)`.
 
 The footer check reads a body given by `--body`, a `body=` field, `git commit -m`,
 `--body-file -` with a here-document, or a body file. A file

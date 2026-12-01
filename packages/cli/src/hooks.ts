@@ -7,10 +7,19 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { version } from "./version";
-import { type StopInput, attended, broken, questRoot, runningTasks, usesQuest } from "./rules";
+import {
+	type StopInput,
+	attended,
+	broken,
+	questCommand,
+	questRoot,
+	runningTasks,
+	shellCommands,
+	usesQuest,
+} from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import {
@@ -428,7 +437,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					...(freshPacks.length > 0 ? [contextPacks(freshPacks)] : []),
 					...(freshRules.length > 0 ? [ruleBodies(freshRules)] : []),
 				].join("\n");
-				const updatedInput = deps.codex ? undefined : subagentRoute(value);
+				const updatedInput = deps.codex ? undefined : claudeRoute(value);
 				if (context === "" && updatedInput === undefined) return "";
 				return JSON.stringify({
 					hookSpecificOutput: {
@@ -495,15 +504,23 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 	}
 }
 
-/** Claude Bash inherits its parent's session ID. Set the child's ID only for the brief's routing command. */
-function subagentRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+/** Claude Bash inherits the parent ID. Append the hook's identity to a standalone routing call. */
+function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
 	const input = value.tool_input;
 	const command = input?.command;
-	const agent = value.agent_id;
-	if (value.tool_name !== "Bash" || !agent || typeof command !== "string") return undefined;
-	if (!/^quest[ \t]+records[ \t]+route(?:\s|$)/.test(command.trimStart())) return undefined;
-	const quoted = `'${agent.replaceAll("'", "'\\''")}'`;
-	return { ...input, command: `CLAUDE_CODE_SESSION_ID=${quoted} ${command.trimStart()}` };
+	const session = value.agent_id || value.session_id;
+	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
+	const [argv, other] = shellCommands(command);
+	if (!argv || other || basename(argv[0]!) !== "quest") return undefined;
+	const [group, action] = questCommand(argv.slice(1));
+	if (group !== "records" || action !== "route") return undefined;
+
+	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
+	const updated = `${command.trimEnd()} --claude-session ${quoted}`;
+	const [routed, extra] = shellCommands(updated);
+	// In a comment or nested shell, the new argument would never reach the CLI.
+	if (!routed || extra || routed.length !== argv.length + 2 || routed.at(-1) !== session) return undefined;
+	return { ...input, command: updated };
 }
 
 /** Points to the rules a start hook's context had no room to name. */

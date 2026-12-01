@@ -1895,7 +1895,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"its environment; the record sender reads its routing from this host. Give --arm and --cohort together " +
 				"when the session runs a writer A/B arm. Repeat --passed in rank order, using these reasons: " +
 				PASSED_REASONS.join(", ") +
-				". Use missing when no supported dispatch path can run the entry.",
+				". Use missing when no supported dispatch path can run the entry. In Claude Code, run it as a standalone " +
+				"Bash call with quest setup's PreToolUse hook installed so it receives its own session ID.",
 		)
 		.addOption(
 			new Option("--size <size>", "Size or review level that ranked the entry")
@@ -1910,6 +1911,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "Writer A/B cohort", nonEmpty)
 		.option("--passed <harness/model/effort=reason>", "An entry passed over, with its reason", passedEntry)
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			({
 				size,
@@ -1919,15 +1921,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				arm = null,
 				cohort = null,
 				passed = [],
+				claudeSession,
 			}: Routing["picked"] & {
 				size: Level;
 				arm?: Routing["arm"];
 				cohort?: Routing["cohort"];
 				passed?: Routing["passed"];
+				claudeSession?: string;
 			}) => {
 				const session = envSessions().find((entry) => entry.harness === harness);
 				if (!session) throw new UsageError(`the environment names no ${harness} session`);
-				saveRouting(process.env, session.harness, session.session, {
+				const id = harness === "claude" ? claudeSession : session.session;
+				if (!id)
+					throw new UsageError(
+						"run the routing command as a standalone Bash call with the Quest hook installed",
+					);
+				saveRouting(process.env, harness, id, {
 					size,
 					picked: { harness, model, effort },
 					arm,
@@ -2960,6 +2969,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
 				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. Around each shell call it lets through, ` +
+				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
 				"PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +
 				"Stop and SubagentStop refuse to end the " +

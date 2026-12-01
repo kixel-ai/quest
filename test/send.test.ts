@@ -2013,9 +2013,12 @@ test.each([
 		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
 		try {
 			expect(run(...brief, ...flags).stderr).toContain("the environment names no claude session");
-			stubEnv("CLAUDE_CODE_SESSION_ID", "sub");
-			expect(run(...brief, ...flags)).toEqual({ code: 0, stdout: "", stderr: "" });
-			const invalid = run(...brief, "--arm", "A");
+			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+			const unbound = run(...brief, ...flags);
+			expect(unbound.code).toBe(2);
+			expect(unbound.stderr).toContain("with the Quest hook installed");
+			expect(run(...brief, ...flags, "--claude-session", "sub")).toEqual({ code: 0, stdout: "", stderr: "" });
+			const invalid = run(...brief, "--arm", "A", "--claude-session", "sub");
 			expect(invalid.code).toBe(2);
 			expect(invalid.stderr).toContain("the routing's arm and cohort go together");
 		} finally {
