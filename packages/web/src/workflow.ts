@@ -1,4 +1,4 @@
-import { chunks, RED, REPORTED_REVERT, REVERTS } from "./records";
+import { CULPRITS, chunks, FOUND, REPOSITORY, REVERTS } from "./records";
 import type { LocalReview } from "./review";
 import * as rounds from "./rounds";
 import type { GatedRun, ShellGroup, ToolRequests } from "./schema";
@@ -633,17 +633,12 @@ function exits(shell: ShellGroup[] | null): SessionFacts["calls"] {
 		.sort((a, b) => a.start - b.start);
 }
 
-/** Every escaped bug of the repository. */
+/** Every escaped bug of the repository, as `records.FOUND` counts them. */
 async function escaped(env: Env, repositoryId: number): Promise<Bug[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT 'reported' AS source, b.key, b.culprit, b.found, b.at FROM breakages b WHERE b.repository_id = ?1
-		UNION ALL SELECT 'revert', '#' || v.fix || ' #' || v.culprit, v.culprit, NULL, v.merged_at FROM (${REVERTS}) v
-			WHERE v.repository_id = ?1 AND NOT ${REPORTED_REVERT}
-		UNION ALL SELECT 'red', CAST(u.id AS TEXT), CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
-			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, 'check', u.started_at FROM (${RED}) u
-			WHERE u.repository_id = ?1`,
+		`WITH ${REPOSITORY}, ${CULPRITS}, found AS (${FOUND}) SELECT source, key, culprit, found, at FROM found`,
 	)
-		.bind(repositoryId)
+		.bind(null, null, null, null, null, null, null, null, repositoryId, null, null)
 		.all<Bug>();
 	return results;
 }

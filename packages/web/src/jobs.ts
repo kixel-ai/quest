@@ -1,13 +1,13 @@
 // Why a finished Actions job ended short of passing, from its conclusion and its check run's annotation messages.
 
 /**
- * Annotations GitHub leaves on a job whose runner was stopped or lost under it: SIGTERM (143) or SIGHUP (129). The exit
- * code is matched only in the runner's own wording, so a test's message naming one is no kill.
+ * Annotations GitHub leaves on a job whose runner was stopped or lost under it: SIGTERM (143) or SIGHUP (129). Each is
+ * matched only as the runner's own whole message opens, so a test's message quoting one is no kill.
  */
 const KILLED = [
 	/^Process completed with exit code (143|129)\.$/,
-	/runner has received a shutdown signal/,
-	/lost communication with the server/,
+	/^The runner has received a shutdown signal\./,
+	/^The (self-hosted|hosted) runner: .+ lost communication with the server\./,
 ];
 
 /** The annotation GitHub leaves on a job it cancelled for running past its `timeout-minutes`. */

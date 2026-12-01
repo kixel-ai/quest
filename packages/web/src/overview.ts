@@ -175,7 +175,7 @@ async function pulseOf(
 		// days ago, and ?8 a week ago.
 		db
 			.prepare(
-				`WITH ${REPOSITORY}, found AS (${FOUND})
+				`WITH ${REPOSITORY}, ${CULPRITS}, found AS (${FOUND})
 			SELECT coalesce(sum(at >= ?6), 0) AS day, coalesce(sum(at >= ?7 AND at < ?6), 0) AS day_before,
 				coalesce(sum(at >= ?8), 0) AS week, coalesce(sum(at < ?8), 0) AS week_before
 			FROM found`,

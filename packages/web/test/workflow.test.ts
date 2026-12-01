@@ -428,6 +428,51 @@ test("a fix's and a revert's spend is charged to the PR each redoes, split among
 	expect(await of("#1")).toMatchObject({ "rework/reverts/count/": 0, "rework/spend/usd/": 2 });
 });
 
+test("a red run on a culprit's merge counts once with the fix that reports or reverts it, found when it went red", async () => {
+	behindTheLog();
+	// PR 2 broke main and PR 3 fixed it forward, reporting it; PR 4 broke it again and PR 5 reverted it unreported.
+	for (const n of [1, 2, 3, 4, 5])
+		await closed(n, {
+			merged_at: NOW + n * MIN,
+			closed_at: NOW + n * MIN,
+			reverts: n === 5 ? "[4]" : "[]",
+		});
+	const run = viewsOf(EXAMPLE).prepare(
+		`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
+			runner_ms, jobs, on_default) VALUES (?, ?, 1, 'check', 'push', 'main', ?, ?, ?, 0, ?, 1)`,
+	);
+	const outcomes = ["success", "failure", "success", "failure", "success"];
+	await viewsOf(EXAMPLE).batch(
+		outcomes.map((conclusion, i) =>
+			run.bind(
+				EXAMPLE,
+				10 + i,
+				`m${i + 1}`.padEnd(40, "0"),
+				conclusion,
+				NOW + (i + 1) * MIN + 1,
+				JSON.stringify(conclusion === "success" ? [] : [{ conclusion, failed: true }]),
+			),
+		),
+	);
+	const culprit = { number: 2, merged: at(2), tier: null, size: null, writers: [], reviewers: [] };
+	await upload([], [{ repository: "moq-dev/example", culprit, fix: 3, incident: null, found: "check", at: at(3) }]);
+	await sweep();
+	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.fix, b.found, b.at, b.run])).toEqual([
+		["revert", 4, 5, null, NOW + 4 * MIN + 1, 13],
+		["reported", 2, 3, "check", NOW + 2 * MIN + 1, 11],
+	]);
+	expect(
+		await sql(
+			`SELECT p.subject, p.at FROM workflow_points p JOIN workflow_series s ON s.id = p.series_id
+			WHERE s.repository_id = ? AND s.axis = 'bugs' ORDER BY p.at`,
+			EXAMPLE,
+		),
+	).toEqual([
+		{ subject: "reported pull:2:3", at: NOW + 2 * MIN + 1 },
+		{ subject: "revert #5 #4", at: NOW + 4 * MIN + 1 },
+	]);
+});
+
 test("friction reads whether an iterate or a session it spawned pushed", async () => {
 	await closed(1);
 	const call = (command: string) => ({ calls: [{ command, start: at(1), end: at(2) }], cpu: null, shared: false });

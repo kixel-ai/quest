@@ -1831,6 +1831,14 @@ test("a failed push on the default branch keeps why its jobs failed, and one who
 		{ id: 941, failed: "[0,0,0]" },
 		{ id: 942, failed: "[1]" },
 	]);
+	// A run cancelled with the default branch's next push breaks nothing, but one whose only unfinished job hit its
+	// timeout, which GitHub concludes as cancelled, breaks it.
+	await push(943, "success", [job("test", "success")]);
+	await push(944, "cancelled", [job("test", "cancelled", ["The operation was canceled."])]);
+	expect((await records.breakages(env, ALICE)).map((b) => b.run)).toEqual([942]);
+	const timedOut = ["The job has exceeded the maximum execution time of 1h0m0s", "The operation was canceled."];
+	await push(945, "cancelled", [job("build", "success"), job("test", "cancelled", timedOut)]);
+	expect((await records.breakages(env, ALICE)).map((b) => b.run)).toEqual([945, 942]);
 
 	// After the default branch is renamed, a rerun of 942 whose runner was killed is still on it, as its first attempt
 	// was read, so its annotations are read, and the failed attempt before it stands.
@@ -1849,7 +1857,10 @@ test("a failed push on the default branch keeps why its jobs failed, and one who
 	expect((reruns.at(-1)?.body as { annotations?: unknown } | undefined)?.annotations).toEqual([
 		["Process completed with exit code 143."],
 	]);
-	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.run])).toEqual([["red", null, 942]]);
+	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.run])).toEqual([
+		["red", null, 945],
+		["red", null, 942],
+	]);
 });
 
 test("one command rebuilds every dropped view to the same rows and the same factory page, for an admin only", async () => {

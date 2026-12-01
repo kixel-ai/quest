@@ -100,8 +100,8 @@ interface RunEntry extends raw.Entry {
 	context: { linked: number[]; defaultBranch: string | null };
 	/**
 	 * `logs` holds each job's log, null where GitHub no longer serves it, for an online reviewer's finished run.
-	 * `annotations` holds each job's annotation messages, by job, null for one that did not fail, for a failed push run
-	 * on the default branch, absent from any other run's and from entries logged before they were read.
+	 * `annotations` holds each job's annotation messages, by job, null for one that did not fail, for a failed or
+	 * cancelled push run on the default branch, absent from any other run's and from entries logged before they were read.
 	 */
 	body: { run: RestRun; jobs: RestJob[]; logs?: (string | null)[]; annotations?: (string[] | null)[] };
 }
@@ -921,8 +921,9 @@ async function onDefault({ repo, db, defaultBranch }: Reader, run: RestRun): Pro
 }
 
 /**
- * Each job's annotation messages for a failed push run on the default branch, which say whether its runner was
- * killed, null for a job that did not fail; none for any other run. A job's check run shares its id, and GitHub keeps
+ * Each job's annotation messages for a failed or cancelled push run on the default branch, which say whether its runner
+ * was killed or it timed out, null for a job that did not fail; none for any other run. GitHub concludes a run whose
+ * only unfinished job hit its `timeout-minutes` as cancelled, like the job. A job's check run shares its id, and GitHub keeps
  * at most 50 annotations a job, so one page holds them all.
  */
 async function failureAnnotations(
@@ -931,7 +932,8 @@ async function failureAnnotations(
 	jobs: RestJob[],
 ): Promise<{ annotations?: (string[] | null)[] }> {
 	const { repo, client } = reader;
-	if (run.status !== "completed" || run.conclusion !== "failure" || run.event !== "push") return {};
+	if (run.status !== "completed" || run.event !== "push") return {};
+	if (run.conclusion !== "failure" && run.conclusion !== "cancelled") return {};
 	if (run.head_repository?.id !== repo.id || !(await onDefault(reader, run))) return {};
 	const annotations = await Promise.all(
 		jobs.map(async (job) => {
