@@ -27,6 +27,7 @@ import * as alert from "./alert";
 import * as auth from "./auth";
 import { Cache } from "./cache";
 import * as cards from "./cards";
+import { refused } from "./caused";
 import * as coverage from "./coverage";
 import { fromBase64, randomToken } from "./crypto";
 import * as decisions from "./decisions";
@@ -41,7 +42,7 @@ import * as own from "./own";
 import * as queues from "./queue";
 import * as raw from "./raw";
 import * as reads from "./reads";
-import { type Checked, POSTS, posted } from "./records";
+import { type Checked, derived, indexFix, POSTS, posted } from "./records";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { linked, localReviews } from "./review";
@@ -2569,10 +2570,63 @@ export class Repository extends DurableObject<Env> {
 		for (const { number } of results) {
 			const pull = await client.get<Pull>(`${this.#path(info)}/pulls/${number}`);
 			// Reopened since: its next read records it open, and again when it closes.
-			if (pull.state === "closed") {
-				await closed(this.#db, this.#reader(info, client), pull);
-			}
+			if (pull.state === "closed") await this.#closed(info, client, pull);
 		}
+	}
+
+	/**
+	 * Records `pull`, read closed. The first read of a landing, merged or as the queue's landing of its head, first
+	 * appends its `## Caused by` lines to the posts log as the index's own upload and, once its closed row is read, marks
+	 * that landing in `indexed_fixes`, so a read that fails between appends them again (an idempotent replace under the
+	 * same keys) and derives them rather than never, and a later edit of its description changes none of what it records.
+	 */
+	async #closed(info: Info, client: Api, pull: Pull): Promise<void> {
+		// The queue's landing of a head, which it may have moved to the landed commit since, as for one GitHub leaves
+		// unmerged; the landing indexed before; and, for one merged, whether its closed row was already merged, as a
+		// merged PR never reopens and one merged before the index read bodies is left as it was.
+		const [queued, marked, merged] = await this.#db.batch<{ landing: string }>([
+			this.#db
+				.prepare(
+					`SELECT coalesce(commit_sha, head) AS landing FROM queue_entries WHERE repository_id = ?1 AND number = ?2
+					AND base = ?3 AND state = 'landed' AND ?4 IN (head, commit_sha)`,
+				)
+				.bind(info.id, pull.number, pull.base.ref, pull.head.sha),
+			this.#db
+				.prepare("SELECT landing FROM indexed_fixes WHERE repository_id = ?1 AND number = ?2")
+				.bind(info.id, pull.number),
+			this.#db
+				.prepare(
+					"SELECT '' AS landing FROM closed_pulls WHERE repository_id = ?1 AND number = ?2 AND merged_at IS NOT NULL",
+				)
+				.bind(info.id, pull.number),
+		]);
+		const landing =
+			pull.merged_at !== null ? (pull.merge_commit_sha ?? pull.head.sha) : (queued?.results[0]?.landing ?? null);
+		const known =
+			marked?.results[0]?.landing === landing || (pull.merged_at !== null && (merged?.results.length ?? 0) > 0);
+		const fresh = landing !== null && !known;
+		let appended = false;
+		if (fresh) {
+			const fix = {
+				repository: `${info.owner}/${info.name}`.toLowerCase(),
+				number: pull.number,
+				created: new Date(Date.parse(pull.created_at)).toISOString(),
+				body: pull.body ?? "",
+			};
+			appended = await indexFix(this.env, fix, info.id, Date.now());
+		}
+		await closed(this.#db, this.#reader(info, client), pull);
+		// Marked only once the closed row is read, so a read that fails before appends the lines again and derives them.
+		if (fresh)
+			await this.#db
+				.prepare(
+					`INSERT INTO indexed_fixes (repository_id, number, landing) VALUES (?1, ?2, ?3)
+					ON CONFLICT (repository_id, number) DO UPDATE SET landing = ?3`,
+				)
+				.bind(info.id, pull.number, landing)
+				.run();
+		// Derived now rather than at the next sweep; a failure is owed to the next post or sweep.
+		if (appended) await derived(this.env, [info.id]);
 	}
 
 	/**
@@ -2668,7 +2722,7 @@ export class Repository extends DurableObject<Env> {
 		}
 		// Its closed row is derived before its open row goes, so a read that fails between leaves it with both, never
 		// neither, and the next read finishes.
-		await closed(this.#db, this.#reader(info, client), pull);
+		await this.#closed(info, client, pull);
 		const [gone] = await this.#db.batch([
 			this.#db.prepare("DELETE FROM pulls WHERE repository_id = ? AND number = ?").bind(info.id, number),
 			this.#db.prepare("DELETE FROM card_skips WHERE repository_id = ? AND number = ?").bind(info.id, number),
@@ -2823,10 +2877,11 @@ export class Repository extends DurableObject<Env> {
 				`INSERT INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, quest, draft, held,
 				handed_back, waits, updated_at, reviews, review_record, checks, auto_merge, merge_queue, landing_stopped, fork,
 				risk, signals, summary, review, follow_ups, status, status_at, marked_at, open_pull, merges, size,
-				local_reviews, author_id, review_head)
+				local_reviews, author_id, review_head, caused_by)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
-			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34, base = ?6,
+				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
+			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34,
+				caused_by = ?36, base = ?6,
 				head_ref = ?7, head_sha = ?8, quest = ?9, draft = ?10, held = ?11, handed_back = ?12, waits = ?13, updated_at = ?14,
 				reviews = ?15, review_record = ?16, checks = ?17, auto_merge = ?18, merge_queue = ?19, landing_stopped = ?20,
 				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25, follow_ups = ?26,
@@ -2883,6 +2938,7 @@ export class Repository extends DurableObject<Env> {
 				JSON.stringify(localReviews(body)),
 				pull.user?.id ?? null,
 				head.reviewed,
+				refused(body) ?? "",
 			);
 		await this.#db.batch([
 			open,

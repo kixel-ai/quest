@@ -672,7 +672,7 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 5;
+const KEPT_SHAPE = 6;
 
 /**
  * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
@@ -1232,8 +1232,9 @@ const FOUND: Record<string, string> = {
 	customer: "a customer",
 };
 
-/** How a breakage was found, as a phrase. */
+/** How a breakage was found, as a phrase, naming the reviewer when its line does. */
 function foundBy(b: Breakage): string {
+	if (b.found === "reviewer" && b.reviewer !== null) return `found by reviewer ${b.reviewer}`;
 	if (b.found !== null) return `found by ${FOUND[b.found] ?? b.found}`;
 	return b.source === "revert" ? "reverted, finder not said" : "finder not said";
 }
@@ -1293,6 +1294,7 @@ function Broke(props: {
 						<a href={repo(b.fix)}>#{b.fix}</a>
 					</>
 				)}
+				{b.severity !== null && ` · severity ${b.severity}`}
 				{b.run !== null && (
 					<>
 						{" · "}

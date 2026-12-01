@@ -358,6 +358,15 @@ CREATE TABLE IF NOT EXISTS quest_history (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS quest_history_current ON quest_history (repository_id, path) WHERE gone_at IS NULL;
 CREATE INDEX IF NOT EXISTS quest_history_path ON quest_history (repository_id, path, seen_at);
+-- The landing of each PR whose \`## Caused by\` lines the index appended to the posts log: its merge commit, or the
+-- queue's commit of the head it landed while GitHub left it unmerged. A later read of that landing appends nothing,
+-- while a landing after a reopen does, whatever the closed row from before the reopen says.
+CREATE TABLE IF NOT EXISTS indexed_fixes (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	landing TEXT NOT NULL,
+	PRIMARY KEY (repository_id, number)
+);
 `;
 
 /** The measurements rebuilt from the repository's log. */
@@ -713,6 +722,7 @@ CREATE TABLE IF NOT EXISTS breakages (
 	culprit_record TEXT,
 	-- When it was found, epoch ms.
 	at INTEGER NOT NULL,
+	-- Who sent it: a person's GitHub ID, or 0 for the index's own reading of the fix's description.
 	sender INTEGER NOT NULL,
 	received_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, key)
@@ -975,6 +985,14 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	["review_rounds", "notes", "TEXT"],
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
+	// What a fix's `## Caused by` line says past its finder: the reviewer a `reviewer` finder names, how far the
+	// regression reached, and the closed fix it redoes.
+	["breakages", "reviewer", "TEXT"],
+	["breakages", "severity", "TEXT"],
+	["breakages", "replaces", "INTEGER"],
+	// Why the queue would refuse its description's `## Caused by` lines now, empty when it would not, and null for a row
+	// not read since the column was added.
+	["pulls", "caused_by", "TEXT"],
 	// A run's check suite, which an Actions suite's read looks up to tell a known push run from a nightly's rerun.
 	["runs", "check_suite_id", "INTEGER"],
 ];
@@ -1236,6 +1254,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	const kept = new Set<string>([
 		...TABLES,
 		"card_merges",
+		"indexed_fixes",
 		"index_moved",
 		...QUEUE_TABLES,
 		// A Worker still serving during rollout uses the marker to skip its D1 copy.
