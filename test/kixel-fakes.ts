@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import {
 	type Claim,
 	type ForgeCall,
-	FORGE_CALLS,
+	FORGE_READS,
 	type OpenPull,
 	type PostedReview,
 	forgeJson,
@@ -104,7 +104,7 @@ export class FakeKixelQuest {
 			return Response.json({ error: "unknown token" }, { status: 401 });
 		if (url.pathname === "/forge") return Response.json({ login: "agent", repositories: this.served });
 		const call = /^\/forge\/(\w+)$/.exec(url.pathname)?.[1] as ForgeCall | undefined;
-		if (init?.method !== "POST" || call === undefined || !FORGE_CALLS.includes(call))
+		if (init?.method !== "POST" || call === undefined || !FORGE_READS.includes(call))
 			return Response.json({ error: "no such call" }, { status: 404 });
 		let request: any;
 		try {
