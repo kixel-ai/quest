@@ -143,10 +143,12 @@ function sender(
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 	const github = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
+		if (url.pathname === "/repositories/1") return json({ full_name: "acme/proj" });
 		// A transferred repository: GitHub redirects its former name to the current one.
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
 		if (named)
 			return json({
+				id: named === "proj" ? 1 : 2,
 				owner: { login: "acme" },
 				name: named,
 				default_branch: "main",
@@ -605,6 +607,7 @@ function forkOfAcme(deps: SendDependencies, upstreamHasQuest = () => true): void
 			if (url.pathname === "/repos/me/proj")
 				return new Response(
 					JSON.stringify({
+						id: 3,
 						owner: { login: "me" },
 						name: "proj",
 						default_branch: "main",
@@ -703,6 +706,33 @@ test("an announced fork stop uploads upstream when the fork is no longer served"
 	expect(pending(env)).toEqual([]);
 });
 
+test("a resumed session keeps all queued stops on its announced fork while it is served", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	const { deps, beats, uploads } = sender(
+		env,
+		200,
+		[session("s1", "main", { repositories: ["me/proj"] })],
+		undefined,
+		[],
+		["acme/proj", "me/proj"],
+	);
+	let adopted = false;
+	forkOfAcme(deps, () => adopted);
+	queue(stopped(root), env);
+	await heartbeat(deps);
+	expect(beats[0]?.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
+
+	adopted = true;
+	queue(stopped(root), env);
+	await sendPass(deps);
+	expect(uploads.flatMap(({ body }) => parseUpload(body).records)).toEqual([
+		expect.objectContaining({ repository: "me/proj", session: "s1" }),
+	]);
+	expect(pending(env)).toEqual([]);
+});
+
 test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
 	const env = home();
 	const root = checkout();
@@ -724,6 +754,16 @@ test("a review recorded on a fork's own PR is sent on that fork, where its PR op
 	pass.deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			if (new URL(String(input)).pathname === "/repos/ann/proj")
+				return Response.json({
+					id: 4,
+					owner: { login: "ann" },
+					name: "proj",
+					default_branch: "main",
+					clone_url: "https://github.com/ann/proj.git",
+					ssh_url: "git@github.com:ann/proj.git",
+					fork: false,
+				});
 			if (new URL(String(input)).pathname === "/repos/ann/proj/pulls")
 				return new Response(
 					JSON.stringify([
@@ -1280,6 +1320,57 @@ test("a session remembered under a repository's former name is resent once a PR 
 	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
 	await sendPass(next.deps);
 	expect(pending(env)).toHaveLength(1);
+});
+
+test("a fork's sender cursor and remembered sessions survive an upstream rename", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	queue(stopped(root), env);
+	const first = session("s1", "fix/x", { files: [transcript()], repositories: ["me/proj"] });
+	const s2 = session("s2", "main", { repositories: ["me/proj"] });
+	const pr = {
+		...opened(9, "fix/x", "2026-11-06T12:30:00Z"),
+		html_url: "https://github.com/acme/renamed/pull/9",
+		head: { ref: "fix/x", repo: { full_name: "me/proj" } },
+	};
+	const served = ["acme/proj"];
+	const pass = sender(env, 200, [first, s2], undefined, [], served);
+	forkOfAcme(pass.deps);
+	const github = pass.deps.github;
+	let renamed = false;
+	pass.deps.github = () => ({
+		...github(),
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			const { pathname } = new URL(String(input));
+			if (renamed && ["/repos/acme/proj", "/repos/acme/renamed", "/repositories/1"].includes(pathname))
+				return Response.json({
+					id: 1,
+					owner: { login: "acme" },
+					name: "renamed",
+					full_name: "acme/renamed",
+					default_branch: "main",
+					clone_url: "https://github.com/acme/renamed.git",
+					ssh_url: "git@github.com:acme/renamed.git",
+					fork: false,
+				});
+			if (renamed && pathname === "/repos/acme/renamed/pulls") return Response.json([pr]);
+			return (github().fetch as typeof fetch)(input, init);
+		}) as typeof fetch,
+	});
+	await sendPass(pass.deps);
+	expect(remembered(env)).toEqual(["s1"]);
+
+	renamed = true;
+	served.splice(0, 1, "acme/renamed");
+	Object.assign(s2, later(env, root, "s2"), { repositories: ["me/proj"] });
+	pass.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	await sendPass(pass.deps);
+	expect(pending(env)).toHaveLength(1);
+	await sendPass(pass.deps);
+	expect(parseUpload(pass.uploads.at(-1)?.body).records).toEqual([
+		expect.objectContaining({ repository: "acme/renamed", session: "s1", pulls: [9] }),
+	]);
 });
 
 test("a remembered repository GitHub fails to answer for holds the group's upload back, not repeats it", async () => {
