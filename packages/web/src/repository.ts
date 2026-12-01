@@ -2404,13 +2404,11 @@ export class Repository extends DurableObject<Env> {
 	/**
 	 * Reads the default branch's quest tree, fetching only blobs not already held, and rewrites its rows; false
 	 * when nothing changed since the last read. A repository with no commits is held as a tree of nothing at commit
-	 * `EMPTY`, which a conditional read keeps without asking GitHub, since only a push, which reads it unconditionally,
-	 * can change it.
+	 * `EMPTY`, indexed with no commit.
 	 */
 	async #readTree(info: Info, client: Cached, now: number, conditional: boolean): Promise<boolean> {
 		const repo = this.#path(info);
 		const old = await this.ctx.storage.get<Tree>("tree");
-		if (conditional && old?.commit === EMPTY) return false;
 		const refPath = `${repo}/git/ref/heads/${encodeURIComponent(info.defaultBranch)}`;
 		let ref: { body: { object: { sha: string } }; etag: string | null } | null;
 		try {
@@ -2424,6 +2422,8 @@ export class Repository extends DurableObject<Env> {
 			if (!(err instanceof GitHubError) || err.status !== 409) throw err;
 			if (old?.commit === EMPTY) return false;
 			if (old) throw err;
+			await this.env.DB.prepare("UPDATE repositories SET indexed_at = ? WHERE id = ?").bind(now, info.id).run();
+			this.#changed = true;
 			await this.ctx.storage.put({
 				tree: { commit: EMPTY, files: [], paths: [], lowPaths: true, day: day(now) } satisfies Tree,
 				releases: { patterns: [], problems: [] } satisfies release.Releases,
@@ -2487,7 +2487,7 @@ export class Repository extends DurableObject<Env> {
 		const docs = files.map((file) => parse(file.path, texts.get(file.path) ?? ""));
 		const claims = (await this.ctx.storage.get<Record<string, string | null>>("claims")) ?? {};
 		// The first tree read of a repository finds quests of any age, so only later reads see them appear.
-		const known = await this.env.DB.prepare("SELECT 1 FROM repositories WHERE id = ? AND commit_sha IS NOT NULL")
+		const known = await this.env.DB.prepare("SELECT 1 FROM repositories WHERE id = ? AND indexed_at IS NOT NULL")
 			.bind(info.id)
 			.first();
 		await this.#db.batch(
