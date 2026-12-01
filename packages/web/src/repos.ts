@@ -354,6 +354,13 @@ export async function disallow(env: Env, githubId: number, now: number): Promise
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM accounts WHERE github_id = ?").bind(githubId),
 		env.DB.prepare("DELETE FROM org_memberships WHERE account_id = ?").bind(githubId),
+		// Nor do its answers stand, should it be allowed again, here or in the copy a Worker one deploy back reads.
+		env.DB.prepare("DELETE FROM membership_reads WHERE account_id = ?").bind(githubId),
+		env.DB.prepare(
+			`UPDATE people SET members_answered = json_set(members_answered, '$.accounts',
+				json((SELECT json_group_array(value) FROM json_each(members_answered, '$.accounts') WHERE value IS NOT ?1)))
+			WHERE ?1 IN (SELECT value FROM json_each(members_answered, '$.accounts'))`,
+		).bind(githubId),
 	]);
 	// A refresh records an installation as indexed only while its account is allowed, so one this misses is recorded
 	// after the removal finds the account gone. A row not refreshed since the account was recorded on it may be any

@@ -4,8 +4,10 @@ import {
 	type History,
 	parseReviews,
 	type ReviewRun,
+	type ReviewsPage,
 	RISK_FILE,
 	riskFileId,
+	SETTLED,
 	type SeatRole,
 	type Status,
 } from "@kixel-ai/quest-core/core";
@@ -209,29 +211,41 @@ export function governed(entry: raw.Entry, repositoryId: number): number[] {
 	return runs.filter((run) => repositories[run.repository] === repositoryId).map((run) => run.number);
 }
 
-/**
- * The runs posted on pull `number` of repository `repositoryId`, whose index `db` is, each as the deployed quest's
- * `parseReviews` reads its posted entry, in the order the Worker received their posts (each entry's `at`, then its
- * sender and the run's place in its post), as the merge gate orders review records. A later run that sends one of its
- * rounds again, corrected or not, changes only the current rows. Throws for a run derived by a Worker from before runs
- * were kept whole, which a rebuild of the posts log fills, rather than read back part of one.
- */
-export async function postedRuns(db: Db, repositoryId: number, number: number): Promise<ReviewRun[]> {
-	const { results } = await db
+/** A window holding a run derived by a Worker from before runs were kept whole, which a rebuild of the posts log fills. */
+export class Unkept extends Error {}
+
+/** Throws {@link Unkept} naming PRs `numbers`, which hold runs not kept whole, if any. */
+function refuseUnkept(numbers: number[]): void {
+	if (numbers.length > 0)
+		throw new Unkept(
+			`runs not yet kept whole by a rebuild of the posts log, on ${[...new Set(numbers)].map((n) => `#${n}`).join(", ")}`,
+		);
+}
+
+/** The columns of `review_records` that {@link kept} reads a run back from. */
+const KEPT = `number, head, base_ref, base, tier, reason, classified, classifier_harness, classifier_model,
+	classifier_effort, classifier_session, risk_file, outcome, run`;
+
+/** The rows of PRs `numbers` that {@link kept} reads, by number, in the order the Worker received their posts. */
+const keptRows = (db: Db, repositoryId: number, numbers: number[]) =>
+	db
 		.prepare(
-			`SELECT head, base_ref, base, tier, reason, classified, classifier_harness, classifier_model,
-				classifier_effort, classifier_session, risk_file, outcome, run
-			FROM review_records WHERE repository_id = ?1 AND number = ?2 ORDER BY at, id`,
+			`SELECT ${KEPT} FROM review_records
+			WHERE repository_id = ?1 AND number IN (SELECT value FROM json_each(?2)) ORDER BY number, at, id`,
 		)
-		.bind(repositoryId, number)
-		.all<KeptRun>();
-	const unkept = results.filter((row) => row.run === null).length;
-	if (unkept > 0) throw new Error(`#${number}'s runs not yet kept whole by a rebuild of the posts log: ${unkept}`);
-	return results.map((d) => {
+		.bind(repositoryId, JSON.stringify(numbers));
+
+/**
+ * The runs `rows` hold, each as the deployed quest's `parseReviews` read its posted entry. Throws {@link Unkept} for a
+ * run derived by a Worker from before runs were kept whole, rather than read back part of one.
+ */
+function kept(rows: KeptRun[]): ReviewRun[] {
+	refuseUnkept(rows.filter((row) => row.run === null).map((row) => row.number));
+	return rows.map((d) => {
 		const { repository, rounds, ...calibration } = JSON.parse(d.run as string) as Omit<ReviewRun, Columned>;
 		return {
 			repository,
-			number,
+			number: d.number,
 			head: d.head,
 			base: { ref: d.base_ref, sha: d.base },
 			risk: {
@@ -256,12 +270,94 @@ export async function postedRuns(db: Db, repositoryId: number, number: number): 
 	});
 }
 
+/**
+ * The runs posted on pulls `numbers` of repository `repositoryId`, whose index `db` is, each as the deployed quest's
+ * `parseReviews` reads its posted entry, by number, then in the order the Worker received their posts (each entry's
+ * `at`, then its sender and the run's place in its post), as the merge gate orders review records. A later run that
+ * sends one of its rounds again, corrected or not, changes only the current rows. Throws {@link Unkept} for a run
+ * derived by a Worker from before runs were kept whole.
+ */
+export async function postedRuns(db: Db, repositoryId: number, numbers: number[]): Promise<ReviewRun[]> {
+	return kept((await keptRows(db, repositoryId, numbers).all<KeptRun>()).results);
+}
+
+/**
+ * The most characters of runs and outcomes one page of {@link postedPage} holds, past its first PR, which it
+ * holds whatever its size, since a page never splits a PR: about one post's worth, as a post holds at most a megabyte.
+ */
+export const PAGE = 1024 * 1024;
+
+/**
+ * What an outcome's row costs a page past its reason, `review_findings` aliased `f`: its round's id twice over, for the
+ * harness and session it repeats, and room for the repository's name, its numbers, and its keys.
+ */
+const OUTCOME = "2 * length(f.round_id) + 256";
+
+/** The settled outcomes of posted findings, as `review_findings` aliased `f` holds them. */
+const SETTLED_POSTED = `f.origin = '${POST}' AND f.outcome IN (${SETTLED.map((outcome) => `'${outcome}'`).join(", ")})`;
+
+/**
+ * The page of posted reviews of those of PRs `numbers` after `after` that have any, in repository `repositoryId`,
+ * whose index `db` is: each PR's runs, as {@link postedRuns} reads them, and the outcomes its posted findings now hold,
+ * each naming the repository as the run that last sent its round did. Throws {@link Unkept} while any run of the
+ * window from `after` on is one a rebuild has not kept whole, so no page serves part of the window's history.
+ */
+export async function postedPage(db: Db, repositoryId: number, numbers: number[], after: number): Promise<ReviewsPage> {
+	const { results: sizes } = await db
+		.prepare(
+			`SELECT number, sum(length(reason) + coalesce(length(run), 0)) + coalesce((SELECT sum(length(f.reason) + ${OUTCOME})
+					FROM review_findings f WHERE f.repository_id = ?1 AND f.number = d.number AND ${SETTLED_POSTED}), 0) AS size,
+				max(run IS NULL) AS unkept
+			FROM review_records d
+			WHERE repository_id = ?1 AND number IN (SELECT value FROM json_each(?2)) AND number > ?3
+			GROUP BY number ORDER BY number`,
+		)
+		.bind(repositoryId, JSON.stringify(numbers), after)
+		.all<{ number: number; size: number; unkept: number }>();
+	refuseUnkept(sizes.filter((row) => row.unkept === 1).map((row) => row.number));
+	const page: number[] = [];
+	let size = 0;
+	for (const row of sizes) {
+		if (page.length > 0 && size + row.size > PAGE) break;
+		page.push(row.number);
+		size += row.size;
+	}
+	if (page.length === 0) return { pulls: [], next: null };
+	const [runs, outcomes] = await db.batch([
+		keptRows(db, repositoryId, page),
+		// Only a posted finding's current row holds its outcome, which a later post may have settled or reopened.
+		db
+			.prepare(
+				`SELECT d.run ->> '$.repository' AS repository, f.number, r.harness, r.session, r.round,
+					CAST(substr(f.id, length(f.round_id) + 2) AS INTEGER) AS finding, f.outcome, f.reason
+				FROM review_findings f
+				JOIN review_rounds r ON r.repository_id = f.repository_id AND r.number = f.number AND r.id = f.round_id
+				JOIN review_records d ON d.repository_id = r.repository_id AND d.number = r.number AND d.id = r.record
+				WHERE f.repository_id = ?1 AND f.number IN (SELECT value FROM json_each(?2)) AND ${SETTLED_POSTED}
+				ORDER BY f.number, r.harness, r.session, r.round, finding`,
+			)
+			.bind(repositoryId, JSON.stringify(page)),
+	]);
+	const read = kept((runs?.results ?? []) as unknown as KeptRun[]);
+	const settled = (outcomes?.results ?? []) as unknown as FindingOutcome[];
+	const last = page[page.length - 1] as number;
+	return {
+		pulls: page.map((number) => ({
+			number,
+			runs: read.filter((run) => run.number === number),
+			outcomes: settled.filter((o) => o.number === number),
+		})),
+		next: sizes.length > page.length ? String(last) : null,
+	};
+}
+
 /** The fields of a posted run that `review_records` keeps in columns of their own, not in its `run`. */
 const COLUMNED = ["number", "head", "base", "risk", "outcome"] as const;
 type Columned = (typeof COLUMNED)[number];
 
-/** A `review_records` row as {@link postedRuns} reads it. */
+/** A `review_records` row as {@link kept} reads it. */
 interface KeptRun {
+	number: number;
 	head: string;
 	base_ref: string;
 	base: string;

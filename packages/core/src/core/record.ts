@@ -153,7 +153,7 @@ export const PASSED_REASONS = ["missing", "logged-out", "limited"] as const;
 export type PassedReason = (typeof PASSED_REASONS)[number];
 
 /** A writer A/B arm: A runs the size's own first writer, B the alternative. */
-const ARMS = ["A", "B"] as const;
+export const ARMS = ["A", "B"] as const;
 export type Arm = (typeof ARMS)[number];
 
 /**
@@ -166,7 +166,10 @@ export interface Routing {
 	picked: RoutedModel;
 	/** Null when the session runs no arm. */
 	arm: Arm | null;
-	/** The A/B cohort its arm belongs to, as `m-writer-effort`; null exactly when `arm` is. */
+	/**
+	 * The A/B cohort its arm belongs to, as `m-writer-effort`; null exactly when `arm` is, except in a record Kixel Quest
+	 * kept before cohorts were sent, which may hold an arm without one.
+	 */
 	cohort: string | null;
 	passed: (RoutedModel & { reason: PassedReason })[];
 }

@@ -740,6 +740,23 @@ test("a governing review its repository derives only after the read its post mar
 	expect(await status(1)).toMatchObject(review?.facts ?? {});
 });
 
+test("a governing review its repository owes when a deploy changes the derivation still has its PR read again", async () => {
+	await installed();
+	const [, review] = changes();
+	await index()
+		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
+		.run();
+	await review?.change();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject({ reviewRecord: null });
+	await index().prepare("DROP TRIGGER failing").run();
+	// An older derivation, so the replay below also rebuilds the views, which must not derive the review unmarked.
+	await runInDurableObject(object(), (_, state) => state.storage.put("raw:derived", true));
+	await object().replayPosts();
+	expect(await settle()).toBe(true);
+	expect(await status(1)).toMatchObject(review?.facts ?? {});
+});
+
 test("a replayed governing review naming no pull request's number clears its mark once read", async () => {
 	await installed();
 	const head = (5).toString(16).padStart(40, "a");
@@ -1368,17 +1385,35 @@ test("the repositories page lists what is indexed and sends adding to GitHub", a
 	).run();
 	const alice = new Browser();
 	expect((await alice.signIn(github, "alice")).headers.get("Location")).toBe("/");
+	// The Cache API is off in tests, so one that holds what it is given stands in for the data center's, and says when.
+	const kept = new Map<string, string>();
+	let stored = Promise.withResolvers<void>();
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+		put: async (key: string, res: Response) => {
+			kept.set(key, await res.text());
+			stored.resolve();
+		},
+	} as unknown as Cache);
+	// The page answers without waiting on GitHub, which it asks for the install link after answering.
 	const page = await alice.page("/repos");
 	expect(page).toContain("moq-dev/example");
-	expect(page).toContain("https://github.com/apps/kixel-quest/installations/new");
-	// Renamed on GitHub after it was stored: the link follows GitHub, not the creation-time slug.
+	expect(page).toContain("GitHub has yet to answer with the App&#39;s install link");
+	await stored.promise;
+	stored = Promise.withResolvers<void>();
+	expect(await alice.page("/repos")).toContain("https://github.com/apps/kixel-quest/installations/new");
+	await stored.promise;
+	// Renamed on GitHub after it was stored: the link follows GitHub, not the creation-time slug, from the next load.
 	github.slug = "kixel-renamed";
+	stored = Promise.withResolvers<void>();
+	await alice.page("/repos");
+	await stored.promise;
 	expect(await alice.page("/repos")).toContain("https://github.com/apps/kixel-renamed/installations/new");
-	// GitHub failing only costs the link.
+	// GitHub failing only costs a newer link.
 	github.lose = (_, path) => path === "/app";
 	const down = await alice.page("/repos");
 	expect(down).toContain("moq-dev/example");
-	expect(down).not.toContain("/installations/new");
+	expect(down).toContain("https://github.com/apps/kixel-renamed/installations/new");
 });
 
 test("a late suspend delivery cannot drop an installation GitHub says is active", async () => {

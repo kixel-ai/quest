@@ -173,8 +173,11 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 			throw new Unknown();
 		// Only a sender who still agrees shares with maintainers, so what a failed turning off left is theirs alone.
 		const id = row?.agreed != null ? row.repository_id : null;
-		const maintains = await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)
-			.bind(reader, id)
+		// Checked since the re-read, should the repository have moved to an account it did not ask.
+		const maintains = await env.DB.prepare(
+			`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain, "?1", "?3")}`,
+		)
+			.bind(reader, id, now - READ_AGE)
 			.all();
 		if (maintains.results.length === 0) return none;
 	}
@@ -240,8 +243,10 @@ const READS_SHOWN = 20;
 
 /** Where the person's transcripts stand, with the page of reads before read `before`, or the latest. */
 export async function setting(env: Env, githubId: number, before: number | null = null): Promise<Setting> {
-	const [since, reads] = await Promise.all([
-		agreed(env, githubId),
+	const [turned, reads] = await Promise.all([
+		env.DB.prepare("SELECT transcripts_at AS since, transcripts_off_at AS off FROM people WHERE github_id = ?")
+			.bind(githubId)
+			.first<{ since: number | null; off: number | null }>(),
 		env.DB.prepare(
 			`SELECT coalesce((SELECT login FROM people p WHERE p.github_id = t.reader), '#' || t.reader) AS reader,
 				coalesce((SELECT r.owner || '/' || r.name FROM repositories r WHERE r.id = t.repository_id), '') AS repository,
@@ -252,8 +257,10 @@ export async function setting(env: Env, githubId: number, before: number | null 
 			.bind(githubId, before)
 			.all<Reading>(),
 	]);
-	// While it is on, the page offers turning it off whatever is stored.
-	const stored = since !== null || (await raw.hasTranscripts(env, githubId));
+	// While it is on, the page offers turning it off whatever is stored. Off, only one turned off before, which may have
+	// left some, lists the bucket: none was ever stored for one never turned on.
+	const since = turned?.since ?? null;
+	const stored = since !== null || (turned?.off != null && (await raw.hasTranscripts(env, githubId)));
 	const page = reads.results.slice(0, READS_SHOWN);
 	const older = reads.results.length > READS_SHOWN ? (page.at(-1)?.id ?? null) : null;
 	return { since, stored, reads: page, older };
