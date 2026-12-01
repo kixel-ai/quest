@@ -309,24 +309,6 @@ export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthr
 		// Counted in the Worker's logs, so the reads that fall through most can be indexed next.
 		console.log(`forge ${call} read GitHub for ${named.owner}/${named.repo}`);
 		value = await live(forge, call, request, deadline);
-		// A status counts a writer's posted review as every other reader of the head's review does.
-		if (call === "status") {
-			const { pull } = request as ForgeCalls["status"]["request"];
-			const github = new GitHubReader(guarded.deps, deadline);
-			const base = async () => {
-				const response = await github.request(`/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}`);
-				return (await response.json<{ base: { ref: string } }>()).base.ref;
-			};
-			const repo = { id: target.id, owner: pull.owner, name: pull.repo };
-			const counted = await rounds.counted(
-				db,
-				rounds.onGitHub(github, repo),
-				repo,
-				{ number: pull.number, base },
-				value.value as Status,
-			);
-			value = { ...value, value: counted.status };
-		}
 		// A read that went on past a refusal it tolerated, as a 404 it allows, may be wrong, so the whole is refused. What it
 		// reached before stands, as decided when it was reached.
 		if (reading.refused !== null) throw reading.refused;
@@ -514,21 +496,10 @@ async function live(
 async function fromIndex(env: Env, repo: Indexed, pull: PullRequest, now: number): Promise<Answer<Status> | null> {
 	const row = await fanout
 		.index(env, repo.id)
-		.prepare(
-			`SELECT status, status_at, marked_at, CASE json_extract(review_record, '$.source')
-				WHEN 'body' THEN 1
-				WHEN 'post' THEN json_extract(review_record, '$.pushVerified') IS NOT 1
-				ELSE 0 END AS stale_review
-			FROM pulls WHERE repository_id = ? AND number = ?`,
-		)
+		.prepare(`SELECT status, status_at, marked_at FROM pulls WHERE repository_id = ? AND number = ?`)
 		.bind(repo.id, pull.number)
-		.first<{ status: string | null; status_at: number | null; marked_at: number | null; stale_review: number }>();
+		.first<{ status: string | null; status_at: number | null; marked_at: number | null }>();
 	if (row?.status == null || row.status_at === null) return null;
-	// An older Worker's status can still carry a review that would not count now.
-	if (row.stale_review === 1) {
-		await repos.repository(env, repo.id).reread({ pulls: [pull.number] });
-		return null;
-	}
 	if (row.marked_at !== null && row.marked_at >= row.status_at) return null;
 	if (now - row.status_at >= FRESH) {
 		await repos.repository(env, repo.id).reread({ pulls: [pull.number] });

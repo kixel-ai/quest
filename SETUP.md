@@ -81,6 +81,15 @@ the `Quests: ` line), and run it with consent. Codex then asks the user to
 trust the hooks once through `/hooks`. It keeps the files' other settings and
 prints what it changed.
 
+On a terminal, setup asks about host-wide metrics and per-origin transcript
+uploads when each preference is unset. Both default to no. Use
+`quest setup --reconfigure` to answer again, or give `--host-metrics` or
+`--no-host-metrics` and `--transcripts` or `--no-transcripts` to answer
+explicitly. In a script, unanswered preferences stay unset. If the host is
+already signed in with transcripts disabled, use `quest login --transcripts`
+to enable uploads for that origin. Disabling host metrics deletes their local
+queue and logs. `quest setup --remove` keeps both preferences.
+
 ## Check agent settings
 
 [token-max](https://github.com/kixel-ai/token-max) reads the user's Claude

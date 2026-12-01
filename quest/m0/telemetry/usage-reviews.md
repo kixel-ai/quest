@@ -20,4 +20,4 @@ Tests: a PR with a posted run and no body record reports its tier, reviewers, fi
 
 ## Waiting
 
-- Worker rollout: an endpoint answers a repository's posted review runs and outcomes for a window of PRs, which today only `/forge/status` reads one head at a time. Check that kixel.quest's `src/` routes a read of posted runs.
+- Worker rollout: an endpoint answers a repository's posted review runs and outcomes for a window of PRs, which today no read answers (only the Worker's cards and queue weigh them). Check that kixel.quest's `src/` routes a read of posted runs.
