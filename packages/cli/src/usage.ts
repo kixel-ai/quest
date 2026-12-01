@@ -381,12 +381,27 @@ export async function currentStarts(
 }
 
 /**
+ * The repositories a session's own start adds to those its transcript recorded: a Codex log records the repository
+ * origin fetches from, so when that is the start's origin, the start's others are the forks origin pushes to.
+ */
+const pushedTo = (session: Session, start: Started | null): string[] => {
+	const recorded = session.recorded ? (session.repositories ?? []) : [];
+	return start?.origin != null && recorded.includes(start.origin)
+		? start.repositories.filter((r) => !recorded.includes(r))
+		: [];
+};
+
+/**
  * The repositories named for `session` itself, without another session's in its folder: those its transcript
- * recorded, else its own start's, else those token-max resolved from its checkout now.
+ * recorded with any its start's origin pushed to, else its own start's, else those token-max resolved from its
+ * checkout now.
  */
 export const ownRepositories = (session: Session, started?: StartedOf): string[] | null => {
 	const resolved = session.repositories?.length ? session.repositories : null;
-	return session.recorded && resolved ? resolved : (startOf(session, started)?.repositories ?? resolved);
+	const start = startOf(session, started);
+	return session.recorded && resolved
+		? [...resolved, ...pushedTo(session, start)]
+		: (start?.repositories ?? resolved);
 };
 
 /** The install hint printed when token-max is missing. */
@@ -1069,14 +1084,12 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
 	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
-	// A Codex log records the repository origin fetches from, so a PR headed from the fork it pushes to counts only
-	// where none headed from there does, as a branch of the same name may be the upstream's.
-	const pushed =
-		session.recorded && start?.origin != null && known.includes(start.origin)
-			? start.repositories.filter((r) => !known.includes(r))
-			: [];
+	// A PR headed from the fork origin pushes to counts only where none headed from the repository a Codex log
+	// recorded does, as a branch of the same name may be the upstream's.
+	const pushed = pushedTo(session, start);
+	const fetched = known.filter((r) => !pushed.includes(r));
 	const at = (name: string, first: number): Reached[] => [
-		{ name, first, repositories: known },
+		{ name, first, repositories: fetched },
 		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
 	];
 	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
@@ -1120,7 +1133,8 @@ function attribute(
 /**
  * Each of `sessions` whose latest branch, its pinned one first, heads no PR among `pulls`, by the rule
  * {@link attribute} uses, with that branch and the one it started on when that heads none either, so a PR that opens
- * on either later can be noticed. A review that recorded on a PR, a session whose repository is unknown and that has
+ * on either later can be noticed. One whose branch heads only a fork's PR still waits on the repositories its log
+ * recorded, whose PR would win. A review that recorded on a PR, a session whose repository is unknown and that has
  * no pin, or one that named no branch has none to wait for.
  */
 export function unheaded(
@@ -1137,12 +1151,18 @@ export function unheaded(
 		if ((pinOf(session, pins)?.pull ?? null) !== null) continue;
 		const start = startOf(session, started);
 		const tried = reaches(session, owned(session), pins, start);
-		const heads = (each: Reached[]) => each.some((reached) => headed(branches, reached) !== null);
+		// Those of a branch's repositories tried before the first heading a PR, as one opening there would win.
+		const ahead = (each: Reached[]) => {
+			const at = each.findIndex((reached) => headed(branches, reached) !== null);
+			return at === -1 ? each : each.slice(0, at);
+		};
 		const latest = tried[0];
-		if (latest === undefined || heads(latest)) continue;
-		// The start's branch, tried last, when it is not the latest too.
-		const began = start?.branch != null && tried.length > 1 ? tried.at(-1)! : [];
-		waiting.set(session, heads(began) ? latest : [...latest, ...began]);
+		if (latest === undefined) continue;
+		const pending = ahead(latest);
+		// The start's branch, tried last, when it is not the latest too and the latest heads none.
+		const began =
+			pending.length === latest.length && start?.branch != null && tried.length > 1 ? ahead(tried.at(-1)!) : [];
+		if (pending.length + began.length > 0) waiting.set(session, [...pending, ...began]);
 	}
 	return waiting;
 }
