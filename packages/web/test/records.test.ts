@@ -2506,45 +2506,177 @@ test("a resent session that moves repository leaves the one it left by that one'
 	]);
 });
 
-test("a repository's object rebuilding its views of the posts log reads from the first post naming it, as far as the index holds", async () => {
-	const token = await issue(ALICE, "host", NOW);
+/** Appends an accepted upload whose derivation is still owed to the sweep. */
+function owedPost(record: SessionRecord, repository: number): Promise<string> {
+	return raw.append(env, records.POSTS, {
+		kind: "records",
+		at: NOW,
+		context: { sender: ALICE, host: "host", repositories: { [record.repository]: repository } },
+		body: JSON.stringify({ records: [record], breakages: [] }),
+	});
+}
+
+test("the Worker sweep fetches each post only for D1, its index, and the repositories it affects", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	// The first sweep indexes the existing upload. The next reads three new ones.
+	await sweep();
 	const other = (id: string) => session(id, { repository: "moq-dev/other" });
-	for (const record of [other("o1"), other("o2"), session("e1"), other("o3")])
-		expect((await send(token, { records: [record], breakages: [] })).status).toBe(200);
-	const keys = [...(await stored("log/posts/")).keys()].filter((key) => !key.startsWith("log/posts/0000000000000000"));
-	expect(keys).toHaveLength(4);
-	const rebuilt = async (id: number) => (await raw.rebuild(env, records.posted(id, viewsOf(id)))).entries;
-	// Nothing indexes the log until the sweep first replays it.
-	expect(await rebuilt(EXAMPLE)).toBe(4);
+	const exampleKey = await owedPost(session("example"), EXAMPLE);
+	const moveKey = await owedPost(other("moving"), OTHER);
+	const otherKey = await owedPost(other("other"), OTHER);
 
+	const read = vi.spyOn(env.RAW, "get");
 	await sweep();
-	expect(await sql("SELECT repository_id, key FROM posts_named ORDER BY repository_id")).toEqual([
-		{ repository_id: EXAMPLE, key: keys[2] },
-		{ repository_id: OTHER, key: keys[0] },
+	const counts = [exampleKey, otherKey, moveKey].map((key) => read.mock.calls.filter(([got]) => got === key).length);
+	read.mockRestore();
+	expect(counts).toEqual([3, 3, 4]);
+	expect(await sql("SELECT session FROM session_records ORDER BY session")).toEqual([{ session: "example" }]);
+	expect((await viewsOf(OTHER).prepare("SELECT session FROM session_records ORDER BY session").all()).results).toEqual([
+		{ session: "moving" },
+		{ session: "other" },
 	]);
-	// The upload naming this repository and those after it, which may move a session away; for one never named, those
-	// past where the index holds.
-	expect((await send(token, { records: [other("o4")], breakages: [] })).status).toBe(200);
-	expect(await rebuilt(EXAMPLE)).toBe(3);
-	expect(await rebuilt(OTHER)).toBe(5);
-	expect(await rebuilt(102)).toBe(1);
-	await sweep();
-	expect(await rebuilt(102)).toBe(0);
+	for (const id of [EXAMPLE, OTHER])
+		expect(await viewsOf(id).prepare("SELECT key FROM raw_cursors WHERE stream = 'posts'").first()).toEqual({
+			key: otherKey,
+		});
+});
 
-	// An entry the index skipped may have named it, so it reads from there.
-	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('named/posts', ?, 'lost')")
-		.bind(keys[1])
+test("a stalled post index does not hold back an owed session move", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	await sweep();
+	await owedPost(session("moving", { repository: "moq-dev/other" }), OTHER);
+
+	const restore = await failing("posts_by_repository", env.DB);
+	try {
+		await expect(sweep()).rejects.toThrow("d1_is_down");
+	} finally {
+		await restore();
+	}
+	expect(await sql("SELECT session FROM session_records")).toEqual([]);
+	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
+});
+
+test("a newly tracked repository's alarm tasks leave initialization to the index backfill", async () => {
+	const id = 102;
+	await github.createRepo(id, "moq-dev", "new", TREE);
+	github.installations.get(INSTALLATION)?.repositories.add(id);
+	const old = await owedPost(session("elsewhere"), EXAMPLE);
+	await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES ('indexed/posts', 'log/posts/')").run();
+	await object(id).track({
+		id,
+		installationId: INSTALLATION,
+		owner: "moq-dev",
+		name: "new",
+		defaultBranch: "main",
+		private: false,
+		generation: -1,
+	});
+	// Every task, not only the index's, keeps its time for after the backfill.
+	const tasks = () =>
+		runInDurableObject(object(id), async (_, state) => [...(await state.storage.list({ prefix: "due:" })).keys()]);
+	await runInDurableObject(object(id), (_, state) => state.storage.put("due:ran", Date.now()));
+	const read = vi.spyOn(env.RAW, "get");
+	await alarm(id);
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
+	const derived = () => runInDurableObject(object(id), (_, state) => state.storage.get<boolean>("raw:derived"));
+	expect(await derived()).toBeUndefined();
+	expect(await tasks()).toEqual(expect.arrayContaining(["due:index", "due:ran"]));
+	await records.indexPosts(env);
+	read.mockClear();
+	await alarm(id);
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
+	expect(await derived()).toBe(true);
+	expect(await tasks()).not.toContain("due:ran");
+	await records.replayPosts(env);
+	await object(EXAMPLE).replayPosts();
+});
+
+test.each([
+	["the upload body cannot be parsed", { body: "{" }],
+	["the repository rejects the upload timestamp", { at: null }],
+])("an admin rebuild removes a session when %s", async (_reason, invalid) => {
+	await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = ?").bind(ALICE).run();
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	const moved = session("moving", { repository: "moq-dev/other" });
+	const lost = await raw.append(env, records.POSTS, {
+		kind: "records",
+		at: NOW,
+		context: { sender: ALICE, host: "host", repositories: { "moq-dev/example": EXAMPLE, "moq-dev/other": OTHER } },
+		body: JSON.stringify({ records: [moved, session("alongside")], breakages: [] }),
+	});
+	const resent = await owedPost(moved, OTHER);
+	await sweep();
+	// Every repository that held the session reads the resend, whichever moves it derived.
+	expect(await sql("SELECT key FROM posts_by_repository WHERE repository_id = ? AND key = ?", EXAMPLE, resent)).toEqual(
+		[{ key: resent }],
+	);
+
+	// An older copy stops deriving and the admin means to lose it. The resend now removes the original copy.
+	const text = await (await env.RAW.get(lost))?.text();
+	if (text === undefined) throw new Error("the move was not logged");
+	await env.RAW.put(lost, JSON.stringify({ ...JSON.parse(text), ...invalid }));
+	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('posts', ?, 'retired')").bind(lost).run();
+	expect((await rebuild(alice)).lines.at(-1)).toMatch(/^rebuilt /);
+	expect(await sql("SELECT session FROM session_records")).toEqual([]);
+	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
+	// The meant loss leaves the index whole: a later post another repository sends reaches this one only if it names it.
+	const elsewhere = await owedPost(session("elsewhere", { repository: "moq-dev/other" }), OTHER);
+	const later = await owedPost(session("later"), EXAMPLE);
+	await records.indexPosts(env);
+	const read = vi.spyOn(env.RAW, "get");
+	await object(EXAMPLE).replayPosts();
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(elsewhere);
+	expect(read.mock.calls.map(([key]) => key)).toContain(later);
+	expect(await sql("SELECT session FROM session_records")).toEqual([{ session: "later" }]);
+	await env.RAW.put(lost, text);
+	behindTheLog();
+});
+
+test("indexed rebuild matches full replay, including a move from a seeded session and an unfinished index", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("seeded")], breakages: [] })).status).toBe(200);
+	await intoSeeds(EXAMPLE);
+
+	const other = (id: string) => session(id, { repository: "moq-dev/other" });
+	const named = await owedPost(session("example"), EXAMPLE);
+	const move = await owedPost(other("seeded"), OTHER);
+	const skipped = await owedPost(other("other"), OTHER);
+	await records.indexPosts(env);
+	const tail = await owedPost(session("tail"), EXAMPLE);
+	expect(await sql("SELECT key FROM posts_by_repository WHERE repository_id = ? ORDER BY key", EXAMPLE)).toEqual([
+		{ key: named },
+		{ key: move },
+	]);
+
+	const stream = records.posted(EXAMPLE, viewsOf(EXAMPLE));
+	const rows = () => sql("SELECT session FROM session_records ORDER BY session");
+	const replay = async (posted: raw.Stream) => {
+		const read = vi.spyOn(env.RAW, "get");
+		await raw.rebuild(env, posted);
+		const keys = read.mock.calls.map(([key]) => key).filter((key) => [named, move, skipped, tail].includes(key));
+		read.mockRestore();
+		return keys;
+	};
+	// Bring the live views through the tail first so the measurements count only the rebuild's shadow replay.
+	await raw.replay(env, stream);
+	expect(await replay(stream)).toEqual([named, move, tail]);
+	const sparse = await rows();
+	const full = { ...stream };
+	delete full.index;
+	expect(await replay(full)).toEqual([named, move, skipped, tail]);
+	expect(await rows()).toEqual(sparse);
+	expect(sparse).toEqual([{ session: "example" }, { session: "tail" }]);
+
+	// A skipped move might make every later departure unknown, so the suffix is read from R2.
+	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('indexed/posts', ?, 'lost')")
+		.bind(move)
 		.run();
-	expect(await rebuilt(EXAMPLE)).toBe(4);
-	await env.DB.prepare("DELETE FROM raw_skipped WHERE stream = 'named/posts'").run();
-	// Its views lost, the next sweep reads the whole log again.
-	await env.DB.batch([
-		env.DB.prepare("DELETE FROM raw_cursors WHERE stream = 'named/posts'"),
-		env.DB.prepare("DELETE FROM posts_named"),
-	]);
-	expect(await rebuilt(EXAMPLE)).toBe(5);
-	await sweep();
-	expect(await rebuilt(EXAMPLE)).toBe(3);
+	expect(await replay(stream)).toEqual([named, move, skipped, tail]);
+	expect(await rows()).toEqual(sparse);
+	await records.replayPosts(env);
 });
 
 /** A Pullfrog run's log as Actions serves it: the seat it resolved, and the table that closes it. */
