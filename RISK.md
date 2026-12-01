@@ -53,26 +53,23 @@ Tests, documentation, and a change that only removes plans under `quest/`
 change nothing others rely on, so they are low. A change adding to those
 plans is at least medium, which `quest review` sets itself.
 
-## Automatic
+## Low
 
 A low PR whose author has write access lands without the maintainer's pick
-when its whole diff falls in one class below, or in quest's built-in
-`quest` class for removing plans under `quest/`, judged by the diff alone:
-a PR title's commit type is only the author's claim. Only a PR the
-maintainer picks changes this list, proposed with `quest usage`'s numbers
-for the class: its PRs merged, the culprits among them, and their wait on a
+when every path it changes, both sides of a rename, falls under a pattern
+below or quest's built-in `quest/`; any other waits for a pick, a dependency
+or pin bump included. The tier, not the path, keeps a behavior change out: a
+pattern only says where a low change needs no person. Only a PR the
+maintainer picks changes this list, proposed with `quest usage`'s numbers for
+the pattern: its PRs merged, the culprits among them, and their wait on a
 person.
 
-- `test` (`test/**`, `scripts/*.test.sh`, `scripts/*-bench.sh`) - only
-  tests, their fixtures, or benchmarks change; the other check scripts stay
-  out, since the release workflows run them before or after publishing
-- `refactor` (`packages/cli/**`, `scripts/**`, `test/**`) - code changes that keep every behavior and output the same,
-  such as a rename inside a module, a simplification, or a comment-only
-  change
-- `chore` (`packages/cli/**`, `scripts/**`, `nix/**`, `flake.nix`, `flake.lock`, `package.json`, `bun.lock`) - a
-  CLI dependency or pin bump at any tier, or another change as small that is
-  not high, from any author. A shared lockfile change must leave the Worker's
-  resolved dependencies unchanged.
+- `test/**` - only tests, their fixtures, and benchmarks, which no release
+  ships
+- `packages/cli/**` - CLI code a low change leaves behaving the same, such as
+  a rename inside a module, a simplification, or a comment-only change
+- `scripts/**` - check and build scripts a low change leaves behaving the
+  same; the ones a release runs to publish are held high below
 
 ## High
 

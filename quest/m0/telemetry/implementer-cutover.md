@@ -7,7 +7,7 @@ The skills stop writing `Implementer:` lines, and whatever read them (iterating 
 
 ## Plan
 
-Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines become posts. Split out of [sessions](/quest/m0/telemetry/sessions.md) on 2026-11-27 (agent's choice), so records carry the routing decision, an arm's cohort included, before anything stops writing the line that holds them today. (Amended 2026-11-29: the `advisor-2026-11` trial ended and `quest agent --advisor` was deleted, so live advisor routing is dropped; keep historical `advisor` parsing in `quest usage`.)
+Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines become posts. Split out of the sessions quest ([kixel-ai/quest#1083](https://github.com/kixel-ai/quest/pull/1083)) on 2026-11-27 (agent's choice), so records carry the routing decision, an arm's cohort included, before anything stops writing the line that holds them today. (Amended 2026-11-29: the `advisor-2026-11` trial ended and `quest agent --advisor` was deleted, so live advisor routing is dropped; keep historical `advisor` parsing in `quest usage`.)
 
 - An iterate uses the Worker's `writers` response to route to the model with the largest share of the PR's writing cost, skipping a null model. An armed writer's iterates run its recorded cohort while that cohort runs.
 - A writer often pushes and runs `/quest-review` in the same turn, before its Stop hook queues the session's record, so the `writers` read cannot know that writer yet: review also reads the running session's own writer from its local record and counts the stronger of the two, and the skills keep writing `Implementer:` lines until a test covers that same-turn path.

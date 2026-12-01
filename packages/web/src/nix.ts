@@ -22,10 +22,11 @@
 // copying each object onto itself, which B2 stores as a new upload. A public repository's `main` or tag run writes the
 // public buckets; a private repository's writes only nix-private.
 
-import { AwsClient } from "aws4fetch";
+import type { AwsClient } from "aws4fetch";
 import { Access, holds } from "./access";
 import * as alert from "./alert";
 import { Unknown } from "./auth";
+import { amzDate, client, discard, ENDPOINT, each } from "./b2";
 import { sha256 } from "./crypto";
 import type { Api } from "./github";
 import { installationClient } from "./installation";
@@ -36,9 +37,6 @@ import * as spend from "./spend";
 
 /** The host the cache answers on. */
 export const HOST = "nix.kixel.quest";
-
-const ENDPOINT = "https://s3.us-east-005.backblazeb2.com";
-const REGION = "us-east-005";
 
 /** A bucket a push names. */
 export type Cache = "public-release" | "public-ci" | "private";
@@ -78,10 +76,6 @@ const GRANT_AGE = 60 * 1000;
 
 /** The events whose `main` or tag runs may write: never `pull_request_target` or `workflow_run`, which act on a PR. */
 const EVENTS = new Set(["push", "schedule", "workflow_dispatch", "release"]);
-
-// No retries: a failed read is a miss now, not seconds of backoff while Nix waits, and a failed write fails the push.
-const client = (accessKeyId: string, secretAccessKey: string) =>
-	new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: REGION, retries: 0 });
 
 /** The read-only key of `cache`'s bucket. A missing secret is a deploy error, which `secrets.required` catches. */
 function reader(env: Env, cache: Cache): AwsClient {
@@ -262,11 +256,6 @@ async function keep(b2: AwsClient, url: string, edge: Request, etag: string, hea
 		// Nothing waits on it: the read was answered, and the next one reads B2 again.
 		console.error(`Nix cache edge fill failed: ${edge.url}`, error);
 	}
-}
-
-/** Drops a body the Worker won't forward. One that already failed has nothing left to drop. */
-async function discard(response: Response): Promise<void> {
-	await response.body?.cancel().catch(() => {});
 }
 
 /**
@@ -623,9 +612,6 @@ function target(pusher: Pusher, body: Record<string, unknown>): Cache | Response
 	return cache;
 }
 
-/** SigV4's timestamp for `now`, so a presigned URL's lifetime runs from the request's clock. */
-const amzDate = (now: number) => new Date(now).toISOString().replace(/[-:]|\.\d{3}/g, "");
-
 /**
  * `{cache, nars: ["nar/<filehash>.nar.<ext>", ...]}`: a presigned `PUT`, valid {@link UPLOAD_AGE}, for each, bound to
  * the SHA-256 its key names and to no content encoding, so B2 refuses any other bytes and no URL can overwrite a stored
@@ -650,17 +636,6 @@ async function upload(env: Env, pusher: Pusher, body: Record<string, unknown>, n
 		uploads[nar] = { url: signed.url, headers };
 	}
 	return json({ uploads, expiresAt: new Date(now + UPLOAD_AGE * 1000).toISOString() });
-}
-
-/** How many B2 requests a push keeps in flight: a Worker opens six connections at once. */
-const PARALLEL = 6;
-
-/** Runs `work` over `items`, {@link PARALLEL} at a time. */
-async function each<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
-	const out: R[] = [];
-	for (let i = 0; i < items.length; i += PARALLEL)
-		out.push(...(await Promise.all(items.slice(i, i + PARALLEL).map(work))));
-	return out;
 }
 
 /** A stored narinfo's `NarHash` and `NarSize`, which say which contents it signs for its store path. */

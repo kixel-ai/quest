@@ -59,7 +59,7 @@ async function questLogin(who: string, transcripts?: boolean): Promise<string> {
 	expect(started.status).toBe(200);
 	const code: login.Code = await started.json();
 	expect((await browser(who).post("/login", { code: code.user_code })).status).toBe(200);
-	const res = await post("/login/token", { device_code: code.device_code });
+	const res = await post("/login/token", { device_code: code.device_code, deadline: Date.now() + 20_000 });
 	expect(res.status).toBe(200);
 	return ((await res.json()) as { access_token: string }).access_token;
 }
@@ -230,7 +230,9 @@ test("an agreed session's transcript is read by its sender and its repository's 
 	for (const owned of github.repos.values()) owned.maintainers.add("bob");
 	vi.setSystemTime(NOW + 122_000);
 	expect(await read(bob, "s1")).toBe(text);
-	await env.DB.prepare("UPDATE people SET transcripts_at = NULL WHERE github_id = ?").bind(ALICE).run();
+	await env.DB.prepare("UPDATE people SET transcripts_at = NULL, transcripts_off_at = ? WHERE github_id = ?")
+		.bind(NOW + 122_000, ALICE)
+		.run();
 	expect(await read(bob, "s1")).toBe(404);
 	expect(await read(alice, "s1")).toBe(text);
 	expect(main(await browser("alice").page("/tokens"))).toContain("Delete the transcripts left");
@@ -277,7 +279,7 @@ test("turning transcripts off cancels a quest login approved before it, so that 
 	const code: login.Code = await (await post("/login/device", { label: "fedora", transcripts: true })).json();
 	expect((await browser("alice").post("/login", { code: code.user_code })).status).toBe(200);
 	await browser("alice").post("/tokens/transcripts/off");
-	expect(await (await post("/login/token", { device_code: code.device_code })).json()).toEqual({
+	expect(await (await post("/login/token", { device_code: code.device_code, deadline: NOW + 20_000 })).json()).toEqual({
 		error: "authorization_pending",
 	});
 	expect(
@@ -293,7 +295,7 @@ test("a quest login code sealed before turning transcripts off cannot turn it on
 	await browser("alice").post("/tokens/transcripts/off");
 	vi.setSystemTime(NOW + 2);
 	expect((await browser("alice").post("/login", { code: code.user_code })).status).toBe(200);
-	const res = await post("/login/token", { device_code: code.device_code });
+	const res = await post("/login/token", { device_code: code.device_code, deadline: NOW + 20_000 });
 	const token = ((await res.json()) as { access_token: string }).access_token;
 	await sendRecord(token, "s1");
 	expect((await upload(token, "s1", await gzip("late"))).status).toBe(403);
@@ -301,6 +303,34 @@ test("a quest login code sealed before turning transcripts off cannot turn it on
 		await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?").bind(ALICE).first("transcripts_at"),
 	).toBe(null);
 });
+
+test.each(["on the way to the Worker", "on the way to D1"])(
+	"a collection that expires %s keeps the old token and consent",
+	async (where) => {
+		const post = (path: string, body: unknown) =>
+			SELF.fetch(`${ORIGIN}${path}`, { method: "POST", body: JSON.stringify(body) });
+		const old = await questLogin("alice", false);
+		const databaseTime = await env.DB.prepare("SELECT unixepoch('subsec') * 1000 AS now").first<number>("now");
+		if (databaseTime === null) throw new Error("D1 did not return its current time");
+		const deadline = where === "on the way to D1" ? Math.floor(databaseTime) : NOW + 20_000;
+		vi.setSystemTime(deadline - 20_000);
+		const code: login.Code = await (await post("/login/device", { label: "fedora", transcripts: true })).json();
+		expect((await browser("alice").post("/login", { code: code.user_code })).status).toBe(200);
+		const body = { device_code: code.device_code, deadline };
+		if (where === "on the way to the Worker") vi.setSystemTime(deadline);
+		const refused = await post("/login/token", body);
+		expect(refused.status).toBe(400);
+		expect(await refused.json()).toEqual({ error: "authorization_pending" });
+		expect(
+			await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?").bind(ALICE).first("transcripts_at"),
+		).toBeNull();
+		await sendRecord(old, "still-signed-in");
+
+		// A fresh poll can still use the approval.
+		vi.setSystemTime(deadline + 1);
+		expect((await post("/login/token", { ...body, deadline: deadline + 20_000 })).status).toBe(200);
+	},
+);
 
 test("turning transcripts off deletes every one its person sent and refuses the next upload", async () => {
 	const alice = await questLogin("alice", true);

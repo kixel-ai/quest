@@ -23,7 +23,6 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 			: status.risk.state === "malformed"
 				? `risk - malformed - ${status.risk.error}`
 				: `risk ${status.risk.tier} ${status.risk.state} ${dash(status.risk.classified)} ${dash(status.risk.reason)}`,
-		`class ${dash(status.risk === null || status.risk.state === "malformed" ? null : status.risk.class)}`,
 		status.autoMerge === null
 			? "auto-merge -"
 			: `auto-merge ${status.autoMerge.method} ${status.autoMerge.enabledBy} ${status.autoMerge.enabledAt} ${dash(status.autoMerge.head)}`,
