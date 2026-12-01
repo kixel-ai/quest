@@ -466,7 +466,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
 				"after the paths it references. A public main run then names every path it reused, and Kixel Quest " +
 				"keeps each one the CI cache holds another 30 days; a path the cache no longer holds fails the push. " +
-				"A request Kixel Quest answers 500, or an upload B2 answers 500 or 503, is sent again at most twice, " +
+				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
 		)
 		.action(() => {
