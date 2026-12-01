@@ -2880,13 +2880,16 @@ the store in order:
 
 ```console
 $ quest records install
-installed and started /home/me/.config/systemd/user/quest-records.service
+installed and restarted /home/me/.config/systemd/user/quest-records.service
 ```
 
 `quest records install` writes a systemd user service on Linux or a launchd
 agent on macOS running `quest records sender` with the current `PATH`, and
-(re)starts it; rerun it after upgrading `quest`. `quest records uninstall`
-removes it. While no sender runs, stops still queue, and the next stop says so
+starts it. It restarts a running sender only when the definition or the `quest`
+on `PATH` changed since that sender started, so rerunning it with nothing
+changed leaves the sender running; rerun it after upgrading `quest`. The sender
+exits within a second of SIGTERM, abandoning its pass, which the next sender
+repeats. `quest records uninstall` removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
 A session `quest agent start --size` or a `quest review` seat routed is sent

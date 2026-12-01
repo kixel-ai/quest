@@ -1,7 +1,7 @@
 // `quest usage`: which harness, model, and effort worked on each PR, in which role and at what token cost, and how
 // the work went by the PR's own record. token-max reads and prices the sessions, on this host and any SSH host
 // named; quest ties each to a PR by the branches and repositories token-max exports for it.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import {
 	breakageKey,
@@ -325,7 +325,7 @@ export interface UsageOptions {
 
 export interface UsageDependencies extends ClaimDependencies {
 	/** token-max's sessions since an instant on this host and each SSH destination, or null when it is not installed. */
-	sessions(since: Date, ssh: string[]): Session[] | null;
+	sessions(since: Date, ssh: string[]): Promise<Session[] | null>;
 	/** The waits logged on this host that ended since an instant, epoch ms. */
 	waits(since: number): LoggedWait[];
 	/** The shell calls sampled on this host around an instant, epoch ms (see `readCalls`). */
@@ -344,19 +344,43 @@ export function daysBefore(now: Date, days: number): string {
 	return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
 }
 
-/** Run `token-max sessions` from PATH, or return null when it is not installed. It always reads this host. */
-export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
+/** The most `token-max sessions` may print before it is killed as runaway. */
+const TOKEN_MAX_OUTPUT = 1 << 30;
+
+/**
+ * Run `token-max sessions` from PATH, or return null when it is not installed. It always reads this host. It runs
+ * asynchronously, so the event loop still takes signals; aborting `signal` kills it and rejects. It stays in the
+ * caller's process group, so a terminal's Ctrl-C reaches it, and its ssh children, without `signal`.
+ */
+export async function runTokenMax(since: Date, ssh: string[], signal?: AbortSignal): Promise<Session[] | null> {
 	const hosts = ssh.flatMap((host) => ["--ssh", host]);
 	const args = ["sessions", "--since", since.toISOString(), ...hosts];
-	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
-	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+	const child = spawn("token-max", args, { stdio: ["ignore", "pipe", "pipe"], signal });
+	const out: Buffer[] = [];
+	const err: Buffer[] = [];
+	let size = 0;
+	child.stdout.on("data", (chunk: Buffer) => {
+		size += chunk.length;
+		if (size <= TOKEN_MAX_OUTPUT) out.push(chunk);
+		else child.kill();
+	});
+	child.stderr.on("data", (chunk: Buffer) => void err.push(chunk));
+	let status: number | null;
+	try {
+		status = await new Promise<number | null>((resolve, reject) => {
+			child.once("error", reject);
+			child.once("close", resolve);
+		});
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		if (ssh.length) throw new Error("token-max is not installed, so --ssh cannot read other hosts' sessions");
 		return null;
 	}
-	if (result.error) throw result.error;
+	if (size > TOKEN_MAX_OUTPUT) throw new Error(`token-max sessions printed more than ${TOKEN_MAX_OUTPUT} bytes`);
 	// token-max prints its error as one JSON object, naming the host that failed.
-	if (result.status !== 0) throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}`);
-	return parseSessions(result.stdout);
+	if (status !== 0)
+		throw new Error(`token-max sessions exited ${status}: ${Buffer.concat(err).toString("utf8").trim()}`);
+	return parseSessions(Buffer.concat(out).toString("utf8"));
 }
 
 /** The sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
@@ -1710,7 +1734,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
 	const readCulprit = culpritReader(client, repository, all);
-	const read = deps.sessions(new Date(since), options.ssh ?? []);
+	const read = await deps.sessions(new Date(since), options.ssh ?? []);
 	const exported = read === null ? null : await currentNames(currentNamer(client), read);
 	const { kept, dropped } = fold(exported ?? []);
 	let unattributed: Usage["unattributed"] = null;

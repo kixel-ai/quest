@@ -195,7 +195,7 @@ function sender(
 			quota: "wait",
 			warn: () => {},
 		}),
-		sessions: (since) => {
+		sessions: async (since) => {
 			windows.push(since);
 			return sessions;
 		},

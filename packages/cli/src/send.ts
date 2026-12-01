@@ -267,7 +267,7 @@ export interface SendDependencies {
 	env: NodeJS.ProcessEnv;
 	github(): GitHubDependencies;
 	/** token-max's sessions on this host since an instant, or null when it is not installed. */
-	sessions(since: Date): Session[] | null;
+	sessions(since: Date): Promise<Session[] | null>;
 	waits(since: number): LoggedWait[];
 	calls(since: number): CallLine[];
 	fetch: typeof globalThis.fetch;
@@ -623,7 +623,7 @@ async function sendTo(
 	const active = [...groups.values()].flat();
 	if (active.length === 0) return false;
 	const since = Math.min(...active.map((q) => q.pending.start));
-	const listed = deps.sessions(new Date(since));
+	const listed = await deps.sessions(new Date(since));
 	if (listed === null)
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",

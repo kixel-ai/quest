@@ -1,13 +1,16 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
 // A Windows path's drive colon breaks the colon-separated PATH of POSIX directories these definitions are built from.
 const posix = test.skipIf(process.platform === "win32");
 
-import { installSender, serviceDefinition, uninstallSender } from "../packages/cli/src/service";
-import { tempDir } from "./fixture";
+import { installSender, recordSender, serviceDefinition, uninstallSender } from "../packages/cli/src/service";
+import { runTokenMax } from "../packages/cli/src/usage";
+import { created, tempDir } from "./fixture";
 
 /** A user whose PATH holds an executable `quest` in a directory named `bin`, with a `%` and `$` to escape. */
 function user(): NodeJS.ProcessEnv {
@@ -18,8 +21,16 @@ function user(): NodeJS.ProcessEnv {
 	return { HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), XDG_STATE_HOME: tempDir(), PATH: `relative:${bin}:/usr/bin` };
 }
 
-/** Dependencies on a mock clock, where the launchd job stays listed until `listedMs` pass after the bootout. */
-function deps(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, listedMs = 0) {
+/**
+ * Dependencies on a mock clock, where the launchd job stays listed until `listedMs` pass after the bootout, and the
+ * service manager answers queries with `shown`.
+ */
+function deps(
+	platform: NodeJS.Platform,
+	env: NodeJS.ProcessEnv,
+	listedMs = 0,
+	shown: () => string | null = () => null,
+) {
 	const ran: string[] = [];
 	let clock = 0;
 	let booted: number | null = null;
@@ -35,16 +46,29 @@ function deps(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, listedMs = 0) {
 				if (args[0] === "bootout") booted = clock;
 				return args[0] === "print" && booted !== null && clock - booted < listedMs;
 			},
+			read: (command: string, args: string[]) => {
+				ran.push(`read ${[command, ...args].join(" ")}`);
+				return shown();
+			},
 			now: () => clock,
 			sleep: (ms: number) => void (clock += ms),
 		},
 	};
 }
 
+/** Start a sender as `definition` would: under its revision, from the `quest` on `env`'s PATH. */
+function start(env: NodeJS.ProcessEnv, definition: string) {
+	const revision = definition.match(/QUEST_SERVICE_REVISION(?:=|<\/key><string>)([0-9a-f]+)/)![1]!;
+	recordSender({ ...env, QUEST_SERVICE_REVISION: revision }, [questOf(env), process.execPath]);
+}
+
+const questOf = (env: NodeJS.ProcessEnv) => join(env.PATH!.split(":")[1]!, "quest");
+
 posix("on Linux, the sender is a systemd user service running quest from PATH, escaped", () => {
 	const env: NodeJS.ProcessEnv = { ...user(), QUEST_KIXEL_URL: "http://localhost:8787" };
 	const { deps: linux, ran } = deps("linux", env);
-	const path = installSender(linux);
+	const { path, restarted } = installSender(linux);
+	expect(restarted).toBe(true);
 	expect(path).toBe(join(env.XDG_CONFIG_HOME!, "systemd", "user", "quest-records.service"));
 	const unit = readFileSync(path, "utf8");
 	const bin = env.PATH!.split(":")[1]!;
@@ -56,6 +80,8 @@ posix("on Linux, the sender is a systemd user service running quest from PATH, e
 	// Each queued record names its own Kixel Quest, so the service needs none.
 	expect(unit).not.toContain("QUEST_KIXEL_URL");
 	expect(unit).toContain("Restart=always");
+	expect(unit).toContain("TimeoutStopSec=10");
+	expect(unit).toMatch(/Environment="QUEST_SERVICE_REVISION=[0-9a-f]{16}"/);
 	expect(ran).toEqual([
 		"systemctl --user daemon-reload",
 		"systemctl --user enable quest-records.service",
@@ -71,13 +97,14 @@ posix("on Linux, the sender is a systemd user service running quest from PATH, e
 posix("on macOS, the sender is a launchd agent, replaced on reinstall", () => {
 	const env: NodeJS.ProcessEnv = { ...user(), PATH: `${user().PATH}:/a&b` };
 	const { deps: mac, ran } = deps("darwin", env);
-	const path = installSender(mac);
+	const { path } = installSender(mac);
 	expect(path).toBe(join(env.HOME!, "Library", "LaunchAgents", "dev.moq.quest.records.plist"));
 	const plist = readFileSync(path, "utf8");
 	expect(plist).toContain("<string>records</string><string>sender</string>");
 	expect(plist).toContain("/a&amp;b</string>");
 	expect(plist).toContain(`<key>XDG_STATE_HOME</key><string>${env.XDG_STATE_HOME}</string>`);
 	expect(plist).toContain("<key>KeepAlive</key><true/>");
+	expect(plist).toContain("<key>ExitTimeOut</key><integer>10</integer>");
 	expect(ran).toEqual([
 		"try launchctl bootout gui/501/dev.moq.quest.records",
 		"try launchctl print gui/501/dev.moq.quest.records",
@@ -90,21 +117,129 @@ posix("on macOS, a reinstall waits for launchd to drop the stopping job before b
 	const bootout = "try launchctl bootout gui/501/dev.moq.quest.records";
 	// Listed for two polls, then gone.
 	const quick = deps("darwin", user(), 500);
-	const path = installSender(quick.deps);
+	const { path } = installSender(quick.deps);
 	expect(quick.ran).toEqual([bootout, print, print, print, `launchctl bootstrap gui/501 ${path}`]);
 	// Listed past ExitTimeOut, until launchd SIGKILLs and reaps the job within the grace.
-	const slow = deps("darwin", user(), 22_000);
+	const slow = deps("darwin", user(), 12_000);
 	installSender(slow.deps);
 	expect(slow.ran.at(-1)).toMatch(/^launchctl bootstrap/);
 	// Never dropped: an error, and no bootstrap.
 	const stuck = deps("darwin", user(), Infinity);
 	expect(() => installSender(stuck.deps)).toThrow(
-		"still lists gui/501/dev.moq.quest.records 25 seconds after bootout",
+		"still lists gui/501/dev.moq.quest.records 15 seconds after bootout",
 	);
 	expect(stuck.ran.some((line) => line.includes("bootstrap"))).toBe(false);
+});
+
+posix("on Linux, a rerun leaves a current sender running and restarts it on any change in what would run", () => {
+	const env = user();
+	let shown = { NeedDaemonReload: "no", ActiveState: "active", MainPID: String(process.pid) };
+	const { deps: linux, ran } = deps("linux", env, 0, () =>
+		Object.entries(shown)
+			.map(([name, value]) => `${name}=${value}\n`)
+			.join(""),
+	);
+	const { path } = installSender(linux);
+	start(env, readFileSync(path, "utf8"));
+	const rerun = () => {
+		ran.length = 0;
+		return installSender(linux).restarted;
+	};
+	const restart = [
+		"systemctl --user daemon-reload",
+		"systemctl --user enable quest-records.service",
+		"systemctl --user restart quest-records.service",
+	];
+	expect(rerun()).toBe(false);
+	expect(ran.filter((line) => !line.startsWith("read"))).toEqual([
+		"systemctl --user enable quest-records.service",
+		"systemctl --user start quest-records.service",
+	]);
+	// systemd has not loaded the definition on disk, as after an install interrupted before its daemon-reload.
+	shown = { ...shown, NeedDaemonReload: "yes" };
+	expect(rerun()).toBe(true);
+	expect(ran.filter((line) => !line.startsWith("read"))).toEqual(restart);
+	shown = { ...shown, NeedDaemonReload: "no", ActiveState: "failed" };
+	expect(rerun()).toBe(true);
+	// Another process runs the service than the one that recorded itself.
+	shown = { ...shown, ActiveState: "active", MainPID: "1" };
+	expect(rerun()).toBe(true);
+	shown = { ...shown, MainPID: String(process.pid) };
+	expect(rerun()).toBe(false);
+	// An in-place rebuild of the quest on PATH.
+	writeFileSync(questOf(env), "#!/bin/sh\n# rebuilt\n");
+	expect(rerun()).toBe(true);
+	start(env, readFileSync(path, "utf8"));
+	expect(rerun()).toBe(false);
+	// A changed definition is rewritten, and the sender started under the old one restarts.
+	const before = readFileSync(path, "utf8");
+	env.XDG_DATA_HOME = tempDir();
+	expect(rerun()).toBe(true);
+	expect(readFileSync(path, "utf8")).not.toBe(before);
+	expect(ran.filter((line) => !line.startsWith("read"))).toEqual(restart);
+	// The definition on disk is current, but the sender still runs the one before, as after an interrupted install.
+	expect(rerun()).toBe(true);
+	start(env, readFileSync(path, "utf8"));
+	expect(rerun()).toBe(false);
+});
+
+posix("on macOS, a rerun leaves the current sender's job loaded and replaces it on change", () => {
+	const env = user();
+	let pid = process.pid;
+	const { deps: mac, ran } = deps("darwin", env, 0, () => `gui/501/dev.moq.quest.records = {\n\tpid = ${pid}\n}\n`);
+	const { path } = installSender(mac);
+	start(env, readFileSync(path, "utf8"));
+	ran.length = 0;
+	expect(installSender(mac).restarted).toBe(false);
+	expect(ran).toEqual(["read launchctl print gui/501/dev.moq.quest.records"]);
+	pid = 1;
+	expect(installSender(mac).restarted).toBe(true);
+	expect(ran.at(-1)).toBe(`launchctl bootstrap gui/501 ${path}`);
 });
 
 test("installing fails loud without quest on PATH or a supported service manager", () => {
 	expect(() => serviceDefinition("linux", { ...user(), PATH: "/nonexistent" })).toThrow("quest is not on PATH");
 	expect(() => installSender(deps("win32", user()).deps)).toThrow("which win32 lacks");
+});
+
+posix("the sender exits 0 at once on SIGTERM, having recorded itself for the next install", async () => {
+	const env = { ...process.env, ...user() };
+	delete env.QUEST_KIXEL_URL;
+	const recorded = join(env.XDG_STATE_HOME!, "quest", "records", "sender.json");
+	mkdirSync(dirname(recorded), { recursive: true });
+	const sender = spawn(process.execPath, ["--no-env-file", "packages/cli/src/bin.ts", "records", "sender"], {
+		env: { ...env, QUEST_SERVICE_REVISION: "0123456789abcdef" },
+		stdio: "ignore",
+	});
+	await created(recorded);
+	expect(JSON.parse(readFileSync(recorded, "utf8"))).toMatchObject({
+		pid: sender.pid,
+		revision: "0123456789abcdef",
+	});
+	const exited = once(sender, "exit");
+	sender.kill("SIGTERM");
+	expect(await exited).toEqual([0, null]);
+});
+
+posix("aborting token-max kills it, so a stopping sender leaves none running", async () => {
+	const dir = tempDir();
+	writeFileSync(
+		join(dir, "token-max"),
+		`#!/bin/sh\ntrap 'touch "${dir}/terminated"; exit 143' TERM\ntouch "${dir}/started"\nsleep 30 &\nwait\n`,
+	);
+	chmodSync(join(dir, "token-max"), 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${dir}:${path}`;
+	try {
+		const stopping = new AbortController();
+		const running = runTokenMax(new Date(0), [], stopping.signal);
+		await created(join(dir, "started"));
+		stopping.abort();
+		await expect(running).rejects.toThrow();
+		await created(join(dir, "terminated"));
+		process.env.PATH = "/nonexistent";
+		expect(await runTokenMax(new Date(0), [])).toBeNull();
+	} finally {
+		process.env.PATH = path;
+	}
 });
