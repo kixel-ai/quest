@@ -349,6 +349,9 @@ const PENDING_SUMMARY =
 /** The most held attempts a pending release check names, so its summary stays within what GitHub accepts. */
 const HELD_SHOWN = 10;
 
+/** Changed with `heldSummary`'s wording, so each head already held is reported again with the new one. */
+const HELD_WORDING = 2;
+
 /** What a pending release check shows while `held`, default-branch run attempts it gave up reading, hold it. */
 function heldSummary(info: Info, held: Unread[]): string {
 	// Text a repository's authors or GitHub control goes into code spans, which no markup in it can leave.
@@ -358,7 +361,7 @@ function heldSummary(info: Info, held: Unread[]): string {
 		return `- [run ${u.run} attempt ${u.attempt}](${run}), ${code(u.workflow || "a workflow")} on ${code(u.branch || "the default branch")}: ${code(u.error)}`;
 	});
 	if (held.length > HELD_SHOWN) lines.push(`- and ${held.length - HELD_SHOWN} more`);
-	return `${PENDING_SUMMARY}\n\nThese runs on the default branch could not be read for a day, so Kixel Quest cannot tell whether they hold this release. Each holds it until a read of it succeeds. A run that had not finished is read again once GitHub reports it changed; a finished one waits for a maintainer to retry or clear it, which a later deploy adds.\n\n${lines.join("\n")}`;
+	return `${PENDING_SUMMARY}\n\nThese runs on the default branch could not be read for a day, so Kixel Quest cannot tell whether they hold this release. Each holds it until a read of it succeeds. A run that had not finished is read again once GitHub reports it changed; a finished one waits for a maintainer to Retry or Clear it under Unread runs on Kixel Quest's factory page.\n\n${lines.join("\n")}`;
 }
 
 /**
@@ -3733,8 +3736,11 @@ export class Repository extends DurableObject<Env> {
 					// Reported again when the attempts it names change. Kept as JSON with no `conclusion`, which a deploy before
 					// this one parses as a head that is not failing and reports pending again.
 					const held = reads?.holding(info.id) ?? [];
+					// `summary` names the held summary's wording, so a check posted with an earlier one is posted again.
 					const state =
-						held.length === 0 ? PENDING : JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`) });
+						held.length === 0
+							? PENDING
+							: JSON.stringify({ held: held.map((u) => `${u.run}/${u.attempt}`), summary: HELD_WORDING });
 					if (shown === state) continue;
 					api ??= await this.#client(info, now);
 					await api.post(`${this.#path(info)}/check-runs`, {
