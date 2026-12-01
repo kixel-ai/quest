@@ -618,7 +618,8 @@ export class Repository extends DurableObject<Env> {
 	 * view here held only what its runs measured before the record views joined it, so that first time rebuilds it whole.
 	 */
 	async #ready(): Promise<void> {
-		if ((await this.ctx.storage.get<boolean>(DERIVED)) === true) return;
+		// Read synchronously, as every read of the views asks, without waiting on storage.
+		if (this.ctx.storage.kv.get<boolean>(DERIVED) === true) return;
 		this.#deriving ??= (async () => {
 			const id = this.#id();
 			await this.#log(id).rebuild();
