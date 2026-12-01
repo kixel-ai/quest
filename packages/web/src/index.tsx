@@ -664,10 +664,11 @@ app.get("/factory", timing.timed, person, async (c) => {
 		until: now,
 		repository: scope.repository?.id ?? null,
 	});
-	const [report, charts, glance, readable, quotas] = await Promise.all([
+	const [report, charts, glance, unread, readable, quotas] = await Promise.all([
 		timing.part("report", () => kept.report(closed)),
 		timing.part("trends", () => trends.trends(c.env, me, scope, view, now, closed).then(kept.trends)),
 		timing.part("metrics", () => metrics.glance(c.env, me, now)),
+		timing.part("unread", () => factory.givenUp(c.env, me, scope.repository?.id ?? null)),
 		timing.part("repositories", () => factory.repositories(c.env, me)),
 		isAdmin ? timing.part("quota", () => quota.series(c.env, now, scope.days)) : null,
 	]);
@@ -679,6 +680,7 @@ app.get("/factory", timing.timed, person, async (c) => {
 				maintains={maintains}
 				repositories={readable}
 				metrics={glance}
+				unread={unread}
 				trends={<trends.TrendsSection trends={charts} at={at} />}
 				quota={quotas && <quota.QuotaSection {...quotas} />}
 			/>
@@ -830,6 +832,28 @@ app.post("/factory/classes", person, async (c) => {
 	const back = factory.factoryHref({ days, repository: typeof scope === "string" ? scope : null });
 	return c.redirect(`${back}#class-${row.repositoryId}-${encodeURIComponent(name)}`);
 });
+
+// Retries or clears a run attempt whose read was given up, as listed on the factory page. Only a maintainer of its
+// repository may: Retry reads it again, holding what it held meanwhile; Clear forgets it until GitHub reports it changed.
+const settleRun = (action: "retry" | "clear") => async (c: Ctx) => {
+	const me = c.get("person");
+	const form = await readForm(c);
+	const [repo, run, attempt] = ["repo", "run", "attempt"].map((field) => {
+		const value = form.get(field);
+		return typeof value === "string" && /^[1-9][0-9]{0,14}$/.test(value) ? Number(value) : null;
+	});
+	if (repo == null || !me.maintains.has(repo)) return c.notFound();
+	const days = factory.parseSpan(String(form.get("days") ?? ""));
+	if (run == null || attempt == null || days === null) return c.text("Not a run attempt.", 400);
+	const result = await repos.repository(c.env, repo).settleUnread({ run, attempt, action, person: me.githubId });
+	if (result === "gone") return c.text("That repository is no longer indexed, or you no longer maintain it.", 409);
+	if (result === "stale") return c.text("That run attempt is no longer listed as unread. Look again.", 409);
+	const scope = form.get("scope");
+	const back = factory.factoryHref({ days, repository: typeof scope === "string" ? scope : null });
+	return c.redirect(`${back}#unread`);
+};
+app.post("/factory/runs/retry", person, settleRun("retry"));
+app.post("/factory/runs/clear", person, settleRun("clear"));
 
 // An open page's socket, told when anything the person can see changes.
 app.get("/live", person, async (c) => {
@@ -2017,12 +2041,18 @@ export default {
 	},
 	async scheduled(_controller, env, ctx) {
 		// The posts log is replayed for an upload whose derive failed after it was appended.
+		const now = Date.now();
+		// Read before this sweep's attempt can finish the first backfill.
+		const backfilling = records.postIndexSeeded(env).then((seeded) => !seeded);
+		const indexed = alert.checked(records.indexPosts(env));
+		// When indexing fails, repository replay reads the unindexed tail directly.
+		const posts = { indexed: indexed.catch(() => undefined), backfilling };
+		const sweeps = [indexed, alert.checked(records.replayPosts(env)), alert.checked(repos.sweep(env, now, posts))];
 		ctx.waitUntil(
-			Promise.all(
-				[repos.sweep(env, Date.now()), records.replayPosts(env), records.indexNamed(env)].map((sweep) =>
-					alert.checked<unknown>(sweep),
-				), // each, since the runtime logs only the first to fail
-			),
+			Promise.allSettled(sweeps).then((results) => {
+				const failed = results.find((result) => result.status === "rejected");
+				if (failed) throw failed.reason;
+			}),
 		);
 	},
 } satisfies ExportedHandler<Env>;

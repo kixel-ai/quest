@@ -16,7 +16,3 @@ Decided 2026-11-30 (maintainer, /quest-run on [#1074](https://github.com/kixel-a
 - With collection bounded well below the lock's wait, `setTranscripts` in `packages/cli/src/telemetry-config.ts` can record a decline without waiting the full collection, for example by writing the decline marker the pending login checks before it saves.
 
 Tests: a collection that reaches the Worker after its deadline, including one delayed in transit, issues no token; a decline saved while a collection is pending is never overridden; `quest setup --no-transcripts` returns promptly while a slow poll holds the lock.
-
-## Related
-
-- [Decision record opt-in](/quest/m0/telemetry/decision-opt-in.md) - shares the transcript consent this protects
