@@ -756,15 +756,18 @@ test("a replayed governing review naming no pull request's number clears its mar
 		.prepare("CREATE TRIGGER failing BEFORE INSERT ON review_records BEGIN SELECT 1 FROM d1_is_down; END")
 		.run();
 	await attest(github, REPO, 5);
-	// The number turns out to be an issue's, which the upload's own mark reads and clears.
+	// The number turns out to be an issue's. With issues disabled, only the mark being a post's tells the 404 apart from a
+	// lagging replica, so the upload's own mark clears with no issues read.
 	repo.pulls.delete(5);
 	github.issues.set(`${REPO}/5`, { title: "A bug", body: "", state: "OPEN" });
-	expect(await settle()).toBe(true);
-	expect(await marked()).toEqual([]);
-	await index().prepare("DROP TRIGGER failing").run();
-	// With issues disabled since, only the replay's mark being a post's tells the 404 apart from a lagging replica.
 	github.refuse = (_, path) =>
 		path === issuePath(5) ? { status: 410, message: "Issues are disabled for this repo" } : null;
+	github.log.length = 0;
+	expect(await settle()).toBe(true);
+	expect(await marked()).toEqual([]);
+	expect(await readError()).toBeNull();
+	expect(github.log.filter((r) => r.path.includes("/issues/"))).toEqual([]);
+	await index().prepare("DROP TRIGGER failing").run();
 	await object().replayPosts();
 	expect(await settle()).toBe(true);
 	expect(await marked()).toEqual([]);
@@ -1670,6 +1673,19 @@ test("a pull request both a post and a webhook marked is read again on a 404", a
 		expect(await marked()).toEqual([]);
 		expect((await pulls()).map((p) => p.number)).toContain(number);
 	}
+});
+
+test("a post's mark of a pull request with an open row is read again on a 404", async () => {
+	await installed();
+	expect((await pulls()).map((p) => p.number)).toContain(1);
+	lagging(pullPath(1));
+	await object().changed({ pulls: [1], posted: true });
+	await settle();
+	expect(await marked()).toEqual([1]);
+	expect(await readError()).toMatch(/404/);
+	github.refuse = null;
+	await settle();
+	expect(await marked()).toEqual([]);
 });
 
 test("a webhook's mark made while a post's mark of the same number is read is read again", async () => {
