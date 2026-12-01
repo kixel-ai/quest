@@ -129,7 +129,7 @@ Who may do what, by `Authorization`:
 
 A credential that does not check out is `401`, never read as none. A B2 outage is a `503` with `Retry-After`, never a miss, so a caller fails loud or retries instead of quietly running everything.
 
-The B2 keys (`TASKS_B2_{PUBLIC,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and `TASKS_RUNNER_TOKEN_SHA256` are Worker secrets, which a deploy requires.
+The B2 keys (`TASKS_B2_{PUBLIC,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and `TASKS_RUNNER_TOKEN_SHA256` are Worker secrets, which a deploy requires. Each read key (`tasks-{public,private}-read`) holds `listBuckets,listFiles,readFiles`, and each write key adds `writeFiles`. The runner token is 32 random bytes, base64url without padding, kept in Bitwarden as `tasks-runner-token`; to rotate it, set `TASKS_RUNNER_TOKEN_SHA256` to `printf %s "$token" | sha256sum | cut -d' ' -f1` and hand the runner the new token.
 
 ## Production deployment
 
