@@ -28,10 +28,11 @@ const LABEL = "dev.moq.quest.records";
 const STOP_TIMEOUT_S = 10;
 
 /**
- * How long a stopping launchd job may stay listed: launchd SIGKILLs it once its `ExitTimeOut` (`STOP_TIMEOUT_S`)
- * passes and drops it after reaping, so a few seconds past that is an error, not a wait.
+ * How long a stopping launchd job may stay listed: launchd SIGKILLs it once its `ExitTimeOut` passes and drops it
+ * after reaping, so a few seconds past that is an error, not a wait. A job an older install loaded has no
+ * `ExitTimeOut`, so launchd's 20-second default bounds the bootout that replaces it.
  */
-const DROP_TIMEOUT_MS = 15_000;
+const DROP_TIMEOUT_MS = 25_000;
 
 /** The environment variable carrying the definition's revision to the sender it starts. */
 const REVISION = "QUEST_SERVICE_REVISION";

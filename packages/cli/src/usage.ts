@@ -356,21 +356,24 @@ export async function runTokenMax(since: Date, ssh: string[], signal?: AbortSign
 	const hosts = ssh.flatMap((host) => ["--ssh", host]);
 	const args = ["sessions", "--since", since.toISOString(), ...hosts];
 	const child = spawn("token-max", args, { stdio: ["ignore", "pipe", "pipe"], signal });
+	// Listened for first, so a spawn failure that leaves no pipes is still reported here.
+	const closed = new Promise<number | null>((resolve, reject) => {
+		child.once("error", reject);
+		child.once("close", resolve);
+	});
 	const out: Buffer[] = [];
 	const err: Buffer[] = [];
 	let size = 0;
-	child.stdout.on("data", (chunk: Buffer) => {
+	const collect = (into: Buffer[]) => (chunk: Buffer) => {
 		size += chunk.length;
-		if (size <= TOKEN_MAX_OUTPUT) out.push(chunk);
+		if (size <= TOKEN_MAX_OUTPUT) into.push(chunk);
 		else child.kill();
-	});
-	child.stderr.on("data", (chunk: Buffer) => void err.push(chunk));
+	};
+	child.stdout?.on("data", collect(out));
+	child.stderr?.on("data", collect(err));
 	let status: number | null;
 	try {
-		status = await new Promise<number | null>((resolve, reject) => {
-			child.once("error", reject);
-			child.once("close", resolve);
-		});
+		status = await closed;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		if (ssh.length) throw new Error("token-max is not installed, so --ssh cannot read other hosts' sessions");

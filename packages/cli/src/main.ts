@@ -1916,12 +1916,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			background();
 			// A pass is idempotent, as each record replaces its earlier copy and the queue stays on disk, so a stop
 			// abandons it: token-max is killed, as launchd may not reach it, and the process exits at once.
+			// A service manager's stop is a clean exit; a terminal's Ctrl-C still reads as an interrupt.
 			const stopping = new AbortController();
-			const stop = () => {
+			const stop = (code: number) => () => {
 				stopping.abort();
-				process.exit(0);
+				process.exit(code);
 			};
-			for (const name of ["SIGTERM", "SIGINT"] as const) process.on(name, stop);
+			process.on("SIGTERM", stop(0));
+			process.on("SIGINT", stop(130));
 			recordSender(process.env, out.entry ?? [process.argv[1] ?? "", process.execPath]);
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
 			const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));

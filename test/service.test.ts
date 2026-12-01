@@ -120,13 +120,13 @@ posix("on macOS, a reinstall waits for launchd to drop the stopping job before b
 	const { path } = installSender(quick.deps);
 	expect(quick.ran).toEqual([bootout, print, print, print, `launchctl bootstrap gui/501 ${path}`]);
 	// Listed past ExitTimeOut, until launchd SIGKILLs and reaps the job within the grace.
-	const slow = deps("darwin", user(), 12_000);
+	const slow = deps("darwin", user(), 22_000);
 	installSender(slow.deps);
 	expect(slow.ran.at(-1)).toMatch(/^launchctl bootstrap/);
 	// Never dropped: an error, and no bootstrap.
 	const stuck = deps("darwin", user(), Infinity);
 	expect(() => installSender(stuck.deps)).toThrow(
-		"still lists gui/501/dev.moq.quest.records 15 seconds after bootout",
+		"still lists gui/501/dev.moq.quest.records 25 seconds after bootout",
 	);
 	expect(stuck.ran.some((line) => line.includes("bootstrap"))).toBe(false);
 });
