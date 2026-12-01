@@ -232,7 +232,7 @@ test("a red push to the default branch tells open pages, even one read only when
 	ws.accept();
 	const told = new Promise<string>((resolve) => ws.addEventListener("message", (event) => resolve(String(event.data))));
 
-	// It passed on the commit before and stays red on the next push, so the red run on "e" starts a break.
+	// It passed on the commit before, so the red run on "e" starts a break.
 	for (const [id, sha, conclusion] of [
 		[949, "d", "success"],
 		[950, "e", "failure"],

@@ -84,6 +84,8 @@ export interface FakeJob {
 	conclusion: string | null;
 	/** Its log, which GitHub serves from storage; none answers 410, as once its retention passed. */
 	log?: string;
+	/** The messages of its check run's annotations. */
+	annotations?: string[];
 }
 
 /** An Actions run at its latest attempt; one that only the queue reads needs no more than its id, head, and status. */
@@ -289,9 +291,11 @@ export class FakeGitHub {
 	whileListing: (() => Promise<void>) | null = null;
 	/** Each user's membership lookups, by login. */
 	readonly listings = new Map<string, number>();
-	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
+	/** Each user's membership lookups, by `org/login`. */
+	readonly asked = new Map<string, number>();
 	/** How many of the next lookups of a user by id fail, as an installation that cannot read them does. */
 	nameFailures = 0;
+	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
 	readonly memberships = new Map<string, "admin" | "member" | "pending" | "none" | "down">();
 	/** Commit statuses by commit, newest first, each from the app with that slug. */
 	readonly statuses = new Map<string, { context: string; state: string; app: string }[]>();
@@ -577,6 +581,7 @@ export class FakeGitHub {
 			const org = c.req.param("org");
 			const login = c.req.param("login");
 			this.listings.set(login, (this.listings.get(login) ?? 0) + 1);
+			this.asked.set(`${org}/${login}`, (this.asked.get(`${org}/${login}`) ?? 0) + 1);
 			const during = this.whileListing;
 			this.whileListing = null;
 			await during?.();
@@ -610,6 +615,7 @@ export class FakeGitHub {
 		repo.get("/git/ref/heads/*", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const branch = refName(c.req.path, "/git/ref/heads/");
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const sha = this.#branch(r, branch);
 			if (sha === undefined) return c.json({ message: "Not Found" }, 404);
 			return this.#conditional(c, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } });
@@ -720,6 +726,7 @@ export class FakeGitHub {
 		}
 		repo.get("/git/matching-refs/heads/quest/", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const refs = [...r.branches]
 				.filter(([branch]) => branch.startsWith("quest/"))
 				.map(([branch, sha]) => ({ ref: `refs/heads/${branch}`, object: { sha, type: "commit" } }));
@@ -864,6 +871,17 @@ export class FakeGitHub {
 				workflow_run: { id: run.id, head_sha: run.sha },
 			}));
 			return c.json({ total_count: artifacts.length, artifacts: this.#page(c, artifacts) });
+		});
+		// A job's check run shares its id.
+		repo.get("/check-runs/:id/annotations", (c) => {
+			const job = this.#job(Number(c.req.param("id")));
+			if (job === undefined) return c.json({ message: "Not Found" }, 404);
+			return c.json(
+				this.#page(
+					c,
+					(job.annotations ?? []).map((message) => ({ message, annotation_level: "failure" })),
+				),
+			);
 		});
 		// A job's log, served from storage at a signed URL as an archive is.
 		repo.get("/actions/jobs/:id/logs", (c) => {
@@ -1404,8 +1422,8 @@ export class FakeGitHub {
 		({ publicKey: this.#publicKey, pem: this.pem } = await appKey);
 	}
 
-	/** Creates a repository whose default branch holds `files`. */
-	async createRepo(id: number, owner: string, name: string, files: Record<string, string>): Promise<FakeRepo> {
+	/** Creates a repository with `files` committed to its default branch, or with no commit at all when null. */
+	async createRepo(id: number, owner: string, name: string, files: Record<string, string> | null): Promise<FakeRepo> {
 		const repo: FakeRepo = {
 			id,
 			owner,
@@ -1429,7 +1447,7 @@ export class FakeGitHub {
 			maintainers: new Set(this.users.keys()),
 		};
 		this.repos.set(id, repo);
-		await this.push(id, files);
+		if (files !== null) await this.push(id, files);
 		return repo;
 	}
 

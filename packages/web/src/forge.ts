@@ -9,6 +9,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { brief } from "./cards";
 import { type Api, GitHubError } from "./github";
+import { failedOnItsOwn, unfinished } from "./jobs";
 import * as metrics from "./metrics";
 import * as milestones from "./milestones";
 import * as online from "./online";
@@ -104,8 +105,12 @@ interface ScoresEntry extends raw.Entry {
 interface RunEntry extends raw.Entry {
 	kind: "run";
 	context: { linked: number[]; defaultBranch: string | null };
-	/** `logs` holds each job's log, null where GitHub no longer serves it, for an online reviewer's finished run. */
-	body: { run: RestRun; jobs: RestJob[]; logs?: (string | null)[] };
+	/**
+	 * `logs` holds each job's log, null where GitHub no longer serves it, for an online reviewer's finished run.
+	 * `annotations` holds each job's annotation messages, by job, null for one that did not fail, for a failed or
+	 * cancelled push run on the default branch, absent from any other run's and from entries logged before they were read.
+	 */
+	body: { run: RestRun; jobs: RestJob[]; logs?: (string | null)[]; annotations?: (string[] | null)[] };
 }
 
 /** A run, or one attempt of it, that GitHub answered it no longer has. */
@@ -834,7 +839,12 @@ async function readAttempt(reader: Reader, run: RestRun): Promise<boolean> {
 		kind: "run",
 		at: Date.now(),
 		context: { linked: await linked(db, repo, run), defaultBranch: reader.defaultBranch },
-		body: { run, jobs: items, ...(await reviewerLogs(reader, run, items)) },
+		body: {
+			run,
+			jobs: items,
+			...(await reviewerLogs(reader, run, items)),
+			...(await failureAnnotations(reader, run, items)),
+		},
 	};
 	await log.write(entry);
 	const written = await db
@@ -898,6 +908,48 @@ async function reviewerLogs(
 			}),
 	);
 	return { logs };
+}
+
+/** The most characters of one annotation's message a read keeps, enough to say why its job failed. */
+const ANNOTATION_LIMIT = 1000;
+
+/**
+ * Whether `run` is on the default branch as its row keeps it, which its first attempt read decided, so a rerun after
+ * the branch was renamed still counts as on it; for a run not yet read, whether it is on the default branch now.
+ */
+async function onDefault({ repo, db, defaultBranch }: Reader, run: RestRun): Promise<boolean> {
+	const row = await db
+		.prepare("SELECT on_default FROM runs WHERE repository_id = ? AND id = ? ORDER BY attempt LIMIT 1")
+		.bind(repo.id, run.id)
+		.first<{ on_default: number }>();
+	return row === null ? run.head_branch === defaultBranch : row.on_default === 1;
+}
+
+/**
+ * Each job's annotation messages for a failed or cancelled push run on the default branch, which say whether its runner
+ * was killed or it timed out, null for a job that did not fail; none for any other run. GitHub concludes a run whose
+ * only unfinished job hit its `timeout-minutes` as cancelled, like the job. A job's check run shares its id, and GitHub keeps
+ * at most 50 annotations a job, so one page holds them all.
+ */
+async function failureAnnotations(
+	reader: Reader,
+	run: RestRun,
+	jobs: RestJob[],
+): Promise<{ annotations?: (string[] | null)[] }> {
+	const { repo, client } = reader;
+	if (run.status !== "completed" || run.event !== "push") return {};
+	if (run.conclusion !== "failure" && run.conclusion !== "cancelled") return {};
+	if (run.head_repository?.id !== repo.id || !(await onDefault(reader, run))) return {};
+	const annotations = await Promise.all(
+		jobs.map(async (job) => {
+			if (!unfinished(job.conclusion)) return null;
+			const page = await client.get<{ message: string }[]>(
+				`${path(repo)}/check-runs/${job.id}/annotations?per_page=50`,
+			);
+			return page.map((a) => a.message.slice(0, ANNOTATION_LIMIT));
+		}),
+	);
+	return { annotations };
 }
 
 /** The statements that record what an online reviewer's run spent, from its jobs' logs. */
@@ -975,7 +1027,7 @@ function goneStatements(
 
 /** The statements that record a run attempt, and add the PRs it tested, from its entry. */
 function runStatements(env: Env, shadow: string, repositoryId: number, entry: RunEntry): D1PreparedStatement[] {
-	const { run, jobs } = entry.body;
+	const { run, jobs, annotations } = entry.body;
 	const insert = env.DB.prepare(
 		`INSERT OR IGNORE INTO ${shadow}run_pulls (repository_id, id, number) VALUES (?, ?, ?)`,
 	);
@@ -1003,13 +1055,14 @@ function runStatements(env: Env, shadow: string, repositoryId: number, entry: Ru
 			started(run),
 			runnerMs(jobs),
 			JSON.stringify(
-				jobs.map((job) => ({
+				jobs.map((job, i) => ({
 					name: job.name,
 					runner: job.runner_name,
 					labels: job.labels,
 					started: job.started_at,
 					completed: job.completed_at,
 					conclusion: job.conclusion,
+					failed: failedOnItsOwn(job.conclusion, annotations?.[i] ?? []),
 				})),
 			),
 			run.workflow_id,

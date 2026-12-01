@@ -19,7 +19,7 @@ import { Browser, main, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { issue } from "./issue";
 import { behindTheLog, dbFor, expectRebuilt, resetRaw, stored, viewsOf } from "./raw";
-import { elapse } from "./runs";
+import { drainAll, elapse } from "./runs";
 
 const EXAMPLE = 100;
 /** The repository's index, in its object. */
@@ -62,6 +62,7 @@ async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 const sql = async (query: string, ...bind: unknown[]) =>

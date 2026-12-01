@@ -8,3 +8,4 @@ worker-configuration.d.ts
 /dist/
 src/ui/assets.gen.ts
 src/reread.gen.ts
+src/rederive.gen.ts

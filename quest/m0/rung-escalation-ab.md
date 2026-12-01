@@ -32,7 +32,7 @@ Tests: deterministic per-PR arm draw independent of head/host changes; Arm A ste
 
 ## Waiting
 
-- kixel.quest: Before enabling the sender, verify with a `quest login` token that the deployed Worker accepts the `escalation` fields on a `POST /reviews` run and reads them back. The support is deployed: the [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985` made Worker version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z, and at that commit `parseReviews` takes `escalation` and `packages/web/src/rounds.ts` keeps it in the run's record. The readback waits for [the posted review runs read](/quest/m0/insight/review-runs-read.md).
+- kixel.quest: Before enabling the sender, verify with a `quest login` token that the deployed Worker accepts the `escalation` fields on a `POST /reviews` run and reads them back. The support is deployed: the [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985` made Worker version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z, and at that commit `parseReviews` takes `escalation` and `packages/web/src/rounds.ts` keeps it in the run's record. The readback is `POST /forge/reviews` ([#1102](https://github.com/kixel-ai/quest/pull/1102)).
 
 ## Required
 

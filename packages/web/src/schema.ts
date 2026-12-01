@@ -1,4 +1,5 @@
 import {
+	ARMS,
 	type BreakageRecord,
 	breakageKey,
 	parseBreakage,
@@ -258,10 +259,30 @@ export interface RecordUpload {
 
 const record = parser("session record");
 
+/**
+ * Where an upload is read from: `sent` by its sender now, or `stored` in the posts log, which keeps what older Workers
+ * accepted.
+ */
+export type From = "sent" | "stored";
+
+/**
+ * A routing as the posts log holds it. Workers before cohorts were sent kept routings without `cohort`, so one lacking
+ * it reads as null with its arm kept, and the history they kept stays readable; a sent upload still needs it.
+ */
+function storedRouting(value: unknown): Routing {
+	if (!record.isObject(value) || "cohort" in value) return parseRouting(value);
+	const { arm, ...rest } = value;
+	return {
+		...parseRouting({ ...rest, arm: null, cohort: null }),
+		arm: arm === null ? null : record.oneOf(arm, ARMS, "the routing's arm"),
+	};
+}
+
 /** `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part. */
-function parseRecord(value: unknown): SessionRecord {
+function parseRecord(value: unknown, from: From): SessionRecord {
 	const { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull } = record;
 	if (!isObject(value)) return fail("not an object");
+	const routing = from === "stored" ? storedRouting : parseRouting;
 	const keys = [
 		"harness",
 		"session",
@@ -337,7 +358,7 @@ function parseRecord(value: unknown): SessionRecord {
 		gated: gated?.map(parseGated) ?? null,
 		shell: shell?.map(parseGroup) ?? null,
 		...(value.tools === undefined ? {} : { tools: parseTools(value.tools) }),
-		...(value.routing === undefined ? {} : { routing: value.routing === null ? null : parseRouting(value.routing) }),
+		...(value.routing === undefined ? {} : { routing: value.routing === null ? null : routing(value.routing) }),
 	};
 	const calls = parsed.shell?.flatMap((g) => g.calls) ?? [];
 	if (calls.some((c) => c.exit === undefined) && calls.some((c) => c.exit !== undefined))
@@ -425,10 +446,10 @@ function parseTools(value: unknown): ToolRequests[] {
 }
 
 /**
- * An upload's body, failing whole on any malformed record, one naming no session, or a session or breakage sent
- * twice.
+ * An upload's body as read `from` its sender or the posts log, failing whole on any malformed record, one naming no
+ * session, or a session or breakage sent twice.
  */
-export function parseUpload(value: unknown): RecordUpload {
+export function parseUpload(value: unknown, from: From): RecordUpload {
 	const { fail, isObject, exact } = record;
 	if (!isObject(value)) return fail("the upload is not an object");
 	exact(value, ["records", "breakages"], "the upload");
@@ -436,7 +457,7 @@ export function parseUpload(value: unknown): RecordUpload {
 	if (!Array.isArray(value.breakages)) return fail("the upload has no breakage list");
 	const breakages = value.breakages.map(parseBreakage);
 	if (new Set(breakages.map(breakageKey)).size !== breakages.length) fail("the upload holds a breakage twice");
-	const records = value.records.map(parseRecord);
+	const records = value.records.map((r) => parseRecord(r, from));
 	if (records.some((r) => r.session === null)) fail("an uploaded record names no session");
 	const ids = new Set(records.map((r) => `${r.harness}\0${r.session}`));
 	if (ids.size !== records.length) fail("the upload holds a session twice");
