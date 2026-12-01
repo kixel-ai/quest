@@ -10,12 +10,19 @@ same run twice: a second `review_records` row, newer than the first, beside
 the same rounds. That doubles the run in metrics and can move its place among
 the PR's runs.
 
-Each upload carries a client-generated run ID. `POST /reviews` answers an
+Each run in an upload carries a client-generated run ID. `POST /reviews` answers an
 exact replay of a stored run with success, stores no second record, and keeps
 the first record's place.
 
 ## Plan
 
+- Maintainer decision (https://github.com/kixel-ai/quest/pull/1118#issuecomment-7297736547): ✅ each run
+  in an upload carries an optional `id`, a random UUID, that the Worker
+  de-duplicates on; a run without one keeps today's behavior for older
+  senders (rejected: one `id` per upload, which replays all-or-nothing;
+  matching replays by content, which would merge two honest identical runs).
+  It changes the `POST /reviews` wire format
+  (`packages/core/src/core/reviews.ts`).
 - The Worker accepts the run ID first, so an older Worker never meets a
   field its `parseReviews` refuses. The CLI sends it only after that deploys.
   Both halves are independently deployable: expand, then send.
@@ -24,11 +31,3 @@ the first record's place.
   resend from a later run reuses it.
 - Test: a response lost after storage, followed by a retry, leaves one run in
   `GET` for that PR.
-
-## Waiting
-
-- Maintainer: how should a review post name its run for replay detection?
-  This is a wire-format change on `POST /reviews` (`packages/core/src/core/reviews.ts`).
-  - Optional `id` on each run, a random UUID (Recommended) - per-run, matches how the Worker keys `review_records`, and an absent one keeps today's behavior for older senders
-  - Optional `id` on the whole upload - one field, but a multi-run upload replays all-or-nothing
-  - No ID; the Worker matches a replay by content - no wire change, but two honest identical runs would merge
