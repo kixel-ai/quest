@@ -70,7 +70,9 @@
 		{ "tag": "v6", "new_sqlite_classes": ["Refs"] },
 		{ "tag": "v7", "new_sqlite_classes": ["Runs"] },
 		{ "tag": "v8", "new_sqlite_classes": ["Mirror"] },
-		{ "tag": "v9", "new_sqlite_classes": ["Pager"] }
+		{ "tag": "v9", "new_sqlite_classes": ["Pager"] },
+		// Irreversible: deletes the retired hosted forge's objects and their storage.
+		{ "tag": "v10", "deleted_classes": ["Refs", "Mirror"] }
 	],
 	// The slow reconcile sweep behind the webhooks.
 	"triggers": { "crons": ["*/15 * * * *"] },

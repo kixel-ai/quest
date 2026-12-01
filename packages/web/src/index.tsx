@@ -2126,7 +2126,6 @@ export { Queue } from "./queue";
 export { Log } from "./raw";
 export { Installation } from "./repos";
 export { Repository } from "./repository";
-export { Mirror, Refs } from "./retired-forge";
 export { Runs } from "./runs";
 export { Tokens } from "./tokens";
 
