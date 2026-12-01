@@ -2141,6 +2141,56 @@ describe("posted review rounds", () => {
 		expect(await cards()).toEqual({ 1: head });
 	});
 
+	test("a writer's governing reviews reuse a membership read from the last 15 minutes", async () => {
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		await review([posted(head, base)]);
+		const listings = github.listings.get("alice");
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE - 60_000);
+		const next = await open(2, undefined, { body: () => plain(), attested: false });
+		await review([posted(next, base, { number: 2 })]);
+		expect(github.listings.get("alice")).toBe(listings);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+	});
+
+	test("a writer's push grant stands for 15 minutes, while a denial is read again", async () => {
+		// The Cache API is off in tests, so one that holds what it is given stands in for the data center's.
+		const kept = new Map<string, string>();
+		vi.spyOn(caches, "default", "get").mockReturnValue({
+			match: async (key: string) => (kept.has(key) ? new Response(kept.get(key)) : undefined),
+			put: async (key: string, res: Response) => void kept.set(key, await res.text()),
+		} as unknown as Cache);
+		const reads = () =>
+			github.log.filter((call) => call.path === `/repositories/${REPO}/collaborators/alice/permission`).length;
+		const base = repo().commit;
+		const head = await open(1, undefined, { body: () => plain(), attested: false });
+		repo().writers = new Set();
+		await review([posted(head, base)]);
+		expect(await cards()).toEqual({});
+		expect(kept.size).toBe(0);
+
+		repo().writers = new Set(["alice"]);
+		vi.setSystemTime(Date.now() + 60_000);
+		const denied = reads();
+		await review([posted(head, base, { rounds: [seat({ round: 2 })] })]);
+		expect(reads()).toBe(denied + 1);
+		expect(await cards()).toEqual({ 1: head });
+
+		// Losing push access takes effect once the grant is 15 minutes old, as losing membership does.
+		repo().writers = new Set();
+		vi.setSystemTime(Date.now() + 14 * 60_000);
+		const next = await open(2, undefined, { body: () => plain(), attested: false });
+		await review([posted(next, base, { number: 2 })]);
+		expect(reads()).toBe(denied + 1);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+
+		vi.setSystemTime(Date.now() + 2 * 60_000);
+		const last = await open(3, undefined, { body: () => plain(), attested: false });
+		await review([posted(last, base, { number: 3 })]);
+		expect(reads()).toBe(denied + 2);
+		expect(await cards()).toEqual({ 1: head, 2: next });
+	});
+
 	test.each([60_000, auth.ACCESS_AGE + 60_000])(
 		"a review quota refusal leaves ordinary membership reads available (%i ms)",
 		async (elapsed) => {
@@ -2232,7 +2282,7 @@ describe("posted review rounds", () => {
 		});
 		await records.derived(env, [id]);
 		await env.DB.prepare("INSERT INTO org_memberships VALUES (1, 355263551, 'member', ?)").bind(Date.now()).run();
-		vi.setSystemTime(Date.now() + 60_000);
+		vi.setSystemTime(Date.now() + auth.ACCESS_AGE + 60_000);
 		await spendReviewBudget(other, Math.floor(Date.now() / 3_600_000));
 		await review(
 			[posted(head, base)],

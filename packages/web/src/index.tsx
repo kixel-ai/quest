@@ -1,4 +1,4 @@
-import { ALERT_BODY_LIMIT, QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
+import { ALERT_BODY_LIMIT, QUOTA_RESOURCES, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-core/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -41,6 +41,7 @@ import { browsing, Metrics, Series } from "./series";
 import * as shortLinks from "./short-links";
 import { numberOf } from "./slugs";
 import * as spend from "./spend";
+import * as tasks from "./tasks";
 import * as timing from "./timing";
 import * as transcripts from "./transcripts";
 import * as trends from "./trends";
@@ -76,6 +77,27 @@ app.post("/mbx/credentials", async (c) => {
 	if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
 	return c.json(outcome.body);
 });
+
+// `quest run`'s task result cache (src/tasks.ts): a lookup names a run's digests, and an upload holds one pass with its
+// reports, whose JUnit XML can run to megabytes.
+for (const [path, limit, handle] of [
+	["/tasks/lookup", tasks.LOOKUP_LIMIT, tasks.lookup],
+	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
+] as const) {
+	app.post(
+		path,
+		bodyLimit({ maxSize: limit, onError: (c) => c.json({ error: `Over ${limit} bytes.` }, 413) }),
+		async (c) => {
+			let body: string;
+			try {
+				body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(await c.req.arrayBuffer());
+			} catch {
+				return c.json({ error: "Not UTF-8." }, 400);
+			}
+			return handle(c.env, c.req.header("Authorization"), body, Date.now());
+		},
+	);
+}
 
 // `quest`'s record sender, with a token from `quest login` rather than a cookie. One upload holds the sessions a host queued
 // for one repository, which comes to kilobytes each; the limit keeps a Worker from parsing more than it can hold.
