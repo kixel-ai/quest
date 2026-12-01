@@ -267,7 +267,7 @@ export function PromptCard(props: { prompt: inbox.Prompt; permalink?: boolean })
 					<span class="ml-auto flex flex-wrap items-center gap-2">
 						<DeferFor />
 						<button type="submit" formaction={`/inbox/${prompt.repositoryId}/${prompt.id}/defer`} class={BUTTON.ghost}>
-							{action ? "Not at my PC (defer)" : "Defer"}
+							{action ? "Skip" : "Defer"}
 						</button>
 					</span>
 				</div>

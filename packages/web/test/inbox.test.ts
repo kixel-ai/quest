@@ -381,9 +381,9 @@ test("a decision offers its choices with the recommended one marked, an action h
 	expect(decision).toContain("short");
 
 	const action = await card(await id("reboot fedora"));
-	expect(choices(action)).toEqual(["Done / I&#39;ll do it now", "Drop the wait"]);
-	expect(action).toContain("Not at my PC (defer)");
-	expect(action).toMatch(/value="Drop the wait"[^>]*data-confirm="Drop this wait\?/);
+	expect(choices(action)).toEqual(["Done", "Drop"]);
+	expect(action).toContain(">Skip<");
+	expect(action).toMatch(/value="Drop"[^>]*data-confirm="Drop this wait\?/);
 	expect(action).not.toContain("Recommended");
 
 	const prose = await card(await id("decide later"));
@@ -397,8 +397,8 @@ test("a decision offers its choices with the recommended one marked, an action h
 
 	// An action's report takes a note beside it.
 	const reboot = await id("reboot fedora");
-	expect((await alice.post(`/inbox/${REPO}/${reboot}`, { choice: "Drop the wait", text: "sold it" })).status).toBe(302);
-	expect((await prompts())["reboot fedora"]?.answer).toBe(JSON.stringify({ choice: "Drop the wait", text: "sold it" }));
+	expect((await alice.post(`/inbox/${REPO}/${reboot}`, { choice: "Drop", text: "sold it" })).status).toBe(302);
+	expect((await prompts())["reboot fedora"]?.answer).toBe(JSON.stringify({ choice: "Drop", text: "sold it" }));
 });
 
 test("a prompt stored with the generic recommendation of before offers no choice until the index rewrites it", async () => {

@@ -50,14 +50,18 @@ export interface Answer {
 /** The longest answer in a person's own words, in characters. */
 export const TEXT_LIMIT = 4000;
 
-/** What an action offers: the step is done or about to be, or no longer needed; either removes its item. */
+/**
+ * What an action offers: the step is done, which its check then verifies, or no longer needed. Only these fit an
+ * answer read later: skipping is the card's deferral, and an agent taking the step, doing it now, or having it
+ * explained need a live session, which the person's own words can ask for.
+ */
 export const ACTION_OPTIONS: Option[] = [
-	{ label: "Done / I'll do it now", description: null, recommended: false },
-	{ label: "Drop the wait", description: null, recommended: false },
+	{ label: "Done", description: null, recommended: false },
+	{ label: "Drop", description: null, recommended: false },
 ];
 
 /** The action option that gives up on a wait, which the inbox confirms before sending. */
-export const DROP = "Drop the wait";
+export const DROP = "Drop";
 
 /**
  * What a prompt asks of the maintainer: a decision they settle by choosing from its choice list, a step only they can
