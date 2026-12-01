@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 import { main } from "../packages/cli/src/main";
-import { REFERENCE_LINE } from "../packages/core/src/core";
+import { REFERENCE_LINE, argvName } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
 import { initRepository, tempDir } from "./fixture";
@@ -63,7 +63,7 @@ function stubs(): { bin: string; log: string } {
 		script(
 			[
 				// An opted-in run asks for Nix's JSON log, which the repository's `.git/stub-nix-log` holds.
-				'if [ "$1" = --log-format ]; then shift 2; repo=$2; [ "$1" = path-info ] && repo=${3%%#*}; cat "$repo/.git/stub-nix-log" >&2 2>/dev/null; fi',
+				'if [ "$2" = --log-format ]; then sub=$1; shift 3; set -- "$sub" "$@"; repo=$2; [ "$1" = path-info ] && repo=${3%%#*}; cat "$repo/.git/stub-nix-log" >&2 2>/dev/null; fi',
 				`if [ "$1" = path-info ]; then printf '%s\\n' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
@@ -1061,6 +1061,8 @@ function optedIn(enabled = true): { state: string; entry: string[]; env: NodeJS.
 			'[ "$1" = gate ] || exit 99',
 			"shift",
 			`if [ "$1" = --metrics-out ]; then printf '%s\\n' ${quote(measures)} > "$2"; shift 2; fi`,
+			// The command, as the real gate names it for its logs.
+			`printf '%s\\n' "$@" > ${quote(join(bin, "gated"))}`,
 			'exec "$@"',
 		].join("\n"),
 		{ mode: 0o755 },
@@ -1243,7 +1245,9 @@ test.if(posix)(
 		);
 		const out = await runIn(dir, { all: true, cache: true }, env, entry);
 		expect(out.code, out.stderr).toBe(0);
-		expect(out.log.filter((line) => line.startsWith("nix --log-format internal-json"))).toHaveLength(2);
+		expect(
+			out.log.filter((line) => /^nix (path-info|develop) --log-format internal-json /.test(line)),
+		).toHaveLength(2);
 		// Each of the two Nix runs, evaluating and capturing the shell, logged the same substitutions.
 		expect(savingsLog(state)[0]!.nix).toEqual({
 			substituters: {
@@ -1289,6 +1293,12 @@ test.if(posix)("an opted-in task run through nix develop prints Nix's log as tex
 	);
 	expect(out.stderr).not.toContain("@nix");
 	expect(out.stderr).not.toContain("evaluating file");
+	// The gate still sees through `nix develop` to the task's own command.
+	const gated = readFileSync(join(dirname(entry[0]!), "gated"), "utf8")
+		.trimEnd()
+		.split("\n");
+	expect(gated.slice(1, 3)).toEqual(["develop", "--log-format"]);
+	expect(argvName(gated, () => true)).toBe("echo");
 	expect(savingsLog(state)[0]).toMatchObject({
 		devShellEvalMs: null,
 		nix: { substituters: { "cache.nixos.org": { paths: 1, downloadBytes: 100 } }, builds: 0 },

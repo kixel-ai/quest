@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
-import { afterEach, describe, expect, mock, test, vi } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
 import {
 	admit,
 	alive,
@@ -2258,13 +2258,17 @@ test.skipIf(process.platform === "win32")("metrics output cannot replace a legac
 	stubEnv("QUEST_GATE_RECORD", record);
 	writeFileSync(record, '{"previous":true}\n');
 	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
-	await expect(gate(["true"], { host, metricsOut: record })).rejects.toThrow(/EEXIST/);
+	// The refused write is only a warning: host metrics never change the command's outcome.
+	const warnings = spyOn(process.stderr, "write").mockImplementation(() => true);
+	expect(await gate(["true"], { host, metricsOut: record })).toBe(0);
+	expect(warnings.mock.calls.some(([text]) => /host metrics: .*EEXIST/.test(String(text)))).toBe(true);
+	warnings.mockRestore();
 	const [previous, appended] = readFileSync(record, "utf8")
 		.trim()
 		.split("\n")
 		.map((line) => JSON.parse(line));
 	expect(previous).toEqual({ previous: true });
-	expect(appended).toMatchObject({ command: ["true"], exit: 1 });
+	expect(appended).toMatchObject({ command: ["true"], exit: 0 });
 });
 
 test("automatic metrics errors preserve the command's outcome", async () => {

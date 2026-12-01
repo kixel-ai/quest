@@ -639,12 +639,13 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// since a multi-call coreutils, which its resolved path can be, picks the tool by the name it runs as.
 	if (tasks.some((task) => Object.keys(task.environment).length > 0 && (!task.nix || direct)))
 		requireProgram("env", io.env);
+	// After the subcommand, where `quest gate` still unwraps `nix develop ... --command` to name the task's command.
 	const nixFlags = nixStats === null ? [] : NIX_JSON_LOG;
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (argv: string[]): string[] =>
 		io.env.MBX_CARGO_SHIM_DIR
-			? [programs.nix!, ...nixFlags, "develop", top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
-			: [programs.nix!, ...nixFlags, "develop", top, "--command", ...argv];
+			? [programs.nix!, "develop", ...nixFlags, top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
+			: [programs.nix!, "develop", ...nixFlags, top, "--command", ...argv];
 
 	// A Cargo task runs once per crate, in the dev shell's Cargo for a Nix task. Every feature is on, so each crate's
 	// closure holds the optional dependencies a task's own feature flags may build.
@@ -967,7 +968,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				});
 				running.set(unit, child);
 				const prefix = `${unit.name.padEnd(width)} | `;
-				// Nix's JSON log of a unit run through `nix develop`, tallied and printed as its text.
+				// Nix's JSON log of a unit run through `nix develop`, tallied and printed as its text. A task's own Nix
+				// logging JSON to the same stderr counts too, its lines printed as text.
 				const nixLine = nixStats !== null && command(unit)[0] === programs.nix ? nixStats.stream() : undefined;
 				const lines = [
 					prefixed(prefix, child.stdout!, io.stdout),

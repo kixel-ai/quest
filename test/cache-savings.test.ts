@@ -214,9 +214,20 @@ test("a configured cache logs hourly deltas, starting over on a reset and spanni
 	expect(host.logged().slice(2)).toMatchObject([
 		{ start: new Date(5 * hour).toISOString(), counters: { actionHits: 1, actionMisses: 0 } },
 	]);
+	// A counter that vanishes is a restart too.
+	host.bodies.set(url, MBX(4, 1).replace(/^mbx_cache_action_commits_total.*$/m, ""));
+	await scrapeCacheMetrics(host.env, 7 * hour, host.fetch);
+	expect(host.logged()).toHaveLength(3);
+	// A damaged state file starts over rather than stopping every later scrape.
+	writeFileSync(join(host.home, "quest", "cache-savings", "scrape.json"), "null");
+	expect(await scrapeCacheMetrics(host.env, 7 * hour + 1, host.fetch)).toEqual([]);
+	expect(JSON.parse(readFileSync(join(host.home, "quest", "cache-savings", "scrape.json"), "utf8"))).toMatchObject({
+		attempted: 7 * hour + 1,
+		baselines: { mbx: { url } },
+	});
 	// An error status is a failure too.
 	host.bodies.delete(url);
-	expect(await scrapeCacheMetrics(host.env, 7 * hour, host.fetch)).toEqual([
+	expect(await scrapeCacheMetrics(host.env, 9 * hour, host.fetch)).toEqual([
 		"cannot scrape the mbx cache's metrics: HTTP 404",
 	]);
 });

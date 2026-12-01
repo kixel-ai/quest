@@ -152,7 +152,7 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?:
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const result = spawnSync(nix, [...(log ? NIX_JSON_LOG : []), "path-info", "--derivation", `${top}#${output}`], {
+		const result = spawnSync(nix, ["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${top}#${output}`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
@@ -195,8 +195,8 @@ export function shellEnvironment(
 	const result = spawnSync(
 		nix,
 		[
-			...(log ? NIX_JSON_LOG : []),
 			"develop",
+			...(log ? NIX_JSON_LOG : []),
 			top,
 			"--command",
 			"sh",

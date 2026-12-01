@@ -81,19 +81,36 @@ interface ScrapeState {
 
 const statePath = (env: NodeJS.ProcessEnv) => join(cacheSavingsDirectory(env), "scrape.json");
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The saved state, keeping each well-formed baseline; anything else starts fresh, so a damaged file heals. */
 function readState(env: NodeJS.ProcessEnv): ScrapeState {
+	let saved: unknown;
 	try {
-		const state = JSON.parse(readFileSync(statePath(env), "utf8")) as ScrapeState;
-		if (typeof state.attempted === "number" && typeof state.baselines === "object" && state.baselines !== null)
-			return state;
+		saved = JSON.parse(readFileSync(statePath(env), "utf8"));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
 	}
-	return { attempted: 0, baselines: {} };
+	const state: ScrapeState = { attempted: 0, baselines: {} };
+	if (!isRecord(saved)) return state;
+	if (typeof saved.attempted === "number" && Number.isFinite(saved.attempted)) state.attempted = saved.attempted;
+	for (const source of ["mbx", "nix"] as const) {
+		const baseline = isRecord(saved.baselines) ? saved.baselines[source] : undefined;
+		if (
+			isRecord(baseline) &&
+			typeof baseline.url === "string" &&
+			typeof baseline.at === "number" &&
+			isRecord(baseline.counters) &&
+			Object.values(baseline.counters).every((value) => typeof value === "number")
+		)
+			state.baselines[source] = baseline as unknown as Baseline;
+	}
+	return state;
 }
 
 /**
- * The delta from `baseline` to `counters`, or null when the counters fell, as when the service restarted, which
+ * The delta from `baseline` to `counters`, or null when a counter fell or vanished, as when the service restarted, which
  * starts a fresh baseline instead.
  */
 export function counterDelta(
@@ -105,8 +122,8 @@ export function counterDelta(
 	for (const counter of Object.keys(COUNTERS[source])) {
 		const before = baseline[counter];
 		const after = counters[counter];
+		if (before !== undefined && (after === undefined || after < before)) return null;
 		if (before === undefined || after === undefined) delta[counter] = null;
-		else if (after < before) return null;
 		else delta[counter] = after - before;
 	}
 	return delta;
