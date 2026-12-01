@@ -16,8 +16,8 @@ Where it lives today (`macos-13` appears nowhere):
 - `.github/workflows/release.yml`: the `x86_64-apple-darwin` entry in the build's Bun target map (`bun-darwin-x64-baseline`), the `check` matrix's `macos-15-intel` leg, and the Intel comments by the build and check steps.
 - `.github/workflows/install-check.yml`: the `x86_64-apple-darwin` target and its `macos-15-intel` runner.
 - `.github/workflows/platform.yml`: the `macos-runner` input's description, which names Intel macOS.
-- `scripts/installer.sh`, `scripts/install-check.sh`, `scripts/arch-check.sh`, and their tests (`installer.test.sh`, `install-check.test.sh`): `Darwin/x86_64` stops mapping to a target. The installer fails at once with a message saying Intel Macs are unsupported since this release and naming the last release that shipped one, rather than failing on a missing download.
-- `SETUP.md` (the mise route for Intel Macs), `nix/mk-flake.nix`'s comment, and `README.md`'s release notes line, which gains "Releases from vN on ship no Intel macOS (`x86_64-apple-darwin`) binary."
+- `scripts/installer.sh`, `scripts/install-check.sh`, `scripts/arch-check.sh`, and their tests (`installer.test.sh`, `install-check.test.sh`): `Darwin/x86_64` stops mapping to a target. Keep the installer's Rosetta remap (`scripts/installer.sh`, which installs the arm64 build when `hw.optional.arm64` is 1) ahead of the refusal, so only a real Intel Mac fails. It fails at once with a message saying Intel Macs are unsupported since this release and naming the last release that shipped one, rather than failing on a missing download.
+- `SETUP.md` (the mise route for Intel Macs, and "binaries for macOS, Linux, and native Windows on arm64 and x64"), `CONTRIBUTING.md`'s release section (compiling for macOS, Linux, and Windows "(arm64 and x64)", and install checks "on every platform"), `nix/mk-flake.nix`'s comment, and `README.md`'s release notes line, which gains "Releases from vN on ship no Intel macOS (`x86_64-apple-darwin`) binary."
 
 Guidance:
 

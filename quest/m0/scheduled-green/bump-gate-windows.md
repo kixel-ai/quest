@@ -13,7 +13,7 @@ Errors, the only two failures in the suite:
 - `bumpPass with a gate > a failing landed hook comments with its log and leaves the bump for a maintainer`: `test/land-bump.test.ts:808` expected `["bump failed moq-dev/widget 7"]`, got `["bump landing moq-dev/widget 7"]`.
 - `bumpPass with a gate > a launcher that reports its own failure is retried, not blamed on the bump`: `test/land-bump.test.ts:936` expected a rejection with `the gate launcher failed: container runtime is down`, but the promise resolved.
 
-The Windows suite is one of this repository's release checks under the maintainer's 2026-12-01 release model, so these failures would block every cut, not only redden a signal-only batch.
+Under the maintainer's 2026-12-01 release model the Windows suite becomes one of this repository's release checks once #1154's `release-checks.yml` lands, so these failures would then block every cut, not only redden a signal-only batch.
 
 Caused by [#1059](https://github.com/kixel-ai/quest/pull/1059), which added the block on 2026-11-30, so that day's run was the first on Windows. The arm64 leg failed earlier in setup ([Install Bun on Windows ARM runners](/quest/m0/scheduled-green/setup-bun-drive.md)), so it has not run these tests yet.
 
@@ -22,3 +22,7 @@ Cause: the gate runs through `launch` in `packages/cli/src/land-fixer.ts`, a det
 - Wrap `describe("bumpPass with a gate", ...)` in `describe.skipIf(process.platform === "win32")`, with a comment like its siblings': the bump watcher, like the land fixer, needs Unix process groups and Nix. Skipping it does not hide a flake: it keeps tests off a platform that cannot run the code they cover (rejected: porting `launch` to Windows, a platform nothing runs the watcher on).
 - Confirm on one dispatched `windows.yml` run that these are the only failures before skipping them. If an assertion fails for a reason that also applies to Unix, such as a lost exit status, fix that in `launch` instead.
 - Verify with a dispatched `windows.yml` run on the branch, after [Install Bun on Windows ARM runners](/quest/m0/scheduled-green/setup-bun-drive.md) lands so arm64 runs the suite too, and with `just test` locally.
+
+## Required
+
+- [Install Bun on Windows ARM runners whatever drive their workspace is on](/quest/m0/scheduled-green/setup-bun-drive.md) - the arm64 leg reaches the suite only after it
