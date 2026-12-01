@@ -2571,7 +2571,6 @@ test("a newly tracked repository's alarm tasks leave initialization to the index
 		name: "new",
 		defaultBranch: "main",
 		private: false,
-		generation: -1,
 	});
 	// Every task, not only the index's, keeps its time for after the backfill.
 	const tasks = () =>

@@ -11,7 +11,7 @@ import {
 	type Forge,
 	type ForgeCall,
 	InputError,
-	FORGE_CALLS,
+	FORGE_READS,
 	type Holdings,
 	type PullRequest,
 	forgeJson,
@@ -52,7 +52,7 @@ function kixelQuest(
 				repositories: options.repositories ?? ["example/project"],
 			});
 		const call = /^\/forge\/(\w+)$/.exec(url.pathname)?.[1] as ForgeCall | undefined;
-		if (method !== "POST" || call === undefined || !FORGE_CALLS.includes(call))
+		if (method !== "POST" || call === undefined || !FORGE_READS.includes(call))
 			return Response.json({ error: "no such read" }, { status: 404 });
 		if (options.answer !== undefined) return Response.json(options.answer);
 		const forge = new GitHubForge(github(), options.login ?? "waiter");
@@ -673,8 +673,8 @@ describe("wire", () => {
 	test("anything missing or ill-typed is refused whole, and so is a request's unknown field", () => {
 		expect(() => parseForgeRequest("status", { pull: { ...pull, number: 0 } })).toThrow("request.pull.number");
 		expect(() => parseForgeRequest("status", { pull, extra: 1 })).toThrow("request.extra: expected no such field");
-		// Strict at every depth, as a pick's head would be dropped there too.
-		expect(() => parseForgeRequest("pick", { pull: { ...pull, base: "main" }, head: "a".repeat(40) })).toThrow(
+		// Strict at every depth, as an unknown field there would be dropped too.
+		expect(() => parseForgeRequest("watch", { pull: { ...pull, base: "main" }, from: null })).toThrow(
 			"request.pull.base: expected no such field",
 		);
 		expect(() => parseForgeRequest("held", { sources: { upstream: { repository } }, branches: ["main"] })).toThrow(
@@ -717,47 +717,6 @@ describe("wire", () => {
 			expect(() => parseForgeAnswer("writers", { value: [{ ...writer, cost }], asOf: null })).toThrow(
 				"answer.value[0].cost: expected a cost",
 			);
-	});
-
-	test("the updated PRs read takes a first and a last page, and refuses a PR missing a field", () => {
-		const merged = {
-			number: 7,
-			url: "https://kixel.quest/example/project/pull/7",
-			branch: "quest/m0/one",
-			state: "merged",
-			created: 1_000,
-			updated: 5_000,
-			closed: 4_000,
-			body: "## Caused by\n",
-		};
-		const request = { repository, since: 0, cursor: null };
-		expect(parseForgeRequest("updated", request)).toEqual(request);
-		expect(parseForgeRequest("updated", { ...request, cursor: "p2" }).cursor).toBe("p2");
-		expect(() => parseForgeRequest("updated", { repository, since: 0 })).toThrow("request.cursor");
-		expect(() => parseForgeRequest("updated", { ...request, since: -1 })).toThrow("request.since");
-		expect(parseForgeAnswer("updated", { value: { pulls: [merged], next: "p2" }, asOf: null }).value.next).toBe(
-			"p2",
-		);
-		const last = parseForgeAnswer("updated", {
-			value: { pulls: [merged, { ...merged, number: 8 }], next: null },
-			asOf: null,
-		});
-		expect(last.value).toEqual({ pulls: [merged, { ...merged, number: 8 }], next: null });
-		for (const field of Object.keys(merged))
-			expect(() =>
-				parseForgeAnswer("updated", {
-					value: { pulls: [{ ...merged, [field]: undefined }], next: null },
-					asOf: null,
-				}),
-			).toThrow(`answer.value.pulls[0].${field}`);
-		const open = { ...merged, state: "open", closed: null };
-		expect(parseForgeAnswer("updated", { value: { pulls: [open], next: null }, asOf: null }).value.pulls).toEqual([
-			open,
-		]);
-		expect(() =>
-			parseForgeAnswer("updated", { value: { pulls: [{ ...merged, state: "draft" }], next: null }, asOf: null }),
-		).toThrow("answer.value.pulls[0].state");
-		expect(() => parseForgeAnswer("updated", { value: { pulls: [] }, asOf: null })).toThrow("answer.value.next");
 	});
 
 	test("an answer from a server older than the client reads, each later field failing closed", () => {

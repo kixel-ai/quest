@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
-import { kixelUrl, loginFor, updateLogin } from "./tokens";
+import { declineTranscripts, kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
@@ -159,10 +158,10 @@ async function setTranscripts(
 	transcripts: boolean,
 	{ env, say }: { env: NodeJS.ProcessEnv; say(line: string): void },
 ) {
+	if (!transcripts) return declineTranscripts(url, env);
 	// A sign-in may have finished while setup waited for answers. Keep its token and check its current consent.
 	let needsLogin = false;
 	await updateLogin(url, env, (current) => {
-		if (!transcripts) return { token: current?.token ?? null, transcripts: false, decline: randomUUID() };
 		if (current?.token != null) {
 			needsLogin = !current.transcripts || transcriptsRefused(url, current.token, env);
 			return current;
