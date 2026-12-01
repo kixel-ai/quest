@@ -1,6 +1,7 @@
 import { Access, holds } from "./access";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import type * as github from "./github";
+import * as members from "./members";
 import type { ReviewMembership, Tokens } from "./tokens";
 
 /** How long a session lasts: about the refresh token's six months, and it ends sooner if the token does. */
@@ -12,7 +13,7 @@ export const SESSION_AGE = 180 * 24 * 60 * 60 * 1000;
  */
 export const ACCESS_AGE = 15 * 60 * 1000;
 
-/** How soon a person's membership is read again after a read that failed. */
+/** How soon an account is asked about a person's membership again after it could not answer. */
 export const ACCESS_RETRY = 60 * 1000;
 
 /**
@@ -243,8 +244,8 @@ export function readable(env: Env, githubId: number, now: number): Promise<void>
 
 /**
  * Reads the person's membership again when `membersAt`, when it was last read in full, is older than {@link ACCESS_AGE}.
- * A failed read is tried again after {@link ACCESS_RETRY}, so a GitHub outage costs one attempt per person a minute,
- * never one per request. True when it tried.
+ * An account that failed is asked again after {@link ACCESS_RETRY}, so a GitHub outage costs one attempt per person and
+ * account a minute, never one per request. True when it tried.
  */
 export async function current(
 	env: Env,
@@ -256,6 +257,32 @@ export async function current(
 	if (membersAt !== null && membersAt > now - ACCESS_AGE) return false;
 	await reread(env, githubId, review ? now - 1 : now - ACCESS_AGE, now, [], review);
 	return true;
+}
+
+/** The accounts owning the indexed repositories among the JSON array of ids `?1`. */
+const OWNERS = `SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
+	WHERE r.id IN (SELECT value FROM json_each(?1))`;
+
+/**
+ * Reads the person's membership in `accounts`, or in every installed account, unless a read since `after` already did or
+ * the account is backing off a failed read. A failure is recorded, never thrown.
+ */
+export async function refresh(
+	env: Env,
+	githubId: number,
+	after: number,
+	now: number,
+	accounts?: readonly number[],
+): Promise<void> {
+	// An older Tokens object ignores `accounts` and reads every account under the person's one backoff, as it did.
+	const reader: { fresh(githubId: number, after: number, now: number, accounts?: readonly number[]): Promise<void> } =
+		tokens(env, githubId);
+	try {
+		await reader.fresh(githubId, after, now, accounts);
+	} catch (err) {
+		console.error("reading membership failed:", err);
+		await env.DB.batch(lapse(env, githubId, now, accounts));
+	}
 }
 
 /**
@@ -272,25 +299,37 @@ export async function reread(
 	repositories: number[] = [],
 	review?: ReviewCheck,
 ): Promise<boolean> {
+	// A step about some repositories needs only their owners read, so another account's backoff holds nothing up.
+	let owners: number[] = [];
+	if (repositories.length > 0) {
+		const { results } = await env.DB.prepare(OWNERS).bind(JSON.stringify(repositories)).all<{ account_id: number }>();
+		owners = results.map((row) => row.account_id);
+	}
 	if (review) {
 		if (review.result === undefined) {
 			// An older Tokens object cannot charge the uploader. It must never refresh on the internal budget.
-			const reader: Pick<Tokens, "fresh"> & Partial<Pick<Tokens, "reviewMembership">> = tokens(env, githubId);
+			// One without `accounts` reads every account, as it did.
+			const reader: Pick<Tokens, "fresh"> & {
+				reviewMembership?(
+					githubId: number,
+					after: number,
+					now: number,
+					accounts?: readonly number[],
+				): Promise<ReviewMembership | null>;
+			} = tokens(env, githubId);
 			try {
-				review.result = await reader.reviewMembership?.(githubId, after, now);
+				review.result = await reader.reviewMembership?.(
+					githubId,
+					after,
+					now,
+					repositories.length > 0 ? owners : undefined,
+				);
 			} catch {
 				throw new Unknown();
 			}
 			if (review.result === undefined) throw new Unknown();
 		}
-	} else {
-		try {
-			await tokens(env, githubId).fresh(githubId, after, now);
-		} catch (err) {
-			console.error("reading membership failed:", err);
-			await env.DB.batch(lapse(env, githubId, now));
-		}
-	}
+	} else await refresh(env, githubId, after, now, repositories.length > 0 ? owners : undefined);
 	const refreshed = review?.result;
 	const at = await env.DB.prepare("SELECT members_at FROM people WHERE github_id = ?")
 		.bind(githubId)
@@ -308,12 +347,15 @@ export async function reread(
 		return true;
 	}
 	// An account GitHub could not answer for holds the step up only if it is one the step depends on: it stands when each
-	// account that owns one of `repositories` was confirmed since `after`, whatever another account's read did.
+	// account that owns one of `repositories` answered since `after`, member or not, whatever another account's read did.
+	// The review's own answers count too, since an older Tokens object records none in `membership_reads`.
+	// The owners are found again, so a repository that moved to another account meanwhile is judged by its new one.
 	const { results: unconfirmed } = await env.DB.prepare(
-		`SELECT a.account_id FROM (SELECT DISTINCT i.account_id FROM repositories r JOIN installations i ON i.id = r.installation_id
-			WHERE r.id IN (SELECT value FROM json_each(?1))) a
+		`SELECT a.account_id FROM (${OWNERS}) a
 		WHERE NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?2 AND m.account_id = a.account_id
 			AND m.checked_at > ?3)
+		AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?2 AND r.account_id = a.account_id
+			AND r.read_at > ?3 AND r.retry_at IS NULL)
 		AND NOT EXISTS (SELECT 1 FROM json_each(?4) answered WHERE answered.value = a.account_id)`,
 	)
 		.bind(JSON.stringify(repositories), githubId, after, JSON.stringify(refreshed?.answered ?? []))
@@ -324,40 +366,51 @@ export async function reread(
 }
 
 /**
- * The statement finding whether an allowed account may hold the person without a row saying so: one with an
- * installation that their last membership read had no answer from, while a retry is pending, that they hold no row in.
- * A row when so.
+ * The statement finding the allowed accounts that may hold the person without a row saying so: each with an
+ * installation that never answered for them, or failed since it last did, that they hold no row in, by `account_id`.
  */
 export function doubted(env: Env, githubId: number): D1PreparedStatement {
 	return env.DB.prepare(
-		`SELECT 1 FROM people p JOIN accounts a
-		WHERE p.github_id = ?1 AND p.members_retry_at IS NOT NULL
-			AND EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
-			AND NOT (json_extract(p.members_answered, '$.retry') IS p.members_retry_at
-				AND a.github_id IN (SELECT value FROM json_each(p.members_answered, '$.accounts')))
+		`SELECT a.github_id AS account_id FROM accounts a
+		WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
+			AND NOT EXISTS (SELECT 1 FROM membership_reads r WHERE r.github_id = ?1 AND r.account_id = a.github_id
+				AND r.read_at IS NOT NULL AND r.retry_at IS NULL)
 			AND NOT EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = ?1 AND m.account_id = a.github_id)
-		LIMIT 1`,
+			-- An older Tokens object records a partial read only in the person-wide columns, which this Worker keeps
+			-- listing no account whose own retry is the latest.
+			AND NOT EXISTS (SELECT 1 FROM people p WHERE p.github_id = ?1
+				AND json_extract(p.members_answered, '$.retry') IS p.members_retry_at
+				AND a.github_id IN (SELECT value FROM json_each(p.members_answered, '$.accounts'))
+				AND p.members_retry_at > coalesce((SELECT r.retry_at FROM membership_reads r
+					WHERE r.github_id = ?1 AND r.account_id = a.github_id), 0))`,
 	).bind(githubId);
 }
 
+/** The statement ending each membership of the person GitHub last confirmed more than {@link MEMBERSHIP_GRACE} ago. */
+export function expire(env: Env, githubId: number, now: number): D1PreparedStatement {
+	return env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND checked_at <= ?").bind(
+		githubId,
+		now - MEMBERSHIP_GRACE,
+	);
+}
+
 /**
- * The statements recording that a read of the person's membership failed, ending a membership GitHub last confirmed
- * more than {@link MEMBERSHIP_GRACE} ago. An ordinary failure waits {@link ACCESS_RETRY} before the next read.
+ * The statements recording that a read of the person's membership in `accounts`, or in every installed account, failed
+ * whole: each waits {@link ACCESS_RETRY} before it is asked again, and a membership GitHub last confirmed more than
+ * {@link MEMBERSHIP_GRACE} ago ends.
  */
-export function lapse(env: Env, githubId: number, now: number, backoff = true): D1PreparedStatement[] {
+export function lapse(env: Env, githubId: number, now: number, accounts?: readonly number[]): D1PreparedStatement[] {
 	return [
-		env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ? AND checked_at <= ?").bind(
-			githubId,
-			now - MEMBERSHIP_GRACE,
-		),
-		...(backoff
-			? [
-					env.DB.prepare("UPDATE people SET members_retry_at = ? WHERE github_id = ?").bind(
-						now + ACCESS_RETRY,
-						githubId,
-					),
-				]
-			: []),
+		expire(env, githubId, now),
+		env.DB.prepare(
+			`INSERT INTO membership_reads (github_id, account_id, read_at, retry_at)
+			SELECT ?1, a.github_id, NULL, ?2 FROM accounts a
+			WHERE EXISTS (SELECT 1 FROM installations i WHERE i.account_id = a.github_id)
+				AND (?3 IS NULL OR a.github_id IN (SELECT value FROM json_each(?3)))
+				AND EXISTS (SELECT 1 FROM people WHERE github_id = ?1)
+			ON CONFLICT (github_id, account_id) DO UPDATE SET retry_at = ?2`,
+		).bind(githubId, now + ACCESS_RETRY, accounts === undefined ? null : JSON.stringify(accounts)),
+		...members.legacy(env, githubId),
 	];
 }
 

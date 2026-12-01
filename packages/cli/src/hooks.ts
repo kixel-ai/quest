@@ -8,13 +8,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
 import {
 	type StopInput,
 	attended,
 	broken,
-	questCommand,
 	questRoot,
 	runningTasks,
 	standaloneCommand,

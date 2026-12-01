@@ -92,6 +92,14 @@ export function begin(storage: DurableObjectStorage, now: number): void {
 		);
 }
 
+/** Whether every source has a span open, as {@link begin} leaves it. */
+export function begun(storage: DurableObjectStorage): boolean {
+	const [row] = storage.sql
+		.exec<{ n: number }>("SELECT count(DISTINCT source) AS n FROM coverage WHERE until IS NULL")
+		.toArray();
+	return row?.n === SOURCES.length;
+}
+
 /**
  * Forgets every span and opens new ones from `now`, as when another installation takes the repository over: the index
  * may have missed what happened while no installation held it.

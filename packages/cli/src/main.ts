@@ -45,6 +45,7 @@ import {
 	type Routing,
 	TASK_TIERS,
 	type TaskTier,
+	gateBoundary,
 } from "@kixel-ai/quest-core/core";
 import {
 	AgentInputError,
@@ -134,7 +135,7 @@ import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
 import { saveRouting } from "./routing";
-import { installSender, uninstallSender } from "./service";
+import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
@@ -298,10 +299,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"its time queued and running under $XDG_STATE_HOME/quest/waits for the session's record; a log it cannot " +
 				"write fails the gate.",
 		)
+		.addOption(new Option("--metrics-out <path>").hideHelp())
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[]) => {
-			pending = gate([command, ...args]).catch((error: unknown) => {
+		.action((command: string, args: string[], { metricsOut }: { metricsOut?: string }) => {
+			pending = gate([command, ...args], { metricsOut }).catch((error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});
@@ -412,7 +414,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						report: options.report,
 						cache: options.cache,
 					},
-					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now },
+					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
 				).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
 					return 1;
@@ -650,7 +652,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"records the arm and cohort on its Implementer line.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
-				"branch whose tip is a merged PR's head holds nothing; a closed, unmerged PR's branch still does. A " +
+				"branch whose tip is a merged PR's head holds nothing, as quest start --help counts merged; any other closed, " +
+				"unmerged PR's branch still does. A " +
 				"GitHub remote's upstream is its repository, or the furthest parent up its fork chain reached " +
 				"through parents whose default branch has quest/README.md, so a fork with its own quests is its own " +
 				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest is listed on stderr with its PR and how long ago that PR was last " +
@@ -828,7 +831,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"any repository. A branch whose tip is a merged PR's head holds nothing, and the claim replaces it " +
 				"with a lease on that tip. A rejected push means someone else pushed the branch first. A branch named after the claim " +
 				"branch's directory, or inside it, refuses the claim too, since git cannot hold both; the refusal names it " +
-				"and whether it is a merged PR's head, and leaves it in place. When two PRs " +
+				"and whether it is a merged PR's head, and leaves it in place. A PR counts as merged when GitHub marks it so, " +
+				"or when Kixel Quest's queue closed it with its landing comment, at the head the queue tested or the commit " +
+				"that landed, with that commit on its base. When two PRs " +
 				"race, as from forks, the earliest open PR keeps the claim; a later one is closed and its branch " +
 				"deleted.\n\n" +
 				"The remote's upstream holds claims: on GitHub, the furthest parent up its fork chain reached through " +
@@ -1975,6 +1980,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action(() => {
 			background();
+			recordSender(process.env, out.entry ?? [process.argv[1] ?? "", process.execPath]);
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
 			const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 			settle(
@@ -2061,6 +2067,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
 			return status === 0;
 		},
+		read: (command: string, args: string[]) => {
+			const { status, error, signal, stdout } = spawnSync(command, args, {
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			if (error) throw error;
+			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
+			return status === 0 ? stdout : null;
+		},
 		now: () => performance.now(),
 		sleep: (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
 	});
@@ -2069,12 +2084,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Install and start the record sender as a systemd user service or a launchd agent")
 		.description(
 			"Write the record sender's service, a systemd user service on Linux or a launchd agent on macOS running " +
-				"quest records sender with this shell's PATH, and (re)start it, so exactly one sender drains this user's " +
-				"queue. Rerun it after upgrading quest. On Linux, a user service stops at logout unless " +
-				"`loginctl enable-linger` keeps it; the queue holds records meanwhile.",
+				"quest records sender with this shell's PATH, and start it, so exactly one sender drains this user's " +
+				"queue. It restarts a running sender only when the definition or the quest on PATH changed since that " +
+				"sender started, so a rerun with nothing changed leaves it running. Rerun it after upgrading quest. " +
+				"On Linux, a user service stops at logout unless `loginctl enable-linger` keeps it; the queue holds " +
+				"records meanwhile.",
 		)
 		.action(() => {
-			print(`installed and started ${installSender(serviceDeps())}`);
+			const { path, restarted } = installSender(serviceDeps());
+			print(restarted ? `installed and restarted ${path}` : `installed ${path}, its sender already current`);
 		});
 	recordsCommand
 		.command("uninstall")
@@ -3093,7 +3111,7 @@ export function argumentBoundary(argv: string[]): string[] {
 	if (argv[index] === "fmt")
 		return argv[index + 1] === "--" ? argv : [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
 	if (argv[index] !== "gate") return argv;
-	const command = skip(index + 1);
+	const command = gateBoundary(argv, index + 1);
 	if (!argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
 }

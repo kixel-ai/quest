@@ -37,10 +37,6 @@ Implementation guidance (agent's choices, revisit if needed):
 
 Tests: `TaskResult` reuses `seconds` and stores optional `resources` (`{ provenance, cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes }`) only when `hostMetrics` is `true`; a direct remote hit (including with `--no-local-cache`) sets `provenance: "remote"` before logging telemetry or writing any disk copy; a remote hit from an opted-out producer (no `resources` block) reuses the pass and reports while logging `null` savings and `null` provenance; `quest run` invokes its own matching `quest` executable for `--metrics-out` (or omits it when an external `PATH` binary is used), skips cleanly on Windows, preserves caller `QUEST_GATE_RECORD`, and writes `cache-savings/` logs only when opted in; Prometheus `/metrics` scraper probes nothing when unconfigured, handles counter increments, resets, and timeouts cleanly when configured; Nix substitution summaries bucket non-public peers as `"peer"`; forge counters record `/forge` hits vs GitHub fallbacks.
 
-## Required
-
-- [Command resource capture](/quest/m0/host-metrics/command-resources.md) - provides `quest gate`'s `--metrics-out` handoff for per-unit CPU, peak RAM, and I/O readings
-
 ## Related
 
 - [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - adds `hit-remote` outcomes, sets `provenance: "remote"` when accepting remote passes that include `resources`, and honors `hostMetrics` opt-in before publishing `resources` to the remote cache

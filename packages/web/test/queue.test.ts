@@ -188,7 +188,7 @@ test("two picked PRs land in one candidate, and the base becomes exactly the tes
 	for (const number of [1, 2]) {
 		const said = outcome(number);
 		expect(said).toMatchObject({ state: "closed", merged: true });
-		expect(said.said.at(-1)).toContain(`<!-- quest land: landed ${number === 1 ? second?.parents[0] : tested} -->`);
+		expect(said.said.at(-1)).toContain(`<!-- quest land: landed ${number === 1 ? second?.parents[0] : tested} `);
 	}
 	expect(await entries()).toMatchObject([
 		{ number: 1, state: "landed" },
@@ -393,7 +393,7 @@ test("a pick made again while a lost base push was retried waits for the first l
 	const said = outcome(1);
 	expect(said.state).toBe("open");
 	expect(said.said).toHaveLength(1);
-	expect(said.said[0]).toContain(`<!-- quest land: landed ${tested} -->`);
+	expect(said.said[0]).toContain(`<!-- quest land: landed ${tested} `);
 	// The newer head is a pick of its own, tested on the base that now holds the first.
 	expect(await entries()).toMatchObject([{ number: 1, state: "testing" }]);
 	const next = candidate() as string;
@@ -458,7 +458,7 @@ test("a push racing the move of a landed PR's head keeps the newer work open", a
 	await poke();
 	await drain();
 	expect(pull(1)).toMatchObject({ sha: newer, state: "open" });
-	expect(outcome(1).said.at(-1)).toContain(`<!-- quest land: landed ${tested} -->`);
+	expect(outcome(1).said.at(-1)).toContain(`<!-- quest land: landed ${tested} `);
 });
 
 test("a landed PR GitHub does not mark merged is closed, unless pushed to while GitHub settles", async () => {
@@ -667,7 +667,7 @@ test("a push that beats the close of a landed fork PR opens it again", async () 
 	const tested = await ci();
 	expect(repo().commit).toBe(tested);
 	expect(pull(1)).toMatchObject({ state: "open", sha: newer });
-	expect(outcome(1).said.at(-1)).toContain(`<!-- quest land: landed ${tested} -->`);
+	expect(outcome(1).said.at(-1)).toContain(`<!-- quest land: landed ${tested} `);
 });
 
 test("a push that beat a close whose answer was lost opens the PR again on the retry", async () => {
@@ -1178,7 +1178,7 @@ test("a base whose gate only another app reports is that app's: left alone, show
 
 test("a base the App is exempt from is served, and a landed head GitHub refuses to move is closed", async () => {
 	repo().bypass = "exempt";
-	await open(1, "src/one.txt");
+	const head = await open(1, "src/one.txt");
 	await pick(1);
 	// Rate limited first, which a later pass retries rather than close the PR on.
 	github.updateRefsError = { branch: "change-1", error: { type: "RATE_LIMITED", message: "API rate limit exceeded" } };
@@ -1201,7 +1201,8 @@ test("a base the App is exempt from is served, and a landed head GitHub refuses 
 	expect(repo().commit).toBe(tested);
 	const said = outcome(1);
 	expect(said).toMatchObject({ state: "closed", merged: false });
-	expect(said.said.at(-1)).toContain(`<!-- quest land: landed ${tested} -->`);
+	// It names the head it tested, so a reader counts the closed PR as landed only at that head.
+	expect(said.said.at(-1)).toContain(`<!-- quest land: landed ${tested} ${head} -->`);
 	expect(await entries()).toMatchObject([{ number: 1, state: "landed" }]);
 });
 

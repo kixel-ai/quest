@@ -14,7 +14,8 @@ import rust from "../../../assets/context/rust.md";
 import ts from "../../../assets/context/ts.md";
 import uniffi from "../../../assets/context/uniffi.md";
 import { git } from "./git";
-import { patchHeader, questCommand, shellCommands } from "./rules";
+import { questCommand } from "@kixel-ai/quest-core/core";
+import { patchHeader, shellCommands } from "./rules";
 import { guideSections } from "./skills";
 import { logDirectory } from "./waits";
 
@@ -125,7 +126,7 @@ function packsForCommand(command: string, found: Set<string>): void {
 			found.add("pr");
 		if (name === "nix" || name.startsWith("nix-") || name === "just") found.add("nix");
 	}
-	if (wrappers.has("nix")) found.add("nix");
+	if (wrappers.has("nix") || wrappers.has("nix-shell")) found.add("nix");
 }
 
 /** The context pack names triggered by a `PreToolUse` tool call, in canonical order. */

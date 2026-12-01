@@ -1,7 +1,7 @@
 // Builds the static assets Cloudflare serves ahead of the Worker into dist/: the Tailwind stylesheet and the browser
 // script, each named by its content's hash so it caches forever, the favicon drawn from the header's mark, and
-// src/ui/assets.gen.ts naming them for the pages, and src/reread.gen.ts folding src/reread/'s markers into the index's
-// revision.
+// src/ui/assets.gen.ts naming them for the pages, src/reread.gen.ts folding src/reread/'s markers into the index's
+// revision, and src/rederive.gen.ts folding src/rederive/'s into the posts log's derivation.
 // `wrangler dev` and `wrangler deploy` run it as their custom build, and `just check` before typechecking.
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -75,17 +75,17 @@ await rm(staging, { recursive: true, force: true });
 // so moving to markers read nothing again. Never edit it: a re-read is a new marker.
 const BASE = "17";
 
-// Each marker names a fact the index gained or changed, in a file of its own so parallel PRs share no line.
-async function revision(): Promise<string> {
+// Each marker in `dir` names a change, in a file of its own so parallel PRs share no line, after `base`, if any.
+async function revision(dir: string, base?: string): Promise<string> {
 	const markers: string[] = [];
-	for (const file of (await readdir(`${root}src/reread`)).sort()) {
+	for (const file of (await readdir(`${root}src/${dir}`)).sort()) {
 		// Hidden files are an editor's or Finder's, such as `.DS_Store`.
 		if (file === "README.md" || file.startsWith(".")) continue;
 		const name = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/.exec(file)?.[1];
-		if (!name) throw new Error(`src/reread/${file} is not a kebab-case .md marker`);
+		if (!name) throw new Error(`src/${dir}/${file} is not a kebab-case .md marker`);
 		markers.push(name);
 	}
-	return [BASE, ...markers].join(" ");
+	return [...(base === undefined ? [] : [base]), ...markers].join(" ");
 }
 
 // Rewritten only on change: `wrangler dev` watches src/ and runs this again on every write there.
@@ -100,6 +100,10 @@ await Promise.all([
 	),
 	generate(
 		`${root}src/reread.gen.ts`,
-		`// Written by scripts/assets.ts from src/reread/.\n\n/** The index's revision: a repository that read under another reads everything again. */\nexport const SCHEMA = ${JSON.stringify(await revision())};\n`,
+		`// Written by scripts/assets.ts from src/reread/.\n\n/** The index's revision: a repository that read under another reads everything again. */\nexport const SCHEMA = ${JSON.stringify(await revision("reread", BASE))};\n`,
+	),
+	generate(
+		`${root}src/rederive.gen.ts`,
+		`// Written by scripts/assets.ts from src/rederive/.\n\n/** What the posts log derives: a repository's object that derived under another rebuilds its views of it. */\nexport const DERIVATION = ${JSON.stringify(await revision("rederive"))};\n`,
 	),
 ]);

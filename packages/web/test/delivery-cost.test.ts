@@ -7,7 +7,7 @@ import { Browser } from "./browser";
 import { FakeGitHub, type FakeRepo } from "./fake-github";
 import { issue } from "./issue";
 import { attest } from "./review";
-import { drainQueues, elapse } from "./runs";
+import { drainQueues, elapse, swept } from "./runs";
 
 // What each kind of webhook delivery costs the installation's GitHub limits, against a fake GitHub that answers every
 // GET with its body's ETag as GitHub does: a 304 is free, so only an answer that changed costs a REST request.
@@ -181,7 +181,7 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	// A start delivered after its finish leaves the row stale with nothing to read, so the sweep reads its status.
 	expect(await cost(() => deliver("check_run", { action: "created", check_run: { head_sha: first } }))).toEqual([0, 0]);
 	expect(await stale()).toBe(1);
-	await runInDurableObject(object(), (repository) => repository.sweep(Date.now()));
+	await swept(REPO);
 	expect(await stale()).toBe(0);
 	// The sweep also has the queue read its base again, which a delivery then does not pay for.
 	await drainQueues(REPO);
@@ -239,7 +239,7 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 	}
 	await settle();
 	expect(probes(opened)).toHaveLength(2);
-	const sweep = () => runInDurableObject(object(), (repository) => repository.sweep(Date.now()));
+	const sweep = () => swept(REPO);
 	const rows = () =>
 		index()
 			.prepare("SELECT json_array_length(checks, '$.failing') AS n, status_at FROM pulls ORDER BY number")

@@ -150,8 +150,9 @@ export {
 	breakageKey,
 	parseBreakage,
 } from "./breakage";
-export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName } from "./command";
+export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeWord } from "./command";
 export {
+	ARMS,
 	type Arm,
 	type EndedSession,
 	type GatedRun,
@@ -297,6 +298,7 @@ export {
 	FORGE_READS,
 	type OpenPull,
 	type PostedReview,
+	type PostedReviews,
 	type PullFiles,
 	type PullRequest,
 	type PullView,
@@ -305,6 +307,8 @@ export {
 	type Repository,
 	type Review,
 	type ReviewRecord,
+	REVIEWS_WINDOW,
+	type ReviewsPage,
 	type ReviewThread,
 	type Signal,
 	type StarterHold,
@@ -319,3 +323,5 @@ export {
 	parseForgeInfo,
 	parseForgeRequest,
 } from "./forge";
+
+export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
