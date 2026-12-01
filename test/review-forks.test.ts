@@ -916,12 +916,11 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 		const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(failed.code).toBe(1);
 		stubGlobal("fetch", github);
-		// The saved run goes first, carrying the outcome, and the new session's round after it.
+		// --new drops the saved run, and the new session's round carries its outcome.
 		const fresh = await quest("--root", s.repo, "review", "--new");
 		expect(fresh.code, fresh.stderr).toBe(0);
-		expect(writes.posts).toHaveLength(3);
+		expect(writes.posts).toHaveLength(2);
 		expect(writes.posts[1]!.outcomes).toMatchObject([{ number: 7, round: 1, finding: 1, outcome: "fixed" }]);
-		expect(writes.posts[2]!.outcomes).toEqual([]);
 	} finally {
 		unstubAllEnvs();
 		unstubAllGlobals();
