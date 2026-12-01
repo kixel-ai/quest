@@ -26,8 +26,8 @@ Implementation notes:
 - In `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
   - Create `stable` from the latest released commit and configure `stable`'s merge queue to run `release-gate` (with `quest check --release` on `main -> stable` promotions) and a deterministic bump-only detector for `release-plz` PRs (diff touches only `Cargo.toml` version/dep-version lines, `Cargo.lock`, and `CHANGELOG.md` → runs `gate` + `cargo package` dry-run instead of re-running the full cross-arch matrix).
   - Run `release-plz` on `stable` with warm B2 `mbx` and pinned `CARGO_TARGET_DIR` (never on `main` pushes).
-  - Wire the green coalesced nightly on `main` to force-update one `main -> stable` Promotion PR (with a `release-plz` SemVer/bump preview in the PR body if cheap, without committing bumps on the promotion branch).
-  - Wire a post-land workflow on `stable` to open/update a low-risk `stable -> main` merge PR (merge commit) whenever `stable` has commits `main` lacks.
+  - Wire the green coalesced nightly on `main` to advance a bot-owned `quest-sync/main-to-stable` branch pinned to the verified green `main` SHA and force-update one `quest-sync/main-to-stable -> stable` Promotion PR ONLY when `main^{tree} != stable^{tree}` (with a `release-plz` SemVer/bump preview in the PR body if cheap, without committing bumps on the promotion branch).
+  - Wire a post-land workflow on `stable` to open/update a low-risk `quest-sync/stable-to-main -> main` merge-commit PR ONLY when `stable^{tree} != main^{tree}` (guarding against both empty promotion merge commits and identical-tree cherry-picks).
   - Exercise all four paths on real PRs/commits: (1) green nightly → `main -> stable` promotion, (2) stock `release-plz` bump PR via fast path, (3) manual cherry-pick backport past a breaking commit on `main`, and (4) automated `stable -> main` back-sync.
 - Record measured timings, cache hit rates, and any edge cases in [Stable branch promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
 
