@@ -1780,12 +1780,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Print the `Implementer: <harness>, <model>, <effort>` line for a PR's ## Models record, naming the " +
 				"running agent session's model and effort with the most spend so far, as token-max prices its transcript " +
-				"on this host. The session is the one CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names, the one that made " +
-				"the newest request when both do. The effort comes from the transcript, not CLAUDE_EFFORT, which keeps " +
-				"the startup value after /effort. Fails outside an agent session, without token-max, when a sub-agent " +
-				"of the session made a newer request (a sub-agent's commands name its parent's session), and when the " +
-				"transcript records no model or effort; the agent then writes the line itself, with unknown for what " +
-				"the session does not report.",
+				"on this host. The session is the one CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names; when those and a " +
+				"Claude Code session's sub-agents, whose commands carry its ID, name several, it is the one whose " +
+				"transcript holds this command's shell call still waiting on its result. The effort comes from the " +
+				"transcript, not CLAUDE_EFFORT, which keeps the startup value after /effort. Fails outside an agent " +
+				"session, without token-max, when it cannot tell which session runs it, and when the session's spend " +
+				"records no model or effort; the agent then writes the line itself, with unknown for what the session " +
+				"does not report.",
 		)
 		.action(() => {
 			const writer = sessionWriter({

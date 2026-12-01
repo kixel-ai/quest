@@ -2101,12 +2101,13 @@ $ quest implementer
 Implementer: Claude Code, claude-opus-5-5, medium
 ```
 
-It finds the session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, the
-one that made the newest request when both are set, and takes the effort from
-the transcript rather than `CLAUDE_EFFORT`, which keeps its startup value after
-`/effort`. It fails outside an agent session, without token-max, when a
-sub-agent of the session made a newer request (a sub-agent's commands name its
-parent's session), and when the transcript records no model or effort; the
+It finds the session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`.
+When those and a Claude Code session's sub-agents, whose commands carry its
+ID, name several, it picks the one whose transcript holds this command's shell
+call still waiting on its result. It takes the effort from the transcript
+rather than `CLAUDE_EFFORT`, which keeps its startup value after `/effort`. It
+fails outside an agent session, without token-max, when it cannot tell which
+session runs it, and when the session's spend records no model or effort; the
 agent then writes the line itself, with `unknown` for what the session does not
 report.
 
