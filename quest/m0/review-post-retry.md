@@ -92,7 +92,3 @@ Tests, with a mocked clock and fetch:
   an exact replay of a stored run with success. It stores no second record
   and doesn't reorder the first. Check that a repeated upload with the same
   run ID leaves one run in `GET` for that PR.
-
-## Related
-
-- [Read GitHub on the caller's token while Kixel Quest's quota is spent](/quest/m0/forge-spent-reads.md) - leaves the person's own Kixel Quest 429 failing, which this quest handles for review posts

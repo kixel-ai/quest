@@ -8,8 +8,4 @@
 
 Found 2026-11-28 in a `/quest-run` of kixel-ai/rind: through Kixel Quest, every rind PR showed `review-record -` and `risk -`, some reads failed with HTTP 429, and `QUEST_FORGE=github quest status` showed the real record. `/quest-merge` and `/quest-run` read those lines to decide landability and standing picks, so the coordinator saw no PR as reviewed.
 
-First reproduce on a rind PR with a `quest review` commit status and find which side drops it: `quest`'s forge client or Kixel Quest's `/forge/status` (the Worker). If the cause lies with the Worker, this quest becomes a cross-repository follow-up there and `quest` only keeps a regression test. The 429 belongs to [forge-spent-reads](/quest/m0/forge-spent-reads.md) unless it comes from Kixel Quest's per-person budget.
-
-## Related
-
-- [Forge spent reads](/quest/m0/forge-spent-reads.md) - covers Kixel Quest's spent GitHub quota, not its per-person 429
+First reproduce on a rind PR with a `quest review` commit status and find which side drops it: `quest`'s forge client or Kixel Quest's `/forge/status` (the Worker). If the cause lies with the Worker, this quest becomes a cross-repository follow-up there and `quest` only keeps a regression test. A 429 from Kixel Quest's per-person budget ends once [forge misses read on the asker's token](/quest/m0/github-spend/forge-user-token.md); one from GitHub names the asker's own limit.
