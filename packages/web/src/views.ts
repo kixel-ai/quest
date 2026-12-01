@@ -31,7 +31,7 @@ export async function* rebuild(env: Env): AsyncGenerator<{ stream: string; entri
 			throw new Error(`invalid repository log stream: ${name}`);
 		return id;
 	});
-	// The retired forge used negative IDs for repository rows and log cursors, including in R2.
+	// The raw store keeps the retired forge's streams, which used negative IDs.
 	const ids = [...new Set([...found.flatMap(({ results }) => results.map((row) => row.id)), ...logged])]
 		.filter((id) => id > 0)
 		.sort((a, b) => a - b);

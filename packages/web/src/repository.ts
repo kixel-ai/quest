@@ -888,7 +888,7 @@ export class Repository extends DurableObject<Env> {
 					(SELECT slug FROM repositories WHERE id = ?1),
 					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
 					(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories
-						WHERE id > 0 AND id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
+						WHERE id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
 				available(slug) AS (SELECT slug FROM chosen
 					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
 					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))

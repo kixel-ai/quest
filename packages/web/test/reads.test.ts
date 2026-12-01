@@ -1114,24 +1114,3 @@ test("a writers read names each model's share of a pull request's writing sessio
 	expect((await ask(bob, "writers", { pull: PULL, extra: 1 })).status).toBe(400);
 	expect((await ask("not-a-token", "writers", { pull: PULL })).status).toBe(401);
 });
-
-test("GitHub access and names take over from a retired hosted copy", async () => {
-	const bob = await issue(BOB, "laptop", NOW);
-	await env.DB.batch([
-		env.DB.prepare("INSERT INTO installations (id, account, updated_at) VALUES (0, '', 0)"),
-		env.DB.prepare(
-			`INSERT INTO hosted_repositories (id, owner, name, artifact_name, default_branch, private, created_at, cutover_from)
-			VALUES (5, 'moq-dev', 'example', 'example', 'main', 1, 0, ?), (6, 'moq-dev', 'retired', 'retired', 'main', 0, 0, NULL)`,
-		).bind(EXAMPLE),
-		env.DB.prepare(
-			`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, hosted_id)
-			VALUES (-5, 0, 'moq-dev', 'example', 'main', 1, 5), (-6, 0, 'moq-dev', 'retired', 'main', 0, 6)`,
-		),
-	]);
-	try {
-		expect((await ask(bob, "writers", { pull: PULL })).status).toBe(200);
-		expect((await ask(bob, "writers", { pull: { ...PULL, repo: "retired" } })).status).toBe(404);
-	} finally {
-		await env.DB.prepare("DELETE FROM hosted_repositories WHERE id IN (5, 6)").run();
-	}
-});

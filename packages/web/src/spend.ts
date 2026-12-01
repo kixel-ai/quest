@@ -813,7 +813,7 @@ export interface Spend {
 export async function spent(env: Env, now: number): Promise<Spend[]> {
 	const since = Math.floor((now - DAY) / 1000);
 	const [installations, windowRows, callerRows] = await Promise.all([
-		env.DB.prepare(`SELECT id, account FROM installations WHERE id > 0 ORDER BY account COLLATE NOCASE`)
+		env.DB.prepare(`SELECT id, account FROM installations ORDER BY account COLLATE NOCASE`)
 			.all<{ id: number; account: string }>()
 			.then((r) => r.results),
 		env.DB.prepare(
@@ -862,7 +862,7 @@ interface WindowRow {
 
 /** The points of installations' limits each person's `/forge` reads spent this clock hour and over the last day. */
 export async function asked(env: Env): Promise<{ login: string; hour: number; day: number }[]> {
-	const installations = await env.DB.prepare(`SELECT id FROM installations WHERE id > 0`).all<{
+	const installations = await env.DB.prepare(`SELECT id FROM installations`).all<{
 		id: number;
 	}>();
 	const gates = installations.results.map(({ id }) => env.INSTALLATION.get(env.INSTALLATION.idFromName(String(id))));

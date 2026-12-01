@@ -13,7 +13,7 @@ Decided 2026-11-25 (maintainer, `/quest-plan`). The reason for the move: on 2026
 - ✅ Cross-repository pages fan out (superseded 2026-11-28 by [ReadHub](/quest/m0/fast-pages/read-hub.md) and simplified 2026-11-29 by org-scoped auth in internal only):
   - Heavy per-repository tables stay in each repository's `Repository` DO while `ReadHub` serves precomputed cross-repository snapshots in one RPC, keeping D1 strictly global.
 - ✅ One database per repository, in its `Repository` DO (rejected: each DO owning its own tables, which turns today's SQL joins into RPC):
-  - The queue and run-read tables join the index there. (Hosted forge tables and Durable Objects are removed by [the storage cleanup](/quest/m0/remove-retired-forge-storage.md).)
+  - The queue and run-read tables join the index there.
 
 Each child moves one group of tables, with every writer, reader, and rebuild of those tables, in one PR.
 - Derived views rebuild into the DO from the R2 log.
