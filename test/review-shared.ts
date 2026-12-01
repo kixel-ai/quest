@@ -28,6 +28,8 @@ export type FakePull = {
 	sha?: string;
 	/** Its author, an owner of `acme/widget` named acme by default. */
 	author?: { login: string; association: string };
+	/** Its base branch, main by default. */
+	base?: string;
 };
 
 export function onGitHub(
@@ -69,6 +71,8 @@ export function onGitHub(
 		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
 	});
+	// When GitHub set each of `writes.statuses`; one a test adds itself was set as it is listed.
+	const created: string[] = [];
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 	const info = (login: string, parent: string | null) => ({
 		owner: { login },
@@ -105,7 +109,7 @@ export function onGitHub(
 			const at = listed[1]!;
 			if (at === owner) writes.listing?.(++writes.upstreamLists);
 			const pulls = at === owner ? upstreamPulls : forkPulls;
-			const row = ({ head, sha, author: _, ...p }: FakePull, ref: string, base: string) => ({
+			const row = ({ head, sha, author: _, base: __, ...p }: FakePull, ref: string, base: string) => ({
 				...p,
 				html_url: `https://github.com/${at}/widget/pull/${p.number}`,
 				head: { ref, repo: { full_name: head ?? "acme/widget" }, ...(sha === undefined ? {} : { sha }) },
@@ -116,7 +120,7 @@ export function onGitHub(
 			});
 			// The record's PR among others: one from another branch, and one from the same branch into another base.
 			return json([
-				...pulls.map((p) => row(p, "feature", "main")),
+				...pulls.map((p) => row(p, "feature", p.base ?? "main")),
 				row({ number: 90, body: "other" }, "other", "main"),
 				row({ number: 91, body: "other" }, "feature", "release"),
 			]);
@@ -145,15 +149,27 @@ export function onGitHub(
 		if (attested && (attested[1] === owner || fork) && init?.method === "POST") {
 			if (writes.forbidden) return json({ message: "Resource not accessible by integration" }, 403);
 			writes.statuses.push({ sha: attested[2]!, ...JSON.parse(String(init.body)) });
+			created[writes.statuses.length - 1] = new Date().toISOString();
 			writes.attestedIn.push(`${attested[1]}/widget`);
-			return json({}, 201);
+			// Its id is its place among every status set, so each is told apart.
+			return json({ id: writes.statuses.length }, 201);
 		}
+		const statusList = /^\/repos\/(acme|upstream)\/widget\/commits\/([0-9a-f]{40})\/statuses$/.exec(url.pathname);
+		if (statusList && (init?.method ?? "GET") === "GET")
+			return json(
+				writes.statuses
+					.map((status, i) => ({ ...status, id: i + 1, created_at: created[i] ?? new Date().toISOString() }))
+					.filter((status) => status.sha === statusList[2])
+					.reverse(),
+			);
 		if (patched && (init?.method ?? "GET") === "GET") {
 			const pull = holding.find((p) => p.number === Number(patched[1]));
 			// A PR that left the open list closed unmerged, as one replaced by another.
 			if (pull === undefined) return json({ number: Number(patched[1]), merged_at: null, state: "closed" });
 			return json({
 				merged_at: null,
+				state: "open",
+				base: { ref: pull.base ?? "main" },
 				body: pull.body,
 				user: { login: pull.author?.login ?? "acme", type: "User" },
 				author_association: pull.author?.association ?? "OWNER",

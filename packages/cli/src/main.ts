@@ -99,6 +99,8 @@ import {
 	ReviewInputError,
 	ReviewOutageError,
 	type Started,
+	type PostedOn,
+	type Unsent,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -110,9 +112,11 @@ import {
 	pullBody,
 	pullContributor,
 	pullMerged,
+	pullBase,
 	pullModels,
 	pullOn,
 	recordRounds,
+	resendRun,
 	requirePosting,
 } from "./review-record";
 import { AdviseBusyError, advise, adviceLines, unavailable } from "./advise";
@@ -2241,7 +2245,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, or no classifier could, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
-				"refuses, or a status GitHub refuses. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
+				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
+				"if it still is not stored, the branch keeps the run, which prints `record queued: <why>` and exits 1, and the next run on the branch sends it to the PR it was meant for before any classifier or reviewer runs. " +
+				"When the head, base, and merge base are the saved run's and no --responses, --override, --accept, --size, --harness, --model, --effort, or --exclude-model asks for more, that send is the whole run, printing its saved report with a " +
+				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. A contributor's PR body edited since the saved run read it drops the run, keeping its outcomes, and the branch is reviewed again. " +
+				"Until a Retry-After Kixel Quest named ends, a run on a branch with an open PR sends or drops nothing and fails with nothing spent; with no PR open, the saved run is dropped, keeping its outcomes. A PR replaced or retargeted during a retry's wait stops the send, keeping a saved run. " +
+				"A run whose branch has no open PR on its base fails, naming the --base the saved run's PR is open on, while it is still open on another. A status GitHub refused or skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops the saved run, keeping its outcomes, and so does a refusal other than a temporary one, a server error, or a 401; --new drops it too, once any Retry-After wait ends, before any send. " +
+				"Before each send, a run or saved run that set a failing status checks it is still the newest quest review status of its diff (matched by its target URL) and never overturns a newer one: " +
+				"one found before a send fails it unsent, keeping its outcomes. A passing run sets success once stored only while its failing status is still the newest quest review status on the head for any diff, checking again before GitHub is asked again after a rate limit; " +
+				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
 				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
@@ -2383,6 +2395,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								pullOn(dir, base, branch, github).catch(() => null),
 						}),
 						queue: (session) => started.push(session),
+						// A PR's own build posts nothing, so it leaves a saved run for a build that does.
+						...(!own && {
+							resend: (
+								dir: string,
+								base: string,
+								branch: string,
+								unsent: Unsent,
+								body: string | undefined,
+							) => resendRun(dir, base, branch, unsent, body, { ...forgeDependencies(), ...github }),
+							open: (pull: PostedOn) => pullBase(pull, github),
+						}),
 					},
 				);
 				pending = run.then(
@@ -2394,7 +2417,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						try {
 							record = own
 								? { skipped: OWN_REVIEW }
-								: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
+								: reviewed.resent?.whole
+									? {
+											url: reviewed.resent.url,
+											...(reviewed.resent.status && { status: reviewed.resent.status }),
+										}
+									: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
 						} catch (error) {
 							failure = error;
 						}
@@ -2411,15 +2439,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								record !== undefined && "url" in record && record.post !== undefined,
 								record !== undefined && "url" in record ? (record.left ?? []) : [],
 							);
-						const next = !accepting
-							? own && nextStep(rounds).startsWith("next done")
-								? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-								: nextStep(rounds)
-							: attested
-								? "next done: the maintainer accepted the findings left open on this head"
-								: failure !== undefined
-									? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-									: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
+						const next =
+							status !== undefined && "superseded" in status
+								? "next stop: a newer quest review of this head governs it; run quest status"
+								: !accepting
+									? own && nextStep(rounds).startsWith("next done")
+										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+										: nextStep(rounds)
+									: attested
+										? "next done: the maintainer accepted the findings left open on this head"
+										: failure !== undefined
+											? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
+											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
 						if (options.json)
 							print(
 								JSON.stringify({
@@ -2439,13 +2470,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							if (record !== undefined)
 								print(
 									"url" in record
-										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
+										? record.queued !== undefined
+											? `record queued: ${record.queued}`
+											: `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : "superseded" in status ? `; status superseded: ${status.superseded}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
 										: `record skipped: ${record.skipped}`,
 								);
 							print(next);
 						}
+						if (reviewed.resent !== undefined && !reviewed.resent.whole)
+							warn(`sent the run saved for an earlier head to ${reviewed.resent.url}`);
 						if (failure === undefined)
-							return (status !== undefined && "refused" in status) || (accepting && !attested) ? 1 : 0;
+							return (status !== undefined && ("refused" in status || "superseded" in status)) ||
+								(accepting && !attested) ||
+								(record !== undefined && "url" in record && record.queued !== undefined)
+								? 1
+								: 0;
 						warn(
 							`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
 						);
