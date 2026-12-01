@@ -101,9 +101,14 @@ export interface Pulse {
  */
 export async function pulse(env: Env, person: number, now: number): Promise<Pulse> {
 	const repos = await fanout.repositories(env, person, Access.read);
+	const windows = (days: Span) => ({ since: now - 2 * days * DAY, until: now - days * DAY });
 	const parts = await fanout.latest(env, { name: "pulse", person }, repos, async (db, repo) => {
 		const [part, spans] = await Promise.all([pulseOf(db, repo, now), coverage.spans(env, repo.id)]);
-		return { ...part, spans };
+		// Judged against the spans this read sums, since a kept part may stand in for a later read.
+		return {
+			...part,
+			history: { day: coverage.history([spans], windows(1)), week: coverage.history([spans], windows(7)) },
+		};
 	});
 	const sum = (rows: Record<string, number>[]) => {
 		const out: Record<string, number> = {};
@@ -115,7 +120,11 @@ export async function pulse(env: Env, person: number, now: number): Promise<Puls
 	const c = sum(parts.map((part) => part.closed));
 	const s = sum(parts.map((part) => part.spent));
 	const b = sum(parts.map((part) => part.broke));
-	const spans = parts.map((part) => part.spans);
+	// Every repository's history holds a source only when each one's does, as `coverage.history` judges many.
+	const history = (key: "day" | "week"): coverage.History =>
+		Object.fromEntries(
+			coverage.SOURCES.map((source) => [source, parts.every((part) => part.history[key][source])]),
+		) as coverage.History;
 	const period = (days: Span, key: "day" | "week"): Period => ({
 		days,
 		merged: c[key] ?? 0,
@@ -127,7 +136,7 @@ export async function pulse(env: Env, person: number, now: number): Promise<Puls
 		spendBefore: s[`${key}_before`] ?? 0,
 		complete: (s[`${key}_complete`] ?? 1) === 1,
 		completeBefore: (s[`${key}_before_complete`] ?? 1) === 1,
-		history: coverage.history(spans, { since: now - 2 * days * DAY, until: now - days * DAY }),
+		history: history(key),
 	});
 	return {
 		day: period(1, "day"),
