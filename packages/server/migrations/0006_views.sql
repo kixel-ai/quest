@@ -230,7 +230,7 @@ SELECT
 	b.replaces_repository AS replaces_repository, b.replaces AS replaces, b.at AS found_at,
 	if(b.culprit_merged IS NULL, NULL, dateDiff('second', b.culprit_merged, b.at) / 86400) AS days_to_find,
 	if(b.fix = 0, NULL, s.cost) AS fix_cost,
-	toBool(b.fix_repository != b.repository) AS cross_repository
+	toBool(b.fix != 0 AND b.fix_repository != b.repository) AS cross_repository
 FROM breakages AS b FINAL
 LEFT JOIN pulls AS c FINAL ON c.repository = b.repository AND c.number = b.culprit
 LEFT JOIN writers AS w ON w.repository = b.repository AND w.number = b.culprit

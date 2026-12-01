@@ -447,6 +447,15 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 			cross_repository: true,
 		},
 	]);
+	// An incident no fix has closed yet names no culprit, no fix, and no other repository.
+	await insert(db, "breakages", [
+		breakage({ repository: b, culprit: 0, fix_repository: "", fix: 0, incident: "alert-2" }),
+	]);
+	expect(
+		await read(
+			`SELECT culprit, fix, incident, cross_repository FROM v_escaped_bugs WHERE culprit_repository = '${b}'`,
+		),
+	).toEqual([{ culprit: null, fix: null, incident: "alert-2", cross_repository: false }]);
 });
 
 test("v_model_cells reports a cell's spend, review rounds, first-round findings, and 7-day escaped-bug rate", async () => {
