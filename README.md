@@ -2913,9 +2913,10 @@ installed /home/me/.config/systemd/user/quest-records.service, its sender alread
 agent on macOS running `quest records sender` with the current `PATH`, and
 starts it. It restarts a running sender only when the definition or the `quest`
 on `PATH` changed since that sender started, so rerunning it with nothing
-changed leaves the sender running; rerun it after upgrading `quest`. The sender
-exits on SIGTERM, abandoning its pass, which the next sender repeats. `quest records uninstall` removes it. While no sender runs, stops still queue, and the next stop says so
-once per outage.
+changed leaves the sender running; rerun it after upgrading `quest`. Stopping the
+service kills the sender and its `token-max` at once, abandoning its pass, which
+the next sender repeats. `quest records uninstall` removes it. While no sender
+runs, stops still queue, and the next stop says so once per outage.
 
 A session `quest agent start --size` or a `quest review` seat routed is sent
 with its `routing`, as [Headless agents](#headless-agents) describes; any other

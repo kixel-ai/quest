@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
@@ -9,7 +10,6 @@ import { expect, test } from "bun:test";
 const posix = test.skipIf(process.platform === "win32");
 
 import { installSender, recordSender, serviceDefinition, uninstallSender } from "../packages/cli/src/service";
-import { runTokenMax } from "../packages/cli/src/usage";
 import { created, tempDir } from "./fixture";
 
 /** A user whose PATH holds an executable `quest` in a directory named `bin`, with a `%` and `$` to escape. */
@@ -81,6 +81,8 @@ posix("on Linux, the sender is a systemd user service running quest from PATH, e
 	expect(unit).not.toContain("QUEST_KIXEL_URL");
 	expect(unit).toContain("Restart=always");
 	expect(unit).toContain("TimeoutStopSec=10");
+	// A stop signals the whole cgroup, so token-max dies with the sender.
+	expect(unit).toContain("KillMode=control-group");
 	expect(unit).toMatch(/Environment="QUEST_SERVICE_REVISION=[0-9a-f]{16}"/);
 	expect(ran).toEqual([
 		"systemctl --user daemon-reload",
@@ -105,6 +107,8 @@ posix("on macOS, the sender is a launchd agent, replaced on reinstall", () => {
 	expect(plist).toContain(`<key>XDG_STATE_HOME</key><string>${env.XDG_STATE_HOME}</string>`);
 	expect(plist).toContain("<key>KeepAlive</key><true/>");
 	expect(plist).toContain("<key>ExitTimeOut</key><integer>10</integer>");
+	// launchd kills the job's process group once the sender exits, so token-max dies with it.
+	expect(plist).toContain("<key>AbandonProcessGroup</key><false/>");
 	expect(ran).toEqual([
 		"try launchctl bootout gui/501/dev.moq.quest.records",
 		"try launchctl print gui/501/dev.moq.quest.records",
@@ -202,7 +206,7 @@ test("installing fails loud without quest on PATH or a supported service manager
 	expect(() => installSender(deps("win32", user()).deps)).toThrow("which win32 lacks");
 });
 
-posix("the sender exits 0 at once on SIGTERM, having recorded itself for the next install", async () => {
+posix("the sender dies at once on SIGTERM, having recorded itself for the next install", async () => {
 	const env = { ...process.env, ...user() };
 	delete env.QUEST_KIXEL_URL;
 	const recorded = join(env.XDG_STATE_HOME!, "quest", "records", "sender.json");
@@ -218,28 +222,30 @@ posix("the sender exits 0 at once on SIGTERM, having recorded itself for the nex
 	});
 	const exited = once(sender, "exit");
 	sender.kill("SIGTERM");
-	expect(await exited).toEqual([0, null]);
+	// SIGTERM's default action, which no handler waits on, even mid-pass.
+	expect(await exited).toEqual([null, "SIGTERM"]);
 });
 
-posix("aborting token-max kills it, so a stopping sender leaves none running", async () => {
+posix("token-max runs in the sender's process group, which launchd kills once the sender exits", async () => {
 	const dir = tempDir();
 	writeFileSync(
 		join(dir, "token-max"),
-		`#!/bin/sh\ntrap 'touch "${dir}/terminated"; exit 143' TERM\ntouch "${dir}/started"\nsleep 30 &\nwait\n`,
+		`#!/bin/sh\necho $$ > "${dir}/pid.tmp"\nmv "${dir}/pid.tmp" "${dir}/pid"\nexec sleep 30\n`,
 	);
 	chmodSync(join(dir, "token-max"), 0o755);
-	const path = process.env.PATH;
-	process.env.PATH = `${dir}:${path}`;
+	const usage = fileURLToPath(new URL("../packages/cli/src/usage.ts", import.meta.url));
+	// A group leader, as launchd and systemd start the sender.
+	const sender = spawn(
+		process.execPath,
+		["--no-env-file", "-e", `(await import(${JSON.stringify(usage)})).runTokenMax(new Date(0), [])`],
+		{ detached: true, stdio: "ignore", env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } },
+	);
 	try {
-		const stopping = new AbortController();
-		const running = runTokenMax(new Date(0), [], stopping.signal);
-		await created(join(dir, "started"));
-		stopping.abort();
-		await expect(running).rejects.toThrow();
-		await created(join(dir, "terminated"));
-		process.env.PATH = "/nonexistent";
-		expect(await runTokenMax(new Date(0), [])).toBeNull();
+		await created(join(dir, "pid"));
+		const child = readFileSync(join(dir, "pid"), "utf8").trim();
+		const group = spawnSync("ps", ["-o", "pgid=", "-p", child], { encoding: "utf8" }).stdout.trim();
+		expect(group).toBe(String(sender.pid));
 	} finally {
-		process.env.PATH = path;
+		process.kill(-sender.pid!, "SIGKILL");
 	}
 });

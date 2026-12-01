@@ -1183,7 +1183,7 @@ describe("usage", () => {
 			}),
 			forge: () => Promise.reject(new Error("usage reads no forge")),
 			warn: () => {},
-			sessions: async (since: Date, ssh: string[]) => {
+			sessions: (since: Date, ssh: string[]) => {
 				calls.push([since, ssh]);
 				return exported;
 			},

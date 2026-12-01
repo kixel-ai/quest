@@ -22,8 +22,12 @@ const UNIT = "quest-records.service";
 const LABEL = "dev.moq.quest.records";
 
 /**
- * How long the service manager waits for a stopping sender before SIGKILL. The sender exits on SIGTERM at once, so
- * one that takes this long has regressed, and is killed rather than stalling the install that restarts it.
+ * How long the service manager waits for a stopping sender before SIGKILL. The sender leaves SIGTERM's default
+ * action, so it dies at once wherever it is; one that takes this long has regressed, and is killed rather than
+ * stalling the install that restarts it. A pass is idempotent (each record replaces its earlier copy and the queue
+ * stays on disk), so a stop loses only the pass. Its token-max child dies with it: systemd signals the unit's whole
+ * cgroup (`KillMode=control-group`), and launchd the job's process group, which the child shares
+ * (`AbandonProcessGroup` false).
  */
 const STOP_TIMEOUT_S = 10;
 
@@ -132,6 +136,7 @@ function render(kind: "linux" | "darwin", quest: string, vars: [string, string][
 			...vars.map(([name, value]) => `Environment=${systemdWord(`${name}=${value}`)}`),
 			"Restart=always",
 			"RestartSec=60",
+			"KillMode=control-group",
 			`TimeoutStopSec=${STOP_TIMEOUT_S}`,
 			"",
 			"[Install]",
@@ -151,6 +156,7 @@ function render(kind: "linux" | "darwin", quest: string, vars: [string, string][
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><true/>
 	<key>ThrottleInterval</key><integer>60</integer>
+	<key>AbandonProcessGroup</key><false/>
 	<key>ExitTimeOut</key><integer>${STOP_TIMEOUT_S}</integer>
 	<key>ProcessType</key><string>Background</string>
 	<key>StandardOutPath</key><string>${xml(log)}</string>
