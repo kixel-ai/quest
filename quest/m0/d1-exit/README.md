@@ -18,7 +18,7 @@ Decided 2026-11-25 (maintainer, `/quest-plan`). The reason for the move: on 2026
 Each child moves one group of tables, with every writer, reader, and rebuild of those tables, in one PR.
 - Derived views rebuild into the DO from the R2 log.
 - The index is a cache of GitHub, yet it is copied too, so pages and the queue stay whole until a marker under `src/reread/` reads it again. Read alone, a repository's pulls stay empty for up to a sweep or two after the deploy, and the queue would drop the class picks it reads from them.
-- Primary state (queue picks, hosted pulls, detector filings) is copied from D1 once. A row the previous Worker writes during the deploy window must not be lost.
+- Primary state (queue picks, detector filings) is copied from D1 once. A row the previous Worker writes during the deploy window must not be lost.
   - `src/store.ts` does this for the index: each repository's object copies its rows from D1 when it first opens, and catches up once the window has passed. The other children extend its table lists.
 - Each D1 table is dropped in a later PR, after a successful deploy, as `migrations/AGENTS.md` says.
 

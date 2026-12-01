@@ -1,5 +1,6 @@
 -- Drops what the retired hosted forge stored, which no Worker since its retirement reads: its repositories' index rows
--- (negative ids, whose quests, pulls, and prompts cascade), the placeholder installation they named, and its tables.
+-- (negative ids, whose rows in tables with a foreign key to `repositories` cascade), the placeholder installation they
+-- named, and its tables. Rows other tables keep under a negative `repository_id` without such a key are left in place.
 -- The raw store's historical logs keep its streams, which a rebuild skips.
 DELETE FROM repositories WHERE id < 0;
 DELETE FROM installations WHERE id = 0;
