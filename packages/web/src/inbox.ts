@@ -51,9 +51,9 @@ export interface Answer {
 export const TEXT_LIMIT = 4000;
 
 /**
- * What an action offers: the step is done, which its check then verifies, or no longer needed. Only these fit an
- * answer read later: skipping is the card's deferral, and an agent taking the step, doing it now, or having it
- * explained need a live session, which the person's own words can ask for.
+ * What an action offers: the step is done or no longer needed. Only these fit an answer read later: skipping is the
+ * card's deferral, and an agent taking the step, doing it now, or having it explained need a live session, which the
+ * person's own words can ask for.
  */
 export const ACTION_OPTIONS: Option[] = [
 	{ label: "Done", description: null, recommended: false },
