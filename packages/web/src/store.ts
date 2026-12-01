@@ -136,7 +136,6 @@ export const TABLES = [
 	"card_answers",
 	"taps",
 	"own_pulls",
-	"merge_intents",
 	"pull_heads",
 	"quest_history",
 ] as const;
@@ -314,31 +313,18 @@ CREATE TABLE IF NOT EXISTS own_pulls (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, number)
 );
--- The previous Worker's inbox still queries this table during a mixed-version deploy.
-CREATE TABLE IF NOT EXISTS merge_intents (
-	-- Never reused, so a Cancel a page kept open names no later intent.
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
+-- Each finished wait of a Merge tap, from when Merge taps could wait. Only \`retireIntents\` fills it, from an older
+-- object's table; a PR's closing read logs its waits, which a reopened PR needs again at its next close.
+CREATE TABLE IF NOT EXISTS merge_waits (
 	repository_id INTEGER NOT NULL,
 	number INTEGER NOT NULL,
 	head TEXT NOT NULL,
-	base TEXT NOT NULL,
-	-- The card and review the previous Worker recorded for the tap.
-	consent TEXT NOT NULL,
 	github_id INTEGER NOT NULL,
+	state TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
-	state TEXT NOT NULL CHECK (state IN ('waiting', 'merged', 'gone')),
-	-- Why it waits, or why it went.
-	reason TEXT,
-	-- When it last asked GitHub, so a waiting one asks again only once the index read the pull request since, or once due.
-	tried_at INTEGER NOT NULL,
-	-- When to ask again although nothing was read since, as while GitHub works out whether it can merge.
-	due_at INTEGER,
-	-- When it left waiting; null while it waits.
-	ended_at INTEGER
+	ended_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS merge_intents_pull ON merge_intents (repository_id, number);
-CREATE INDEX IF NOT EXISTS merge_intents_state ON merge_intents (state, ended_at);
-CREATE UNIQUE INDEX IF NOT EXISTS merge_intents_waiting ON merge_intents (repository_id, number) WHERE state = 'waiting';
+CREATE INDEX IF NOT EXISTS merge_waits_pull ON merge_waits (repository_id, number);
 CREATE TABLE IF NOT EXISTS pull_heads (
 	repository_id INTEGER NOT NULL,
 	head_sha TEXT NOT NULL,
@@ -1253,6 +1239,26 @@ END;
 /** Creates the repository's queue tables where missing. */
 export function openQueue(storage: DurableObjectStorage): void {
 	storage.sql.exec(QUEUE_SCHEMA);
+	retireIntents(storage);
+}
+
+/**
+ * Drops the merge intent table an object made before the Merge tap stopped waiting, keeping its finished waits in
+ * `merge_waits`, which the closing read of a PR logs. A wait still open has no recorded end and is dropped.
+ */
+function retireIntents(storage: DurableObjectStorage): void {
+	const held = storage.sql
+		.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'merge_intents'")
+		.toArray();
+	if (held.length === 0) return;
+	storage.transactionSync(() => {
+		storage.sql.exec(
+			`INSERT INTO merge_waits (repository_id, number, head, github_id, state, created_at, ended_at)
+			SELECT repository_id, number, head, github_id, state, created_at, ended_at FROM merge_intents
+			WHERE ended_at IS NOT NULL ORDER BY created_at, id`,
+		);
+		storage.sql.exec("DROP TABLE merge_intents");
+	});
 }
 
 /** Inserts `rows` of `table`, skipping any it already holds, by its key or, for a table without one, whole. */
@@ -1275,7 +1281,7 @@ function insert(storage: DurableObjectStorage, table: string, rows: Record<strin
 
 /**
  * The index, queue, and measurement tables whose rows D1 dropped with the repository's row, by its references; the
- * rest, the taps, heads, quest history, queue drops, own stretches, and the artifact completion markers, outlived it there, and outlive it here.
+ * rest, the taps, heads, quest history, queue drops, own stretches, and the artifact completion markers, outlived it there, and outlive it here. `merge_waits` is the retired intents' finished rows, which D1 dropped but are nowhere else once moved, so it outlives it too.
  */
 const CASCADED = [
 	"quests",
@@ -1286,7 +1292,6 @@ const CASCADED = [
 	"card_skips",
 	"card_answers",
 	"own_pulls",
-	"merge_intents",
 	"queues",
 	"queue_entries",
 	"queue_candidates",
@@ -1306,6 +1311,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	const kept = new Set<string>([
 		...TABLES,
 		"card_merges",
+		"merge_waits",
 		"indexed_fixes",
 		"index_moved",
 		...QUEUE_TABLES,
@@ -1335,7 +1341,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 
 /**
  * Copies repository `id`'s rows of every index table from D1, once. People's answers, skips, and taps, the control
- * plane's own pull requests, merge intents, and histories are nowhere else; the quest tree, pull requests, and claims
+ * plane's own pull requests and histories are nowhere else; the quest tree, pull requests, and claims
  * keep the pages and the queue whole until the read the marker in src/reread/ asks for refreshes them.
  */
 export async function copy(env: Env, storage: DurableObjectStorage, id: number, now: number): Promise<void> {

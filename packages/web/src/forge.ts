@@ -376,8 +376,8 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 		// no recorded end, and its PR may close long after the Worker stopped acting on it.
 		db
 			.prepare(
-				`SELECT head, github_id, state, created_at, ended_at FROM merge_intents
-				WHERE repository_id = ? AND number = ? AND ended_at IS NOT NULL ORDER BY created_at, id`,
+				`SELECT head, github_id, state, created_at, ended_at FROM merge_waits
+				WHERE repository_id = ? AND number = ? ORDER BY created_at`,
 			)
 			.bind(repo.id, pull.number)
 			.all<NonNullable<ClosedEntry["context"]["intents"]>[number]>(),
