@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -21,8 +21,10 @@ import {
 	effortOf,
 	fakes,
 	git,
+	only,
 	quest,
 	setup,
+	without,
 	write,
 } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -364,11 +366,7 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 fakes("a missing or logged-out reviewer CLI with no reviewer after it is an outage", async () => {
 	const s = setup();
 	await classified(s);
-	// Only git is on PATH, so no codex install outside the fakes is found either.
-	const only = join(s.bin, "..", "git-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	stubEnv("PATH", only);
+	only(s);
 	const missing = await quest("--root", s.repo, "review");
 	expect(missing.code).toBe(3);
 	expect(missing.stderr).toContain("codex is not installed");
@@ -507,7 +505,7 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
 	stubEnv("FAKE_LIMITED", "reset");
 	// Without agy, Neon cannot stand in for Sol, so the limit ends the run.
-	rmSync(join(s.bin, "agy"));
+	without(s, "agy");
 	const started = join(s.bin, "..", "claude-turn");
 	execFileSync("mkfifo", [started]);
 	stubEnv("FAKE_HANG_CLAUDE", started);
@@ -527,7 +525,7 @@ fakes("a seat cancelled by its sibling's usage limit still queues the session it
 	stubEnv("FAKE_FAILS", "claude-opus-5-5");
 	stubEnv("FAKE_LIMITED", "reset");
 	// Without agy, Neon cannot stand in for Opus, so the limit ends the run.
-	rmSync(join(s.bin, "agy"));
+	without(s, "agy");
 	const opened = join(s.bin, "..", "codex-thread");
 	execFileSync("mkfifo", [opened]);
 	stubEnv("FAKE_HANG_CODEX", opened);
@@ -564,12 +562,7 @@ fakes("a reviewer at its usage limit passes the round to the next eligible one, 
 
 fakes("a reviewer CLI that is not installed passes the round to the next eligible one", async () => {
 	const s = setup(null);
-	// Only git and Claude Code are on PATH, so no codex install outside the fakes is found either.
-	const only = join(s.bin, "..", "claude-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	symlinkSync(join(s.bin, "claude"), join(only, "claude"));
-	stubEnv("PATH", only);
+	only(s, "claude");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("\nskipped codex gpt-6.2-sol xhigh not installed\n");

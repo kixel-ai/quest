@@ -1,5 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -7,7 +6,7 @@ import { REFERENCE_LINE } from "../packages/core/src/core";
 import { ReviewLimitError, UnansweredError, ask, floored, review } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
-import { type Call, at, fakes, git, quest, setup, write } from "./review-fakes";
+import { type Call, at, fakes, git, only, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, type FakePull, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -148,12 +147,7 @@ fakes(
 
 fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	const s = setup();
-	// Only git and the fake Codex are on PATH, so no Claude Code install outside the fakes is found either.
-	const only = join(s.bin, "..", "codex-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	symlinkSync(join(s.bin, "codex"), join(only, "codex"));
-	stubEnv("PATH", only);
+	only(s, "codex");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
@@ -206,11 +200,7 @@ fakes(
 		});
 		// A classifier whose CLI is not installed stands aside.
 		const path = process.env.PATH;
-		const without = join(s.bin, "..", "no-claude");
-		mkdirSync(without);
-		symlinkSync(join(s.bin, "codex"), join(without, "codex"));
-		symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(without, "git"));
-		stubEnv("PATH", without);
+		only(s, "codex");
 		expect(await run("codex-limited")).toMatchObject({ code: 3, stdout: "" });
 		stubEnv("PATH", path);
 		// Every classifier unable to run, for any mix of reasons, is an outage naming why each failed.
@@ -524,7 +514,7 @@ fakes(
 			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside, once no
 			// Neon is installed to stand in. On a new head Codex runs until the failure stops it, so its seats fail with
 			// that same error.
-			rmSync(join(s.bin, "agy"));
+			without(s, "agy");
 			write(s.repo, "src/lib.ts", "export const x = 5;\n");
 			git(s.repo, "commit", "-qam", "a constant for the outage");
 			stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
