@@ -754,7 +754,7 @@ async function givenUp(run: number, pull?: FakePull) {
 	// A day of failures later it is given up, which is no reason for the release to pass.
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run, attempt: 1, branch: BASE, main: true }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run, attempt: 1, branch: BASE, main: true }]);
 	return release;
 }
 
@@ -777,7 +777,7 @@ test("a default-branch run whose read was given up holds a release head and is n
 	});
 	expect(latest(release.sha)?.output?.summary).toContain("run 800 attempt 1");
 	expect(latest(release.sha)?.output?.summary).toContain(
-		"a finished one waits for a maintainer to retry or clear it, which a later deploy adds",
+		"a finished one waits for a maintainer to Retry or Clear it under Unread runs on Kixel Quest's factory page",
 	);
 	expect(latest(release.sha)?.output?.summary).not.toContain("Server Error");
 	// What it keeps of the head reads as one that is not failing to code from before the hold.
@@ -789,11 +789,11 @@ test("a default-branch run whose read was given up holds a release head and is n
 	expect(await retry()).toBe("done");
 	await alarm(REPO);
 	expect(latest(release.sha)).toMatchObject({ conclusion: null });
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	github.down = null;
 	expect(await retry()).toBe("done");
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	expect(latest(release.sha)).toMatchObject({ conclusion: "success" });
 });
 
@@ -807,11 +807,48 @@ test("clearing a given-up default-branch run lets the release head it held pass,
 	await auth.join(env, { id: 2, login: "bob" }, Date.now());
 	await new Browser().signIn(github, "bob");
 	expect(await clear(801, 2)).toBe("gone");
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	expect(latest(release.sha)).toMatchObject({ conclusion: null });
 	expect(await clear(801, 1)).toBe("done");
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
+	expect(latest(release.sha)).toMatchObject({ conclusion: "success" });
+});
+
+test("the factory page lists a given-up run with Retry and Clear for a maintainer, whose taps refuse anyone else or an unlisted attempt", async () => {
+	const alice = await maintainer();
+	const release = await givenUp(804);
+	const page = await alice.page("/factory");
+	expect(page).toContain('id="unread"');
+	expect(page).toContain("holds releases");
+	expect(page).toContain('href="#unread"');
+	expect(page).toContain("https://github.com/moq-dev/example/actions/runs/804/attempts/1");
+	expect(page).toContain("Clear run 804 attempt 1");
+	const form = { repo: String(REPO), run: "804", attempt: "1", days: "7" };
+
+	// Someone who does not maintain the repository sees no taps, and theirs are refused as if it were not there.
+	github.users.set("bob", 2);
+	await auth.join(env, { id: 2, login: "bob" }, Date.now());
+	const bob = new Browser();
+	await bob.signIn(github, "bob");
+	expect(await bob.page("/factory")).not.toContain('action="/factory/runs/clear"');
+	expect((await bob.post("/factory/runs/clear", form)).status).toBe(404);
+	expect((await bob.post("/factory/runs/retry", form)).status).toBe(404);
+	// An attempt no longer listed is stale.
+	expect((await alice.post("/factory/runs/retry", { ...form, run: "999" })).status).toBe(409);
+	expect((await alice.post("/factory/runs/clear", { ...form, run: "999" })).status).toBe(409);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
+
+	// Retry keeps it listed and holding while its read still fails.
+	const retried = await alice.post("/factory/runs/retry", form);
+	expect(retried.status).toBe(302);
+	expect(retried.headers.get("Location")).toBe("/factory?days=7#unread");
+	await alarm(REPO);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
+	expect(latest(release.sha)).toMatchObject({ conclusion: null });
+	expect((await alice.post("/factory/runs/clear", form)).status).toBe(302);
+	await alarm(REPO);
+	expect(await alice.page("/factory")).not.toContain('id="unread"');
 	expect(latest(release.sha)).toMatchObject({ conclusion: "success" });
 });
 
@@ -833,7 +870,7 @@ test("a given-up run on another branch holds no release, and stays listed behind
 	await elapse(object());
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 802, main: false }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run: 802, main: false }]);
 	expect(latest(pull.sha)).toMatchObject({ conclusion: "success" });
 	// A later run of its workflow reads fine, and the older one stays listed.
 	github.down = null;
@@ -847,7 +884,13 @@ test("a given-up run on another branch holds no release, and stays listed behind
 	});
 	await deliver("check_suite", { action: "completed", check_suite: github.suite(github.runSha(803)) });
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 802, main: false }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run: 802, main: false }]);
+	const page = await (await maintainer()).page("/factory");
+	expect(page).toContain("https://github.com/moq-dev/example/actions/runs/802/attempts/1");
+	expect(page).toContain("holds nothing");
+	// Holding nothing, it is listed closed and flagged nowhere.
+	expect(page).not.toContain('<details id="unread" open');
+	expect(page).not.toContain('href="#unread"');
 });
 
 test("a release check names at most a few of the default-branch runs it holds, with a count of the rest", async () => {
@@ -870,7 +913,7 @@ test("a release check names at most a few of the default-branch runs it holds, w
 	await elapse(object());
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(12);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(12);
 	const summary = latest(pull.sha)?.output?.summary ?? "";
 	expect(summary).toContain("- and 2 more");
 	expect(summary.match(/^- \[run /gm)).toHaveLength(10);

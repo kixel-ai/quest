@@ -87,6 +87,7 @@ import {
 	REVIEWS,
 	WRITERS,
 	questWriters,
+	rankedSize,
 	writerAt,
 	ADVICE,
 	type AskHarness,
@@ -454,15 +455,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
 				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main run writes the CI " +
-				"cache, which expires a path 30 days after its last push, and its protected v* tag run the release " +
-				"cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
+				"cache, which expires a path 30 days after its last push, and its protected v* tag run, or a tag run " +
+				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
 				"refuses any other run, and quest reports its reason.\n\n" +
 				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
 				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
 				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
 				"after the paths it references. A public main run then names every path it reused, and Kixel Quest " +
 				"keeps each one the CI cache holds another 30 days; a path the cache no longer holds fails the push. " +
-				"A request Kixel Quest answers 500, or an upload B2 answers 500 or 503, is sent again at most twice, " +
+				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
 		)
 		.action(() => {
@@ -635,10 +636,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"section, a ## Parked item, or a ## Scheduled date after today's local date. Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
+				"ordered array of {path, dependents, hosts, size, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, and models ranks the {harness, model, effort} " +
-				"entries that write the quest: its size's list, or the next size's while a Maintainer: item other than an " +
-				"action under its ## Waiting leaves a decision open (quest models lists them). explore is true for the quarter of " +
+				"entries that write the quest: size's list, the quest's own size or the next while a Maintainer: item other than an " +
+				"action under its ## Waiting leaves a decision open (quest models lists them), which quest agent start --size records. explore is true for the quarter of " +
 				"quests whose path, as sha256(\"writer:<path>\")'s first byte below 64, skips its size's first writer: models then " +
 				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While a writer A/B runs, arm is A or B for " +
 				"a size that runs one, and null for a quest routed up for an open decision, cohort names the A/B's cohort beside an arm, " +
@@ -688,7 +689,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							JSON.stringify(
 								shown.map((quest) => {
 									const doc = byPath.get(quest.path)!;
-									return { ...quest, hosts: hosts(doc), ...questWriters(doc) };
+									return { ...quest, hosts: hosts(doc), size: rankedSize(doc), ...questWriters(doc) };
 								}),
 							),
 						);
@@ -948,13 +949,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest link-list conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
-				"The review that counts is the newest passing run quest review posted to Kixel Quest from someone who can push, which Kixel Quest answers; " +
-				"read from GitHub, it is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
+				"The review that counts, through Kixel Quest or from GitHub alike, is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
 				"as the land gate reads it: current when it is on the head, diff-identical on another such commit, stale when only an older diff passed, unknown when GitHub cannot compare them, " +
-				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why), " +
+				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub, as with QUEST_FORGE=github), " +
 				"and stale, with a warning, once the PR is open and RISK.md at the base's tip is not the file the status names; risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
-				"reason last, - when none counts; read from GitHub, the status carries the final tier and class but not the classifier's tier or the reason, which print -; class gives the built-in or RISK.md ## Automatic class the review's classifier named, or -; auto-merge gives its method, who enabled it and when, and the head it was " +
+				"reason last, - when none counts; the status carries the final tier and class but not the classifier's tier or the reason, which print -; class gives the built-in or RISK.md ## Automatic class the review's classifier named, or -; auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
 				"activity, which GitHub lists up to minutes late); landing-stopped is the latest exit from the merge queue, auto-merge, or " +
@@ -1583,8 +1583,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--permission-mode <mode>",
 				"Claude Code's --permission-mode, or Codex's sandbox mode; the agent cannot prompt",
 			);
-	type LaunchOptions = Omit<Launch, "worktree">;
-	const launch = (worktree: string, prompt: string, session: string | undefined, options: LaunchOptions) => {
+	type LaunchOptions = Omit<Launch, "worktree" | "routing">;
+	const launch = (
+		worktree: string,
+		prompt: string,
+		session: string | undefined,
+		options: Omit<Launch, "worktree">,
+	) => {
 		try {
 			code = startAgent({ ...options, worktree }, prompt, session, agentDependencies());
 		} catch (error) {
@@ -1603,12 +1608,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	launchOptions(
 		agent
 			.command("start")
-			.description("Start a new agent session in a worktree with a prompt")
+			.description(
+				"Start a new agent session in a worktree with a prompt. --size names the size whose ranked list the " +
+					"entry came from, as quest unblocked --json's size, so the session's record carries its routing: " +
+					"that size, the entry, --arm and --cohort when it runs a writer A/B arm, and each entry an earlier " +
+					"start in the worktree fell past, because its CLI was missing or its session was logged out or at " +
+					"its usage limit, cleared once a turn in the worktree finishes.",
+			)
 			.argument("<worktree>", "Checkout the agent works in")
 			.argument("<prompt>", "The agent's instructions")
+			.addOption(new Option("--size <size>", "Size whose ranked list chose this entry").choices(SIZES))
+			.addOption(new Option("--arm <arm>", "Writer A/B arm this entry runs, with --cohort").choices(ARM_NAMES))
+			.option("--cohort <cohort>", "Writer A/B cohort of --arm")
 			.passThroughOptions(),
-	).action((worktree: string, prompt: string, options: LaunchOptions) =>
-		launch(worktree, prompt, undefined, options),
+	).action(
+		(
+			worktree: string,
+			prompt: string,
+			{ size, arm, cohort, ...options }: LaunchOptions & { size?: Size; arm?: Arm; cohort?: string },
+		) => {
+			if ((arm === undefined) !== (cohort === undefined))
+				throw new UsageError("give --arm and --cohort together");
+			if (arm !== undefined && size === undefined) throw new UsageError("--arm needs --size");
+			const routing = size === undefined ? undefined : { size, arm: arm ?? null, cohort: cohort ?? null };
+			launch(worktree, prompt, undefined, { ...options, ...(routing && { routing }) });
+		},
 	);
 	launchOptions(
 		agent
@@ -1813,8 +1837,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Quest. The record sender, quest review, forge reads, and quest records incident use the token, and a " +
 				"command that needs Kixel Quest fails without it, naming quest login.",
 		)
-		.option("--transcripts", "Enable transcript uploads for this origin on the new token")
-		.option("--no-transcripts", "Decline transcript uploads for this origin on the new token")
+		.option(
+			"--transcripts",
+			"Enable transcript uploads, and the decision records read from them, for this origin on the new token",
+		)
+		.option(
+			"--no-transcripts",
+			"Decline transcript uploads, and the decision records read from them, for this origin on the new token",
+		)
 		.action((options: { transcripts?: boolean }) => {
 			settle(
 				login(
@@ -1872,6 +1902,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
+				"A record of a session quest agent start --size or quest review routed carries that routing. Once an hour " +
+				'has passed since its last answered heartbeat, it posts one to /heartbeats, {"ended": [...]}, naming ' +
+				"each session whose stop it queued for a repository Kixel Quest serves since then, sent or not, so Kixel " +
+				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
@@ -2185,7 +2219,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier, class, and who set it, " +
 				"and each reviewer's round, its seat (pick, second, or third), session, round number, score and rationale, and findings with their file, line, and severity, " +
 				"with the outcome of each finding of an earlier posted round that this run fixed or refuted, sent to the PR that round was posted on, and kept for the branch's next post when the post fails. Notes are not posted. " +
-				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from there; the PR body is left as is. " +
+				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
 				"when none classified and reviewed it, when a level lacks its second or third reviewer's round, or when no finding is open; sets the status to failure " +
 				"described `findings accepted`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success once the post is stored; " +
@@ -2661,7 +2695,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Quest, so its agents need not run this, and check the rules under its last section, Checked, on " +
 				"each tool call, so the context they add leaves that section out.\n\n" +
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
-				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files, Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
+				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files (edits and writes only for `prompting`), Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
 				"`rule:<name>` prints a standard rule file, named by its path under its rules directory without `.md`: " +
 				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules) and ~/.agents/rules, and in a repository " +
 				"that uses Quest its .claude/rules and .agents/rules, each walked recursively, counting a linked copy once. " +
@@ -2811,7 +2845,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
 				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
-				"clears queued metrics and logs. Transcript consent is per Kixel Quest origin. To enable transcripts " +
+				"clears queued metrics and logs. Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
@@ -2823,8 +2857,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--no-worktrees", "Remove the worktree hooks")
 		.option("--host-metrics", "Enable host metrics on this host")
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
-		.option("--transcripts", "Opt in to transcript uploads for this Kixel Quest origin")
-		.option("--no-transcripts", "Stop transcript uploads for this Kixel Quest origin")
+		.option(
+			"--transcripts",
+			"Opt in to transcript uploads, and the decision records read from them, for this Kixel Quest origin",
+		)
+		.option(
+			"--no-transcripts",
+			"Stop transcript uploads, and the decision records read from them, for this Kixel Quest origin",
+		)
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
 		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {

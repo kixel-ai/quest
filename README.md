@@ -134,13 +134,13 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names (empty when it runs anywhere), its writer A/B `arm` and
+section names (empty when it runs anywhere), the `size` whose writers rank it, its writer A/B `arm` and
 `cohort`, whether it `explore`s by skipping its size's first writer, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
@@ -603,7 +603,7 @@ first wait is still reported.
 `quest status` prints a GitHub PR's current state in one call, such as after
 `quest wait` wakes. It accepts the same PR argument and authentication as
 `quest wait`, and reports facts without deciding whether the PR is ready, except
-that it counts only a review a maintainer's `quest review` run posted to Kixel Quest:
+that it counts only a review a writer's `quest review` run attested as a commit status:
 
 ```console
 $ quest status 128
@@ -616,7 +616,7 @@ mergeable conflicting
 merge-state dirty
 review-decision -
 review-record diff-identical 5f1c2e9a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e local-review
-risk medium diff-identical low It changes when quest gate admits a command.
+risk medium diff-identical - -
 class -
 auto-merge -
 merge-queue -
@@ -637,8 +637,8 @@ comes last, and a missing value prints as `-`:
 | `url`, `state`, `draft`, `head` | The PR URL; `open`, `closed`, or `merged`; `true` or `false`; the head SHA. |
 | `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when the forge does not say, as a Kixel Quest older than this line, which `QUEST_FORGE=github` reads from GitHub. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
-| `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest link-list conflicts resolved as `quest resolve` does (as `quest` reads GitHub; Kixel Quest's read counts only a matching diff until it adopts this check), `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. The review that counts is the newest passing run [`quest review` posted](#review-locally) to Kixel Quest from someone who can push to the repository, read through Kixel Quest; a run with findings open counts for none. `-` when none counts. Read from GitHub, as with `QUEST_FORGE=github`, it is the newest passing `quest review` commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it, and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
-| `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. Read from GitHub, the status carries the final tier after any reviewer raised it and its class, and not the classifier's own tier or its reason, which print `-`. |
+| `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest link-list conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
+| `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it and its class, and not the classifier's own tier or its reason, which print `-`. |
 | `class` | The class, built in or from the base's `RISK.md` `## Automatic` list, the counted review's classifier found the change in, or `-`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
@@ -698,7 +698,7 @@ GitHub's webhooks instead. It serves only hosts signed in with `quest login`:
 
 ```console
 $ quest login
-Upload this host's agent transcripts with its session records to https://kixel.quest? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
+Upload this host's agent transcripts, and the decision records read from them, with its session records to https://kixel.quest? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
 Open https://kixel.quest/login, sign in with GitHub, and enter the code BCDF-GHJK.
 Waiting for its approval; the code expires in 10 minutes.
 signed in to https://kixel.quest as workstation; transcript uploads declined
@@ -715,7 +715,10 @@ sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
 refuses for good, is skipped and said, and a server error retries it with the
-records.
+records. The same consent sends the decision records
+read from those transcripts; without it, or after `quest setup --no-transcripts`,
+the sender posts none and reads no PR body history for them, though `quest usage`
+still reads them locally.
 `quest setup --no-transcripts` stops uploads from this host for the selected
 origin immediately. Signing in again and answering no also stops uploads.
 Kixel Quest answering 403, as after turning transcripts off on its Tokens page,
@@ -894,6 +897,19 @@ This repository lands through GitHub's merge queue. Its required `Queue` check
 passes a merge group only when the group's build, `just gate`
 on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
 re-enqueues healthy heads at the back of the queue.
+
+It is moving to Kixel Quest's queue, which squashes its picks in order onto
+`main` and pushes that candidate to `quest-queue/main/candidate`. The same
+build runs on each push there, checking every pick's quest with the base's
+`quest check` and running `just gate` against the base once for the whole
+candidate, and reports `Queue` on the candidate's commit; the queue
+fast-forwards `main` to a candidate whose required checks pass. Once `main`'s
+ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
+an emergency fix, such as one for a deploy that broke the queue, by merging its
+PR past the ruleset after running `just ci` on its head:
+`gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,
+so the queue's fast-forward stays the only direct push to `main`, and the merge
+deploys as any other does.
 
 The fixer resolves every mechanical cause itself and pushes onto the PR's branch:
 conflicts where both sides' intent survives, formatting and lint, generated files,
@@ -1878,11 +1894,13 @@ Kixel Quest picks the cache from the token, and refuses every other run:
 - a public repository's protected `main` run writes the CI cache, which drops a
   path 30 days after its last push, so each push also keeps every path it
   reused another 30 days, and fails if the cache no longer holds one;
-- its protected `v*` tag run writes the release cache, which keeps every path,
-  uploading each one the release lacks even when the CI cache holds it;
+- its protected tag run writes the release cache, which keeps every path,
+  uploading each one the release lacks even when the CI cache holds it, for a
+  `v*` tag or another tag whose rulesets let only admins, maintainers, or Apps
+  create or move it;
 - a private repository's run writes only the private cache.
 
-A request Kixel Quest answers `500`, or an upload storage answers `500` or
+A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
 `503`, is sent again at most twice; any other failure fails the push at once.
 
 ### Shared GitHub Actions
@@ -2338,7 +2356,7 @@ on, even after a replacement PR took the branch. A round whose post failed, or t
 outcome for its findings; the outcomes a failed post carried are kept for
 the branch, and its next post sends them, after `--new` too. Kixel Quest counts a run toward merging only when its poster
 can push, so a contributor's own runs are recorded but a maintainer's review
-decides, and `quest status` reads the review from there; the PR body is left
+decides, and `quest status` reads the review from its `quest review` commit status; the PR body is left
 as written. A fork whose upstream keeps the quest tree records on its
 upstream's PR, or, with none there, on the fork's own open PR from the branch
 into the same base, which posts only where Kixel Quest serves the fork; else it
@@ -2832,7 +2850,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
 are read from the transcript on this host, and only their names and times
-leave it. Decisions posted alongside the record omit the question text and option labels.
+leave it. Decisions, posted after the record only under that same consent, omit the question text and option labels.
 
 Records go to [Kixel Quest](https://kixel.quest), the same one the
 [forge reads](#read-through-kixel-quest) use, at its `/records`, with the token
@@ -2884,6 +2902,16 @@ agent on macOS running `quest records sender` with the current `PATH`, and
 removes it. While no sender runs, stops still queue, and the next stop says so
 once per outage.
 
+A session `quest agent start --size` or a `quest review` seat routed is sent
+with its `routing`, as [Headless agents](#headless-agents) describes; any other
+session's is `null`. Once an hour has passed since its last answered heartbeat,
+the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
+session whose stop it queued for a repository Kixel Quest serves since then,
+whether or not its record has reached the store yet, so a host that stopped
+sending shows, which a missing record alone cannot. A failed heartbeat keeps its
+sessions for the next and is said by the next stop; a 401 or 403 stops records
+and heartbeats until `quest login` signs in again.
+
 The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from
 `GET /rate_limit`. A separate `PUT` carries `{host, at, samples: [], requests}`
@@ -2913,7 +2941,7 @@ repository backs off, waiting a minute and doubling up to six
 hours, and sits out the passes meanwhile, so it never widens the others'
 window. token-max missing is retried each pass.
 
-After a repository's records, the sender posts the decisions its sessions put to a person to Kixel Quest's
+After a repository's records, and only while the person's transcript consent holds, the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
 first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
@@ -3027,6 +3055,17 @@ quest agent admit
 `--effort` takes any level the CLI does except `max`, which costs about as much
 as a stronger model at a lower effort without matching it; `quest review`
 refuses it too.
+
+`start --size <size>` records what the session was routed for, which its record
+carries to Kixel Quest: the size whose list ranked the entry (`quest unblocked
+--json`'s `size`), the entry, `--arm` and `--cohort` when it runs a writer A/B
+arm, and each entry an earlier routed start of that size in the same worktree,
+on the branch it has checked out now, fell past because its CLI was missing or its session was logged out or at its usage limit,
+those that fell ahead of the entry when it fell itself before. A turn in the
+worktree that finishes, a resume included, clears that list. `quest review`
+records the same for each reviewer seat it opens a session for, naming the
+review level whose ladder seated it and each model ranked above it that was
+passed over.
 
 Codex starts and resumes only in a checkout registered by `quest worktree create`,
 on a host where `quest worktree run` can supervise it (macOS, or Linux with a
@@ -3353,7 +3392,8 @@ Flags work with or without a terminal.
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
   and their local logs, including cache savings, even with the sender stopped.
 - `--transcripts` and `--no-transcripts` set consent for the current
-  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`. Enabling for an
+  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for transcripts and the
+  decision records read from them. Enabling for an
   existing token with uploads disabled requires `quest login --transcripts`.
 
 Explicit flags take effect before any prompt or hook change. Setup fails before

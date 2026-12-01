@@ -16,7 +16,7 @@ The store keys a decision by `[repository, harness, session, surfaced, index]` (
 Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)):
 
 - Key? ✅ Add `surfaced` to the decision key, so a session numbers its unasked entries 1, 2, ... by introduction apart from its asked ones. The key change lands expand-then-contract in this repository once the Worker folds in as `packages/web` ([decision schema](/quest/m0/telemetry/decision-schema.md)) (rejected: one index sequence shared with asked decisions, which renumbers those already sent; keying by PR and entry, with the actor read from `Implementer:` lines planned to leave PR bodies; dropping the quest).
-- Consent? ✅ Unasked decision records, like asked ones, are sent only under the default-off opt-in ([decision record opt-in](/quest/m0/telemetry/decision-opt-in.md)) (rejected: leaving them outside the opt-in).
+- Consent? ✅ Unasked decision records, like asked ones, are sent only under the default-off opt-in (the transcript consent the sender gates decisions on) (rejected: leaving them outside the opt-in).
 
 Agent's choices:
 
@@ -30,7 +30,6 @@ Tests: an entry counts once across sessions that rewrite the body; a reworded en
 ## Required
 
 - [Drop unproduced decision fields](/quest/m0/telemetry/decision-schema.md) - waits on the same deploy of the Worker keying decisions by `surfaced`, so an unasked entry never replaces an asked decision of the same index, and stops sending the fields an unasked entry would otherwise carry
-- [Decision record opt-in](/quest/m0/telemetry/decision-opt-in.md) - sends decision records only from hosts that opted in, so unasked ones start gated
 
 ## Related
 

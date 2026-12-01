@@ -3,7 +3,7 @@
 ## Goal
 
 One read answers a repository's posted review runs and finding outcomes for a window of PRs, so kixel-ai/quest's `quest usage`, breakage report, and session roles count reviews posted to Kixel Quest as they counted the PR body's old `## Review` record ([usage reviews](https://github.com/kixel-ai/quest/blob/main/quest/m0/telemetry/usage-reviews.md)).
-Today only `/forge/status` reads posted runs, one head at a time.
+Today no read answers posted runs: only the Worker's cards and queue weigh them, one head at a time.
 
 ## Plan
 

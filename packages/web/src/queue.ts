@@ -64,6 +64,14 @@ const candidateBranch = (base: string) => `quest-queue/${base}/candidate`;
 const scratchBranch = (base: string) => `quest-merge/${base}`;
 
 /**
+ * A squash message with the markers that keep GitHub Actions from running on a push, such as `[skip ci]`, unbracketed,
+ * whether a pick's title or a quest path in a note holds one: CI would not build the candidate, which would then wait on
+ * its checks forever.
+ */
+const unskipped = (message: string) =>
+	message.replace(/\[(skip ci|ci skip|no ci|skip actions|actions skip)\]/gi, (_, marker: string) => `(${marker})`);
+
+/**
  * Which of a repository's queues a change concerns: one base's, as a pick may start a queue none serves yet; the gated
  * ones, `base`'s alone when given; every one, served or not, as when the rules that decide which it serves change; or
  * those testing a commit as a candidate or waiting on it as a pick's head.
@@ -675,22 +683,36 @@ export class Pass {
 		}
 		for (const pick of picks.values()) {
 			const entry = this.#entries.get(pick.node.number);
-			if (
-				entry &&
-				(ACTIVE.includes(entry.state) || (entry.head === pick.node.headRefOid && entry.picked_at === pick.at))
-			)
-				continue;
+			const same = entry !== undefined && entry.head === pick.node.headRefOid && entry.picked_at === pick.at;
+			// A pick no person made stands until its head moves, so one dropped for its description alone resumes once the
+			// description is mended.
+			const mended =
+				same && entry.state === "dropped" && entry.reason === "caused_by" && refused(pick.node.body) === null;
+			if (entry && (ACTIVE.includes(entry.state) || (same && !mended))) continue;
 			// How it last left is told first, as replacing the entry would forget it.
 			if (entry && entry.told < TOLD) {
 				this.#deferred.push(entry.number);
 				continue;
 			}
-			await this.#upsert(pick);
+			await this.#upsert(pick, mended ? this.#resumed(entry) : []);
 		}
 	}
 
-	/** Writes a new pick as waiting, replacing how the PR last left the queue. */
-	async #upsert(pick: Pick): Promise<Entry> {
+	/**
+	 * The statement that starts a resumed pick's next stretch now, as a stretch of no length ending now: the one before
+	 * ended at its drop, and the time it sat dropped was no time queued.
+	 */
+	#resumed(entry: Entry): Statement[] {
+		if (entry.source === "pick") return [];
+		return [
+			this.db
+				.prepare("INSERT INTO own_stretches (repository_id, number, from_at, to_at) VALUES (?1, ?2, ?3, ?3)")
+				.bind(this.repo.id, entry.number, this.now),
+		];
+	}
+
+	/** Writes a new pick as waiting, replacing how the PR last left the queue, with `also` in the same batch. */
+	async #upsert(pick: Pick, also: Statement[] = []): Promise<Entry> {
 		const entry: Entry = {
 			number: pick.node.number,
 			title: pick.node.title,
@@ -707,7 +729,7 @@ export class Pass {
 			told: 0,
 			updated_at: this.now,
 		};
-		await this.db
+		const write = this.db
 			.prepare(
 				`INSERT OR REPLACE INTO queue_entries (repository_id, base, number, title, url, head, source, picked_by,
 				picked_at, state, reason, detail, candidate, commit_sha, told, updated_at)
@@ -726,8 +748,8 @@ export class Pass {
 				entry.state,
 				entry.detail,
 				this.now,
-			)
-			.run();
+			);
+		await this.db.batch([write, ...also]);
 		this.#entries.set(entry.number, entry);
 		return entry;
 	}
@@ -900,7 +922,8 @@ export class Pass {
 				await this.#drop(entry, "changes_requested", "a reviewer requested changes");
 				continue;
 			} else if (caused !== null) {
-				// Before a candidate is built. The drop disarms the pick, so a mended description needs a fresh pick, not a push.
+				// Before a candidate is built. The drop disarms a person's pick, so a mended description needs a fresh pick, not
+				// a push; a pick no person made resumes once its description is mended.
 				await this.#drop(entry, "caused_by", caused);
 				continue;
 			} else if (rules.threads && (unresolved > 0 || node.reviewThreads?.pageInfo.hasNextPage)) {
@@ -1260,7 +1283,7 @@ export class Pass {
 					}
 				: undefined;
 			const squash = await this.client.post<{ sha: string }>(`${this.path}/git/commits`, {
-				message: `${entry.title} (#${number})${joined.notes.map((note) => `\n\n${note}`).join("")}`,
+				message: unskipped(`${entry.title} (#${number})${joined.notes.map((note) => `\n\n${note}`).join("")}`),
 				tree: joined.tree,
 				parents: [tip],
 				...(author ? { author } : {}),

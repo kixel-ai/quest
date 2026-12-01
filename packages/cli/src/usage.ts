@@ -15,6 +15,7 @@ import {
 	type Role,
 	ROLES,
 	type Seat,
+	type Routing,
 	type SessionRecord,
 	type Size,
 	SIZES,
@@ -24,6 +25,7 @@ import {
 	WAIT_KINDS,
 } from "@kixel-ai/quest-core/core";
 import { savedAdvice } from "./advise";
+import { readRouting } from "./routing";
 import {
 	type Asked,
 	type BodyVersion,
@@ -301,7 +303,7 @@ export interface Usage {
 	 * What the merged PRs in the window name under `## Caused by`, with each culprit as its body records it, wherever
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
 	 */
-	breakages: BreakageRecord[];
+	breakages: Breakage[];
 	/** Merged PRs whose merge-time attribution is unavailable. Their claims are excluded from the report. */
 	unreadFixes: number[];
 	/** The sessions on no PR reported here, from every repository and agent token-max reads; null when narrowed. */
@@ -328,6 +330,8 @@ export interface UsageDependencies extends ClaimDependencies {
 	waits(since: number): LoggedWait[];
 	/** The shell calls sampled on this host around an instant, epoch ms (see `readCalls`). */
 	calls(since: number): CallLine[];
+	/** What `quest` routed a session on this host for, as the sender reads it; by default, none. */
+	routing?(harness: string, session: string): Routing | null;
 }
 
 /** The install hint printed when token-max is missing. */
@@ -1070,11 +1074,13 @@ export interface RecordSources {
 	since: number;
 	/** The sessions `quest review` started, whose branch and role stand over what is inferred. */
 	pins?: Pins;
+	/** What `quest` routed a session on this host for, or null. */
+	routing?: (harness: string, session: string) => Routing | null;
 }
 
 /** Each session's record, attributed to the PRs in the window, whose review records name their reviewers and classifier. */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins } = sources;
+	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing } = sources;
 	// Only the reviewer sessions are read, so no PR author can stop every session's record with a body this version
 	// cannot parse.
 	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
@@ -1090,6 +1096,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		calls,
 		emit,
 		since,
+		routing,
 	});
 }
 
@@ -1725,6 +1732,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			waits: deps.waits(since),
 			calls: deps.calls(since),
 			since,
+			routing: deps.routing,
 		});
 		const attributed: Session[] = [];
 		const left: Session[] = [];
@@ -1799,14 +1807,18 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
-	const breakages = await fixBreakages({
-		client,
-		repository,
-		pulls: all,
+	const breakages = named(
+		await fixBreakages({
+			client,
+			repository,
+			pulls: all,
+			attribution,
+			only: only ?? undefined,
+			readCulprit,
+		}),
 		attribution,
-		only: only ?? undefined,
-		readCulprit,
-	});
+		repository,
+	);
 	return {
 		repository: key(repository),
 		since: options.since,
@@ -1873,7 +1885,22 @@ const answers = (r: Omit<OnlineReview, "reviewer" | "finalHead">) =>
 const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
 
 /** A fix's breakage: its culprit's tier, size, writers, and reviewers, then who found it, and when after the merge. */
-function breakageText(b: BreakageRecord): string {
+/** A breakage as `quest usage` reports it, with the reviewer its fix's line names, which no upload carries. */
+export type Breakage = BreakageRecord & { reviewer: string | null };
+
+/** Each of `breakages` with the reviewer its fix's `## Caused by` line names, read from that fix among `pulls`. */
+function named(breakages: BreakageRecord[], pulls: Pull[], repository: Repository): Breakage[] {
+	const fixes = new Map(pulls.map((each) => [each.number, each]));
+	return breakages.map((b) => {
+		const fix = b.fix === null ? undefined : fixes.get(b.fix);
+		const cause = culprits(fix?.body ?? "", repository).find(
+			(c) => c.number === b.culprit?.number && c.incident === b.incident,
+		);
+		return { ...b, reviewer: cause?.reviewer ?? null };
+	});
+}
+
+function breakageText(b: Breakage): string {
 	const c = b.culprit!;
 	const made = [
 		c.tier ?? "no tier",
@@ -1888,7 +1915,7 @@ function breakageText(b: BreakageRecord): string {
 			: ms < 0
 				? "opened before it merged"
 				: `${ms >= 172_800_000 ? `${(ms / 86_400_000).toFixed(1)}d` : duration(ms)} after merge`;
-	return `${made}; fixed by #${b.fix}${b.incident ? `, closing incident ${b.incident}` : ""}, ${b.found ? `found by ${b.found}` : "finder unrecorded"}, ${after}`;
+	return `${made}; fixed by #${b.fix}${b.incident ? `, closing incident ${b.incident}` : ""}, ${b.found ? `found by ${b.found}${b.reviewer ? ` ${b.reviewer}` : ""}` : "finder unrecorded"}, ${after}`;
 }
 
 /** Seconds under a minute, hours past two, else minutes. */
@@ -2166,5 +2193,6 @@ export function usageDependencies(github: ClaimDependencies): UsageDependencies 
 		sessions: runTokenMax,
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),
+		routing: (harness, session) => readRouting(process.env, harness, session),
 	};
 }

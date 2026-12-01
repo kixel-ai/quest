@@ -34,7 +34,7 @@ export async function lookup(env: Env, user: { id: number; login: string }, now:
 		`SELECT a.github_id, a.login, (SELECT MIN(i.id) FROM installations i WHERE i.account_id = a.github_id) AS installation
 		FROM accounts a`,
 	).all<{ github_id: number; login: string; installation: number | null }>();
-	return charged(env, review ? { asker: user.id, review } : "members", async () => {
+	return charged(env, review ? { asker: user.id, review, members: true } : "members", async () => {
 		// Asked for by id, since a person's stored login is the one they signed in with, which they may have renamed, and
 		// another account may bear it now.
 		const named = async (): Promise<string> => {

@@ -339,7 +339,7 @@ export class FakeGitHub {
 	/** Requests matching it are answered 429 with an hour's `Retry-After`, as when a rate limit is spent. */
 	limit: ((method: string, path: string) => boolean) | null = null;
 	/** Answers a request with the error it returns, if any, as a ruleset's refusal or a 403 rate limit. */
-	refuse: ((method: string, path: string) => { status: 403 | 404 | 422; message: string } | null) | null = null;
+	refuse: ((method: string, path: string) => { status: 403 | 404 | 410 | 422; message: string } | null) | null = null;
 	/** Runs before each request until it returns true, as something racing the queue's next call. */
 	beforeRequest: ((method: string, path: string) => boolean | Promise<boolean>) | null = null;
 	#codes = new Map<string, { userId: number; challenge: string; redirectUri: string }>();
@@ -1049,6 +1049,16 @@ export class FakeGitHub {
 			const timestamp = new Date(Date.parse(pull.autoMerge) - 60_000).toISOString();
 			return c.json([{ activity_type: "push", after: pull.sha, ref: `refs/heads/${branch}`, timestamp }]);
 		});
+		// An issue or pull request by number, as REST's issues endpoint gives either: a pull request's has `pull_request`.
+		repo.get("/issues/:number", (c) => {
+			const r = this.#repo(c) as FakeRepo;
+			const number = Number(c.req.param("number"));
+			if (r.pulls.has(number))
+				return c.json({ number, pull_request: { url: `${c.req.url}`.replace("/issues/", "/pulls/") } });
+			const issue = this.issues.get(`${r.id}/${number}`);
+			if (!issue) return c.json({ message: "Not Found" }, 404);
+			return c.json({ number, title: issue.title, body: issue.body, state: issue.state.toLowerCase() });
+		});
 		// What `quest wait` reads of a PR's activity: its comments, as the timeline and the comments list give them, its
 		// head commit, and no review comments.
 		repo.get("/issues/:number/comments", (c) => {
@@ -1306,8 +1316,8 @@ export class FakeGitHub {
 					},
 				});
 			}
-			// Quest's status reads the `quest review` status on the head a body record names, which nothing sets here: a
-			// head's review is a posted run alone.
+			// The `quest review` status on the head a body record names, which a body record never sets here: it counts for
+			// nothing. Statuses a test attests are served through `ReviewTiers` below.
 			if (query.includes("query ReviewStatus(") || query.includes("query ReviewAttested(")) {
 				return c.json({ data: { repository: { object: { status: null } } } });
 			}
