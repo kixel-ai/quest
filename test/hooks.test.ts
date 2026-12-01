@@ -1,5 +1,6 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -29,8 +30,9 @@ import { CONTEXT } from "../packages/cli/src/skills";
 import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
 import { readCalls } from "../packages/cli/src/calls";
 import { logDirectory } from "../packages/cli/src/waits";
-import { run, tempDir } from "./fixture";
+import { initRepository, run, tempDir } from "./fixture";
 import { git } from "../packages/cli/src/git";
+import { readStarted } from "../packages/cli/src/routing";
 
 const ours = { type: "command", command: HOOK_COMMAND };
 const codexOurs = { type: "command", command: CODEX_HOOK_COMMAND };
@@ -244,6 +246,48 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	const cwd = checkout(`# Agents\n\n${REFERENCE_LINE}\n`);
 	expect(JSON.parse(hook({ hook_event_name: event, cwd, source: "compact" }))).toEqual({
 		hookSpecificOutput: { hookEventName: event, additionalContext: CONTEXT },
+	});
+});
+
+test("SessionStart keeps the checkout's GitHub repositories and branch for the session's first start", () => {
+	const env = { XDG_STATE_HOME: tempDir() };
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `# Agents\n\n${REFERENCE_LINE}\n`);
+	init(root);
+	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/Acme/Proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "add", "upstream", "git@github.com:up/proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://gitlab.com/acme/proj.git"]);
+	execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "base"]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
+	const start = (session_id: string, source: string, deps: Parameters<typeof hook>[1] = { env }) =>
+		JSON.parse(hook({ hook_event_name: "SessionStart", cwd: root, session_id, source }, deps));
+	expect(start("s1", "startup")).toEqual({
+		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
+	});
+	const first = { repositories: ["acme/proj", "up/proj"], branch: "quest/m0/a" };
+	expect(readStarted(env, "claude", "s1")).toEqual(first);
+	// A resume, clear, or compaction on another branch keeps the first start; a subagent keeps none of its own.
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "other"]);
+	start("s1", "resume");
+	hook({ hook_event_name: "SubagentStart", cwd: root, session_id: "s1", agent_id: "a1" }, { env });
+	expect(readStarted(env, "claude", "s1")).toEqual(first);
+	// Codex names no harness in its input, so its flag does; a detached checkout started on no branch.
+	execFileSync("git", ["-C", root, "checkout", "-q", "--detach"]);
+	start("t1", "startup", { env, codex: true });
+	expect(readStarted(env, "codex", "t1")).toEqual({ repositories: ["acme/proj", "up/proj"], branch: null });
+	expect(readStarted(env, "claude", "t1")).toBeNull();
+	// A checkout with no GitHub remote has no PR for a record to name.
+	for (const name of ["origin", "upstream"]) execFileSync("git", ["-C", root, "remote", "remove", name]);
+	start("s2", "startup");
+	expect(readStarted(env, "claude", "s2")).toBeNull();
+	// A start that cannot be kept still loads the rules, and tells the person.
+	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/acme/proj.git"]);
+	const unwritable = { XDG_STATE_HOME: tempDir() };
+	mkdirSync(join(unwritable.XDG_STATE_HOME, "quest"));
+	writeFileSync(join(unwritable.XDG_STATE_HOME, "quest", "started"), "");
+	expect(start("s3", "startup", { env: unwritable })).toEqual({
+		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
+		systemMessage: expect.stringContaining("quest: cannot keep where this session started"),
 	});
 });
 

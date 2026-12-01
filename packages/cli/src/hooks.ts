@@ -29,6 +29,9 @@ import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
+import { git } from "./git";
+import { githubRepository } from "./github";
+import { readStarted, saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -379,7 +382,18 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			// Claude Code loads its own rule files; Codex loads none.
 			const rules = discoverRules(root, deps.env, { native: deps.codex === true });
 			const context = startContext(`${CONTEXT}${note}`, rules);
-			return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
+			// The session's rules still load when where it started cannot be kept; the person is told instead.
+			let kept: string | null = null;
+			if (event === "SessionStart" && typeof value.session_id === "string")
+				try {
+					keepStart(root, deps.codex === true ? "codex" : "claude", value.session_id, deps.env);
+				} catch (error) {
+					kept = `quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`;
+				}
+			return JSON.stringify({
+				hookSpecificOutput: { hookEventName: event, additionalContext: context },
+				...(kept === null ? {} : { systemMessage: kept }),
+			});
 		}
 		case "PreToolUse": {
 			if (
@@ -486,6 +500,33 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
 	}
+}
+
+/**
+ * Keep the checkout's GitHub repositories, as token-max resolves them from its remotes, and its branch for the
+ * session, so its record still names them once the checkout is deleted. A checkout with no GitHub remote has no PR
+ * for a record to name, so nothing is kept. Only the first start is kept: a resumed, cleared, or compacted session
+ * starts again, possibly in another checkout, and its record names where it began.
+ */
+function keepStart(root: string, harness: string, session: string, env: NodeJS.ProcessEnv): void {
+	if (readStarted(env, harness, session) !== null) return;
+	const urls = git(root, ["config", "-z", "--get-regexp", "^remote\\..*\\.url$"])
+		.split("\0")
+		.flatMap((entry) => {
+			const at = entry.indexOf("\n");
+			return at < 0 ? [] : [entry.slice(at + 1)];
+		});
+	const repositories = [
+		...new Set(
+			urls.flatMap((url) => {
+				const named = githubRepository(url);
+				return named ? [`${named.owner}/${named.repo}`.toLowerCase()] : [];
+			}),
+		),
+	];
+	if (repositories.length === 0) return;
+	const branch = git(root, ["branch", "--show-current"]);
+	saveStarted(env, harness, session, { repositories, branch: branch === "" ? null : branch });
 }
 
 /** Points to the rules a start hook's context had no room to name. */

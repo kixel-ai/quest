@@ -9,7 +9,7 @@ The record sender stops building breakages from PR bodies' `## Caused by` sectio
 
 Decided 2026-11-30 (maintainer, /quest-run): keep this quest, rewritten to what its PR left undone.
 
-Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines become posts. Records already carry each session's routing decision (size, entry, arm and cohort, and entries passed over with why), the sender posts an hourly heartbeat, and the guide's format names the reviewer, as `found by reviewer Pullfrog`; [delegated routing](/quest/m0/telemetry/delegated-routing.md) covers sessions `quest agent` does not start, and [first-request PR](/quest/m0/telemetry/first-request-pull.md) the PR a record names from its first request.
+Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines become posts. Records already carry each session's routing decision (size, entry, arm and cohort, and entries passed over with why), the sender posts an hourly heartbeat, and the guide's format names the reviewer, as `found by reviewer Pullfrog`; [delegated routing](/quest/m0/telemetry/delegated-routing.md) covers sessions `quest agent` does not start, and a record names the repository and branch its session started on, which the session-start hook keeps on the host.
 
 - Drop the body parse only once Kixel Quest derives the same breakages, so no fix's breakage goes unrecorded in between.
 - Keep the upload's `breakages` field for incidents; remove what only the body parse used.

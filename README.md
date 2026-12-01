@@ -2623,11 +2623,13 @@ carries its own cost, not its coordinator's. `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
-session must also be this repository's, as the repositories token-max resolved
-for it on its own host name, or, once its checkout is deleted, those resolved
-there for another session in that exact directory, as a Codex log records
+session must also be this repository's, as the remotes its checkout had when it
+started name, which the start hook keeps on its host, else the repositories
+token-max resolved for it on its own host, or, once its checkout is deleted,
+those either gave another session in that exact directory, as a Codex log records
 (never a parent's, which a nested clone may not share); otherwise it stays
-unattributed. A session on no such branch, such as a sub-agent in a detached
+unattributed. A session whose transcript names no branch heading a PR is tied by
+the branch it started on. A session on no such branch, such as a sub-agent in a detached
 checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its
@@ -3402,7 +3404,10 @@ the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 than spilling them to a file, through the hook's `additionalContextLimit`.
 The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
 `~/.claude/rules/*.md`) that Claude Code loads itself; `quest context --help`
-says when.
+says when. A session's first `SessionStart` also keeps its checkout's GitHub
+remotes and branch under `$XDG_STATE_HOME/quest/started`, so its
+[record](#session-records) still names its repository and PR once the checkout
+is deleted.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 

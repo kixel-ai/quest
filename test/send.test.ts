@@ -889,10 +889,10 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 			repositories: ["acme/other"],
 		}),
 		session("fork", "quest/m0/a", { parent: "s1", cwd: other, repositories: ["acme/fork", "acme/proj"] }),
-		// Deleted checkouts: every repository resolved must be this one's.
+		// Deleted checkouts: every repository known for the folder must be this one's, and one must be known.
 		session("gone", "quest/m0/a", { parent: "s1" }),
-		session("goneFork", "quest/m0/a", { parent: "s1", repositories: ["acme/fork", "acme/proj"] }),
-		session("unknown", "quest/m0/a", { parent: "s1", repositories: null }),
+		session("goneFork", "quest/m0/a", { parent: "s1", cwd: "/fork", repositories: ["acme/fork", "acme/proj"] }),
+		session("unknown", "quest/m0/a", { parent: "s1", cwd: "/unknown", repositories: null }),
 	];
 	const { deps, uploads } = sender(env, 200, sessions);
 	await sendPass(deps);
@@ -1278,6 +1278,37 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	expect(pending(env)).toEqual([]);
 	// s2 stays remembered, as main heads no PR either.
 	expect(remembered(env)).toEqual(["s2"]);
+});
+
+test("a session whose checkout is deleted names the repository and PR it started on", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+	for (const id of ["s1", "s2"])
+		hook({ hook_event_name: "SessionStart", cwd: root, session_id: id, source: "startup" }, { env });
+	for (const id of ["s1", "s2", "s3"]) queue({ ...stopped(root), session: id }, env);
+	rmSync(root, { recursive: true });
+	// token-max resolves no repository for a deleted checkout.
+	const gone = { cwd: root, repositories: null, files: [transcript()] };
+	const sessions = [
+		// Its transcript names the branch it moved to; its start names the repository.
+		session("s1", "fix/x", gone),
+		// Its transcript names no branch, so the one it started on heads its PR.
+		session("s2", "fix/y", { ...gone, branches: [] }),
+		// It started before Quest's hooks kept starts, in a folder no other session's start names.
+		session("s3", "fix/x", { ...gone, cwd: join(root, "elsewhere") }),
+		// Its parent's sub-agent in the same deleted folder, which no stop names, goes with it.
+		session("sub", "HEAD", { ...gone, parent: "s1" }),
+	];
+	const pulls = [opened(9, "fix/x", "2026-11-06T10:20:00Z"), opened(10, "fix/y", "2026-11-06T10:20:00Z")];
+	const { deps, uploads } = sender(env, 200, sessions, () => {}, pulls);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.branch])).toEqual([
+		["s1", [9], "fix/x"],
+		["s2", [10], "fix/y"],
+		["s3", [], "fix/x"],
+		["sub", [9], "fix/x"],
+	]);
 });
 
 test("a session remembered under a repository's former name is resent once a PR opens on its branch there", async () => {

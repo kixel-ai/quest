@@ -8,6 +8,7 @@ import {
 	branchQuest,
 } from "@kixel-ai/quest-core/core";
 import { type CallLine, sessionGroup, shellGroups } from "./calls";
+import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
 import type { Pins, Pull, Session } from "./usage";
@@ -61,6 +62,8 @@ export interface RecordInput {
 	since: number;
 	/** What `quest` routed a session on this host for, or null; by default, none. */
 	routing?: (harness: string, session: string) => Routing | null;
+	/** Where a session on this host started, or null; by default, nowhere known. */
+	started?: (session: Session) => Started | null;
 }
 
 const id = (harness: string, session: string) => `${harness}\0${session}`;
@@ -84,6 +87,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	}
 	const parentOf = (s: Session) => (s.parent === null ? undefined : byId.get(id(s.harness, s.parent)));
 	const pinOf = (s: Session) => (s.id === null ? undefined : input.pins?.get(id(s.harness, s.id)));
+	// The branch its transcript named last, else the one it started on.
+	const lastBranch = (s: Session) => namedBranch(s) ?? input.started?.(s)?.branch ?? null;
 
 	// Another host's directories cannot be looked up here, so its sessions compare their exact directories.
 	const rootOf = (s: Session) => (s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd);
@@ -246,7 +251,7 @@ function readFacts(s: Session): TranscriptFacts | null {
 }
 
 /** The branch a session named last, or null. */
-function lastBranch(s: Session): string | null {
+function namedBranch(s: Session): string | null {
 	return [...s.branches].sort((a, b) => b.last - a.last)[0]?.name ?? null;
 }
 

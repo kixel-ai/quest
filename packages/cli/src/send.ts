@@ -39,7 +39,7 @@ import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
-import { readRouting, saveRouting } from "./routing";
+import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
 import {
 	type Pins,
@@ -55,6 +55,7 @@ import {
 	heading,
 	key,
 	readPull,
+	owners,
 	sessionRecords,
 	unheaded,
 	updatedPulls,
@@ -688,19 +689,17 @@ async function sendTo(
 				),
 			);
 			const repositories = new Set([here, key(repository)]);
+			const started = (harness: string, session: string) => readStarted(deps.env, harness, session);
+			const known = owners(exported, started);
 			// A sub-agent stops without the stop hook naming it, so each queued session brings its own, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
-			// name the same origin. With no checkout left, every repository token-max resolved for it
+			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
 			// must be this group's.
 			const routed = async (s: Session): Promise<boolean> => {
-				// Repositories token-max resolved that are none of this group's, as for a deleted nested clone of
+				const names = known(s);
+				// Repositories known for it that are none of this group's, as for a deleted nested clone of
 				// another, rule it out whatever checkout now holds its folder.
-				if (
-					s.repositories !== null &&
-					s.repositories.length > 0 &&
-					!s.repositories.some((r) => repositories.has(r))
-				)
-					return false;
+				if (names !== null && !names.some((r) => repositories.has(r))) return false;
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;
@@ -709,11 +708,7 @@ async function sendTo(
 					const named = remote === null ? null : remoteRepository(remote).repository;
 					return named !== null && (await current(key(named))) === here;
 				}
-				return (
-					s.repositories !== null &&
-					s.repositories.length > 0 &&
-					s.repositories.every((r) => repositories.has(r))
-				);
+				return names !== null && names.every((r) => repositories.has(r));
 			};
 			for (let grew = true; grew;) {
 				grew = false;
@@ -743,6 +738,7 @@ async function sendTo(
 				since,
 				pins,
 				routing: (harness, session) => readRouting(deps.env, harness, session),
+				started,
 			});
 			const { attributed, unread } = await fixBodies(client, repository, pulls);
 			for (const number of unread) {
@@ -806,7 +802,13 @@ async function sendTo(
 				posted = sentDecisions.posted;
 			}
 			clearBackoff(deps.env, id);
-			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
+			remember(deps.env, id, {
+				group,
+				emit,
+				byId,
+				from,
+				waiting: unheaded([...emit], exported, pulls, pins, started),
+			});
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
