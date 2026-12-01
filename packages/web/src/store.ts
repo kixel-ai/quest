@@ -1,3 +1,4 @@
+import { PLANS } from "@kixel-ai/quest-core/core";
 import * as coverage from "./coverage";
 
 // A repository's own database: the SQLite of its `Repository` Durable Object, which holds its index rather than D1, so
@@ -977,7 +978,7 @@ CREATE TABLE IF NOT EXISTS run_unread (
  * Columns the record views and the index gained after objects had created them, which `CREATE TABLE IF NOT EXISTS` leaves out: each
  * is added where its table lacks it, so an object made before and one made after hold the same tables.
  */
-const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, type: string][] = [
+const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, type: string, fill?: string][] = [
 	["pulls", "review_head", "TEXT"],
 	// A writer flag from a review recorded before GitHub push access was checked cannot govern a merge.
 	["review_records", "push_verified", "INTEGER NOT NULL DEFAULT 0"],
@@ -998,8 +999,15 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	["pulls", "caused_by", "TEXT"],
 	// A run's check suite, which an Actions suite's read looks up to tell a known push run from a nightly's rerun.
 	["runs", "check_suite_id", "INTEGER"],
-	// Whether a closed PR adds to plans, which a closed PR's next full read fills in.
-	["closed_pulls", "plans_added", "INTEGER"],
+	// Whether a closed PR adds to plans. One whose whole path list names no plan adds none, so only one that touched
+	// plans, or whose paths are unread, waits for its next full read, sparing a re-read of every closed PR.
+	[
+		"closed_pulls",
+		"plans_added",
+		"INTEGER",
+		`UPDATE closed_pulls SET plans_added = 0 WHERE paths IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM json_each(paths) WHERE substr(value, 1, ${PLANS.length}) = '${PLANS}')`,
+	],
 ];
 
 /**
@@ -1085,9 +1093,12 @@ export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(RECORDS);
 	storage.sql.exec(coverage.SCHEMA);
 	keySurfaced(storage);
-	for (const [table, name, type] of ADDED)
+	for (const [table, name, type, fill] of ADDED)
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)
-			storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+			storage.transactionSync(() => {
+				storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+				if (fill !== undefined) storage.sql.exec(fill);
+			});
 	// A queue made before these columns were added lacks them, which `CREATE TABLE IF NOT EXISTS` does not add.
 	const have = new Set(
 		storage.sql
