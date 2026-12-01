@@ -1185,8 +1185,10 @@ export function openQueue(storage: DurableObjectStorage): void {
  * A PR already closed in the log has them there.
  */
 function retireIntents(storage: DurableObjectStorage): void {
-	if (storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'merge_intents'").toArray().length === 0)
-		return;
+	const held = storage.sql
+		.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'merge_intents'")
+		.toArray();
+	if (held.length === 0) return;
 	storage.transactionSync(() => {
 		const open = `ended_at IS NOT NULL AND NOT EXISTS (
 			SELECT 1 FROM closed_pulls c WHERE c.repository_id = m.repository_id AND c.number = m.number)`;
