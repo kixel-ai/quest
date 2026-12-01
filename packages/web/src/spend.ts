@@ -33,7 +33,9 @@ export type Caller =
 	/** Listing an installation's repositories. */
 	| "installation"
 	/** Reading a person's membership in an allowed account. */
-	| "members";
+	| "members"
+	/** Reading the tag rulesets a Nix cache push's tag needs. */
+	| "nix";
 
 /** A person's forge read or review permission check, charged to their GitHub id. */
 export interface Asker {
@@ -298,6 +300,7 @@ const SHAPES = [
 	"/branches/*/protection",
 	"/branches/*",
 	"/rules/branches/*",
+	"/rulesets",
 	"/rulesets/:x",
 	"/git/commits",
 	"/git/commits/:x",

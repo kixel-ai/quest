@@ -31,6 +31,11 @@ Decided 2026-11-27 (maintainer, on the earlier change):
 - ✅ Move `the legacy cache hostname` only once `moq-dev/moq`'s CI pushes through the exchange and its flake trusts `nix.kixel.quest-2` (rejected: now), so moq's dev shells never lose their cache hits.
 - ✅ Step 2's final copy of moq's releases after 2026-11-28 reuses step 1's re-sign workflow, and the check before the move requires both `the legacy cache hostname-1` and `nix.kixel.quest-2` to verify (rejected: accept the gap), so clients trusting only `nix.kixel.quest-2` can verify late releases too (the recorded decision).
 
+Decided 2026-12-01 (maintainer, `/quest-run`, on the earlier change):
+
+- ✅ A tag not named `v*` writes the public Nix caches only if the repository's tag rulesets, read through the App, restrict both creating and updating (moving) it (rejected: admitting GitHub-protected `<name>-v*` tags, since `ref_protected` also covers a rule that only blocks deletion; moq pushing release builds from `main`). The earlier change built it in `src/nix.ts` (`tagGuarded`), so moq's package-tag releases (`moq-relay-v*`, …, under its "release tags" ruleset) may push once moq switches.
+- ✅ moq's `retire-infra-nix.md` stays in its m3, and this quest waits on it (rejected: raising it to m0).
+
 State as of #257:
 
 - Buckets in `us-east-005`: `nix-public-release` and `nix-private` keep every file, and `nix-public-ci` hides a file 30 days after upload and deletes it a day later. `POST /push/refresh` keeps a reused path by copying its NAR and narinfo onto themselves, which B2 stores as a new upload with a new upload timestamp, the one the lifecycle counts from; the superseded copy counts as hidden from then and is deleted a day later.
@@ -47,8 +52,4 @@ Remaining, in order:
 
 ## Waiting
 
-- Maintainer: which tag runs may write the public Nix caches? The exchange (`packages/web/src/nix.ts`, `push`) admits only a protected `main` or `refs/tags/v*` run, since the organizations' shared ruleset makes `v*` admin-only and GitHub's `ref_protected` claim is also true for a tag a rule guards only against deletion. `moq-dev/moq`'s `release-nix.yml` runs on package tags (`moq-relay-v*`, `moq-cli-v*`, `libmoq-v*`, `moq-gst-v*`), which its repository ruleset "release tags" restricts for creation, update, and deletion (admins and one App bypass), so its release pushes are refused today and its `retire-infra-nix.md` (phase 1) cannot switch.
-  - Check the repository's tag rulesets (Recommended) - on a non-`v*` tag, the Worker lists the repository's active rulesets (with parents) through the App and admits the tag only if one restricts both `creation` and `update` for a pattern matching it; keeps the admin-only guarantee for every repository without per-repo config, at one or two GitHub reads per release push
-  - Admit `<name>-v*` tags with `ref_protected` - one regex change, but a tag a rule guards only against deletion could then write `nix-public-release` (kept forever)
-  - moq pushes releases from `main` instead - no Worker change, but the release closure's cache entry no longer comes from the tag's own run
-- moq-dev/moq: push through the exchange with `quest cache push` (now planned in its `quest/m3/ci/retire-infra-nix.md`, so this quest waits on moq's m3 work) and trust `nix.kixel.quest-2` in `flake.nix`, as that quest plans; step 2's move of `the legacy cache hostname` waits on both. Check that moq-dev/moq's `.github/workflows/cache.yml` and `release-nix.yml` no longer read `NIX_SIGNING_KEY` or `NIX_B2_*` and its `flake.nix` lists `nix.kixel.quest-2` in `extra-trusted-public-keys`; it retires `infra/nix` once `the legacy cache hostname` routes here.
+- moq-dev/moq: push through the exchange with `quest cache push` (planned in its `quest/m3/ci/retire-infra-nix.md`; the maintainer kept it in m3, so this quest waits on moq's m3 work) and trust `nix.kixel.quest-2` in `flake.nix`, as that quest plans; step 2's move of `the legacy cache hostname` waits on both. Check that moq-dev/moq's `.github/workflows/cache.yml` and `release-nix.yml` no longer read `NIX_SIGNING_KEY` or `NIX_B2_*` and its `flake.nix` lists `nix.kixel.quest-2` in `extra-trusted-public-keys`; it retires `infra/nix` once `the legacy cache hostname` routes here.

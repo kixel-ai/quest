@@ -27,9 +27,12 @@ import { Access, holds } from "./access";
 import * as alert from "./alert";
 import { Unknown } from "./auth";
 import { sha256 } from "./crypto";
+import type { Api } from "./github";
+import { installationClient } from "./installation";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
 import * as records from "./records";
+import * as spend from "./spend";
 
 /** The host the cache answers on. */
 export const HOST = "nix.kixel.quest";
@@ -413,6 +416,51 @@ const json = (body: unknown, status = 200) =>
 		headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
 	});
 
+/** A ruleset as GitHub lists it, and the rules and ref conditions it reads back with them. */
+interface Ruleset {
+	id: number;
+	target?: string;
+	enforcement: string;
+	conditions?: { ref_name?: { include?: string[]; exclude?: string[] } } | null;
+	rules?: { type: string }[];
+}
+
+/**
+ * Whether GitHub's ref `pattern` matches `ref`, as its rulesets read fnmatch: `*` and `?` stop at `/`. Null for syntax
+ * this does not read (`**`, classes, braces, escapes), which a caller must take the safe way.
+ */
+export function refMatches(pattern: string, ref: string): boolean | null {
+	if (pattern === "~ALL") return true;
+	if (/\*\*|[[\]{}\\~]/.test(pattern)) return null;
+	const source = pattern
+		.replace(/[.+^$|()]/g, "\\$&")
+		.replace(/\*/g, "[^/]*")
+		.replace(/\?/g, "[^/]");
+	return new RegExp(`^${source}$`).test(ref);
+}
+
+/**
+ * Whether the repository at `path`'s active tag rulesets, its organization's included, restrict both creating and
+ * updating `ref`, so only whoever they let bypass them (an admin) could have put a run on it. Throws when GitHub
+ * cannot say, so a failed read never admits a push.
+ */
+export async function tagGuarded(api: Api, path: string, ref: string): Promise<boolean> {
+	const { items } = await api.all<Ruleset>(`${path}/rulesets?targets=tag&includes_parents=true&per_page=100`);
+	const blocked = new Set<string>();
+	for (const listed of items) {
+		if (listed.enforcement !== "active" || (listed.target !== undefined && listed.target !== "tag")) continue;
+		// The list leaves out each ruleset's conditions and rules.
+		const ruleset = await api.get<Ruleset>(`${path}/rulesets/${listed.id}`);
+		if (ruleset.enforcement !== "active" || ruleset.target !== "tag") continue;
+		const names = ruleset.conditions?.ref_name;
+		// An include pattern this cannot read matches nothing, and an exclude pattern it cannot read matches everything.
+		if (!(names?.include ?? []).some((pattern) => refMatches(pattern, ref) === true)) continue;
+		if ((names?.exclude ?? []).some((pattern) => refMatches(pattern, ref) !== false)) continue;
+		for (const rule of ruleset.rules ?? []) blocked.add(rule.type);
+	}
+	return blocked.has("creation") && blocked.has("update");
+}
+
 /** A verified push: the job's claims and the caches it may write. */
 interface Pusher {
 	claims: oidc.Claims;
@@ -420,8 +468,9 @@ interface Pusher {
 }
 
 /**
- * Checks a push's OIDC token, then hands its JSON body to `handle`: a `main` or tag run of a repository the App is
- * installed on, started by a trusted event, writes the public caches if the repository is public, else nix-private.
+ * Checks a push's OIDC token, then hands its JSON body to `handle`: a protected `main` or release tag run of a
+ * repository the App is installed on, started by a trusted event, writes the public caches if the repository is public,
+ * else nix-private. A release tag is a `v*` one, or another its repository's tag rulesets restrict creating and moving.
  */
 async function push(
 	request: Request,
@@ -437,27 +486,55 @@ async function push(
 		throw err;
 	}
 	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
-	// writer's to push. Tags only under `v*`, the release tags the organizations' shared ruleset lets only admins create
-	// or move (the repository's managed ruleset), since a rule on another tag might only guard its deletion.
-	// The ruleset's `v*` matches no `/`, so neither does this.
-	const ref = claims.ref === "refs/heads/main" || /^refs\/tags\/v[^/]*$/.test(claims.ref);
+	// writer's to push. A `v*` tag is a release tag the organizations' shared ruleset lets only admins create or move
+	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
+	const release = /^refs\/tags\/v[^/]*$/.test(claims.ref);
+	const tag = !release && claims.ref.startsWith("refs/tags/");
+	const ref = claims.ref === "refs/heads/main" || release || tag;
 	if (!ref || !claims.protected || !EVENTS.has(claims.event)) {
 		return json(
-			{ error: `Only a protected main or v* tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.` },
+			{
+				error: `Only a protected main or tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.`,
+			},
 			403,
 		);
 	}
 	// Under the account the App's installation is allowed for, since a transferred repository keeps its id.
 	const row = await env.DB.prepare(
-		`SELECT r.private FROM repositories r JOIN installations i ON i.id = r.installation_id
+		`SELECT r.private, r.installation_id, r.owner, r.name FROM repositories r
+		JOIN installations i ON i.id = r.installation_id
 		JOIN accounts a ON a.github_id = i.account_id WHERE r.id = ?1 AND a.github_id = ?2`,
 	)
 		.bind(claims.repositoryId, claims.ownerId)
-		.first<{ private: number }>();
+		.first<{ private: number; installation_id: number; owner: string; name: string }>();
 	if (row === null) return json({ error: `The Kixel Quest App is not installed on ${claims.repository}.` }, 403);
 	const isPublic = claims.visibility === "public";
 	if (isPublic !== (row.private === 0)) {
 		return json({ error: `${claims.repository} changed visibility; push again once Kixel Quest sees it.` }, 409);
+	}
+	if (tag) {
+		// `ref_protected` is also true for a tag a rule guards only against deletion, which any writer could create.
+		let guarded: boolean;
+		try {
+			guarded = await spend.charged(env, "nix", async () =>
+				tagGuarded(
+					await installationClient(env, row.installation_id, now),
+					`/repos/${row.owner}/${row.name}`,
+					claims.ref,
+				),
+			);
+		} catch (err) {
+			console.error(`Reading ${claims.repository}'s tag rulesets failed`, err);
+			return json({ error: `Kixel Quest could not read ${claims.repository}'s tag rulesets; push again.` }, 503);
+		}
+		if (!guarded) {
+			return json(
+				{
+					error: `${claims.ref} pushes to the Nix cache only once an active ruleset of ${claims.repository} restricts both creating and updating it.`,
+				},
+				403,
+			);
+		}
 	}
 
 	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
