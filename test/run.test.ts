@@ -1254,3 +1254,43 @@ test.if(posix)(
 		});
 	},
 );
+
+test.if(posix)("an opted-in task run through nix develop prints Nix's log as text and tallies it", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo ran >&2"\n`,
+	});
+	const { state, entry, env } = optedIn();
+	writeFileSync(
+		join(dir, ".git", "stub-nix-log"),
+		[
+			{ action: "msg", level: 3, msg: "these 1 paths will be fetched (0.1 MiB download):\n  /nix/store/a" },
+			{ action: "msg", level: 5, msg: "evaluating file" },
+			{
+				action: "start",
+				id: 1,
+				parent: 0,
+				type: 108,
+				level: 0,
+				text: "",
+				fields: ["/nix/store/a", "https://cache.nixos.org"],
+			},
+			{ action: "start", id: 2, parent: 1, type: 101, level: 4, text: "downloading", fields: [] },
+			{ action: "result", id: 2, type: 105, fields: [40, 100, 0, 0] },
+			{ action: "result", id: 2, type: 105, fields: [100, 100, 0, 0] },
+		]
+			.map((event) => `@nix ${JSON.stringify(event)}\n`)
+			.join(""),
+	);
+	const out = await runIn(dir, { all: true }, env, entry);
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain(
+		"test | these 1 paths will be fetched (0.1 MiB download):\ntest |   /nix/store/a\ntest | ran\n",
+	);
+	expect(out.stderr).not.toContain("@nix");
+	expect(out.stderr).not.toContain("evaluating file");
+	expect(savingsLog(state)[0]).toMatchObject({
+		devShellEvalMs: null,
+		nix: { substituters: { "cache.nixos.org": { paths: 1, downloadBytes: 100 } }, builds: 0 },
+	});
+});

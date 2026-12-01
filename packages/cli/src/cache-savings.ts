@@ -40,7 +40,7 @@ export interface RunSavings {
 	/** How long fingerprinting and capturing the dev shell took, or null when the run did neither. */
 	devShellEvalMs: number | null;
 	devShellCaptureMs: number | null;
-	/** What Nix substituted while the run evaluated and captured its dev shell, or null when it did neither. */
+	/** What the Nix runs of the run substituted and built, or null for a run with no Nix task. */
 	nix: NixSubstitutions | null;
 	units: UnitSaving[];
 }

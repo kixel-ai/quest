@@ -366,6 +366,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +
 				"--report. --no-cache runs every task and records nothing. Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
+				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
+				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
+				"to $XDG_STATE_HOME/quest/cache-savings/ with each unit's outcome (ran, a cache hit with the time, CPU, " +
+				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
+				"and what Nix substituted, by public cache host name or peer.\n\n" +
 				"--query prints the picked tasks as JSON for a CI runner's matrix and runs nothing: " +
 				"{include: [{task, os, tier, after, nix, capabilities, caches}]}, one entry per task and operating " +
 				"system, each picking its own tasks and what they run after.",
@@ -2914,7 +2919,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
 				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
-				"clears queued metrics and logs. Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
+				"clears queued metrics and logs. With host metrics on, the record sender scrapes the Prometheus " +
+				"/metrics of each local cache that config.json's telemetry.cacheMetrics names, mbx (an mbx cache " +
+				"server) and nix (harmonia), hourly into cache-savings/; none is probed unless named. Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +

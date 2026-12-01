@@ -54,64 +54,78 @@ interface Activity {
 	type: number;
 	parent: number;
 	substituter?: string;
+	/** A download's bytes so far. */
 	done?: number;
 }
 
 /**
- * A tally of the Nix runs whose stderr `read` is handed, logged with {@link NIX_JSON_LOG}. `named` lists the
- * repository's own substituters, which keep their host name.
+ * A tally of the Nix runs logged with {@link NIX_JSON_LOG} whose stderr it reads. `named` lists the repository's own
+ * substituters, which keep their host name.
  */
 export function nixLog(named: readonly string[]) {
 	const tally: NixSubstitutions = { substituters: {}, builds: 0 };
+	/** A reader of one Nix run's stderr, line by line, since each run numbers its own activities. */
+	const stream = () => {
+		const activities = new Map<number, Activity>();
+		/** The substituter whose substitution `activity` serves: the nearest substitute among its ancestors. */
+		const servedBy = (activity: Activity): string | undefined => {
+			const seen = new Set<Activity>();
+			let at: Activity | undefined = activity;
+			while (at !== undefined && at.substituter === undefined && !seen.has(at)) {
+				seen.add(at);
+				at = activities.get(at.parent);
+			}
+			return at?.substituter;
+		};
+		/** Tally one line, returning the text Nix would have printed for it without {@link NIX_JSON_LOG}, or null. */
+		return (line: string): string | null => {
+			if (!line.startsWith("@nix ")) return line;
+			let event: Record<string, unknown>;
+			try {
+				event = JSON.parse(line.slice(5));
+			} catch {
+				return line;
+			}
+			const { action, id, type, level } = event;
+			const fields = Array.isArray(event.fields) ? event.fields : [];
+			const shown = typeof level === "number" && level <= INFO;
+			if (action === "msg") return shown && typeof event.msg === "string" ? event.msg : null;
+			if (typeof id !== "number") return null;
+			if (action === "start" && typeof type === "number") {
+				const activity: Activity = { type, parent: typeof event.parent === "number" ? event.parent : 0 };
+				if (type === SUBSTITUTE && typeof fields[1] === "string") {
+					activity.substituter = substituterName(fields[1], named);
+					(tally.substituters[activity.substituter] ??= { paths: 0, downloadBytes: 0 }).paths++;
+				} else if (type === BUILD) tally.builds++;
+				activities.set(id, activity);
+				return shown && typeof event.text === "string" && event.text !== "" ? event.text : null;
+			}
+			if (action === "stop") activities.delete(id);
+			else if (action === "result" && type === PROGRESS) {
+				const activity = activities.get(id);
+				const done = fields[0];
+				if (activity?.type !== FILE_TRANSFER || typeof done !== "number" || done < 0) return null;
+				// A retried download starts again from nothing, and its bytes count again.
+				const added = done - (activity.done !== undefined && done >= activity.done ? activity.done : 0);
+				activity.done = done;
+				const substituter = servedBy(activity);
+				if (substituter !== undefined) tally.substituters[substituter]!.downloadBytes += added;
+			}
+			return null;
+		};
+	};
 	return {
-		/** Tally one Nix run's stderr, returning the text it would have printed without {@link NIX_JSON_LOG}. */
+		stream,
+		/** Tally one Nix run's whole stderr, returning the text it would have printed without {@link NIX_JSON_LOG}. */
 		read(stderr: string): string {
-			const activities = new Map<number, Activity>();
-			const text: string[] = [];
-			for (const line of stderr.split("\n")) {
-				if (!line.startsWith("@nix ")) {
-					text.push(line);
-					continue;
-				}
-				let event: Record<string, unknown>;
-				try {
-					event = JSON.parse(line.slice(5));
-				} catch {
-					text.push(line);
-					continue;
-				}
-				const { action, id, type, level } = event;
-				const fields = Array.isArray(event.fields) ? event.fields : [];
-				const shown = typeof level === "number" && level <= INFO;
-				if (action === "msg" && shown && typeof event.msg === "string") text.push(event.msg);
-				else if (action === "start" && typeof id === "number" && typeof type === "number") {
-					if (shown && typeof event.text === "string" && event.text !== "") text.push(event.text);
-					const parent = typeof event.parent === "number" ? event.parent : 0;
-					const activity: Activity = { type, parent };
-					if (type === SUBSTITUTE && typeof fields[1] === "string") {
-						activity.substituter = substituterName(fields[1], named);
-						const entry = (tally.substituters[activity.substituter] ??= { paths: 0, downloadBytes: 0 });
-						entry.paths++;
-					} else if (type === BUILD) tally.builds++;
-					activities.set(id, activity);
-				} else if (action === "result" && type === PROGRESS && typeof id === "number") {
-					const activity = activities.get(id);
-					if (activity?.type === FILE_TRANSFER && typeof fields[0] === "number" && fields[0] >= 0)
-						activity.done = fields[0];
-				}
-			}
-			// A download counts for the substitution it serves: the nearest substitute among its ancestors.
-			for (const activity of activities.values()) {
-				if (activity.type !== FILE_TRANSFER || activity.done === undefined) continue;
-				const seen = new Set<Activity>();
-				let at: Activity | undefined = activity;
-				while (at !== undefined && at.substituter === undefined && !seen.has(at)) {
-					seen.add(at);
-					at = activities.get(at.parent);
-				}
-				if (at?.substituter !== undefined) tally.substituters[at.substituter]!.downloadBytes += activity.done;
-			}
-			return text.join("\n");
+			const line = stream();
+			return stderr
+				.split("\n")
+				.flatMap((each) => {
+					const text = line(each);
+					return text === null ? [] : [text];
+				})
+				.join("\n");
 		},
 		summary: (): NixSubstitutions => structuredClone(tally),
 	};

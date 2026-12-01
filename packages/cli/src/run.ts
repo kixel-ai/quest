@@ -31,7 +31,7 @@ import { git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, questExecutable, requireProgram } from "./program";
-import { type NixLog, nixLog } from "./nix-log";
+import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { reportProblem } from "./reports";
 import {
 	type CargoCrate,
@@ -595,8 +595,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// The cache fingerprints the flake's dev shell with Nix even from inside a dev shell.
 	const fingerprint = caching && tasks.some((task) => task.nix);
 	const nix = fingerprint ? requireProgram("nix", io.env) : null;
-	// What Nix substitutes for the dev shell, by cache; the repository's own caches keep their names.
-	if (capture && nix !== null)
+	// What the run's Nix substitutes, by cache; the repository's own caches keep their names.
+	if (capture && tasks.some((task) => task.nix))
 		nixStats = nixLog(nixSetting(readFileSync(join(top, "flake.nix"), "utf8"), "substituters").values);
 	const timed = <T>(action: () => T): [T, number] => {
 		const begun = io.now();
@@ -639,11 +639,12 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// since a multi-call coreutils, which its resolved path can be, picks the tool by the name it runs as.
 	if (tasks.some((task) => Object.keys(task.environment).length > 0 && (!task.nix || direct)))
 		requireProgram("env", io.env);
+	const nixFlags = nixStats === null ? [] : NIX_JSON_LOG;
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (argv: string[]): string[] =>
 		io.env.MBX_CARGO_SHIM_DIR
-			? [programs.nix!, "develop", top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
-			: [programs.nix!, "develop", top, "--command", ...argv];
+			? [programs.nix!, ...nixFlags, "develop", top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
+			: [programs.nix!, ...nixFlags, "develop", top, "--command", ...argv];
 
 	// A Cargo task runs once per crate, in the dev shell's Cargo for a Nix task. Every feature is on, so each crate's
 	// closure holds the optional dependencies a task's own feature flags may build.
@@ -677,7 +678,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		if (result.error) throw result.error;
-		if (result.status !== 0) throw new Error(`cargo metadata --locked failed:\n${result.stderr.trim()}`);
+		const stderr = shelled && nixStats !== null ? nixStats.read(result.stderr) : result.stderr;
+		if (result.status !== 0) throw new Error(`cargo metadata --locked failed:\n${stderr.trim()}`);
 		// A dev shell's hook may print before Cargo's one line of JSON.
 		workspace = cargoWorkspace(result.stdout.trim().split("\n").pop()!, top);
 	}
@@ -965,7 +967,12 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				});
 				running.set(unit, child);
 				const prefix = `${unit.name.padEnd(width)} | `;
-				const lines = [prefixed(prefix, child.stdout!, io.stdout), prefixed(prefix, child.stderr!, io.stderr)];
+				// Nix's JSON log of a unit run through `nix develop`, tallied and printed as its text.
+				const nixLine = nixStats !== null && command(unit)[0] === programs.nix ? nixStats.stream() : undefined;
+				const lines = [
+					prefixed(prefix, child.stdout!, io.stdout),
+					prefixed(prefix, child.stderr!, io.stderr, nixLine),
+				];
 				let failure: string | null = null;
 				child.on("error", (error) => {
 					failure = error.message;
@@ -1204,17 +1211,29 @@ function collect(
 	return collected;
 }
 
-/** Write each line `stream` carries with `prefix`, returning the function that writes a last unterminated line. */
-function prefixed(prefix: string, stream: NodeJS.ReadableStream, write: (text: string) => void): () => void {
+/**
+ * Write each line `stream` carries with `prefix`, as `transform` rewrites it or drops it with null, returning the
+ * function that writes a last unterminated line.
+ */
+function prefixed(
+	prefix: string,
+	stream: NodeJS.ReadableStream,
+	write: (text: string) => void,
+	transform: (line: string) => string | null = (line) => line,
+): () => void {
 	let rest = "";
+	const emit = (line: string) => {
+		const text = transform(line);
+		if (text !== null) for (const each of text.split("\n")) write(`${prefix}${each}\n`);
+	};
 	stream.setEncoding("utf8");
 	stream.on("data", (chunk: string) => {
 		const lines = (rest + chunk).split("\n");
 		rest = lines.pop()!;
-		for (const line of lines) write(`${prefix}${line}\n`);
+		for (const line of lines) emit(line);
 	});
 	return () => {
-		if (rest !== "") write(`${prefix}${rest}\n`);
+		if (rest !== "") emit(rest);
 		rest = "";
 	};
 }
