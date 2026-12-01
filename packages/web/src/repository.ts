@@ -263,6 +263,8 @@ export interface Pull {
 	merged_at: string | null;
 	merge_commit_sha: string | null;
 	user: { id: number; login: string; type?: string } | null;
+	/** Who merged it; absent from a listing, which reads no merger. */
+	merged_by?: { id: number } | null;
 	labels: { name: string }[];
 	head: { ref: string; sha: string; repo: { id: number; full_name: string } | null };
 	base: { ref: string };
@@ -2659,7 +2661,7 @@ export class Repository extends DurableObject<Env> {
 		const known =
 			marked?.results[0]?.landing === landing || (pull.merged_at !== null && (merged?.results.length ?? 0) > 0);
 		const fresh = landing !== null && !known;
-		let appended = false;
+		let appended: number[] = [];
 		if (fresh) {
 			const fix = {
 				repository: `${info.owner}/${info.name}`.toLowerCase(),
@@ -2667,7 +2669,8 @@ export class Repository extends DurableObject<Env> {
 				created: new Date(Date.parse(pull.created_at)).toISOString(),
 				body: pull.body ?? "",
 			};
-			appended = await indexFix(this.env, fix, info.id, Date.now());
+			const closers = [pull.user?.id, pull.merged_by?.id].filter((id): id is number => id !== undefined);
+			appended = await indexFix(this.env, fix, info.id, closers, Date.now());
 		}
 		await closed(this.#db, this.#reader(info, client), pull);
 		// Marked only once the closed row is read, so a read that fails before appends the lines again and derives them.
@@ -2680,7 +2683,7 @@ export class Repository extends DurableObject<Env> {
 				.bind(info.id, pull.number, landing)
 				.run();
 		// Derived now rather than at the next sweep; a failure is owed to the next post or sweep.
-		if (appended) await derived(this.env, [info.id]);
+		if (appended.length > 0) await derived(this.env, appended);
 	}
 
 	/**

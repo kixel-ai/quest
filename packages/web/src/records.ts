@@ -196,14 +196,22 @@ export const INDEX_SENDER = 0;
 /** In a breakage's upsert, that a person's copy meets the index's row, which it changes only in part. */
 const HOST_OVER_INDEX = `(was.sender = ${INDEX_SENDER} AND excluded.sender <> ${INDEX_SENDER})`;
 
+/** In a breakage's upsert, that the new copy names another fix, whose replaced fix is its own, not the earlier one's. */
+const REFIXED = `(excluded.fix IS NOT NULL
+	AND (was.fix IS NOT excluded.fix OR was.fix_repository IS NOT excluded.fix_repository))`;
+
 /**
  * Appends to the posts log, as {@link INDEX_SENDER}'s upload, the breakages merged `fix`'s `## Caused by` lines
- * record in its own repository, `id`, however it merged, so a host's copy is not their only source, and returns whether
- * it appended any. A line naming another repository, or one no store would take, is left out, and nothing is appended
- * when no line is left. The repository's object derives it at its next replay of the posts log, as a rebuild does again.
+ * record, however it merged, so a host's copy is not their only source, and returns the ids of the culprits'
+ * repositories, whose objects derive it at their next replay of the posts log, as a rebuild does again. The fix is in
+ * repository `id`. A breakage lives in its culprit's repository, which must be indexed here, and {@link breakages} shows
+ * one whose fix is in another repository only to who can read both. A line closing an incident of a repository in
+ * another installation needs one of `closers`, the fix's author and merger, to be able to write there, or the incident
+ * stays open. A line naming none of those, or one no store would take, is left out, and a replaced fix in a repository
+ * not indexed here is left off its line; nothing is appended when no line is left.
  */
-export async function indexFix(env: Env, fix: Fix, id: number, now: number): Promise<boolean> {
-	const breakages = breakagesOf(fix).flatMap((b) => {
+export async function indexFix(env: Env, fix: Fix, id: number, closers: number[], now: number): Promise<number[]> {
+	const found = breakagesOf(fix).flatMap((b) => {
 		try {
 			return [parseBreakage(b)];
 		} catch (err) {
@@ -211,10 +219,57 @@ export async function indexFix(env: Env, fix: Fix, id: number, now: number): Pro
 			return [];
 		}
 	});
-	if (breakages.length === 0) return false;
-	const context: UploadContext = { sender: INDEX_SENDER, repositories: { [fix.repository]: id } };
+	if (found.length === 0) return [];
+	const names = [...new Set(found.flatMap((b) => [b.repository, b.replacesRepository ?? fix.repository]))].filter(
+		(name) => name !== fix.repository,
+	);
+	const { results: indexed } = names.length
+		? await env.DB.prepare(
+				`SELECT r.id, lower(r.owner || '/' || r.name) AS name, r.installation_id = f.installation_id AS installed
+				FROM repositories r JOIN repositories f ON f.id = ?2
+				WHERE lower(r.owner || '/' || r.name) IN (SELECT value FROM json_each(?1)) AND r.id > 0`,
+			)
+				.bind(JSON.stringify(names), id)
+				.all<{ id: number; name: string; installed: number }>()
+		: { results: [] };
+	const ids = new Map<string, number>([[fix.repository, id], ...indexed.map((row) => [row.name, row.id] as const)]);
+	const foreign = indexed.filter((row) => row.installed === 0).map((row) => row.id);
+	const writes = new Set<number>();
+	if (foreign.length > 0 && found.some((b) => b.incident !== null))
+		for (const closer of new Set(closers)) {
+			const { results } = await env.DB.prepare(
+				`SELECT r.id FROM repositories r WHERE r.id IN (SELECT value FROM json_each(?2)) AND ${holds(Access.write)}`,
+			)
+				.bind(closer, JSON.stringify(foreign))
+				.all<{ id: number }>();
+			for (const row of results) writes.add(row.id);
+		}
+	const closes = (repository: number) => !foreign.includes(repository) || writes.has(repository);
+	const breakages = found.flatMap((b): BreakageRecord[] => {
+		const home = ids.get(b.repository);
+		if (home === undefined) return [];
+		if (b.incident !== null && !closes(home)) {
+			console.error(
+				`${fix.repository}#${fix.number}: no author or merger can write ${b.repository}, so its incident stays open`,
+			);
+			return [];
+		}
+		if (b.replacesRepository && !ids.has(b.replacesRepository)) {
+			const { replaces: _, replacesRepository: __, ...rest } = b;
+			return [rest];
+		}
+		return [b];
+	});
+	if (breakages.length === 0) return [];
+	const named = new Set(
+		breakages.flatMap((b) => [b.repository, b.fixRepository ?? b.repository, b.replacesRepository ?? b.repository]),
+	);
+	const context: UploadContext = {
+		sender: INDEX_SENDER,
+		repositories: Object.fromEntries([...named].map((name) => [name, ids.get(name) as number])),
+	};
 	await raw.append(env, POSTS, { kind: UPLOAD, at: now, context, body: JSON.stringify({ records: [], breakages }) });
-	return true;
+	return [...new Set(breakages.map((b) => ids.get(b.repository) as number))];
 }
 
 /** How far the per-repository post index holds the log. */
@@ -550,9 +605,16 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		return false;
 	});
 	const pushed = upload.breakages.map((b) => {
+		// The index records such a line from the merged fix itself, where it checks who may close what.
+		if (b.fixRepository || b.replacesRepository) {
+			refused.push(
+				`breakage ${b.repository} #${b.culprit?.number} by ${b.fixRepository ?? b.repository}#${b.fix}: only Kixel Quest's index records a line naming another repository`,
+			);
+			return false;
+		}
 		if (level(b.repository) >= Access.write) return true;
 		refused.push(
-			`breakage ${b.repository} ${breakageKey(b)}: only people who can push to a repository report its breakages`,
+			`breakage ${b.repository} ${breakageKey(b, ids)}: only people who can push to a repository report its breakages`,
 		);
 		return false;
 	});
@@ -620,7 +682,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	upload.breakages.forEach((b, i) => {
 		if (pushed[i] && !breakages[i])
 			refused.push(
-				`breakage ${b.repository} ${breakageKey(b)}: another person sent it, so only they or a maintainer replace it`,
+				`breakage ${b.repository} ${breakageKey(b, ids)}: another person sent it, so only they or a maintainer replace it`,
 			);
 	});
 	// Breakages alone, as an incident report sends once with nothing to retry it, are refused outright when none is
@@ -743,8 +805,8 @@ export async function readable(env: Env, githubId: number, names: string[]): Pro
 function breakageKeys(breakages: BreakageRecord[], ids: Map<string, number>): [number, string][] {
 	return breakages.flatMap((b) => {
 		const id = ids.get(b.repository) ?? 0;
-		const own: [number, string] = [id, breakageKey(b)];
-		return b.incident !== null && b.fix !== null ? [own, [id, breakageKey({ ...b, incident: null })]] : [own];
+		const own: [number, string] = [id, breakageKey(b, ids)];
+		return b.incident !== null && b.fix !== null ? [own, [id, breakageKey({ ...b, incident: null }, ids)]] : [own];
 	});
 }
 
@@ -887,9 +949,14 @@ function sessionStatements(
 	return statements;
 }
 
-/** A breakage's key within its repository, as Quest's `breakageKey` keys it. */
-function breakageKey(b: BreakageRecord): string {
-	return b.incident === null ? `pull:${b.culprit?.number}:${b.fix}` : `incident:${b.incident}`;
+/**
+ * A breakage's key within its repository, as Quest's `breakageKey` keys it, a fix in another repository by that
+ * repository's id in `ids`, so a rename keeps it.
+ */
+function breakageKey(b: BreakageRecord, ids: Map<string, number>): string {
+	if (b.incident !== null) return `incident:${b.incident}`;
+	const elsewhere = b.fixRepository ? `${ids.get(b.fixRepository)}/` : "";
+	return `pull:${b.culprit?.number}:${elsewhere}${b.fix}`;
 }
 
 /**
@@ -898,7 +965,8 @@ function breakageKey(b: BreakageRecord): string {
  * counted twice. Only `who.sender`, or a maintainer of its repository, replaces another person's row: the upload was
  * checked against the views it followed, and every statement holds to that as well, since a rebuild may change them.
  * The index's own reading of a merged fix ({@link INDEX_SENDER}) replaces any row, keeping a host's culprit record of
- * the same culprit, which the index's lacks. A host's copy of the index's row changes only what the index cannot know:
+ * the same culprit, which the index's lacks. A replaced fix stays with the fix that names it: an incident whose fix
+ * changes keeps none of the earlier fix's. A host's copy of the index's row changes only what the index cannot know:
  * the culprit record of the same culprit, and an incident's earlier report.
  */
 function breakageStatements(
@@ -915,7 +983,7 @@ function breakageStatements(
 	const maintains = who.maintains && JSON.stringify(who.maintains);
 	const twins = breakages
 		.filter((b) => b.incident !== null && b.fix !== null)
-		.map((b) => [ids.get(b.repository), breakageKey({ ...b, incident: null })]);
+		.map((b) => [ids.get(b.repository), breakageKey({ ...b, incident: null }, ids)]);
 	for (const part of chunks(twins))
 		statements.push(
 			env.DB.prepare(
@@ -926,15 +994,17 @@ function breakageStatements(
 		);
 	const rows = breakages.map((b) => ({
 		repository: ids.get(b.repository),
-		key: breakageKey(b),
+		key: breakageKey(b, ids),
 		culprit: b.culprit?.number ?? null,
 		record: b.culprit && JSON.stringify(b.culprit),
 		fix: b.fix,
+		fixRepository: b.fixRepository ? (ids.get(b.fixRepository) ?? null) : null,
 		incident: b.incident,
 		found: b.found,
 		reviewer: b.reviewer ?? null,
 		severity: b.severity ?? null,
 		replaces: b.replaces ?? null,
+		replacesRepository: b.replacesRepository ? (ids.get(b.replacesRepository) ?? null) : null,
 		at: Date.parse(b.at),
 	}));
 	// Incidents go first, so a copy naming none, sent with its incident or after it, finds it and is dropped.
@@ -945,14 +1015,15 @@ function breakageStatements(
 	for (const part of parts)
 		statements.push(
 			env.DB.prepare(
-				`INSERT INTO ${shadow}breakages AS was (repository_id, key, culprit, culprit_record, fix, incident, found,
-					reviewer, severity, replaces, at, sender, received_at)
+				`INSERT INTO ${shadow}breakages AS was (repository_id, key, culprit, culprit_record, fix, fix_repository,
+					incident, found, reviewer, severity, replaces, replaces_repository, at, sender, received_at)
 				SELECT value ->> 'repository', value ->> 'key', value ->> 'culprit', value ->> 'record', value ->> 'fix',
-					value ->> 'incident', value ->> 'found', value ->> 'reviewer', value ->> 'severity', value ->> 'replaces',
-					value ->> 'at', ?2, ?3
+					value ->> 'fixRepository', value ->> 'incident', value ->> 'found', value ->> 'reviewer',
+					value ->> 'severity', value ->> 'replaces', value ->> 'replacesRepository', value ->> 'at', ?2, ?3
 				FROM json_each(?1) WHERE (value ->> 'incident' IS NOT NULL OR NOT EXISTS (
 					SELECT 1 FROM ${shadow}breakages b WHERE b.repository_id = value ->> 'repository' AND b.incident IS NOT NULL
-					AND b.culprit = value ->> 'culprit' AND b.fix = value ->> 'fix'))
+					AND b.culprit = value ->> 'culprit' AND b.fix = value ->> 'fix'
+					AND b.fix_repository IS value ->> 'fixRepository'))
 				ON CONFLICT (repository_id, key) DO UPDATE SET
 					culprit = CASE WHEN ${HOST_OVER_INDEX} THEN was.culprit ELSE coalesce(excluded.culprit, was.culprit) END,
 					culprit_record = CASE WHEN excluded.culprit IS NULL
@@ -960,14 +1031,19 @@ function breakageStatements(
 						WHEN excluded.sender = ${INDEX_SENDER} AND was.culprit = excluded.culprit THEN was.culprit_record
 						ELSE excluded.culprit_record END,
 					fix = CASE WHEN ${HOST_OVER_INDEX} THEN was.fix ELSE coalesce(excluded.fix, was.fix) END,
+					fix_repository = CASE WHEN ${HOST_OVER_INDEX} OR excluded.fix IS NULL THEN was.fix_repository
+						ELSE excluded.fix_repository END,
 					found = CASE WHEN ${HOST_OVER_INDEX} THEN was.found WHEN was.incident IS NULL THEN excluded.found
 						ELSE coalesce(excluded.found, was.found) END,
 					reviewer = CASE WHEN ${HOST_OVER_INDEX} THEN was.reviewer
 						WHEN was.incident IS NULL OR excluded.found IS NOT NULL THEN excluded.reviewer ELSE was.reviewer END,
 					severity = CASE WHEN ${HOST_OVER_INDEX} THEN was.severity WHEN was.incident IS NULL THEN excluded.severity
 						ELSE coalesce(excluded.severity, was.severity) END,
-					replaces = CASE WHEN ${HOST_OVER_INDEX} THEN was.replaces WHEN was.incident IS NULL THEN excluded.replaces
+					replaces = CASE WHEN ${HOST_OVER_INDEX} THEN was.replaces WHEN was.incident IS NULL OR ${REFIXED} THEN excluded.replaces
 						ELSE coalesce(excluded.replaces, was.replaces) END,
+					replaces_repository = CASE WHEN ${HOST_OVER_INDEX} THEN was.replaces_repository
+						WHEN was.incident IS NULL OR ${REFIXED} OR excluded.replaces IS NOT NULL THEN excluded.replaces_repository
+						ELSE was.replaces_repository END,
 					at = CASE WHEN was.incident IS NOT NULL THEN min(was.at, excluded.at)
 						WHEN ${HOST_OVER_INDEX} THEN was.at ELSE excluded.at END,
 					sender = CASE WHEN ${HOST_OVER_INDEX} THEN was.sender ELSE excluded.sender END,
@@ -1046,8 +1122,22 @@ export interface Totals {
  */
 export const REPOSITORY = "repositories AS (SELECT ?9 AS id, ?10 AS owner, ?11 AS name)";
 
-/** What a query reading {@link Filter} binds at ?1 to ?11 in repository `repo`'s object; ?1 is bound to nothing. */
-export function filterBinds(repo: fanout.Repository, filter: Filter): Value[] {
+/** Where a query reading {@link Filter} binds the ids of every repository the person can read, as a JSON array. */
+export const READABLE = "?12";
+
+/**
+ * That breakage `b`, which lives in its culprit's repository, is one the person can see: its fix, if in another
+ * repository, is in one of those `readable`, a placeholder for a JSON array of ids, names.
+ */
+export function seen(readable: string, b = "b"): string {
+	return `(${b}.fix_repository IS NULL OR ${b}.fix_repository IN (SELECT value FROM json_each(${readable})))`;
+}
+
+/**
+ * What a query reading {@link Filter} binds at ?1 to ?11 in repository `repo`'s object, and at ?12 the person's
+ * `readable` repositories, given only to a query reading {@link READABLE}; ?1 is bound to nothing.
+ */
+export function filterBinds(repo: fanout.Repository, filter: Filter, readable?: fanout.Repository[]): Value[] {
 	// Each part is read only when the filter's repository lists it, a moved one's history among them, but a PR the filter
 	// names is that repository's own.
 	const repository = filter.repository === undefined ? null : filter.pull === undefined ? repo.id : filter.repository;
@@ -1063,6 +1153,7 @@ export function filterBinds(repo: fanout.Repository, filter: Filter): Value[] {
 		repo.id,
 		repo.owner,
 		repo.name,
+		...(readable ? [JSON.stringify(readable.map((r) => r.id))] : []),
 	];
 }
 
@@ -1235,17 +1326,19 @@ export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha
 	WHERE u.conclusion = 'failure' AND u.before = 'success' AND u.after = 'failure'`;
 
 /**
- * The CTEs every query reading `CULPRIT` holds: each PR a revert names its culprit, and each red run that starts a
+ * The CTEs every query reading {@link culprit} holds: each PR a revert names its culprit, and each red run that starts a
  * break. Materialized once, where a subquery of each closed PR would read them all again for each PR.
  */
 export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id, culprit FROM (${REVERTS})),
 	red AS MATERIALIZED (${RED})`;
 
 /**
- * Whether closed PR `c` is a culprit, as `breakages` lists them: reported, reverted, or its merge started a break. Its
- * query holds `CULPRITS` among its CTEs.
+ * Whether closed PR `c` is a culprit, as `breakages` lists them to a person who can read the repositories in
+ * `readable`, a placeholder for a JSON array of their ids: reported, reverted, or its merge started a break. Its query
+ * holds `CULPRITS` among its CTEs.
  */
-export const CULPRIT = `(EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id = c.repository_id AND b.culprit = c.number)
+export const culprit = (readable: string): string => `(EXISTS (SELECT 1 FROM breakages b
+		WHERE b.repository_id = c.repository_id AND b.culprit = c.number AND ${seen(readable)})
 	OR EXISTS (SELECT 1 FROM reverted v WHERE v.repository_id = c.repository_id AND v.culprit = c.number)
 	OR (c.merge_sha IS NOT NULL AND EXISTS (SELECT 1 FROM red e WHERE e.repository_id = c.repository_id
 		AND e.head_sha = c.merge_sha AND e.adjacent)))`;
@@ -1253,7 +1346,7 @@ export const CULPRIT = `(EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id
 /** Each closed PR in a group. */
 function pullUnits(by: Dimension): string | null {
 	if (!PULL_DIMENSIONS.includes(by)) return null;
-	return `SELECT ${groupKey(by, "c.number")} AS key, c.merged_at, c.queued_ms, ${CULPRIT} AS culprit FROM closed_pulls c
+	return `SELECT ${groupKey(by, "c.number")} AS key, c.merged_at, c.queued_ms, ${culprit(READABLE)} AS culprit FROM closed_pulls c
 		JOIN repositories r ON r.id = c.repository_id WHERE ${filters("c.number = ?3", "c.closed_at")} AND ${CLOSED_IN}`;
 }
 
@@ -1335,15 +1428,15 @@ export async function rollup(env: Env, githubId: number, by: Dimension, filter: 
 	const sql = `WITH ${ctes.join(",\n")}
 		SELECT key, ${every.map((name) => `max(${name}) AS ${name}`).join(", ")}
 		FROM (${sides.join(" UNION ALL ")}) GROUP BY key`;
-	const repos = await fanout.repositories(env, githubId, Access.read, filter.repository ?? null);
+	const readable = await fanout.repositories(env, githubId, Access.read);
 	const parts = await fanout.each(
 		env,
-		repos,
+		fanout.only(readable, filter.repository ?? null),
 		async (db, repo) =>
 			(
 				await db
 					.prepare(sql)
-					.bind(...filterBinds(repo, filter))
+					.bind(...filterBinds(repo, filter, pulls === null ? undefined : readable))
 					.all<TotalsRow>()
 			).results,
 	);
@@ -1503,9 +1596,12 @@ export interface Writer {
 	complete: boolean;
 }
 
-/** Each culprit's merged fixes and reverts other than itself, as `repository_id, culprit, fix`. */
+/**
+ * Each culprit's merged fixes in its own repository and reverts other than itself, as `repository_id, culprit, fix`.
+ * A fix in another repository is left out: its closed row is that repository's, and who reads it may not read the fix.
+ */
 export const FIXES = `SELECT * FROM (SELECT b.repository_id, b.culprit, b.fix FROM breakages b JOIN closed_pulls x
-		ON x.repository_id = b.repository_id AND x.number = b.fix AND x.merged_at IS NOT NULL
+		ON x.repository_id = b.repository_id AND x.number = b.fix AND x.merged_at IS NOT NULL AND b.fix_repository IS NULL
 	UNION SELECT repository_id, culprit, fix FROM (${REVERTS})) WHERE culprit IS NOT NULL AND culprit <> fix`;
 
 /** What {@link attributeWriters} reads and sets of a PR. */
@@ -1663,7 +1759,7 @@ const FAILED = `SELECT DISTINCT q.repository_id, q.number FROM (${TESTED}) q
  */
 const CLOSED_COLUMNS = `r.id AS repository_id, r.owner || '/' || r.name AS repository, c.number, c.title, c.url,
 	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class, c.recorded_class,
-	c.head_sha, c.tapped_by, c.paths, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
+	c.head_sha, c.tapped_by, c.paths, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${culprit(READABLE)} AS culprit,
 	fl.number IS NOT NULL AS failed`;
 
 /** What {@link withIndex} reads of a closed PR from its repository's index: who tapped Delete as a person id. */
@@ -1721,8 +1817,8 @@ export async function closedPulls(
 	githubId: number,
 	{ since, until, repository = null }: { since: number; until: number; repository?: number | null },
 ): Promise<Closed[]> {
-	const repos = await fanout.repositories(env, githubId, Access.read, repository);
-	const parts = await fanout.each(env, repos, async (db, repo) => {
+	const readable = await fanout.repositories(env, githubId, Access.read);
+	const parts = await fanout.each(env, fanout.only(readable, repository), async (db, repo) => {
 		const { results } = await db
 			.prepare(
 				`WITH ${REPOSITORY}, ${CULPRITS}, failed AS (${FAILED})
@@ -1730,7 +1826,7 @@ export async function closedPulls(
 				LEFT JOIN failed fl ON fl.repository_id = c.repository_id AND fl.number = c.number
 				WHERE c.closed_at >= ?4 AND c.closed_at < ?5`,
 			)
-			.bind(...filterBinds(repo, { since, until }))
+			.bind(...filterBinds(repo, { since, until }, readable))
 			.all<ClosedRow>();
 		const held = await withIndex(db, repo.id, results);
 		return results.map((row, i) => [row, held[i] as Held] as [ClosedRow, Held]);
@@ -1752,6 +1848,8 @@ export interface Breakage {
 	culprit: number | null;
 	/** The PR that fixed or reverted it. */
 	fix: number | null;
+	/** The fix's repository as `owner/repo` when it is not the culprit's. */
+	fixRepository: string | null;
 	incident: string | null;
 	/** Who or what found it; a red run is found by a check. */
 	found: string | null;
@@ -1759,8 +1857,10 @@ export interface Breakage {
 	reviewer: string | null;
 	/** How far it reached, as the fix's line says. */
 	severity: string | null;
-	/** The closed fix that the fix redoes, in the same repository. */
+	/** The closed fix that the fix redoes; null, too, when it is in a repository the person cannot read. */
 	replaces: number | null;
+	/** Its repository as `owner/repo` when it is not the fix's. */
+	replacesRepository: string | null;
 	/** When it was found, epoch ms. */
 	at: number;
 	/** The red run's id. */
@@ -1777,11 +1877,13 @@ type BreakageRow = ClosedRow & {
 	source: Breakage["source"];
 	breakage_culprit: number | null;
 	fix: number | null;
+	fix_repository: number | null;
 	incident: string | null;
 	found: string | null;
 	reviewer: string | null;
 	severity: string | null;
 	replaces: number | null;
+	replaces_repository: number | null;
 	at: number;
 	run: number | null;
 	merged: number | null;
@@ -1793,40 +1895,45 @@ type BreakageRow = ClosedRow & {
 
 /** That revert `v` is a breakage its own `## Caused by` reports too, which counts it once, with its finder. */
 export const REPORTED_REVERT = `EXISTS (SELECT 1 FROM breakages rb WHERE rb.repository_id = v.repository_id
-	AND rb.culprit = v.culprit AND rb.fix = v.fix)`;
+	AND rb.culprit = v.culprit AND rb.fix = v.fix AND rb.fix_repository IS NULL)`;
 
 /**
- * Every breakage in a repository's object, one row each (its repository_id, source, culprit, fix, incident, found,
- * reviewer, severity, replaces, at, run, and culprit record), filtered by repository ?2, culprit PR ?3, and found in
- * [?4, ?5) when given. Its query holds {@link REPOSITORY} among its CTEs.
+ * Every breakage in a repository's object that a person who can read the repositories in {@link READABLE} sees, one
+ * row each (its repository_id, source, culprit, fix, fix_repository, incident, found, reviewer, severity, replaces,
+ * replaces_repository, at, run, and culprit record), filtered by repository ?2, culprit PR ?3, and found in [?4, ?5)
+ * when given. Its query holds {@link REPOSITORY} among its CTEs.
  */
 export const FOUND = `
-		SELECT b.repository_id, 'reported' AS source, b.culprit, b.fix, b.incident, b.found, b.reviewer, b.severity,
-			b.replaces, b.at, NULL AS run, b.culprit_record AS record
-		FROM breakages b JOIN repositories r ON r.id = b.repository_id WHERE ${filters("b.culprit = ?3", "b.at")}
+		SELECT b.repository_id, 'reported' AS source, b.culprit, b.fix, b.fix_repository, b.incident, b.found, b.reviewer,
+			b.severity, b.replaces, b.replaces_repository, b.at, NULL AS run, b.culprit_record AS record
+		FROM breakages b JOIN repositories r ON r.id = b.repository_id
+		WHERE ${filters("b.culprit = ?3", "b.at")} AND ${seen(READABLE)}
 		UNION ALL
-		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, NULL, NULL, NULL, NULL, v.merged_at, NULL, NULL
+		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, NULL, NULL, NULL, NULL, NULL, NULL, v.merged_at, NULL,
+			NULL
 		FROM (${REVERTS}) v JOIN repositories r ON r.id = v.repository_id WHERE ${filters("v.culprit = ?3", "v.merged_at")}
 			AND NOT ${REPORTED_REVERT}
 		UNION ALL
 		SELECT u.repository_id, 'red', CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
-			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, NULL, NULL, 'check', NULL, NULL, NULL,
-			u.started_at, u.id, NULL
+			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, NULL, NULL, NULL, 'check', NULL, NULL,
+			NULL, NULL, u.started_at, u.id, NULL
 		FROM (${RED}) u JOIN repositories r ON r.id = u.repository_id
 		WHERE ${filters("u.adjacent AND u.head_sha IN (SELECT c.merge_sha FROM closed_pulls c WHERE c.repository_id = r.id AND c.number = ?3)", "u.started_at")}`;
 
 /**
  * Every breakage of what the person can read, newest first: those reported, each merged PR's reverts, and each run on
- * a default branch that starts a break (`RED`), under the PR whose merge it tested.
+ * a default branch that starts a break (`RED`), under the PR whose merge it tested. One whose fix is in a repository
+ * the person cannot read is left out, and a replaced fix in one is left off its breakage.
  */
 export async function breakages(env: Env, githubId: number, filter: Filter = {}): Promise<Breakage[]> {
-	const repos = await fanout.repositories(env, githubId, Access.read, filter.repository ?? null);
-	const parts = await fanout.each(env, repos, async (db, repo) => {
+	const readable = await fanout.repositories(env, githubId, Access.read);
+	const names = new Map(readable.map((r) => [r.id, `${r.owner}/${r.name}`]));
+	const parts = await fanout.each(env, fanout.only(readable, filter.repository ?? null), async (db, repo) => {
 		const { results } = await db
 			.prepare(
 				`WITH ${REPOSITORY}, ${CULPRITS}, found AS (${FOUND}), failed AS (${FAILED})
-				SELECT f.source, f.culprit AS breakage_culprit, f.fix, f.incident, f.found, f.reviewer, f.severity, f.replaces,
-					f.at, f.run,
+				SELECT f.source, f.culprit AS breakage_culprit, f.fix, f.fix_repository, f.incident, f.found, f.reviewer,
+					f.severity, f.replaces, f.replaces_repository, f.at, f.run,
 					coalesce(c.merged_at, (julianday(f.record ->> '$.merged') - 2440587.5) * 86400000) AS merged,
 					coalesce(c.tier, f.record ->> '$.tier') AS breakage_tier, coalesce(c.size, f.record ->> '$.size') AS breakage_size,
 					c.number IS NOT NULL AS indexed, r.owner || '/' || r.name AS breakage_repository, ${CLOSED_COLUMNS}
@@ -1834,7 +1941,7 @@ export async function breakages(env: Env, githubId: number, filter: Filter = {})
 				LEFT JOIN closed_pulls c ON c.repository_id = f.repository_id AND c.number = f.culprit
 				LEFT JOIN failed fl ON fl.repository_id = c.repository_id AND fl.number = c.number`,
 			)
-			.bind(...filterBinds(repo, { ...filter, closed: undefined, role: undefined }))
+			.bind(...filterBinds(repo, { ...filter, closed: undefined, role: undefined }, readable))
 			.all<BreakageRow>();
 		const culprits = results.filter((row) => row.indexed === 1);
 		const held = await withIndex(db, repo.id, culprits);
@@ -1852,16 +1959,21 @@ export async function breakages(env: Env, githubId: number, filter: Filter = {})
 	const culprits = results.filter((pair): pair is [BreakageRow, Held] => pair[1] !== null);
 	const shown = await closedOf(env, culprits);
 	const pulls = new Map(culprits.map(([row], i) => [row, shown[i]]));
+	// The query left out a fix the person cannot read; a replaced fix they cannot read hides only that link.
+	const name = (id: number | null) => (id === null ? null : (names.get(id) ?? null));
+	const hidden = (row: BreakageRow) => row.replaces_repository !== null && !names.has(row.replaces_repository);
 	const found: Breakage[] = results.map(([row]) => ({
 		repository: row.breakage_repository,
 		source: row.source,
 		culprit: row.breakage_culprit,
 		fix: row.fix,
+		fixRepository: name(row.fix_repository),
 		incident: row.incident,
 		found: row.found,
 		reviewer: row.reviewer,
 		severity: row.severity,
-		replaces: row.replaces,
+		replaces: hidden(row) ? null : row.replaces,
+		replacesRepository: hidden(row) ? null : name(row.replaces_repository),
 		at: row.at,
 		run: row.run,
 		merged: row.merged === null ? null : Math.round(row.merged),

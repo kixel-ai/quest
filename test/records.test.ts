@@ -238,6 +238,8 @@ describe("parseBreakage", () => {
 			// What a line says past its finder, as the index reads it.
 			breakage({ found: "reviewer", reviewer: "Pullfrog", severity: "high", replaces: 4 }),
 			breakage({ reviewer: null, severity: null, replaces: null }),
+			// A fix in another repository may share its culprit's number, and redo a fix in the culprit's.
+			breakage({ fixRepository: "acme/app", fix: 5, replaces: 4, replacesRepository: "acme/proj" }),
 		])
 			expect(parseBreakage(JSON.parse(JSON.stringify(sent)))).toEqual(sent);
 	});
@@ -258,7 +260,18 @@ describe("parseBreakage", () => {
 		["an impossible calendar day", breakage({ at: "2026-02-30T10:00:00Z" }), "when it was found"],
 		["an unknown severity", breakage({ severity: "huge" as never }), "its severity"],
 		["a reviewer under another finder", breakage({ found: "check", reviewer: "Pullfrog" }), "no reviewer finder"],
-		["a fix in another repository", breakage({ fixRepository: "acme/app" } as never), "fixRepository"],
+		["a fix's repository that is the culprit's", breakage({ fixRepository: "acme/proj" }), "is the culprit's"],
+		[
+			"a fix's repository with no fix",
+			breakage({ fix: null, incident: "i1", fixRepository: "acme/app" }),
+			"no fix",
+		],
+		["a replaced fix's repository with no fix", breakage({ replacesRepository: "acme/app" }), "names no fix"],
+		[
+			"a replaced fix's repository that is the fix's",
+			breakage({ fixRepository: "acme/app", replaces: 2, replacesRepository: "acme/app" }),
+			"is the fix's",
+		],
 	])("refuses %s", (_, value, message) => {
 		expect(() => parseBreakage(value)).toThrow(message);
 	});

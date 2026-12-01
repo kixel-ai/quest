@@ -41,6 +41,11 @@ export async function repositories(
 	return results;
 }
 
+/** Of `list`, `only` alone when given, else all. */
+export function only(list: Repository[], id: number | null): Repository[] {
+	return id === null ? list : list.filter((repo) => repo.id === id);
+}
+
 /**
  * Each repository's part, read from its index in parallel, in `list`'s order; any one failing fails the whole.
  */

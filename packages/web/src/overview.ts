@@ -5,7 +5,7 @@ import { type Flagged, flagged, type Span } from "./factory";
 import * as fanout from "./fanout";
 import { deferred, MAINTAINED, QUEUE_OF, QUEUES, type Queue } from "./inbox";
 import { gated } from "./queue";
-import { CULPRIT, CULPRITS, FOUND, REPOSITORY } from "./records";
+import { CULPRITS, culprit, FOUND, REPOSITORY } from "./records";
 import type { Db } from "./store";
 import { FAILURE, VISIBLE } from "./visible";
 
@@ -101,7 +101,7 @@ export interface Pulse {
 export async function pulse(env: Env, person: number, now: number): Promise<Pulse> {
 	const repos = await fanout.repositories(env, person, Access.read);
 	const parts = await fanout.each(env, repos, async (db, repo) => {
-		const [part, spans] = await Promise.all([pulseOf(db, repo, now), coverage.spans(env, repo.id)]);
+		const [part, spans] = await Promise.all([pulseOf(db, repo, repos, now), coverage.spans(env, repo.id)]);
 		return { ...part, spans };
 	});
 	const sum = (rows: Record<string, number>[]) => {
@@ -134,21 +134,26 @@ export async function pulse(env: Env, person: number, now: number): Promise<Puls
 	};
 }
 
-/** One repository's part of {@link pulse}, read in its object. */
+/**
+ * One repository's part of {@link pulse}, read in its object, counting only the breakages a person who can read the
+ * repositories in `readable` sees, as `breakages` lists them.
+ */
 async function pulseOf(
 	db: Db,
 	repo: fanout.Repository,
+	readable: fanout.Repository[],
 	now: number,
 ): Promise<Record<"closed" | "spent" | "broke", Record<string, number>>> {
 	// ?2 now, ?3 a day ago, ?4 two days ago, ?5 a week ago, ?6 two weeks ago.
 	const bounds = [now, now - DAY, now - 2 * DAY, now - 7 * DAY, now - 14 * DAY];
+	const ids = JSON.stringify(readable.map((r) => r.id));
 	const within = (at: string, from: number, to: number) => `${at} >= ?${from} AND ${at} < ?${to}`;
 	const [closed, spent, broke] = await db.batch<Record<string, number>>([
 		db
 			.prepare(
 				// Materialized, so each PR of the last week is judged a culprit once rather than once per span.
 				`WITH ${CULPRITS}, m AS MATERIALIZED (
-				SELECT c.closed_at, CASE WHEN ${within("c.closed_at", 5, 2)} THEN ${CULPRIT} ELSE 0 END AS culprit
+				SELECT c.closed_at, CASE WHEN ${within("c.closed_at", 5, 2)} THEN ${culprit("?7")} ELSE 0 END AS culprit
 				FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND ${within("c.closed_at", 6, 2)}
 			)
 			SELECT coalesce(sum(${within("closed_at", 3, 2)}), 0) AS day, coalesce(sum(${within("closed_at", 4, 3)}), 0) AS day_before,
@@ -157,7 +162,7 @@ async function pulseOf(
 				coalesce(sum(CASE WHEN ${within("closed_at", 3, 2)} THEN culprit END), 0) AS day_culprits
 			FROM m`,
 			)
-			.bind(null, ...bounds),
+			.bind(null, ...bounds, ids),
 		db
 			.prepare(
 				`SELECT coalesce(sum(CASE WHEN ${within("s.started_at", 3, 2)} THEN s.cost END), 0) AS day,
@@ -172,7 +177,7 @@ async function pulseOf(
 			)
 			.bind(null, ...bounds),
 		// The breakages' own bounds are ?4 and ?5, so the breakages of the last two weeks are counted at ?6 a day ago, ?7 two
-		// days ago, and ?8 a week ago.
+		// days ago, and ?8 a week ago; ?12 is what the person can read.
 		db
 			.prepare(
 				`WITH ${REPOSITORY}, found AS (${FOUND})
@@ -180,7 +185,7 @@ async function pulseOf(
 				coalesce(sum(at >= ?8), 0) AS week, coalesce(sum(at < ?8), 0) AS week_before
 			FROM found`,
 			)
-			.bind(null, null, null, bounds[4], now, bounds[1], bounds[2], bounds[3], repo.id, repo.owner, repo.name),
+			.bind(null, null, null, bounds[4], now, bounds[1], bounds[2], bounds[3], repo.id, repo.owner, repo.name, ids),
 	]);
 	return { closed: closed?.results[0] ?? {}, spent: spent?.results[0] ?? {}, broke: broke?.results[0] ?? {} };
 }

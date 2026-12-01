@@ -378,11 +378,14 @@ const VERSION = 6;
 /** The most merged PRs one derivation's batch writes, which bounds its statements and bound JSON. */
 const PAGE = 50;
 
-/** Each merged fix and the culprit it fixed or reverted, in repository `?1`. */
+/**
+ * Each merged fix and the culprit it fixed or reverted, in repository `?1`. The series derive once for every reader, so
+ * a fix in another repository, which not every reader of this one may see, is left out of them.
+ */
 const FIXES = `SELECT culprit, fix, max(revert) AS revert FROM (
 	SELECT b.culprit, b.fix, 0 AS revert FROM breakages b JOIN closed_pulls x
 		ON x.repository_id = b.repository_id AND x.number = b.fix AND x.merged_at IS NOT NULL
-	WHERE b.repository_id = ?1 AND b.culprit IS NOT NULL
+	WHERE b.repository_id = ?1 AND b.culprit IS NOT NULL AND b.fix_repository IS NULL
 	UNION ALL SELECT culprit, fix, 1 FROM (${REVERTS}) WHERE repository_id = ?1)
 WHERE culprit <> fix GROUP BY culprit, fix`;
 
@@ -425,7 +428,8 @@ export async function derive(original: Env, db: Db, repositoryId: number, now?: 
 	for (const part of chunks(touched)) {
 		const { results } = await env.DB.prepare(
 			`SELECT culprit FROM (${FIXES}) WHERE fix IN ${PAGE_NUMBERS}
-			UNION SELECT culprit FROM breakages WHERE repository_id = ?1 AND culprit IS NOT NULL AND fix IN ${PAGE_NUMBERS}`,
+			UNION SELECT culprit FROM breakages WHERE repository_id = ?1 AND culprit IS NOT NULL AND fix_repository IS NULL
+				AND fix IN ${PAGE_NUMBERS}`,
 		)
 			.bind(repositoryId, part)
 			.all<{ culprit: number }>();
@@ -637,10 +641,11 @@ function exits(shell: ShellGroup[] | null): SessionFacts["calls"] {
 		.sort((a, b) => a.start - b.start);
 }
 
-/** Every escaped bug of the repository. */
+/** Every escaped bug of the repository that every reader of it sees: none fixed in another repository, as `FIXES`. */
 async function escaped(env: Env, repositoryId: number): Promise<Bug[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT 'reported' AS source, b.key, b.culprit, b.found, b.at FROM breakages b WHERE b.repository_id = ?1
+			AND b.fix_repository IS NULL
 		UNION ALL SELECT 'revert', '#' || v.fix || ' #' || v.culprit, v.culprit, NULL, v.merged_at FROM (${REVERTS}) v
 			WHERE v.repository_id = ?1 AND NOT ${REPORTED_REVERT}
 		UNION ALL SELECT 'red', CAST(u.id AS TEXT), CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c

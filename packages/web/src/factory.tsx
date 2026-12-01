@@ -10,9 +10,9 @@ import {
 	type Breakage,
 	breakages,
 	type Closed,
-	CULPRIT,
 	CULPRITS,
 	closedPulls,
+	culprit,
 	rollup,
 	type Totals,
 	type Writer,
@@ -545,10 +545,10 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 					db
 						.prepare(
 							`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.merged_class, c.recorded_class, c.paths,
-							${CULPRIT} AS culprit
+							${culprit("?4")} AS culprit
 						FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.closed_at >= ?1 AND c.closed_at < ?2`,
 						)
-						.bind(now - 2 * span, now, `${repo.owner}/${repo.name}`)
+						.bind(now - 2 * span, now, `${repo.owner}/${repo.name}`, JSON.stringify(repos.map((r) => r.id)))
 						.all<{
 							repository: string;
 							closed_at: number;
@@ -633,7 +633,9 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 			[...f.repositories, ...f.pulls].every((t) => t.key === null || names.has(repository(t.key))) &&
 			[...f.lifetime.keys(), ...f.reviewing.keys()].every((key) => key === "" || names.has(repository(key))) &&
 			f.closed.every((p) => ids.has(p.repositoryId)) &&
-			f.broke.every((b) => names.has(b.repository)) &&
+			f.broke.every((b) =>
+				[b.repository, b.fixRepository, b.replacesRepository].every((n) => n === null || names.has(n)),
+			) &&
 			f.online.every((w) => ids.has(w.repositoryId)) &&
 			read.lists.every((l) => ids.has(l.repositoryId)) &&
 			read.coverage.every((c) => ids.has(c.repositoryId)) &&
@@ -672,7 +674,7 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 6;
+const KEPT_SHAPE = 7;
 
 /**
  * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
@@ -1291,7 +1293,13 @@ function Broke(props: {
 					<>
 						{" · "}
 						{b.source === "revert" ? "reverted in " : "fixed in "}
-						<a href={repo(b.fix)}>#{b.fix}</a>
+						{b.fixRepository === null ? (
+							<a href={repo(b.fix)}>#{b.fix}</a>
+						) : (
+							<a href={`${GITHUB}/${b.fixRepository}/pull/${b.fix}`}>
+								{b.fixRepository}#{b.fix}
+							</a>
+						)}
 					</>
 				)}
 				{b.severity !== null && ` · severity ${b.severity}`}
