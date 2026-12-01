@@ -1,4 +1,4 @@
-import { chunks, RED, REVERTS } from "./records";
+import { chunks, RED, REPORTED_REVERT, REVERTS } from "./records";
 import type { LocalReview } from "./review";
 import * as rounds from "./rounds";
 import type { GatedRun, ShellGroup, ToolRequests } from "./schema";
@@ -370,9 +370,10 @@ export function snapshotPoints(open: (number | null)[], quests: (number | null)[
 /**
  * What the derivation reads, bumped when it reads more, so what is stored is derived again: 1 added friction, 2 its
  * repeated failures and refusals, 3 red runs only once they start a break, 4 child sessions only of their parent's
- * sender, 5 no culprit for a red run whose PR shares its merge second with another.
+ * sender, 5 no culprit for a red run whose PR shares its merge second with another, 6 a revert its own
+ * `## Caused by` reports counted once.
  */
-const VERSION = 5;
+const VERSION = 6;
 
 /** The most merged PRs one derivation's batch writes, which bounds its statements and bound JSON. */
 const PAGE = 50;
@@ -637,7 +638,7 @@ async function escaped(env: Env, repositoryId: number): Promise<Bug[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT 'reported' AS source, b.key, b.culprit, b.found, b.at FROM breakages b WHERE b.repository_id = ?1
 		UNION ALL SELECT 'revert', '#' || v.fix || ' #' || v.culprit, v.culprit, NULL, v.merged_at FROM (${REVERTS}) v
-			WHERE v.repository_id = ?1
+			WHERE v.repository_id = ?1 AND NOT ${REPORTED_REVERT}
 		UNION ALL SELECT 'red', CAST(u.id AS TEXT), CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
 			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, 'check', u.started_at FROM (${RED}) u
 			WHERE u.repository_id = ?1`,

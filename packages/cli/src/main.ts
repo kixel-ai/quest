@@ -456,8 +456,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
 				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main run writes the CI " +
-				"cache, which expires a path 30 days after its last push, and its protected v* tag run the release " +
-				"cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
+				"cache, which expires a path 30 days after its last push, and its protected v* tag run, or a tag run " +
+				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
 				"refuses any other run, and quest reports its reason.\n\n" +
 				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
 				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
@@ -1837,8 +1837,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Quest. The record sender, quest review, forge reads, and quest records incident use the token, and a " +
 				"command that needs Kixel Quest fails without it, naming quest login.",
 		)
-		.option("--transcripts", "Enable transcript uploads for this origin on the new token")
-		.option("--no-transcripts", "Decline transcript uploads for this origin on the new token")
+		.option(
+			"--transcripts",
+			"Enable transcript uploads, and the decision records read from them, for this origin on the new token",
+		)
+		.option(
+			"--no-transcripts",
+			"Decline transcript uploads, and the decision records read from them, for this origin on the new token",
+		)
 		.action((options: { transcripts?: boolean }) => {
 			settle(
 				login(
@@ -2834,7 +2840,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
 				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
-				"clears queued metrics and logs. Transcript consent is per Kixel Quest origin. To enable transcripts " +
+				"clears queued metrics and logs. Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
@@ -2846,8 +2852,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--no-worktrees", "Remove the worktree hooks")
 		.option("--host-metrics", "Enable host metrics on this host")
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
-		.option("--transcripts", "Opt in to transcript uploads for this Kixel Quest origin")
-		.option("--no-transcripts", "Stop transcript uploads for this Kixel Quest origin")
+		.option(
+			"--transcripts",
+			"Opt in to transcript uploads, and the decision records read from them, for this Kixel Quest origin",
+		)
+		.option(
+			"--no-transcripts",
+			"Stop transcript uploads, and the decision records read from them, for this Kixel Quest origin",
+		)
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
 		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {

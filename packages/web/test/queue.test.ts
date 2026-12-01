@@ -9,8 +9,8 @@ import { repository as object } from "../src/repos";
 import * as store from "../src/store";
 import { Browser } from "./browser";
 import { FakeGitHub, type FakePull } from "./fake-github";
-import { emptyTables, expectRebuilt, resetRaw } from "./raw";
-import { drainQueues, elapse, passQueues } from "./runs";
+import { emptyTables, expectRebuilt, resetRaw, stored, viewsOf } from "./raw";
+import { alarm, drainQueues, elapse, passQueues } from "./runs";
 
 const REPO = 300;
 /** The repository's index, in its object. */
@@ -476,6 +476,68 @@ test("a landed PR GitHub does not mark merged is closed, unless pushed to while 
 	await drain();
 	expect(pull(1)).toMatchObject({ state: "closed", merged: false });
 	expect(pull(2)).toMatchObject({ state: "open", sha: newer });
+});
+
+test("a fix the queue lands but GitHub leaves unmerged has its Caused by lines read, once", async () => {
+	const body =
+		"Fix.\n\n## Caused by\n\n- [moq-dev/app#9](https://github.com/moq-dev/app/pull/9) - broke it (found by check)\n";
+	await open(1, "src/one.txt", { body });
+	await pick(1);
+	github.marksMerged = false;
+	const tested = candidate() as string;
+	github.setChecks(REPO, tested, [{ name: "ci", conclusion: "success" }]);
+	await deliver("check_run", { action: "completed", check_run: { head_sha: tested } });
+	await passQueues(REPO, 5);
+	expect(pull(1).sha).toBe(tested);
+	vi.setSystemTime(Date.now() + 2 * 60_000);
+	await poke();
+	await drain();
+	expect(pull(1)).toMatchObject({ state: "closed", merged: false });
+	// Its head moved to the landed commit, which the read of its close matches to the queue's landing.
+	await deliver("pull_request", { action: "closed", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	const rows = () => viewsOf(REPO).prepare("SELECT key, sender, found FROM breakages").all();
+	expect((await rows()).results).toEqual([{ key: "pull:9:1", sender: 0, found: "check" }]);
+	const posts = (await stored("log/posts/")).size;
+	await deliver("pull_request", { action: "edited", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	expect((await stored("log/posts/")).size).toBe(posts);
+});
+
+test("a fix closed unmerged, then reopened and landed by the queue before the index reads it open, has its Caused by lines read", async () => {
+	const body =
+		"Fix.\n\n## Caused by\n\n- [moq-dev/app#9](https://github.com/moq-dev/app/pull/9) - broke it (found by check)\n";
+	const head = await open(1, "src/one.txt", { body });
+	await deliver("pull_request", { action: "opened", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	// Closed unmerged first, and read so, at the head the queue later lands.
+	github.setPull(REPO, { number: 1, state: "closed" });
+	await deliver("pull_request", { action: "closed", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	const closedRow = () => viewsOf(REPO).prepare("SELECT head_sha FROM closed_pulls WHERE number = 1").all();
+	expect((await closedRow()).results).toEqual([{ head_sha: head }]);
+	const rows = () => viewsOf(REPO).prepare("SELECT key, sender FROM breakages").all();
+	expect((await rows()).results).toEqual([]);
+
+	// Reopened and picked with no webhook the index reads, so its closed row from before stays.
+	github.setPull(REPO, { number: 1, state: "open" });
+	github.pick(REPO, 1);
+	github.marksMerged = false;
+	await poke();
+	await drain();
+	const tested = candidate() as string;
+	github.setChecks(REPO, tested, [{ name: "ci", conclusion: "success" }]);
+	await deliver("check_run", { action: "completed", check_run: { head_sha: tested } });
+	await passQueues(REPO, 5);
+	vi.setSystemTime(Date.now() + 2 * 60_000);
+	await poke();
+	await drain();
+	expect(pull(1)).toMatchObject({ state: "closed", merged: false });
+	expect(await entries()).toMatchObject([{ number: 1, state: "landed" }]);
+	expect((await closedRow()).results).toEqual([{ head_sha: head }]);
+	await deliver("pull_request", { action: "closed", pull_request: { number: 1, base: { ref: BASE } } });
+	await alarm(REPO);
+	expect((await rows()).results).toEqual([{ key: "pull:9:1", sender: 0 }]);
 });
 
 test("a check the base starts to require while a candidate tests holds the landing until the candidate passes it", async () => {
@@ -1221,4 +1283,41 @@ test("a fix naming a culprit but no finder is dropped before a candidate, naming
 	expect(outcome(3).said[0]).toContain("line 5 of its description");
 	expect(outcome(2)).toMatchObject({ picked: true, said: [] });
 	expect(outcome(4)).toMatchObject({ picked: true, said: [] });
+});
+
+test("a pick no person made, dropped for its Caused by lines, resumes once its description is mended, its dropped time not queued", async () => {
+	const bad = "Bump.\n\n## Caused by\n\n- [moq-dev/app#9](https://github.com/moq-dev/app/pull/9) - broke it\n";
+	const bump = await open(1, "flake.lock", { head: "quest-bump", body: bad });
+	const recorded = Date.now();
+	await index()
+		.prepare(
+			"INSERT INTO own_pulls (repository_id, number, head, kind, created_at) VALUES (?, ?, ?, 'quest pin bump', ?)",
+		)
+		.bind(REPO, 1, bump, recorded)
+		.run();
+	vi.setSystemTime(recorded + 60_000);
+	await poke();
+	await drain();
+	expect(await entries()).toEqual([{ number: 1, state: "dropped", reason: "caused_by", source: "own" }]);
+	expect(outcome(1).said[0]).toContain("editing the description is enough");
+
+	// Still unmended, it stays dropped; mended an hour later, it joins again at the same head and lands.
+	vi.setSystemTime(recorded + 30 * 60_000);
+	await poke();
+	await drain();
+	expect(await entries()).toMatchObject([{ number: 1, state: "dropped" }]);
+	const mended = recorded + 60 * 60_000;
+	vi.setSystemTime(mended);
+	github.setPull(REPO, { number: 1, body: bad.replace("broke it", "broke it (found by check)") });
+	await poke();
+	await drain();
+	expect(await entries()).toEqual([{ number: 1, state: "testing", reason: null, source: "own" }]);
+	vi.setSystemTime(mended + 60_000);
+	await ci();
+	expect(outcome(1)).toMatchObject({ merged: true });
+	expect(await stretches()).toEqual([
+		{ number: 1, from_at: recorded, to_at: recorded + 60_000 },
+		{ number: 1, from_at: mended, to_at: mended },
+		{ number: 1, from_at: mended, to_at: mended + 60_000 },
+	]);
 });

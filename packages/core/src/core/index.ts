@@ -224,8 +224,10 @@ export {
 	type RunOutcome,
 	SEATS,
 	SETTLED,
+	SEVERITIES,
 	type SeatRole,
 	type Settled,
+	type Severity,
 	parseReviews,
 } from "./reviews";
 export {
