@@ -1,9 +1,9 @@
 # Cost audit
 
-Goal: CI, tests, builds, and shipped artifacts each earn their cost, with regressions since the last baseline fixed or planned. (Deps belong to `deps`, test coverage to `tests`, instruction size to `instructions`.)
+Goal: the merge gate, tests, builds, and shipped artifacts each earn their cost, with regressions since the last baseline fixed or planned. (Deps belong to `deps`, test coverage to `tests`, instruction size to `instructions`, and scheduled, release-gate, and dispatched CI with its cache hit rates to `ci`.)
 
 Measure and audit:
-- **CI**: table workflows/jobs by unique signal, visibility (gate/alert/report vs invisible log), and runner minutes (sum job timings, not billing; group failures by root cause).
+- **CI**: table merge-queue and push workflows/jobs by unique signal, visibility (gate/alert/report vs invisible log), and runner minutes (sum job timings, not billing; group failures by root cause).
 - **Merge gate**: slowest, flakiest, or low-signal steps (compile time included), unnecessary path triggers, and checks still running on PRs instead of the queue/post-merge. Fix flakes at root cause rather than deleting tests.
 - **Tests**: per-test timing (record count, profile, threads) weighed against bug-catching value.
 - **Build & dev loop**: heaviest crates/packages cold and incremental (repeat an edit before timing), edit-to-signal latency, and recurring flake retries.
