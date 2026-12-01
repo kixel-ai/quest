@@ -2390,7 +2390,7 @@ has no open PR on its base fails, naming the `--base` the saved run's PR is
 open on, while it is still open on another. A status GitHub refused or
 skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops
 the saved run, keeping its outcomes, and so does a refusal other than a
-temporary one, a server error, or a 401; `--new` drops it too, before any
+temporary one, a server error, or a 401; `--new` drops it too, once any Retry-After wait ends, before any
 send. Before each send, a run or saved run
 that set a failing status checks it is still the newest `quest review` status
 of its diff (matched by its target URL) and never overturns a newer one: one
