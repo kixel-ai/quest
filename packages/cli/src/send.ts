@@ -273,12 +273,15 @@ export interface SendDependencies {
 	fetch: typeof globalThis.fetch;
 	now(): number;
 	sleep(ms: number): Promise<unknown>;
-	/** The time between passes, and a failing group's first wait. */
+	/** The heartbeat check interval and a failing group's first wait. */
 	interval: number;
 }
 
-/** How long the sender waits between passes, so a busy host's stops cannot spend its GitHub quota. */
+/** How often the sender checks for a due heartbeat. */
 export const SEND_INTERVAL = 60_000;
+
+/** The minimum time between records passes. */
+export const RECORDS_INTERVAL = 15 * 60_000;
 
 /** The outcome of one upload. */
 export interface Sent {
@@ -315,7 +318,7 @@ function alive(pid: number): boolean {
 }
 
 /**
- * Run the sender until stopped: each `interval`, send every queued session's record, keeping what failed for the
+ * Run records passes at startup and then every `RECORDS_INTERVAL`, keeping what failed for the
  * next pass and leaving the failure for the stop hook to say. The user's service manager runs exactly one, so no two
  * passes ever overlap and uploads of a session reach the store in order.
  */
@@ -323,16 +326,20 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 	const dir = stateDirectory(deps.env);
 	mkdirSync(join(dir, "pending"), { recursive: true, mode: 0o700 });
 	writeFileSync(pidPath(deps.env), String(process.pid));
+	let nextPass = deps.now();
 	for (;;) {
-		try {
-			for (const each of await sendPass(deps))
-				log(
-					each.refused
-						? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
-						: `sent ${each.records} records, ${each.breakages} breakages, and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
-				);
-		} catch (error) {
-			log(error instanceof Error ? error.message : String(error));
+		if (deps.now() >= nextPass) {
+			try {
+				for (const each of await sendPass(deps))
+					log(
+						each.refused
+							? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
+							: `sent ${each.records} records, ${each.breakages} breakages, and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
+					);
+			} catch (error) {
+				log(error instanceof Error ? error.message : String(error));
+			}
+			nextPass = deps.now() + RECORDS_INTERVAL;
 		}
 		try {
 			for (const each of await heartbeat(deps))
@@ -340,7 +347,7 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
 		}
-		await deps.sleep(deps.interval);
+		await deps.sleep(Math.max(0, Math.min(deps.interval, nextPass - deps.now())));
 	}
 }
 
@@ -428,14 +435,25 @@ export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: str
 			if (name.endsWith(".json"))
 				urls.add((JSON.parse(readFileSync(join(beatDirectory(deps.env), name), "utf8")) as Beat).url);
 	const sent: { endpoint: string; ended: number }[] = [];
-	const failures: string[] = [];
+	const failures: Pass["failures"] = [];
+	let queued: ReturnType<typeof queuedByUrl> | undefined;
 	for (const url of urls) {
 		const token = tokenFor(url, deps.env);
 		if (token === null || existsSync(refusal(deps.env, url, token))) continue;
 		const beat = readBeat(deps.env, url);
 		if (beat.last !== null && deps.now() - beat.last < HEARTBEAT_INTERVAL) continue;
+		try {
+			queued ??= queuedByUrl(stateDirectory(deps.env));
+			const records = queued.get(url);
+			if (records) {
+				const coverage: Pass = { sent: [], failures, notes: [] };
+				await prepare(deps, url, records, coverage, false);
+			}
+		} catch (error) {
+			failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
+		}
 		const endpoint = `${url}/heartbeats`;
-		const body = parseHeartbeat({ ended: beat.ended });
+		const body = parseHeartbeat({ ended: readBeat(deps.env, url).ended });
 		try {
 			const response = await deps.fetch(endpoint, {
 				method: "POST",
@@ -465,7 +483,7 @@ export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: str
 		sent.push({ endpoint, ended: body.ended.length });
 	}
 	if (failures.length > 0) {
-		const failure = `heartbeats were not sent: ${failures.join("; ")}`;
+		const failure = `could not collect or send heartbeats: ${failureText(failures, deps.now())}`;
 		writeFailure(deps.env, failure);
 		throw new Error(failure);
 	}
@@ -496,70 +514,99 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 const groupId = (p: Pending) =>
 	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
 
+type QueuedStop = { path: string; pending: Pending };
+
+function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
+	const byUrl = new Map<string, QueuedStop[]>();
+	const path = join(dir, "pending");
+	if (!existsSync(path)) return byUrl;
+	for (const name of readdirSync(path)) {
+		if (!name.endsWith(".json")) continue;
+		const file = join(path, name);
+		const pending = JSON.parse(readFileSync(file, "utf8")) as Pending;
+		const stops = byUrl.get(pending.url);
+		if (stops) stops.push({ path: file, pending });
+		else byUrl.set(pending.url, [{ path: file, pending }]);
+	}
+	return byUrl;
+}
+
+interface Pass {
+	sent: Sent[];
+	failures: (string | { message: string; deadline: number })[];
+	notes: string[];
+}
+
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
-	const queued = readdirSync(join(dir, "pending"))
-		.filter((name) => name.endsWith(".json"))
-		.map((name) => {
-			const path = join(dir, "pending", name);
-			return { path, pending: JSON.parse(readFileSync(path, "utf8")) as Pending };
-		});
-	// Each record goes to the Kixel Quest its hook queued it for, not the one this sender's environment names.
-	const byUrl = new Map<string, typeof queued>();
-	for (const q of queued) byUrl.set(q.pending.url, [...(byUrl.get(q.pending.url) ?? []), q]);
-	const out = { sent: [] as Sent[], failures: [] as string[], notes: [] as string[] };
-	let due = false;
-	for (const [url, records] of byUrl) {
+	const out: Pass = { sent: [], failures: [], notes: [] };
+	const destinations: Prepared[] = [];
+	for (const [url, records] of queuedByUrl(dir)) {
 		try {
-			due = (await sendTo(deps, dir, url, records, out)) || due;
+			const ready = await prepare(deps, url, records, out, true);
+			if (ready) destinations.push(ready);
 		} catch (error) {
-			// One Kixel Quest's failure never holds back another's records.
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
+	if (destinations.length > 0) {
+		const since = Math.min(...destinations.map((ready) => ready.since));
+		const listed = deps.sessions(new Date(since));
+		if (listed === null)
+			throw new Error(
+				"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
+			);
+		for (const ready of destinations) {
+			try {
+				await sendTo(deps, dir, ready, listed, out);
+			} catch (error) {
+				// One Kixel Quest's failure never holds back another's records.
+				out.failures.push(`${ready.url}: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+	}
 	// A pass with nothing to say leaves the last failure for the stop hook, which a quiet group's backoff still owes.
-	return due || out.failures.length > 0 || out.notes.length > 0
-		? finish(deps, dir, out.sent, out.failures, out.notes)
-		: out.sent;
+	return destinations.length || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
 }
 
-/**
- * Send `queued`, all queued for `url`, adding to `out`. Returns whether the pass has something to say, so the last
- * failure is replaced or cleared, rather than left for a pass in which every group sat out its backoff.
- */
-async function sendTo(
+interface Prepared {
+	url: string;
+	token: string;
+	client: GitHub;
+	groups: Map<string, { repository: Repository; group: QueuedStop[] }>;
+	since: number;
+	failed(id: string, origin: string, error: unknown): void;
+	refuseAll(status: number, repository: string, records: number, breakages: number): void;
+}
+
+/** Resolve eligible groups and note their stops. A heartbeat just notes stops, leaving the queue and backoff alone. */
+async function prepare(
 	deps: SendDependencies,
-	dir: string,
 	url: string,
-	queued: { path: string; pending: Pending }[],
-	out: { sent: Sent[]; failures: string[]; notes: string[] },
-): Promise<boolean> {
+	queued: QueuedStop[],
+	out: Pass,
+	uploading: boolean,
+): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
 	const token = tokenFor(url, deps.env);
-	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
-		for (const q of queued) settle(q);
-		return false;
+		if (uploading) for (const q of queued) settle(q);
+		return null;
 	}
-	const groups = new Map<string, typeof queued>();
+	const grouped = new Map<string, QueuedStop[]>();
 	for (const q of queued) {
 		const id = groupId(q.pending);
-		groups.set(id, [...(groups.get(id) ?? []), q]);
+		const group = grouped.get(id);
+		if (group) group.push(q);
+		else grouped.set(id, [q]);
 	}
-	// A group backing off sits the pass out, so it neither reruns token-max nor widens the others' window. Its stops
-	// are still named for the next heartbeat under the repository last found served for it, if that cannot change;
-	// a fork's wait for its next attempt, which finds where they go.
-	for (const id of [...groups.keys()])
-		if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) {
-			const served = readServed(deps.env, id);
-			if (served !== null) noteGroup(deps.env, url, groups.get(id)!, served);
-			groups.delete(id);
-		}
 	const client = new GitHub(deps.github());
 	const failed = (id: string, origin: string, error: unknown) => {
-		const wait = backOff(deps, id);
-		failures.push(
-			`${origin} to ${url}: ${error instanceof Error ? error.message : String(error)} (tried again in ${Math.round(wait / 60_000)} minutes)`,
-		);
+		const message = `${origin} to ${url}: ${error instanceof Error ? error.message : String(error)}`;
+		if (!uploading) {
+			failures.push(message);
+			return;
+		}
+		failures.push({ message, deadline: backOff(deps, id) });
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
@@ -583,10 +630,17 @@ async function sendTo(
 		);
 		sent.push({ endpoint: `${url}/records`, repository, records, breakages, decisions: 0, refused: true });
 	};
-	const bases = new Map<string, Repository>();
-	for (const [id, group] of [...groups]) {
+	const groups: Prepared["groups"] = new Map();
+	let since = Infinity;
+	for (const [id, group] of grouped) {
 		const { origin, prefix, reviewed } = group[0]!.pending;
 		try {
+			// A backed-off group can name stops under a known fixed destination without widening the scan.
+			if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) {
+				const served = readServed(deps.env, id);
+				if (served !== null) noteGroup(deps.env, url, group, served);
+				continue;
+			}
 			const [owner, repo] = origin.split("/") as [string, string];
 			// A review recorded on a fork's own PR is sent on that fork, where its PR opened.
 			const fork = reviewed?.base?.split("/") as [string, string] | undefined;
@@ -594,15 +648,14 @@ async function sendTo(
 				? { repository: { owner: fork[0], repo: fork[1] }, fixed: true }
 				: await destination(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
-				bases.set(id, repository);
-				if (fixed) writeServed(deps.env, id, key(repository));
-				// Named as soon as its repository is known served, before anything can fail to build or send its
-				// record, so a host whose records stop reaching the store still names what it saw end.
+				if (uploading && fixed) writeServed(deps.env, id, key(repository));
 				noteGroup(deps.env, url, group, key(repository));
+				groups.set(id, { repository, group });
+				for (const { pending } of group) since = Math.min(since, pending.start);
 				continue;
 			}
-			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub
-			// request every pass to resolve again.
+			if (!uploading) continue;
+			// An unserved repository's stops would otherwise pile up and cost a request every pass to resolve again.
 			for (const q of group) settle(q);
 			clearBackoff(deps.env, id);
 			const unserved = once(
@@ -612,34 +665,37 @@ async function sendTo(
 			);
 			if (unserved !== null) notes.push(unserved);
 		} catch (error) {
-			if (error instanceof Refused) {
+			if (error instanceof Refused && uploading) {
 				refuseAll(error.status, origin, 0, 0);
-				return true;
+				return null;
 			}
 			failed(id, origin, error);
+			if (error instanceof Refused) return null;
 		}
-		groups.delete(id);
 	}
-	const active = [...groups.values()].flat();
-	if (active.length === 0) return false;
-	const since = Math.min(...active.map((q) => q.pending.start));
-	const listed = deps.sessions(new Date(since));
-	if (listed === null)
-		throw new Error(
-			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
-		);
+	return groups.size === 0 ? null : { url, token, client, groups, since, failed, refuseAll };
+}
+
+async function sendTo(
+	deps: SendDependencies,
+	dir: string,
+	{ url, token, client, groups, since, failed, refuseAll }: Prepared,
+	listed: Session[],
+	{ sent, notes }: Pass,
+): Promise<void> {
+	// Keep each destination's own PR and log lookback, and omit sessions that ended before it.
+	const sessions = listed.filter((session) => session.end >= since);
 	const current = currentNamer(client);
 	const waits = deps.waits(since);
 	const calls = deps.calls(since);
-	for (const [id, group] of groups) {
+	for (const [id, { repository, group }] of groups) {
 		const { origin } = group[0]!.pending;
 		const roots = new Set(group.map((q) => q.pending.root));
 		try {
 			// Looked up here, so a repository GitHub fails to answer for holds back only the groups it fails for.
-			const exported = await currentNames(current, listed);
+			const exported = await currentNames(current, sessions);
 			const { kept } = fold(exported);
 			const byId = new Map(kept.flatMap((s) => (s.id === null ? [] : [[`${s.harness}\0${s.id}`, s] as const])));
-			const repository = bases.get(id)!;
 			// PRs are read from the last upload's read, if earlier, so a fix that merged after its sessions were sent,
 			// as through the merge queue, still reaches the store with the next session. A resend reads from its earlier
 			// upload's read too, if earlier, so it drops no PR that upload named.
@@ -824,12 +880,21 @@ async function sendTo(
 			failed(id, origin, error);
 		}
 	}
-	return true;
+}
+
+function failureText(failures: Pass["failures"], now: number): string {
+	return failures
+		.map((failure) => {
+			if (typeof failure === "string") return failure;
+			const passes = Math.max(1, Math.ceil((failure.deadline - now) / RECORDS_INTERVAL));
+			return `${failure.message} (tried again in ${(passes * RECORDS_INTERVAL) / 60_000} minutes)`;
+		})
+		.join("; ");
 }
 
 /** End a pass: throw its failures, else leave its notes for the stop hook to say, or clear the last failure. */
-function finish(deps: SendDependencies, dir: string, sent: Sent[], failures: string[], notes: string[]): Sent[] {
-	if (failures.length) throw new Error([...notes, ...failures].join("; "));
+function finish(deps: SendDependencies, dir: string, { sent, failures, notes }: Pass): Sent[] {
+	if (failures.length) throw new Error([...notes, failureText(failures, deps.now())].join("; "));
 	if (notes.length) writeFailure(deps.env, notes.join("; "));
 	else rmSync(join(dir, "failure"), { force: true });
 	return sent;
@@ -1116,7 +1181,7 @@ function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
 /**
  * Record another failure of group `id`, doubling its wait from one interval up to `MAX_BACKOFF`, so a rejection that
  * resending cannot fix, such as a store refusing a newer record, costs a pass a few times a day while its records
- * stay queued. Returns the wait.
+ * stay queued. Returns the backoff deadline.
  */
 function backOff(deps: SendDependencies, id: string): number {
 	const failures = (readBackoff(deps.env, id)?.failures ?? 0) + 1;
@@ -1124,9 +1189,10 @@ function backOff(deps: SendDependencies, id: string): number {
 	mkdirSync(join(stateDirectory(deps.env), "backoff"), { recursive: true, mode: 0o700 });
 	// Written whole, then renamed, as queue files are, so a crash mid-write leaves the old file or none.
 	const path = backoffPath(deps.env, id);
-	writeFileSync(`${path}.new`, JSON.stringify({ failures, next: deps.now() + wait } satisfies Backoff));
+	const next = deps.now() + wait;
+	writeFileSync(`${path}.new`, JSON.stringify({ failures, next } satisfies Backoff));
 	renameSync(`${path}.new`, path);
-	return wait;
+	return next;
 }
 
 function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {

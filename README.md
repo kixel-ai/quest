@@ -2873,10 +2873,11 @@ unserved repository costs no GitHub requests, and the next stop says so once.
 
 The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
 and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
-sender per user, `quest records sender`, sends the queue each minute at low
-priority, so a busy host's stops never spend its GitHub quota. Its service
-manager runs exactly one, so passes never overlap and a session's uploads reach
-the store in order:
+sender per user, `quest records sender`, sends the queue at startup and every
+15 minutes at low priority. Each pass scans transcripts at most once for all
+destinations, so stops on a busy host share the scan. Its service manager runs
+exactly one, so passes never overlap and a session's uploads reach the store in
+order:
 
 ```console
 $ quest records install
@@ -2895,9 +2896,10 @@ session's is `null`. Once an hour has passed since its last answered heartbeat,
 the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
 session whose stop it queued for a repository Kixel Quest serves since then,
 whether or not its record has reached the store yet, so a host that stopped
-sending shows, which a missing record alone cannot. A failed heartbeat keeps its
-sessions for the next and is said by the next stop; a 401 or 403 stops records
-and heartbeats until `quest login` signs in again.
+sending shows, which a missing record alone cannot. The factory counts a named
+session as missing once its heartbeat is 20 minutes old. A failed heartbeat
+keeps its sessions for the next and is said by the next stop. A 401 or 403 stops
+records and heartbeats until `quest login` signs in again.
 
 The sender uploads to Kixel Quest's `/quota` once per UTC clock hour. `POST`
 carries `{host, at, samples}` with the `core` and `graphql` account limits from

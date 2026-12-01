@@ -797,13 +797,13 @@ test("a failing group backs off, doubling, without widening the others' window",
 	const root = checkout();
 	queue(stopped(root), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	// Within its wait, the group sits the pass out: no token-max run, no upload.
 	failing.clock.now += 30_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	expect(failing.windows).toHaveLength(1);
 	failing.clock.now += 30_000;
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 2 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	failing.clock.now += 60_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	// Another repository's stop, queued later, is sent from its own start meanwhile.
@@ -833,7 +833,7 @@ test("an unreadable backoff file reads as none, so it blocks no group", async ()
 	const env = home();
 	queue(stopped(checkout()), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "backoff");
 	const [name] = readdirSync(dir);
 	expect(readdirSync(dir)).toEqual([name]);
@@ -938,7 +938,7 @@ test("Claude Code's and Codex's Stop queue the session", () => {
 	expect(hook({ ...base, session_id: "e1", transcript_path: null, turn_id: "t1" }, deps)).toBe("");
 });
 
-test("the sender passes every interval, records its PID, and outlives a failed pass", async () => {
+test("the sender retries on the next records pass, keeping the minute tick", async () => {
 	const env = home();
 	writeFileSync(senderPid(env), "");
 	const root = checkout();
@@ -950,20 +950,44 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 		slept.push(ms);
 		clock.now += ms;
 		status = 200;
-		if (slept.length === 3) throw new Error("stopped");
+		if (slept.length === 15) expect(uploads).toHaveLength(1);
+		if (slept.length === 16) throw new Error("stopped");
 	};
 	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
-	expect(slept).toEqual([60_000, 60_000, 60_000]);
+	expect(slept).toEqual(Array(16).fill(60_000));
 	// The failed pass keeps the session; the next sends it, and the last finds the queue empty. A failed pass still
 	// beats, naming the session whose upload failed, and the next beat waits an hour.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
-		expect.stringContaining("answered 500"),
+		expect.stringContaining("tried again in 15 minutes"),
 		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
 		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
+});
+
+test("a due heartbeat names new stops before the next transcript scan", async () => {
+	const env = home();
+	const root = checkout();
+	const { deps, beats, clock, windows, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const start = clock.now;
+	clock.now = start - HEARTBEAT_INTERVAL + 5 * 60_000;
+	await heartbeat(deps);
+	clock.now = start;
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now === start + 3 * 60_000) queue(stopped(root), env);
+		if (clock.now === start + 6 * 60_000) {
+			expect(beats.at(-1)?.body.ended).toEqual([{ repository: "acme/proj", harness: "claude", session: "s1" }]);
+			expect(windows).toEqual([]);
+			expect(pending(env)).toHaveLength(1);
+		}
+		if (clock.now === start + 16 * 60_000) throw new Error("stopped");
+	};
+	await expect(runSender(deps, () => {})).rejects.toThrow("stopped");
+	expect(windows).toHaveLength(1);
+	expect(uploads).toHaveLength(1);
 });
 
 test("a stop with no sender running queues the session and says so once per outage", () => {
@@ -1518,14 +1542,17 @@ test.each([
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two", [GONE]: "three" });
 	const root = checkout();
 	queue({ ...stopped(root), session: "s1" }, env);
-	queue({ ...stopped(root), session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const laterStop = stopped(root);
+	writeFileSync(laterStop.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...laterStop, session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
 	queue({ ...stopped(root), session: "s3" }, { ...env, QUEST_KIXEL_URL: GONE });
 	// The person removed one token after its record was queued.
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
 	const sessions = [session("s1", "quest/m0/a"), session("s2", "quest/m0/a"), session("s3", "quest/m0/a")];
-	const { deps, uploads } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
+	const { deps, uploads, windows } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
 	const hosts = viaHosts(deps);
 	expect(await sendPass(deps)).toHaveLength(2);
+	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	// Queue files are named by random IDs, so the Kixel Quests are reached in no fixed order.
 	const reached = hosts.filter((h) => h.path === "/records").map((h) => [h.host, h.token]);
 	expect(reached.sort()).toEqual([
@@ -2017,10 +2044,10 @@ test("a session `quest` routed is sent with its routing, and one it did not rout
 test("the sender's hourly heartbeat names each session it saw end, once, and beats with none", async () => {
 	const env = home();
 	const root = checkout();
-	queue(stopped(root), env);
 	const { deps, beats, beat, clock } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
 	// Nothing ended yet still beats, so a quiet host shows it runs.
 	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 0 }]);
+	queue(stopped(root), env);
 	await sendPass(deps);
 	// Within the hour, the sessions wait for the next beat.
 	expect(await heartbeat(deps)).toEqual([]);

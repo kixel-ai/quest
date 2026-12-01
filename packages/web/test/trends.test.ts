@@ -400,12 +400,8 @@ test("a host whose heartbeat went quiet, or that named a session no record match
 	// Long after their sessions left the span, the quiet hosts still show, until a token is revoked.
 	const weeks = NOW + 21 * DAY;
 	vi.setSystemTime(weeks);
-	const shown = async (repository: typeof example | null) =>
-		(await trends(env, ALICE, scope(repository, 1), DEFAULT_VIEW, weeks + 60_000)).hosts.map((h) => [
-			h.host,
-			h.quiet,
-			h.missing,
-		]);
+	const shown = async (repository: typeof example | null, now = weeks + 60_000) =>
+		(await trends(env, ALICE, scope(repository, 1), DEFAULT_VIEW, now)).hosts.map((h) => [h.host, h.quiet, h.missing]);
 	expect(await shown(example)).toEqual([
 		["desktop", true, 0],
 		["laptop", true, 0],
@@ -427,7 +423,8 @@ test("a host whose heartbeat went quiet, or that named a session no record match
 	// A session it named that no record matches keeps it in the span, revoked or not.
 	expect((await beat(spare, ["ghost"])).status).toBe(200);
 	await revoke("spare");
-	expect(await shown(example)).toEqual([
+	expect(await shown(example, weeks + 20 * 60_000 - 1)).toEqual([["laptop", false, 0]]);
+	expect(await shown(example, weeks + 20 * 60_000)).toEqual([
 		["laptop", true, 0],
 		["spare", false, 1],
 	]);

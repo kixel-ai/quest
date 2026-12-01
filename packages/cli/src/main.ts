@@ -128,7 +128,7 @@ import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
-import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
+import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
 import { installSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
@@ -1890,15 +1890,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Send each session record the stop hook queued, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": [...]}, the breakages the merged PRs among them name under ## Caused by, with the token ` +
-				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
-				`then again every ${SEND_INTERVAL / 1000} seconds until stopped, at low priority. A record is built as quest usage ` +
+				"quest login stored for its URL as a bearer token, one upload per repository, " +
+				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. Each pass runs token-max at most once. A record is built as quest usage ` +
 				"builds it, from token-max's sessions on this host since the earliest queued session's first instant and " +
 				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
-				"sessions queued, retried after a minute and then twice as long each time up to six hours, and the next " +
+				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +

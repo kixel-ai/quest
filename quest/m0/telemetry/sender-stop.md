@@ -16,5 +16,4 @@ Measured 2026-11-30 (`/quest-plan`): the maintainer's host configuration reruns 
 
 ## Related
 
-- [Sender cadence](/quest/m0/telemetry/sender-cadence.md) - the other half of the sender's host overhead
 - [kixel-ai/quest#1100](https://github.com/kixel-ai/quest/pull/1100) - also edits `send.ts`
