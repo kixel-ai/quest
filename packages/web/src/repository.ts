@@ -1,6 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+	addsPlans,
 	branchQuest,
+	type ChangedFile,
+	changedPaths,
 	forgeJson,
 	handBackWaits,
 	handedBack,
@@ -8,7 +11,6 @@ import {
 	isQuest,
 	type OpenPull,
 	onMaintainer,
-	PLANS,
 	parse,
 	questBranch,
 	RISK_FILE,
@@ -2527,7 +2529,7 @@ export class Repository extends DurableObject<Env> {
 	/**
 	 * Records again each merged PR whose row misses how the queue landed it, as one whose closing read beat the queue's
 	 * record of the landing, while that record is kept; and on a `full` pass, each closed PR whose row lacks its paths,
-	 * or when it was marked ready, as one recorded before the index read them, or one whose files GitHub lists too many
+	 * whether it adds to plans, or when it was marked ready, as one recorded before the index read them, or one whose files GitHub lists too many
 	 * of, which costs a read on each full pass only. Each is written as it is read, so a pass that fails partway keeps
 	 * what it read.
 	 */
@@ -2540,7 +2542,8 @@ export class Repository extends DurableObject<Env> {
 		}>([
 			this.#db
 				.prepare(
-					`SELECT number FROM closed_pulls WHERE repository_id = ? AND ? AND (paths IS NULL OR ready_at IS NULL)`,
+					`SELECT number FROM closed_pulls WHERE repository_id = ? AND ?
+						AND (paths IS NULL OR plans_added IS NULL OR ready_at IS NULL)`,
 				)
 				.bind(info.id, full ? 1 : 0),
 			this.#db
@@ -2971,7 +2974,7 @@ export class Repository extends DurableObject<Env> {
 		let compare: {
 			base_commit: { sha: string };
 			merge_base_commit: { sha: string };
-			files?: { filename: string; previous_filename?: string; status: string; additions: number }[];
+			files?: ChangedFile[];
 		};
 		try {
 			// A page of one commit still carries the whole comparison's file list.
@@ -2991,12 +2994,10 @@ export class Repository extends DurableObject<Env> {
 		if (file !== null && file.read.problems.length > 0) return { error: file.read.problems.join("; ") };
 		const { files } = compare;
 		if (files === undefined || files.length >= COMPARE_FILES) return null;
-		// A change adding to plans is never low, a move into them included, whatever tier an override recorded, so the
-		// built-in plans path covers only what removes or cuts them.
-		const plans = (f: (typeof files)[number]) =>
-			f.filename.startsWith(PLANS) && (f.additions > 0 || ["added", "renamed", "copied"].includes(f.status));
-		if (files.some(plans)) return null;
-		const paths = files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
+		// A change adding to plans is never low, whatever tier an override recorded, so the built-in plans path covers only
+		// what removes or cuts them.
+		if (addsPlans(files)) return null;
+		const paths = changedPaths(files);
 		const found = covering(file?.read ?? null, paths);
 		if (found === null) return null;
 		// The classifier set the tier against the risk file as the base held it when the head was reviewed, at or after

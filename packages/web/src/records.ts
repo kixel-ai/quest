@@ -1331,6 +1331,8 @@ export interface Closed {
 	taps: number;
 	/** The paths it changed; null when unread, or too many to read whole. */
 	paths: string[] | null;
+	/** Whether it adds to plans, which no tier lands on its own; null when unread. */
+	plansAdded: boolean | null;
 	/** The local reviewers its `## Review` record names; null when unread. */
 	reviewers: LocalReview[] | null;
 	/** Each round a writer posted, in the order posted. */
@@ -1505,6 +1507,7 @@ interface ClosedRow {
 	head_sha: string | null;
 	tapped_by: number | null;
 	paths: string | null;
+	plans_added: number | null;
 	reviewers: string | null;
 	rounds: string;
 	culprit: number;
@@ -1523,7 +1526,7 @@ const FAILED = `SELECT DISTINCT q.repository_id, q.number FROM (${TESTED}) q
  */
 const CLOSED_COLUMNS = `r.id AS repository_id, r.owner || '/' || r.name AS repository, c.number, c.title, c.url,
 	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class,
-	c.head_sha, c.tapped_by, c.paths, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
+	c.head_sha, c.tapped_by, c.paths, c.plans_added, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
 	fl.number IS NOT NULL AS failed`;
 
 /** What {@link withIndex} reads of a closed PR from its repository's index: who tapped Delete as a person id. */
@@ -1564,6 +1567,7 @@ function toClosed(row: Shown): Closed {
 		deleted: row.deleted,
 		taps: row.taps,
 		paths: row.paths === null ? null : (JSON.parse(row.paths) as string[]),
+		plansAdded: row.plans_added === null ? null : row.plans_added === 1,
 		reviewers,
 		rounds: posted,
 		tallies: reviewers === null && posted.length === 0 ? null : rounds.withPosted(reviewers ?? [], posted),

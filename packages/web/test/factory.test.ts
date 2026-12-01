@@ -104,6 +104,8 @@ async function closed(
 		/** The low paths it merged on its own under. */
 		mergedLow?: string | null;
 		paths?: string[] | null;
+		/** Whether it adds to plans; by default whether its paths are read. */
+		plansAdded?: boolean | null;
 		reviewers?: LocalReview[] | null;
 		queued?: number;
 	} = {},
@@ -115,9 +117,9 @@ async function closed(
 		.prepare(
 			`INSERT INTO closed_pulls (repository_id, number, title, url, author, base, head_ref, head_sha, created_at,
 			closed_at, merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits,
-			merged_class, summary, paths, reviewers)
+			merged_class, summary, paths, reviewers, plans_added)
 		VALUES (?1, ?2, ?3, ?4, 'alice', 'main', ?5, ?6, ?7, ?7, ?8, NULL, ?9, 'why', NULL, '[]', ?10, '[]', '[]', ?11,
-			?12, ?13, ?14)`,
+			?12, ?13, ?14, ?15)`,
 		)
 		.bind(
 			repository,
@@ -134,6 +136,13 @@ async function closed(
 			`What #${number} does.`,
 			fields.paths === undefined ? JSON.stringify(["src/a.ts"]) : fields.paths && JSON.stringify(fields.paths),
 			fields.reviewers === undefined ? "[]" : fields.reviewers && JSON.stringify(fields.reviewers),
+			fields.plansAdded === undefined
+				? fields.paths === null
+					? null
+					: 0
+				: fields.plansAdded === null
+					? null
+					: Number(fields.plansAdded),
 		)
 		.run();
 }
@@ -551,6 +560,10 @@ test("a merged PR counts toward each low path that covers it, when the low paths
 	await closed(EXAMPLE, 6, NOW - DAY, { paths: null });
 	// A medium PR needed a pick whatever its paths, so it counts toward none.
 	await closed(EXAMPLE, 7, NOW - DAY, { tier: "medium", paths: ["docs/f.md"] });
+	// One adding to plans needed a pick whatever tier it recorded, so it counts toward none.
+	await closed(EXAMPLE, 8, NOW - DAY, { paths: ["quest/g.md"], plansAdded: true });
+	// Whether one adds to plans is unread, so no low path can be judged for it either.
+	await closed(EXAMPLE, 9, NOW - DAY, { paths: ["docs/h.md"], plansAdded: null });
 	const report = await factory.report(env, ALICE, WEEK, NOW);
 	const merged = (pattern: string) =>
 		opened(report, report.low.find((c) => c.pattern === pattern)?.merged.set ?? "").map((l) => l.number);
@@ -559,7 +572,7 @@ test("a merged PR counts toward each low path that covers it, when the low paths
 	expect(merged("quest/")).toEqual([5]);
 	expect(report.low.find((c) => c.pattern === "docs/")).toMatchObject({ also: ["**/*.md"], builtIn: false });
 	expect(report.low.find((c) => c.pattern === "quest/")).toMatchObject({ builtIn: true, sha: null });
-	expect(report.unread.amount).toBe(1);
+	expect(report.unread.amount).toBe(2);
 });
 
 test("a breakage shows under its culprit's tier and low paths, and a low path whose culprits rose is flagged", async () => {

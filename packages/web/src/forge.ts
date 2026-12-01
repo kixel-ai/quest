@@ -1,4 +1,12 @@
-import { branchQuest, recordedRisk, SIZES, type Size } from "@kixel-ai/quest-core/core";
+import {
+	addsPlans,
+	branchQuest,
+	type ChangedFile,
+	changedPaths,
+	recordedRisk,
+	SIZES,
+	type Size,
+} from "@kixel-ai/quest-core/core";
 import { brief } from "./cards";
 import { type Api, GitHubError } from "./github";
 import * as metrics from "./metrics";
@@ -253,10 +261,7 @@ export function summaryLine(body: string): string | null {
 const PULL_FILES = 3000;
 
 /** A pull request's file as the REST API lists it. */
-interface RestFile {
-	filename: string;
-	previous_filename?: string;
-}
+type RestFile = ChangedFile;
 
 /** A pull request's timeline event, as the issue events API lists it. */
 export interface IssueEvent {
@@ -461,16 +466,15 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 	const createdAt = Date.parse(pull.created_at);
 	const phases = landing([...events, ...picks], createdAt);
 	// GitHub cuts a longer list short, which no low path can be judged on.
-	const paths =
-		files === null || files.length >= PULL_FILES
-			? null
-			: files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
+	const whole = files === null || files.length >= PULL_FILES ? null : files;
+	const paths = whole && changedPaths(whole);
 	return env.DB.prepare(
 		`INSERT INTO ${shadow}closed_pulls (repository_id, number, title, url, author, base, head_ref, quest, created_at,
 			closed_at, merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits, head_sha,
-			merged_class, summary, paths, reviewers, tapped_by, ready_at, picked_at, recorded_class, author_id, posted_risk)
+			merged_class, summary, paths, reviewers, tapped_by, ready_at, picked_at, recorded_class, author_id, posted_risk,
+			plans_added)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-			?24, ?25, ?26, ?27, ?28, ?29, coalesce(?30, 0))
+			?24, ?25, ?26, ?27, ?28, ?29, coalesce(?30, 0), ?31)
 		ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?29, base = ?6,
 			head_ref = ?7, quest = ?8, created_at = ?9, closed_at = ?10, merged_at = ?11, merge_sha = ?12,
 			tier = CASE WHEN ?30 IS NULL AND posted_risk = 1 THEN tier ELSE ?13 END,
@@ -480,7 +484,7 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 			head_sha = ?20, merged_class = coalesce(?21, merged_class), summary = ?22, paths = ?23, reviewers = ?24,
 			tapped_by = coalesce(?25, tapped_by), ready_at = ?26,
 			picked_at = CASE WHEN picked_at IS NULL THEN ?27 WHEN ?27 IS NULL THEN picked_at ELSE min(picked_at, ?27) END,
-			recorded_class = ?28`,
+			recorded_class = ?28, plans_added = ?31`,
 	).bind(
 		repo.id,
 		pull.number,
@@ -521,6 +525,7 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 		null,
 		pull.user?.id ?? null,
 		posted === undefined ? null : posted === null ? 0 : 1,
+		whole && (addsPlans(whole) ? 1 : 0),
 	);
 }
 

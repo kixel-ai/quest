@@ -525,6 +525,9 @@ CREATE TABLE IF NOT EXISTS closed_pulls (
 	recorded_class TEXT,
 	posted_risk INTEGER NOT NULL DEFAULT 0,
 	author_id INTEGER,
+	-- 1 when it adds to the plans directory, a new or moved quest or a line in one, which no tier lands on its own; 0 when
+	-- not; null when its paths are unread.
+	plans_added INTEGER,
 	PRIMARY KEY (repository_id, number)
 );
 CREATE INDEX IF NOT EXISTS closed_pulls_head_sha ON closed_pulls (repository_id, head_sha);
@@ -977,6 +980,8 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	["review_findings", "body", "TEXT"],
 	// A run's check suite, which an Actions suite's read looks up to tell a known push run from a nightly's rerun.
 	["runs", "check_suite_id", "INTEGER"],
+	// Whether a closed PR adds to plans, which a closed PR's next full read fills in.
+	["closed_pulls", "plans_added", "INTEGER"],
 ];
 
 /**

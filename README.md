@@ -2452,13 +2452,14 @@ low. A low pattern names a whole path, so `**/*.md` never covers
 or `/**`. No path `RISK.md`, under `.github/`, or a `CODEOWNERS` GitHub reads
 (at the root or in `docs/`), whose rules and workflows decide what merges, nor
 any path held high, is ever low, and neither is a change adding to plans,
-whatever tier an override records. Any other
+whatever tier an override records: only a removed plan, or one GitHub counts as
+cutting lines and adding none, adds nothing. Any other
 head waits for the maintainer's pick, dependency and pin bumps included. The
 land gate reads the list from the base's tip, so a change cannot widen its own;
 a base still listing the retired `## Automatic` classes is read with that
 section ignored, granting nothing, so the change converting it can be reviewed,
-and `quest check` rejects it. The factory page counts each pattern's merged PRs
-and culprits, and its tap to return one to a pick opens a PR removing that
+and `quest check` rejects it. The factory page counts each pattern's merged low PRs
+that add nothing to plans, and their culprits, and its tap to return one to a pick opens a PR removing that
 item, naming any other item that still covers the same paths.
 
 Every tier runs a local review. Levels `XXS`–`S` run one reviewer, `M` and `L`

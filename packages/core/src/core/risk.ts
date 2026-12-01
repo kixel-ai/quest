@@ -87,6 +87,32 @@ export function lowCovering(
 	return low.filter(({ pattern }) => paths.some((path) => names(pattern, path)));
 }
 
+/** A file a change touches, as GitHub's REST API lists a comparison's or a pull request's files. */
+export interface ChangedFile {
+	filename: string;
+	previous_filename?: string;
+	status: string;
+	additions: number;
+	deletions: number;
+}
+
+/** The paths `files` change, both sides of a rename, as {@link lowCovering} takes them. */
+export const changedPaths = (files: readonly ChangedFile[]): string[] =>
+	files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
+
+/**
+ * Whether `files` add to plans under {@link PLANS}, which no tier lands on its own, whatever tier an override recorded:
+ * only a removed plan, or a modified one GitHub counts as cutting lines and adding none, shows no addition, so a new,
+ * moved, or copied plan, a mode change, or a binary diff GitHub counts no lines of adds.
+ */
+export const addsPlans = (files: readonly ChangedFile[]): boolean =>
+	files.some(
+		(f) =>
+			f.filename.startsWith(PLANS) &&
+			f.status !== "removed" &&
+			!(f.status === "modified" && f.additions === 0 && f.deletions > 0),
+	);
+
 /** Each of `paths` a pattern in `held` matches, with the first such pattern, in `paths`' order. */
 export function highHits(held: readonly HighPath[], paths: readonly string[]): { path: string; rule: HighPath }[] {
 	return paths.flatMap((path) => {

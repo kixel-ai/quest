@@ -43,6 +43,9 @@ export { type ClosedPull, handBackProblems, handBackWaits, handedBack, landed, w
 export { REVIEW_MARK, reviewSection } from "./review";
 export {
 	ALWAYS_HIGH,
+	addsPlans,
+	type ChangedFile,
+	changedPaths,
 	BUILT_IN_LOW,
 	type HighPath,
 	type LowPath,

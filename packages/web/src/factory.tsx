@@ -215,7 +215,7 @@ export interface Report {
 	/** Each repository whose risk file cannot be read, with why. */
 	problems: { repository: string; problems: string[] }[];
 	tiers: TierRow[];
-	/** Merged low PRs whose paths the index has not read, so no low path can be judged to cover them. */
+	/** Merged low PRs whose paths, or whether they add to plans, the index has not read, so no low path can be judged to cover them. */
 	unread: Count;
 	sets: Map<string, PullSet>;
 }
@@ -227,9 +227,14 @@ interface Listed extends Rules {
 	sha: string | null;
 }
 
-/** The low paths `list` covers `paths` with, or null when it covers them not, as the land gate judges a head. */
-const coveringOf = (list: Listed | undefined, paths: readonly string[] | null): LowPath[] | null =>
-	list === undefined || paths === null ? null : covering(list, paths);
+/**
+ * The low paths `list` covers a closed PR's `paths` with, or null when it covers them not, as the land gate judges a
+ * head: never one that adds to plans, nor one whose paths or plan additions are unread.
+ */
+const coveringOf = (
+	list: Listed | undefined,
+	{ paths, plansAdded }: { paths: readonly string[] | null; plansAdded: boolean | null },
+): LowPath[] | null => (list === undefined || paths === null || plansAdded !== false ? null : covering(list, paths));
 
 /** Every low path of `list`, the built-in ones first, each pattern once. */
 function lowOf(list: Listed): LowPath[] {
@@ -543,7 +548,7 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 				const [{ results: rows }, spans] = await Promise.all([
 					db
 						.prepare(
-							`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.paths,
+							`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.paths, c.plans_added,
 							${CULPRIT} AS culprit
 						FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.tier = 'low' AND c.closed_at >= ?1 AND c.closed_at < ?2`,
 						)
@@ -552,6 +557,7 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 							repository: string;
 							closed_at: number;
 							paths: string | null;
+							plans_added: number | null;
 							culprit: number;
 						}>(),
 					coverage.spans(env, repo.id),
@@ -573,7 +579,8 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 	const keyOfLow = (repository: string, pattern: string) => JSON.stringify([repository, pattern]);
 	for (const row of results) {
 		const paths = row.paths === null ? null : (JSON.parse(row.paths) as string[]);
-		for (const { pattern } of coveringOf(listOf.get(row.repository), paths) ?? []) {
+		const plansAdded = row.plans_added === null ? null : row.plans_added === 1;
+		for (const { pattern } of coveringOf(listOf.get(row.repository), { paths, plansAdded }) ?? []) {
 			const key = keyOfLow(row.repository, pattern);
 			const found = rates.get(key) ?? { now: { part: 0, of: 0 }, before: { part: 0, of: 0 } };
 			rates.set(key, found);
@@ -664,7 +671,7 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 6;
+const KEPT_SHAPE = 7;
 
 /**
  * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
@@ -848,8 +855,7 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 
 	// What broke.
 	const listOf = new Map(lists.map((list) => [list.repository, list]));
-	const lowOfPull = (pull: Closed | null): LowPath[] | null =>
-		pull && coveringOf(listOf.get(pull.repository), pull.paths);
+	const lowOfPull = (pull: Closed | null): LowPath[] | null => pull && coveringOf(listOf.get(pull.repository), pull);
 	const lowText = (pull: Closed | null) =>
 		lowOfPull(pull)
 			?.map((each) => each.pattern)
@@ -1088,7 +1094,7 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 			});
 		}
 	low.sort((a, b) => Number(b.flagged) - Number(a.flagged));
-	const unreadPulls = merged(mine).filter((p) => p.paths === null && p.tier === "low");
+	const unreadPulls = merged(mine).filter((p) => (p.paths === null || p.plansAdded === null) && p.tier === "low");
 	const unread = sets.add("unread", "Merged low PRs whose paths are unread", unreadPulls.map(priced(mine)));
 
 	// Each tier, over the PRs that merged in the period.

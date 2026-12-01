@@ -1692,6 +1692,7 @@ test("a path no low path covers, one held high or under .github, a fork, or a ch
 		filename: `docs/${i}.md`,
 		status: "added",
 		additions: 1,
+		deletions: 0,
 	}));
 	const capped = await open(7, { "docs/f.md": "f\n" });
 	expect((await cards())[7]).toBe(capped);
@@ -1707,6 +1708,16 @@ test("the built-in quest/ low path lands a low change removing plans in a reposi
 	const added = await open(3, { "quest/m0/done.md": "# [S] Done\n\n## Goal\n\nDone.\n" });
 	const changed = await open(4, { "quest/m0/README.md": "# m0\n\n## Goal\n\nFirst, then more.\n" });
 	expect(await cards()).toEqual({ 2: other, 3: added, 4: changed });
+});
+
+test("a plan edit lands on its own only where GitHub shows it cutting lines and adding none", async () => {
+	const cut = await open(1, { "quest/m0/owner.md": "# [M] Owner\n\n## Goal\n\nOwn it.\n" });
+	expect(await entry(1)).toMatchObject({ head: cut, source: "class", picked_by: "quest/" });
+	// A diff GitHub counts no lines of, as a binary file's, shows nothing of what it adds.
+	github.compareFiles = [{ filename: "quest/m0/owner.png", status: "modified", additions: 0, deletions: 0 }];
+	const binary = await open(2, { "quest/m0/README.md": "# m0\n\n## Goal\n" });
+	expect((await cards())[2]).toBe(binary);
+	expect(await entry(2)).toBeNull();
 });
 
 test("a base risk file still listing the retired `## Automatic` classes grants nothing from them, and reads", async () => {

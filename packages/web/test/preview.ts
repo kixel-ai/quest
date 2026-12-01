@@ -369,14 +369,14 @@ async function history(env: Env, ctx: ExecutionContext): Promise<void> {
 					`WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i < ?3 - 1)
 				INSERT INTO closed_pulls (repository_id, number, title, url, author, base, head_ref, head_sha, created_at,
 					closed_at, merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits,
-					merged_class, summary, paths, reviewers, ready_at)
+					merged_class, summary, paths, reviewers, ready_at, plans_added)
 				SELECT ?1, 10000 + i, 'Merged change ' || i, 'https://github.com/' || ?4 || '/pull/' || (10000 + i), 'alice',
 					'main', 'quest/m0/old-' || i, printf('%040x', 10000 + i), ?5 - i * ?6 - 3600000, ?5 - i * ?6,
 					CASE WHEN i % 17 = 0 THEN NULL ELSE ?5 - i * ?6 END, NULL,
 					CASE i % 6 WHEN 0 THEN 'high' WHEN 1 THEN 'medium' WHEN 2 THEN 'medium' ELSE 'low' END, 'why',
 					CASE i % 5 WHEN 0 THEN 'XS' WHEN 1 THEN 'S' WHEN 2 THEN 'M' WHEN 3 THEN 'L' ELSE 'XL' END, '[]',
 					(i % 7) * 600000, '[]', '[]', NULL, 'What change ' || i || ' **does**.', '["src/a.ts"]', '[]',
-					?5 - i * ?6 - 3600000
+					?5 - i * ?6 - 3600000, 0
 				FROM k`,
 				)
 				.bind(r.id, merged, merged, `${r.owner}/${r.name}`, NOW - 60_000, Math.floor((30 * DAY) / merged)),

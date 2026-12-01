@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import {
+	addsPlans,
 	ALWAYS_HIGH,
 	BUILT_IN_LOW,
 	codeSpan,
@@ -284,6 +285,28 @@ test("a change is low-covered only when a low path names every path it changes, 
 	expect(covering([])).toBeNull();
 	// A directory named without a trailing / or /** names the path itself only.
 	expect(lowCovering([{ pattern: "src", reason: "code" }], [], ["src/main.ts"])).toBeNull();
+});
+
+test("only a removed plan or one cut without additions adds nothing to plans", () => {
+	const file = (status: string, additions: number, deletions: number, filename = "quest/m0/a.md") => ({
+		filename,
+		status,
+		additions,
+		deletions,
+	});
+	expect(addsPlans([file("removed", 0, 3), file("modified", 0, 2)])).toBe(false);
+	// Paths outside plans add nothing to them.
+	expect(addsPlans([file("added", 5, 0, "docs/a.md")])).toBe(false);
+	for (const each of [
+		file("added", 1, 0),
+		file("renamed", 0, 0),
+		file("copied", 0, 0),
+		file("modified", 1, 1),
+		// A binary diff, or a mode change, GitHub counts no lines of, so nothing shows it only cuts.
+		file("modified", 0, 0),
+		file("changed", 0, 0),
+	])
+		expect(addsPlans([each])).toBe(true);
 });
 
 test("a code span renders its text whole, whatever backticks or edge spaces it holds", () => {

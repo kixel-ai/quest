@@ -4,7 +4,10 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
+	addsPlans,
 	breakageKey,
+	type ChangedFile,
+	changedPaths,
 	type BreakageRecord,
 	type DecisionRecord,
 	handedBack,
@@ -1560,43 +1563,48 @@ async function defaultRisk(client: GitHub, repository: Repository): Promise<Risk
 	return file;
 }
 
-/** Each of PRs `numbers`' changed paths, both sides of a rename, or null where GitHub may have cut the list short. */
-async function changedPaths(
+/** Each of PRs `numbers`' changed files, or null where GitHub may have cut the list short. */
+async function changedFiles(
 	client: GitHub,
 	repository: Repository,
 	numbers: number[],
-): Promise<Map<number, string[] | null>> {
-	const read = new Map<number, string[] | null>();
+): Promise<Map<number, ChangedFile[] | null>> {
+	const read = new Map<number, ChangedFile[] | null>();
 	for (let start = 0; start < numbers.length; start += 8)
 		await Promise.all(
 			numbers.slice(start, start + 8).map(async (number) => {
-				const paths: string[] = [];
-				let files = 0;
+				const files: ChangedFile[] = [];
 				let next: string | undefined = `${repositoryPath(repository)}/pulls/${number}/files?per_page=100`;
 				while (next) {
 					const page = await client.list(next);
-					for (const row of page.rows) {
-						files += 1;
-						if (typeof row.previous_filename === "string") paths.push(row.previous_filename);
-						paths.push(String(row.filename));
-					}
+					for (const row of page.rows)
+						files.push({
+							filename: String(row.filename),
+							...(typeof row.previous_filename === "string"
+								? { previous_filename: row.previous_filename }
+								: {}),
+							status: String(row.status),
+							additions: Number(row.additions),
+							deletions: Number(row.deletions),
+						});
 					next = link(page.response, "next");
 				}
-				read.set(number, files >= PULL_FILES ? null : paths);
+				read.set(number, files.length >= PULL_FILES ? null : files);
 			}),
 		);
 	return read;
 }
 
 /**
- * One row per low path of `file`, built in first, over the merged PRs among `pulls` whose every path in `paths` the low
- * paths cover, as the land gate judges it, and that the row's pattern names one path of.
+ * One row per low path of `file`, built in first, over the merged PRs among `pulls` adding nothing to plans whose every
+ * path in `files` the low paths cover, as the land gate judges it, and that the row's pattern names one path of.
  */
-export function lowRows(pulls: PullRow[], file: RiskFile | null, paths: Map<number, string[] | null>): LowRow[] {
+export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<number, ChangedFile[] | null>): LowRow[] {
 	const low = lowPaths(file);
 	const covered = pulls.flatMap((pull) => {
-		const changed = pull.state === "merged" ? paths.get(pull.number) : null;
-		const by = changed ? lowCovering(low, heldHigh(file), changed) : null;
+		const changed = pull.state === "merged" ? files.get(pull.number) : null;
+		// One adding to plans never lands on its tier alone, as the land gate judges it.
+		const by = changed && !addsPlans(changed) ? lowCovering(low, heldHigh(file), changedPaths(changed)) : null;
 		return by === null ? [] : [{ pull, patterns: by.map((each) => each.pattern) }];
 	});
 	return [...new Set(low.map((each) => each.pattern))].map((pattern) => {
@@ -1866,7 +1874,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
 	const risk = await defaultRisk(client, repository);
-	const paths = await changedPaths(
+	const files = await changedFiles(
 		client,
 		repository,
 		rows.filter((row) => row.state === "merged").map((row) => row.number),
@@ -1904,8 +1912,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			unreadFixes,
 		),
 		tiers: tierRows(rows),
-		low: lowRows(rows, risk, paths),
-		unreadPaths: rows.flatMap((row) => (paths.get(row.number) === null ? [row.number] : [])),
+		low: lowRows(rows, risk, files),
+		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
 		splits: [],
 		decisions,
