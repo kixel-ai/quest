@@ -663,6 +663,8 @@ export interface ReviewDependencies {
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
+	/** Whether a PR is still open; without it, as in a build that posts nothing, a saved run waits. */
+	open?: (pull: PostedOn) => Promise<boolean>;
 	/**
 	 * Sends the run a temporary refusal left saved on `branch` to the PR it was meant for, now into `base`, returning that PR's URL and
 	 * any status it could not set, why it is not stored yet, or why Kixel Quest refused it for good; without it, as in a
@@ -3756,7 +3758,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			save(statePath, saved);
 		};
 		// Looked up on another base, the PR it was meant for may still be open there, so it waits for a run on that base.
-		if (pull === undefined && unsent.baseRef !== baseRef)
+		if (
+			pull === undefined &&
+			unsent.baseRef !== baseRef &&
+			(deps.open === undefined || (await deps.open(unsent.pull)))
+		)
 			throw new Error(
 				`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${unsent.baseRef}, so no reviewer ran; review it again with --base ${unsent.baseRef}`,
 			);
@@ -3770,7 +3776,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			if ("refused" in sent) {
 				dropped();
 				throw new Error(
-					`Kixel Quest refused the run saved for ${kept.head}, so it is dropped; review the branch again: ${sent.refused}`,
+					`the run saved for ${kept.head} is dropped, keeping its outcomes; review the branch again: ${sent.refused}`,
 				);
 			}
 			// Its rounds are posted now, so this run's round settles their findings on the PR.

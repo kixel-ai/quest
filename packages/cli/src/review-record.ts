@@ -402,6 +402,13 @@ export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promi
 	return typeof object(await response.json()).merged_at === "string";
 }
 
+/** Whether `pull`, as Kixel Quest names it, is still open, read from the PR itself on the person's token; it throws where GitHub cannot say. */
+export async function pullOpen(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
+	const [owner, repo] = pull.repository.split("/");
+	const response = await new GitHub(deps.github()).request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
+	return object(await response.json()).state === "open";
+}
+
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
 export async function pullModels(
 	root: string,
@@ -617,8 +624,9 @@ export async function recordRounds(
 /**
  * Send `unsent`, the run a temporary refusal left saved on `branch`, to the PR it was meant for, which must still be the
  * branch's open one into `baseRef`, and set its head's status to success once it is stored when it passed, as `recordRounds` would
- * have, unless a newer status than the failure it set before its post now governs the head. Returns the PR's URL with any
- * status not set, why Kixel Quest has not stored it yet, or why it refused it for good; throws for any other failure.
+ * have. Returns the PR's URL with any status not set, why Kixel Quest has not stored it yet, or why the run is not to be
+ * sent at all: Kixel Quest refused it for good, or a newer status than the failure it set before its post governs the
+ * head. Throws for any other failure, which leaves the run saved.
  */
 export async function resendRun(
 	root: string,
@@ -635,27 +643,25 @@ export async function resendRun(
 		throw new Error(
 			`the saved run is for ${unsent.pull.repository}#${unsent.pull.number}, but ${branch}'s open PR is now ${"skipped" in pull ? "none" : pull.url}`,
 		);
+	const run = unsent.upload.runs[0]!;
+	// Another review of the head since, as from another checkout, governs it now. Kixel Quest orders runs as they arrive,
+	// so a late post would overturn it there too, and is never sent.
+	if (unsent.failure !== undefined && (await pull.newest(run.head)) !== unsent.failure)
+		return {
+			refused: `a newer quest review status on ${run.head} than the one this run set governs it, so the run is not sent`,
+		};
 	let queued: string | null;
 	try {
 		queued = await sendReviews(url, token, deps, unsent.upload);
 	} catch (error) {
-		// A sign-in Kixel Quest refuses is this host's to fix, and the run waits for it.
-		if (error instanceof PostFailure && error.status !== 401 && error.status !== null)
+		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either.
+		if (error instanceof PostFailure && error.status !== null && error.status < 500 && error.status !== 401)
 			return { refused: error.message };
 		throw error;
 	}
 	if (queued !== null) return { queued };
-	const run = unsent.upload.runs[0]!;
 	// A status the token could not set before would fail the same way again.
 	if (run.outcome === "findings open" || unsent.failure === undefined) return { url: pull.url };
-	// Another review of the head since, as from another checkout, governs it now, and a late post must not overturn it.
-	if ((await pull.newest(run.head)) !== unsent.failure)
-		return {
-			url: pull.url,
-			status: {
-				refused: `a newer quest review status on ${run.head} than this run's governs it, so it stays as that review set it`,
-			},
-		};
 	const status = await pull.attest({
 		head: run.head,
 		from: unsent.mergeBase,

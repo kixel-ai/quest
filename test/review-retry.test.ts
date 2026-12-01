@@ -200,7 +200,7 @@ fakes("a saved run whose PR was replaced is dropped, keeping its outcomes", asyn
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
-fakes("a saved passing run leaves the status a newer review set on its head", async () => {
+fakes("a saved run is never sent over a newer review's status on its head", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
@@ -210,8 +210,10 @@ fakes("a saved passing run leaves the status a newer review set on its head", as
 	writes.statuses.push({ ...writes.statuses[0]! });
 	const second = await quest("--root", s.repo, "review");
 	expect(second.code).toBe(1);
-	expect(second.stdout).toContain("; status refused: a newer quest review status on ");
-	expect(writes.posts).toHaveLength(1);
+	expect(second.stderr).toContain(
+		"is dropped, keeping its outcomes; review the branch again: a newer quest review status on ",
+	);
+	expect(writes.posts).toHaveLength(0);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
 	expect(unsent(s.repo)).toBeUndefined();
 });
@@ -224,7 +226,7 @@ fakes("a saved run Kixel Quest refuses for good is dropped, keeping its outcomes
 	expect((await quest("--root", s.repo, "review")).code).toBe(1);
 	const second = await quest("--root", s.repo, "review");
 	expect(second.code).toBe(1);
-	expect(second.stderr).toContain("so it is dropped; review the branch again: ");
+	expect(second.stderr).toContain("is dropped, keeping its outcomes; review the branch again: ");
 	expect(second.stderr).toContain("answered HTTP 404: Not served.");
 	expect(unsent(s.repo)).toBeUndefined();
 	// The next run reviews the branch again and posts it.
@@ -261,4 +263,32 @@ fakes("a saved run on the same head still reviews when the size is named", async
 	expect(next.stdout).toStartWith("size L --size\n");
 	expect(next.stdout).toMatch(/\nreviewer claude \S+ \S+ second\n/);
 	expect(writes.posts).toHaveLength(2);
+});
+
+fakes("a saved run waits out a server error", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429), new Response('{"error":"Storage failed."}', { status: 500 })]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stderr).toContain("answered HTTP 500: Storage failed.");
+	expect(unsent(s.repo)).toBeDefined();
+});
+
+fakes("a saved run whose PR closed is dropped when another base is reviewed", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [{ number: 7, body: "" }];
+	const writes = onGitHub(s.repo, pulls);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	pulls.pop();
+	git(s.repo, "push", "-q", "origin", "main:next");
+	const next = await quest("--root", s.repo, "review", "--base", "origin/next");
+	expect(next.code, next.stderr).toBe(0);
+	expect(next.stdout).toContain("\nrecord skipped: ");
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeUndefined();
 });
