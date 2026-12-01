@@ -1,6 +1,6 @@
 import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
-import { ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
+import { ACCESS_AGE, ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
 import type { Api } from "./github";
 import { installationClient } from "./installation";
 import * as raw from "./raw";
@@ -41,7 +41,9 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	if (upload.runs.length === 0 && upload.outcomes.length === 0) return done;
 	const names = [...new Set([...upload.runs, ...upload.outcomes].map((p) => p.repository))];
 	let found = await readable(env, sender, names);
-	// Refresh organization access before checking which runs may change the merge gate.
+	// Organization access read within ACCESS_AGE stands for runs that may change the merge gate, as for any bearer:
+	// re-reading every organization on each upload spent the sender's hourly review budget, and push access, which is
+	// what lets a run govern, is still read fresh below.
 	const ran = new Set(upload.runs.map((run) => run.repository));
 	const governing = found.filter((row) => row.level >= Access.write && ran.has(row.name));
 	if (governing.length > 0) {
@@ -49,7 +51,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			!(await reread(
 				env,
 				sender,
-				now - 1,
+				now - ACCESS_AGE,
 				now,
 				governing.map((row) => row.id),
 				membership,
