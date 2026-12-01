@@ -2649,7 +2649,7 @@ test("a sweep requested during the index backfill derives a newly tracked reposi
 	});
 	await object(id).sweep(Date.now());
 	await drain(id);
-	expect(await runInDurableObject(object(id), (_, state) => state.storage.get<boolean>("raw:derived"))).toBe(true);
+	expect(await runInDurableObject(object(id), (_, state) => state.storage.get<string>("raw:derived"))).toBe(DERIVATION);
 	await records.indexPosts(env);
 });
 
