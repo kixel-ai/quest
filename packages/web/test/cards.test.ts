@@ -2176,6 +2176,8 @@ describe("posted review rounds", () => {
 		expect(reads()).toBe(denied + 1);
 		expect(await cards()).toEqual({ 1: head });
 
+		// Losing push access takes effect once the grant is 15 minutes old, as losing membership does.
+		repo().writers = new Set();
 		vi.setSystemTime(Date.now() + 14 * 60_000);
 		const next = await open(2, undefined, { body: () => plain(), attested: false });
 		await review([posted(next, base, { number: 2 })]);
@@ -2186,7 +2188,7 @@ describe("posted review rounds", () => {
 		const last = await open(3, undefined, { body: () => plain(), attested: false });
 		await review([posted(last, base, { number: 3 })]);
 		expect(reads()).toBe(denied + 2);
-		expect(await cards()).toEqual({ 1: head, 2: next, 3: last });
+		expect(await cards()).toEqual({ 1: head, 2: next });
 	});
 
 	test.each([60_000, auth.ACCESS_AGE + 60_000])(

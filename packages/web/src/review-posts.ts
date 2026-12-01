@@ -185,10 +185,16 @@ function grantAt(sender: number, repositoryId: number): string {
 
 /** Whether this data center holds `sender`'s push grant on the repository, read within {@link ACCESS_AGE}. */
 async function keptGrant(sender: number, repositoryId: number, now: number): Promise<boolean> {
-	const found = await caches.default.match(grantAt(sender, repositoryId));
-	if (!found) return false;
-	const { at } = await found.json<{ at?: unknown }>();
-	return typeof at === "number" && at > now - ACCESS_AGE && at <= now;
+	try {
+		const found = await caches.default.match(grantAt(sender, repositoryId));
+		if (!found) return false;
+		const { at } = await found.json<{ at?: unknown }>();
+		return typeof at === "number" && at > now - ACCESS_AGE && at <= now;
+	} catch (error) {
+		// A lookup that fails costs only a fresh read, rather than refusing the upload.
+		console.warn("Cannot read a review uploader's kept push grant:", error);
+		return false;
+	}
 }
 
 /** Keeps a grant {@link permission} just confirmed. Failing to keep one costs only the next upload a read. */
