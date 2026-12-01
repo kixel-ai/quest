@@ -33,6 +33,9 @@ export const BATCH = 50;
  */
 export const GIVE_UP = 24 * 60 * 60 * 1000;
 
+/** The longest a failing run read waits before it is tried again. */
+export const BACKOFF = 60 * 60 * 1000;
+
 /**
  * How far out a default-branch attempt's given-up read is parked: it stays in `run_reads`, which a Worker from before
  * the give-up existed holds releases on, and which it reads when due, so that is long after anything it may do.
@@ -139,10 +142,10 @@ export interface Batch {
 
 /**
  * The reads waiting for one repository, oldest first, each kept once by its key until a read of it that began after
- * its last enqueue succeeds. A failed read waits `RETRY` and is tried again, while the reads behind it go on; a run
- * attempt's that has failed for `GIVE_UP` is given up and kept in `run_unread` until a read of it succeeds or a
- * maintainer clears it, and on the default branch also parked in `run_reads`, where a Worker from before this existed
- * still sees it. Other reads are tried until they succeed, since a failure of one is no attempt's alone.
+ * its last enqueue succeeds. A failed read waits `RETRY`, longer the longer it fails, and is tried again, while the
+ * reads behind it go on; a run attempt's that has failed for `GIVE_UP` is given up and kept in `run_unread` until a
+ * read of it succeeds or a maintainer clears it, and on the default branch also parked in `run_reads`, where a Worker
+ * from before this existed still sees it. Other reads are tried until they succeed, since a failure of one is no attempt's alone.
  */
 export class Reads {
 	readonly #storage: DurableObjectStorage;
@@ -410,19 +413,26 @@ export class Reads {
 	}
 
 	/**
-	 * Records that `row`, a read that failed with `err`, failed at `at`. Its day of failures starts with GitHub failing on
-	 * the attempt's own requests and ends with any other failure, which says nothing of the attempt, so only failures
-	 * of that kind in a row give it up; false when it was cleared meanwhile and no row is left, so its failure is nobody's.
+	 * Records that `row`, a read that failed with `err`, failed at `at`, and when it is tried again. Its day of failures
+	 * starts with GitHub failing on the attempt's own requests and ends only when a read of it succeeds: any other
+	 * failure, as a rate limit, says nothing of the attempt, and neither starts nor ends it. Within the day it waits as long
+	 * as it has been failing, from `RETRY` up to `BACKOFF`, and no later than the day's end, so GitHub is asked a few dozen
+	 * times, not once a minute. False when it was cleared meanwhile and no row is left, so its failure is nobody's.
 	 */
 	#failed(row: Row, err: unknown, at: number): boolean {
 		return (
 			this.#storage.sql
 				.exec(
-					"UPDATE run_reads SET due = ?1, failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) END WHERE seq = ?4 RETURNING 1",
-					at + RETRY,
+					// Each SET reads the row as it was, so `failed_at` here is the day's start before this failure.
+					`UPDATE run_reads SET failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) ELSE failed_at END,
+						due = ?3 + max(?4, min(?3 - coalesce(failed_at, ?3), ?5, coalesce(failed_at, ?3) + ?6 - ?3))
+					WHERE seq = ?1 RETURNING 1`,
+					row.seq,
 					err instanceof RunUnread ? 1 : 0,
 					at,
-					row.seq,
+					RETRY,
+					BACKOFF,
+					GIVE_UP,
 				)
 				.toArray().length > 0
 		);

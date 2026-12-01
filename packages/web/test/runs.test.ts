@@ -4,7 +4,7 @@ import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import { forget } from "../src/installation";
 import { RETRY } from "../src/repository";
-import { BATCH, GIVE_UP, gaveUp, Reads } from "../src/runs";
+import { BACKOFF, BATCH, GIVE_UP, gaveUp, Reads } from "../src/runs";
 import * as store from "../src/store";
 import { FakeGitHub, type FakeRun } from "./fake-github";
 import { expectRebuilt, resetRaw, viewsOf } from "./raw";
@@ -886,24 +886,36 @@ test("a failure of another attempt's request or of storage is no failure of this
 	expect(await pending(REPO)).toBe(true);
 });
 
-test("a read's day of failures counts only GitHub's server errors in a row", async () => {
+test("a read GitHub answers with a server error forever is tried at growing gaps and given up a day on, whatever else fails or enqueues it meanwhile", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");
 	repo.runs.push(run(7960));
 	github.down = "/actions/runs/7960/attempts/1/jobs";
+	const start = Date.now();
 	await enqueue(REPO, [{ kind: "run", id: 7960, attempt: 1 }]);
 	await alarm(REPO);
-	// A day on, GitHub refuses once for another reason, which ends the run of server errors.
-	github.downStatus = 422;
-	vi.setSystemTime(Date.now() + GIVE_UP - RETRY);
-	await alarm(REPO);
-	github.downStatus = 502;
-	vi.setSystemTime(Date.now() + RETRY);
-	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
-	vi.setSystemTime(Date.now() + GIVE_UP);
-	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
+	const tried = [start];
+	for (let i = 0; ; i++) {
+		const next = await queue((reads) => reads.due());
+		if (next === null) break;
+		if (i > 100) throw new Error("never given up");
+		vi.setSystemTime(next);
+		// A refusal for another reason, as a rate limit, neither ends nor restarts its day, and nor does a webhook.
+		github.downStatus = i === 3 ? 422 : 502;
+		await enqueue(REPO, [{ kind: "run", id: 7960, attempt: 1 }]);
+		const calls = jobCalls(7960);
+		await alarm(REPO);
+		expect(jobCalls(7960)).toBeGreaterThan(calls);
+		tried.push(next);
+	}
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run: 7960, at: start + GIVE_UP }]);
+	expect(tried.at(-1)).toBe(start + GIVE_UP);
+	const gaps = tried.slice(1).map((at, i) => at - (tried[i] as number));
+	expect(gaps.slice(0, 3)).toEqual([RETRY, RETRY, 2 * RETRY]);
+	// Each wait no shorter than the last, up to the cap, but for the last, cut short at the day's end.
+	for (let i = 1; i < gaps.length - 1; i++) expect(gaps[i]).toBeGreaterThanOrEqual(gaps[i - 1] as number);
+	expect(Math.max(...gaps)).toBe(BACKOFF);
+	expect(tried.length).toBeLessThan(35);
 });
 
 test("a read given up on its attempt's request uses the latest of what it was told of the attempt, and a run only indexed is told by its row", async () => {
