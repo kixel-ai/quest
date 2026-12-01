@@ -16,6 +16,7 @@ import {
 	pickTasks,
 } from "@kixel-ai/quest-core/core";
 import { git } from "./git";
+import { gateContext } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, questExecutable, requireProgram } from "./program";
 import { reportProblem } from "./reports";
@@ -35,7 +36,7 @@ import {
 	workspaceManifest,
 } from "./task-cache";
 
-import { hostMetricsEnabled } from "./telemetry-config";
+import { hostMetricsConsent } from "./telemetry-config";
 
 /** What `quest run` was asked for. */
 export interface RunOptions {
@@ -372,10 +373,6 @@ const CARRIED_VARIABLES = [
 	"GITHUB_TOKEN",
 	"CLAUDE_CODE_SESSION_ID",
 	"CODEX_THREAD_ID",
-	"CI",
-	"GITHUB_ACTIONS",
-	"GITHUB_EVENT_NAME",
-	"QUEST_LAND_BASE",
 	"NIX_USER_CONF_FILES",
 	"XDG_CONFIG_DIRS",
 	"XDG_DATA_DIRS",
@@ -566,7 +563,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly, and a keyed one in
 	// the captured environment, the shell its digest names however stale the entered one is.
 	const direct = inDevShell(io.env, top);
-	const capture = hostMetricsEnabled(io.env);
+	const capture = hostMetricsConsent(io.env) !== undefined;
 	const [gateExe, ...gatePrefix] =
 		capture && io.entry ? questExecutable(io.entry) : [requireProgram("quest", io.env)];
 	const programs = {
@@ -739,6 +736,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
+	if (capture) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
 	const callers: NodeJS.ProcessEnv = { ...io.env };
 	delete callers.QUEST_BASE;

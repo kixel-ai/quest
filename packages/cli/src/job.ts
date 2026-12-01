@@ -50,7 +50,7 @@ export const STUB = [
 	"    const job = kernel.CreateJobObjectW(null, null);",
 	"    if (!job || !kernel.SetInformationJobObject(job, 9, ptr(limits), 144) || !kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()))",
 	"      throw new Error('Windows error ' + kernel.GetLastError());",
-	// Class 1 reports CPU in 100 ns ticks. Class 9's last field is the peak of the whole job.
+	// Class 1 reports CPU in 100 ns ticks. Class 9's last field is the peak of the whole job, including this stub.
 	"    if (measure) sample = () => {",
 	"      const metrics = {};",
 	"      const accounting = new BigUint64Array(6);",

@@ -131,6 +131,8 @@ for (const argv of [
 	],
 	["quest", "gate", "--metrics-out", "/private/file", "--", "cargo", "check", "hidden"],
 	["quest", "worktree", "run", "hidden", "--", "cargo", "check", "hidden"],
+	["quest", "worktree", "run", "hidden", "cargo", "check", "hidden"],
+	["sudo", "-n", "cargo", "check", "hidden"],
 ])
 	test(`wrapped argv reports only the executable and fixed verb: ${argv[0]} ${argv[1]}`, () => {
 		const name = argvName(argv, host);
@@ -141,4 +143,11 @@ for (const argv of [
 test("arbitrary shell scripts cannot assign program identity from positional arguments", () => {
 	const argv = ["sh", "-c", 'shift; exec "$@"', "sh", "placeholder", "cargo", "check"];
 	expect(argvName(argv, () => true)).toBe("shift; ?");
+});
+
+test("a Nix wrapper names the run when its command is unavailable on the caller's PATH", () => {
+	const fromHost = (program: string) => program === "nix" || program === "nix-shell";
+	expect(argvName(["nix", "shell", "nixpkgs#hello", "-c", "hello"], fromHost)).toBe("nix shell");
+	expect(commandName("nix-shell --run 'hello secret'", fromHost)).toBe("nix-shell");
+	expect(commandName("nix develop --command secret", () => false)).toBe("?");
 });

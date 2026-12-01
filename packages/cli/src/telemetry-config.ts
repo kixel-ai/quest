@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
 import { kixelUrl, loginFor, updateLogin } from "./tokens";
@@ -18,9 +18,9 @@ interface Config {
 
 const configPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "config.json");
 
-function readConfig(env: NodeJS.ProcessEnv): Config {
+function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	const path = configPath(env);
-	const config = readObject(path);
+	const config = readObject(path, fd);
 	const telemetry = config.telemetry;
 	if (telemetry === undefined) return config;
 	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
@@ -51,12 +51,35 @@ export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 	return readConfig(env).telemetry?.hostMetrics ?? false;
 }
 
-/** Persist a measurement only while consent is still on, serialized with setup's opt-out and purge. */
-export async function withHostMetrics(env: NodeJS.ProcessEnv, write: () => void): Promise<void> {
-	if (hostMetricsEnabled(env))
-		await holdingHostMetrics(env, () => {
-			if (hostMetricsEnabled(env)) write();
+function consentVersion(env: NodeJS.ProcessEnv): string | undefined {
+	let fd: number | undefined;
+	try {
+		fd = openSync(configPath(env), "r");
+		if (!readConfig(env, fd).telemetry?.hostMetrics) return undefined;
+		// The descriptor pins the settings read above. Setup replaces the file on every consent change.
+		const { dev, ino, ctimeNs } = fstatSync(fd, { bigint: true });
+		return `${dev}:${ino}:${ctimeNs}`;
+	} catch (error) {
+		if (fd !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT") warnHostMetrics(error);
+		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+/** Capture consent now and persist only if it survives unchanged, serialized with opt-out and purge. */
+export function hostMetricsConsent(env: NodeJS.ProcessEnv = process.env) {
+	const version = consentVersion(env);
+	if (version === undefined) return undefined;
+	return (write: () => void): Promise<void> =>
+		holdingHostMetrics(env, () => {
+			if (consentVersion(env) === version) write();
 		});
+}
+
+/** Report an automatic host metrics failure without changing the measured operation's outcome. */
+export function warnHostMetrics(error: unknown): void {
+	process.stderr.write(`quest: host metrics: ${error instanceof Error ? error.message : String(error)}\n`);
 }
 
 async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void): Promise<void> {

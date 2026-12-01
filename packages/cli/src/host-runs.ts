@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { argvName, recipeWord } from "@kixel-ai/quest-core/core";
 import type { Waiting } from "./gate";
 import { GitError, git } from "./git";
@@ -96,8 +96,8 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 	// Remove quoted literals as units, including multiline strings, before looking for a recipe's colon.
 	// A placeholder keeps tokens on either side separate without looking like a header itself.
 	const syntax = text.replace(
-		/"""[\s\S]*?"""|'''[\s\S]*?'''|```[\s\S]*?```|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|`[^`]*`|#[^\r\n]*/g,
-		(value) => (value.startsWith("#") ? "" : "''"),
+		/^[ \t]+[^\r\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|```[\s\S]*?```|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|`[^`]*`|#[^\r\n]*/gm,
+		(value) => (/^[ \t#]/.test(value) ? "" : "''"),
 	);
 	return syntax.split(/\r?\n/).some((line) => {
 		const header = /^@?([A-Za-z_][A-Za-z0-9_-]*)(?:[ \t]+[^:]*)?:(?!=)/.exec(line);
@@ -110,10 +110,12 @@ function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): str
 	if (candidate === null) return null;
 	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env);
 	if (directory === null) return null;
+	const file = findJustfile(directory);
+	if (file === null) return null;
 	// A checkout may put a FIFO or a device at this path. Inspect a regular file only, without executing Just.
 	let fd: number | undefined;
 	try {
-		fd = openSync(join(directory, "justfile"), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+		fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
 		return fstatSync(fd).isFile() && declaresRecipe(readFileSync(fd, "utf8"), candidate.recipe)
 			? candidate.recipe
 			: null;
@@ -125,20 +127,28 @@ function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): str
 	}
 }
 
+function findJustfile(cwd: string): string | null {
+	for (let dir = cwd; ; dir = dirname(dir)) {
+		const matches = readdirSync(dir).filter((name) => /^\.?justfile$/i.test(name));
+		if (matches.length > 0) return matches.length === 1 ? join(dir, matches[0]!) : null;
+		if (dirname(dir) === dir) return null;
+	}
+}
+
+/** The gate context that can cross a keyed task's sanitized environment. */
+export function gateContext(env: NodeJS.ProcessEnv): "ci" | "land" | undefined {
+	if (env.QUEST_GATE_CONTEXT === "land" || env.QUEST_LAND_BASE || env.GITHUB_EVENT_NAME === "merge_group")
+		return "land";
+	if (env.QUEST_GATE_CONTEXT === "ci" || env.CI === "true" || env.CI === "1" || env.GITHUB_ACTIONS === "true")
+		return "ci";
+}
+
 /** Identify a gate before its command can modify the working directory. */
 export function gateSource(command: string[], cwd: string, env: NodeJS.ProcessEnv): GateSource & Partial<EnvSession> {
 	const caller = hostCaller(env);
-	const context =
-		env.QUEST_LAND_BASE || env.GITHUB_EVENT_NAME === "merge_group"
-			? "land"
-			: env.CI === "true" || env.CI === "1" || env.GITHUB_ACTIONS === "true"
-				? "ci"
-				: caller
-					? "agent"
-					: "manual";
 	return {
 		...caller,
-		context,
+		context: gateContext(env) ?? (caller ? "agent" : "manual"),
 		repository: repository(cwd),
 		command: argvName(command, runs(env, cwd)),
 		recipe: justRecipe(command, cwd, env),

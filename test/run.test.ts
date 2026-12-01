@@ -857,6 +857,7 @@ test.if(posix)(
 		for (const [name, value, flags, profile] of [
 			["NEXTEST_PROFILE", "ci", "shell", "ci"],
 			["RUSTFLAGS", "-D warnings", "-D warnings", "unset"],
+			["CI", "true", "shell", "unset"],
 		] as const) {
 			const keyed = (task: string, secret: string, token: string) =>
 				`${task.padEnd(5)} | ${task} flags=${flags} profile=${profile} secret=${secret} token=${token} home=${home} tmp=${tmp}`;

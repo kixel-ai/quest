@@ -12,6 +12,15 @@ export function programName(path: string): string {
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice", "sudo"]);
+const OPTION_VALUES: Record<string, string[]> = {
+	bun: ["-C", "--cwd"],
+	env: ["-u", "-C", "--unset", "--chdir"],
+	exec: ["-a"],
+	nice: ["-n", "--adjustment"],
+	sudo: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-R", "-D", "--user", "--group", "--chdir", "--chroot"],
+	time: ["-f", "-o", "--format", "--output"],
+	timeout: ["-s", "-k", "--signal", "--kill-after"],
+};
 
 /** A recognized shell's script flag, stopping at a script filename or the option boundary. */
 function shellFlag(argv: string[]): number {
@@ -35,8 +44,9 @@ export function shellScript(argv: string[]): string | undefined {
 export function unwrap(
 	argv: string[],
 	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[]): void } = {},
-): { argv: string[]; worktree?: string } {
+): { argv: string[]; worktree?: string; nix?: string[] } {
 	let worktree: string | undefined;
+	let nix: string[] | undefined;
 	let rest = argv;
 	for (;;) {
 		const [path, ...args] = rest;
@@ -53,20 +63,26 @@ export function unwrap(
 			name === "command" &&
 			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
 		)
-			return { argv: [], worktree };
-		else if (PREFIXES.has(name) && args.length) rest = dropOptions(args);
-		else if (name === "timeout" && args.length) rest = dropOptions(args).slice(1);
+			return { argv: [], worktree, nix };
+		else if (PREFIXES.has(name) && args.length) rest = dropOptions(args, OPTION_VALUES[name]);
+		else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
 		else if (name === "xargs" && args.length) rest = dropXargsOptions(args);
 		else if (name === "direnv" && args[0] === "exec" && args.length >= 3) rest = args.slice(2);
-		else if (name === "bun" && args[0] === "run" && programName(dropOptions(args.slice(1))[0] ?? "") === "quest")
-			rest = dropOptions(args.slice(1));
+		else if (
+			name === "bun" &&
+			args[0] === "run" &&
+			programName(dropOptions(args.slice(1), OPTION_VALUES.bun)[0] ?? "") === "quest"
+		)
+			rest = dropOptions(args.slice(1), OPTION_VALUES.bun);
 		else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
 			const at = args.findIndex((arg) => arg === "--command" || arg === "-c");
 			if (at < 0 || args[at + 1] === undefined) break;
+			nix ??= [path, args[0]];
 			rest = args.slice(at + 1);
 		} else if (name === "nix-shell") {
 			const at = args.indexOf("--run");
 			if (at < 0 || args[at + 1] === undefined) break;
+			nix ??= [path];
 			rest = ["sh", "-c", args[at + 1]!];
 		} else if (name === "quest") {
 			const command = questCommand(args);
@@ -75,16 +91,18 @@ export function unwrap(
 				const next = gateCommand(command.slice(1));
 				if (!next.length) break;
 				rest = next;
-			} else if (command[0] === "worktree" && command[1] === "run" && command[3] === "--" && command[4]) {
+			} else if (command[0] === "worktree" && command[1] === "run" && command[2] && command[3]) {
+				const first = command[3] === "--" ? 4 : 3;
+				if (!command[first] || (first === 3 && command.slice(first).some((word) => /^-.+/.test(word)))) break;
 				worktree = command[2];
-				rest = command.slice(4);
+				rest = command.slice(first);
 			} else break;
 		} else if (name === "sh" && args[0] === "-c" && args[1] === SHIM_FIRST && args[3] !== undefined)
 			rest = args.slice(3);
 		else break;
 		options.wrappers?.add(name);
 	}
-	return { argv: rest, worktree };
+	return { argv: rest, worktree, nix };
 }
 
 /** The first argument owned by the executable in `quest gate`. */
@@ -103,12 +121,12 @@ function gateCommand(args: string[]): string[] {
 	return args[index]?.startsWith("-") ? [] : args.slice(index);
 }
 
-/** `args` past its leading options, where `-n`, `-s`, `-k`, `-u`, and `-C` take a value. */
-function dropOptions(args: string[]): string[] {
+/** `args` past its leading options, using the current wrapper's value-taking options. */
+function dropOptions(args: string[], values: string[] = []): string[] {
 	let i = 0;
 	while (i < args.length && args[i]!.startsWith("-") && args[i] !== "-") {
 		if (args[i] === "--") return args.slice(i + 1);
-		i += /^(?:-[nskuC]|--unset|--chdir)$/.test(args[i]!) ? 2 : 1;
+		i += values.includes(args[i]!) ? 2 : 1;
 	}
 	return args.slice(i);
 }

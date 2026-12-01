@@ -135,13 +135,19 @@ function scriptNames(script: string, runs: Runs, parent: string[], worktree: str
 
 function argvNames(argv: string[], runs: Runs, cd: string[], inherited: string | undefined): (string | null)[] {
 	if (SKIPPED.has(argv[0] ?? "")) return [];
-	const { argv: command, worktree } = unwrap(argv);
+	const { argv: command, worktree, nix } = unwrap(argv);
 	const directories = worktree === undefined ? cd : [];
 	const target = worktree ?? inherited;
 	const script = shellScript(command);
-	return script === undefined
-		? [simple(command, (program) => runs(program, directories, target))]
-		: scriptNames(script, runs, directories, target);
+	const names =
+		script === undefined
+			? [simple(command, (program) => runs(program, directories, target))]
+			: scriptNames(script, runs, directories, target);
+	if (nix && names.includes("?")) {
+		const fallback = simple(nix, (program) => runs(program, cd, inherited));
+		if (fallback && fallback !== "?") return names.map((name) => (name === "?" ? fallback : name));
+	}
+	return names;
 }
 
 /** The first word passed to a single Just invocation, before validating it against its justfile. */

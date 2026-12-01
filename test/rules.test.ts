@@ -473,6 +473,11 @@ test("checkout-dependent rules follow a worktree run's target and skip unknown t
 	try {
 		expect(bash("quest worktree run checkout -- bash -eo pipefail -c 'cargo test'")[0]).toContain(RULES.nextest);
 		expect(bash("quest worktree run known -- cargo test")[0]).toContain(RULES.nextest);
+		expect(bash("quest worktree run known cargo test")[0]).toContain(RULES.nextest);
+		writeFileSync(join(cwd, "body.md"), `Comment\n\n${FOOTER}\n`);
+		writeFileSync(join(target, "body.md"), "Missing footer\n");
+		expect(bash("quest worktree run checkout -- gh pr comment 5 --body-file body.md")).toEqual([RULES.footer]);
+		expect(bash("quest worktree run checkout -- gh pr comment 5 --body-file - < body.md")).toEqual([]);
 		mkdirSync(join(cwd, ".git"));
 		mkdirSync(join(cwd, ".config"));
 		writeFileSync(join(cwd, "Cargo.toml"), "[workspace]\n");

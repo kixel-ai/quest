@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { hostCaller, isoTime, logHostRun } from "./host-runs";
-import { hostMetricsEnabled, withHostMetrics } from "./telemetry-config";
+import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
 import {
 	type Admission,
@@ -127,15 +127,16 @@ export function admissionMode(platform: NodeJS.Platform, uid: number | undefined
 export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) => void): AdmissionDependencies {
 	const gate = claimDirectory();
 	const { load, uid } = admissionMode(process.platform, sliceUser(owner(env).unit));
+	const consent = hostMetricsConsent(env);
 	return {
 		limits: hostLimits(undefined, usableMemory(uid)),
 		gate: fileHost(gate, Date.now, uid),
 		load,
 		agents: fileHost(agentsDirectory(gate)),
 		notice,
-		waited: hostMetricsEnabled(env)
+		waited: consent
 			? (start, end, waitReason) =>
-					withHostMetrics(env, () =>
+					consent(() =>
 						logHostRun(
 							{
 								kind: "agent-admit",
@@ -147,7 +148,7 @@ export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) 
 							end,
 							env,
 						),
-					)
+					).catch(warnHostMetrics)
 			: undefined,
 	};
 }

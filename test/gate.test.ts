@@ -2144,6 +2144,7 @@ function hostMetricsConfig(enabled: boolean) {
 	stubEnv("GITHUB_ACTIONS", undefined);
 	stubEnv("GITHUB_EVENT_NAME", undefined);
 	stubEnv("QUEST_LAND_BASE", undefined);
+	stubEnv("QUEST_GATE_CONTEXT", undefined);
 	stubEnv("QUEST_GATE_ADMITTED", undefined);
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
 	stubEnv("QUEST_GATE_RECORD", undefined);
@@ -2229,7 +2230,7 @@ test.if(process.platform === "linux")(
 	},
 );
 
-test("an opt-out during an admitted run keeps its measurements off disk", async () => {
+test.each([false, true])("opting out mid-run discards its readings even if re-enabled: %s", async (reenter) => {
 	const { home, logs } = hostMetricsConfig(true);
 	const output = join(home, "unit.json");
 	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
@@ -2237,9 +2238,48 @@ test("an opt-out during an admitted run keeps its measurements off disk", async 
 	const command = [
 		process.execPath,
 		"-e",
-		`require("node:fs").writeFileSync(${JSON.stringify(path)}, '{"telemetry":{"hostMetrics":false}}')`,
+		`const { writeFileSync, renameSync } = require("node:fs");
+		const path = ${JSON.stringify(path)};
+		writeFileSync(path + ".new", '{"telemetry":{"hostMetrics":false}}');
+		renameSync(path + ".new", path);
+		if (${reenter}) {
+			writeFileSync(path + ".new", '{"telemetry":{"hostMetrics":true}}');
+			renameSync(path + ".new", path);
+		}`,
 	];
 	expect(await gate(command, { host, metricsOut: output })).toBe(0);
 	expect(existsSync(logs)).toBe(false);
 	expect(existsSync(output)).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("metrics output cannot replace a legacy gate record", async () => {
+	const { home } = hostMetricsConfig(true);
+	const record = join(home, "legacy.jsonl");
+	stubEnv("QUEST_GATE_RECORD", record);
+	writeFileSync(record, '{"previous":true}\n');
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	await expect(gate(["true"], { host, metricsOut: record })).rejects.toThrow(/EEXIST/);
+	const [previous, appended] = readFileSync(record, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	expect(previous).toEqual({ previous: true });
+	expect(appended).toMatchObject({ command: ["true"], exit: 1 });
+});
+
+test("automatic metrics errors preserve the command's outcome", async () => {
+	const { home, logs } = hostMetricsConfig(true);
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const command = [process.execPath, "-e", "process.exit(7)"];
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	try {
+		writeFileSync(logs, "not a directory");
+		expect(await gate(command, { host })).toBe(7);
+		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("host metrics: cannot log"));
+		writeFileSync(join(home, "quest", "config.json"), "{");
+		expect(await gate(command, { host })).toBe(7);
+		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("is not JSON"));
+	} finally {
+		stderr.mockRestore();
+	}
 });

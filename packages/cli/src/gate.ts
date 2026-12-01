@@ -39,8 +39,7 @@ import {
 } from "./interrupt";
 import { stubbed } from "./job";
 import { type CommandMetrics, commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
-import { hostMetricsEnabled, withHostMetrics } from "./telemetry-config";
-import { writeObject } from "./user-config";
+import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
@@ -1268,13 +1267,21 @@ interface Observed {
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
 	const started = Date.now();
-	const optedIn = hostMetricsEnabled();
-	const metricsOut = optedIn && process.platform !== "win32" ? options.metricsOut : undefined;
+	const output = process.platform === "win32" ? undefined : options.metricsOut;
+	const consent = outermost || output !== undefined ? hostMetricsConsent() : undefined;
+	const metricsOut = consent ? output : undefined;
 	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
 	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
-	const directory = outermost ? process.cwd() : "";
-	const source = outermost && optedIn ? gateSource(command, directory, process.env) : undefined;
+	const directory = waits || (outermost && process.env[RECORD]) ? process.cwd() : "";
+	let source: ReturnType<typeof gateSource> | undefined;
+	if (outermost && consent) {
+		try {
+			source = gateSource(command, directory || process.cwd(), process.env);
+		} catch (error) {
+			warnHostMetrics(error);
+		}
+	}
 	const record = outermost ? recordFile(process.env) : undefined;
 	const cancel = interrupts();
 	const observed: Observed = {};
@@ -1320,29 +1327,38 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 				),
 			);
 		const resources = observed.resources ?? {};
-		if (collect)
-			await persist(() =>
-				withHostMetrics(process.env, () => {
-					if (source !== undefined)
-						logHostRun(
-							{
-								kind: "gate",
-								...source,
-								start,
-								admitted,
-								end: ended,
-								waitReason: observed.waitReason ?? null,
-								exit: status,
-								cancelled: cancel.signal.aborted,
-								...commandMetrics(resources),
-							},
-							now,
-							process.env,
-						);
+		if (consent && collect) {
+			const write = () =>
+				consent(() => {
+					try {
+						if (source !== undefined)
+							logHostRun(
+								{
+									kind: "gate",
+									...source,
+									start,
+									admitted,
+									end: ended,
+									waitReason: observed.waitReason ?? null,
+									exit: status,
+									cancelled: cancel.signal.aborted,
+									...commandMetrics(resources),
+								},
+								now,
+								process.env,
+							);
+					} catch (error) {
+						warnHostMetrics(error);
+					}
 					if (metricsOut !== undefined && observed.resources !== undefined)
-						writeObject(metricsOut, unitMetrics(resources));
-				}),
-			);
+						writeFileSync(metricsOut, `${JSON.stringify(unitMetrics(resources))}\n`, {
+							mode: 0o600,
+							flag: "wx",
+						});
+				});
+			if (metricsOut === undefined) await write().catch(warnHostMetrics);
+			else await persist(write);
+		}
 		if (!record) {
 			if (failure !== undefined) throw failure;
 			return status;

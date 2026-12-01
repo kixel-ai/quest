@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { commandMetrics, declaresRecipe, gateSource } from "../packages/cli/src/host-runs";
 import { cgroupMetrics } from "../packages/cli/src/supervise";
 import { initRepository, tempDir } from "./fixture";
@@ -50,10 +50,14 @@ test("just recipe attribution reads declarations, never arguments, assignment va
 		'content := """',
 		"inside:",
 		'"""',
+		"build:",
+		"    @echo don't",
 		"@verify-all mode='x:y' *args: build",
 		"    @echo 'body'",
 	].join("\n");
-	writeFileSync(join(cwd, "justfile"), text);
+	writeFileSync(join(cwd, "Justfile"), text);
+	const subdir = join(cwd, "sub");
+	mkdirSync(subdir);
 	for (const recipe of ["fake", "argument", "inside", "body"]) expect(declaresRecipe(text, recipe)).toBe(false);
 	const env = {
 		...process.env,
@@ -65,7 +69,7 @@ test("just recipe attribution reads declarations, never arguments, assignment va
 	};
 	const source = gateSource(
 		["env", "PASSWORD=private", "bash", "-eo", "pipefail", "-c", "just verify-all secret"],
-		cwd,
+		subdir,
 		env,
 	);
 	expect(source).toMatchObject({
@@ -78,4 +82,7 @@ test("just recipe attribution reads declarations, never arguments, assignment va
 	expect(source).not.toHaveProperty("session");
 	expect(JSON.stringify(source)).not.toContain("secret");
 	expect(gateSource(["just", "secret"], cwd, env).recipe).toBeNull();
+	writeFileSync(join(subdir, ".justfile"), "sub-only:\n");
+	expect(gateSource(["just", "verify-all"], subdir, env).recipe).toBeNull();
+	expect(gateSource(["just", "sub-only"], subdir, env).recipe).toBe("sub-only");
 });

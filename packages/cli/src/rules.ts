@@ -409,18 +409,22 @@ function shell(
 		}
 
 		const asked = env.has(USER_ASKED);
-		const from = (path: string, expanded = false) =>
-			alone && !expanded && !path.startsWith("~") && (isAbsolute(path) || (!moved && !unknown))
-				? body(cwd ?? check.cwd, path)
+		const from = (directory: string | null, path: string, expanded = false) =>
+			alone && !expanded && !path.startsWith("~") && (isAbsolute(path) || directory !== null)
+				? body(directory ?? check.cwd, path)
 				: undefined;
 		// Unknown: a here-document or here-string the shell expands, one beside a `<`, since the later wins, and a pipe.
 		const fed = simple.redirects.filter(({ op, fd }) => op === "<" && !fd).at(-1);
 		const here = simple.stdinExpanded ? undefined : simple.stdin;
 		// Read only once a checked command asks, so no other command's input is opened.
 		const stdin = () =>
-			fed === undefined ? here : simple.stdin === undefined ? from(fed.target, fed.expanded) : undefined;
+			fed === undefined
+				? here
+				: simple.stdin === undefined
+					? from(checkout, fed.target, fed.expanded)
+					: undefined;
 		const input = (file: string) =>
-			STDIN.has(file) ? stdin() : /^\/(dev|proc)\//.test(file) ? undefined : from(file);
+			STDIN.has(file) ? stdin() : /^\/(dev|proc)\//.test(file) ? undefined : from(moved ? null : cwd, file);
 		if (name === "tee") {
 			if (args.some((arg) => !arg.startsWith("-") && scratch(arg))) found.add("tmp");
 		} else if (name === "mkdir") {
