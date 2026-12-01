@@ -2904,14 +2904,20 @@ the store in order:
 
 ```console
 $ quest records install
-installed and started /home/me/.config/systemd/user/quest-records.service
+installed and restarted /home/me/.config/systemd/user/quest-records.service
+$ quest records install
+installed /home/me/.config/systemd/user/quest-records.service, its sender already current
 ```
 
 `quest records install` writes a systemd user service on Linux or a launchd
 agent on macOS running `quest records sender` with the current `PATH`, and
-(re)starts it; rerun it after upgrading `quest`. `quest records uninstall`
-removes it. While no sender runs, stops still queue, and the next stop says so
-once per outage.
+starts it. It restarts a running sender only when the definition or the `quest`
+on `PATH` changed since that sender started, so rerunning it with nothing
+changed leaves the sender running; rerun it after upgrading `quest`. Stopping the
+service normally kills the sender and its `token-max` at once, and otherwise
+SIGKILLs them after 10 seconds. Either way it abandons only the pass, which the
+next sender repeats. `quest records uninstall` removes it. While no sender runs,
+stops still queue, and the next stop says so once per outage.
 
 A session `quest agent start --size` or a `quest review` seat routed is sent
 with its `routing`, as [Headless agents](#headless-agents) describes; any other

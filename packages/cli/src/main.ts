@@ -131,7 +131,7 @@ import { logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
-import { installSender, uninstallSender } from "./service";
+import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
@@ -1914,6 +1914,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action(() => {
 			background();
+			recordSender(process.env, out.entry ?? [process.argv[1] ?? "", process.execPath]);
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
 			const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 			settle(
@@ -2000,6 +2001,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
 			return status === 0;
 		},
+		read: (command: string, args: string[]) => {
+			const { status, error, signal, stdout } = spawnSync(command, args, {
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			if (error) throw error;
+			if (status === null) throw new Error(`${command} ${args.join(" ")} ended by signal ${signal}`);
+			return status === 0 ? stdout : null;
+		},
 		now: () => performance.now(),
 		sleep: (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
 	});
@@ -2008,12 +2018,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Install and start the record sender as a systemd user service or a launchd agent")
 		.description(
 			"Write the record sender's service, a systemd user service on Linux or a launchd agent on macOS running " +
-				"quest records sender with this shell's PATH, and (re)start it, so exactly one sender drains this user's " +
-				"queue. Rerun it after upgrading quest. On Linux, a user service stops at logout unless " +
-				"`loginctl enable-linger` keeps it; the queue holds records meanwhile.",
+				"quest records sender with this shell's PATH, and start it, so exactly one sender drains this user's " +
+				"queue. It restarts a running sender only when the definition or the quest on PATH changed since that " +
+				"sender started, so a rerun with nothing changed leaves it running. Rerun it after upgrading quest. " +
+				"On Linux, a user service stops at logout unless `loginctl enable-linger` keeps it; the queue holds " +
+				"records meanwhile.",
 		)
 		.action(() => {
-			print(`installed and started ${installSender(serviceDeps())}`);
+			const { path, restarted } = installSender(serviceDeps());
+			print(restarted ? `installed and restarted ${path}` : `installed ${path}, its sender already current`);
 		});
 	recordsCommand
 		.command("uninstall")
