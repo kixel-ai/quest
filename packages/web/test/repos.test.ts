@@ -542,6 +542,30 @@ test("a push and a pull request event each change the right row from the webhook
 	expect(github.log.length).toBe(reads);
 });
 
+test("an empty repository indexes without failing, and its ref is asked for again only once a push arrives", async () => {
+	await github.createRepo(REPO, "moq-dev", "example", null);
+	const refs = () => github.log.filter((r) => r.path.endsWith("/git/ref/heads/main"));
+	const error = () =>
+		env.DB.prepare("SELECT error FROM repositories WHERE id = ?").bind(REPO).first<{ error: string | null }>();
+	await installed();
+	expect(refs().map((r) => r.status)).toEqual([409]);
+	expect(await error()).toEqual({ error: null });
+	expect(await reading()).toBe(false);
+
+	// The sweep leaves it alone.
+	await sweep();
+	await settle();
+	expect(refs()).toHaveLength(1);
+
+	// Its first push is indexed.
+	await github.push(REPO, TREE);
+	await deliver("push", { ref: "refs/heads/main", installation, repository });
+	await settle();
+	expect(refs().map((r) => r.status)).toEqual([409, 200]);
+	expect((await quests())["quest/m0/ready.md"]?.state).toBe("ready");
+	expect(await error()).toEqual({ error: null });
+});
+
 test("the sweep corrects what a missed webhook left stale, and costs only 304s when nothing changed", async () => {
 	await installed();
 	github.log.length = 0;
