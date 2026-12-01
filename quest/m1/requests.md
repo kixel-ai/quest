@@ -15,7 +15,7 @@ And ✅ "whatever is running quest-plan should automatically quest-merge after m
 
 - `/quest-complete` needs no request: the inbox and the [complete loop](/quest/m1/complete.md) are that skill, always on. Typing it still works.
 - An interview asks in rounds, so the session resumes on each round's answers under [agent prompts](/quest/m1/prompts.md)' rule, warm when the person is answering and fresh when they come back later.
-- What lets the PR land itself is a fact in the database, that it came from this request and its prompts, plus a diff confined to `quest/`. A request that also changed code lands like any other PR: on a merge card (`src/cards.ts`), or on its own when its class of change allows (`src/risk.ts`).
+- What lets the PR land itself is a fact in the database, that it came from this request and its prompts, plus a diff confined to `quest/`. A request that also changed code lands like any other PR: on a merge card (`src/cards.ts`), or on its own when it is low and its base's low paths cover it (`src/risk.ts`).
 - It is still reviewed first: an agent wrote it, so `/quest-review` runs before it queues.
 - A request's thread shows what the session is doing in one line (its latest checkpoint), since the maintainer typed "what's the status?" into T3 orchestrators 17 times in three days.
 - Reuse the Tailwind design system, multiple-choice prompt cards, and Focus/mobile triage ergonomics of the operator UI (`src/ui/`), keeping code and full agent transcripts hidden unless the user explicitly expands or asks a question.

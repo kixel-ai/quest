@@ -86,8 +86,6 @@ export interface PostedRisk {
 	reason: string;
 	/** The classifier's own tier, lower when a reviewer raised it. */
 	classified: Tier;
-	/** The risk file's `## Automatic` class the classifier found the change in, or null. */
-	class: string | null;
 	classifier: { harness: string; model: string; effort: string; session: string } | null;
 	/**
 	 * The base's risk file the classifier read, as {@link riskFileId} names it: 12 hex characters of its blob, or `none`.
@@ -230,8 +228,9 @@ function postedRound(value: unknown): PostedRound {
 }
 
 function postedRisk(value: unknown): PostedRisk {
-	const { fail, isObject, text, maybe, oneOf, exact } = review;
+	const { fail, isObject, text, oneOf, exact } = review;
 	if (!isObject(value)) return fail("the risk");
+	// A `quest` before the `## Low` list still sends the class its classifier named, which counts for nothing now.
 	exact(value, ["tier", "reason", "classified", "class", "classifier", "riskFile"], "the risk");
 	const named = value.riskFile ?? null;
 	const file =
@@ -254,7 +253,6 @@ function postedRisk(value: unknown): PostedRisk {
 		tier: oneOf(value.tier, TIERS, "the tier"),
 		reason: text(value.reason, "the risk's reason"),
 		classified: oneOf(value.classified, TIERS, "the classified tier"),
-		class: maybe(value.class, "the class"),
 		classifier,
 		riskFile: file,
 	};

@@ -396,6 +396,41 @@ test("an object made before the review views gained their calibration columns ga
 	});
 });
 
+test("an object made before closed PRs recorded plan additions marks those whose paths name no plan as adding none", async () => {
+	const id = await seeded();
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
+	await runInDurableObject(object, (_, state) => {
+		state.storage.sql.exec("ALTER TABLE closed_pulls DROP COLUMN plans_added");
+		const rows: [number, string[] | null][] = [
+			[1, ["docs/a.md"]],
+			// A plans-like name outside the plans directory names no plan.
+			[2, ["questions/b.md", "src/quest/c.ts"]],
+			// A plan on either side of a rename, which only its full read tells apart from a removal.
+			[3, ["quest/m0/d.md", "docs/d.md"]],
+			[4, ["docs/e.md", "quest/m0/e.md"]],
+			// Unread, or cut short by GitHub.
+			[5, null],
+		];
+		for (const [number, paths] of rows)
+			state.storage.sql.exec(
+				`INSERT INTO closed_pulls (repository_id, number, title, url, base, head_ref, head_sha, created_at, closed_at,
+					reviews, queued_ms, reverts, reverted_commits, paths)
+				VALUES (?, ?, 't', 'u', 'main', 'b', 'h', 0, 0, '[]', 0, '[]', '[]', ?)`,
+				id,
+				number,
+				paths && JSON.stringify(paths),
+			);
+		store.open(state.storage);
+		expect(state.storage.sql.exec("SELECT number, plans_added FROM closed_pulls ORDER BY number").toArray()).toEqual([
+			{ number: 1, plans_added: 0 },
+			{ number: 2, plans_added: 0 },
+			{ number: 3, plans_added: null },
+			{ number: 4, plans_added: null },
+			{ number: 5, plans_added: null },
+		]);
+	});
+});
+
 test("a new repository opens its queue after D1 drops the old queue tables", async () => {
 	const id = await seeded();
 	await env.DB.batch(
