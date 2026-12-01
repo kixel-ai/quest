@@ -3715,86 +3715,90 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
-		// With no PR on this base, the one the run was meant for may still be open on another, as on the run's own base
-		// reviewed from elsewhere, or a base it was retargeted to, so it waits for a run there.
-		if (pull === undefined) {
-			const live =
-				deps.open === undefined
-					? unsent.baseRef !== baseRef
-						? unsent.baseRef
-						: null
-					: await deps
-							.open(unsent.pull)
-							.then((base) =>
-								base === null ? null : `${parseBase(root, unsent.baseRef).remote}/${base}`,
-							);
-			if (live !== null)
-				throw new Error(
-					`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${live}, so no reviewer ran; review it again with --base ${live}`,
-				);
-		}
-		// While the branch has an open PR, Kixel Quest's wait holds the run whatever happens to it next, so none is dropped
-		// before it ends, which would spend a round whose post Kixel Quest refuses again. With none open, nothing is
-		// posted, so the run is dropped and the branch reviewed.
-		if (pull !== undefined && unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
-			throw new Error(
-				`the run saved for ${kept.head} is still not stored, so no reviewer ran: Kixel Quest asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
-			);
-		const run = unsent.upload.runs[0]!;
-		const ofRun = (session: Session) =>
-			run.rounds.some((round) => round.session === session.session && round.round === session.last.round);
-		// A contributor's PR body its rounds did not read, edited since, needs a security pass that reads it before any
-		// verdict is published, so the run is dropped, keeping its outcomes, and the branch reviewed again.
-		const body = contributor === null ? null : digest(contributor.body);
-		const sameBody = rest.sessions.filter(ofRun).every((session) => session.given.body === body);
-		if (pull === undefined || !samePull(pull, unsent.pull) || !sameBody) dropped();
+		// --new starts over, so it drops the saved run, keeping its outcomes, where a send that keeps failing would
+		// otherwise hold every review of the branch.
+		if (options.fresh) dropped();
 		else {
-			const sent = await deps.resend(root, baseRef, branch, unsent, contributor?.body);
-			if ("queued" in sent) {
-				// Kixel Quest's wait carries to the next run, which sends nothing before it passes.
-				if (sent.until !== undefined)
-					save(statePath, { ...saved, unsent: { ...saved.unsent, until: sent.until } });
-				throw new Error(
-					`the run saved for ${kept.head} is still not stored, so no reviewer ran: ${sent.queued}`,
-				);
+			// With no PR on this base, the one the run was meant for may still be open on another, as on the run's own base
+			// reviewed from elsewhere, or a base it was retargeted to, so it waits for a run there.
+			if (pull === undefined) {
+				const live =
+					deps.open === undefined
+						? unsent.baseRef !== baseRef
+							? unsent.baseRef
+							: null
+						: await deps
+								.open(unsent.pull)
+								.then((base) =>
+									base === null ? null : `${parseBase(root, unsent.baseRef).remote}/${base}`,
+								);
+				if (live !== null)
+					throw new Error(
+						`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${live}, so no reviewer ran; review it again with --base ${live}`,
+					);
 			}
-			if ("refused" in sent) {
-				dropped();
+			// While the branch has an open PR, Kixel Quest's wait holds the run whatever happens to it next, so none is dropped
+			// before it ends, which would spend a round whose post Kixel Quest refuses again. With none open, nothing is
+			// posted, so the run is dropped and the branch reviewed.
+			if (pull !== undefined && unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
 				throw new Error(
-					`the run saved for ${kept.head} is dropped, keeping its outcomes; review the branch again: ${sent.refused}`,
+					`the run saved for ${kept.head} is still not stored, so no reviewer ran: Kixel Quest asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
 				);
+			const run = unsent.upload.runs[0]!;
+			const ofRun = (session: Session) =>
+				run.rounds.some((round) => round.session === session.session && round.round === session.last.round);
+			// A contributor's PR body its rounds did not read, edited since, needs a security pass that reads it before any
+			// verdict is published, so the run is dropped, keeping its outcomes, and the branch reviewed again.
+			const body = contributor === null ? null : digest(contributor.body);
+			const sameBody = rest.sessions.filter(ofRun).every((session) => session.given.body === body);
+			if (pull === undefined || !samePull(pull, unsent.pull) || !sameBody) dropped();
+			else {
+				const sent = await deps.resend(root, baseRef, branch, unsent, contributor?.body);
+				if ("queued" in sent) {
+					// Kixel Quest's wait carries to the next run, which sends nothing before it passes.
+					if (sent.until !== undefined)
+						save(statePath, { ...saved, unsent: { ...saved.unsent, until: sent.until } });
+					throw new Error(
+						`the run saved for ${kept.head} is still not stored, so no reviewer ran: ${sent.queued}`,
+					);
+				}
+				if ("refused" in sent) {
+					dropped();
+					throw new Error(
+						`the run saved for ${kept.head} is dropped, keeping its outcomes; review the branch again: ${sent.refused}`,
+					);
+				}
+				// Its rounds are posted now, so this run's round settles their findings on the PR.
+				saved = {
+					...rest,
+					sessions: rest.sessions.map((session) =>
+						ofRun(session) ? { ...session, posted: unsent.pull } : session,
+					),
+				};
+				save(statePath, saved);
+				resent = sent;
+				// The same diff needs no new round, unless the author asks for one by responding, starting over, or naming
+				// the size or reviewer.
+				let sameDiff = false;
+				try {
+					sameDiff =
+						kept.head === head &&
+						unsent.baseRef === baseRef &&
+						unsent.mergeBase === git(root, ["merge-base", baseSha, head]);
+				} catch {}
+				if (
+					sameDiff &&
+					options.accept === undefined &&
+					options.responses === undefined &&
+					options.override === undefined &&
+					options.size === undefined &&
+					options.harness === undefined &&
+					options.model === undefined &&
+					options.effort === undefined &&
+					options.exclude === undefined
+				)
+					report = kept;
 			}
-			// Its rounds are posted now, so this run's round settles their findings on the PR.
-			saved = {
-				...rest,
-				sessions: rest.sessions.map((session) =>
-					ofRun(session) ? { ...session, posted: unsent.pull } : session,
-				),
-			};
-			save(statePath, saved);
-			resent = sent;
-			// The same diff needs no new round, unless the author asks for one by responding, starting over, or naming
-			// the size or reviewer.
-			let sameDiff = false;
-			try {
-				sameDiff =
-					kept.head === head &&
-					unsent.baseRef === baseRef &&
-					unsent.mergeBase === git(root, ["merge-base", baseSha, head]);
-			} catch {}
-			if (
-				sameDiff &&
-				options.accept === undefined &&
-				options.responses === undefined &&
-				!options.fresh &&
-				options.override === undefined &&
-				options.size === undefined &&
-				options.harness === undefined &&
-				options.model === undefined &&
-				options.effort === undefined &&
-				options.exclude === undefined
-			)
-				report = kept;
 		}
 	}
 	if (report !== undefined)

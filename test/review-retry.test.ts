@@ -287,6 +287,24 @@ fakes("a saved run waits out a server error", async () => {
 	expect(unsent(s.repo)).toBeDefined();
 });
 
+fakes("--new drops a saved run a server error keeps, keeping its outcomes, and reviews", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429), new Response('{"error":"Storage failed."}', { status: 500 })]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const calls = s.calls().length;
+	const seen = refusing([]);
+	const fresh = await quest("--root", s.repo, "review", "--new");
+	expect(fresh.code, fresh.stderr).toBe(0);
+	expect(fresh.stdout).not.toContain("resent round");
+	expect(s.calls().length).toBeGreaterThan(calls);
+	expect(seen.attempts).toBe(1);
+	expect(writes.posts).toHaveLength(1);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
 fakes("a saved run whose PR closed is dropped when another base is reviewed", async () => {
 	const s = setup();
 	const pulls: FakePull[] = [{ number: 7, body: "" }];

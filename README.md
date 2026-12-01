@@ -2370,7 +2370,7 @@ over a minute. If it still is not stored, the branch keeps the whole run and
 the command prints `record queued: <why>` and exits 1. The next `quest review`
 on the branch sends that run to the PR it was meant for before any classifier
 or reviewer runs, failing with nothing spent while it still cannot. When the
-head, base, and merge base are the saved run's, and no `--responses`, `--new`,
+head, base, and merge base are the saved run's, and no `--responses`,
 `--override`, `--accept`, `--size`, `--harness`, `--model`, `--effort`, or
 `--exclude-model` asks for more, that send is the whole run: it prints
 the saved report with a `resent round <n> of this head, ...` line per round and
@@ -2385,7 +2385,8 @@ has no open PR on its base fails, naming the `--base` the saved run's PR is
 open on, while it is still open on another. A status GitHub refused or
 skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops
 the saved run, keeping its outcomes, and so does a refusal other than a
-temporary one, a server error, or a 401. Before each send, a run or saved run
+temporary one, a server error, or a 401; `--new` drops it too, before any
+send. Before each send, a run or saved run
 that set a failing status checks it is still the newest `quest review` status
 of its diff (matched by its target URL) and never overturns a newer one: one
 found before a send fails it unsent, keeping its outcomes. A passing run sets
