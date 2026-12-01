@@ -1,3 +1,5 @@
+import * as coverage from "./coverage";
+
 // A repository's own database: the SQLite of its `Repository` Durable Object, which holds its index rather than D1, so
 // one repository's load never reaches the rest of the site. Its statements read as D1's do, and keep each table's
 // `repository_id`, so a row read from it names its repository wherever its rows are merged with another's.
@@ -11,6 +13,8 @@ export interface Query {
 	params: Value[];
 	/** An exact indexed quest document read. Its SQL is an empty result on an older object. */
 	questDocument?: { commit: string; path: string };
+	/** A read of the index's coverage spans (src/coverage.ts). Its SQL is an empty result on an older object. */
+	coverage?: true;
 }
 
 /** What a statement returned: its rows, and how many it changed. */
@@ -354,6 +358,15 @@ CREATE TABLE IF NOT EXISTS quest_history (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS quest_history_current ON quest_history (repository_id, path) WHERE gone_at IS NULL;
 CREATE INDEX IF NOT EXISTS quest_history_path ON quest_history (repository_id, path, seen_at);
+-- The landing of each PR whose \`## Caused by\` lines the index appended to the posts log: its merge commit, or the
+-- queue's commit of the head it landed while GitHub left it unmerged. A later read of that landing appends nothing,
+-- while a landing after a reopen does, whatever the closed row from before the reopen says.
+CREATE TABLE IF NOT EXISTS indexed_fixes (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	landing TEXT NOT NULL,
+	PRIMARY KEY (repository_id, number)
+);
 `;
 
 /** The measurements rebuilt from the repository's log. */
@@ -712,6 +725,7 @@ CREATE TABLE IF NOT EXISTS breakages (
 	culprit_record TEXT,
 	-- When it was found, epoch ms.
 	at INTEGER NOT NULL,
+	-- Who sent it: a person's GitHub ID, or 0 for the index's own reading of the fix's description.
 	sender INTEGER NOT NULL,
 	received_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, key)
@@ -951,6 +965,8 @@ CREATE TABLE IF NOT EXISTS run_unread (
 	conclusion TEXT,
 	updated_at TEXT NOT NULL,
 	event TEXT,
+	-- When the attempt started, as GitHub last reported it; null where it did not say.
+	started_at TEXT,
 	-- A maintainer cleared it: it holds nothing and is not listed, but is kept so the daily pass leaves it be.
 	cleared INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (run_id, attempt)
@@ -972,6 +988,14 @@ const ADDED: [table: (typeof RECORD_TABLES)[number] | "pulls", name: string, typ
 	["review_rounds", "notes", "TEXT"],
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
+	// What a fix's `## Caused by` line says past its finder: the reviewer a `reviewer` finder names, how far the
+	// regression reached, and the closed fix it redoes.
+	["breakages", "reviewer", "TEXT"],
+	["breakages", "severity", "TEXT"],
+	["breakages", "replaces", "INTEGER"],
+	// Why the queue would refuse its description's `## Caused by` lines now, empty when it would not, and null for a row
+	// not read since the column was added.
+	["pulls", "caused_by", "TEXT"],
 	// A run's check suite, which an Actions suite's read looks up to tell a known push run from a nightly's rerun.
 	["runs", "check_suite_id", "INTEGER"],
 ];
@@ -1057,6 +1081,7 @@ export function open(storage: DurableObjectStorage): boolean {
 	storage.sql.exec(MOVED);
 	storage.sql.exec(METRICS);
 	storage.sql.exec(RECORDS);
+	storage.sql.exec(coverage.SCHEMA);
 	keySurfaced(storage);
 	for (const [table, name, type] of ADDED)
 		if (storage.sql.exec("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, name).toArray().length === 0)
@@ -1072,6 +1097,10 @@ export function open(storage: DurableObjectStorage): boolean {
 		if (!have.has(column)) storage.sql.exec(`ALTER TABLE run_reads ADD COLUMN ${column} ${type}`);
 	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'event'").toArray().length === 0)
 		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN event TEXT");
+	if (
+		storage.sql.exec("SELECT 1 FROM pragma_table_info('run_unread') WHERE name = 'started_at'").toArray().length === 0
+	)
+		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN started_at TEXT");
 	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
 	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }
@@ -1228,6 +1257,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	const kept = new Set<string>([
 		...TABLES,
 		"card_merges",
+		"indexed_fixes",
 		"index_moved",
 		...QUEUE_TABLES,
 		// A Worker still serving during rollout uses the marker to skip its D1 copy.

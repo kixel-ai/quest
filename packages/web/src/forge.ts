@@ -787,9 +787,16 @@ export interface Seen {
 	status: string | null;
 	conclusion: string | null;
 	updated: string;
+	/** When the attempt started, which a period missing it is judged by; absent where GitHub did not say. */
+	started?: string | null;
 }
 
-const seenOf = (run: RestRun): Seen => ({ status: run.status, conclusion: run.conclusion, updated: run.updated_at });
+const seenOf = (run: RestRun): Seen => ({
+	status: run.status,
+	conclusion: run.conclusion,
+	updated: run.updated_at,
+	started: run.run_started_at,
+});
 
 /** What `run` says of its attempt `attempt`: its branch and workflow, and its state only when it is the latest. */
 const knownOf = (repo: Target, run: RestRun, attempt: number): Known => ({
