@@ -135,7 +135,8 @@ export type Read = { status: 200; body: ReadableStream; size: number } | { statu
 
 /**
  * The transcript of a session, for its sender or, under the agreement and repository it was uploaded with, an owner of
- * the account that holds that repository, as GitHub's memberships say within the last minute. An owner's read is logged
+ * the account that holds that repository, as GitHub's memberships say within the last minute (of the accounts they
+ * own in, or every account for anyone who owns none). An owner's read is logged
  * before it is served. Anyone else, and a session with no transcript, is told the same: there is none they may read.
  */
 export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
@@ -152,9 +153,24 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 			.first<{ sender: number; repository_id: number; agreed: number | null }>();
 	const row = await record();
 	if (row?.sender !== reader) {
-		// Every account is read whether or not the session exists, so a partial outage answers both the same and the
-		// answer does not tell which sessions do.
-		if (!(await reread(env, reader, now - READ_AGE, now))) throw new Unknown();
+		// What is read again comes from the reader, never the row, so a partial outage answers a session that exists and
+		// one that does not alike. A maintainer waits only on the accounts they maintain in, an outage elsewhere holding
+		// them up no more than it does a transcript they could not read anyway; anyone else waits on every account.
+		const { results: maintained } = await env.DB.prepare(
+			`SELECT min(r.id) AS id FROM repositories r WHERE ${holds(Access.maintain)} GROUP BY r.installation_id`,
+		)
+			.bind(reader)
+			.all<{ id: number }>();
+		if (
+			!(await reread(
+				env,
+				reader,
+				now - READ_AGE,
+				now,
+				maintained.map(({ id }) => id),
+			))
+		)
+			throw new Unknown();
 		// Only a sender who still agrees shares with maintainers, so what a failed turning off left is theirs alone.
 		const id = row?.agreed != null ? row.repository_id : null;
 		const maintains = await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)

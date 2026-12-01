@@ -502,8 +502,15 @@ test("a transcript asked for during one account's outage is answered alike wheth
 	// The session sits in the healthy organization, which would settle it alone, yet each is as unknown as the other.
 	await expect(asks("real")).rejects.toBeInstanceOf(auth.Unknown);
 	await expect(asks("missing")).rejects.toBeInstanceOf(auth.Unknown);
-	github.memberships.delete("kixel-ai/member");
+	// An owner of the healthy account is not held up by the other's outage, and is answered alike too.
+	github.memberships.set("kixel-ai/owner", "down");
 	vi.setSystemTime(NOW + 4 * 60_000);
+	const owns = (session: string) =>
+		transcripts.read(env, { authorization: `Bearer ${token("owner")}`, harness: "claude", session }, Date.now());
+	expect(await owns("real")).toMatchObject({ status: 404 });
+	expect(await owns("missing")).toMatchObject({ status: 404 });
+	github.memberships.delete("kixel-ai/member");
+	vi.setSystemTime(NOW + 6 * 60_000);
 	expect(await asks("real")).toMatchObject({ status: 404 });
 	expect(await asks("missing")).toMatchObject({ status: 404 });
 });
