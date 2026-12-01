@@ -43,10 +43,12 @@ export { type ClosedPull, handBackProblems, handBackWaits, handedBack, landed, w
 export { REVIEW_MARK, reviewSection } from "./review";
 export {
 	ALWAYS_HIGH,
-	type Class,
-	classesFor,
-	DEFAULT_CLASSES,
+	BUILT_IN_LOW,
 	type HighPath,
+	type LowPath,
+	lowCovering,
+	lowPaths,
+	NEVER_LOW,
 	PATHS,
 	RISK_FILE,
 	type MalformedRisk,
@@ -57,7 +59,6 @@ export {
 	heldHigh,
 	highHits,
 	matches,
-	offeredClasses,
 	PLANS,
 	parseRiskFile,
 	patternError,

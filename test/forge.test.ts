@@ -773,15 +773,13 @@ describe("wire", () => {
 		expect(parseForgeAnswer("status", { ...older, value: { ...older.value, risk: malformed } }).value.risk).toEqual(
 			malformed,
 		);
-		// An attested record reads as sent, and a risk without a class, as servers older than #802 sent, is in none.
+		// An attested record reads as sent, but for the class a server before the `## Low` list sent, which counts for
+		// nothing.
 		const attested = { ...older.value, reviewRecord: { ...older.value.reviewRecord, localReview: true } };
-		expect(parseForgeAnswer("status", { ...older, value: attested }).value).toMatchObject({
-			reviewRecord: attested.reviewRecord,
-			risk: older.value.risk,
-		});
 		const { class: _, ...unclassed } = older.value.risk;
-		const risk = parseForgeAnswer("status", { ...older, value: { ...attested, risk: unclassed } }).value.risk;
-		expect(risk).toEqual({ ...unclassed, class: null });
+		const read = parseForgeAnswer("status", { ...older, value: attested }).value;
+		expect(read).toMatchObject({ reviewRecord: attested.reviewRecord, risk: unclassed });
+		expect(read.risk).not.toHaveProperty("class");
 		// A field that has no default is still required.
 		const { head: __, ...headless } = attested.reviewRecord;
 		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, reviewRecord: headless } })).toThrow(

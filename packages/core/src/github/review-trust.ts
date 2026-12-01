@@ -27,12 +27,10 @@ export const REVIEW_CONTEXT = "quest review";
 export type Outcome = "passed" | "passed with no local reviewer" | "findings accepted" | "findings open";
 
 /**
- * The status description `quest review` sets: the head's risk, class, and the base's risk file they were set against,
- * and its outcome.
+ * The status description `quest review` sets: the head's risk, the base's risk file it was set against, and its outcome.
  */
-export function attestation(risk: Pick<RecordedRisk, "tier" | "class" | "riskFile">, outcome: Outcome): string {
-	const kind = risk.class === null ? "" : `, class ${risk.class}`;
-	return `Risk ${risk.tier}${kind}, risk file ${risk.riskFile}: ${outcome}`;
+export function attestation(risk: Pick<RecordedRisk, "tier" | "riskFile">, outcome: Outcome): string {
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}`;
 }
 
 /**
@@ -44,7 +42,8 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 }
 
 const ATTESTED =
-	/^Risk (low|medium|high)(?:, class ([a-z0-9-]+))?(?:, risk file ([0-9a-f]{12}|none))?: (passed|passed with no local reviewer|findings accepted|findings open)$/;
+	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
+	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (passed|passed with no local reviewer|findings accepted|findings open)$/;
 
 /** Repository permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
@@ -329,7 +328,6 @@ async function pathHigh(
 /** What a `quest review` status attests: the head's risk, and the run's outcome. */
 export interface Attested {
 	tier: Tier;
-	class: string | null;
 	riskFile: string;
 	outcome: Outcome;
 }
@@ -402,14 +400,13 @@ async function boundStatus(
 		if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`))
 			return `the ${REVIEW_CONTEXT} status on ${sha} attests another diff than ${pr.base}'s, from ${from}: ${String(targetUrl)}`;
 	}
-	// The tier, class, and risk file gate a standing pick. A status that names no risk file came before it was
+	// The tier and risk file gate a standing pick. A status that names no risk file came before it was
 	// attested, and names none, as a record without the line does.
 	const attested = ATTESTED.exec(typeof description === "string" ? description : "");
 	if (attested === null) return `the ${REVIEW_CONTEXT} status on ${sha} names no risk: ${String(description)}`;
 	return {
 		tier: attested[1] as Tier,
-		class: attested[2] ?? null,
-		riskFile: attested[3] ?? riskFileId(null),
-		outcome: attested[4] as Outcome,
+		riskFile: attested[2] ?? riskFileId(null),
+		outcome: attested[3] as Outcome,
 	};
 }

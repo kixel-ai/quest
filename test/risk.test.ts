@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 
 import {
 	ALWAYS_HIGH,
-	classesFor,
+	BUILT_IN_LOW,
 	codeSpan,
+	lowCovering,
+	lowPaths,
 	matches,
 	parseRiskFile,
 	patternError,
@@ -102,13 +104,15 @@ test("a risk file's ## High list is each backticked pattern and its reason; the 
 			{ pattern: "src/billing/", reason: "charges customers, and refunds are manual" },
 			{ pattern: "**/*.proto", reason: "peers on older releases read the wire format" },
 		],
-		classes: [],
+		low: [],
 		problems: [],
+		retired: [],
 	});
 	expect(parseRiskFile("# Risk\n\nNothing is always high here.\n")).toEqual({
 		high: [],
-		classes: [],
+		low: [],
 		problems: [],
+		retired: [],
 	});
 
 	const broken = parseRiskFile(
@@ -154,7 +158,6 @@ test("the review record's risk reads back, and a record without one names none",
 		by: "model",
 		session: "thread-9",
 		head,
-		class: null,
 		overridden: null,
 		riskFile: "none",
 	});
@@ -186,102 +189,94 @@ test("the review record's risk reads back, and a record without one names none",
 	});
 });
 
-test("a risk file's ## Automatic list names each class, its scope, and its rule", () => {
+test("a risk file's ## Low list is each backticked pattern and why a low change there needs no pick", () => {
 	const text = [
 		"# Risk",
 		"",
-		"## Automatic",
+		"## Low",
 		"",
-		"Each class below lands without a pick once low.",
+		"A low change to these lands without a pick.",
 		"",
-		"- `test` - only tests and their fixtures",
-		"- `internal-docs` (`docs/**`, `**/*.md`,",
-		"  `notes(old)/`) - documentation no user reads,",
-		"  such as plans (under `quest/`)",
-		"- `refactor`",
-		"  (`src/**`) - code that behaves the same",
-		"- `ticked` (``a`b``, `c/`) - (`f()` still returns the same) prose",
-		"- `wrapped` ( `a/**`,",
-		"  `b/**`",
-		"  ) -",
-		"  a scope and rule wrapped anywhere",
+		"- `docs/**` - documentation no other repository reads",
+		"- `**/*.test.ts` - tests,",
+		"  which run before anything ships",
+		"",
+		"## High",
+		"",
+		"- `src/billing/` - charges customers",
 	].join("\n");
 	expect(parseRiskFile(text)).toEqual({
-		high: [],
-		classes: [
-			{ name: "test", scope: null, rule: "only tests and their fixtures" },
-			{
-				name: "internal-docs",
-				scope: ["docs/**", "**/*.md", "notes(old)/"],
-				rule: "documentation no user reads, such as plans (under `quest/`)",
-			},
-			{ name: "refactor", scope: ["src/**"], rule: "code that behaves the same" },
-			// Any backtick run delimits a pattern, and a rule may open with parenthesized prose.
-			{ name: "ticked", scope: ["a`b", "c/"], rule: "(`f()` still returns the same) prose" },
-			{ name: "wrapped", scope: ["a/**", "b/**"], rule: "a scope and rule wrapped anywhere" },
+		high: [{ pattern: "src/billing/", reason: "charges customers" }],
+		low: [
+			{ pattern: "docs/**", reason: "documentation no other repository reads" },
+			{ pattern: "**/*.test.ts", reason: "tests, which run before anything ships" },
 		],
 		problems: [],
+		retired: [],
 	});
-
-	const broken = parseRiskFile(
-		[
-			"## Automatic",
-			"",
-			"- `Tests` - capitalized",
-			"- tests - not backticked",
-			"- `docs` - one",
-			"- `docs` - twice",
-			"- `empty` () - no patterns",
-			"- `bare` (docs/**) - unbackticked",
-			"- `spaced` (`a/**` `b/**`) - no comma",
-			"- `rooted` (`docs/**`, `/src`) - a pattern patternError refuses",
-			"- `between` (`docs/**`) and more - text after the scope",
-			"- `dashless`: a colon",
-			"- `late` - (`quest/**`) a scope after the dash",
-			"- `later` - (``docs/**``): a scope after the dash, then punctuation",
-			"- `invalid` - (`/docs/**`) a misplaced scope whose pattern is no pattern",
-			"- `entity` (`docs/**`&#41; or (`notes/**`) - an entity is no delimiter",
-		].join("\n"),
-	);
-	expect(broken.classes).toEqual([
-		{ name: "docs", scope: null, rule: "one" },
-		{ name: "docs", scope: null, rule: "twice" },
-	]);
+	const broken = parseRiskFile(["## Low", "", "- `/docs` - rooted", "- docs/ - not backticked"].join("\n"));
+	expect(broken.low).toEqual([]);
 	expect(broken.problems).toEqual([
-		"RISK.md:3: `Tests` is no class name: use lowercase words joined by hyphens",
-		"RISK.md:4: an `## Automatic` item is a backticked class name, optionally a scope of backticked path patterns in parentheses, ` - `, and the rule over the diff",
-		"RISK.md:7: `empty`'s scope is empty: list its patterns, or drop the parentheses",
-		"RISK.md:8: `bare`'s scope is not backticked path patterns joined by `, `",
-		"RISK.md:9: `spaced`'s scope is not backticked path patterns joined by `, `",
-		"RISK.md:10: `/src` in `rooted`'s scope is no pattern: it starts with /, but a pattern is a path from the repository root",
-		"RISK.md:11: `between`'s scope must be followed by ` - ` and the rule, with nothing between",
-		"RISK.md:12: `dashless` must be followed by its optional scope in parentheses, ` - `, and the rule over the diff",
-		"RISK.md:13: `late`'s scope goes before ` - `, not at the start of its rule",
-		"RISK.md:14: `later`'s scope goes before ` - `, not at the start of its rule",
-		"RISK.md:15: `invalid`'s scope goes before ` - `, not at the start of its rule",
-		"RISK.md:16: `entity`'s scope is not backticked path patterns joined by `, `",
-		"RISK.md lists the class `docs` twice",
+		"RISK.md:3: `/docs` is no pattern: it starts with /, but a pattern is a path from the repository root",
+		"RISK.md:4: a `## Low` item is a backticked pattern, ` - `, and why a low change there needs no pick",
 	]);
+	// The retired classes grant nothing and are kept apart from the problems, so a base still listing them reads.
+	const retired = parseRiskFile(
+		["## Automatic", "", "- `test` (`test/**`) - only tests", "- not a class"].join("\n"),
+	);
+	expect(retired).toEqual({
+		high: [],
+		low: [],
+		problems: [],
+		retired: ["RISK.md's ## Automatic classes are retired: list the paths a low change may touch under ## Low"],
+	});
 });
 
-test("a change may fall only in the classes whose scope holds every path it changes", () => {
-	const any = { name: "any", scope: null, rule: "anything" };
-	const docs = { name: "docs", scope: ["docs/**", "**/*.md"], rule: "only documentation" };
-	const code = { name: "code", scope: ["src/"], rule: "only code" };
-	const classes = [any, docs, code];
-	expect(classesFor(classes, ["docs/guide.txt", "src/README.md"])).toEqual([any, docs]);
-	expect(classesFor(classes, ["src/a/b.ts"])).toEqual([any, code]);
-	// One path outside a scope rules its class out, however many fit.
-	expect(classesFor(classes, ["docs/guide.txt", "src/main.ts"])).toEqual([any]);
-	// A scope names whole paths: a file pattern never covers a directory that fits it, and `src/` covers what it holds.
-	expect(classesFor(classes, ["tools.md/build.sh"])).toEqual([any]);
-	expect(classesFor([{ ...code, scope: ["src"] }], ["src/main.ts"])).toEqual([]);
-	// A directory pattern holds only what lies strictly under a directory it names, never a file that fits it.
-	const scratch = { name: "scratch", scope: ["*/**"], rule: "anything in a directory" };
-	expect(classesFor([scratch], ["package.json"])).toEqual([]);
-	expect(classesFor([scratch], ["notes/a.txt"])).toEqual([scratch]);
-	// A change that touches no path falls in no class, not even an unscoped one.
-	expect(classesFor(classes, [])).toEqual([]);
+test("a change is low-covered only when a low path names every path it changes, none held high or never low", () => {
+	const file = parseRiskFile(
+		[
+			"## Low",
+			"",
+			"- `docs/` - documentation",
+			"- `docs/reference/` - generated reference",
+			"- `**/*.md` - prose",
+			"- `src/` - code",
+			"- `*/**` - anything in a directory",
+			"",
+			"## High",
+			"",
+			"- `src/billing/` - charges customers",
+		].join("\n"),
+	);
+	const low = lowPaths(file);
+	const covering = (paths: string[]) =>
+		lowCovering(low, [...ALWAYS_HIGH, ...file.high], paths)?.map((each) => each.pattern) ?? null;
+	// The built-in plans path comes first, in every repository.
+	expect(low[0]).toEqual(BUILT_IN_LOW[0]);
+	expect(lowPaths(null)).toEqual([...BUILT_IN_LOW]);
+	expect(covering(["quest/m0/done.md"])).toEqual(["quest/", "**/*.md", "*/**"]);
+	// Each pattern naming a path covers, so narrowing one leaves the others standing.
+	expect(covering(["docs/reference/api.md", "src/a.ts"])).toEqual([
+		"docs/",
+		"docs/reference/",
+		"**/*.md",
+		"src/",
+		"*/**",
+	]);
+	// A file pattern never covers a directory whose name fits it, nor a directory pattern a file whose name does.
+	expect(covering(["notes.md/run.ts"])).toEqual(["*/**"]);
+	expect(covering(["README.md"])).toEqual(["**/*.md"]);
+	expect(covering(["package.json"])).toBeNull();
+	// One path no pattern names, a path held high, the risk file, or anything under .github/ is never covered.
+	expect(covering(["docs/a.md", "package.json"])).toBeNull();
+	expect(covering(["src/billing/charge.ts"])).toBeNull();
+	expect(covering(["RISK.md"])).toBeNull();
+	expect(covering([".github/CODEOWNERS"])).toBeNull();
+	expect(covering([".github/dependabot.yml"])).toBeNull();
+	// Nor is a change that touches no path.
+	expect(covering([])).toBeNull();
+	// A directory named without a trailing / or /** names the path itself only.
+	expect(lowCovering([{ pattern: "src", reason: "code" }], [], ["src/main.ts"])).toBeNull();
 });
 
 test("a code span renders its text whole, whatever backticks or edge spaces it holds", () => {
@@ -293,7 +288,7 @@ test("a code span renders its text whole, whatever backticks or edge spaces it h
 	}
 });
 
-test("the review record's class, override, and risk file read back", () => {
+test("the review record's override and risk file read back", () => {
 	const record = (lines: string[]) =>
 		["## Review", "", `- Head: ${"a".repeat(40)}`, "- Risk: low, `the maintainer says so`", ...lines].join("\n");
 	expect(
@@ -301,18 +296,16 @@ test("the review record's class, override, and risk file read back", () => {
 			record([
 				"- Overridden: from medium by the maintainer",
 				"- Classified: low by default",
-				"- Class: `tests`",
 				"- Risk file: 0123456789ab",
 			]),
 		),
-	).toMatchObject({ tier: "low", class: "tests", overridden: "medium", riskFile: "0123456789ab" });
+	).toMatchObject({ tier: "low", overridden: "medium", riskFile: "0123456789ab" });
 	expect(recordedRisk(record(["- Classified: low by default", "- Risk file: none"]))).toMatchObject({
 		riskFile: "none",
 	});
 	// A record from before the line names no risk file, which counts as the base having none.
 	expect(recordedRisk(record(["- Classified: low by default"]))).toMatchObject({ riskFile: "none" });
-	const malformed = { malformed: "the ## Review record's class, override, or risk file is malformed" };
-	expect(recordedRisk(record(["- Classified: low by default", "- Class: tests"]))).toEqual(malformed);
+	const malformed = { malformed: "the ## Review record's override or risk file is malformed" };
 	expect(recordedRisk(record(["- Classified: low by default", "- Overridden: by someone"]))).toEqual(malformed);
 	// Like any risk line, one left alone makes a record whose risk is malformed, not absent.
 	expect(recordedRisk(["## Review", "", "- Risk file: none"].join("\n"))).toEqual({
