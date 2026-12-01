@@ -136,6 +136,8 @@ import { logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
 import { SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
+import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
+import { saveRouting } from "./routing";
 import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -1896,6 +1898,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
+	routeCommand(recordsCommand.command("route"))
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.action((options: RouteOptions & { claudeSession?: string }) => {
+			if (options.harness === "codex")
+				throw new UsageError(
+					"run the routing command in a standalone Bash call with Quest's trusted Codex hook",
+				);
+			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
+			if (!options.claudeSession)
+				throw new UsageError("run the routing command as a standalone Bash call with the Quest hook installed");
+			saveRouting(process.env, "claude", options.claudeSession, routeOptions(options));
+		});
 	recordsCommand
 		.command("sender")
 		.summary("Run the user's record sender until stopped, as its service does")
@@ -1914,7 +1928,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record of a session quest agent start --size or quest review routed carries that routing. Once an hour " +
+				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Once an hour " +
 				'has passed since its last answered heartbeat, it posts one to /heartbeats, {"ended": [...]}, naming ' +
 				"each session whose stop it queued for a repository Kixel Quest serves since then, sent or not, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
@@ -2965,8 +2979,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
 				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
-				`user asked for passes with the \`${USER_ASKED}\` prefix. Around each shell call it lets through, ` +
-				"PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
+				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
+				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
+				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
+				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +

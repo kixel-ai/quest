@@ -1,6 +1,5 @@
-// What `quest` keeps of each session on this host for the record sender: one file per session of each kind. Its routing
-// is written by `quest agent start` once the session's ID is known and by `quest review` as it queues a seat; where it
-// started, by the session-start and subagent-start hooks.
+// Quest keeps separate files for each session's routing and where it started. The delegated session itself,
+// `quest agent start`, or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -13,12 +12,13 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { type Routing, parseRouting } from "@kixel-ai/quest-core/core";
+import { InputError, type Routing, parseRouting } from "@kixel-ai/quest-core/core";
+import { logDirectory } from "./waits";
+import { writeObject } from "./user-config";
 
-/** How long a session's state is kept: longer than any record waits for its PR to open and be resent. */
+/** How long a session's routing is kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;
 
 /**
@@ -42,39 +42,19 @@ const SWEEP = 24 * 3_600_000;
 
 type Kind = "routing" | "started";
 
-const directory = (env: NodeJS.ProcessEnv, kind: Kind) =>
-	join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "quest", kind);
-
 const path = (env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string) =>
 	join(
-		directory(env, kind),
+		logDirectory(kind, env),
 		`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`,
 	);
 
-/** Write `value` as the session's state of `kind`, and drop every session's older than {@link ROUTING_AGE}. */
-function save(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string, value: unknown, now: number) {
-	const dir = directory(env, kind);
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	for (const name of readdirSync(dir)) {
-		const each = join(dir, name);
-		try {
-			if (now - statSync(each).mtimeMs > ROUTING_AGE) rmSync(each, { force: true });
-		} catch {
-			// Removed meanwhile by another writer's sweep.
-		}
-	}
-	const file = path(env, kind, harness, session);
-	writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
-	renameSync(`${file}.new`, file);
-}
-
-/** The session's state of `kind` as parsed JSON, or null when none is kept. */
+/** The session's state of `kind` as parsed JSON, or undefined when none is kept. */
 function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string): unknown {
 	let text: string;
 	try {
 		text = readFileSync(path(env, kind, harness, session), "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	}
 	return JSON.parse(text);
@@ -89,14 +69,28 @@ export function saveRouting(
 	now = Date.now(),
 ): void {
 	// Checked here, so a routing the sender would refuse fails the command that made it, not a later upload.
-	parseRouting(routing);
-	save(env, "routing", harness, session, routing, now);
+	try {
+		parseRouting(routing);
+	} catch (error) {
+		throw new InputError((error as Error).message);
+	}
+	const dir = logDirectory("routing", env);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	for (const name of readdirSync(dir)) {
+		const each = join(dir, name);
+		try {
+			if (now - statSync(each).mtimeMs > ROUTING_AGE) rmSync(each, { force: true });
+		} catch {
+			// Removed meanwhile by another writer's sweep.
+		}
+	}
+	writeObject(path(env, "routing", harness, session), routing);
 }
 
 /** The routing kept for the session, or null when `quest` kept none, as for a session a person opened. */
 export function readRouting(env: NodeJS.ProcessEnv, harness: string, session: string): Routing | null {
 	const value = read(env, "routing", harness, session);
-	return value === null ? null : parseRouting(value);
+	return value === undefined ? null : parseRouting(value);
 }
 
 /**
@@ -112,7 +106,7 @@ export function saveStarted(
 ): void {
 	const value = parseStarted(started);
 	if (value === null) throw new Error(`malformed session start: ${JSON.stringify(started)}`);
-	const dir = directory(env, "started");
+	const dir = logDirectory("started", env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const marker = join(dir, ".swept");
 	let swept = 0;

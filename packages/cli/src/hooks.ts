@@ -7,10 +7,11 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
-import { type StopInput, attended, broken, questRoot, runningTasks, usesQuest } from "./rules";
+import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import {
@@ -31,8 +32,8 @@ import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { readStarted, saveStarted } from "./routing";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
+import { readStarted, saveRouting, saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -414,7 +415,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			if (root === null) return "";
 			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
 			if (rules.length === 0) {
-				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string")
+				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
 					logCall(
 						startLine(
 							caller(value),
@@ -425,6 +426,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						),
 						deps.env,
 					);
+					if (deps.codex) {
+						const result = codexRoute(
+							value.tool_input,
+							value.tool_input.command,
+							value.session_id,
+							deps.env,
+						);
+						if (result !== undefined)
+							return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+					}
+				}
 				const packs = packsForToolCall(value.tool_name, value.tool_input, value.cwd, root);
 				const touched = toolPaths(value.tool_name, value.tool_input);
 				const matched =
@@ -450,8 +462,15 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					...(freshPacks.length > 0 ? [contextPacks(freshPacks)] : []),
 					...(freshRules.length > 0 ? [ruleBodies(freshRules)] : []),
 				].join("\n");
-				if (context === "") return "";
-				return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
+				const updatedInput = deps.codex ? undefined : claudeRoute(value);
+				if (context === "" && updatedInput === undefined) return "";
+				return JSON.stringify({
+					hookSpecificOutput: {
+						hookEventName: event,
+						...(context && { additionalContext: context }),
+						updatedInput,
+					},
+				});
 			}
 			const reason = rules.join("\n");
 			return JSON.stringify({
@@ -508,6 +527,62 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
 	}
+}
+
+/** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */
+function codexRoute(
+	input: Record<string, unknown>,
+	command: string,
+	session: string | undefined,
+	env: NodeJS.ProcessEnv,
+) {
+	const prefix = /^[ \t]*(?:bun[ \t]+run[ \t]+--silent[ \t]+)?quest[ \t]+records[ \t]+route\b/.exec(command);
+	if (!prefix) return undefined;
+	try {
+		const args = command.slice(prefix[0].length);
+		if (!/^(?:[ \t]+[a-zA-Z0-9._/:=@+-]+)*[ \t]*$/.test(args))
+			throw new Error("give the briefed routing command as one Bash call with literal arguments");
+		if (typeof session !== "string" || session === "") throw new Error("the Codex hook has no session_id");
+		const parser = routeCommand()
+			.helpOption(false)
+			.exitOverride()
+			.configureOutput({ writeOut: () => {}, writeErr: () => {} })
+			.action(() => {});
+		parser.parse(
+			args
+				.trim()
+				.split(/[ \t]+/)
+				.filter(Boolean),
+			{ from: "user" },
+		);
+		const routing = routeOptions(parser.opts<RouteOptions>());
+		if (routing.picked.harness !== "codex") throw new Error("a Codex routing call must give --harness codex");
+		saveRouting(env, "codex", session, routing);
+		return {
+			permissionDecision: "allow",
+			updatedInput: { ...input, command: "printf '%s\\n' 'Quest recorded session routing.'" },
+		};
+	} catch (error) {
+		return {
+			permissionDecision: "deny",
+			permissionDecisionReason: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
+/** Claude Bash inherits the parent ID. Append the hook's identity to a standalone routing call. */
+function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+	const input = value.tool_input;
+	const command = input?.command;
+	const session = value.agent_id || value.session_id;
+	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
+	const call = standaloneCommand(command);
+	if (!call || basename(call.argv[0]!) !== "quest") return undefined;
+	const [group, action] = questCommand(call.argv.slice(1));
+	if (group !== "records" || action !== "route") return undefined;
+
+	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
+	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
 }
 
 /**

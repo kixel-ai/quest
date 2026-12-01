@@ -2960,9 +2960,9 @@ SIGKILLs them after 10 seconds. Either way it abandons only the pass, which the
 next sender repeats. `quest records uninstall` removes it. While no sender runs,
 stops still queue, and the next stop says so once per outage.
 
-A session `quest agent start --size` or a `quest review` seat routed is sent
-with its `routing`, as [Headless agents](#headless-agents) describes; any other
-session's is `null`. Once an hour has passed since its last answered heartbeat,
+A session whose routing was saved by `quest records route`,
+`quest agent start --size`, or `quest review` is sent with its `routing`.
+Other sessions carry `null`. Once an hour has passed since its last answered heartbeat,
 the sender posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, naming each
 session whose stop it queued for a repository Kixel Quest serves since then,
 whether or not its record has reached the store yet, so a host that stopped
@@ -3096,6 +3096,28 @@ Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
 can set the entry's provider, model, and effort, else as native subagents on
 the same harness, else through `quest agent`.
+
+For each new delegated or native start, iterate, or review session, the
+coordinator puts a filled-in command like this first in the brief. The child
+runs it as a standalone command before working:
+
+```sh
+quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh --passed claude/claude-opus-5-5/high=logged-out
+```
+
+The command records routing for the child session identified by the harness.
+Both harnesses need `quest setup` and a Quest with `records route` on the
+harness's hook `PATH`. A dev shell can put an older pin first. Launch the
+harness with the routing-capable Quest first on its `PATH` (see
+[Claude Code checkouts](#claude-code-checkouts)).
+
+Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
+the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
+with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
+In Claude Code, Quest's hook supplies the child ID to the command. Brief a
+routing-capable invocation such as `bun run --silent quest` in the trusted
+Quest checkout or the path to a current installed Quest. Repeat `--passed`
+in rank order. When a writer runs an A/B arm, give both `--arm` and `--cohort`.
 
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own
@@ -3336,8 +3358,15 @@ pick up new events; `--no-worktrees` or `--remove` takes them out.
 
 Only one hook can manage Claude's worktrees, so remove any other
 `WorktreeCreate` or `WorktreeRemove` hook first. `quest` must be on the `PATH`
-Claude Code runs hooks with: start Claude with `nix develop --command claude`
-in a repository whose dev shell provides it, or install it on that `PATH`.
+Claude Code runs hooks with. Start Claude with `nix develop --command claude`
+if the dev shell provides the Quest version its hooks need. When an older pin
+comes first, prepend the directory with the current Quest after entering the
+dev shell. For example, if the current Quest is in `~/.local/bin`:
+
+```sh
+nix develop --command bash -c 'export PATH="$HOME/.local/bin:$PATH"; exec claude'
+```
+
 For `claude --bg` and agent view, that is the
 environment of the shell that started the session. The hook then creates every worktree Claude makes
 in the repository: for `--worktree`, `EnterWorktree`, isolated subagents and
@@ -3534,6 +3563,12 @@ Claude Code's and Codex's `Stop` hooks queue the session's
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.
+For a standalone `quest records route` call, Claude Code's `PreToolUse` hook
+appends the calling agent's ID as an argument. Bash permission rules can
+match the command's prefix, such as `Bash(quest records route *)`.
+Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
+them under the session ID from the hook event, and replaces the command with
+a confirmation.
 
 The footer check reads a body given by `--body`, a `body=` field, `git commit -m`,
 `--body-file -` with a here-document, or a body file. A file

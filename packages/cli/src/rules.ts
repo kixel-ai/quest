@@ -310,6 +310,14 @@ function applyPatch(patch: string, check: Check) {
 	if (adds(removed, added)) check.found.add("emDash");
 }
 
+/** The unwrapped arguments and insertion point of a single command at the top level of `line`. */
+export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
+	const [simple, other] = parse(line).commands;
+	if (simple?.argvEnd === undefined || other) return undefined;
+	const { argv } = unwrap(simple.argv);
+	if (argv.length > 0) return { argv, end: simple.argvEnd };
+}
+
 /**
  * Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`,
  * adding the names of the wrappers peeled off (`env`, `nix`, ...) to `wrappers` when given.

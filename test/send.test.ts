@@ -29,10 +29,11 @@ import {
 import { saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
-import { tempDir } from "./fixture";
+import { run, tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
 import { login } from "../packages/cli/src/login";
 import { setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 /** The Kixel Quest the tests' users hold a token for, as `QUEST_KIXEL_URL` names it, and where it takes records. */
 const URL_ = "https://kixel.example";
@@ -1969,29 +1970,78 @@ test.each([false, true])(
 	},
 );
 
-test("a session `quest` routed is sent with its routing, and one it did not route with none", async () => {
+test.each([
+	{
+		flags: ["--passed", "codex/gpt-6.2-sol/xhigh=logged-out", "--passed", "agy/gemini-4-neon/high=missing"],
+		arm: null,
+		cohort: null,
+		passed: [
+			{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh", reason: "logged-out" },
+			{ harness: "agy", model: "gemini-4-neon", effort: "high", reason: "missing" },
+		],
+	},
+	{ flags: ["--arm", "B", "--cohort", "m-writer-effort"], arm: "B", cohort: "m-writer-effort", passed: [] },
+] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed">)[])(
+	"a delegated child records its brief's routing and the sender attaches it to that child's record",
+	async ({ flags, ...assignment }) => {
+		const env = home();
+		const cwd = checkout();
+		const routing: Routing = {
+			size: "M",
+			picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+			...assignment,
+		};
+		const brief = [
+			"--root",
+			cwd,
+			"records",
+			"route",
+			"--size",
+			"M",
+			"--harness",
+			"claude",
+			"--model",
+			"claude-opus-5-5",
+			"--effort",
+			"medium",
+		];
+		stubEnv("XDG_STATE_HOME", env.XDG_STATE_HOME);
+		stubEnv("CODEX_THREAD_ID", "coordinator");
+		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+		try {
+			expect(run(...brief, ...flags).stderr).toContain("the environment names no claude session");
+			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+			const unbound = run(...brief, ...flags);
+			expect(unbound.code).toBe(2);
+			expect(unbound.stderr).toContain("with the Quest hook installed");
+			expect(run(...brief, ...flags, "--claude-session", "sub")).toEqual({ code: 0, stdout: "", stderr: "" });
+			const invalid = run(...brief, "--arm", "A", "--claude-session", "sub");
+			expect(invalid.code).toBe(2);
+			expect(invalid.stderr).toContain("the routing's arm and cohort go together");
+		} finally {
+			unstubAllEnvs();
+		}
+		queue(stopped(cwd), env);
+		const { deps, uploads } = sender(env, 200, [
+			session("s1", "quest/m0/a"),
+			session("sub", "quest/m0/a", { parent: "s1" }),
+		]);
+		await sendPass(deps);
+		const records = parseUpload(uploads[0]!.body).records;
+		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: routing });
+	},
+);
+
+test("invalid routing fails at its source, with a review seat still queued", () => {
 	const env = home();
-	queue(stopped(checkout()), env);
 	const routing: Routing = {
 		size: "M",
 		picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
 		arm: "B",
-		cohort: "m-writer-effort",
-		passed: [{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh", reason: "logged-out" }],
+		cohort: null,
+		passed: [],
 	};
-	saveRouting(env, "claude", "s1", routing);
-	const { deps, uploads } = sender(env, 200, [
-		session("s1", "quest/m0/a"),
-		session("sub", "quest/m0/a", { parent: "s1" }),
-	]);
-	await sendPass(deps);
-	const records = (uploads[0]!.body as { records: { session: string; routing: Routing | null }[] }).records;
-	expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: routing, sub: null });
-	// A routing the store would refuse fails where it is made, not at a later upload, and a review seat whose routing
-	// cannot be kept is still queued.
-	expect(() => saveRouting(env, "claude", "s2", { ...routing, cohort: null })).toThrow(
-		"the routing's arm and cohort go together",
-	);
+	expect(() => saveRouting(env, "claude", "s2", routing)).toThrow("the routing's arm and cohort go together");
 	const seat = queue(
 		{
 			harness: "codex",
@@ -2001,7 +2051,7 @@ test("a session `quest` routed is sent with its routing, and one it did not rout
 			pull: null,
 			branch: "quest/m0/a",
 			role: "reviewing",
-			routing: { ...routing, cohort: null },
+			routing,
 		},
 		env,
 	);

@@ -29,6 +29,7 @@ import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
 import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
 import { readCalls } from "../packages/cli/src/calls";
+import { readRouting } from "../packages/cli/src/routing";
 import { logDirectory } from "../packages/cli/src/waits";
 import { initRepository, run, tempDir } from "./fixture";
 import { git } from "../packages/cli/src/git";
@@ -353,6 +354,81 @@ function sampled(usage = 5_000) {
 	const sample = () => ({ at: "2026-11-15T10:00:00.000Z", cgroup: "/app.slice/agent.scope", usage });
 	return { env, sample, lines: () => readCalls(Date.parse("2026-11-15T00:00:00Z"), env) };
 }
+
+test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # inside'", "~/.nix-profile/bin/quest"])(
+	"Claude's Bash hook supplies the native child's session ID for %s records route",
+	(executable) => {
+		const cwd = checkout(`${REFERENCE_LINE}\n`);
+		const deps = sampled();
+		const command = `${executable} records route --size M --harness claude --model claude-opus-5-5 --effort high`;
+		const call = {
+			hook_event_name: "PreToolUse",
+			cwd,
+			session_id: "parent",
+			tool_use_id: "t1",
+			tool_name: "Bash",
+			tool_input: { command, description: "Record routing" },
+		};
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records sender" } }, deps)).toBe("");
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: `cd repo && ${command}` } }, deps)).toBe("");
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: `bash -c "${command}"` } }, deps)).toBe("");
+		for (const agent of [undefined, "child"]) {
+			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
+				const original = { ...call.tool_input, command: `${command}${suffix}` };
+				expect(JSON.parse(hook({ ...call, agent_id: agent, tool_input: original }, deps))).toEqual({
+					hookSpecificOutput: {
+						hookEventName: "PreToolUse",
+						updatedInput: {
+							...original,
+							command: `${command} --claude-session '${agent ?? "parent"}'${suffix}`,
+						},
+					},
+				});
+			}
+		}
+	},
+);
+
+test("Codex's trusted hook saves only a literal route for the calling session", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const env = { ...deps.env, CODEX_THREAD_ID: "parent" };
+	const command = "quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh";
+	const call = {
+		hook_event_name: "PreToolUse",
+		cwd,
+		session_id: "child",
+		turn_id: "turn",
+		tool_use_id: "tool",
+		tool_name: "Bash",
+	};
+	const run = (command: string) => hook({ ...call, tool_input: { command } }, { ...deps, env, codex: true });
+	for (const invalid of [
+		`${command} && echo extra`,
+		`${command} --model $(echo model)`,
+		`${command} --claude-session parent`,
+		`${command} --harness claude`,
+		`${command} --arm B`,
+		`${command} --help`,
+	])
+		expect(JSON.parse(run(invalid)).hookSpecificOutput.permissionDecision).toBe("deny");
+	expect(run(`echo ${command}`)).toBe("");
+	expect(readRouting(env, "codex", "child")).toBeNull();
+	const args = "--arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
+	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
+		hookEventName: "PreToolUse",
+		permissionDecision: "allow",
+		updatedInput: { command: "printf '%s\\n' 'Quest recorded session routing.'" },
+	});
+	expect(readRouting(env, "codex", "child")).toEqual({
+		size: "M",
+		picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+		arm: "B",
+		cohort: "m-writer-effort",
+		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
+	});
+	expect(readRouting(env, "codex", "parent")).toBeNull();
+});
 
 test("PreToolUse denies a call that breaks a checked rule, only where the repository uses Quest", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);

@@ -19,7 +19,3 @@ Tests: an iterate routes to the writer Kixel Quest reports; a review run in the 
 ## Waiting
 
 - Worker rollout: its `writers` read answers each writer's cohort beside its arm, from the routing records carry, with the fields landed in `quest/core` first. Check that the `Writer` shape in `packages/core/src/core/forge.ts` here has it and Kixel Quest fills it.
-
-## Required
-
-- [Delegated routing](/quest/m0/telemetry/delegated-routing.md) - records that carry every writer's routing decision, cohort included, however it was dispatched
