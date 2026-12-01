@@ -582,7 +582,7 @@ export interface FixSources {
 /**
  * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
  * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
- * culprit. An incident several lines close keeps the line of the fix updated last, so no body can send one twice.
+ * culprit. An incident several lines close keeps the line of the fix updated last, so no incident counts twice.
  * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
  */
 export async function fixBreakages({

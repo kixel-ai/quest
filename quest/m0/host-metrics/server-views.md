@@ -36,5 +36,4 @@ Tests: `POST /host-metrics` validates, stores in R2, derives hourly/daily host, 
 
 ## Related
 
-- [Sessions](/quest/m0/telemetry/sessions.md) - adds `host` and routing decisions to `SessionRecord`
 - [Share task results across hosts](/quest/m0/ci/task-cache-remote.md) - feeds remote task-cache hits and `TaskResult.resources` (`provenance: "remote"`) into the same savings rollups
