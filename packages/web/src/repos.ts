@@ -359,9 +359,7 @@ export async function disallow(env: Env, githubId: number, now: number): Promise
 	// A refresh records an installation as indexed only while its account is allowed, so one this misses is recorded
 	// after the removal finds the account gone. A row not refreshed since the account was recorded on it may be any
 	// account's.
-	const { results } = await env.DB.prepare(
-		"SELECT id FROM installations WHERE account_id = ? OR account_id IS NULL",
-	)
+	const { results } = await env.DB.prepare("SELECT id FROM installations WHERE account_id = ? OR account_id IS NULL")
 		.bind(githubId)
 		.all<{ id: number }>();
 	await refreshAll(
