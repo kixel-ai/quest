@@ -1,7 +1,7 @@
 // What quest reads from and writes to a forge, as interfaces with a backend per forge: pull request, check, review,
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
-// and picking PRs. Its types are the wire format Kixel Quest serves them in, so both sides parse the same shapes and
-// neither guesses.
+// and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
+// and neither guesses. Writes go to the forge itself, so they have no wire.
 import { TIERS, type Tier } from "./risk";
 
 /** A repository on its forge, by owner and name. */
@@ -262,33 +262,6 @@ export interface Writer {
 	complete: boolean;
 }
 
-/**
- * A PR the forge updated since an instant, open, merged, or closed, as the record sender reads it. A hosted
- * repository has no forks, so its head repository is always the repository read.
- */
-export interface UpdatedPull {
-	number: number;
-	/** The PR's page, which a session's recorded PR is matched by. */
-	url: string;
-	/** The head branch, as {@link OpenPull} names it. */
-	branch: string;
-	state: "open" | "closed" | "merged";
-	/** Epoch milliseconds; the sender dates a breakage from its fix's creation. */
-	created: number;
-	/** Epoch milliseconds of the last push, comment, or edit. */
-	updated: number;
-	/** Epoch milliseconds a merged or closed PR ended, or null while it is open. */
-	closed: number | null;
-	body: string;
-}
-
-/** One page of {@link UpdatedPull}s, newest update first. */
-export interface UpdatedPage {
-	pulls: UpdatedPull[];
-	/** The cursor for the following page, or null on the last. */
-	next: string | null;
-}
-
 /** A held quest branch, and the open PR from it if there is one. */
 export interface Claim {
 	branch: string;
@@ -452,12 +425,6 @@ export interface ForgeWrites {
 export interface ForgeCalls {
 	status: { request: { pull: PullRequest }; value: Status };
 	pulls: { request: { repository: Repository }; value: OpenPull[] };
-	/**
-	 * The PRs updated at or after `since` (epoch milliseconds), merged and closed ones included, as `updatedPulls`
-	 * reads GitHub's. `cursor` is null for the first page, then each page's `next`; a cursor never skips a PR when
-	 * others move to the front. Kixel Quest sets the page size and serves it only for a repository it hosts.
-	 */
-	updated: { request: { repository: Repository; since: number; cursor: string | null }; value: UpdatedPage };
 	files: { request: { repository: Repository }; value: PullFiles[] };
 	held: { request: { sources: ClaimSources; branches: string[] }; value: Holdings };
 	/** `from` is a `--since` point or a cursor; null starts at the head's push time. */
@@ -465,48 +432,21 @@ export interface ForgeCalls {
 	view: { request: { pull: PullRequest }; value: PullView };
 	/** Who wrote a PR, largest cost first. Only Kixel Quest answers it, as GitHub records no writer. */
 	writers: { request: { pull: PullRequest }; value: Writer[] };
-	open: { request: { opening: Opening }; value: OpenPull };
-	close: { request: { pull: PullRequest }; value: null };
-	edit: { request: { pull: PullRequest; title: string | null; body: string | null }; value: null };
-	comment: { request: { pull: PullRequest; body: string; thread: string | null }; value: { url: string } };
-	resolve: { request: { pull: PullRequest; thread: string }; value: null };
-	hold: { request: { pull: PullRequest; token: string | null }; value: Hold };
-	ready: { request: { pull: PullRequest; token: string | null }; value: Hold | null };
-	release: { request: { pull: PullRequest; token: string }; value: Hold };
-	/** Kixel Quest's queue fast-forwards the base, so a pick names only the head. */
-	pick: { request: { pull: PullRequest; head: string }; value: null };
 }
 
 /** A call Kixel Quest serves. */
 export type ForgeCall = keyof ForgeCalls;
 
-/** The reads, as their paths name them. */
+/** Every call, as its path names it. */
 export const FORGE_READS = [
 	"status",
 	"pulls",
-	"updated",
 	"files",
 	"held",
 	"watch",
 	"view",
 	"writers",
 ] as const satisfies readonly ForgeCall[];
-
-/** The writes, as their paths name them; Kixel Quest serves them only for a repository it hosts. */
-export const FORGE_WRITES = [
-	"open",
-	"close",
-	"edit",
-	"comment",
-	"resolve",
-	"hold",
-	"ready",
-	"release",
-	"pick",
-] as const satisfies readonly ForgeCall[];
-
-/** Every call, reads first. */
-export const FORGE_CALLS: readonly ForgeCall[] = [...FORGE_READS, ...FORGE_WRITES];
 
 /** `GET /forge`: the person a token names and the repositories, as lowercase `owner/repo`, read through Kixel Quest. */
 export interface ForgeInfo {
@@ -525,7 +465,7 @@ export function forgeJson(value: unknown): string {
 // Answers therefore drop fields the client does not know, and fill each field added since the wire's first release
 // (quest v0.22.0), when absent, with a default that fails closed. A new value of a known field, such as another
 // review state, still fails an older client, so carry new facts in new fields. Requests stay strict: a field the
-// server does not know may carry intent, such as how to land a pick, that must not be dropped.
+// server does not know may carry intent, such as a fork to read claims from, that must not be dropped.
 
 /** A `GET /forge` answer, dropping unknown fields and failing on any missing or ill-typed one. */
 export function parseForgeInfo(value: unknown): ForgeInfo {
@@ -763,22 +703,6 @@ const writer = shape<Writer>({
 	complete: boolean,
 });
 
-const updatedPage = shape<UpdatedPage>({
-	pulls: list(
-		shape<UpdatedPull>({
-			number: count,
-			url: string,
-			branch: name,
-			state: oneOf(["open", "closed", "merged"]),
-			created: count,
-			updated: count,
-			closed: nullable(count),
-			body: string,
-		}),
-	),
-	next: nullable(name),
-});
-
 const pullFiles = shape<PullFiles>({ number: count, url: string, files: list(name) });
 
 const comment = shape<Comment>({ author: string, body: string, createdAt: time, url: string });
@@ -846,13 +770,9 @@ const info = shape<ForgeInfo>({
 	slugs: maybe((value, at, strict) => Object.fromEntries(slugMap(value, at, strict))),
 });
 
-const hold = shape<Hold>({ label: name, token: name });
-const none: Parse<null> = (value, at) => (value === null ? null : fail(at, "null"));
-
 const REQUESTS: { [C in ForgeCall]: Parse<ForgeCalls[C]["request"]> } = {
 	status: shape({ pull: pullRequest }),
 	pulls: shape({ repository }),
-	updated: shape({ repository, since: count, cursor: nullable(name) }),
 	files: shape({ repository }),
 	held: shape({
 		sources: shape<ClaimSources>({ upstream: source, fork: maybe(source) }),
@@ -861,45 +781,16 @@ const REQUESTS: { [C in ForgeCall]: Parse<ForgeCalls[C]["request"]> } = {
 	watch: shape({ pull: pullRequest, from: nullable(name) }),
 	view: shape({ pull: pullRequest }),
 	writers: shape({ pull: pullRequest }),
-	open: shape({
-		opening: shape<Opening>({
-			repository,
-			head: repository,
-			branch: name,
-			base: name,
-			title: name,
-			body: string,
-			draft: boolean,
-		}),
-	}),
-	close: shape({ pull: pullRequest }),
-	edit: shape({ pull: pullRequest, title: nullable(name), body: nullable(string) }),
-	comment: shape({ pull: pullRequest, body: name, thread: nullable(name) }),
-	resolve: shape({ pull: pullRequest, thread: name }),
-	hold: shape({ pull: pullRequest, token: nullable(name) }),
-	ready: shape({ pull: pullRequest, token: nullable(name) }),
-	release: shape({ pull: pullRequest, token: name }),
-	pick: shape({ pull: pullRequest, head: sha }),
 };
 
 const VALUES: { [C in ForgeCall]: Parse<ForgeCalls[C]["value"]> } = {
 	status,
 	pulls: list(openPull),
-	updated: updatedPage,
 	files: list(pullFiles),
 	held: holdings,
 	watch: watchPoll,
 	view: pullView,
 	writers: list(writer),
-	open: openPull,
-	close: none,
-	edit: none,
-	comment: shape({ url: name }),
-	resolve: none,
-	hold,
-	ready: nullable(hold),
-	release: hold,
-	pick: none,
 };
 
 const answer = <T>(value: Parse<T>): Parse<Answer<T>> => shape<Answer<T>>({ value, asOf: nullable(time) });

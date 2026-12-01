@@ -34,8 +34,8 @@ import { VISIBLE } from "./visible";
 // claims on quest branches from the index the webhooks keep, and every read the index cannot answer from GitHub on the
 // repository's installation token, never the person's.
 
-/** The reads `quest/core` names that this does not answer from the index or GitHub: `writers`, which only {@link writers} answers, and `updated`, which GitHub does not support. */
-const OTHER = ["writers", "updated"] as const;
+/** The reads `quest/core` names that this does not answer from the index or GitHub: `writers`, which only {@link writers} answers. */
+const OTHER = ["writers"] as const;
 
 /** A read `quest` makes that the index or GitHub can answer, as its path names it. */
 export type Read = Exclude<(typeof FORGE_READS)[number], (typeof OTHER)[number]>;
