@@ -17,8 +17,8 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 - Availability? ✅ Each ladder fills its seats left to right from the models that can run, falling through on not installed, logged out, or usage limit, recording the skip in the report and telemetry, and failing as an outage only when fewer can run than the level has seats; a writer at its usage limit waits instead (rejected: waiting on usage limits for reviews, advice, and audits).
 - Exploration? ✅ On every ladder, 25% of PRs skip the first model, decided once per PR from a hash so its arm holds across rounds, while the level and which models can run still decide who reviews (rejected: reviews, advice, and audits only; reviews only). No arm or skip field goes on the wire: each posted round names the model and effort that ran, and readouts attribute its results to that reviewer, not to the one its arm would have seated, so the skip only generates samples for the other models ([2026-11-28](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040); [kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307), [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247640505); rejected: `explored` and `skipped` on `ReviewRun`).
 - Review ladder (seats; models; fallbacks, in order)? ✅
-  - `XXS`: 1; Sol medium; Opus medium
-  - `XS`: 1; Sol high; Opus medium
+  - `XXS`: 1; Grok medium; Sol medium, then Opus medium
+  - `XS`: 1; Grok high; Sol high, then Opus medium
   - `S`: 1; Sol xhigh; Opus high
   - `M`: 2; Sol xhigh + Opus medium; Neon medium
   - `L`: 2; Sol xhigh + Opus high; Neon high

@@ -38,8 +38,11 @@ export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
 /** A fake-CLI test that runs agy, which quest refuses where names match case-insensitively. */
 export const agyFakes = test.skipIf(process.platform === "win32" || caseInsensitive);
 
+/** Whether quest can confine grok here, so it seats grok rather than passing its seat on. */
+export const grokRuns = grokUnconfinable() === undefined && !caseInsensitive;
+
 /** A fake-CLI test that runs grok, which quest refuses where it cannot be confined. */
-export const grokFakes = test.skipIf(grokUnconfinable() !== undefined || caseInsensitive);
+export const grokFakes = test.skipIf(!grokRuns);
 
 export const FINDING = {
 	file: "src/lib.ts",
