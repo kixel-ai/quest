@@ -17,7 +17,7 @@ export interface LoginDependencies {
 
 /** What `quest login` tells the person before they choose whether to upload transcripts. */
 export const TRANSCRIPTS_QUESTION = (url: string) =>
-	`Upload this host's agent transcripts with its session records to ${url}? A transcript holds everything a session saw, which ` +
+	`Upload this host's agent transcripts, and the decision records read from them, with its session records to ${url}? A transcript holds everything a session saw, which ` +
 	"can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] ";
 
 /** Whether the person answered yes to a default-no prompt. */

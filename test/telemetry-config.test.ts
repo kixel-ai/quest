@@ -80,7 +80,9 @@ test.skipIf(process.platform === "win32")(
 
 		const first = await terminalSetup(env, [], ["", ""]);
 		expect(first).toContain("hardware specs");
-		expect(first).toContain(`agent transcripts with its session records to ${origin}?`);
+		expect(first).toContain(
+			`agent transcripts, and the decision records read from them, with its session records to ${origin}?`,
+		);
 		expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: false } });
 		expect(loginFor(origin, env)).toMatchObject({ token: null, transcripts: false });
 		expect(tokenFor(origin, env)).toBeNull();
@@ -91,7 +93,9 @@ test.skipIf(process.platform === "win32")(
 		expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: false, transcripts: false });
 
 		const reconfigured = await terminalSetup(env, ["--reconfigure", "--host-metrics"], ["yes"]);
-		expect(reconfigured).toContain(`agent transcripts with its session records to ${origin}?`);
+		expect(reconfigured).toContain(
+			`agent transcripts, and the decision records read from them, with its session records to ${origin}?`,
+		);
 		expect(reconfigured).not.toContain("hardware specs");
 		expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: true, transcripts: true });
 		expect(telemetryConfig(other, env)).toEqual({ hostMetrics: true, transcripts: false });

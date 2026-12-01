@@ -698,7 +698,7 @@ GitHub's webhooks instead. It serves only hosts signed in with `quest login`:
 
 ```console
 $ quest login
-Upload this host's agent transcripts with its session records to https://kixel.quest? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
+Upload this host's agent transcripts, and the decision records read from them, with its session records to https://kixel.quest? A transcript holds everything a session saw, which can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] n
 Open https://kixel.quest/login, sign in with GitHub, and enter the code BCDF-GHJK.
 Waiting for its approval; the code expires in 10 minutes.
 signed in to https://kixel.quest as workstation; transcript uploads declined
@@ -715,7 +715,10 @@ sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
 refuses for good, is skipped and said, and a server error retries it with the
-records.
+records. The same consent sends the decision records
+read from those transcripts; without it, or after `quest setup --no-transcripts`,
+the sender posts none and reads no PR body history for them, though `quest usage`
+still reads them locally.
 `quest setup --no-transcripts` stops uploads from this host for the selected
 origin immediately. Signing in again and answering no also stops uploads.
 Kixel Quest answering 403, as after turning transcripts off on its Tokens page,
@@ -2832,7 +2835,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
 are read from the transcript on this host, and only their names and times
-leave it. Decisions posted alongside the record omit the question text and option labels.
+leave it. Decisions, posted after the record only under that same consent, omit the question text and option labels.
 
 Records go to [Kixel Quest](https://kixel.quest), the same one the
 [forge reads](#read-through-kixel-quest) use, at its `/records`, with the token
@@ -2923,7 +2926,7 @@ repository backs off, waiting a minute and doubling up to six
 hours, and sits out the passes meanwhile, so it never widens the others'
 window. token-max missing is retried each pass.
 
-After a repository's records, the sender posts the decisions its sessions put to a person to Kixel Quest's
+After a repository's records, and only while the person's transcript consent holds, the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
 first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
@@ -3374,7 +3377,8 @@ Flags work with or without a terminal.
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
   and their local logs, including cache savings, even with the sender stopped.
 - `--transcripts` and `--no-transcripts` set consent for the current
-  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`. Enabling for an
+  Kixel Quest origin in `$XDG_CONFIG_HOME/quest/login.json`, for transcripts and the
+  decision records read from them. Enabling for an
   existing token with uploads disabled requires `quest login --transcripts`.
 
 Explicit flags take effect before any prompt or hook change. Setup fails before
