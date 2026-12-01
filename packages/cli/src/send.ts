@@ -383,7 +383,7 @@ function writeBeat(env: NodeJS.ProcessEnv, beat: Beat): void {
 	renameSync(`${path}.new`, path);
 }
 
-const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
+const endedKey = (e: Pick<EndedSession, "harness" | "session">) => `${e.harness}\0${e.session}`;
 
 /** Add `ended`, whose records go to `url`, to its next heartbeat, each session once. */
 function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): void {
@@ -604,6 +604,9 @@ async function prepare(
 	});
 	const groups: Prepared["groups"] = new Map();
 	const backoffs = new Set<string>();
+	let served: Promise<Set<string>> | undefined;
+	const serves = async (repository: Repository) =>
+		(await (served ??= kixel.info().then(({ repositories }) => new Set(repositories)))).has(key(repository));
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
 	const refuseAll = (status: number, repository: string, records: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
@@ -644,7 +647,7 @@ async function prepare(
 				const name = await announced.get(id)!;
 				if (name === null) continue;
 				const repository = repositoryNamed(name);
-				if (await kixel.serves(repository)) {
+				if (await serves(repository)) {
 					route = { id, repository };
 					break;
 				}
@@ -662,7 +665,7 @@ async function prepare(
 			const name = key(repository);
 			const id = JSON.stringify([url, self.id, prefix, route.id]);
 			backoffs.add(id);
-			if (!(await kixel.serves(repository))) {
+			if (!(await serves(repository))) {
 				if (uploading) {
 					// An unserved session would otherwise pile up and cost a request to resolve again.
 					for (const q of stops) settle(q);
