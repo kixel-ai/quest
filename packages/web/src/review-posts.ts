@@ -42,8 +42,8 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const names = [...new Set([...upload.runs, ...upload.outcomes].map((p) => p.repository))];
 	let found = await readable(env, sender, names);
 	// Organization access read within ACCESS_AGE stands for runs that may change the merge gate, as for any bearer:
-	// re-reading every organization on each upload spent the sender's hourly review budget, and push access, which is
-	// what lets a run govern, is still read fresh below.
+	// re-reading every organization on each upload spent the sender's hourly review budget. Push access, which is what
+	// lets a run govern, is checked below.
 	const ran = new Set(upload.runs.map((run) => run.repository));
 	const governing = found.filter((row) => row.level >= Access.write && ran.has(row.name));
 	if (governing.length > 0) {
