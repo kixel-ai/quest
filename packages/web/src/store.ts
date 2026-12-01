@@ -313,6 +313,18 @@ CREATE TABLE IF NOT EXISTS own_pulls (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, number)
 );
+-- Each finished wait of a Merge tap, from when Merge taps could wait. Only \`retireIntents\` fills it, from an older
+-- object's table; a PR's closing read logs its waits, which a reopened PR needs again at its next close.
+CREATE TABLE IF NOT EXISTS merge_waits (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	head TEXT NOT NULL,
+	github_id INTEGER NOT NULL,
+	state TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	ended_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS merge_waits_pull ON merge_waits (repository_id, number);
 CREATE TABLE IF NOT EXISTS pull_heads (
 	repository_id INTEGER NOT NULL,
 	head_sha TEXT NOT NULL,
@@ -1231,10 +1243,8 @@ export function openQueue(storage: DurableObjectStorage): void {
 }
 
 /**
- * Drops the merge intent table an object made before the Merge tap stopped waiting, first keeping what a closed row
- * not yet in the log would need: each finished wait of a PR with no closed row becomes an own stretch, which times its
- * queue and pick as the intent did, and the last merge a tap confirmed becomes its direct merge, which attributes the tap.
- * A PR already closed in the log has them there.
+ * Drops the merge intent table an object made before the Merge tap stopped waiting, keeping its finished waits in
+ * `merge_waits`, which the closing read of a PR logs. A wait still open has no recorded end and is dropped.
  */
 function retireIntents(storage: DurableObjectStorage): void {
 	const held = storage.sql
@@ -1242,16 +1252,10 @@ function retireIntents(storage: DurableObjectStorage): void {
 		.toArray();
 	if (held.length === 0) return;
 	storage.transactionSync(() => {
-		const open = `ended_at IS NOT NULL AND NOT EXISTS (
-			SELECT 1 FROM closed_pulls c WHERE c.repository_id = m.repository_id AND c.number = m.number)`;
 		storage.sql.exec(
-			`INSERT INTO own_stretches (repository_id, number, from_at, to_at)
-			SELECT repository_id, number, created_at, ended_at FROM merge_intents m WHERE ${open} ORDER BY created_at, id`,
-		);
-		storage.sql.exec(
-			`INSERT OR IGNORE INTO card_merges (repository_id, number, head, github_id, at)
-			SELECT repository_id, number, head, github_id, ended_at FROM merge_intents m
-			WHERE state = 'merged' AND ${open} ORDER BY created_at DESC, id DESC`,
+			`INSERT INTO merge_waits (repository_id, number, head, github_id, state, created_at, ended_at)
+			SELECT repository_id, number, head, github_id, state, created_at, ended_at FROM merge_intents
+			WHERE ended_at IS NOT NULL ORDER BY created_at, id`,
 		);
 		storage.sql.exec("DROP TABLE merge_intents");
 	});
@@ -1288,6 +1292,7 @@ const CASCADED = [
 	"card_skips",
 	"card_answers",
 	"own_pulls",
+	"merge_waits",
 	"queues",
 	"queue_entries",
 	"queue_candidates",
@@ -1307,6 +1312,7 @@ export async function clear(storage: DurableObjectStorage, removed: boolean, now
 	const kept = new Set<string>([
 		...TABLES,
 		"card_merges",
+		"merge_waits",
 		"indexed_fixes",
 		"index_moved",
 		...QUEUE_TABLES,

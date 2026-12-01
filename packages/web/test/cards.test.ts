@@ -760,7 +760,7 @@ test.each(["merged", "gone"] as const)("a legacy %s intent keeps its time and at
 		);
 		store.openQueue(storage);
 		expect(storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'merge_intents'").toArray()).toEqual([]);
-		expect(storage.sql.exec("SELECT number FROM own_stretches").toArray()).toEqual([{ number: 1 }]);
+		expect(storage.sql.exec("SELECT number FROM merge_waits").toArray()).toEqual([{ number: 1 }]);
 	});
 	if (state === "merged") {
 		// The previous Worker confirmed the merge, but never completed the closing read.

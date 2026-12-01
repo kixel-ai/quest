@@ -61,7 +61,7 @@ interface ClosedEntry extends raw.Entry {
 		landed: { source: string; picked_by: string | null; tapped_by: number | null } | null;
 		/** The direct merge confirmed for this head, when a tap landed it. */
 		direct?: { github_id: number; at: number };
-		/** Stretches from when Merge taps could wait, which only entries logged then hold. */
+		/** Historical stretches from when Merge taps could wait. */
 		intents?: { head: string; github_id: number; state: string; created_at: number; ended_at: number | null }[];
 		/**
 		 * The tier, reason, and class of the writer's posted run its open row counted as it closed, null when that row
@@ -344,7 +344,7 @@ function landing(events: IssueEvent[], createdAt: number): { ready: number; pick
  * read is appended to the repository's log, and its row is derived by the time this resolves.
  */
 export async function closed(db: Db, { repo, client, log }: Reader, pull: ClosedPull): Promise<void> {
-	const [reviews, events, files, threads, own, queued, direct, open] = await Promise.all([
+	const [reviews, events, files, threads, own, queued, direct, intents, open] = await Promise.all([
 		client.all<online.Review>(`${path(repo)}/pulls/${pull.number}/reviews?per_page=100`),
 		client.all<IssueEvent>(`${path(repo)}/issues/${pull.number}/events?per_page=100`),
 		client.all<RestFile>(`${path(repo)}/pulls/${pull.number}/files?per_page=100`),
@@ -372,6 +372,15 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 					.prepare("SELECT github_id, at FROM card_merges WHERE repository_id = ? AND number = ? AND head = ?")
 					.bind(repo.id, pull.number, pull.head.sha)
 					.first<{ github_id: number; at: number }>(),
+		// Keep completed stretches even when the old Worker never logged this close. A retired waiting row has
+		// no recorded end, and its PR may close long after the Worker stopped acting on it.
+		db
+			.prepare(
+				`SELECT head, github_id, state, created_at, ended_at FROM merge_waits
+				WHERE repository_id = ? AND number = ? ORDER BY created_at`,
+			)
+			.bind(repo.id, pull.number)
+			.all<NonNullable<ClosedEntry["context"]["intents"]>[number]>(),
 		// The review its open row counted, which its closed row keeps when a writer's posted run was it.
 		db
 			.prepare(
@@ -405,6 +414,7 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 			own: own.results,
 			landed,
 			...(direct === null ? {} : { direct }),
+			...(intents.results.length === 0 ? {} : { intents: intents.results }),
 			...(open === null
 				? {}
 				: {
