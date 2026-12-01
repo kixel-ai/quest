@@ -802,8 +802,9 @@ export class Repository extends DurableObject<Env> {
 			if (done.shown > 0) await notify(this.env, await viewers(this.env, this.#id()));
 			return done;
 		} finally {
-			// Batches that committed before a failure keep their reviews, which no later replay derives again.
-			if (reviewed.size > 0) await this.changed({ pulls: [...reviewed] });
+			// Batches that committed before a failure keep their reviews, which no later replay derives again. A post's mark,
+			// since a review run may name a number that is no pull request's.
+			if (reviewed.size > 0) await this.changed({ pulls: [...reviewed], posted: true });
 		}
 	}
 
