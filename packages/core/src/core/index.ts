@@ -148,6 +148,7 @@ export {
 } from "./breakage";
 export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName } from "./command";
 export {
+	ARMS,
 	type Arm,
 	type EndedSession,
 	type GatedRun,

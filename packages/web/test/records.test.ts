@@ -363,6 +363,28 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 	expect(await sql("SELECT session FROM session_records WHERE session = 's3'")).toEqual([]);
 });
 
+test("a rebuild reads a stored routing from before cohorts as having none, keeping its arm", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const picked = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+	const armed = { size: "M" as const, picked, arm: "A" as const, cohort: "m-writer-effort", passed: [] };
+	const unarmed = { ...armed, arm: null, cohort: null };
+	const upload = { records: [session("s1", { routing: armed }), session("s2", { routing: unarmed })], breakages: [] };
+	expect((await send(token, upload)).status).toBe(200);
+	// As a Worker from before cohorts were sent kept it in the posts log.
+	for (const [key, text] of await stored("log/posts/")) {
+		const entry = JSON.parse(text);
+		if (entry.kind !== "records") continue;
+		const body = JSON.parse(entry.body);
+		for (const r of body.records) delete r.routing.cohort;
+		await env.RAW.put(key, JSON.stringify({ ...entry, body: JSON.stringify(body) }));
+	}
+	// The deploy of a changed derivation: the next read rebuilds the views from the whole log.
+	await runInDurableObject(object(EXAMPLE), (_, state) => state.storage.put("raw:derived", true));
+	const rows = await sql<{ record: string }>("SELECT record FROM session_records ORDER BY session");
+	expect(rows.map((r) => JSON.parse(r.record).routing)).toEqual([{ ...armed, cohort: null }, unarmed]);
+	expect(await sql("SELECT error FROM posts_derived WHERE repository_id = ?", EXAMPLE)).toEqual([{ error: null }]);
+});
+
 test("an upload accepts the shared auditing role alongside other session roles", async () => {
 	const token = await issue(ALICE, "host", NOW);
 	const res = await send(token, {
