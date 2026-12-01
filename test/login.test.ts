@@ -196,30 +196,19 @@ test("setup declines while a token collection is still in flight and the new tok
 	const server = new FakeLogin();
 	const { deps } = host(server, null, env);
 	deps.sleep = async () => server.approve();
-	const collecting = Promise.withResolvers<void>();
-	const release = Promise.withResolvers<void>();
 	deps.fetch = async (input, init) => {
 		if (new URL(String(input)).pathname === "/login/token") {
-			collecting.resolve();
-			await release.promise;
+			const result = spawnSync(
+				process.execPath,
+				["--no-env-file", "packages/cli/src/bin.ts", "setup", "--no-transcripts"],
+				{ env, encoding: "utf8", timeout: 2_000 },
+			);
+			expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+			expect(loginFor(KIXEL, env)).toMatchObject({ token: null, transcripts: false });
 		}
 		return server.fetch(input, init);
 	};
-	const signingIn = login(deps);
-	await collecting.promise;
-	try {
-		const result = spawnSync(
-			process.execPath,
-			["--no-env-file", "packages/cli/src/bin.ts", "setup", "--no-transcripts"],
-			{ env, timeout: 2_000 },
-		);
-		expect(result.status).toBe(0);
-		expect(loginFor(KIXEL, env)).toMatchObject({ token: null, transcripts: false });
-	} finally {
-		release.resolve();
-		await signingIn;
-	}
-	expect((await signingIn).transcripts).toBe(false);
+	expect((await login(deps)).transcripts).toBe(false);
 	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
 });
 
