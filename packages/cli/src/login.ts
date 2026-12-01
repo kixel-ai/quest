@@ -1,6 +1,10 @@
 // `quest login`: this host gets a token to post with once a person signed in at Kixel Quest approves the code it shows,
 // as OAuth's device authorization grant (RFC 8628) does, which Kixel Quest's `/login/device` and `/login/token` serve.
-import { type Login, holdingLogins, kixelUrl, loginFor, tokenFor, updateLogin } from "./tokens";
+import { type Login, holdingCollections, kixelUrl, loginFor, tokenFor, updateLogin } from "./tokens";
+
+const REQUEST_TIMEOUT = 30_000;
+// Leave room for the client and database clocks to disagree before the client can time out.
+const COLLECTION_WINDOW = REQUEST_TIMEOUT - 10_000;
 
 /** What signing in needs from its host. */
 export interface LoginDependencies {
@@ -52,20 +56,30 @@ export async function login(deps: LoginDependencies, transcriptsOverride?: boole
 	const deadline = deps.now() + code.expires_in * 1000;
 	for (;;) {
 		await deps.sleep(code.interval * 1000);
-		if (deps.now() >= deadline) throw new Error(expired);
-		// Each collection holds the sign-ins lock from its consent check through saving the token, so a decline
-		// either lands first and stops it, or waits until the token is saved and then applies to it.
-		const token = await holdingLogins(deps.env, async (change) => {
+		const consent = await holdingCollections(deps.env, async (change) => {
+			const now = deps.now();
+			if (now >= deadline) throw new Error(expired);
 			// Collecting the token would turn on transcript storage at Kixel Quest despite the newer decline.
 			if (transcripts && declinedSince(loginFor(url, deps.env)))
 				throw new Error(
 					`transcript uploads for ${url} were declined while this code was pending; run \`quest login --no-transcripts\` to sign in without them`,
 				);
-			const token = issued(await post(deps, url, "/login/token", { device_code: code.device_code }), url);
-			if (token !== null) change(url, (current) => ({ token, transcripts, decline: current?.decline }));
-			return token;
+			const token = issued(
+				await post(deps, url, "/login/token", {
+					device_code: code.device_code,
+					deadline: Math.min(deadline, now + COLLECTION_WINDOW),
+				}),
+				url,
+			);
+			if (token === null) return null;
+			let consent = transcripts;
+			await change(url, (current) => {
+				consent = transcripts && !declinedSince(current);
+				return { token, transcripts: consent, decline: current?.decline };
+			});
+			return consent;
 		});
-		if (token !== null) return { url, label, transcripts };
+		if (consent !== null) return { url, label, transcripts: consent };
 	}
 }
 
@@ -97,7 +111,7 @@ export async function logout(
 	return { url, removed, revoked: token !== null };
 }
 
-const expired = "the code expired before anyone approved it; run `quest login` again for a new one";
+const expired = "the code expired before sign-in completed; run `quest login` again for a new one";
 
 /** Reuse a pre-login choice or ask for consent anew when replacing a token. */
 async function chooseTranscripts(deps: LoginDependencies, url: string, saved: Login | null): Promise<boolean> {
@@ -127,8 +141,7 @@ async function post(deps: Pick<LoginDependencies, "fetch">, url: string, path: s
 			method: "POST",
 			// The request or answer carries a token, which is Kixel Quest's alone, so it follows no redirect elsewhere.
 			redirect: "error",
-			// Bounded, since a token collection holds the sign-ins lock while it waits.
-			signal: AbortSignal.timeout(30_000),
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT),
 			headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "quest" },
 			body: JSON.stringify(body),
 		});

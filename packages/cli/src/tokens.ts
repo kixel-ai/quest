@@ -1,6 +1,7 @@
 // This host's Kixel Quest sign-ins, which `quest login` writes, and the Kixel Quest they pair with: one built-in URL,
 // or the one `QUEST_KIXEL_URL` names. The forge reads and the record sender both send a token only to the URL the
 // user's file pairs it with.
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
@@ -77,18 +78,31 @@ export function updateLogin(
 	env: NodeJS.ProcessEnv,
 	update: (current: Login | null) => Login | null,
 ): Promise<void> {
-	return waiting(() => changeLogin(url, env, update));
+	return holdingCollections(env, (change) => change(url, update));
 }
 
-/** Hold the sign-ins lock across `action`, which changes origins through `change` without taking it again. */
-export async function holdingLogins<T>(
+/** Save a transcript decline without waiting for any in-flight collection. */
+export function declineTranscripts(url: string, env: NodeJS.ProcessEnv): Promise<void> {
+	return waiting(() =>
+		changeLogin(url, env, (current) => ({
+			token: current?.token ?? null,
+			transcripts: false,
+			decline: randomUUID(),
+		})),
+	);
+}
+
+/** Serialize collection with other sign-in changes while allowing declines through the short write lock. */
+export async function holdingCollections<T>(
 	env: NodeJS.ProcessEnv,
-	action: (change: (url: string, update: (current: Login | null) => Login | null) => void) => Promise<T>,
+	action: (change: (url: string, update: (current: Login | null) => Login | null) => Promise<void>) => Promise<T>,
 ): Promise<T> {
-	const lock = loginLock(env);
-	const owner = await waiting(() => acquire(lock, "sign-ins file"));
+	const path = tokensPath(env);
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	const lock = `${path}.collect.lock`;
+	const owner = await waiting(() => acquire(lock, "sign-in collection"));
 	try {
-		return await action((url, update) => applyLogin(url, env, update));
+		return await action((url, update) => waiting(() => changeLogin(url, env, update)));
 	} finally {
 		unlock(lock, owner);
 	}

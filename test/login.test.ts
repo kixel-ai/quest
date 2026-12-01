@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -41,6 +42,8 @@ const user = (): NodeJS.ProcessEnv => {
 	const home = tempDir();
 	return {
 		PATH: process.env.PATH,
+		CLAUDE_CONFIG_DIR: join(home, ".claude"),
+		CODEX_HOME: join(home, ".codex"),
 		XDG_CONFIG_HOME: join(home, ".config"),
 		XDG_STATE_HOME: join(home, ".state"),
 		QUEST_KIXEL_URL: KIXEL,
@@ -65,6 +68,7 @@ test("an approved code stores a token named after the host", async () => {
 	// Asked at the interval the code names: twice pending, then approved.
 	expect(server.polls).toBe(3);
 	expect(clock()).toBe(15_000);
+	expect(server.deadlines).toEqual([25_000, 30_000, 35_000]);
 	expect(tokenFor(KIXEL, env)).toBe("issued-1");
 });
 
@@ -99,8 +103,9 @@ test("only a yes uploads transcripts, and no answer signs nothing in", async () 
 test("a code nobody approves expires, storing nothing", async () => {
 	const server = new FakeLogin();
 	const { deps, env, clock } = host(server, "n", user(), Infinity);
-	await expect(login(deps)).rejects.toThrow("the code expired before anyone approved it; run `quest login` again");
+	await expect(login(deps)).rejects.toThrow("the code expired before sign-in completed; run `quest login` again");
 	expect(server.polls).toBe(119);
+	expect(server.deadlines.at(-1)).toBe(600_000);
 	expect(clock()).toBe(600_000);
 	expect(existsSync(tokensPath(env))).toBe(false);
 });
@@ -185,21 +190,36 @@ test("a decline made while a device code is pending stops login before it collec
 	expect(loginFor(KIXEL, env)).toMatchObject({ token: "active", transcripts: false });
 });
 
-test("a decline during a token collection waits for it, then applies to the new token", async () => {
+test("setup declines while a token collection is still in flight and the new token keeps the decline", async () => {
 	const env = user();
 	saveLogin(KIXEL, { token: null, transcripts: true }, env);
 	const server = new FakeLogin();
 	const { deps } = host(server, null, env);
 	deps.sleep = async () => server.approve();
-	let decline: Promise<void> | undefined;
+	const collecting = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
 	deps.fetch = async (input, init) => {
-		if (new URL(String(input)).pathname === "/login/token")
-			decline = setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		if (new URL(String(input)).pathname === "/login/token") {
+			collecting.resolve();
+			await release.promise;
+		}
 		return server.fetch(input, init);
 	};
-	expect((await login(deps)).transcripts).toBe(true);
-	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: true });
-	await decline;
+	const signingIn = login(deps);
+	await collecting.promise;
+	try {
+		const result = spawnSync(
+			process.execPath,
+			["--no-env-file", "packages/cli/src/bin.ts", "setup", "--no-transcripts"],
+			{ env, timeout: 2_000 },
+		);
+		expect(result.status).toBe(0);
+		expect(loginFor(KIXEL, env)).toMatchObject({ token: null, transcripts: false });
+	} finally {
+		release.resolve();
+		await signingIn;
+	}
+	expect((await signingIn).transcripts).toBe(false);
 	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
 });
 

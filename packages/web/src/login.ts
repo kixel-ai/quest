@@ -143,20 +143,26 @@ export async function approve(env: Env, approver: Approver, typed: unknown, now:
 }
 
 /**
- * `POST /login/token`: the token for the machine whose device code `body` holds, as `{ "device_code": "..." }`, once
- * its code is approved, issued once. The token replaces any of the approver's tokens with the same label, so each
- * machine holds one.
+ * `POST /login/token`: issues an approved device code's token once, before the client's deadline in Unix milliseconds.
+ * The token replaces any of the approver's tokens with the same label, so each machine holds one.
  */
-export async function collect(env: Env, body: string, now: number): Promise<Collected> {
-	const device = only(body, "device_code");
-	if (device === null) return { status: 400, body: { error: "invalid_request" } };
+export async function collect(env: Env, body: string): Promise<Collected> {
+	const fields = object(body, "device_code", ["deadline"]);
+	const deadline = fields?.deadline;
+	if (fields === null || typeof deadline !== "number" || !Number.isSafeInteger(deadline) || deadline <= 0)
+		return { status: 400, body: { error: "invalid_request" } };
+	const expired = { status: 400, body: { error: "expired_token" } } as const;
+	const now = Date.now();
+	if (deadline <= now) return expired;
+	const device = fields.device_code as string;
 	let sealed: Sealed;
 	try {
 		sealed = JSON.parse(await unseal(env, LABEL, device));
 	} catch {
 		return { status: 400, body: { error: "invalid_grant" } };
 	}
-	if (sealed.expires <= now) return { status: 400, body: { error: "expired_token" } };
+	const expires = Math.min(sealed.expires, deadline);
+	if (expires <= Date.now()) return expired;
 	const approver = "(SELECT github_id FROM logins WHERE user_code = ?1 AND expires_at > ?2)";
 	// A machine asks every few seconds until its code is approved, and each of those asks only reads.
 	const pending = await env.DB.prepare(`SELECT ${approver} IS NULL AS pending`)
@@ -174,34 +180,36 @@ export async function collect(env: Env, body: string, now: number): Promise<Coll
 	if (who === null) return { status: 400, body: { error: "authorization_pending" } };
 	await current(env, who.github_id, who.members_at, now);
 	const token = randomToken();
-	// One transaction: two machines asking with the same code at once issue one token.
-	const [, issued] = await env.DB.batch([
-		env.DB.prepare(
-			`DELETE FROM record_tokens WHERE github_id = ${approver} AND label = ?3
-			AND EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${approver})`,
-		).bind(sealed.code, now, sealed.label),
+	const hash = await sha256(token);
+	if (expires <= Date.now()) return expired;
+	// Check the deadline where the write runs, since the request to D1 can also arrive late.
+	// The rest of the transaction only acts on the token this insert actually issued.
+	const owner = "(SELECT github_id FROM record_tokens WHERE hash = ?1)";
+	const [issued] = await env.DB.batch([
 		env.DB.prepare(
 			`INSERT INTO record_tokens (hash, github_id, label, created_at) SELECT ?4, ${approver}, ?3, ?2
-			WHERE ${approver} IS NOT NULL AND EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${approver})`,
-		).bind(sealed.code, now, sealed.label, await sha256(token)),
+			WHERE unixepoch('subsec') * 1000 < ?5 AND ${approver} IS NOT NULL
+			AND EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${approver})`,
+		).bind(sealed.code, now, sealed.label, hash, expires),
+		env.DB.prepare(`DELETE FROM record_tokens WHERE github_id = ${owner} AND label = ?2 AND hash <> ?1`).bind(
+			hash,
+			sealed.label,
+		),
 		// Kept when they had agreed already, so an upload under way still lands, and refused for a code sealed before they
 		// last turned it off, so an answer given before that cannot undo it.
 		...(sealed.transcripts === true
 			? [
 					env.DB.prepare(
-						`UPDATE people SET transcripts_at = ?2 WHERE github_id = ${approver} AND transcripts_at IS NULL
-						AND (transcripts_off_at IS NULL OR transcripts_off_at < ?3)
-						AND EXISTS (SELECT 1 FROM record_tokens WHERE hash = ?4)`,
-					).bind(sealed.code, now, sealed.expires - CODE_AGE, await sha256(token)),
+						`UPDATE people SET transcripts_at = ?2 WHERE github_id = ${owner} AND transcripts_at IS NULL
+						AND (transcripts_off_at IS NULL OR transcripts_off_at < ?3)`,
+					).bind(hash, now, sealed.expires - CODE_AGE),
 				]
 			: []),
 		// Left in place when no token was issued, so the machine's next ask is answered by the same approval, not by none.
-		env.DB.prepare(
-			`DELETE FROM logins WHERE user_code = ?1 AND expires_at > ?2
-			AND EXISTS (SELECT 1 FROM record_tokens WHERE hash = ?3)`,
-		).bind(sealed.code, now, await sha256(token)),
+		env.DB.prepare(`DELETE FROM logins WHERE user_code = ?2 AND github_id = ${owner}`).bind(hash, sealed.code),
 	]);
-	if (issued?.meta.changes !== 1) return { status: 400, body: { error: "authorization_pending" } };
+	if (issued?.meta.changes !== 1)
+		return expires <= Date.now() ? expired : { status: 400, body: { error: "authorization_pending" } };
 	return { status: 200, body: { access_token: token, token_type: "Bearer" } };
 }
 
