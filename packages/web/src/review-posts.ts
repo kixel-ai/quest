@@ -106,14 +106,15 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		appended = await raw.append(env, POSTS, entry, checked.key);
 	}
 	await derived(env, named);
-	// A writer's run may change a PR's review, which its repository reads again soon, as when a webhook names it.
+	// A writer's run may change a PR's review, which its repository reads again soon, as when a webhook names it. The mark
+	// says a post made it, so a number no pull request has clears on a 404 instead of failing the repository's reads.
 	const runs = new Map<number, number[]>();
 	for (const run of upload.runs) {
 		const id = ids.get(run.repository) as number;
 		if (!context.writers.includes(id)) continue;
 		runs.set(id, [...(runs.get(id) ?? []), run.number]);
 	}
-	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)] });
+	for (const [id, pulls] of runs) await repository(env, id).changed({ pulls: [...new Set(pulls)], posted: true });
 	return done;
 }
 
