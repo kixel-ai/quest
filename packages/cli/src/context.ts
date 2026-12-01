@@ -126,7 +126,7 @@ function packsForCommand(command: string, found: Set<string>): void {
 			found.add("pr");
 		if (name === "nix" || name.startsWith("nix-") || name === "just") found.add("nix");
 	}
-	if (wrappers.has("nix")) found.add("nix");
+	if (wrappers.has("nix") || wrappers.has("nix-shell")) found.add("nix");
 }
 
 /** The context pack names triggered by a `PreToolUse` tool call, in canonical order. */
