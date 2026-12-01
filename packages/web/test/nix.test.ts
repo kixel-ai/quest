@@ -817,11 +817,16 @@ describe("pushes", () => {
 			]);
 		});
 
-		test("keeps a tag's verdict for a minute, so a push's later requests read nothing", async () => {
+		test("reads the rulesets again for each request of a guarded tag, but keeps refusing an unguarded one", async () => {
 			rulesets = [guarding()];
 			expect((await upload()).status).toBe(200);
 			expect((await upload()).status).toBe(200);
-			expect(githubReads).toHaveLength(2);
+			expect(githubReads).toHaveLength(4);
+			// Loosened to let the Write role bypass it: the next request is refused.
+			rulesets = [guarding([{ actor_id: 4, actor_type: "RepositoryRole" }])];
+			expect((await upload()).status).toBe(403);
+			expect((await upload()).status).toBe(403);
+			expect(githubReads).toHaveLength(6);
 		});
 
 		test("pushes when everyone the ruleset lets bypass it is an owner, an admin or maintainer, or an App", async () => {

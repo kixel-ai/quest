@@ -489,13 +489,14 @@ export async function tagGuarded(api: Api, path: string, ref: string): Promise<b
 }
 
 /**
- * Whether each repository's tag is guarded, by `<repository id> <ref>`, until when to trust that: one release push
- * makes many requests, which read the same rulesets.
+ * Tags found unguarded, by `<repository id> <ref>`, until when to keep refusing them without reading GitHub again, so
+ * a tag run's repeated requests spend little. A guarded verdict is never kept: a ruleset loosened since must reach the
+ * next request.
  */
-const verdicts = new Map<string, { guarded: boolean; until: number }>();
+const refused = new Map<string, number>();
 
-/** How long a tag's ruleset verdict is kept, so a ruleset loosened since reaches a push within it. */
-const VERDICT_AGE = 60 * 1000;
+/** How long an unguarded tag is refused without reading its rulesets again. */
+const REFUSAL_AGE = 60 * 1000;
 
 /** A verified push: the job's claims and the caches it may write. */
 interface Pusher {
@@ -558,28 +559,31 @@ async function push(
 	if (tag) {
 		// `ref_protected` is also true for a tag a rule guards only against deletion, which any writer could create.
 		const key = `${claims.repositoryId} ${claims.ref}`;
-		let guarded = verdicts.get(key);
-		try {
-			if (guarded === undefined || guarded.until <= now) {
-				const verdict = await spend.charged(env, "nix", async () =>
+		let guarded = (refused.get(key) ?? 0) <= now ? null : false;
+		if (guarded === null) {
+			try {
+				guarded = await spend.charged(env, "nix", async () =>
 					tagGuarded(
 						await installationClient(env, row.installation_id, now),
 						`/repos/${row.owner}/${row.name}`,
 						claims.ref,
 					),
 				);
-				for (const [kept, { until }] of verdicts) if (until <= now) verdicts.delete(kept);
-				guarded = { guarded: verdict, until: now + VERDICT_AGE };
-				verdicts.set(key, guarded);
+			} catch (err) {
+				console.error(`Reading ${claims.repository}'s tag rulesets failed`, err);
+				return json({ error: `Kixel Quest could not read ${claims.repository}'s tag rulesets; push again.` }, 503);
 			}
-		} catch (err) {
-			console.error(`Reading ${claims.repository}'s tag rulesets failed`, err);
-			return json({ error: `Kixel Quest could not read ${claims.repository}'s tag rulesets; push again.` }, 503);
+			for (const [kept, until] of refused) if (until <= now) refused.delete(kept);
+			if (!guarded) refused.set(key, now + REFUSAL_AGE);
+			else refused.delete(key);
 		}
-		if (!guarded.guarded) {
+		if (!guarded) {
 			return json(
 				{
-					error: `${claims.ref} pushes to the Nix cache only once an active ruleset of ${claims.repository} restricts both creating and updating it.`,
+					error:
+						`${claims.ref} pushes to the Nix cache only once an active ruleset of ${claims.repository} restricts ` +
+						"both creating and updating it, and lets only owners, the Admin and Maintain roles, and Apps other " +
+						"than GitHub Actions bypass it (a ruleset whose bypass list the App cannot read, as an organization's, counts for none).",
 				},
 				403,
 			);
