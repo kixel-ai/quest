@@ -671,7 +671,7 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 5;
+const KEPT_SHAPE = 6;
 
 /**
  * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
