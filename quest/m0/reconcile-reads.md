@@ -19,6 +19,8 @@ GROUP BY 1, 2 ORDER BY paid_per_hour DESC;
 
 Before the fix (paid and free an hour): kixel-ai paid `commits/:x/check-runs` 273 (free 73), `commits/:x/status` 271 (76), `compare/:x?per_page` 194 (190), `pulls?head,per_page,state` 100 (6), `compare/:x` 92 (99); moq-dev paid `check-runs` 283 (84), `status` 282 (86), `compare/:x?per_page` 130 (148); kixelated paid `git/ref/heads/*` 403 (0), `pulls?per_page,state` 399 (399), `git/matching-refs/heads/*` 399 (0), `check-runs` and `status` 156 each (0). Expect each unchanged read to be paid about once an hour instead of four times. Then cut what a 304 still does not answer, such as a read whose answer the sweep already holds, and delete this quest. Keep the periodic conditional reads that recover a webhook GitHub never delivered, and `BUDGET` and `RESERVE`.
 
-## Waiting
+Decided 2026-12-01 (maintainer, /quest-run): ✅ the change that keeps the sweep's token ([#1087](https://github.com/kixel-ai/quest/pull/1087), `666830d0`) deployed. The [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) ran on public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985`, which has it as an ancestor, and Worker version `beb49741-6525-47f4-8643-bd97586daa62` has served production since 2026-12-01 00:07:47Z, so `DEPLOYED` is `1796083667`. The query's day ends at `DEPLOYED + 3600 + 86400`, 2026-12-02 01:07:47Z UTC; check that it has passed before running it.
 
-- Worker rollout: the change that keeps the sweep's token has deployed and a full day has passed from an hour after it; check that `CAST(strftime('%s','now') AS INTEGER) > DEPLOYED + 3600 + 86400` (`DEPLOYED` is the deploy's time in epoch seconds)
+## Scheduled
+
+- 2026-12-02 - the query's day of completed windows ends 2026-12-02 01:07:47Z UTC
