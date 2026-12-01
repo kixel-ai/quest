@@ -14,7 +14,8 @@ import rust from "../../../assets/context/rust.md";
 import ts from "../../../assets/context/ts.md";
 import uniffi from "../../../assets/context/uniffi.md";
 import { git } from "./git";
-import { patchHeader, questCommand, shellCommands } from "./rules";
+import { questCommand } from "@kixel-ai/quest-core/core";
+import { patchHeader, shellCommands } from "./rules";
 import { guideSections } from "./skills";
 import { logDirectory } from "./waits";
 

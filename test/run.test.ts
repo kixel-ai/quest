@@ -1,7 +1,16 @@
 // quest run: picking tasks from a change, running them in their order through the gate and the Nix dev shell,
 // and collecting their reports.
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -981,3 +990,40 @@ test.if(posix)(
 		expect(existsSync(join(report, "bad"))).toBe(false);
 	},
 );
+
+test.if(posix)("an opted-in run attributes its task through its own gate even with an older Quest on PATH", () => {
+	const dir = repository({ "quest.toml": task("lint-app", "echo done") });
+	const state = tempDir();
+	write(state, { "quest/config.json": '{"telemetry":{"hostMetrics":true}}' });
+	const old = tempDir();
+	writeFileSync(join(old, "quest"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+	const entry = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+	const result = spawnSync(
+		process.execPath,
+		["--no-env-file", entry, "run", "--tier", "pr", "--all", "--no-cache", "--root", dir],
+		{
+			env: {
+				...process.env,
+				PATH: `${old}:${process.env.PATH}`,
+				XDG_CONFIG_HOME: state,
+				XDG_STATE_HOME: state,
+				QUEST_GATE_ADMITTED: undefined,
+				QUEST_GATE_PRIORITY: "1",
+				QUEST_GATE_RECORD: undefined,
+			},
+			encoding: "utf8",
+		},
+	);
+	expect(result.status, result.stderr).toBe(0);
+	const logs = join(state, "quest", "host-runs");
+	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
+	expect(records.map((line) => JSON.parse(line))).toEqual([
+		expect.objectContaining({
+			kind: "gate",
+			command: "echo",
+			task: "lint-app",
+			crate: null,
+			exit: 0,
+		}),
+	]);
+});

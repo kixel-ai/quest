@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
 import { kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
+import { acquire, unlock, waiting } from "./worktree";
 
 interface Config {
 	telemetry?: {
@@ -50,6 +51,28 @@ export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 	return readConfig(env).telemetry?.hostMetrics ?? false;
 }
 
+/** Persist a measurement only while consent is still on, serialized with setup's opt-out and purge. */
+export async function withHostMetrics(env: NodeJS.ProcessEnv, write: () => void): Promise<void> {
+	if (hostMetricsEnabled(env))
+		await holdingHostMetrics(env, () => {
+			if (hostMetricsEnabled(env)) write();
+		});
+}
+
+async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void): Promise<void> {
+	const dir = configDirectory(env);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const lock = join(dir, "host-metrics.lock");
+	await waiting(() => {
+		const token = acquire(lock, "host metrics consent");
+		try {
+			action();
+		} finally {
+			unlock(lock, token);
+		}
+	});
+}
+
 /** The local choices, including a pre-login transcript choice. Uploads also need a current, unrefused token. */
 export function telemetryConfig(url: string, env: NodeJS.ProcessEnv = process.env) {
 	return { hostMetrics: hostMetricsEnabled(env), transcripts: loginFor(url, env)?.transcripts ?? false };
@@ -92,7 +115,7 @@ export async function setupTelemetry(
 					"and unwrapped program/task/recipe names, and cache hit/miss savings to Kixel Quest? " +
 					"(No file contents, secrets, or command arguments.) [y/N] ",
 			);
-			if (answer != null) setHostMetrics(answeredYes(answer), env);
+			if (answer != null) await setHostMetrics(answeredYes(answer), env);
 			else if (savedHost === undefined) unresolved.push("host metrics");
 		}
 	}
@@ -127,16 +150,18 @@ async function setTranscripts(
 	if (needsLogin) say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
 }
 
-function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): void {
-	const config = readConfig(env);
-	const previous = config.telemetry?.hostMetrics;
-	const save = () =>
-		writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, hostMetrics: enabled } });
-	// Disable collectors before deleting their queues. A later opt-in also finishes any interrupted cleanup.
-	if (!enabled && previous !== false) save();
-	if (!enabled || previous === false) {
-		for (const name of [join("records", "host-metrics"), "host-runs", "cache-savings"])
-			rmSync(logDirectory(name, env), { recursive: true, force: true });
-	}
-	if (enabled && previous !== true) save();
+function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): Promise<void> {
+	return holdingHostMetrics(env, () => {
+		const config = readConfig(env);
+		const previous = config.telemetry?.hostMetrics;
+		const save = () =>
+			writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, hostMetrics: enabled } });
+		// Disable collectors before deleting their queues. A later opt-in also finishes any interrupted cleanup.
+		if (!enabled && previous !== false) save();
+		if (!enabled || previous === false) {
+			for (const name of [join("records", "host-metrics"), "host-runs", "cache-savings"])
+				rmSync(logDirectory(name, env), { recursive: true, force: true });
+		}
+		if (enabled && previous !== true) save();
+	});
 }

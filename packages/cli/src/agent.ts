@@ -39,7 +39,7 @@ import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
-import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
+import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
@@ -1018,11 +1018,7 @@ export const runner = {
 		(process.platform === "linux" && questScope() !== undefined),
 	/** Start `quest agent run <run>` in a process of its own, returning its pid. */
 	detach(run: string, deps: AgentDependencies): number {
-		const [script = "", executable = process.execPath] = deps.entry ?? [process.argv[1] ?? "", process.execPath];
-		// A compiled quest runs its script from its own virtual file system; a bundle or source file runs under Bun.
-		const self = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)
-			? [executable]
-			: [executable, "--no-env-file", script];
+		const self = questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]);
 		// The run's own failures, such as a crash, land beside the agent's stderr.
 		const err = openSync(join(run, "err"), "a", 0o600);
 		try {

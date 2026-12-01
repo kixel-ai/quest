@@ -3,6 +3,8 @@
 // work at once. It only delays the next start: agents already running are never paused or stopped.
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { hostCaller, isoTime, logHostRun } from "./host-runs";
+import { hostMetricsEnabled, withHostMetrics } from "./telemetry-config";
 
 import {
 	type Admission,
@@ -41,6 +43,8 @@ export interface AdmissionDependencies {
 	agents: Host;
 	/** A line for the user. */
 	notice(text: string): void;
+	/** Record a wait when this caller opted in to host metrics. */
+	waited?(start: number, end: number, reason: Waiting): Promise<void>;
 }
 
 const waits: Record<Waiting, string> = {
@@ -63,36 +67,43 @@ const waits: Record<Waiting, string> = {
 export async function admit(deps: AdmissionDependencies, signal: AbortSignal, held?: number): Promise<void> {
 	const holder = held === undefined ? {} : { pid: held, start: processStart(held) };
 	const shown = new Set<Waiting>();
-	for (;;) {
-		signal.throwIfAborted();
-		const ledger = deps.agents.ledger();
-		const now = deps.agents.now();
-		// A clock stepped backward dates an entry in the future; restart it from now, so it still expires.
-		if (ledger.admissions.some((entry) => entry.at > now)) {
-			deps.agents.publish(
-				ledger,
-				ledger.admissions.map((entry) => (entry.at > now ? { ...entry, at: now } : entry)),
+	const started = deps.waited ? deps.agents.now() : undefined;
+	let wait: Waiting | undefined;
+	try {
+		for (;;) {
+			signal.throwIfAborted();
+			const ledger = deps.agents.ledger();
+			const now = deps.agents.now();
+			// A clock stepped backward dates an entry in the future; restart it from now, so it still expires.
+			if (ledger.admissions.some((entry) => entry.at > now)) {
+				deps.agents.publish(
+					ledger,
+					ledger.admissions.map((entry) => (entry.at > now ? { ...entry, at: now } : entry)),
+				);
+				continue;
+			}
+			const pending = ledger.admissions.filter(
+				(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || deps.agents.running(entry)),
 			);
-			continue;
+			const reason = deps.load
+				? room(deps.limits, deps.gate, pending.length)
+				: memoryRoom(deps.limits, deps.gate, pending.length)
+					? null
+					: "memory";
+			if (reason === null) {
+				const entry: Admission = { id: randomUUID(), at: now, ...holder };
+				if (deps.agents.publish(ledger, [...pending, entry])) return;
+				continue;
+			}
+			if (started !== undefined) wait ??= reason;
+			if (!shown.has(reason)) {
+				shown.add(reason);
+				deps.notice(`waiting for ${waits[reason]} before starting an agent`);
+			}
+			await deps.agents.sleep(SETTLE_MS, signal);
 		}
-		const pending = ledger.admissions.filter(
-			(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || deps.agents.running(entry)),
-		);
-		const reason = deps.load
-			? room(deps.limits, deps.gate, pending.length)
-			: memoryRoom(deps.limits, deps.gate, pending.length)
-				? null
-				: "memory";
-		if (reason === null) {
-			const entry: Admission = { id: randomUUID(), at: now, ...holder };
-			if (deps.agents.publish(ledger, [...pending, entry])) return;
-			continue;
-		}
-		if (!shown.has(reason)) {
-			shown.add(reason);
-			deps.notice(`waiting for ${waits[reason]} before starting an agent`);
-		}
-		await deps.agents.sleep(SETTLE_MS, signal);
+	} finally {
+		if (wait !== undefined && started !== undefined) await deps.waited?.(started, deps.agents.now(), wait);
 	}
 }
 
@@ -122,6 +133,22 @@ export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) 
 		load,
 		agents: fileHost(agentsDirectory(gate)),
 		notice,
+		waited: hostMetricsEnabled(env)
+			? (start, end, waitReason) =>
+					withHostMetrics(env, () =>
+						logHostRun(
+							{
+								kind: "agent-admit",
+								start: isoTime(start),
+								end: isoTime(end),
+								waitReason,
+								...hostCaller(env),
+							},
+							end,
+							env,
+						),
+					)
+			: undefined,
 	};
 }
 

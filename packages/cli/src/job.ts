@@ -24,9 +24,10 @@
  */
 export const STUB = [
 	"const { spawn } = require('node:child_process');",
-	"const { keep: original, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
+	"const { keep: original, measure, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
 	"delete process.env.QUEST_GATE_JOB;",
 	"if (original === null) delete process.env.BUN_BE_BUN; else process.env.BUN_BE_BUN = original;",
+	"let sample;",
 	"if (process.platform === 'win32') {",
 	"  const os = require('node:os');",
 	"  os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);",
@@ -36,6 +37,7 @@ export const STUB = [
 	"    const { symbols: kernel } = dlopen('kernel32.dll', {",
 	"      CreateJobObjectW: { args: [FFIType.ptr, FFIType.ptr], returns: handle },",
 	"      SetInformationJobObject: { args: [handle, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },",
+	"      ...(measure && { QueryInformationJobObject: { args: [handle, FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 } }),",
 	"      AssignProcessToJobObject: { args: [handle, handle], returns: FFIType.i32 },",
 	"      GetCurrentProcess: { args: [], returns: handle },",
 	"      GetLastError: { args: [], returns: FFIType.u32 },",
@@ -48,6 +50,19 @@ export const STUB = [
 	"    const job = kernel.CreateJobObjectW(null, null);",
 	"    if (!job || !kernel.SetInformationJobObject(job, 9, ptr(limits), 144) || !kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()))",
 	"      throw new Error('Windows error ' + kernel.GetLastError());",
+	// Class 1 reports CPU in 100 ns ticks. Class 9's last field is the peak of the whole job.
+	"    if (measure) sample = () => {",
+	"      const metrics = {};",
+	"      const accounting = new BigUint64Array(6);",
+	"      if (kernel.QueryInformationJobObject(job, 1, ptr(accounting), 48, null)) {",
+	"        metrics.cpuUserMs = Number(accounting[0]) / 10000;",
+	"        metrics.cpuSystemMs = Number(accounting[1]) / 10000;",
+	"        metrics.cpuMs = metrics.cpuUserMs + metrics.cpuSystemMs;",
+	"      }",
+	"      if (kernel.QueryInformationJobObject(job, 9, ptr(limits), 144, null))",
+	"        metrics.peakMemBytes = Number(limits[17]);",
+	"      return metrics;",
+	"    };",
 	"  } catch (error) {",
 	"    process.stderr.write('quest gate: cannot own descendants of the command: ' + error.message + String.fromCharCode(10));",
 	"  }",
@@ -58,15 +73,19 @@ export const STUB = [
 	"  process.stderr.write('quest gate: ' + error.message + String.fromCharCode(10));",
 	"  process.exit(127);",
 	"});",
-	"child.once('exit', (code, signal) => process.exit(code ?? 128 + require('node:os').constants.signals[signal]));",
+	"child.once('exit', (code, signal) => {",
+	"  const status = code ?? 128 + require('node:os').constants.signals[signal];",
+	"  if (sample && process.send) process.send(sample(), () => process.exit(status));",
+	"  else process.exit(status);",
+	"});",
 ]
 	.map((line) => line.trim())
 	.join(" ");
 
 /** The stub's command line and environment for running `command` with `env` in a job of its own. */
-export function stubbed(command: string[], env: NodeJS.ProcessEnv): [string[], NodeJS.ProcessEnv] {
+export function stubbed(command: string[], env: NodeJS.ProcessEnv, measure = false): [string[], NodeJS.ProcessEnv] {
 	return [
 		[process.execPath, "--no-env-file", "-e", STUB],
-		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, command }) },
+		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, command, measure }) },
 	];
 }
