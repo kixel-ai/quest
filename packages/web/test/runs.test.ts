@@ -338,7 +338,7 @@ test("a run read that fails for a day is given up, listed unread with its error,
 	await enqueue(REPO, [{ kind: "run", id: 7000, attempt: 1 }]);
 	await alarm(REPO);
 	expect(await flagged()).toContain("/actions/runs/7000/attempts/1/jobs");
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 
 	// Retried each minute, and a daily pass that lists it again changes nothing about how long it has failed.
 	vi.setSystemTime(Date.now() + GIVE_UP / 2);
@@ -356,7 +356,7 @@ test("a run read that fails for a day is given up, listed unread with its error,
 	// Parked in the queue, where a Worker from before the give-up still holds releases on it, and never tried again.
 	expect(await pending(REPO)).toBe(true);
 	expect(await queue((reads) => reads.due())).toBeNull();
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([
 		expect.objectContaining({
 			run: 7000,
 			attempt: 1,
@@ -382,7 +382,7 @@ test("a run read that fails for a day is given up, listed unread with its error,
 	Object.assign(repo.runs[0] as FakeRun, { updated: new Date(Date.now() + 1000).toISOString() });
 	await deliver("check_suite", { action: "completed", check_suite: github.suite(HEAD) });
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	expect(await pending(REPO)).toBe(false);
 	expect(await viewsOf(REPO).prepare("SELECT id FROM runs").first()).toEqual({ id: 7000 });
 });
@@ -407,7 +407,7 @@ test("a run read that fails for under a day keeps the repository flagged, and on
 	await enqueue(REPO, [{ kind: "run", id: 7050, attempt: 1 }]);
 	await alarm(REPO);
 	expect(await flagged()).toContain("/jobs");
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 });
 
 test("the daily pass leaves a given-up attempt alone while GitHub reports it unchanged, and reads it once it completes", async () => {
@@ -425,7 +425,7 @@ test("the daily pass leaves a given-up attempt alone while GitHub reports it unc
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	// GitHub answers its jobs again, but reports the attempt just as it was.
 	github.down = null;
 	const calls = () => github.log.filter((call) => call.path.endsWith("/actions/runs/7100/attempts/1")).length;
@@ -439,7 +439,7 @@ test("the daily pass leaves a given-up attempt alone while GitHub reports it unc
 	Object.assign(running, { status: "completed", conclusion: "success", updated: new Date(Date.now()).toISOString() });
 	await enqueue(REPO, [{ kind: "reconcile", day: "2030-03-06" }]);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	expect(await viewsOf(REPO).prepare("SELECT id FROM runs").first()).toEqual({ id: 7100 });
 });
 
@@ -471,7 +471,7 @@ test("an attempt GitHub cannot answer for is given up with what the run that nam
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
 	expect(await flagged()).toBeNull();
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([
 		{ run: 7201, branch: "main", main: true },
 		{ run: 7200, branch: "", main: false },
 	]);
@@ -481,7 +481,7 @@ test("an attempt GitHub cannot answer for is given up with what the run that nam
 	github.down = null;
 	await enqueue(REPO, [{ kind: "reconcile", day: "2030-03-06" }]);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 });
 
 test("a give-up stored as holding for its branch alone stops holding once its run is indexed as no nightly", async () => {
@@ -505,6 +505,12 @@ test("a give-up stored as holding for its branch alone stops holding once its ru
 			);
 	});
 	expect(await queue((reads) => reads.holding(REPO).map((u) => u.run))).toEqual([7211]);
+	// The page lists both, and judges what holds as the release gate does.
+	const listed = await gaveUp(fanout.index(env, REPO), REPO);
+	expect(listed.map((u) => [u.run, u.holds]).sort()).toEqual([
+		[7210, false],
+		[7211, true],
+	]);
 });
 
 test("a retry of a given-up attempt that fails again is given up at once, and a cleared one stays quiet until GitHub reports it changed", async () => {
@@ -517,13 +523,13 @@ test("a retry of a given-up attempt that fails again is given up at once, and a 
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 
 	// Still failing, a retry does not flag the repository for another day.
 	expect(await queue((reads) => reads.retry(7300, 1))).toBe(true);
 	await alarm(REPO);
 	expect(await flagged()).toBeNull();
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 
 	// Retried and then cleared before it ran: nothing of it is left to read or to hold.
 	expect(await queue((reads) => reads.retry(7300, 1))).toBe(true);
@@ -531,7 +537,7 @@ test("a retry of a given-up attempt that fails again is given up at once, and a 
 	expect(await queue((reads) => reads.clear(7300, 1))).toBe(false);
 	expect(await pending(REPO)).toBe(false);
 	expect(await queue((reads) => reads.holding(REPO))).toEqual([]);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	github.down = null;
 	const calls = () => github.log.filter((call) => call.path.endsWith("/actions/runs/7300/attempts/1")).length;
 	const before = calls();
@@ -562,7 +568,7 @@ test.each([
 		await alarm(REPO);
 		vi.setSystemTime(Date.now() + GIVE_UP);
 		await alarm(REPO);
-		expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+		expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 		// Off the default branch it holds nothing, so nothing of it stays queued.
 		expect(await pending(REPO)).toBe(false);
 
@@ -572,7 +578,7 @@ test.each([
 		Object.assign(running, { status: "completed", conclusion: "success", updated: new Date(Date.now()).toISOString() });
 		await enqueue(REPO, [{ kind: "reconcile", day: "2030-03-10" }]);
 		await alarm(REPO);
-		expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+		expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 		expect(await viewsOf(REPO).prepare("SELECT id FROM runs").first()).toEqual({ id: 7400 });
 	},
 );
@@ -595,7 +601,7 @@ test("an attempt whose metadata then fails is given up with what an earlier fail
 	github.down = "/actions/runs/7500/attempts/1";
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 7500, branch: "feature", main: false }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run: 7500, branch: "feature", main: false }]);
 	expect(await pending(REPO)).toBe(false);
 
 	// A repository-wide failure, as the token failing to mint, is every read's, and is never given up.
@@ -608,7 +614,7 @@ test("an attempt whose metadata then fails is given up with what an earlier fail
 	await env.DB.prepare("UPDATE installations SET token_expires_at = 0").run();
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	expect(await pending(REPO)).toBe(true);
 });
 
@@ -629,7 +635,7 @@ test.each(["fails", "times out"] as const)(
 		await alarm(REPO);
 		vi.setSystemTime(Date.now() + GIVE_UP);
 		await alarm(REPO);
-		expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+		expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 
 		vi.setSystemTime(Date.now() + 5 * GIVE_UP);
 		repo.runs.push(fresh(7601));
@@ -645,7 +651,7 @@ test.each(["fails", "times out"] as const)(
 		await alarm(REPO);
 		expect(await flagged()).toBeNull();
 		expect(await viewsOf(REPO).prepare("SELECT id FROM runs").all()).toMatchObject({ results: [{ id: 7601 }] });
-		expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+		expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 	},
 );
 
@@ -724,7 +730,7 @@ test("a queue from before the give-up gains its columns, and a default-branch at
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(2);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(2);
 
 	await runInDurableObject(repository(REPO), (_, state) => {
 		const sql = state.storage.sql;
@@ -757,14 +763,14 @@ test("a failure that is not GitHub's on the attempt's own requests is never give
 	await alarm(REPO);
 	expect(await flagged()).toContain("/jobs");
 	expect(await pending(REPO)).toBe(true);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	// Three days of refusals start no day of failures: the first server error after them is only the first.
 	github.downStatus = 502;
 	vi.setSystemTime(Date.now() + RETRY);
 	await alarm(REPO);
 	expect(await flagged()).toContain("/jobs");
 	expect(await pending(REPO)).toBe(true);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 });
 
 test("a retry keeps what was learnt of the attempt, and is given up with it when its own request then fails", async () => {
@@ -776,7 +782,7 @@ test("a retry keeps what was learnt of the attempt, and is given up with it when
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ branch: "feature", main: false }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ branch: "feature", main: false }]);
 	expect(await pending(REPO)).toBe(false);
 
 	// The attempt's own request fails on the retry, which learns nothing.
@@ -785,7 +791,7 @@ test("a retry keeps what was learnt of the attempt, and is given up with it when
 	await alarm(REPO);
 	expect(await flagged()).toBeNull();
 	expect(await pending(REPO)).toBe(false);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ branch: "feature", workflow: "check" }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ branch: "feature", workflow: "check" }]);
 });
 
 test("a given-up attempt is held as of the default branch now", async () => {
@@ -799,7 +805,7 @@ test("a given-up attempt is held as of the default branch now", async () => {
 	await setDefaultBranch(REPO, "next");
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ branch: "next", main: true }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ branch: "next", main: true }]);
 	expect(await pending(REPO)).toBe(true);
 });
 
@@ -823,7 +829,7 @@ test("a parked attempt that code from before the give-up enqueued is read again"
 	});
 	github.down = null;
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	expect(await pending(REPO)).toBe(false);
 	expect(await viewsOf(REPO).prepare("SELECT id FROM runs").first()).toEqual({ id: 7920 });
 });
@@ -866,7 +872,7 @@ test("a failure of another attempt's request or of storage is no failure of this
 	vi.setSystemTime(Date.now() + 3 * GIVE_UP);
 	await alarm(REPO);
 	expect(await flagged()).toContain("/attempts/2");
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 
 	// And the archive's storage is down instead.
 	github.down = null;
@@ -876,7 +882,7 @@ test("a failure of another attempt's request or of storage is no failure of this
 	vi.setSystemTime(Date.now() + 3 * GIVE_UP);
 	await alarm(REPO);
 	expect(await flagged()).toContain("storage");
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	expect(await pending(REPO)).toBe(true);
 });
 
@@ -894,10 +900,10 @@ test("a read's day of failures counts only GitHub's server errors in a row", asy
 	github.downStatus = 502;
 	vi.setSystemTime(Date.now() + RETRY);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toEqual([]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toHaveLength(1);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toHaveLength(1);
 });
 
 test("a read given up on its attempt's request uses the latest of what it was told of the attempt, and a run only indexed is told by its row", async () => {
@@ -933,7 +939,7 @@ test("a read given up on its attempt's request uses the latest of what it was to
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([
 		{ run: 7971, branch: "main", main: false },
 		{ run: 7970, main: true },
 	]);
@@ -953,7 +959,7 @@ test("a fork's pull request run on a branch named main, indexed while it ran, is
 	await alarm(REPO);
 	vi.setSystemTime(Date.now() + GIVE_UP);
 	await alarm(REPO);
-	expect(await gaveUp(fanout.index(env, REPO))).toMatchObject([{ run: 7980, main: false }]);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toMatchObject([{ run: 7980, main: false }]);
 	expect(await queue((reads) => reads.holding(REPO))).toEqual([]);
 	expect(await pending(REPO)).toBe(false);
 });

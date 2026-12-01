@@ -1546,6 +1546,8 @@ test("automatic landing refuses an author who cannot push, including after the c
 });
 
 test("the factory page flags a class whose culprits rose, and a tap returns it through a pull request that lands itself", async () => {
+	// Read for a month, so the week before has the history a rise is judged against.
+	await index().prepare("UPDATE coverage SET since = since - 30 * 86400000").run();
 	await riskFile(RISK);
 	await open(1, { "docs/guide.md": "guide\n" });
 	await ci();
@@ -2829,6 +2831,30 @@ describe("posted review rounds", () => {
 			.prepare("UPDATE queue_entries SET updated_at = ? WHERE number = 1")
 			.bind(Date.now() + 60_000)
 			.run();
+		expect(await cards()).toEqual({ 1: head });
+	});
+
+	test("a pick dropped for its Caused by lines gets its card back once its description alone is mended", async () => {
+		const base = repo().commit;
+		const caused = (finder: string) =>
+			`Adds the widget.\n\n## Caused by\n\n- [moq-dev/example#9](https://github.com/moq-dev/example/pull/9) - broke it${finder}\n`;
+		const head = await open(1, undefined, { body: () => caused(""), attested: false });
+		await review([posted(head, base)]);
+		expect(await cards()).toEqual({ 1: head });
+		expect((await merge(1, { head })).status).toBe(302);
+		await settle();
+		expect(await entry(1)).toMatchObject({ state: "dropped" });
+		const drop = await index().prepare("SELECT reason FROM queue_drops WHERE number = 1").first<string>("reason");
+		expect(drop).toBe("caused_by");
+		expect(pull(1).comments.at(-1)?.body).toContain("editing the description is enough");
+		expect(await cards()).toEqual({});
+
+		// An edit that still names no finder keeps it hidden; one that names one brings it back at the same head.
+		vi.setSystemTime(Date.now() + 60_000);
+		await edited(1);
+		expect(await cards()).toEqual({});
+		github.setPull(REPO, { number: 1, body: caused(" (found by check)") });
+		await edited(1);
 		expect(await cards()).toEqual({ 1: head });
 	});
 

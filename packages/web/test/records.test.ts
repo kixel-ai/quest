@@ -161,8 +161,11 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	for (const id of [EXAMPLE, OTHER])
 		for (const owner of [INSTALLATION, INSTALLATION + 1]) await object(id).remove(id, owner);
-	// A removal keeps the stretches GitHub cannot give again.
-	for (const id of [EXAMPLE, OTHER]) await fanout.index(env, id).prepare("DELETE FROM own_stretches").run();
+	// A removal keeps the stretches GitHub cannot give again, and which landings the index read.
+	for (const id of [EXAMPLE, OTHER]) {
+		const db = fanout.index(env, id);
+		await db.batch([db.prepare("DELETE FROM own_stretches"), db.prepare("DELETE FROM indexed_fixes")]);
+	}
 	await env.DB.batch(
 		[
 			"deliveries",
@@ -704,6 +707,9 @@ test("an incident stays open until its culprit is known, and the fix that closes
 			fix: 4,
 			incident: "https://alerts.example/1",
 			found: "canary",
+			reviewer: null,
+			severity: null,
+			replaces: null,
 			at: NOW,
 			run: null,
 			// The index never saw the culprit close, so the fix's report of it stands in.
@@ -728,6 +734,135 @@ test("an incident stays open until its culprit is known, and the fix that closes
 	]);
 	const [kept] = await sql<{ culprit_record: string }>("SELECT culprit_record FROM breakages");
 	expect(JSON.parse(kept?.culprit_record ?? "")).toEqual(culprit);
+});
+
+test("a fix whose closed read fails after its lines are appended records them when the read is retried", async () => {
+	const body = [
+		"Fix.",
+		"",
+		"## Caused by",
+		"",
+		"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by check)",
+		"",
+	].join("\n");
+	github.setPull(EXAMPLE, { number: 6, sha: "6".repeat(40), body });
+	await deliver("pull_request", {
+		action: "opened",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 6, base: { ref: "main" } },
+	});
+	await settle();
+	github.setPull(EXAMPLE, { number: 6, state: "closed", merged: true, mergeSha: "m".repeat(40), files: ["src/a.ts"] });
+	// The read of its close fails once the lines are in the posts log.
+	github.down = "/pulls/6/reviews";
+	await deliver("pull_request", {
+		action: "closed",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 6, base: { ref: "main" } },
+	});
+	await settle();
+	github.down = null;
+	expect(await sql("SELECT key FROM breakages")).toEqual([]);
+	// The retry derives them, with no sweep.
+	vi.setSystemTime(Date.now() + RETRY);
+	await settle();
+	expect(await sql("SELECT key, sender FROM breakages")).toEqual([{ key: "pull:3:6", sender: records.INDEX_SENDER }]);
+});
+
+test("a fix merged by hand records its lines in its own repository from the index once", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	await merge(3);
+	// Alerts a host reported against each repository: the fix's line closes the one in its own.
+	const alert = (repository: string, incident: string): BreakageRecord => ({
+		repository,
+		culprit: null,
+		fix: null,
+		incident,
+		found: "canary",
+		at: at(-5),
+	});
+	const alerts = [alert("moq-dev/example", "alert 1"), alert("moq-dev/other", "alert 2")];
+	expect((await send(alice, { records: [], breakages: alerts })).status).toBe(200);
+	const lines = (...items: string[]) => ["Fix.", "", "## Caused by", "", ...items, ""].join("\n");
+	await merge(
+		6,
+		lines(
+			"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by reviewer Pullfrog; severity high; replaces https://github.com/moq-dev/example/pull/5)",
+			"- [moq-dev/example#7](https://github.com/moq-dev/example/pull/7) - wrong order (found by person; incident alert 1)",
+			"- [moq-dev/other#7](https://github.com/moq-dev/other/pull/7) - another repository (found by person; incident alert 2)",
+			"- [moq-dev/example#0](https://github.com/moq-dev/example/pull/0) - no such PR (found by check)",
+		),
+	);
+	// It redoes a fix in another repository, which is left out.
+	await merge(
+		8,
+		lines(
+			"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - again (found by check; replaces https://github.com/moq-dev/other/pull/4)",
+		),
+	);
+	const found = (await records.breakages(env, ALICE)).sort(
+		(a, b) => (a.incident ?? "").localeCompare(b.incident ?? "") || (b.fix ?? 0) - (a.fix ?? 0),
+	);
+	expect(
+		found.map((b) => [b.repository, b.culprit, b.fix, b.incident, b.found, b.reviewer, b.severity, b.replaces]),
+	).toEqual([
+		["moq-dev/example", 3, 8, null, "check", null, null, null],
+		["moq-dev/example", 3, 6, null, "reviewer", "Pullfrog", "high", 5],
+		// The alert keeps when it fired; the fix's line closes it, naming its culprit and how it was found.
+		["moq-dev/example", 7, 6, "alert 1", "person", null, null, null],
+		// The line naming another repository's culprit leaves its alert open.
+		["moq-dev/other", null, null, "alert 2", "canary", null, null, null],
+	]);
+	expect(found[2]?.at).toBe(Date.parse(at(-5)));
+	expect(await sql("SELECT key, sender FROM breakages ORDER BY key")).toEqual([
+		{ key: "incident:alert 1", sender: records.INDEX_SENDER },
+		{ key: "pull:3:6", sender: records.INDEX_SENDER },
+		{ key: "pull:3:8", sender: records.INDEX_SENDER },
+	]);
+
+	// An edit after the merge records nothing more, as the index reads a landed fix's lines once.
+	const entries = async () => (await stored("log/posts/")).size;
+	const before = await entries();
+	github.setPull(EXAMPLE, { number: 8, body: lines("- [moq-dev/example#2](u) - another (found by check)") });
+	await deliver("pull_request", {
+		action: "edited",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 8, base: { ref: "main" } },
+	});
+	await settle();
+	expect(await entries()).toBe(before);
+
+	// A host's copy, as `quest` parses it today, fills in the culprit as its body recorded it and nothing else, and an
+	// earlier report of the alert moves when it was found.
+	const record = { number: 3, merged: at(-60), tier: "low" as const, size: "S" as const, writers: [], reviewers: [] };
+	const copy: BreakageRecord = {
+		repository: "moq-dev/example",
+		culprit: record,
+		fix: 6,
+		incident: null,
+		found: "person",
+		at: at(1),
+	};
+	const res = await send(alice, {
+		records: [session("s1")],
+		breakages: [copy, { ...(alerts[0] as BreakageRecord), at: at(-9) }],
+	});
+	expect(await res.json()).toMatchObject({ breakages: 2, refused: [] });
+	await sweep();
+	const after = await records.breakages(env, ALICE);
+	expect(after.find((b) => b.fix === 6 && b.incident === null)).toMatchObject({
+		found: "reviewer",
+		reviewer: "Pullfrog",
+		severity: "high",
+	});
+	expect(after.find((b) => b.incident === "alert 1")).toMatchObject({ culprit: 7, fix: 6, at: Date.parse(at(-9)) });
+	const [kept] = await sql<{ culprit_record: string; sender: number }>(
+		"SELECT culprit_record, sender FROM breakages WHERE key = 'pull:3:6'",
+	);
+	expect(kept).toEqual({ culprit_record: JSON.stringify(record), sender: records.INDEX_SENDER });
 });
 
 test("two people sending one session at once leave one copy whole, and the other is refused", async () => {
@@ -1488,9 +1623,9 @@ async function rebuild(token: string): Promise<{ status: number; lines: string[]
 	return { status: res.status, lines: (await res.text()).trim().split("\n") };
 }
 
-/** Closes PR `number` of the example repository as merged, and reads it. */
-async function merge(number: number): Promise<void> {
-	github.setPull(EXAMPLE, { number, sha: String(number).repeat(40), body: REVIEWED("medium") });
+/** Closes PR `number` of the example repository as merged, with `body`, and reads it. */
+async function merge(number: number, body = REVIEWED("medium")): Promise<void> {
+	github.setPull(EXAMPLE, { number, sha: String(number).repeat(40), body });
 	await deliver("pull_request", {
 		action: "opened",
 		installation: { id: INSTALLATION },
