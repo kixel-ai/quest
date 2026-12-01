@@ -2,7 +2,7 @@
 
 ## Goal
 
-Every repository opting into Kixel Quest requires Nix (`flake.nix`) and declares its CI, caching, and release stages in a root `quest.toml` (keeping `justfile` only for interactive local dev menus), so Kixel Quest drives its `main` merge queue with a fixer, shared Backblaze B2 Nix and Rust (`mbx`) caches, content-addressed task/test skipping, coalesced all-arch nightly runs, a `release` merge queue running that same all-arch nightly suite on demand, and isolated `deploy`/`release` sandboxes without per-repo CI boilerplate.
+Every repository opting into Kixel Quest requires Nix (`flake.nix`) and declares its CI, caching, and release stages in a root `quest.toml` (keeping `justfile` only for interactive local dev menus), so Kixel Quest drives its `main` merge queue with a fixer, shared Backblaze B2 Nix and Rust (`mbx`) caches, content-addressed task/test skipping, warm coalesced nightly runs on `main`, a `stable` merge queue running `release-gate` on every repository (with stock `release-plz` on `stable` for libraries via a bump-only fast path and automated `stable -> main` back-sync), and isolated `deploy`/`release` sandboxes without per-repo CI boilerplate.
 
 Non-goals: replacing Nix with another package manager, forcing a big-bang migration across all 18 repositories at once, moving interactive local dev menus (like `just dev` or `just demo`) out of `justfile`, or letting untrusted PR/queue code share runners, caches, or credentials with `deploy`/`release` secrets.
 

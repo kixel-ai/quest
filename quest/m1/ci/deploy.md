@@ -2,7 +2,7 @@
 
 ## Goal
 
-When a repository's protected release ref advances (the `release` branch its `quest.toml` names; otherwise a `v*` tag or the `merge` branch, as a `[repo]` key this quest adds to the schema chooses, with no deploy until it is set), Kixel Quest dispatches its `quest.toml` `release` / `deploy` tasks (honoring `ignore_paths`, coalesced so deploys never overlap and the newest ref wins) onto a dedicated ephemeral deploy sandbox on a host explicitly opted into deploy for that private repository:
+When a repository's protected `stable` branch (named by `[repo].stable` in `quest.toml`, defaulting to `stable`; or a `v*` tag for tag-published artifacts) advances, Kixel Quest dispatches its `quest.toml` `release` / `deploy` tasks (honoring `ignore_paths`, coalesced so deploys never overlap and the newest ref wins) onto a dedicated ephemeral deploy sandbox on a host explicitly opted into deploy for that private repository:
 
 - Fresh clean checkout of the exact protected commit, with zero shared mutable caches, target directories, or disk state from PR or merge-queue CI runners.
 - Production and publishing secrets scoped strictly to the repository's protected release ref/environment, injected only into the deploy sandbox and wiped on exit.

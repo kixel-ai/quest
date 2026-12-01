@@ -2,7 +2,7 @@
 
 ## Goal
 
-Any Linux host enrolled via `quest host` with CI enabled executes ephemeral isolated CI sandboxes leased directly from Kixel Quest for our GitHub repositories' Linux merge-queue candidates (`gate` on `main`, `release-gate` on `release`) and private repositories' `nightly` tasks, replacing the hardcoded per-repo containers in `host configuration` (`nixos/modules/ci-runners.nix`) and superseding the GitHub Actions JIT runner plan (deleted `quest/m2/ci-runners.md`).
+Any Linux host enrolled via `quest host` with CI enabled executes ephemeral isolated CI sandboxes leased directly from Kixel Quest for our GitHub repositories' Linux merge-queue candidates (`gate` on `main`, `release-gate` on `stable`—with a bump-only fast path for pure `release-plz` version/changelog PRs) and private repositories' `nightly` tasks, replacing the hardcoded per-repo containers in `host configuration` (`nixos/modules/ci-runners.nix`) and superseding the GitHub Actions JIT runner plan (deleted `quest/m2/ci-runners.md`).
 
 Each CI job runs in an ephemeral Linux container (systemd-nspawn or equivalent user/mount/network namespace isolation) sharing the host's read-only Nix store and `nix-daemon`, weighted in `ci.slice`, with:
 

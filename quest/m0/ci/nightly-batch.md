@@ -1,37 +1,42 @@
-# [M] Nightly batches and a nightly-green check for every repository
+# [M] Warm, scoped nightly batches and main-to-stable promotion PR refresh
 
 ## Goal
 
-Until Kixel Quest coalesces nightly runs itself ([nightly-release](/quest/m1/ci/nightly-release.md)), Quest ships two thin reusable GitHub Actions pieces that every repository's nightly and release workflows call:
+Until Kixel Quest coalesces nightly runs itself ([nightly-release](/quest/m1/ci/nightly-release.md)), Quest ships thin reusable GitHub Actions pieces that every repository's nightly entry workflow calls:
 
-- **Batch:** each repository's single nightly entry workflow runs on a 6-hourly schedule. When the newest scheduled run that actually tested something already tested the current `main` commit, the batch step cancels its own run, so a skip never ends as a success or counts as tested. Otherwise the run tests the batch: the commits since that run's commit.
-- **Nightly-green:** given a commit, it passes only when the entry workflow's tests ran and passed on exactly that commit. It can also name the newest `main` commit that did, for cron release cuts. A promotion (a `main -> release` pull request) checks the promoted `main` commit, its head; a direct cut checks the commit it publishes.
+- **Warm scoped batch:** each repository's single nightly entry workflow runs on a coalesced schedule (default every 6 h, shorten once warm batches hit 5–15 min). When the newest scheduled run that tested something already tested the current `main` commit, the batch step cancels its own run, so a skip never ends as a success or counts as tested. Otherwise it runs only the `nightly` suites whose declared inputs changed since the last tested commit (leaving heavy `weekly` suites on their own weekly schedule, signal-only), wired to `nix.kixel.quest`, read-only B2 `mbx`, and `kixel.quest`'s OIDC remote task cache so unchanged crates/tasks skip instead of running cold.
+- **Promotion PR refresh (`main -> stable`):** when a coalesced batch passes on `main`, the entry workflow updates the repository's single open `main -> stable` Promotion PR (with zero version bumps, never auto-merged—every promotion requires a manual maintainer merge and passes through `stable`'s `release-gate` queue).
+- **Single-task bisect hygiene:** bisect dispatches target only the single failing task or test, never re-running a full nightly workflow.
 
-This repository adopts both: `windows.yml` becomes its nightly entry workflow, run as a batch, and `release.yml` publishes only nightly-green commits: the daily cut picks the newest one, and a manual dispatch fails on a commit that is not green.
+This repository adopts both: `windows.yml` becomes its single nightly entry workflow (warm, scoped, cached) refreshing `main -> stable`, and `release.yml` publishes when `stable` advances rather than cutting on a daily cron from `main`.
 
-Non-goals: dispatching or scheduling from Kixel Quest (the m1 quest), and per-repository adoption, which each repository plans itself.
+Non-goals: dispatching or scheduling from Kixel Quest (the m1 quest), gating releases by reading scheduled nightly runs (replaced by `stable`'s own `release-gate` queue and [zero-skip gate](/quest/m0/ci/zero-skip-gate.md)), or per-repository rollout across the other 7 repositories before [Spike warm hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) and [Spike main/stable on rind](/quest/m0/ci/spike-stable-release-plz.md) complete.
 
 ## Plan
 
-Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan):
+Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan), amended 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI redesign, closing [kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)):
 
-- ✅ Ship the interim now and move every repository to the 6 h cadence at once, red nightlies included (rejected: moving each repository only once its nightly is green; waiting for Kixel Quest's coalescing).
-- ✅ 6 h default interval, overridable per repository (rejected: continuous; daily).
-- ✅ Every release path publishes only a nightly-green `main` commit.
+- ✅ Scope each coalesced batch to suites whose declared inputs changed; keep heavy formal/exhaustive/nondeterministic suites (`fuzz`, `miri`, `ctgrind`, `mutants`, slow proofs, real-time `audio-quality`, full `interop`) on a separate `weekly` tier, signal-only (rejected: running every daily and weekly suite on every 6 h batch, which multiplied `rind`'s scheduled load 4–10x).
+- ✅ Warm public GitHub-hosted nightlies with `nix.kixel.quest` + read-only B2 `mbx` + OIDC `task-cache-remote` rather than moving public nightlies onto local hosts (rejected: running public nightlies cold on hosted runners; spending local host CPUs on free public async work).
+- ✅ Drop the `nightly-green` scheduled-run release gate; instead, a passing coalesced nightly refreshes one open `main -> stable` Promotion PR (zero version bumps, always requiring manual maintainer merge), and `stable`'s merge queue verifies the candidate using the warm task cache (rejected: gating releases by scanning scheduled runs across commits, which broke with scoped batches and backports; auto-merging `main -> stable`).
+- ✅ Gate fleet-wide rollout behind [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) and [Spike main/stable on rind](/quest/m0/ci/spike-stable-release-plz.md).
 
 Guidance:
 
-- "Tested" means a scheduled run that concluded `success` or `failure` with its test jobs run, so a red commit is not rerun until `main` moves, while a cancelled run (a self-cancelled skip, or a pending run the next one replaced) leaves its commit untested. Count only `schedule` runs, so dispatched measurement runs do not hide a commit.
-- Concurrency: one group per workflow on `main` with `cancel-in-progress: false`, so GitHub keeps one run active and replaces the pending one with the newest. A run longer than the interval, such as rind's `miri`, then coalesces on its own.
-- Read runs through the REST API with the caller's `GITHUB_TOKEN`: the batch job needs `actions: write` to cancel its own run, and only that job gets it; nightly-green and every test job keep `actions: read`. Fail loud when the API errors; never treat an unreadable history as "untested" or "green".
-- Write the batch range (`base..head` and its PR numbers) to the job summary, so triage starts from it.
-- One entry workflow per repository, calling its other nightly workflows as reusable workflows (as `windows.yml` calls `platform.yml`), so every suite batches the same commit. Separately batched workflows would test different commits and almost never all pass on one, which would block every release.
-- Kixel Quest's `kixel.quest release` check reads the same runs, so it must also skip cancelled runs (`release-check-target.md`).
+- "Tested" means a scheduled run that concluded `success` or `failure` with its selected test jobs run, so a red commit is not rerun until `main` moves, while a cancelled run (a self-cancelled skip, or a pending run the next one replaced) leaves its commit untested. Count only `schedule` runs, so dispatched runs do not hide a commit.
+- Concurrency: one group per workflow on `main` with `cancel-in-progress: false`, so GitHub keeps one run active and replaces the pending one with the newest.
+- Read runs through the REST API with the caller's `GITHUB_TOKEN`: the batch job needs `actions: write` to cancel its own run, and only that job gets it; test jobs keep `actions: read` plus `id-token: write` where needed for OIDC task-cache uploads. Fail loud on API errors; never treat unreadable history as untested or green.
+- Write the batch range (`base..head`, PR numbers, and selected suites) to the job summary so triage starts from it.
+- One entry workflow per repository calling its nightly suites as reusable workflows, plus a separate weekly trigger for `weekly` suites (never included in `release-gate`).
+- Promotion PR refresh runs only when the batch passed and `main` is ahead of `stable`; it updates a single branch/PR targeting `stable` without bumping versions or setting auto-merge.
 
-Tests: unit tests against recorded API responses: an already-tested `main` cancels its run; a new commit runs and reports the right range; a failed run counts as tested and a cancelled one does not; a failed run followed by a skip leaves nightly-green failing on that commit; nightly-green names the newest commit whose tests passed and checks a promotion's head; an API error fails the step. On the real surface: `windows.yml` cancels its second scheduled run with `main` unchanged, the daily cut publishes the newest green commit, and a dispatch on a red commit fails.
+Tests: unit tests against recorded API responses verifying an already-tested `main` cancels its run, a new commit selects only suites whose inputs changed and reports the right `base..head` range, a cancelled run does not count as tested, an API error fails the step, and a passing batch refreshes (or opens) the `main -> stable` Promotion PR without enabling auto-merge while a failing batch leaves it untouched. On the real surface: `windows.yml` cancels its second scheduled run with `main` unchanged, uploads warm remote task passes, and updates `main -> stable` on pass.
+
+## Required
+
+- [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - validates warm hosted caching and `manifest.ts` nightly caching eligibility before rolling out the shared batch workflow
 
 ## Related
 
-- [The release check holds what targets a release branch](/quest/m0/ci/release-check-target.md) - the same run rules in Kixel Quest's check
-
-- [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - replaces both pieces with Kixel Quest scheduling
+- [Stable branch promotion and release gate](/quest/m0/ci/release-check-target.md) - gates every PR targeting `stable` (promotions, backports, and `release-plz` bump PRs)
+- [Coalesced nightly runs and stable merge queue](/quest/m1/ci/nightly-release.md) - replaces these GitHub Actions pieces with Kixel Quest scheduling

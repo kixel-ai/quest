@@ -1,0 +1,43 @@
+# [M] Spike main/stable promotion, stock release-plz on stable, backports, and back-sync on rind
+
+## Goal
+
+Validate the uniform `main` + `stable` promotion, backport, and stock `release-plz` release workflow end-to-end on `kixel-ai/rind` before rolling it out across all 8 repositories:
+
+1. A passing coalesced nightly on `main` refreshes one open `main -> stable` Promotion PR with zero version bumps (always requiring manual maintainer merge, gated by `quest check --release`, and hitting the remote task cache on `stable`'s merge queue).
+2. Stock upstream `release-plz` runs on `stable` with warm `mbx` and maintains its Release PR on `stable`; merging that bump-only PR (editing only manifest version fields, lockfiles, and `CHANGELOG.md`) takes a fast-path check (`gate` + package dry-run) instead of re-running the full cross-arch release matrix that already passed on `stable`.
+3. A manual cherry-pick backport onto `stable` ships a patch past breaking `main` slop, with `cargo-semver-checks` denying accidental API breaks.
+4. An automated low-risk `stable -> main` merge PR (merge commit, queued normally with the land fixer resolving lockfile/changelog conflicts) syncs published versions and `CHANGELOG.md` back to `main`.
+
+Measure warm `release-plz` duration, `main -> stable` task-cache hit rate, fast-path bump duration, and back-sync conflict behavior, and record findings to unblock the fleet rollout and settle whether `moq-dev/moq` retires its `version.json` `phase` lock.
+
+Non-goals: rolling out `stable` branches across the other 7 repositories or modifying `moq-dev/moq`'s `version.json` `phase` lock inside this spike.
+
+## Plan
+
+Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI redesign):
+
+- ✅ Validate the two-step library model on `kixel-ai/rind` (`main -> stable` refreshed by green nightly with zero version bumps and manual merge, then stock upstream `release-plz` on `stable` with a bump-only fast-path check, plus automated `stable -> main` merge PR) before rolling out across all 8 repositories (rejected: custom `release-plz update` single-PR wrapper everywhere; skipping the spike and rewriting all 8 repos upfront; single-branch `quest-release/` classification from closed [kixel-ai/quest#1154](https://github.com/kixel-ai/quest/pull/1154)).
+- ✅ Every `main -> stable` promotion requires a manual maintainer merge; `main` is the dev/slop playground and never auto-promotes.
+- ✅ Automated low-risk `stable -> main` merge PR (merge commit, never squashed) resolved by the land fixer replaces manual `--admin` back-merges (rejected: manual `stable -> main` merges before every cut).
+
+Implementation notes:
+
+- In `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
+  - Create `stable` from the latest released commit and configure `stable`'s merge queue to run `release-gate` (with `quest check --release` on `main -> stable` promotions) and a deterministic bump-only detector for `release-plz` PRs (diff touches only `Cargo.toml` version/dep-version lines, `Cargo.lock`, and `CHANGELOG.md` → runs `gate` + `cargo package` dry-run instead of re-running the full cross-arch matrix).
+  - Run `release-plz` on `stable` with warm B2 `mbx` and pinned `CARGO_TARGET_DIR` (never on `main` pushes).
+  - Wire the green coalesced nightly on `main` to force-update one `main -> stable` Promotion PR (with a `release-plz` SemVer/bump preview in the PR body if cheap, without committing bumps on the promotion branch).
+  - Wire a post-land workflow on `stable` to open/update a low-risk `stable -> main` merge PR (merge commit) whenever `stable` has commits `main` lacks.
+  - Exercise all four paths on real PRs/commits: (1) green nightly → `main -> stable` promotion, (2) stock `release-plz` bump PR via fast path, (3) manual cherry-pick backport past a breaking commit on `main`, and (4) automated `stable -> main` back-sync.
+- Record measured timings, cache hit rates, and any edge cases in [Stable branch promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
+
+Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above, plus unit tests for the bump-only fast-path diff classifier (rejecting any code, feature, build-script, or workflow edit so a non-bump PR can never bypass `release-gate`).
+
+## Required
+
+- [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - provides the warm hosted nightly and remote task-cache hits that `main -> stable` reuses
+- [Gate promotions to stable on zero unresolved test skips](/quest/m0/ci/zero-skip-gate.md) - enforces zero unresolved `quest/m0/flaky/` skips on `main -> stable` promotions
+
+## Related
+
+- [Stable branch promotion and release gate](/quest/m0/ci/release-check-target.md) - generalizes the validated `rind` workflow into Quest's shared contract

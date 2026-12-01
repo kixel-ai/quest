@@ -2,7 +2,7 @@
 
 ## Goal
 
-Kixel Quest reads `quest.toml` directly from each GitHub repository's git tree (via the GitHub API) without running Nix, parses its `[repo]` config (`merge`, `release`, `cache`, `invalidate_all`) and `[tasks.*]` definitions (tiers `gate`, `nightly`, `release-gate`, `release`, plus `paths`, `caches`, `os`, `capabilities`, `nix`, `cache`, `environment`, `junit`, `metrics`), refuses a candidate whose `quest.toml` is malformed with a failing check naming the error, and drives `quest.toml`-based task execution on native `quest host` CI runners for merge-queue candidates (auto-entering the Nix `devShell` unless `nix = false`, uploading JUnit + `metrics.json` to Kixel Quest, and running `quest cache push` for declared `cache` flake outputs on `main`).
+Kixel Quest reads `quest.toml` directly from each GitHub repository's git tree (via the GitHub API) without running Nix, parses its `[repo]` config (`merge`, `stable`, `cache`, `invalidate_all`) and `[tasks.*]` definitions (tiers `gate`, `nightly`, `weekly`, `release-gate`, `release`, plus `paths`, `caches`, `os`, `capabilities`, `nix`, `cache`, `environment`, `junit`, `metrics`), refuses a candidate whose `quest.toml` is malformed with a failing check naming the error, and drives `quest.toml`-based task execution on native `quest host` CI runners for merge-queue candidates (auto-entering the Nix `devShell` unless `nix = false`, uploading JUnit + `metrics.json` to Kixel Quest, and running `quest cache push` for declared `cache` flake outputs on `main`).
 
 ## Plan
 
