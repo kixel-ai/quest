@@ -3715,6 +3715,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
+		// While the branch has an open PR, Kixel Quest's wait holds the run whatever happens to it next, --new included, so
+		// none is dropped before it ends, which would spend a round whose post Kixel Quest refuses again. With none open,
+		// nothing is posted, so the run is dropped and the branch reviewed.
+		if (pull !== undefined && unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
+			throw new Error(
+				`the run saved for ${kept.head} is still not stored, so no reviewer ran: Kixel Quest asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
+			);
 		// --new starts over, so it drops the saved run, keeping its outcomes, where a send that keeps failing would
 		// otherwise hold every review of the branch.
 		if (options.fresh) dropped();
@@ -3737,13 +3744,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 						`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${live}, so no reviewer ran; review it again with --base ${live}`,
 					);
 			}
-			// While the branch has an open PR, Kixel Quest's wait holds the run whatever happens to it next, so none is dropped
-			// before it ends, which would spend a round whose post Kixel Quest refuses again. With none open, nothing is
-			// posted, so the run is dropped and the branch reviewed.
-			if (pull !== undefined && unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
-				throw new Error(
-					`the run saved for ${kept.head} is still not stored, so no reviewer ran: Kixel Quest asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
-				);
 			const run = unsent.upload.runs[0]!;
 			const ofRun = (session: Session) =>
 				run.rounds.some((round) => round.session === session.session && round.round === session.last.round);

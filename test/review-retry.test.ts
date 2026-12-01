@@ -575,6 +575,21 @@ fakes("a saved run whose PR is retargeted during its resend's wait is kept", asy
 	expect(unsent(s.repo)).toBeDefined();
 });
 
+fakes("--new waits out a saved run's Retry-After before it drops the run", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const seen = refusing([busy(429), busy(429, "30")]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const calls = s.calls().length;
+	const fresh = await quest("--root", s.repo, "review", "--new");
+	expect(fresh.code).toBe(1);
+	expect(fresh.stderr).toContain("is still not stored, so no reviewer ran: ");
+	expect(seen.attempts).toBe(2);
+	expect(s.calls()).toHaveLength(calls);
+	expect(unsent(s.repo)).toBeDefined();
+});
+
 fakes("a saved run whose PR was retargeted waits while the old base is reviewed", async () => {
 	const s = setup();
 	const pulls: FakePull[] = [{ number: 7, body: "" }];
