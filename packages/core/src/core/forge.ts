@@ -148,16 +148,14 @@ export interface Status {
 	/**
 	 * The risk tier of the review that counts, as its status attests it, as for `reviewRecord`: the final tier, after
 	 * any reviewer raised it. `reason` and `classified`, the classifier's own tier, are null where the forge does
-	 * not carry them, as GitHub's commit statuses do not. `state` is the review record's. `class` is the class, built
-	 * in or the risk file's `## Automatic` one, the classifier found the change in, or null. A risk the forge cannot
-	 * parse is `malformed`, with why, which `quest merge` refuses.
+	 * not carry them, as GitHub's commit statuses do not. `state` is the review record's. A risk the forge cannot parse
+	 * is `malformed`, with why, which `quest merge` refuses.
 	 */
 	risk:
 		| {
 				tier: Tier;
 				reason: string | null;
 				classified: Tier | null;
-				class: string | null;
 				state: ReviewRecord["state"];
 		  }
 		| { state: "malformed"; error: string }
@@ -632,8 +630,6 @@ const statusFields = shape<Status>({
 					tier,
 					reason: nullable(string),
 					classified: nullable(tier),
-					// A server older than #802 sends none: in no class, so no standing pick lands it.
-					class: maybe(nullable(string), null),
 					state: oneOf(reviewStates),
 				})(value, at, strict),
 	),

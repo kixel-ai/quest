@@ -1,5 +1,5 @@
 import { Access } from "./access";
-import * as cards from "./cards";
+import { waiting as waitingCards } from "./cards";
 import * as coverage from "./coverage";
 import { type Flagged, flagged, type Span } from "./factory";
 import * as fanout from "./fanout";
@@ -38,25 +38,26 @@ export async function tally(env: Env, person: number, now: number): Promise<Tall
 	const total = none();
 	const repos = new Map<string, Counts>();
 	const maintained = await fanout.repositories(env, person, Access.maintain);
-	const [merge, prompts] = await Promise.all([
-		cards.counts(env, maintained),
-		fanout.each(env, maintained, async (db, repo) => {
-			const { results } = await db
+	// Each repository's cards and prompts in one call to its object.
+	const parts = await fanout.each(env, maintained, async (db, repo) => {
+		const [cards, prompts] = await db.batch<{ queue: Queue | null; n: number }>([
+			waitingCards(db, repo.id),
+			db
 				.prepare(
 					`SELECT ${QUEUE_OF} AS queue, COUNT(*) AS n FROM prompts p
 					LEFT JOIN pulls u ON u.repository_id = p.repository_id AND u.number = p.pull
 					WHERE p.repository_id = ?3 AND p.present = 1 AND p.answered_at IS NULL AND NOT ${deferred("?1", "?2")}
 					GROUP BY 1`,
 				)
-				.bind(person, now, repo.id)
-				.all<{ queue: Queue; n: number }>();
-			return results;
-		}),
-	]);
+				.bind(person, now, repo.id),
+		]);
+		return [
+			{ queue: "merge" as const, n: cards?.results[0]?.n ?? 0 },
+			...((prompts?.results ?? []) as { queue: Queue; n: number }[]),
+		];
+	});
 	for (const [i, repo] of maintained.entries()) {
-		const rows = [{ queue: "merge" as const, n: merge.get(repo.id) ?? 0 }, ...(prompts[i] ?? [])].filter(
-			(row) => row.n > 0,
-		);
+		const rows = (parts[i] ?? []).filter((row) => row.n > 0);
 		if (rows.length === 0) continue;
 		const counts = none();
 		repos.set(`${repo.owner}/${repo.name}`, counts);
@@ -207,7 +208,8 @@ export interface FailingRead {
 export interface Anomalies {
 	queues: BrokenQueue[];
 	reads: FailingRead[];
-	classes: Flagged[];
+	/** The low paths whose breakage rose. */
+	low: Flagged[];
 	/** How many gated queues this app runs without an error. */
 	running: number;
 	/** How many gated bases another app's queue lands, which this one leaves alone. */
@@ -216,7 +218,7 @@ export interface Anomalies {
 
 /** Whether nothing needs steering, so the home page leaves the section out. */
 export function healthy(a: Anomalies): boolean {
-	return a.queues.length + a.reads.length + a.classes.length === 0;
+	return a.queues.length + a.reads.length + a.low.length === 0;
 }
 
 type GatedQueue = Omit<BrokenQueue, "error"> & { error: string | null; elsewhere: string | null };
@@ -232,7 +234,7 @@ async function gatedQueues(env: Env, person: number): Promise<GatedQueue[]> {
 
 /** What needs attention in the repositories the person can read, merge queues only where they maintain. */
 export async function anomalies(env: Env, person: number, now: number): Promise<Anomalies> {
-	const [queues, { results: reads }, classes] = await Promise.all([
+	const [queues, { results: reads }, low] = await Promise.all([
 		gatedQueues(env, person),
 		env.DB.prepare(
 			`SELECT r.owner || '/' || r.name AS repository, CASE WHEN ${MAINTAINED} THEN ${FAILURE} END AS error,
@@ -248,6 +250,6 @@ export async function anomalies(env: Env, person: number, now: number): Promise<
 		running: queues.filter((q) => q.error === null && q.elsewhere === null).length,
 		elsewhere: queues.filter((q) => q.error === null && q.elsewhere !== null).length,
 		reads,
-		classes,
+		low,
 	};
 }

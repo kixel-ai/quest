@@ -24,7 +24,7 @@ import {
 	type SessionWait,
 	WAIT_KINDS,
 } from "./schema";
-import { type Db, people, type Query, type Value } from "./store";
+import { type Db, people, type Query, type Statement, type Value } from "./store";
 import { VISIBLE } from "./visible";
 
 // The benchmark's record store: each agent session's record and each breakage as `quest` uploads them, beside what the
@@ -1128,33 +1128,37 @@ const TESTED = `SELECT *, 1.0 / count(*) OVER (PARTITION BY repository_id, id) A
 	WHERE u.event IN ('pull_request', 'pull_request_target')
 		AND NOT EXISTS (SELECT 1 FROM run_pulls z WHERE z.repository_id = u.repository_id AND z.id = u.id))`;
 
+/** The index's own pull requests and taps of the closed PRs it is asked about. */
+type HeldRow = { number: number; kind: string; action: string; head: string; github_id: number };
+
 /**
- * What the index of repository `id`, in `db`, its object, holds of each of its closed PRs in `rows`: whether the
- * control plane opened it, its taps, and who last tapped Delete at the head it closed at, in `rows`' order.
+ * The statements reading what the index of repository `id`, in `db`, its object, holds of the closed PRs whose numbers
+ * `numbers`, SQL over `binds` from `?2`, lists: whether the control plane opened each, and its taps in order.
  */
-async function withIndex(db: Db, id: number, rows: ClosedRow[]): Promise<Held[]> {
-	if (rows.length === 0) return [];
-	const numbers = JSON.stringify(rows.map((row) => row.number));
-	const [own, taps] = await db.batch<{ number: number; kind: string; action: string; head: string; github_id: number }>(
-		[
-			db
-				.prepare(
-					"SELECT number, kind FROM own_pulls WHERE repository_id = ? AND number IN (SELECT value FROM json_each(?))",
-				)
-				.bind(id, numbers),
-			db
-				.prepare(
-					`SELECT number, action, head, github_id FROM taps WHERE repository_id = ? AND number IN (SELECT value FROM json_each(?))
-					ORDER BY at`,
-				)
-				.bind(id, numbers),
-		],
-	);
-	const kinds = new Map((own?.results ?? []).map((row) => [row.number, row.kind]));
+function heldBy(db: Db, id: number, numbers: string, binds: Value[]): Statement[] {
+	return [
+		db
+			.prepare(`SELECT number, kind FROM own_pulls WHERE repository_id = ?1 AND number IN (${numbers})`)
+			.bind(id, ...binds),
+		db
+			.prepare(
+				`SELECT number, action, head, github_id FROM taps WHERE repository_id = ?1 AND number IN (${numbers})
+				ORDER BY at`,
+			)
+			.bind(id, ...binds),
+	];
+}
+
+/**
+ * What the index held of each of `rows`, as {@link heldBy} read it into `own` and `taps`: whether the control plane
+ * opened it, its taps, and who last tapped Delete at the head it closed at, in `rows`' order.
+ */
+function heldOf(rows: ClosedRow[], own: HeldRow[], taps: HeldRow[]): Held[] {
+	const kinds = new Map(own.map((row) => [row.number, row.kind]));
 	const byNumber = new Map(rows.map((row) => [row.number, row]));
 	const count = new Map<number, number>();
 	const deleters = new Map<number, number>();
-	for (const tap of taps?.results ?? []) {
+	for (const tap of taps) {
 		count.set(tap.number, (count.get(tap.number) ?? 0) + 1);
 		const row = byNumber.get(tap.number);
 		if (tap.action === "delete" && row && row.merged_at === null && tap.head === row.head_sha)
@@ -1165,6 +1169,14 @@ async function withIndex(db: Db, id: number, rows: ClosedRow[]): Promise<Held[]>
 		deleter: deleters.get(row.number) ?? null,
 		taps: count.get(row.number) ?? 0,
 	}));
+}
+
+/** What the index of repository `id`, in `db`, its object, holds of each of its closed PRs in `rows`, in their order. */
+async function withIndex(db: Db, id: number, rows: ClosedRow[]): Promise<Held[]> {
+	if (rows.length === 0) return [];
+	const numbers = JSON.stringify(rows.map((row) => row.number));
+	const [own, taps] = await db.batch<HeldRow>(heldBy(db, id, "SELECT value FROM json_each(?2)", [numbers]));
+	return heldOf(rows, own?.results ?? [], taps?.results ?? []);
 }
 
 /** The closed PRs of `rows`, each with what its index held, and the logins of who tapped Merge and Delete on it. */
@@ -1285,6 +1297,45 @@ interface TotalsRow {
  * queue time, and culprits.
  */
 export async function rollup(env: Env, githubId: number, by: Dimension, filter: Filter = {}): Promise<Totals[]> {
+	const [totals] = await rollups(env, githubId, [{ by, filter }]);
+	return totals ?? [];
+}
+
+/** One {@link rollup} of {@link rollups}. */
+export interface Rollup {
+	by: Dimension;
+	filter: Filter;
+}
+
+/**
+ * Each of `asks` as {@link rollup} reads it, every one's query in one call to each repository's object. They must name
+ * the same repository, or none.
+ */
+export async function rollups(env: Env, githubId: number, asks: Rollup[]): Promise<Totals[][]> {
+	const repository = asks[0]?.filter.repository ?? null;
+	if (asks.some((ask) => (ask.filter.repository ?? null) !== repository))
+		throw new Error("rollups read together must name the same repository");
+	const queries = asks.map(({ by, filter }) => rollupQuery(by, filter));
+	const repos = await fanout.repositories(env, githubId, Access.read, repository);
+	const parts = await fanout.each(env, repos, async (db, repo) =>
+		(
+			await db.batch<TotalsRow>(
+				queries.map((query, i) => db.prepare(query.sql).bind(...filterBinds(repo, (asks[i] as Rollup).filter))),
+			)
+		).map((result) => result.results),
+	);
+	return queries.map((query, i) => {
+		const merged = new Map<string | null, TotalsRow>();
+		for (const row of parts.flatMap((part) => part[i] ?? [])) {
+			const was = merged.get(row.key);
+			merged.set(row.key, was ? added(was, row) : row);
+		}
+		return [...merged.values()].sort((a, b) => byKey(a.key, b.key)).map((row) => totals(row, query.model, query.forge));
+	});
+}
+
+/** {@link rollup}'s query in each repository, and whether its rows carry models' or forges' axes. */
+function rollupQuery(by: Dimension, filter: Filter): { sql: string; model: boolean; forge: boolean } {
 	const model = by === "model" || by === "effort";
 	// Runs and closed PRs are no session's, so a role has none.
 	const sessionsOnly = model || filter.role !== undefined;
@@ -1335,26 +1386,7 @@ export async function rollup(env: Env, githubId: number, by: Dimension, filter: 
 	const sql = `WITH ${ctes.join(",\n")}
 		SELECT key, ${every.map((name) => `max(${name}) AS ${name}`).join(", ")}
 		FROM (${sides.join(" UNION ALL ")}) GROUP BY key`;
-	const repos = await fanout.repositories(env, githubId, Access.read, filter.repository ?? null);
-	const parts = await fanout.each(
-		env,
-		repos,
-		async (db, repo) =>
-			(
-				await db
-					.prepare(sql)
-					.bind(...filterBinds(repo, filter))
-					.all<TotalsRow>()
-			).results,
-	);
-	const merged = new Map<string | null, TotalsRow>();
-	for (const row of parts.flat()) {
-		const was = merged.get(row.key);
-		merged.set(row.key, was ? added(was, row) : row);
-	}
-	return [...merged.values()]
-		.sort((a, b) => byKey(a.key, b.key))
-		.map((row) => totals(row, model, runs !== null || pulls !== null));
+	return { sql, model, forge: runs !== null || pulls !== null };
 }
 
 /** Orders keys as SQLite does: null first, then by code unit. */
@@ -1454,10 +1486,8 @@ export interface Closed {
 	tier: string | null;
 	reason: string | null;
 	size: string | null;
-	/** The class of change it merged on its own under. */
-	mergedClass: string | null;
-	/** The `## Automatic` class its review record named, which a tap may have landed it in. */
-	recordedClass: string | null;
+	/** The low paths, joined by `, `, it merged on its own under; null when it did not. */
+	mergedLow: string | null;
 	/** What it is, when the control plane opened it itself. */
 	own: string | null;
 	/**
@@ -1470,6 +1500,8 @@ export interface Closed {
 	taps: number;
 	/** The paths it changed; null when unread, or too many to read whole. */
 	paths: string[] | null;
+	/** Whether it adds to plans, which no tier lands on its own; null when unread. */
+	plansAdded: boolean | null;
 	/** The local reviewers its `## Review` record names; null when unread. */
 	reviewers: LocalReview[] | null;
 	/** Each round a writer posted, in the order posted. */
@@ -1641,10 +1673,10 @@ interface ClosedRow {
 	reason: string | null;
 	size: string | null;
 	merged_class: string | null;
-	recorded_class: string | null;
 	head_sha: string | null;
 	tapped_by: number | null;
 	paths: string | null;
+	plans_added: number | null;
 	reviewers: string | null;
 	rounds: string;
 	culprit: number;
@@ -1662,8 +1694,8 @@ const FAILED = `SELECT DISTINCT q.repository_id, q.number FROM (${TESTED}) q
  * tapped Merge is a person id, whose login D1 holds; the index's taps are read after, by {@link withIndex}.
  */
 const CLOSED_COLUMNS = `r.id AS repository_id, r.owner || '/' || r.name AS repository, c.number, c.title, c.url,
-	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class, c.recorded_class,
-	c.head_sha, c.tapped_by, c.paths, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
+	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class,
+	c.head_sha, c.tapped_by, c.paths, c.plans_added, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
 	fl.number IS NOT NULL AS failed`;
 
 /** What {@link withIndex} reads of a closed PR from its repository's index: who tapped Delete as a person id. */
@@ -1698,13 +1730,13 @@ function toClosed(row: Shown): Closed {
 		tier: row.tier,
 		reason: row.reason,
 		size: row.size,
-		mergedClass: row.merged_class,
-		recordedClass: row.recorded_class,
+		mergedLow: row.merged_class,
 		own: row.own,
 		tapped: row.tapped,
 		deleted: row.deleted,
 		taps: row.taps,
 		paths: row.paths === null ? null : (JSON.parse(row.paths) as string[]),
+		plansAdded: row.plans_added === null ? null : row.plans_added === 1,
 		reviewers,
 		rounds: posted,
 		tallies: reviewers === null && posted.length === 0 ? null : rounds.withPosted(reviewers ?? [], posted),
@@ -1715,6 +1747,32 @@ function toClosed(row: Shown): Closed {
 	};
 }
 
+/** A span's closed PRs, read once when first asked for, which each part of a page takes its own span of. */
+export interface ClosedRead {
+	since: number;
+	until: number;
+	read: () => Promise<Closed[]>;
+}
+
+/** {@link closedPulls}'s span from `since` until `until`, read once when first asked for. */
+export function closedOnce(
+	env: Env,
+	githubId: number,
+	span: { since: number; until: number; repository: number | null },
+): ClosedRead {
+	let read: Promise<Closed[]> | null = null;
+	return { since: span.since, until: span.until, read: () => (read ??= closedPulls(env, githubId, span)) };
+}
+
+/** The PRs of `closed` that closed from `since` until `until`, a span within the one it reads, newest first. */
+export async function closedWithin(closed: ClosedRead, since: number, until: number): Promise<Closed[]> {
+	if (since < closed.since || until > closed.until)
+		throw new Error(
+			`closed PRs from ${since} until ${until} are outside those read, ${closed.since} until ${closed.until}`,
+		);
+	return (await closed.read()).filter((pull) => pull.closed >= since && pull.closed < until);
+}
+
 /** Every PR of what the person can read that closed from `since` until `until`, epoch ms, newest first. */
 export async function closedPulls(
 	env: Env,
@@ -1723,16 +1781,27 @@ export async function closedPulls(
 ): Promise<Closed[]> {
 	const repos = await fanout.repositories(env, githubId, Access.read, repository);
 	const parts = await fanout.each(env, repos, async (db, repo) => {
-		const { results } = await db
-			.prepare(
-				`WITH ${REPOSITORY}, ${CULPRITS}, failed AS (${FAILED})
+		// What the index holds of them in the same call, of every PR that closed in the span.
+		const [closed, own, taps] = await db.batch([
+			db
+				.prepare(
+					`WITH ${REPOSITORY}, ${CULPRITS}, failed AS (${FAILED})
 				SELECT ${CLOSED_COLUMNS} FROM closed_pulls c JOIN repositories r ON r.id = c.repository_id
 				LEFT JOIN failed fl ON fl.repository_id = c.repository_id AND fl.number = c.number
 				WHERE c.closed_at >= ?4 AND c.closed_at < ?5`,
-			)
-			.bind(...filterBinds(repo, { since, until }))
-			.all<ClosedRow>();
-		const held = await withIndex(db, repo.id, results);
+				)
+				.bind(...filterBinds(repo, { since, until })),
+			...heldBy(db, repo.id, "SELECT number FROM closed_pulls WHERE closed_at >= ?2 AND closed_at < ?3", [
+				since,
+				until,
+			]),
+		]);
+		const results = (closed?.results ?? []) as unknown as ClosedRow[];
+		const held = heldOf(
+			results,
+			(own?.results ?? []) as unknown as HeldRow[],
+			(taps?.results ?? []) as unknown as HeldRow[],
+		);
 		return results.map((row, i) => [row, held[i] as Held] as [ClosedRow, Held]);
 	});
 	const rows = parts

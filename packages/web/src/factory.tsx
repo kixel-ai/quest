@@ -1,4 +1,4 @@
-import { type Class, TIERS } from "@kixel-ai/quest-core/core";
+import { BUILT_IN_LOW, type LowPath, lowCovering, TIERS } from "@kixel-ai/quest-core/core";
 import type { Child } from "hono/jsx";
 import { Access } from "./access";
 import * as coverage from "./coverage";
@@ -10,18 +10,22 @@ import {
 	type Breakage,
 	breakages,
 	type Closed,
+	type ClosedRead,
 	CULPRIT,
 	CULPRITS,
-	closedPulls,
-	rollup,
+	closedOnce,
+	closedWithin,
+	type Rollup,
+	rollups,
 	type Totals,
 	type Writer,
 } from "./records";
-import { covering, returning, titleType } from "./risk";
+import { covering, type Rules, returning } from "./risk";
 import { type GivenUp, gaveUp } from "./runs";
 import { WAIT_KINDS } from "./schema";
 import { itemPath } from "./slugs";
 import * as timing from "./timing";
+import type { Trends } from "./trends";
 import {
 	Badge,
 	Bar,
@@ -45,10 +49,11 @@ import {
 } from "./ui/kit";
 import { Markdown, source } from "./ui/markdown";
 import { LocalReviewers } from "./ui/merge-card";
+import type { Ctx } from "./ui/page";
 import { VISIBLE } from "./visible";
 
 // The factory page: how the work that finished went, read from the record store and the index alone. Each number is
-// a sum over PRs, and opens them. Axes stay separate, and nothing here judges a number: a class of change is flagged
+// a sum over PRs, and opens them. Axes stay separate, and nothing here judges a number: a low path is flagged
 // when its culprit rate rose against the period before, and only a person moves it.
 
 /** The spans the page compares, in days. */
@@ -85,8 +90,8 @@ export interface Line {
 	amount: number;
 	/** The PR as the index recorded it closing; null for one still open, or the part no PR holds. */
 	pull: Closed | null;
-	/** The breakage it lists, with its culprit's class of change, for a line of breakages; else null. */
-	broke: { b: Breakage; className: string | null } | null;
+	/** The breakage it lists, with the low paths covering its culprit, for a line of breakages; else null. */
+	broke: { b: Breakage; low: string | null } | null;
 }
 
 /** The PRs behind one number, which its link opens. */
@@ -129,15 +134,15 @@ interface GuardrailRow {
 	tone: Tone;
 }
 
-/** A class of change in one repository: how much of the work it covers merged, and how often that broke something. */
-export interface ClassRow {
+/** A low path in one repository: how much of the work it covers merged, and how often that broke something. */
+export interface LowRow {
 	repositoryId: number;
 	repository: string;
-	name: string;
-	/** The rule over the diff its risk file gives; null for a class its risk file no longer lists. */
-	rule: string | null;
-	/** The path patterns every path a PR in it changes must match; null for any path, or when unlisted. */
-	scope: string[] | null;
+	pattern: string;
+	/** Why a low change there needs no pick, as its risk file, or quest for a built-in one, says. */
+	reason: string;
+	/** Quest lists it in every repository, so no change to the risk file returns it to a tap. */
+	builtIn: boolean;
 	merged: Count;
 	own: Count;
 	culprits: Count;
@@ -147,14 +152,20 @@ export interface ClassRow {
 	flagged: boolean;
 	/** Nothing it covers merged the period before, so a rise is its first culprits rather than a higher rate. */
 	first: boolean;
+	/** The other low paths that also cover the PRs it counts, which still land them once it is returned to a tap. */
+	also: string[];
 	/** The line a pull request returning it to a tap says why with. */
 	why: string;
 	/** The open pull request returning it to a tap, when one is open. */
 	returning: string | null;
-	/** The risk file blob it was read from, which a return names so a later edit refuses it; null when unlisted. */
+	/** The risk file blob it was read from, which a return names so a later edit refuses it; null when built in. */
 	sha: string | null;
 	tone: Tone;
 }
+
+/** The id a low path's row has on the page, which a return's redirect and a flag link to. */
+export const lowAnchor = (row: { repositoryId: number; pattern: string }) =>
+	`low-${row.repositoryId}-${encodeURIComponent(row.pattern)}`;
 
 /** A tier: what merged at it, its cost, and how often it broke something. */
 interface TierRow {
@@ -170,7 +181,7 @@ interface TierRow {
 
 /** How a merged PR landed, as `landed` says it. */
 export const LANDINGS = [
-	{ id: "class", label: "On its own under a class" },
+	{ id: "low", label: "On its own as low" },
 	{ id: "own", label: "Opened by the control plane" },
 	{ id: "tap", label: "By a tap" },
 	{ id: "outside", label: "By a pick outside the inbox" },
@@ -203,24 +214,37 @@ export interface Report {
 	time: AxisRow[];
 	/** Each repository's price in the period, most first; only when the report spans every repository. */
 	spend: { repository: string; amount: number; value: string }[];
-	broke: { rows: Breakage[]; count: Count; before: Count; history: boolean; classes: Map<Breakage, string | null> };
+	broke: { rows: Breakage[]; count: Count; before: Count; history: boolean; low: Map<Breakage, string | null> };
 	guardrails: GuardrailRow[];
-	classes: ClassRow[];
-	/** Each repository whose risk file lists its classes wrongly, with why. */
+	low: LowRow[];
+	/** Each repository whose risk file cannot be read, with why. */
 	problems: { repository: string; problems: string[] }[];
 	tiers: TierRow[];
-	/** Merged PRs naming a class whose paths the index has not read, so their class's scope cannot be judged. */
+	/** Merged low PRs whose paths, or whether they add to plans, the index has not read, so no low path can be judged to cover them. */
 	unread: Count;
 	sets: Map<string, PullSet>;
 }
 
-/** The classes a repository's default branch lists, as the index read them. */
-interface Listed {
+/** The rules a repository's default branch sets, as the index read them; `sha` is null where it has no risk file. */
+interface Listed extends Rules {
 	repositoryId: number;
 	repository: string;
 	sha: string | null;
-	classes: Class[];
-	problems: string[];
+}
+
+/**
+ * The low paths `list` covers a closed PR's `paths` with, or null when it covers them not, as the land gate judges a
+ * head: never one that adds to plans, nor one whose paths or plan additions are unread.
+ */
+const coveringOf = (
+	list: Listed | undefined,
+	{ paths, plansAdded }: { paths: readonly string[] | null; plansAdded: boolean | null },
+): LowPath[] | null => (list === undefined || paths === null || plansAdded !== false ? null : covering(list, paths));
+
+/** Every low path of `list`, the built-in ones first, each pattern once. */
+function lowOf(list: Listed): LowPath[] {
+	const all = [...BUILT_IN_LOW, ...list.low];
+	return all.filter((each, index) => all.findIndex((other) => other.pattern === each.pattern) === index);
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
@@ -266,15 +290,15 @@ const keyOf = (pull: { repository: string; number: number }) => `${pull.reposito
 
 /** Which of `LANDINGS` a merged PR landed by. */
 function landing(pull: Closed): (typeof LANDINGS)[number]["id"] {
-	if (pull.mergedClass !== null) return "class";
+	if (pull.mergedLow !== null) return "low";
 	if (pull.own !== null) return "own";
 	if (pull.tapped !== null) return "tap";
 	return "outside";
 }
 
-/** How a merged PR landed: under a class of change, as the control plane's own, by a tap, or by a pick elsewhere. */
+/** How a merged PR landed: on its own as low, as the control plane's own, by a tap, or by a pick elsewhere. */
 export function landed(pull: Closed): string {
-	if (pull.mergedClass !== null) return `landed on its own as ${withHint(pull.mergedClass, pull.title)}`;
+	if (pull.mergedLow !== null) return `landed on its own as low under ${pull.mergedLow}`;
 	if (pull.own !== null) return `landed on its own: ${pull.own}`;
 	if (pull.tapped !== null) return pull.tapped === "" ? "landed by a tap" : `landed by ${pull.tapped}'s tap`;
 	return "landed by a pick outside the inbox";
@@ -365,16 +389,32 @@ interface Facts {
 	online: online.Work[];
 }
 
-/** One period's facts, of one repository when `repository` names its id. */
-async function facts(env: Env, person: number, period: Period, repository: number | null): Promise<Facts> {
+/** The rollups of one period's facts, of one repository when `repository` names its id, in {@link facts}' order. */
+function rollupsOf(period: Period, repository: number | null): Rollup[] {
 	const only = repository === null ? {} : { repository };
-	const [repositories, pulls, lifetime, reviewing, closed, broke, work] = await Promise.all([
-		rollup(env, person, "repository", { ...period, ...only }),
-		rollup(env, person, "pull", { ...period, ...only }),
-		rollup(env, person, "pull", { closed: period, ...only }),
-		rollup(env, person, "pull", { closed: period, role: "reviewing", ...only }),
-		closedPulls(env, person, { since: period.since, until: period.until, repository }),
-		breakages(env, person, { ...period, ...only }),
+	return [
+		{ by: "repository", filter: { ...period, ...only } },
+		{ by: "pull", filter: { ...period, ...only } },
+		{ by: "pull", filter: { closed: period, ...only } },
+		{ by: "pull", filter: { closed: period, role: "reviewing", ...only } },
+	];
+}
+
+/**
+ * One period's facts, of one repository when `repository` names its id, taking its {@link rollupsOf} from `totals`, and
+ * its closed PRs and breakages from `closed` and `found`, each read over a span holding the period.
+ */
+async function facts(
+	env: Env,
+	person: number,
+	period: Period,
+	repository: number | null,
+	{ closed: read, found, totals }: { closed: ClosedRead; found: Promise<Breakage[]>; totals: Promise<Totals[][]> },
+): Promise<Facts> {
+	const [[repositories = [], pulls = [], lifetime = [], reviewing = []], closed, broke, work] = await Promise.all([
+		totals,
+		closedWithin(read, period.since, period.until),
+		found.then((all) => all.filter((b) => b.at >= period.since && b.at < period.until)),
 		fanout
 			.repositories(env, person, Access.read, repository)
 			.then((repos) => fanout.each(env, repos, (db) => online.work(db, period.since, period.until)))
@@ -404,16 +444,7 @@ export async function repositories(env: Env, person: number): Promise<string[]> 
 	return results.map((row) => row.name);
 }
 
-/**
- * Class `name` as the page shows it, with the commit type `title` opens with beside it as a hint that decides nothing:
- * the author's claim, where the class is the review record's.
- */
-export function withHint(name: string, title: string): string {
-	const type = titleType(title);
-	return type === null ? name : `${name} (titled ${type})`;
-}
-
-/** The classes each repository in scope lists, and the open PR returning each class to a tap. */
+/** The rules each repository in scope sets, and the open PR returning each low path to a tap. */
 async function listed(
 	env: Env,
 	person: number,
@@ -426,7 +457,7 @@ async function listed(
 	)
 		.bind(person, repository)
 		.all<{ id: number; repository: string; risk: string }>();
-	// The pull requests returning a class, from the index of each repository listed.
+	// The pull requests returning a low path, from the index of each repository listed.
 	const reads = await Promise.all(
 		lists.map((row) =>
 			timing.measured(
@@ -447,11 +478,18 @@ async function listed(
 	for (const [i, row] of lists.entries()) timing.repository(row.repository, reads[i]?.ms ?? 0);
 	const open = reads.map((read) => read.value);
 	return {
-		lists: lists.map((row) => ({
-			repositoryId: row.id,
-			repository: row.repository,
-			...(JSON.parse(row.risk) as { sha: string | null; classes: Class[]; problems: string[] }),
-		})),
+		lists: lists.map((row) => {
+			// A row an older Worker wrote lists no paths until its tree is read again, which the new flag forces.
+			const risk = JSON.parse(row.risk) as { sha: string | null } & Partial<Rules>;
+			return {
+				repositoryId: row.id,
+				repository: row.repository,
+				sha: risk.sha,
+				high: risk.high ?? [],
+				low: risk.low ?? [],
+				problems: risk.problems ?? [],
+			};
+		}),
 		returning: new Map(open.flat().map((row) => [`${row.repository_id} ${row.kind}`, row.url])),
 	};
 }
@@ -460,9 +498,12 @@ async function listed(
 class Sets {
 	readonly all = new Map<string, PullSet>();
 
+	/** Whether to keep each set's lines, which only a drill-down opens; a page showing the numbers keeps none. */
+	constructor(readonly keep: boolean) {}
+
 	/** Registers `lines` under `id`, and the number that opens them: `amount`, their count unless given, as `show` says it. */
 	add(id: string, title: string, lines: Line[], amount = lines.length, show: (n: number) => string = count): Count {
-		this.all.set(id, { title, lines });
+		if (this.keep) this.all.set(id, { title, lines });
 		return { value: show(amount), amount, set: id };
 	}
 }
@@ -481,20 +522,6 @@ function line(pull: Closed, value: string, amount = 1): Line {
 	};
 }
 
-/**
- * The class of change a merged PR counts toward: the one it landed under, else the one its review record named, where
- * its repository lists it now and its paths fit the class's scope, as they would have to land it on its own.
- */
-function classOfMerged(
-	classesOf: Map<string, Class[]>,
-	pull: Pick<Closed, "repository" | "mergedClass" | "recordedClass" | "paths">,
-): string | null {
-	if (pull.mergedClass !== null) return pull.mergedClass;
-	const classes = classesOf.get(pull.repository);
-	if (pull.recordedClass === null || pull.paths === null || classes === undefined) return null;
-	return covering(classes, pull.recordedClass, pull.paths)?.name ?? null;
-}
-
 /** Culprits among merged PRs. */
 interface Rate {
 	part: number;
@@ -509,9 +536,10 @@ function rose(now: Rate, before: Rate | null): boolean {
 	return before !== null && now.part > 0 && now.part / now.of > (before.of === 0 ? 0 : before.part / before.of);
 }
 
-/** A class of change whose culprit rate rose, as the page flags it. */
+/** A low path whose culprit rate rose, as the page flags it. */
 export interface Flagged {
 	repository: string;
+	/** Its pattern. */
 	name: string;
 	rate: string;
 	before: string;
@@ -519,12 +547,12 @@ export interface Flagged {
 	first: boolean;
 }
 
-/** How a flagged class's breakage moved, opening a sentence: a rise, or culprits with nothing before to compare. */
+/** How a flagged low path's breakage moved, opening a sentence: a rise, or culprits with nothing before to compare. */
 const brokeHow = (first: boolean) =>
 	first ? "It broke with nothing it covers merged the period before" : "Its breakage rose";
 
 /**
- * The listed classes of change whose culprit rate rose over the last `days` against the `days` before, as the page
+ * The low paths whose culprit rate rose over the last `days` against the `days` before, as the page
  * flags them, read from only the columns that judge it so a live page can afford it.
  */
 export async function flagged(env: Env, person: number, days: Span, now: number): Promise<Flagged[]> {
@@ -533,7 +561,7 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 	const [{ lists }, read] = await Promise.all([
 		listed(env, person, null),
 		(async () => {
-			// Only a repository that lists its classes of change, as D1 records it.
+			// Only a repository whose rules the index read, as D1 records them.
 			const [repos, { results: risked }] = await Promise.all([
 				fanout.repositories(env, person, Access.read),
 				env.DB.prepare("SELECT id FROM repositories WHERE risk IS NOT NULL").all<{ id: number }>(),
@@ -544,17 +572,16 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 				const [{ results: rows }, spans] = await Promise.all([
 					db
 						.prepare(
-							`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.merged_class, c.recorded_class, c.paths,
+							`WITH ${CULPRITS} SELECT ?3 AS repository, c.closed_at, c.paths, c.plans_added,
 							${CULPRIT} AS culprit
-						FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.closed_at >= ?1 AND c.closed_at < ?2`,
+						FROM closed_pulls c WHERE c.merged_at IS NOT NULL AND c.tier = 'low' AND c.closed_at >= ?1 AND c.closed_at < ?2`,
 						)
 						.bind(now - 2 * span, now, `${repo.owner}/${repo.name}`)
 						.all<{
 							repository: string;
 							closed_at: number;
-							merged_class: string | null;
-							recorded_class: string | null;
 							paths: string | null;
+							plans_added: number | null;
 							culprit: number;
 						}>(),
 					coverage.spans(env, repo.id),
@@ -565,35 +592,31 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 		})(),
 	]);
 	const results = read.flatMap((part) => part.rows);
-	// A class compares only where its repository's period before has the history every culprit is named from.
+	// A low path compares only where its repository's period before has the history every culprit is named from.
 	const compared = new Set(
 		read
 			.filter((part) => coverage.has(coverage.history([part.spans], prior), coverage.SOURCES))
 			.map((part) => part.repository),
 	);
-	const classesOf = new Map(lists.map((list) => [list.repository, list.classes]));
+	const listOf = new Map(lists.map((list) => [list.repository, list]));
 	const rates = new Map<string, { now: Rate; before: Rate }>();
-	const keyOfClass = (repository: string, name: string) => JSON.stringify([repository, name]);
+	const keyOfLow = (repository: string, pattern: string) => JSON.stringify([repository, pattern]);
 	for (const row of results) {
 		const paths = row.paths === null ? null : (JSON.parse(row.paths) as string[]);
-		const name = classOfMerged(classesOf, {
-			repository: row.repository,
-			mergedClass: row.merged_class,
-			recordedClass: row.recorded_class,
-			paths,
-		});
-		if (name === null) continue;
-		const key = keyOfClass(row.repository, name);
-		const found = rates.get(key) ?? { now: { part: 0, of: 0 }, before: { part: 0, of: 0 } };
-		rates.set(key, found);
-		const period = row.closed_at >= now - span ? found.now : found.before;
-		period.of += 1;
-		period.part += row.culprit ? 1 : 0;
+		const plansAdded = row.plans_added === null ? null : row.plans_added === 1;
+		for (const { pattern } of coveringOf(listOf.get(row.repository), { paths, plansAdded }) ?? []) {
+			const key = keyOfLow(row.repository, pattern);
+			const found = rates.get(key) ?? { now: { part: 0, of: 0 }, before: { part: 0, of: 0 } };
+			rates.set(key, found);
+			const period = row.closed_at >= now - span ? found.now : found.before;
+			period.of += 1;
+			period.part += row.culprit ? 1 : 0;
+		}
 	}
 	return lists.flatMap((list) =>
-		[...new Set(list.classes.map((c) => c.name))].flatMap((name) => {
+		lowOf(list).flatMap(({ pattern: name }) => {
 			if (!compared.has(list.repository)) return [];
-			const found = rates.get(keyOfClass(list.repository, name));
+			const found = rates.get(keyOfLow(list.repository, name));
 			if (!found || !rose(found.now, found.before)) return [];
 			const r = { repository: list.repository, name };
 			return [
@@ -641,13 +664,27 @@ async function stillReadable(env: Env, person: number, read: Read): Promise<bool
 	);
 }
 
-/** Reads what the person's report of `scope` at `now` is made of. */
-async function read(env: Env, person: number, scope: Scope, now: number): Promise<Read> {
+/**
+ * Reads what the person's report of `scope` at `now` is made of, the closed PRs from `closed` when given, which must
+ * span both periods. Each of the periods' closed PRs and breakages are read once for both.
+ */
+async function read(env: Env, person: number, scope: Scope, now: number, closed?: ClosedRead): Promise<Read> {
 	const only = scope.repository?.id ?? null;
 	const span = scope.days * 24 * 60 * 60 * 1000;
+	const periods = { mine: { since: now - span, until: now }, before: { since: now - 2 * span, until: now - span } };
+	// Both periods' rollups in one call to each repository's object.
+	const totals = rollups(env, person, [...rollupsOf(periods.mine, only), ...rollupsOf(periods.before, only)]);
+	const shared = {
+		closed: closed ?? closedOnce(env, person, { since: now - 2 * span, until: now, repository: only }),
+		found: breakages(env, person, {
+			since: now - 2 * span,
+			until: now,
+			...(only === null ? {} : { repository: only }),
+		}),
+	};
 	const [mine, before, { lists, returning: open }, spans] = await Promise.all([
-		facts(env, person, { since: now - span, until: now }, only),
-		facts(env, person, { since: now - 2 * span, until: now - span }, only),
+		facts(env, person, periods.mine, only, { ...shared, totals: totals.then((t) => t.slice(0, 4)) }),
+		facts(env, person, periods.before, only, { ...shared, totals: totals.then((t) => t.slice(4)) }),
 		listed(env, person, only),
 		fanout.repositories(env, person, Access.read, only).then((repos) =>
 			fanout.each(env, repos, async (_, repo) => ({
@@ -661,7 +698,7 @@ async function read(env: Env, person: number, scope: Scope, now: number): Promis
 
 /** Every number of the page for the person over the last `days` of its scope, each against the `days` before. */
 export async function report(env: Env, person: number, scope: Scope, now: number): Promise<Report> {
-	return build(await read(env, person, scope, now), scope, now);
+	return build(await read(env, person, scope, now), scope, now, true);
 }
 
 /**
@@ -672,15 +709,16 @@ export async function report(env: Env, person: number, scope: Scope, now: number
 const KEEP_SECONDS = 60 * 60;
 
 /** The shape of what a report reads, raised with each change to it, so no Worker builds reads another version kept. */
-const KEPT_SHAPE = 6;
+const KEPT_SHAPE = 8;
 
 /**
- * Where a report's reads are kept: one entry per shape, person, scope, and end, under a path no route serves.
+ * Where a report's reads, or its trends' sets, are kept: one entry per shape, person, scope, and end, under a path no
+ * route serves.
  */
-function keptAt(at: { origin: string; person: number; scope: Scope; now: number }): string {
+function keptAt(at: { origin: string; person: number; scope: Scope; now: number }, what: "report" | "trends"): string {
 	const { origin, person, scope, now } = at;
 	const where = `${person}/${scope.days}/${scope.repository?.id ?? "all"}/${now}`;
-	return `${origin}/.kept/factory/v${KEPT_SHAPE}/${where}`;
+	return `${origin}/.kept/factory/v${KEPT_SHAPE}/${what}/${where}`;
 }
 
 // Maps survive the round trip through JSON tagged, since nothing a report reads is otherwise shaped like one.
@@ -690,34 +728,88 @@ const untagMaps = (_: string, v: unknown) =>
 		? new Map((v as { entries: [unknown, unknown][] }).entries)
 		: v;
 
-/**
- * `report`, from the reads a request in the last hour kept for the same person, scope, and end when the data center
- * still holds them and the person can still read every repository they hold, keeping its own otherwise.
- * `origin` is the site's, which names the keys.
- */
-export async function kept(
-	env: Env,
-	at: { origin: string; person: number; scope: Scope; now: number },
-): Promise<Report> {
-	const key = keptAt(at);
-	const found = await caches.default.match(key);
-	if (found) {
-		const kept = JSON.parse(await found.text(), untagMaps) as Read;
-		// A repository the person can no longer read takes its rows out of every report, kept or not.
-		if (await stillReadable(env, at.person, kept)) return build(kept, at.scope, at.now);
-	}
-	const fresh = await read(env, at.person, at.scope, at.now);
-	await caches.default.put(
-		key,
-		new Response(JSON.stringify(fresh, tagMaps), {
-			headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEEP_SECONDS}` },
-		}),
-	);
-	return build(fresh, at.scope, at.now);
+/** How far apart the ends of the page's reports are, so its loads within one share the report kept at its start. */
+const STEP = 60 * 1000;
+
+/** The end of the page's report at `now`: the start of its minute, which its drill-downs name as their `until`. */
+export function end(now: number): number {
+	return now - (now % STEP);
+}
+
+/** What one request keeps of a person's report and trends of a scope ending at an instant, for each to read once. */
+export interface Keeper {
+	/**
+	 * `report`, from the reads a request in the last hour kept for the same person, scope, and end when the data center
+	 * still holds them and the person can still read every repository they hold, keeping its own otherwise; its sets only
+	 * when given no `closed`, which the page passes as the closed PRs it shares with its trends.
+	 */
+	report(closed?: ClosedRead): Promise<Report>;
+	/** Keeps the trends' sets under the same end, for their drill-downs to open, and returns the trends. */
+	trends(trends: Trends): Trends;
+	/**
+	 * Set `id` of the trends kept under the same end when they hold it and the person can still read every repository
+	 * they read, else of `read`'s, so a chart a load drew after the kept one still opens its sets.
+	 */
+	trendSet(id: string, read: () => Promise<Trends>): Promise<PullSet | undefined>;
+	/** Drops the kept report, so the next load reads what an action on the page just changed. */
+	forget(): Promise<void>;
+}
+
+/** The {@link Keeper} of person `person`'s page of `scope` ending at `now`, which keeps what it reads after answering. */
+export function keeper(c: Ctx, person: number, scope: Scope, now: number): Keeper {
+	const { env } = c;
+	const at = { origin: new URL(c.req.url).origin, person, scope, now };
+	const keep = (what: "report" | "trends", value: unknown) =>
+		c.executionCtx.waitUntil(
+			caches.default.put(
+				keptAt(at, what),
+				new Response(JSON.stringify(value, tagMaps), {
+					headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEEP_SECONDS}` },
+				}),
+			),
+		);
+	const found = async <T,>(what: "report" | "trends"): Promise<T | null> => {
+		const hit = await caches.default.match(keptAt(at, what));
+		return hit ? (JSON.parse(await hit.text(), untagMaps) as T) : null;
+	};
+	return {
+		async report(closed) {
+			const sets = closed === undefined;
+			const kept = await found<Read>("report");
+			// A repository the person can no longer read takes its rows out of every report, kept or not.
+			if (kept && (await stillReadable(env, person, kept))) return build(kept, scope, now, sets);
+			const fresh = await read(env, person, scope, now, closed);
+			keep("report", fresh);
+			return build(fresh, scope, now, sets);
+		},
+		trends(trends) {
+			keep("trends", { sets: trends.sets, repositories: trends.repositories });
+			return trends;
+		},
+		async trendSet(id, read) {
+			const kept = await found<Pick<Trends, "sets" | "repositories">>("trends");
+			const set = kept?.sets.get(id);
+			// Every repository it read, since a line with no repository, as sessions no PR claims, sums over all of them.
+			if (kept && set) {
+				const readable = await fanout.repositories(env, person, Access.read, scope.repository?.id ?? null);
+				const ids = new Set(readable.map((r) => r.id));
+				if (kept.repositories.every((r) => ids.has(r))) return set;
+			}
+			return (await read()).sets.get(id);
+		},
+		async forget() {
+			await caches.default.delete(keptAt(at, "report"));
+		},
+	};
 }
 
 /** The report of `scope` at `now` from what it read. */
-function build({ mine, before, lists, open, coverage: covered }: Read, scope: Scope, now: number): Report {
+function build(
+	{ mine, before, lists, open, coverage: covered }: Read,
+	scope: Scope,
+	now: number,
+	keep: boolean,
+): Report {
 	const { days } = scope;
 	// What the index read whole of the period before, over every repository in scope, and over each one.
 	const history = coverage.history(
@@ -729,7 +821,7 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 	const culpritHistory = coverage.has(history, coverage.SOURCES);
 	const span = days * 24 * 60 * 60 * 1000;
 	const current = { since: now - span, until: now };
-	const sets = new Sets();
+	const sets = new Sets(keep);
 	const both = [
 		{ prefix: "", facts: mine, when: `in the last ${days === 1 ? "day" : `${days} days`}` },
 		{ prefix: "before:", facts: before, when: `in the ${days === 1 ? "day" : `${days} days`} before` },
@@ -855,8 +947,12 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 		.sort((a, b) => b.now.amount - a.now.amount);
 
 	// What broke.
-	const classesOf = new Map(lists.map((list) => [list.repository, list.classes]));
-	const classOfPull = (pull: Closed | null) => pull && classOfMerged(classesOf, pull);
+	const listOf = new Map(lists.map((list) => [list.repository, list]));
+	const lowOfPull = (pull: Closed | null): LowPath[] | null => pull && coveringOf(listOf.get(pull.repository), pull);
+	const lowText = (pull: Closed | null) =>
+		lowOfPull(pull)
+			?.map((each) => each.pattern)
+			.join(", ") ?? null;
 	const brokeLine = (b: Breakage): Line => ({
 		...(b.pull
 			? line(b.pull, b.found ?? b.source)
@@ -869,7 +965,7 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 					amount: 1,
 					pull: null,
 				}),
-		broke: { b, className: classOfPull(b.pull) },
+		broke: { b, low: lowText(b.pull) },
 	});
 	const [brokeNow, brokeBefore] = both.map(({ prefix, facts: f, when }) =>
 		sets.add(`${prefix}broke`, `Breakages found ${when}`, f.broke.map(brokeLine)),
@@ -879,7 +975,7 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 		count: brokeNow,
 		before: brokeBefore,
 		history: culpritHistory,
-		classes: new Map(mine.broke.map((b) => [b, classOfPull(b.pull)])),
+		low: new Map(mine.broke.map((b) => [b, lowText(b.pull)])),
 	};
 
 	// What each guardrail buys, over the PRs that merged in the period.
@@ -1019,27 +1115,35 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 		}),
 	];
 
-	// Each class of change, judged over the merged PRs that landed under it or whose record named it and fit its scope.
-	const classes: ClassRow[] = [];
-	const known = new Map<string, Set<string>>();
-	for (const list of lists) known.set(list.repository, new Set(list.classes.map((c) => c.name)));
-	for (const f of [mine, before])
-		for (const pull of merged(f))
-			if (pull.mergedClass !== null) {
-				const names = known.get(pull.repository) ?? new Set<string>();
-				names.add(pull.mergedClass);
-				known.set(pull.repository, names);
-			}
-	for (const [repository, names] of known)
-		for (const name of names) {
-			const list = lists.find((l) => l.repository === repository);
-			const listedClass = list?.classes.find((c) => c.name === name) ?? null;
-			const members = (f: Facts) => merged(f).filter((p) => p.repository === repository && classOfPull(p) === name);
-			const id = (prefix: string) => `${prefix}class:${repository}:${name}`;
+	// Each low path, judged over the merged low PRs whose every path the repository's low paths cover now and it names
+	// one of: what landed, or would have, on its own through it.
+	const low: LowRow[] = [];
+	for (const list of lists)
+		for (const item of lowOf(list)) {
+			const { repository, repositoryId } = list;
+			const name = item.pattern;
+			const members = (f: Facts) =>
+				merged(f).filter(
+					(p) =>
+						p.repository === repository &&
+						p.tier === "low" &&
+						(lowOfPull(p)?.some((each) => each.pattern === name) ?? false),
+				);
+			// The other low paths that would still land a PR it counts once it is returned: those naming a path it names.
+			const without = { ...list, low: list.low.filter((each) => each.pattern !== name) };
+			const still = (p: Closed): string[] => {
+				const { paths } = p;
+				const kept = paths && covering(without, paths);
+				if (!paths || !kept) return [];
+				const names = (low: LowPath, path: string) => lowCovering([low], [], [path]) !== null;
+				const mine = paths.filter((path) => names(item, path));
+				return kept.filter((each) => mine.some((path) => names(each, path))).map((each) => each.pattern);
+			};
+			const id = (prefix: string) => `${prefix}low:${repository}:${name}`;
 			const [n, b] = both.map(({ prefix, facts: f, when }) => {
 				const pulls = members(f);
 				const culprits = pulls.filter((p) => p.culprit);
-				const own = pulls.filter((p) => p.mergedClass === name);
+				const own = pulls.filter((p) => p.mergedLow !== null);
 				return {
 					merged: sets.add(id(prefix), `${repository} ${name}: merged ${when}`, pulls.map(priced(f))),
 					own: sets.add(`${id(prefix)}:own`, `${repository} ${name}: landed on its own ${when}`, own.map(priced(f))),
@@ -1052,37 +1156,39 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 					),
 					part: culprits.length,
 					of: pulls.length,
+					also: pulls.flatMap(still),
 				};
-			}) as [{ merged: Count; own: Count; culprits: Count; part: number; of: number }, { part: number; of: number }];
-			const repositoryId =
-				list?.repositoryId ?? mine.closed.find((p) => p.repository === repository)?.repositoryId ?? 0;
+			}) as [
+				{ merged: Count; own: Count; culprits: Count; part: number; of: number; also: string[] },
+				{ part: number; of: number },
+			];
 			const when = days === 1 ? "day" : `${days} days`;
 			const compared = coverage.has(historyOf(repositoryId), coverage.SOURCES);
 			const prior = compared ? b : null;
-			classes.push({
+			const builtIn = BUILT_IN_LOW.some((each) => each.pattern === name);
+			low.push({
 				repositoryId,
 				repository,
-				name,
-				rule: listedClass?.rule ?? null,
-				scope: listedClass?.scope ?? null,
+				pattern: name,
+				reason: item.reason,
+				builtIn,
 				merged: n.merged,
 				own: n.own,
 				culprits: n.culprits,
 				rate: rate(n.part, n.of),
 				before: compared ? rate(b.part, b.of) : coverage.NO_HISTORY,
-				flagged: listedClass !== null && rose(n, prior),
+				flagged: rose(n, prior),
 				first: compared && b.of === 0,
+				also: [...new Set(n.also)].filter((pattern) => pattern !== name),
 				why: `Of the merged PRs it covers, ${rate(n.part, n.of)} were culprits in the last ${when}, ${!compared ? `with ${coverage.NO_HISTORY} for` : b.of === 0 ? "with none merged" : `against ${rate(b.part, b.of)}`} the ${when} before.`,
 				returning: open.get(`${repositoryId} ${returning(name)}`) ?? null,
-				sha: listedClass === null ? null : (list?.sha ?? null),
+				sha: builtIn ? null : list.sha,
 				tone: rateTone(n, prior),
 			});
 		}
-	classes.sort((a, b) => Number(b.flagged) - Number(a.flagged));
-	const unreadPulls = merged(mine).filter(
-		(p) => p.paths === null && p.mergedClass === null && p.recordedClass !== null,
-	);
-	const unread = sets.add("unread", "Merged PRs whose paths are unread", unreadPulls.map(priced(mine)));
+	low.sort((a, b) => Number(b.flagged) - Number(a.flagged));
+	const unreadPulls = merged(mine).filter((p) => (p.paths === null || p.plansAdded === null) && p.tier === "low");
+	const unread = sets.add("unread", "Merged low PRs whose paths are unread", unreadPulls.map(priced(mine)));
 
 	// Each tier, over the PRs that merged in the period.
 	const tiers = [...TIERS, null].map((tier) => {
@@ -1150,7 +1256,7 @@ function build({ mine, before, lists, open, coverage: covered }: Read, scope: Sc
 		spend,
 		broke,
 		guardrails,
-		classes,
+		low,
 		problems: lists
 			.filter((l) => l.problems.length > 0)
 			.map((l) => ({ repository: l.repository, problems: l.problems })),
@@ -1254,10 +1360,10 @@ function guards(pull: Closed): string {
 	return `${review}; ${pull.failed ? "a check failed before it merged" : "no check failed before it merged"}; ${landed(pull)}`;
 }
 
-/** One breakage as a list item, its tier, finder, and class first; with `reviewers`, as a drill-down lists it, its culprit's local reviewers last. */
+/** One breakage as a list item, its tier, finder, and covering low paths first; with `reviewers`, as a drill-down lists it, its culprit's local reviewers last. */
 function Broke(props: {
 	b: Breakage;
-	className: string | null;
+	low: string | null;
 	reviewers?: boolean;
 	attributed?: Closed | null;
 	slug?: string;
@@ -1270,9 +1376,7 @@ function Broke(props: {
 			<div class="mb-1 flex flex-wrap items-center gap-1.5">
 				<RiskBadge tier={b.tier} />
 				<Badge tone={finderTone(b)}>{foundBy(b)}</Badge>
-				{props.className !== null && (
-					<Badge tone="accent">class {b.pull ? withHint(props.className, b.pull.title) : props.className}</Badge>
-				)}
+				{props.low !== null && <Badge tone="accent">low {props.low}</Badge>}
 			</div>
 			{b.pull ? (
 				<a href={repo(b.pull.number, b.pull.url)}>
@@ -1404,29 +1508,47 @@ function Legend(props: { at: At; parts: { tone: Tone; label: string; count: Coun
 	);
 }
 
-/** The prompt a flagged class puts to the person who may move it. */
-function ReturnPrompt(props: { at: At; row: ClassRow; maintains: boolean }) {
+/** The prompt a flagged low path puts to the person who may move it. */
+function ReturnPrompt(props: { at: At; row: LowRow; maintains: boolean }) {
 	const { row } = props;
+	const also = row.also.length > 0 && (
+		<p>
+			{row.also.map((pattern, i) => (
+				<>
+					{i > 0 && ", "}
+					<code>{pattern}</code>
+				</>
+			))}{" "}
+			also {row.also.length === 1 ? "covers" : "cover"} some of what it counts, which still{" "}
+			{row.also.length === 1 ? "lands" : "land"} on {row.also.length === 1 ? "its" : "their"} own until returned too.
+		</p>
+	);
 	if (row.returning !== null)
 		return (
-			<p>
-				Returning it to a tap in <a href={row.returning}>its pull request</a>, which lands once its checks pass.
-			</p>
+			<>
+				<p>
+					Returning it to a tap in <a href={row.returning}>its pull request</a>, which lands once its checks pass.
+				</p>
+				{also}
+			</>
 		);
+	if (row.builtIn)
+		return <p>{brokeHow(row.first)}; quest lists it in every repository, so no change here returns it.</p>;
 	if (!props.maintains || row.sha === null) return <p>{brokeHow(row.first)}; a maintainer can return it to a tap.</p>;
 	return (
-		<form method="post" action="/factory/classes">
+		<form method="post" action="/factory/low">
 			<p>
 				{brokeHow(row.first)}. Return it to a tap? Recommended while you read the culprits: it then needs your tap
 				again, and nothing else changes. Or leave it: it keeps merging on its own, flagged while its rate stays above
 				the period before.
 			</p>
+			{also}
 			<input type="hidden" name="repo" value={String(row.repositoryId)} />
-			<input type="hidden" name="class" value={row.name} />
+			<input type="hidden" name="pattern" value={row.pattern} />
 			<input type="hidden" name="sha" value={row.sha} />
 			<input type="hidden" name="days" value={String(props.at.days)} />
 			{props.at.repository !== null && <input type="hidden" name="scope" value={props.at.repository} />}
-			<button type="submit">Return {row.name} to a tap (recommended)</button>
+			<button type="submit">Return {row.pattern} to a tap (recommended)</button>
 		</form>
 	);
 }
@@ -1524,7 +1646,7 @@ function Unreads(props: { unread: StuckRun[]; maintains: ReadonlySet<number>; at
 /** What the page flags above its tables, each linking where it is shown; nothing when all is quiet. */
 function Anomalies(props: { report: Report; metrics: Glance[]; unread: StuckRun[] }) {
 	const r = props.report;
-	const flagged = r.classes.filter((c) => c.flagged);
+	const flagged = r.low.filter((c) => c.flagged);
 	const culprits = { now: r.shipped.culprits, before: r.shipped.culpritsBefore };
 	const merged = { now: r.shipped.count.amount, before: r.shipped.before.amount };
 	const rose =
@@ -1536,14 +1658,17 @@ function Anomalies(props: { report: Report; metrics: Glance[]; unread: StuckRun[
 	const items: Child[] = [
 		...flagged.map((c) => (
 			<li>
-				{c.first ? "First culprits" : "Breakage rose"} for class{" "}
-				<a href={`#class-${c.repositoryId}-${c.name}`}>{c.name}</a> in {c.repository}:{" "}
+				{c.first ? "First culprits" : "Breakage rose"} for low path{" "}
+				<a href={`#${lowAnchor(c)}`}>
+					<code>{c.pattern}</code>
+				</a>{" "}
+				in {c.repository}:{" "}
 				{c.first ? `${c.rate}, with none merged the period before.` : `${c.rate} now, ${c.before} before.`}
 			</li>
 		)),
 		...r.problems.map((p) => (
 			<li>
-				{p.repository}'s risk file lists its classes wrongly: see <a href="#classes">classes of change</a>.
+				{p.repository}'s risk file cannot be read: see <a href="#low">low paths</a>.
 			</li>
 		)),
 		rose && (
@@ -1724,7 +1849,7 @@ export function Factory(props: {
 				) : (
 					<ul class="items">
 						{r.broke.rows.slice(0, BROKE).map((b) => (
-							<Broke b={b} className={r.broke.classes.get(b) ?? null} />
+							<Broke b={b} low={r.broke.low.get(b) ?? null} />
 						))}
 					</ul>
 				)}
@@ -1802,38 +1927,26 @@ export function Factory(props: {
 					</tbody>
 				</Table>
 
-				<h4 id="classes">Classes of change</h4>
+				<h4 id="low">Low paths</h4>
 				{r.problems.map((p) => (
 					<Callout tone="danger">
-						{p.repository}'s risk file lists its classes wrongly: {p.problems.join("; ")}
+						{p.repository}'s risk file cannot be read: {p.problems.join("; ")}
 					</Callout>
 				))}
-				{r.classes.length === 0 ? (
-					<p class="text-muted">No repository you can read lists a class of change that merges on its own.</p>
+				{r.low.length === 0 ? (
+					<p class="text-muted">No repository you can read has its low paths indexed yet.</p>
 				) : (
 					<ul class="items">
-						{r.classes.map((row) => (
-							<li id={`class-${row.repositoryId}-${row.name}`}>
+						{r.low.map((row) => (
+							<li id={lowAnchor(row)}>
 								<div class="flex items-center gap-2">
 									<Dot tone={row.tone} />
 									<b class="min-w-0 wrap-anywhere">
-										{row.repository} {row.name}
+										{row.repository} <code>{row.pattern}</code>
 									</b>
+									{row.builtIn && <Badge tone="neutral">built in</Badge>}
 								</div>
-								<div class="meta">
-									{row.rule === null ? "No longer listed." : row.rule}
-									{row.scope !== null && (
-										<>
-											{" Paths: "}
-											{row.scope.map((pattern, i) => (
-												<>
-													{i > 0 && ", "}
-													<code>{pattern}</code>
-												</>
-											))}
-										</>
-									)}
-								</div>
+								<div class="meta">{row.reason}</div>
 								<div>
 									<Num at={at} count={row.merged} /> merged, <Num at={at} count={row.own} /> on its own, culprits{" "}
 									<span class={INK[row.tone]}>
@@ -1852,7 +1965,7 @@ export function Factory(props: {
 				)}
 				{r.unread.amount > 0 && (
 					<p class="meta">
-						Merged PRs counted under no class, as their paths are unread: <Num at={at} count={r.unread} />.
+						Merged low PRs counted under no low path, as their paths are unread: <Num at={at} count={r.unread} />.
 					</p>
 				)}
 			</section>
@@ -2029,7 +2142,7 @@ export function Factory(props: {
 /** What merged the period before, as a comparison takes it: null when it has no history. */
 const beforeOf = (shipped: Shipped) => (shipped.history ? shipped.before.amount : null);
 
-/** Each landing's tone, in `LANDINGS` order: a class blue, the control plane violet, a tap green, a pick elsewhere gray. */
+/** Each landing's tone, in `LANDINGS` order: low blue, the control plane violet, a tap green, a pick elsewhere gray. */
 const LANDING_TONES: Tone[] = ["info", "accent", "success", "neutral"];
 
 /** The days the metrics pages look back. */
@@ -2045,7 +2158,7 @@ function PullLine(props: { line: Line; slugs: Map<string, string> }) {
 		return (
 			<Broke
 				b={l.broke.b}
-				className={l.broke.className}
+				low={l.broke.low}
 				reviewers
 				attributed={l.pull}
 				slug={props.slugs.get(l.broke.b.repository.toLowerCase())}

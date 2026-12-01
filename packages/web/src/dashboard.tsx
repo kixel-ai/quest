@@ -352,17 +352,22 @@ export async function list(env: Env, person: number, which: ListKind, repo: Repo
 			);
 		case "dropped":
 			return (await pulls(`${PULL_STATE} = 'dropped'`)).map((row) => pullItem(row, dropNotes(row)));
-		case "quiet":
+		case "quiet": {
 			// A claim with no open PR shows no activity at all, so it comes first; then drafts by their last activity.
+			const [claims, drafts] = await Promise.all([
+				quests("q.claimed = 1 AND q.claim_url IS NULL"),
+				pulls(`${PULL_STATE} = 'draft'`),
+			]);
 			return [
-				...(await quests("q.claimed = 1 AND q.claim_url IS NULL")).map((row) => ({
+				...claims.map((row) => ({
 					...questItem(row, ["claimed by its branch, with no open PR"]),
 					url: `${GITHUB}/${row.owner}/${row.name}/tree/${questBranch(row.path).split("/").map(encodeURIComponent).join("/")}`,
 				})),
-				...(await pulls(`${PULL_STATE} = 'draft'`))
+				...drafts
 					.sort((a, b) => (a.updated_at < b.updated_at ? -1 : a.updated_at > b.updated_at ? 1 : a.number - b.number))
 					.map((row) => pullItem(row, [...(row.author ? [`by ${row.author}`] : []), quiet(row)])),
 			];
+		}
 	}
 }
 
@@ -619,12 +624,12 @@ function Attention(props: { anomalies: Anomalies; dropped: number; now: number }
 						}
 					/>
 				)}
-				{a.classes.map((c) => (
+				{a.low.map((c) => (
 					<Alert
 						tone="warning"
 						title={
-							<a href={`${factoryOf(c.repository)}#classes`}>
-								{c.repository}'s {c.name} changes {c.first ? "broke" : "break more often"}
+							<a href={`${factoryOf(c.repository)}#low`}>
+								{c.repository}'s low changes under <code>{c.name}</code> {c.first ? "broke" : "break more often"}
 							</a>
 						}
 					>

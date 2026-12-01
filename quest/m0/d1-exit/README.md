@@ -13,12 +13,12 @@ Decided 2026-11-25 (maintainer, `/quest-plan`). The reason for the move: on 2026
 - ✅ Cross-repository pages fan out (superseded 2026-11-28 by [ReadHub](/quest/m0/fast-pages/read-hub.md) and simplified 2026-11-29 by org-scoped auth in internal only):
   - Heavy per-repository tables stay in each repository's `Repository` DO while `ReadHub` serves precomputed cross-repository snapshots in one RPC, keeping D1 strictly global.
 - ✅ One database per repository, in its `Repository` DO (rejected: each DO owning its own tables, which turns today's SQL joins into RPC):
-  - The queue and run-read tables join the index there. (Hosted forge tables and Durable Objects are removed by [the storage cleanup](/quest/m0/remove-retired-forge-storage.md).)
+  - The queue and run-read tables join the index there.
 
 Each child moves one group of tables, with every writer, reader, and rebuild of those tables, in one PR.
 - Derived views rebuild into the DO from the R2 log.
 - The index is a cache of GitHub, yet it is copied too, so pages and the queue stay whole until a marker under `src/reread/` reads it again. Read alone, a repository's pulls stay empty for up to a sweep or two after the deploy, and the queue would drop the class picks it reads from them.
-- Primary state (queue picks, hosted pulls, detector filings) is copied from D1 once. A row the previous Worker writes during the deploy window must not be lost.
+- Primary state (queue picks, detector filings) is copied from D1 once. A row the previous Worker writes during the deploy window must not be lost.
   - `src/store.ts` does this for the index: each repository's object copies its rows from D1 when it first opens, and catches up once the window has passed. The other children extend its table lists.
 - Each D1 table is dropped in a later PR, after a successful deploy, as `migrations/AGENTS.md` says.
 

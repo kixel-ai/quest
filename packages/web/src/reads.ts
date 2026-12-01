@@ -137,7 +137,7 @@ async function lookup(
 	return env.DB.prepare(
 		`SELECT r.id, r.installation_id AS installationId, r.private, ${VISIBLE} AS visible,
 			${holds(Access.write)} AS writable
-		FROM repositories r WHERE ${where} AND r.id > 0`,
+		FROM repositories r WHERE ${where}`,
 	)
 		.bind(githubId, ...keys)
 		.first<Indexed & { visible: number; writable: number; private: number }>();
