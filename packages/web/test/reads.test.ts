@@ -1233,6 +1233,18 @@ test("a reviews read is refused when malformed, unauthenticated, or of a reposit
 	expect((await ask(bob, "reviews", { ...ok, repository: { owner: "moq-dev", repo: "other" } })).status).toBe(404);
 });
 
+test("a repository's first derivation rebuilds runs an older Worker replayed in part before any read", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = reviewRun(1);
+	await postReviews(token, [run]);
+	// The posts replayed here by a Worker from before runs were kept whole, whose views no read had derived yet.
+	await index().prepare("UPDATE review_records SET run = NULL").run();
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(EXAMPLE)));
+	await runInDurableObject(object, (_, state) => state.storage.delete("raw:derived"));
+	const request = { repository: WINDOW, numbers: [1], cursor: null };
+	expect((await answer(token, "reviews", request)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
+});
+
 test("a reviews read refuses a window holding a run no rebuild kept whole, until a changed derivation rebuilds it", async () => {
 	const token = await issue(ALICE, "fedora", NOW);
 	const run = reviewRun(1);

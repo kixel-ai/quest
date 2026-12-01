@@ -655,9 +655,11 @@ export class Repository extends DurableObject<Env> {
 		}
 		this.#deriving ??= (async () => {
 			const id = this.#id();
+			// Rebuilt whole even the first time, since a Worker may have replayed posts here, under an older derivation,
+			// before any read derived the views.
 			if (derived === undefined) {
 				await this.#log(id).rebuild();
-				await this.#posts(() => this.#replayPosts());
+				await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
 			} else
 				try {
 					await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
@@ -936,7 +938,13 @@ export class Repository extends DurableObject<Env> {
 		return this.#serial(
 			async () => {
 				const rebuilt = await this.#log(id).rebuild();
-				const posts = await this.#posts(() => raw.rebuild(this.env, this.#postsStream()));
+				const posts = await this.#posts(() => raw.rebuild(this.env, this.#postsStream())).catch(
+					async (err: unknown) => {
+						// So the deploy check reads the failure, not an earlier success.
+						await this.#recordDerived(id, err instanceof Error ? err.message : String(err));
+						throw err;
+					},
+				);
 				await this.#derivedUnder(id);
 				return { entries: rebuilt.entries, skipped: rebuilt.skipped + posts.skipped };
 			},
