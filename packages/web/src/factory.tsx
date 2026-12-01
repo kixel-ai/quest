@@ -589,11 +589,10 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 						}>(),
 					coverage.spans(env, repo.id),
 				]);
-				// Judged here, against the period this read counts, since a kept part may stand in for a later read.
-				const covered = coverage.has(coverage.history([spans], prior), coverage.SOURCES);
-				return { repository: `${repo.owner}/${repo.name}`, rows, covered };
+				return { repository: `${repo.owner}/${repo.name}`, rows, spans };
 			});
-			// A kept part may predate its repository's rules being cleared, and hold rows since aged out of the window.
+			// A kept part may predate its repository's rules being cleared, and hold rows since aged out of the window. Read
+			// at most `fanout.KEPT_AGE` ago, far less than a span, it still holds the whole period before.
 			return parts.flatMap((part, i) =>
 				part === null || !listing.has(repos[i]?.id ?? 0)
 					? []
@@ -603,7 +602,11 @@ export async function flagged(env: Env, person: number, days: Span, now: number)
 	]);
 	const results = read.flatMap((part) => part.rows);
 	// A low path compares only where its repository's period before has the history every culprit is named from.
-	const compared = new Set(read.filter((part) => part.covered).map((part) => part.repository));
+	const compared = new Set(
+		read
+			.filter((part) => coverage.has(coverage.history([part.spans], prior), coverage.SOURCES))
+			.map((part) => part.repository),
+	);
 	const listOf = new Map(lists.map((list) => [list.repository, list]));
 	const rates = new Map<string, { now: Rate; before: Rate }>();
 	const keyOfLow = (repository: string, pattern: string) => JSON.stringify([repository, pattern]);

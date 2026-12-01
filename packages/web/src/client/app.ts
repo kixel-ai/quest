@@ -147,8 +147,6 @@ function listen() {
 	// The fewest milliseconds between reads, so a burst of webhooks costs one read rather than one each.
 	const GAP = 2000;
 	const RETRY = 5000;
-	/** The header `fanout.ts` names a page's kept parts in, as `KEPT_HEADER` there. */
-	const KEPT = "Quest-Kept";
 	/** How long a page past its person's limit waits before asking again, by when another of theirs may have closed. */
 	const FULL_RETRY = 60_000;
 	/** The close code `live.ts` sends a page past its person's limit, as `FULL` there. */
@@ -251,8 +249,6 @@ function listen() {
 			try {
 				const res = await fetch(location.href, { redirect: "manual", headers: { Accept: "text/html" } });
 				page = { status: res.status, text: res.status === 200 ? await res.text() : null };
-				// A slow repository gave the part it last gave, and keeps its own once read, so the page reads again.
-				if (res.headers.has(KEPT)) setTimeout(schedule, RETRY);
 			} catch {
 				page = null;
 			}

@@ -2,6 +2,7 @@ import { waitUntil } from "cloudflare:workers";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createMiddleware } from "hono/factory";
 import { type Access, holds } from "./access";
+import { notify } from "./live";
 import { repository } from "./repos";
 import { type Db, remote } from "./store";
 import * as timing from "./timing";
@@ -19,26 +20,16 @@ export interface Repository {
 	slug: string | null;
 }
 
-/**
- * What one request's parts share: the lists of repositories it read, by person, level, and `only`, and how many
- * repositories gave a kept part rather than wait.
- */
-const request = new AsyncLocalStorage<{ lists: Map<string, Promise<Repository[]>>; kept: number }>();
-
-/** The header naming how many repositories a page took a kept part from, so a live page reads itself again. */
-export const KEPT_HEADER = "Quest-Kept";
+/** The lists of repositories one request read, by person, level, and `only`, which its parts share. */
+const lists = new AsyncLocalStorage<Map<string, Promise<Repository[]>>>();
 
 /**
  * Has the parts of each GET request it wraps share each list of repositories they ask for, read once from D1: a page's
- * parts each ask for the same list, and a GET changes no one's access. Its response says, in {@link KEPT_HEADER}, how
- * many repositories gave a kept part.
+ * parts each ask for the same list, and a GET changes no one's access.
  */
-export const shared = createMiddleware(async (c, next) => {
-	if (c.req.method !== "GET") return next();
-	const store = { lists: new Map<string, Promise<Repository[]>>(), kept: 0 };
-	await request.run(store, next);
-	if (store.kept > 0) c.res.headers.set(KEPT_HEADER, String(store.kept));
-});
+export const shared = createMiddleware(async (c, next) =>
+	c.req.method === "GET" ? lists.run(new Map(), next) : next(),
+);
 
 /** Repository `id`'s index, in its object. */
 export function index(env: Env, id: number): Db {
@@ -55,7 +46,7 @@ export function repositories(
 	level: Access,
 	only: number | null = null,
 ): Promise<Repository[]> {
-	const kept = request.getStore()?.lists;
+	const kept = lists.getStore();
 	const key = `${person} ${level} ${only}`;
 	const found = kept?.get(key);
 	if (found) return found;
@@ -113,8 +104,8 @@ type Parts<T> = Record<string, { at: number; value: T }>;
  * Each repository's part as {@link each} reads it, but a repository that has not answered within {@link PATIENCE}, or
  * whose read failed, gives the part it last gave `kept` instead, when one was read within {@link KEPT_AGE}. Every read
  * still runs to its end, and the parts it gave are kept for the next read, in this data center, so a slow repository's
- * part lags the page by one read rather than holding it; the response's {@link KEPT_HEADER} has a live page make that
- * read. The parts must survive JSON. Kept under the Worker's version, since a deploy may change a part's shape.
+ * part lags the page by one read rather than holding it; when a part it gave differs from the one that stood in, the
+ * person's live pages are told to make that read. The parts must survive JSON. Kept under the Worker's version, since a deploy may change a part's shape.
  */
 export async function latest<R extends Listed, T>(
 	env: Env,
@@ -128,6 +119,8 @@ export async function latest<R extends Listed, T>(
 	for (const reading of reads) reading.catch(() => {});
 	const key = keptAt(env, kept);
 	const held = await keptParts<T>(key);
+	/** The part each repository that did not answer in time gave in its place, by its place in `list`. */
+	const stoodIn = new Map<number, T>();
 	let timer: number | null = null;
 	const late = new Promise<"late">((resolve) => {
 		timer = setTimeout(() => resolve("late"), PATIENCE);
@@ -151,7 +144,8 @@ export async function latest<R extends Listed, T>(
 					late,
 				]);
 				if (first === "late") {
-					stood();
+					timing.kept();
+					stoodIn.set(i, stand.value);
 					return stand.value;
 				}
 				if ("error" in first) {
@@ -159,7 +153,7 @@ export async function latest<R extends Listed, T>(
 						`${name}'s ${kept.name} read failed; its part from ${new Date(stand.at).toISOString()} stands in:`,
 						first.error,
 					);
-					stood();
+					timing.kept();
 					return stand.value;
 				}
 				timing.repository(name, first.answer.ms);
@@ -168,15 +162,8 @@ export async function latest<R extends Listed, T>(
 		);
 	} finally {
 		clearTimeout(timer);
-		waitUntil(keep(key, list, reads, start));
+		waitUntil(keep(env, kept.person, key, list, reads, start, stoodIn));
 	}
-}
-
-/** Counts a kept part standing in, for the page's timing and its {@link KEPT_HEADER}. */
-function stood(): void {
-	timing.kept();
-	const store = request.getStore();
-	if (store) store.kept += 1;
 }
 
 /** Where this data center keeps `kept`; kixel.quest is the Worker's only zone. */
@@ -198,9 +185,18 @@ async function keptParts<T>(key: string): Promise<Parts<T>> {
 /**
  * Keeps each part `reads` gave, read from `start`, beside the part kept for each other repository in `list`, unless an
  * overlapping read kept a newer one first. The Cache API has no compare-and-set, so a read that keeps between this one's
- * match and put can lose its part, which costs only an older stand-in. A repository no longer listed is dropped.
+ * match and put can lose its part, which costs only an older stand-in. A repository no longer listed is dropped. Once
+ * kept, tells `person`'s open pages when a late part differs from the one `stoodIn` for it, so they read it.
  */
-async function keep<T>(key: string, list: Listed[], reads: Promise<{ value: T }>[], start: number): Promise<void> {
+async function keep<T>(
+	env: Env,
+	person: number,
+	key: string,
+	list: Listed[],
+	reads: Promise<{ value: T }>[],
+	start: number,
+	stoodIn: Map<number, T>,
+): Promise<void> {
 	const settled = await Promise.allSettled(reads);
 	if (!settled.some((read) => read.status === "fulfilled")) return;
 	const held = await keptParts<T>(key);
@@ -216,4 +212,9 @@ async function keep<T>(key: string, list: Listed[], reads: Promise<{ value: T }>
 		headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${KEPT_AGE / 1000}` },
 	});
 	await caches.default.put(key, body).catch((error) => console.warn(`Cannot keep the parts at ${key}:`, error));
+	const changed = [...stoodIn].some(([i, stood]) => {
+		const read = settled[i];
+		return read?.status === "fulfilled" && JSON.stringify(read.value.value) !== JSON.stringify(stood);
+	});
+	if (changed) await notify(env, [person]);
 }

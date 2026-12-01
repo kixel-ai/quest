@@ -379,7 +379,13 @@ test("a slow or failing repository gives the part it last gave the person, recen
 	expect(await first).toEqual(["fast 1", "slow 1"]);
 	await put.promise;
 
-	// Kept, a repository past its patience gives its last part, and the read that ends later is kept for the next.
+	// Kept, a repository past its patience gives its last part, and the read that ends later is kept for the next, which
+	// the person's open pages are told to make, since the late part differs from the one that stood in.
+	const res = await alice.fetch("/live", { headers: { Upgrade: "websocket", Origin: "https://kixel.quest" } });
+	const ws = res.webSocket;
+	if (!ws) throw new Error("no socket");
+	ws.accept();
+	const told = new Promise<string>((resolve) => ws.addEventListener("message", (event) => resolve(String(event.data))));
 	put = Promise.withResolvers();
 	late = Promise.withResolvers();
 	const second = read({ 1: async () => "fast 2", 2: () => late.promise });
@@ -387,6 +393,7 @@ test("a slow or failing repository gives the part it last gave the person, recen
 	expect(await second).toEqual(["fast 2", "slow 1"]);
 	late.resolve("slow 2");
 	await put.promise;
+	expect(await told).toBe("changed");
 	put = Promise.withResolvers();
 	expect(await read({ 1: async () => "fast 3", 2: async () => "slow 3" })).toEqual(["fast 3", "slow 3"]);
 	await put.promise;
