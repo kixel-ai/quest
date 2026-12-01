@@ -2092,6 +2092,24 @@ iterate records the size it was given in its `Implementer:` line, as
 the model check can audit the routing. `quest review` still reviews the
 whole branch at the PR's size.
 
+An agent takes its `Implementer:` line from `quest implementer`, which reads
+the running session's transcript on this host and names the model and effort
+with the most spend so far, as token-max prices it:
+
+```console
+$ quest implementer
+Implementer: Claude Code, claude-opus-5-5, medium
+```
+
+It finds the session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, the
+one that made the newest request when both are set, and takes the effort from
+the transcript rather than `CLAUDE_EFFORT`, which keeps its startup value after
+`/effort`. It fails outside an agent session, without token-max, when a
+sub-agent of the session made a newer request (a sub-agent's commands name its
+parent's session), and when the transcript records no model or effort; the
+agent then writes the line itself, with `unknown` for what the session does not
+report.
+
 ## Review locally
 
 `quest review` has a model no weaker than the latest writer review the checkout's
