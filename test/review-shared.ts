@@ -71,6 +71,8 @@ export function onGitHub(
 		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
 	});
+	// When GitHub set each of `writes.statuses`; one a test adds itself was set as it is listed.
+	const created: string[] = [];
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 	const info = (login: string, parent: string | null) => ({
 		owner: { login },
@@ -147,6 +149,7 @@ export function onGitHub(
 		if (attested && (attested[1] === owner || fork) && init?.method === "POST") {
 			if (writes.forbidden) return json({ message: "Resource not accessible by integration" }, 403);
 			writes.statuses.push({ sha: attested[2]!, ...JSON.parse(String(init.body)) });
+			created[writes.statuses.length - 1] = new Date().toISOString();
 			writes.attestedIn.push(`${attested[1]}/widget`);
 			// Its id is its place among every status set, so each is told apart.
 			return json({ id: writes.statuses.length }, 201);
@@ -155,7 +158,7 @@ export function onGitHub(
 		if (statusList && (init?.method ?? "GET") === "GET")
 			return json(
 				writes.statuses
-					.map((status, i) => ({ ...status, id: i + 1 }))
+					.map((status, i) => ({ ...status, id: i + 1, created_at: created[i] ?? new Date().toISOString() }))
 					.filter((status) => status.sha === statusList[2])
 					.reverse(),
 			);

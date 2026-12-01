@@ -14,7 +14,7 @@ import {
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
 import { pullsFrom } from "@kixel-ai/quest-core/github/claims";
-import { GitHub, object, repositoryPath } from "@kixel-ai/quest-core/github/client";
+import { CLOCK_SKEW, GitHub, object, repositoryPath } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
@@ -244,7 +244,13 @@ export type Recorded =
 type Unattested = { skipped: string } | { refused: string };
 
 /** A `quest review` commit status as GitHub lists it. */
-type ReviewStatus = { id: number; state: string; description: string | null; target_url: string | null };
+type ReviewStatus = {
+	id: number;
+	state: string;
+	description: string | null;
+	target_url: string | null;
+	created_at: string;
+};
 
 /** Why a passing run stored on Kixel Quest set no success: a newer `quest review` status on its head governs it. */
 type Superseded = { superseded: string };
@@ -288,6 +294,8 @@ async function openPull(
 				description: string;
 				/** Run before GitHub is asked again, as after a rate-limit wait; throwing stops the write. */
 				resend?: () => Promise<void>;
+				/** The id of this very write, found stored after a failure that may have hidden it; null when it is not. */
+				landed?: (started: number) => Promise<number | null>;
 			}): Promise<Unattested | { id: number }>;
 			/** The id of the newest `quest review` status on `head` for its diff from the merge base `from`; null when it has none. */
 			newest(head: string, from: string): Promise<number | null>;
@@ -379,13 +387,20 @@ async function openPull(
 		},
 		author: () => pullAuthor(github.client, repository, pull.number),
 		// The status goes on the person's own token, which the land gate counts only when it can push.
-		attest: async ({ head: sha, from, state, description, resend }) => {
+		attest: async ({ head: sha, from, state, description, resend, landed }) => {
 			const { client } = github;
 			const response = await client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
 				body: { state, context: REVIEW_CONTEXT, description, target_url: reviewTarget(repository, from, sha) },
 				allow: [403, 404, 422],
-				// The latest status per context wins, so setting it again leaves the same state.
-				repeat: true,
+				// The latest status per context wins, so setting it again leaves the same state, unless the caller must know
+				// whether an earlier attempt landed.
+				repeat:
+					landed === undefined
+						? true
+						: async (started) => {
+								const id = await landed(started);
+								return id === null ? undefined : new Response(JSON.stringify({ id }), { status: 201 });
+							},
 				...(resend && { resend }),
 			});
 			if (response.ok) return { id: Number(object(await response.json()).id) };
@@ -629,7 +644,7 @@ export async function recordRounds(
 	const sending = await sendReviews(url, token, deps, upload, superseded);
 	if (sending !== null && "superseded" in sending) throw new Error(`${sending.superseded}, so the run is not sent`);
 	if (sending !== null) {
-		const { queued } = sending;
+		const { queued, until } = sending;
 		// An acceptance is attested only once posted, so one Kixel Quest has not stored yet has not happened.
 		if (reviewed.queue === undefined) throw new Error(queued);
 		reviewed.queue(
@@ -639,6 +654,7 @@ export async function recordRounds(
 				mergeBase,
 				upload,
 				...("id" in failed ? { failure: failed.id } : { status: failed }),
+				...(until !== undefined && { until }),
 			},
 			left,
 		);
@@ -672,9 +688,16 @@ export async function resendRun(
 	branch: string,
 	unsent: Unsent,
 	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
-): Promise<{ url: string; status?: Unattested | Superseded } | { queued: string } | { refused: string }> {
+): Promise<
+	{ url: string; status?: Unattested | Superseded } | { queued: string; until?: number } | { refused: string }
+> {
 	const url = kixelUrl(deps.env);
 	const token = requireToken(url, deps.env);
+	// A send before Kixel Quest's Retry-After ends is refused again, and may still cost the sender's budget there.
+	if (unsent.until !== undefined && deps.now() < unsent.until)
+		return {
+			queued: `${url}/reviews asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
+		};
 	// The PR's base now, which a retarget may have changed since the run.
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
@@ -687,9 +710,11 @@ export async function resendRun(
 	const { failure } = unsent;
 	let waited = false;
 	const superseded = async () => {
+		// A PR retargeted or replaced during the wait is for the next run to settle, as it does before any send.
 		const moved = waited ? await replaced(root, baseRef, branch, pull, deps) : null;
+		if (moved !== null) throw new Error(`${moved}, so the saved run is kept for the next quest review`);
 		waited = true;
-		return moved ?? (failure === undefined ? null : newerReview(pull, run.head, unsent.mergeBase, failure));
+		return failure === undefined ? null : newerReview(pull, run.head, unsent.mergeBase, failure);
 	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
@@ -747,17 +772,24 @@ async function attestPass(
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const target = reviewTarget({ owner, repo }, from, head);
 	const check = async () => {
+		if ((await pull.latest(head))?.id !== failure)
+			throw new NewerStatus(`a newer quest review status on ${head} than the one this run set governs it`);
+	};
+	// GitHub may have stored this very write before a failure hid its answer: the newest status, matching it, set since
+	// the attempt began.
+	const landed = async (started: number) => {
 		const newest = await pull.latest(head);
-		// GitHub may have stored this very write before its answer was lost, which a retry sets again unchanged.
-		const own =
-			newest !== null &&
-			(newest.id === failure ||
-				(newest.state === "success" && newest.description === description && newest.target_url === target));
-		if (!own) throw new NewerStatus(`a newer quest review status on ${head} than the one this run set governs it`);
+		return newest !== null &&
+			newest.state === "success" &&
+			newest.description === description &&
+			newest.target_url === target &&
+			Date.parse(newest.created_at) >= started - CLOCK_SKEW
+			? newest.id
+			: null;
 	};
 	try {
 		await check();
-		return unattested(await pull.attest({ head, from, description, state: "success", resend: check }));
+		return unattested(await pull.attest({ head, from, description, state: "success", resend: check, landed }));
 	} catch (error) {
 		if (error instanceof NewerStatus) return { superseded: `${error.message}, so this run's pass is not set` };
 		throw error;
@@ -861,7 +893,7 @@ export async function sendReviews(
 	deps: Pick<ForgeDependencies, "fetch" | "now" | "sleep">,
 	upload: ReviewUpload,
 	superseded: () => Promise<string | null> = async () => null,
-): Promise<{ queued: string } | { superseded: string } | null> {
+): Promise<{ queued: string; until?: number } | { superseded: string } | null> {
 	try {
 		parseReviews(upload);
 	} catch (error) {
@@ -877,10 +909,13 @@ export async function sendReviews(
 		} catch (error) {
 			if (!(error instanceof PostFailure) || !error.temporary) throw error;
 			const wait = error.retryAfter ?? RETRY_DEFAULT_MS;
-			if (retried || wait > RETRY_LIMIT_MS)
+			if (retried || wait > RETRY_LIMIT_MS) {
+				const until = error.retryAfter === null ? undefined : deps.now() + error.retryAfter;
 				return {
 					queued: `${error.message}; the next quest review on this branch sends it${wait > RETRY_LIMIT_MS ? ` from ${new Date(deps.now() + wait).toISOString()}` : ""}`,
+					...(until !== undefined && { until }),
 				};
+			}
 			retried = true;
 			await deps.sleep(wait);
 		}

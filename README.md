@@ -2358,8 +2358,11 @@ head, base, and merge base are the saved run's, and no `--responses`, `--new`,
 `--exclude-model` asks for more, that send is the whole run: it prints
 the saved report with a `resent round <n> of this head, ...` line per round and
 `record <url>`, setting the status to success once stored when it passed.
-Otherwise the run reviews the current diff after it, as it does when a
-contributor's PR body changed since the saved run read it. A run whose branch
+Otherwise the run reviews the current diff after it. A contributor's PR body
+edited since the saved run read it drops the run, keeping its outcomes, and
+the branch is reviewed again. Until a `Retry-After` Kixel Quest named ends, a
+run sends nothing and fails with nothing spent. A PR replaced or retargeted
+during a retry's wait stops the send, keeping a saved run. A run whose branch
 has no open PR on its base fails, naming the `--base` the saved run's PR is
 open on, while it is still open on another. A status GitHub refused or
 skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops

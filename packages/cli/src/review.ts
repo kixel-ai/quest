@@ -675,7 +675,7 @@ export interface ReviewDependencies {
 		base: string,
 		branch: string,
 		unsent: Unsent,
-	) => Promise<Resent | { queued: string } | { refused: string }>;
+	) => Promise<Resent | { queued: string; until?: number } | { refused: string }>;
 }
 
 /** A run Kixel Quest refused for now: the PR it was meant for, the base and merge base it was diffed from, and its post. */
@@ -688,6 +688,8 @@ export interface Unsent {
 	failure?: number;
 	/** Why the run's status was not set before its post, which its resend reports as the run would have. */
 	status?: { skipped: string } | { refused: string };
+	/** When Kixel Quest's `Retry-After` ends, in epoch milliseconds, before which the run is not sent again. */
+	until?: number;
 }
 
 /** Where a saved run went once sent: its PR's URL, and why its passing head's status was not set, if it was not. */
@@ -3205,6 +3207,11 @@ function unsentRun(value: unknown): boolean {
 		typeof unsent.baseRef !== "string" ||
 		typeof unsent.mergeBase !== "string" ||
 		(unsent.failure !== undefined && !Number.isSafeInteger(unsent.failure)) ||
+		(unsent.until !== undefined && !Number.isSafeInteger(unsent.until)) ||
+		(unsent.status !== undefined &&
+			(typeof unsent.status !== "object" ||
+				unsent.status === null ||
+				typeof Object.values(unsent.status)[0] !== "string")) ||
 		typeof unsent.report !== "object" ||
 		unsent.report === null ||
 		!Array.isArray(unsent.report.rounds) ||
@@ -3769,19 +3776,32 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 						: null
 					: await deps
 							.open(unsent.pull)
-							.then((base) => (base === null ? null : `${parseBase(root, baseRef).remote}/${base}`));
-			if (live !== null && live !== baseRef)
+							.then((base) =>
+								base === null ? null : `${parseBase(root, unsent.baseRef).remote}/${base}`,
+							);
+			if (live !== null)
 				throw new Error(
 					`the run saved for ${kept.head} is for ${unsent.pull.repository}#${unsent.pull.number} into ${live}, so no reviewer ran; review it again with --base ${live}`,
 				);
 		}
-		if (pull === undefined || !samePull(pull, unsent.pull)) dropped();
+		const run = unsent.upload.runs[0]!;
+		const ofRun = (session: Session) =>
+			run.rounds.some((round) => round.session === session.session && round.round === session.last.round);
+		// A contributor's PR body its rounds did not read, edited since, needs a security pass that reads it before any
+		// verdict is published, so the run is dropped, keeping its outcomes, and the branch reviewed again.
+		const body = contributor === null ? null : digest(contributor.body);
+		const sameBody = rest.sessions.filter(ofRun).every((session) => session.given.body === body);
+		if (pull === undefined || !samePull(pull, unsent.pull) || !sameBody) dropped();
 		else {
 			const sent = await deps.resend(root, baseRef, branch, unsent);
-			if ("queued" in sent)
+			if ("queued" in sent) {
+				// Kixel Quest's wait carries to the next run, which sends nothing before it passes.
+				if (sent.until !== undefined)
+					save(statePath, { ...saved, unsent: { ...saved.unsent, until: sent.until } });
 				throw new Error(
 					`the run saved for ${kept.head} is still not stored, so no reviewer ran: ${sent.queued}`,
 				);
+			}
 			if ("refused" in sent) {
 				dropped();
 				throw new Error(
@@ -3789,12 +3809,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				);
 			}
 			// Its rounds are posted now, so this run's round settles their findings on the PR.
-			const run = unsent.upload.runs[0]!;
-			const ofRun = (session: Session) =>
-				run.rounds.some((round) => round.session === session.session && round.round === session.last.round);
-			// A contributor's PR body its rounds did not read, edited since, needs a round that reads it.
-			const body = contributor === null ? null : digest(contributor.body);
-			const sameBody = rest.sessions.filter(ofRun).every((session) => session.given.body === body);
 			saved = {
 				...rest,
 				sessions: rest.sessions.map((session) =>
@@ -3814,7 +3828,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			} catch {}
 			if (
 				sameDiff &&
-				sameBody &&
 				options.accept === undefined &&
 				options.responses === undefined &&
 				!options.fresh &&

@@ -68,6 +68,7 @@ test("a temporary refusal waits its Retry-After, once, and a long one waits for 
 	answers.push(busy(429, new Date(Date.UTC(2026, 10, 30, 0, 5)).toUTCString()));
 	expect(await sendReviews(KIXEL, "secret", deps, upload)).toEqual({
 		queued: expect.stringContaining("sends it from 2026-11-30T00:05:00.000Z"),
+		until: Date.UTC(2026, 10, 30, 0, 5),
 	});
 	expect(slept).toHaveLength(2);
 	expect(answers).toEqual([]);
@@ -478,7 +479,65 @@ fakes("a success status GitHub stored before its answer was lost is not read as 
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stdout + result.stderr).toBe(0);
 	expect(result.stdout).not.toContain("superseded");
-	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success", "success"]);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
+});
+
+fakes("another checkout's identical pass set before this run's success is a newer review", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([
+		() => {
+			const ours = writes.statuses[0]!;
+			writes.statuses.push({
+				...ours,
+				state: "success",
+				description: ours.description.replace("findings open", "passed"),
+			});
+			return null;
+		},
+	]);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(1);
+	expect(result.stdout).toContain(SUPERSEDED);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
+});
+
+fakes("a saved run waits out Kixel Quest's Retry-After across runs", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const seen = refusing([busy(429), busy(429, "30")]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const calls = s.calls().length;
+	const next = await quest("--root", s.repo, "review");
+	expect(next.code).toBe(1);
+	expect(next.stderr).toContain("is still not stored, so no reviewer ran: ");
+	expect(next.stderr).toContain("/reviews asked to wait; the next quest review on this branch sends it from ");
+	expect(seen.attempts).toBe(2);
+	expect(s.calls()).toHaveLength(calls);
+	expect(unsent(s.repo)).toBeDefined();
+});
+
+fakes("a saved run whose PR is retargeted during its resend's wait is kept", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [{ number: 7, body: "" }];
+	const writes = onGitHub(s.repo, pulls);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	git(s.repo, "push", "-q", "origin", "main:release");
+	refusing([
+		() => {
+			pulls[0]!.base = "release";
+			return busy(503);
+		},
+	]);
+	const next = await quest("--root", s.repo, "review");
+	expect(next.code).toBe(1);
+	expect(next.stderr).toContain("so the saved run is kept for the next quest review");
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeDefined();
 });
 
 fakes("a saved run whose PR was retargeted waits while the old base is reviewed", async () => {
@@ -516,7 +575,7 @@ fakes("a PR replaced during the in-run Retry-After wait stops the retry", async 
 	expect(writes.posts).toHaveLength(0);
 });
 
-fakes("a saved run of a contributor's PR whose body changed since is reviewed again", async () => {
+fakes("a saved run of a contributor's PR whose body changed since is dropped and reviewed again", async () => {
 	const s = setup();
 	const pull = { number: 7, body: "Fix it.", author: { login: "stranger", association: "NONE" } };
 	const writes = onGitHub(s.repo, [pull]);
@@ -529,5 +588,7 @@ fakes("a saved run of a contributor's PR whose body changed since is reviewed ag
 	expect(next.code, next.stderr).toBe(0);
 	expect(next.stdout).not.toContain("resent round");
 	expect(s.calls().length).toBeGreaterThan(calls);
-	expect(writes.posts).toHaveLength(2);
+	// The saved verdict, which never read the new body, is not published.
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.posts[0]!.runs).toMatchObject([{ rounds: [{ round: 2 }] }]);
 });
