@@ -2,7 +2,7 @@
 
 ## Goal
 
-Each `main` merge-queue candidate runs every `nightly` task, skipping each task whose result the remote task cache holds for its inputs, so nightly-only breakage is caught before it merges. The separate coalesced nightly retires, `weekly` tasks keep their own weekly trigger, and a `stable` queue candidate's `release-gate` checks ([stable promotion and release gate](/quest/m0/ci/release-check-target.md)) become cache hits for every task a landed `main` commit already passed with the same inputs.
+Each `main` merge-queue candidate runs every `nightly` task, skipping each task whose result the remote task cache holds for its inputs, so nightly-only breakage is caught before it merges. Before retiring the separate coalesced nightly, move `main -> stable` Promotion PR refresh (still manual maintainer merge only, triggered only on a non-empty tree diff) onto successful `main` merge-queue landings so every newly landed `main` commit still refreshes the Promotion PR. `weekly` tasks keep their own weekly trigger, and a `stable` queue candidate's `release-gate` checks ([stable promotion and release gate](/quest/m0/ci/release-check-target.md)) become cache hits for every task a landed `main` commit already passed with the same inputs.
 
 ## Plan
 

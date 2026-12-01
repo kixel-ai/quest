@@ -7,7 +7,7 @@ Validate the uniform `main` + `stable` promotion, backport, and stock `release-p
 1. A passing coalesced nightly on `main` refreshes one open `main -> stable` Promotion PR with zero version bumps (always requiring manual maintainer merge, gated by `quest check --release`, and hitting the remote task cache on `stable`'s merge queue).
 2. Stock upstream `release-plz` runs on `stable` with warm `mbx` and maintains its Release PR on `stable`; merging that bump-only PR (editing only manifest version fields, lockfiles, and `CHANGELOG.md`) takes a fast-path check (`gate` + package dry-run) instead of re-running the full cross-arch release matrix that already passed on `stable`.
 3. A manual cherry-pick backport onto `stable` ships a patch past breaking `main` slop, with `cargo-semver-checks` denying accidental API breaks.
-4. An automated low-risk `stable -> main` merge PR (merge commit, queued normally with the land fixer resolving lockfile/changelog conflicts) syncs published versions and `CHANGELOG.md` back to `main`.
+4. An automated low-risk `stable -> main` merge PR (from a bot-owned `quest-sync/stable-to-main` branch pinned to `stable`, merge commit, triggered only on a non-empty tree diff so empty merge-commit loops cannot occur, with the land fixer repairing lockfile/changelog conflicts only on that bot branch) syncs published versions and `CHANGELOG.md` back to `main`.
 
 Measure warm `release-plz` duration, `main -> stable` task-cache hit rate, fast-path bump duration, and back-sync conflict behavior, and record findings to unblock the fleet rollout and settle whether `moq-dev/moq` retires its `version.json` `phase` lock.
 

@@ -46,5 +46,5 @@ Tests: with a stub harness, fake GitHub, and local Worker, verify a high-confide
 
 - [Dashboard Web Push (PWA) notifications](/quest/m1/web-push.md) - native push delivery for critical alerts and triage escalations
 - [Daily digest](/quest/m1/digest.md) - summarizes auto-fixed and resolved alerts without per-alert pings
-- [Coalesced nightly runs and release merge queue](/quest/m1/ci/nightly-release.md) - emits coalesced nightly failures into the same triage loop
+- [Coalesced nightly runs and stable merge queue](/quest/m1/ci/nightly-release.md) - emits coalesced nightly failures into the same triage loop
 - [Isolated release and deploy sandboxes](/quest/m1/ci/deploy.md) - emits deploy and smoke failures into the same triage loop
