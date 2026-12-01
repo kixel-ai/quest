@@ -918,6 +918,33 @@ test("a read GitHub answers with a server error forever is tried at growing gaps
 	expect(tried.length).toBeLessThan(35);
 });
 
+test("a server error after a day of other failures starts a new day, and an enqueue cuts a backed-off wait to a minute", async () => {
+	const repo = github.repos.get(REPO);
+	if (!repo) throw new Error("no repo");
+	repo.runs.push(run(7970));
+	github.down = "/actions/runs/7970/attempts/1/jobs";
+	await enqueue(REPO, [{ kind: "run", id: 7970, attempt: 1 }]);
+	await alarm(REPO);
+	// GitHub refuses for another reason through the day's end, then fails on the attempt once more.
+	github.downStatus = 422;
+	for (let next = await queue((reads) => reads.due()); next !== null && next <= NOW + GIVE_UP; ) {
+		vi.setSystemTime(next);
+		await alarm(REPO);
+		next = await queue((reads) => reads.due());
+	}
+	github.downStatus = 502;
+	vi.setSystemTime(Date.now() + RETRY);
+	await alarm(REPO);
+	expect(await gaveUp(fanout.index(env, REPO), REPO)).toEqual([]);
+
+	// Backed off for an hour, a completion that enqueues it again has it read a minute on.
+	vi.setSystemTime(Date.now() + 2 * BACKOFF);
+	await alarm(REPO);
+	expect((await queue((reads) => reads.due())) ?? 0).toBe(Date.now() + BACKOFF);
+	await enqueue(REPO, [{ kind: "run", id: 7970, attempt: 1 }]);
+	expect(await queue((reads) => reads.due())).toBe(Date.now() + RETRY);
+});
+
 test("a read given up on its attempt's request uses the latest of what it was told of the attempt, and a run only indexed is told by its row", async () => {
 	const repo = github.repos.get(REPO);
 	if (!repo) throw new Error("no repo");

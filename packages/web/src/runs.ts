@@ -398,33 +398,40 @@ export class Reads {
 		return true;
 	}
 
-	/** Keeps each of `reads` due now, unless it waits already: a failed read's wait is kept, so GitHub is never hurried. */
+	/**
+	 * Keeps each of `reads` due now, unless it waits already: a failed read waits no more than `RETRY` from now, since
+	 * what enqueued it again may be GitHub answering it again, and no less, so GitHub is never hurried. Its day of
+	 * failures goes on.
+	 */
 	#keep(reads: Read[]): void {
 		for (const read of reads)
 			this.#storage.sql.exec(
 				`INSERT INTO run_reads (key, read, due) VALUES (?1, ?2, 0)
 				ON CONFLICT (key) DO UPDATE SET read = ?2, version = version + 1,
-					due = CASE WHEN parked > 0 THEN 0 ELSE due END,
+					due = CASE WHEN parked > 0 THEN 0 ELSE min(due, ?3) END,
 					failed_at = CASE WHEN parked > 0 THEN NULL ELSE failed_at END,
 					parked = 0`,
 				readKey(read),
 				JSON.stringify(read),
+				Date.now() + RETRY,
 			);
 	}
 
 	/**
 	 * Records that `row`, a read that failed with `err`, failed at `at`, and when it is tried again. Its day of failures
-	 * starts with GitHub failing on the attempt's own requests and ends only when a read of it succeeds: any other
-	 * failure, as a rate limit, says nothing of the attempt, and neither starts nor ends it. Within the day it waits as long
-	 * as it has been failing, from `RETRY` up to `BACKOFF`, and no later than the day's end, so GitHub is asked a few dozen
-	 * times, not once a minute. False when it was cleared meanwhile and no row is left, so its failure is nobody's.
+	 * starts with GitHub failing on the attempt's own requests and ends when a read of it succeeds. Any other failure, as
+	 * a rate limit, says nothing of the attempt: within the day it neither starts nor ends it, and from the day's end it
+	 * ends it, so only GitHub failing on the attempt then gives it up, not a server error after a day of other failures.
+	 * Within the day it waits as long as it has been failing, from `RETRY` up to `BACKOFF`, and is tried at the day's end,
+	 * so GitHub is asked a few dozen times a day, not once a minute. False when it was cleared meanwhile and no row is
+	 * left, so its failure is nobody's.
 	 */
 	#failed(row: Row, err: unknown, at: number): boolean {
 		return (
 			this.#storage.sql
 				.exec(
 					// Each SET reads the row as it was, so `failed_at` here is the day's start before this failure.
-					`UPDATE run_reads SET failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) ELSE failed_at END,
+					`UPDATE run_reads SET failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) WHEN ?3 - failed_at < ?6 THEN failed_at END,
 						due = ?3 + max(?4, min(?3 - coalesce(failed_at, ?3), ?5, coalesce(failed_at, ?3) + ?6 - ?3))
 					WHERE seq = ?1 RETURNING 1`,
 					row.seq,
