@@ -423,6 +423,31 @@ interface Ruleset {
 	enforcement: string;
 	conditions?: { ref_name?: { include?: string[]; exclude?: string[] } } | null;
 	rules?: { type: string }[];
+	/** Who may skip its rules; GitHub shows it only to a reader allowed to edit the ruleset, which the App is. */
+	bypass_actors?: { actor_id: number | null; actor_type: string }[];
+}
+
+/** GitHub Actions' own App, whose token any writer's workflow on any branch holds. */
+const ACTIONS_APP = 15368;
+
+/**
+ * Whether `actor` may bypass a tag ruleset without letting an ordinary writer create the tag: an organization or
+ * enterprise owner, the repository's Admin or Maintain role, or an App other than GitHub Actions, whose key its
+ * installer keeps. The Write role, teams, deploy keys, and anything newer are not.
+ */
+function trustedBypass(actor: { actor_id: number | null; actor_type: string }): boolean {
+	switch (actor.actor_type) {
+		case "OrganizationAdmin":
+		case "EnterpriseOwner":
+			return true;
+		case "RepositoryRole":
+			// GitHub's built-in roles: 2 is Maintain and 5 is Admin.
+			return actor.actor_id === 2 || actor.actor_id === 5;
+		case "Integration":
+			return actor.actor_id !== null && actor.actor_id !== ACTIONS_APP;
+		default:
+			return false;
+	}
 }
 
 /**
@@ -441,8 +466,9 @@ export function refMatches(pattern: string, ref: string): boolean | null {
 
 /**
  * Whether the repository at `path`'s active tag rulesets, its organization's included, restrict both creating and
- * updating `ref`, so only whoever they let bypass them (an admin) could have put a run on it. Throws when GitHub
- * cannot say, so a failed read never admits a push.
+ * updating `ref` for everyone but a {@link trustedBypass} actor, so no ordinary writer could have put a run on it.
+ * A ruleset that lets anyone else bypass it, or whose bypass list GitHub leaves out, guards nothing. Throws when
+ * GitHub cannot say, so a failed read never admits a push.
  */
 export async function tagGuarded(api: Api, path: string, ref: string): Promise<boolean> {
 	const { items } = await api.all<Ruleset>(`${path}/rulesets?targets=tag&includes_parents=true&per_page=100`);
@@ -456,10 +482,20 @@ export async function tagGuarded(api: Api, path: string, ref: string): Promise<b
 		// An include pattern this cannot read matches nothing, and an exclude pattern it cannot read matches everything.
 		if (!(names?.include ?? []).some((pattern) => refMatches(pattern, ref) === true)) continue;
 		if ((names?.exclude ?? []).some((pattern) => refMatches(pattern, ref) !== false)) continue;
+		if (ruleset.bypass_actors === undefined || !ruleset.bypass_actors.every(trustedBypass)) continue;
 		for (const rule of ruleset.rules ?? []) blocked.add(rule.type);
 	}
 	return blocked.has("creation") && blocked.has("update");
 }
+
+/**
+ * Whether each repository's tag is guarded, by `<repository id> <ref>`, until when to trust that: one release push
+ * makes many requests, which read the same rulesets.
+ */
+const verdicts = new Map<string, { guarded: boolean; until: number }>();
+
+/** How long a tag's ruleset verdict is kept, so a ruleset loosened since reaches a push within it. */
+const VERDICT_AGE = 60 * 1000;
 
 /** A verified push: the job's claims and the caches it may write. */
 interface Pusher {
@@ -512,22 +548,35 @@ async function push(
 	if (isPublic !== (row.private === 0)) {
 		return json({ error: `${claims.repository} changed visibility; push again once Kixel Quest sees it.` }, 409);
 	}
+	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
+	const declared = request.headers.get("Content-Length");
+	const length = Number(declared);
+	if (declared === null || !Number.isSafeInteger(length) || length > PUSH_LIMIT) {
+		const status = declared === null ? 411 : 413;
+		return json({ error: `A push takes a Content-Length of at most ${PUSH_LIMIT} bytes.` }, status);
+	}
 	if (tag) {
 		// `ref_protected` is also true for a tag a rule guards only against deletion, which any writer could create.
-		let guarded: boolean;
+		const key = `${claims.repositoryId} ${claims.ref}`;
+		let guarded = verdicts.get(key);
 		try {
-			guarded = await spend.charged(env, "nix", async () =>
-				tagGuarded(
-					await installationClient(env, row.installation_id, now),
-					`/repos/${row.owner}/${row.name}`,
-					claims.ref,
-				),
-			);
+			if (guarded === undefined || guarded.until <= now) {
+				const verdict = await spend.charged(env, "nix", async () =>
+					tagGuarded(
+						await installationClient(env, row.installation_id, now),
+						`/repos/${row.owner}/${row.name}`,
+						claims.ref,
+					),
+				);
+				for (const [kept, { until }] of verdicts) if (until <= now) verdicts.delete(kept);
+				guarded = { guarded: verdict, until: now + VERDICT_AGE };
+				verdicts.set(key, guarded);
+			}
 		} catch (err) {
 			console.error(`Reading ${claims.repository}'s tag rulesets failed`, err);
 			return json({ error: `Kixel Quest could not read ${claims.repository}'s tag rulesets; push again.` }, 503);
 		}
-		if (!guarded) {
+		if (!guarded.guarded) {
 			return json(
 				{
 					error: `${claims.ref} pushes to the Nix cache only once an active ruleset of ${claims.repository} restricts both creating and updating it.`,
@@ -537,13 +586,6 @@ async function push(
 		}
 	}
 
-	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
-	const declared = request.headers.get("Content-Length");
-	const length = Number(declared);
-	if (declared === null || !Number.isSafeInteger(length) || length > PUSH_LIMIT) {
-		const status = declared === null ? 411 : 413;
-		return json({ error: `A push takes a Content-Length of at most ${PUSH_LIMIT} bytes.` }, status);
-	}
 	let body: unknown;
 	try {
 		body = JSON.parse(await request.text());

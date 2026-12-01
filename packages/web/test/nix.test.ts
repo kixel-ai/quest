@@ -789,15 +789,23 @@ describe("pushes", () => {
 	});
 
 	describe("a tag outside v*", () => {
-		const claims = { ref: "refs/tags/moq-relay-v1.2.3", event_name: "push" };
+		// Each test's own tag, since the Worker keeps a tag's verdict for a minute and the clock stands still.
+		let release = 0;
+		let claims: Record<string, unknown>;
+		beforeEach(() => {
+			claims = { ref: `refs/tags/moq-relay-v1.2.${release++}`, event_name: "push" };
+		});
 		const tagRuleset = (id: number, include: string[], types: string[], extra: Record<string, unknown> = {}) => ({
 			id,
 			target: "tag",
 			enforcement: "active",
 			conditions: { ref_name: { include, exclude: [] } },
 			rules: types.map((type) => ({ type })),
+			bypass_actors: [],
 			...extra,
 		});
+		const guarding = (bypass_actors: unknown = []) =>
+			tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"], { bypass_actors });
 		const upload = () => push("upload", { cache: "public-release", nars: [NAR_KEY] }, claims);
 
 		test("pushes once an active ruleset restricts creating and updating it", async () => {
@@ -807,6 +815,26 @@ describe("pushes", () => {
 				"/repos/moq-dev/open/rulesets?targets=tag&includes_parents=true&per_page=100",
 				"/repos/moq-dev/open/rulesets/1",
 			]);
+		});
+
+		test("keeps a tag's verdict for a minute, so a push's later requests read nothing", async () => {
+			rulesets = [guarding()];
+			expect((await upload()).status).toBe(200);
+			expect((await upload()).status).toBe(200);
+			expect(githubReads).toHaveLength(2);
+		});
+
+		test("pushes when everyone the ruleset lets bypass it is an owner, an admin or maintainer, or an App", async () => {
+			// moq-dev/moq's "release tags": the Maintain role and the quest land App.
+			rulesets = [
+				guarding([
+					{ actor_id: 2, actor_type: "RepositoryRole", bypass_mode: "always" },
+					{ actor_id: 1039466, actor_type: "Integration", bypass_mode: "always" },
+					{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" },
+					{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" },
+				]),
+			];
+			expect((await upload()).status).toBe(200);
 		});
 
 		test("pushes when two rulesets restrict creating and updating it between them", async () => {
@@ -830,6 +858,14 @@ describe("pushes", () => {
 			[
 				"the ruleset only evaluates",
 				[tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"], { enforcement: "evaluate" })],
+			],
+			["the Write role may bypass it", [guarding([{ actor_id: 4, actor_type: "RepositoryRole" }])]],
+			["GitHub Actions may bypass it", [guarding([{ actor_id: 15368, actor_type: "Integration" }])]],
+			["a deploy key may bypass it", [guarding([{ actor_id: null, actor_type: "DeployKey" }])]],
+			["a team may bypass it", [guarding([{ actor_id: 7, actor_type: "Team" }])]],
+			[
+				"GitHub leaves out who may bypass it",
+				[tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"], { bypass_actors: undefined })],
 			],
 			["the ruleset is a branch one", [tagRuleset(1, ["~ALL"], ["creation", "update"], { target: "branch" })]],
 			[

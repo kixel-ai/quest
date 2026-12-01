@@ -455,8 +455,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
 				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
 				"Kixel Quest picks the cache from the token: a public repository's protected main run writes the CI " +
-				"cache, which expires a path 30 days after its last push, and its protected v* tag run the release " +
-				"cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
+				"cache, which expires a path 30 days after its last push, and its protected v* tag run, or a tag run " +
+				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
 				"refuses any other run, and quest reports its reason.\n\n" +
 				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
 				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +

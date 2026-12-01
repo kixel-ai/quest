@@ -31,9 +31,9 @@ Decided 2026-11-27 (maintainer, on the earlier change):
 - ✅ Move `the legacy cache hostname` only once `moq-dev/moq`'s CI pushes through the exchange and its flake trusts `nix.kixel.quest-2` (rejected: now), so moq's dev shells never lose their cache hits.
 - ✅ Step 2's final copy of moq's releases after 2026-11-28 reuses step 1's re-sign workflow, and the check before the move requires both `the legacy cache hostname-1` and `nix.kixel.quest-2` to verify (rejected: accept the gap), so clients trusting only `nix.kixel.quest-2` can verify late releases too (the recorded decision).
 
-Decided 2026-12-01 (maintainer, `/quest-run`, on the earlier change):
+Decided 2026-12-01 (maintainer, `/quest-run`, on #1120):
 
-- ✅ A tag not named `v*` writes the public Nix caches only if the repository's tag rulesets, read through the App, restrict both creating and updating (moving) it (rejected: admitting GitHub-protected `<name>-v*` tags, since `ref_protected` also covers a rule that only blocks deletion; moq pushing release builds from `main`). The earlier change built it in `src/nix.ts` (`tagGuarded`), so moq's package-tag releases (`moq-relay-v*`, …, under its "release tags" ruleset) may push once moq switches.
+- ✅ A tag not named `v*` writes the public Nix caches only if the repository's tag rulesets, read through the App, restrict both creating and updating (moving) it (rejected: admitting GitHub-protected `<name>-v*` tags, since `ref_protected` also covers a rule that only blocks deletion; moq pushing release builds from `main`). #1120 built it in `src/nix.ts` (`tagGuarded`), counting a ruleset only when everyone who may bypass it is an owner, an Admin or Maintain role, or an App other than GitHub Actions, so moq's package-tag releases (`moq-relay-v*`, …, under its "release tags" ruleset) may push once moq switches.
 - ✅ moq's `retire-infra-nix.md` stays in its m3, and this quest waits on it (rejected: raising it to m0).
 
 State as of #257:

@@ -34,7 +34,7 @@ export type Caller =
 	| "installation"
 	/** Reading a person's membership in an allowed account. */
 	| "members"
-	/** Reading the tag rulesets a Nix cache push's tag needs. */
+	/** Reading the tag rulesets a Nix cache push's tag needs, admitted only above the reserve. */
 	| "nix";
 
 /** A person's forge read or review permission check, charged to their GitHub id. */
@@ -144,7 +144,8 @@ export async function charged<T>(
 			: "storage" in caller
 				? { caller: "webhook", asker: null, webhook: { ...caller } }
 				: { caller: "forge", ...caller }),
-		background: caller === "backfill",
+		// A Nix push's ruleset reads come from any tag run, so they spend only above what the reserve keeps.
+		background: caller === "backfill" || caller === "nix",
 		members: caller === "members" || (typeof caller === "object" && "members" in caller && caller.members === true),
 		windows: new Map(),
 		pending: new Set(),
