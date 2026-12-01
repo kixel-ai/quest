@@ -9,7 +9,7 @@ import { RELEASE } from "./release";
 import { type LocalReview, section } from "./review";
 import { type ShownRound, shownRounds } from "./rounds";
 import { itemPath } from "./slugs";
-import { type Db, standIn } from "./store";
+import { type Db, type Statement, standIn } from "./store";
 
 /** How a follow-up's quest stands at the head against the base: added, edited, or as the base has it. */
 export type Change = "new" | "edit" | "same";
@@ -204,6 +204,7 @@ interface Row {
 
 /** What D1 adds to a card's row: its repository and who skipped it. */
 interface Posted {
+	repository_id: number;
 	number: number;
 	owner: string;
 	name: string;
@@ -225,7 +226,9 @@ export async function list(
 	{ only = null }: { only?: number | null } = {},
 ): Promise<Card[]> {
 	const repos = await fanout.repositories(env, person, Access.maintain, only);
-	return (await fanout.each(env, repos, (db, repo) => read(env, db, `${READY} AND ${SKIPPED[which]}`, repo.id))).flat();
+	const rows = await fanout.each(env, repos, (db, repo) => rowsOf(db, `${READY} AND ${SKIPPED[which]}`, repo.id));
+	// The rest of every repository's cards from D1 in one read, rather than one after each repository's.
+	return cardsOf(env, rows.flat());
 }
 
 /** Which cards: those waiting on a tap, those someone skipped, or both. */
@@ -237,22 +240,17 @@ export async function find(env: Env, db: Db, repositoryId: number, number: numbe
 }
 
 /**
- * How many cards wait in each of `repos`, by repository id, as {@link list} would show them, reading only what decides
- * whether each shows, since every page's header counts them.
+ * The statement counting the cards that wait in repository `repositoryId`, whose database `db` is, as {@link list} would
+ * show them, as `n`, reading only what decides whether each shows, since every page's header counts them.
  */
-export async function counts(env: Env, repos: fanout.Repository[]): Promise<Map<number, number>> {
-	const counted = await fanout.each(env, repos, async (db, repo) => {
-		const n = await db
-			.prepare(
-				`SELECT COUNT(*) AS n FROM pulls u
-				LEFT JOIN card_skips s ON s.repository_id = u.repository_id AND s.number = u.number
-				WHERE ${READY} AND ${SKIPPED.waiting} AND u.repository_id = ?`,
-			)
-			.bind(repo.id)
-			.first<number>("n");
-		return n ?? 0;
-	});
-	return new Map(repos.map((repo, i) => [repo.id, counted[i] ?? 0]));
+export function waiting(db: Db, repositoryId: number): Statement {
+	return db
+		.prepare(
+			`SELECT COUNT(*) AS n FROM pulls u
+			LEFT JOIN card_skips s ON s.repository_id = u.repository_id AND s.number = u.number
+			WHERE ${READY} AND ${SKIPPED.waiting} AND u.repository_id = ?`,
+		)
+		.bind(repositoryId);
 }
 
 const SKIPPED: Record<Which, string> = { waiting: "s.number IS NULL", skipped: "s.number IS NOT NULL", any: "1" };
@@ -262,7 +260,12 @@ const SKIPPED: Record<Which, string> = { waiting: "s.number IS NULL", skipped: "
  * by number.
  */
 async function read(env: Env, db: Db, where: string, repositoryId: number, number?: number): Promise<Card[]> {
-	const { results: rows } = await db
+	return cardsOf(env, await rowsOf(db, where, repositoryId, number));
+}
+
+/** The index's rows of {@link read}'s cards. */
+async function rowsOf(db: Db, where: string, repositoryId: number, number?: number): Promise<Row[]> {
+	const { results } = await db
 		.prepare(
 			`SELECT u.repository_id, u.number, u.title, u.url, u.author, u.base, u.head_sha, u.head_ref, u.fork, u.risk,
 				u.review_record, u.reviews, u.summary, u.review, u.merges, u.follow_ups, u.local_reviews, u.size,
@@ -279,20 +282,26 @@ async function read(env: Env, db: Db, where: string, repositoryId: number, numbe
 		)
 		.bind(repositoryId, number ?? null)
 		.all<Row>();
+	return results;
+}
+
+/** The cards of the index's `rows`, of any repositories, in their order, with their repositories and skippers from D1. */
+async function cardsOf(env: Env, rows: Row[]): Promise<Card[]> {
 	if (rows.length === 0) return [];
 	// The repository and who skipped it are in D1, which is handed the rows that show.
 	const { results: posted } = await env.DB.prepare(
 		`WITH ${standIn("pulls", HANDED, 1)}
-		SELECT u.number, r.owner, r.name, r.slug, k.login AS skipped_by
+		SELECT u.repository_id, u.number, r.owner, r.name, r.slug, k.login AS skipped_by
 		FROM pulls u
 		JOIN repositories r ON r.id = u.repository_id
 		LEFT JOIN people k ON k.github_id = u.skipped_by`,
 	)
 		.bind(JSON.stringify(rows.map((row) => Object.fromEntries(HANDED.map((column) => [column, row[column]])))))
 		.all<Posted>();
-	const by = new Map(posted.map((row) => [row.number, row]));
+	const key = (repository: number, number: number) => `${repository} ${number}`;
+	const by = new Map(posted.map((row) => [key(row.repository_id, row.number), row]));
 	return rows.flatMap((row) => {
-		const more = by.get(row.number);
+		const more = by.get(key(row.repository_id, row.number));
 		if (!more) return [];
 		const reviewed =
 			row.review_record === null
