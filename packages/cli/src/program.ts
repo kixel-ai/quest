@@ -1,8 +1,19 @@
 // Launch a program that receives credentials by absolute path, never from the
 // directory it runs in, on POSIX and native Windows alike.
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { posix, win32 } from "node:path";
+import { dirname, posix, resolve, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
+
+import { worktreePath } from "./worktree";
+
+/** Invoke the current Quest, whether it is compiled, a Bun bundle, or running from source. */
+export function questExecutable(entry: string[]): [string, ...string[]] {
+	const [script = "", executable = process.execPath] = entry;
+	if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)) return [executable];
+	// Source imports the bundled Markdown as text, even when the child starts in another repository.
+	const config = script.endsWith(".ts") ? [`--config=${resolve(dirname(script), "../../../bunfig.toml")}`] : [];
+	return [executable, "--no-env-file", ...config, script];
+}
 
 /** Arguments ready for `spawn` or `execFileSync`. */
 export interface Command {
@@ -71,13 +82,18 @@ export function which(name: string, env: NodeJS.ProcessEnv): string | undefined 
  * then each directory the command changed to, to a launchable file. Each answer is cached, since one script often
  * names a program many times.
  */
-export function runs(env: NodeJS.ProcessEnv, cwd: string): (program: string, cd: string[]) => boolean {
+export function runs(
+	env: NodeJS.ProcessEnv,
+	cwd: string,
+): (program: string, cd: string[], worktree?: string) => boolean {
 	const platform = process.platform;
 	const paths = platform === "win32" ? win32 : posix;
 	const cache = new Map<string, boolean>();
-	return (program, cd) => {
+	return (program, cd, worktree) => {
 		const named = platform === "win32" ? /[\\/]/.test(program) : program.includes("/");
-		const path = named ? paths.resolve(cwd, ...cd, program) : program;
+		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env);
+		if (directory === null) return false;
+		const path = named ? paths.resolve(directory, ...cd, program) : program;
 		let found = cache.get(path);
 		if (found === undefined) {
 			found = named ? launchable(path, platform) : which(program, env) !== undefined;

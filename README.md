@@ -2369,9 +2369,39 @@ records the run, or, for a token that cannot push, nothing does and it prints
 `record skipped: <why>`. With no such PR, or a remote off GitHub, it
 posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
 after the round was sized, as by one opening upstream mid-round, records nothing
-and fails. A post Kixel Quest refuses, or a
-status GitHub refuses, fails the command after the round's report, with exit
-status 1, a status printing `; status refused: <why>`. It exits 0 once the
+and fails. A post Kixel Quest refuses for now (HTTP 429 or 503, or no
+answer) is sent once more after the `Retry-After` it names, unless that is
+over a minute. If it still is not stored, the branch keeps the whole run and
+the command prints `record queued: <why>` and exits 1. The next `quest review`
+on the branch sends that run to the PR it was meant for before any classifier
+or reviewer runs, failing with nothing spent while it still cannot. When the
+head, base, and merge base are the saved run's, and no `--responses`,
+`--override`, `--accept`, `--size`, `--harness`, `--model`, `--effort`, or
+`--exclude-model` asks for more, that send is the whole run: it prints
+the saved report with a `resent round <n> of this head, ...` line per round and
+`record <url>`, setting the status to success once stored when it passed.
+Otherwise the run reviews the current diff after it. A contributor's PR body
+edited since the saved run read it drops the run, keeping its outcomes, and
+the branch is reviewed again. Until a `Retry-After` Kixel Quest named ends, a
+run on a branch with an open PR sends or drops nothing and fails with nothing
+spent; with no PR open, the saved run is dropped, keeping its outcomes. A PR replaced or retargeted,
+or a contributor's PR body edited, during a retry's wait stops the send, keeping a saved run. A run whose branch
+has no open PR on its base fails, naming the `--base` the saved run's PR is
+open on, while it is still open on another. A status GitHub refused or
+skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops
+the saved run, keeping its outcomes, and so does a refusal other than a
+temporary one, a server error, or a 401; `--new` drops it too, once any Retry-After wait ends, before any
+send. Before each send, a run or saved run
+that set a failing status checks it is still the newest `quest review` status
+of its diff (matched by its target URL) and never overturns a newer one: one
+found before a send fails it unsent, keeping its outcomes. A passing run sets
+success once stored only while its failing status is still the newest `quest
+review` status on the head for any diff, checking again before GitHub is asked
+again after a rate limit. Otherwise it leaves the status as it is, prints `;
+status superseded: <why>` and `next stop: a newer quest review of this head
+governs it; run quest status`, and exits 1. Any other refusal of a
+post, or a status GitHub refuses, fails the command after the round's report,
+with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
 seats, or no classifier could, each not installed, logged out, its login

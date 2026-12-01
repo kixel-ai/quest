@@ -1911,6 +1911,24 @@ test("the gated command keeps its own flags, even ones Quest also parses", () =>
 	expect(argumentBoundary(["gate", "ls", "--host"])).toEqual(["gate", "--", "ls", "--host"]);
 });
 
+test("gate consumes only its own metrics-out option", () => {
+	expect(argumentBoundary(["gate", "--metrics-out", "/metrics", "ls", "--metrics-out", "inner"])).toEqual([
+		"gate",
+		"--metrics-out",
+		"/metrics",
+		"--",
+		"ls",
+		"--metrics-out",
+		"inner",
+	]);
+	expect(argumentBoundary(["gate", "--metrics-out=/metrics", "--", "ls"])).toEqual([
+		"gate",
+		"--metrics-out=/metrics",
+		"--",
+		"ls",
+	]);
+});
+
 test("global options after gate keep working", async () => {
 	expect(run("gate", "--version").stdout).toMatch(/^quest /);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
@@ -2111,4 +2129,157 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 		expect(recorded.map((argument: string) => argument[0]).sort()).toEqual("abcdefgh".split(""));
 		for (const argument of recorded) expect(argument).toBe(argument[0].repeat(64 * 1024));
 	});
+});
+
+/** Isolate both the recording location and consent from the developer's configuration. */
+function hostMetricsConfig(enabled: boolean) {
+	const home = tempDir();
+	mkdirSync(join(home, "quest"));
+	writeFileSync(join(home, "quest", "config.json"), JSON.stringify({ telemetry: { hostMetrics: enabled } }));
+	stubEnv("XDG_CONFIG_HOME", home);
+	stubEnv("XDG_STATE_HOME", home);
+	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+	stubEnv("CODEX_THREAD_ID", undefined);
+	stubEnv("CI", undefined);
+	stubEnv("GITHUB_ACTIONS", undefined);
+	stubEnv("GITHUB_EVENT_NAME", undefined);
+	stubEnv("QUEST_LAND_BASE", undefined);
+	stubEnv("QUEST_GATE_CONTEXT", undefined);
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	stubEnv("QUEST_GATE_RECORD", undefined);
+	stubEnv("QUEST_RUN_TASK", undefined);
+	stubEnv("QUEST_CRATE", undefined);
+	return { home, logs: join(home, "quest", "host-runs") };
+}
+
+test.each([true, false])("outer gates record manual command resources only with hostMetrics=%s", async (enabled) => {
+	const { home, logs } = hostMetricsConfig(enabled);
+	const output = join(home, "unit.json");
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	expect(await gate([process.execPath, "-e", "process.exit(7)"], { host, metricsOut: output })).toBe(7);
+	if (!enabled) {
+		expect(existsSync(logs)).toBe(false);
+		expect(existsSync(output)).toBe(false);
+		return;
+	}
+	const file = join(logs, readdirSync(logs)[0]!);
+	const records = readFileSync(file, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	expect(records).toEqual([
+		expect.objectContaining({
+			kind: "gate",
+			context: "manual",
+			exit: 7,
+			cancelled: false,
+			waitReason: null,
+			recipe: null,
+			task: null,
+			crate: null,
+			cpuMs: expect.any(Number),
+			peakMemBytes: expect.any(Number),
+		}),
+	]);
+	expect(records[0]).not.toHaveProperty("session");
+	const { cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes } = records[0];
+	if (process.platform !== "win32") {
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({ cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes });
+	} else expect(existsSync(output)).toBe(false);
+});
+
+test.if(process.platform === "linux")(
+	"nested task metrics stay in the outer cgroup and leave its legacy record alone",
+	async () => {
+		const { home, logs } = hostMetricsConfig(true);
+		const output = join(home, "unit.json");
+		const record = join(home, "legacy.jsonl");
+		const cgroups = join(home, "cgroups");
+		stubEnv("QUEST_GATE_RECORD", record);
+		const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+		const nested = [
+			process.execPath,
+			bin,
+			"gate",
+			"--metrics-out",
+			output,
+			"/bin/sh",
+			"-c",
+			'cat /proc/self/cgroup >> "$1"',
+			"sh",
+			cgroups,
+		];
+		const outer = ["/bin/sh", "-c", 'cat /proc/self/cgroup >> "$1"; shift; exec "$@"', "sh", cgroups, ...nested];
+		expect(await gate(outer, { host })).toBe(0);
+		const [enclosing, child] = readFileSync(cgroups, "utf8").trim().split("\n");
+		expect(child).toBe(enclosing!);
+		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
+			cpuMs: expect.any(Number),
+			peakMemBytes: expect.any(Number),
+			ioReadBytes: null,
+			ioWriteBytes: null,
+		});
+		expect(JSON.parse(readFileSync(record, "utf8"))).toMatchObject({ command: outer, exit: 0 });
+		expect(
+			readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
+				.trim()
+				.split("\n"),
+		).toHaveLength(1);
+	},
+);
+
+test.each([false, true])("opting out mid-run discards its readings even if re-enabled: %s", async (reenter) => {
+	const { home, logs } = hostMetricsConfig(true);
+	const output = join(home, "unit.json");
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const path = join(home, "quest", "config.json");
+	const command = [
+		process.execPath,
+		"-e",
+		`const { writeFileSync, renameSync } = require("node:fs");
+		const path = ${JSON.stringify(path)};
+		writeFileSync(path + ".new", '{"telemetry":{"hostMetrics":false}}');
+		renameSync(path + ".new", path);
+		if (${reenter}) {
+			writeFileSync(path + ".new", '{"telemetry":{"hostMetrics":true}}');
+			renameSync(path + ".new", path);
+		}`,
+	];
+	expect(await gate(command, { host, metricsOut: output })).toBe(0);
+	expect(existsSync(logs)).toBe(false);
+	expect(existsSync(output)).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("metrics output cannot replace a legacy gate record", async () => {
+	const { home } = hostMetricsConfig(true);
+	const record = join(home, "legacy.jsonl");
+	stubEnv("QUEST_GATE_RECORD", record);
+	writeFileSync(record, '{"previous":true}\n');
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	await expect(gate(["true"], { host, metricsOut: record })).rejects.toThrow(/EEXIST/);
+	const [previous, appended] = readFileSync(record, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	expect(previous).toEqual({ previous: true });
+	expect(appended).toMatchObject({ command: ["true"], exit: 1 });
+});
+
+test("automatic metrics errors preserve the command's outcome", async () => {
+	const { home, logs } = hostMetricsConfig(true);
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const command = [process.execPath, "-e", "process.exit(7)"];
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	try {
+		writeFileSync(logs, "not a directory");
+		expect(await gate(command, { host })).toBe(7);
+		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("host metrics: cannot log"));
+		writeFileSync(join(home, "quest", "config.json"), "{");
+		expect(await gate(command, { host })).toBe(7);
+		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("is not JSON"));
+	} finally {
+		stderr.mockRestore();
+	}
 });

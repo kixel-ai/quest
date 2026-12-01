@@ -861,7 +861,7 @@ fakes(
 			const github = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 				new URL(input).pathname === "/reviews"
-					? new Response('{"error":"Try later."}', { status: 503 })
+					? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 					: github(input, init),
 			);
 			const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
@@ -910,12 +910,13 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 		const github = globalThis.fetch;
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 			new URL(input).pathname === "/reviews"
-				? new Response('{"error":"Try later."}', { status: 503 })
+				? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 				: github(input, init),
 		);
 		const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(failed.code).toBe(1);
 		stubGlobal("fetch", github);
+		// --new drops the saved run, and the new session's round carries its outcome.
 		const fresh = await quest("--root", s.repo, "review", "--new");
 		expect(fresh.code, fresh.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);

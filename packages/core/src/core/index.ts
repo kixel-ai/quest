@@ -150,7 +150,7 @@ export {
 	breakageKey,
 	parseBreakage,
 } from "./breakage";
-export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName } from "./command";
+export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeWord } from "./command";
 export {
 	ARMS,
 	type Arm,
@@ -323,3 +323,5 @@ export {
 	parseForgeInfo,
 	parseForgeRequest,
 } from "./forge";
+
+export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
