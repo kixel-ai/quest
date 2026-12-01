@@ -30,19 +30,16 @@ ORDER BY i.account, w.used DESC, webhook_paid DESC;
 
 Historical `github_routes` rows only identify the installation and route. For the after period, read the repository IDs from D1 (`SELECT id FROM repositories WHERE id > 0`). For each ID, call `GET /repos/<id>/webhook-spend?from=<epoch>&to=<epoch>` on production with the bearer token of an admin from `quest login`. Collect the JSON results for the same completed resets as the D1 queries, then sort by paid calls. A repository removed and indexed anew starts with empty local counters.
 
-`check_run_or_status` covers check and status deliveries that refresh the same PR facts. `pull_request_activity` covers PR deliveries and direct review uploads, which ask the index for the same work. `mixed` identifies a read coalesced across several kinds of pending work, `index` an index pass without a recorded trigger, and `runs` work after a batch of run reads. Actual run reads are attributed separately to `runs` in `github_spend`.
+`check_run_or_status` covers check and status deliveries that refresh the same PR facts. `pull_request_activity` covers PR deliveries and direct review uploads that carry no origin. Once [quest/m0/mark-origin.md](/quest/m0/mark-origin.md) ships, review uploads mark their numbers as `review_post`, and a read that also covers a PR delivery counts as `mixed`. `mixed` identifies a read coalesced across several kinds of pending work, `index` an index pass without a recorded trigger, and `runs` work after a batch of run reads. Actual run reads are attributed separately to `runs` in `github_spend`.
 
 The index's direct Git object cache starts cold at rollout. Record the first window separately if it spikes, and use later windows for the comparison.
 
-## Required
+Decided 2026-12-01 (maintainer, /quest-run): ✅ the cut is serving. The [deploy run](https://github.com/kixel-ai/quest/actions/runs/46542164536) from public `main` at `8fea777a0a85ee9e702162d7f85e708ce0cc7985`, which has [#1076](https://github.com/kixel-ai/quest/pull/1076)'s merge commit `93a794d1` as an ancestor, made Worker version `beb49741-6525-47f4-8643-bd97586daa62` serve at 2026-12-01 00:07:47Z (`1796083667`). An hourly window that began at least an hour after it resets after 2026-12-01 02:07:47Z, so the after period's bounds are `?1 = 1796090867` and `?2 = 1796177267` (2026-12-02 02:07:47Z UTC); check that `?2` has passed before running the queries.
 
-- [Cut over the Worker deploy to the public repository](/quest/m0/public-deploy-cutover.md) - deploys the production Worker the measurement needs
+## Scheduled
 
-## Waiting
-
-- Worker rollout: wait for the cut to be serving and D1 to hold a full day of completed quota windows that began after the deploy
+- 2026-12-02 - the after period's day of completed resets ends 2026-12-02 02:07:47Z UTC
 
 ## Related
 
 - [Cut the reconcile's idle GitHub reads](/quest/m0/reconcile-reads.md) - the other large spender
-- [Read memberships even when an installation's limit is spent](/quest/m0/members-quota.md) - what a spent limit breaks

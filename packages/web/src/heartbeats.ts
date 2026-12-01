@@ -1,8 +1,8 @@
+import { parseHeartbeat } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { chunks } from "./chunks";
 import * as raw from "./raw";
 import { bearer, POSTS, readable, replayPosts } from "./records";
-import { parseHeartbeat } from "./schema";
 
 // `POST /heartbeats`: what each host's `quest` posts every hour, the sessions it saw end since its last, appended to the
 // `posts` stream as sent. A host that stops sending sends no records either, so only its heartbeat going quiet shows

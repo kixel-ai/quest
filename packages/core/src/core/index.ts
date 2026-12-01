@@ -148,11 +148,18 @@ export {
 } from "./breakage";
 export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName } from "./command";
 export {
+	type Arm,
+	type EndedSession,
 	type GatedRun,
+	type Heartbeat,
 	type ModelSpend,
+	PASSED_REASONS,
+	type PassedReason,
 	type RecordUpload,
 	ROLES,
 	type Role,
+	type RoutedModel,
+	type Routing,
 	type SessionRecord,
 	type SessionWait,
 	type ShellCall,
@@ -164,7 +171,9 @@ export {
 	NOTE_LIMIT,
 	WAIT_KINDS,
 	type WaitKind,
+	parseHeartbeat,
 	parseRecord,
+	parseRouting,
 	parseUpload,
 } from "./record";
 export {
@@ -211,8 +220,10 @@ export {
 	type RunOutcome,
 	SEATS,
 	SETTLED,
+	SEVERITIES,
 	type SeatRole,
 	type Settled,
+	type Severity,
 	parseReviews,
 } from "./reviews";
 export {

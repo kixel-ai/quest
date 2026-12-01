@@ -403,7 +403,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						),
 						deps.env,
 					);
-				const packs = packsForToolCall(value.tool_name, value.tool_input);
+				const packs = packsForToolCall(value.tool_name, value.tool_input, value.cwd, root);
 				const touched = toolPaths(value.tool_name, value.tool_input);
 				const matched =
 					touched.length > 0

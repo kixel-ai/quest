@@ -52,6 +52,15 @@ export function transcriptsRefused(url: string, token: string, env: NodeJS.Proce
 }
 
 /**
+ * Whether the person signed in with `token` agreed to transcript uploads at `url` and the origin has not refused them
+ * for it: the one consent both transcripts and the decision records read from them are sent under.
+ */
+export function transcriptsAllowed(url: string, token: string, env: NodeJS.ProcessEnv): boolean {
+	const login = loginFor(url, env);
+	return login?.token === token && login.transcripts && !transcriptsRefused(url, token, env);
+}
+
+/**
  * Upload each of `sessions`' transcripts not yet sent as they stand, when the person signed in with `token` agreed,
  * returning notes for the stop hook. A 403, which Kixel Quest answers only to a person who has not agreed, as after
  * turning it off on its Tokens page, stops this token's uploads; signing in again issues a new one. A failure that
@@ -60,13 +69,9 @@ export function transcriptsRefused(url: string, token: string, env: NodeJS.Proce
  */
 export async function sendTranscripts(uploads: TranscriptUploads): Promise<string[]> {
 	const { env, url, token, state } = uploads;
-	const allowed = () => {
-		const login = loginFor(url, env);
-		return login?.token === token && login.transcripts;
-	};
+	const allowed = () => transcriptsAllowed(url, token, env);
 	if (!allowed()) return [];
 	const refused = refusalPath(state, url, token);
-	if (existsSync(refused)) return [];
 	const refusedRecords = refusedOf(await uploads.acknowledged.json(), url);
 	const notes: string[] = [];
 	if (!allowed()) return notes;

@@ -44,6 +44,8 @@ import {
 	type Size,
 	TIERS,
 	type Tier,
+	type PassedReason,
+	type Routing,
 	branchQuest,
 	classesFor,
 	codeSpan,
@@ -142,6 +144,18 @@ export class ReviewLimitError extends ReviewerUnavailableError {
 		const resets = until === null ? "unknown" : new Date(until).toISOString().replace(/\.\d{3}Z$/, "Z");
 		super(harness, `usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`);
 	}
+}
+
+/**
+ * Why a record says a model was passed over: its CLI is missing, logged out, or at its usage limit; null for any other
+ * reason, as a CLI this host cannot run sandboxed, which no record names.
+ */
+export function passedReason(error: ReviewerUnavailableError | undefined): PassedReason | null {
+	if (error instanceof ReviewLimitError) return "limited";
+	if (error === undefined || error instanceof ReviewDeniedError) return null;
+	if (error.reason === "not installed") return "missing";
+	if (error.reason === "logged out" || error.reason === "login rejected") return "logged-out";
+	return null;
 }
 
 /** agy ended a turn on an action its rules deny, such as a read outside its directory, which its reply reported. */
@@ -663,6 +677,8 @@ export interface Started {
 	role: "classifying" | "reviewing";
 	/** The session's tokens, for one token-max cannot read, as agy's, which the sender prices itself. */
 	untracked?: Untracked;
+	/** What a reviewer's seat was routed for. */
+	routing?: Routing;
 }
 
 /** A session a round started, before the run adds the branch it reviews. */
@@ -3937,11 +3953,23 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
+	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
+	// run for a reason a record names.
+	const routing = (entry: Asked): Routing => ({
+		size: level,
+		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
+		arm: null,
+		cohort: null,
+		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
+			const reason = passedReason(failed(each));
+			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
+		}),
+	});
 	let planned = plan(seat());
 	let done: Seated[];
 	for (;;) {
 		try {
-			done = await runSeats(shared, planned.seats, options.responses, options.signal);
+			done = await runSeats({ ...shared, routing }, planned.seats, options.responses, options.signal);
 			break;
 		} catch (error) {
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
@@ -4255,6 +4283,8 @@ interface Shared {
 	diffs: string;
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
+	/** What a seat running `entry` was routed for. */
+	routing?: (entry: Asked) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
@@ -4456,6 +4486,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				cwd: root,
 				start: started,
 				role: "reviewing",
+				// A resumed session keeps the routing it opened with.
+				...(shared.routing && !resume && { routing: shared.routing(picked) }),
 				...(isolated && {
 					untracked: { model: context.model, effort: context.effort, ...spentOn(session), end: Date.now() },
 				}),

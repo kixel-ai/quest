@@ -105,12 +105,30 @@ const unread = (row: UnreadRow): Unread => ({
 	at: row.given_up_at,
 });
 
-/** Every attempt whose read was given up and not cleared, in `db`'s repository, newest first, for a page. */
-export async function gaveUp(db: Db): Promise<Unread[]> {
+/**
+ * Whether a `run_unread` row holds releases in repository `?1`: given up on the default branch, less any whose run is
+ * indexed as other than a default-branch nightly, which a Worker before the trigger was kept gave up as holding for its
+ * branch alone.
+ */
+const HOLDS = `main = 1 AND coalesce((SELECT event = 'schedule' AND on_default = 1 FROM runs
+	WHERE repository_id = ?1 AND id = run_unread.run_id ORDER BY attempt LIMIT 1), 1)`;
+
+/** An attempt given up and not cleared, as a page lists it. */
+export interface GivenUp extends Unread {
+	/** Whether it holds releases, as the release gate judges it. */
+	holds: boolean;
+}
+
+/** Every attempt whose read was given up and not cleared, in repository `repository`'s `db`, newest first, for a page. */
+export async function gaveUp(db: Db, repository: number): Promise<GivenUp[]> {
 	const { results } = await db
-		.prepare(`${UNREAD} ORDER BY given_up_at DESC, run_id DESC, attempt DESC`)
-		.all<UnreadRow>();
-	return results.map(unread);
+		.prepare(
+			`SELECT run_id, attempt, branch, workflow, main, error, given_up_at, ${HOLDS} AS holds FROM run_unread
+			WHERE cleared = 0 ORDER BY given_up_at DESC, run_id DESC, attempt DESC`,
+		)
+		.bind(repository)
+		.all<UnreadRow & { holds: number }>();
+	return results.map((row) => ({ ...unread(row), holds: row.holds === 1 }));
 }
 
 /** What a batch did: whether it read any, and whether one changed what a page shows. */
@@ -298,18 +316,12 @@ export class Reads {
 	}
 
 	/**
-	 * The attempts given up as holding releases, as the parked row a Worker from before this holds them by, until read
-	 * or cleared, less any whose run is indexed as other than a default-branch nightly, which a Worker before the
-	 * trigger was kept gave up as holding for its branch alone.
+	 * The attempts given up as holding releases (`HOLDS`), as the parked row a Worker from before this holds them by,
+	 * until read or cleared.
 	 */
 	holding(repository: number): Unread[] {
 		return this.#storage.sql
-			.exec<UnreadRow>(
-				`${UNREAD} AND main = 1 AND coalesce((SELECT event = 'schedule' AND on_default = 1 FROM runs
-					WHERE repository_id = ? AND id = run_unread.run_id ORDER BY attempt LIMIT 1), 1)
-				ORDER BY given_up_at, run_id, attempt`,
-				repository,
-			)
+			.exec<UnreadRow>(`${UNREAD} AND ${HOLDS} ORDER BY given_up_at, run_id, attempt`, repository)
 			.toArray()
 			.map(unread);
 	}
@@ -350,7 +362,7 @@ export class Reads {
 		// What it learnt then, which a retry that fails before learning anything gives up with.
 		this.#storage.sql.exec(
 			`UPDATE run_reads SET known = (SELECT json_object('branch', branch, 'event', event, 'workflow', workflow,
-				'seen', json_object('status', status, 'conclusion', conclusion, 'updated', updated_at))
+				'seen', json_object('status', status, 'conclusion', conclusion, 'updated', updated_at, 'started', started_at))
 				FROM run_unread WHERE run_id = ?1 AND attempt = ?2) WHERE key = ?3`,
 			run,
 			attempt,
@@ -444,8 +456,8 @@ export class Reads {
 			(!event || event === "schedule") &&
 			(this.#indexedSchedule(repository, { id: what.id }) ?? branch === defaultBranch);
 		this.#storage.sql.exec(
-			`INSERT OR REPLACE INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at, event, cleared)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+			`INSERT OR REPLACE INTO run_unread (run_id, attempt, branch, workflow, main, error, given_up_at, status, conclusion, updated_at, event, started_at, cleared)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 			what.id,
 			what.attempt,
 			branch,
@@ -457,6 +469,7 @@ export class Reads {
 			known.seen.conclusion,
 			known.seen.updated,
 			event ?? null,
+			known.seen.started ?? seen.find((k) => k.seen.started)?.seen.started ?? null,
 		);
 		if (main)
 			this.#storage.sql.exec("UPDATE run_reads SET parked = version + 1, due = ? WHERE seq = ?", at + PARK, row.seq);
