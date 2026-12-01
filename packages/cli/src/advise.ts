@@ -26,6 +26,7 @@ import {
 	emptyTree,
 	floorPlanned,
 	reviewedLevel,
+	savedLanded,
 	savedRounds,
 	sessionBranch,
 } from "./review";
@@ -145,6 +146,8 @@ export interface AdviseDependencies {
 		base: string,
 		branch: string,
 	): Promise<{ url: string; body: string; repository: string; number: number; fork?: string } | null>;
+	/** Whether a PR merged, as `quest review` asks it of the PR its saved rounds belong to; throws where the forge cannot say, and none is merged without it. */
+	merged?(pull: { repository: string; number: number }): Promise<boolean>;
 	/** Queues a session for the record sender; must not throw. */
 	queue(session: Advising): void;
 	now?(): number;
@@ -410,7 +413,9 @@ async function adviseLocked(
 	// An open PR's level is the one `quest review` holds for it; before a review, or with no PR, the one its size gives at
 	// medium risk, sized as a review sizes it.
 	const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
-	const held = at === undefined ? null : reviewedLevel(root, common, branch, head, base.sha, at);
+	// Rounds a merged PR left on this branch name belong to no later PR, whatever the ancestry.
+	const landed = await untilAborted(savedLanded(root, common, branch, head, at, deps.merged), deps.signal);
+	const held = at === undefined ? null : reviewedLevel(root, common, branch, head, base.sha, at, landed);
 	const mergeBase = git(root, ["merge-base", base.sha, head]);
 	const level =
 		held ??
@@ -444,7 +449,7 @@ async function adviseLocked(
 		question,
 		quest: questText(root, branch, [base.sha, head]),
 		pull,
-		rounds: savedRounds(root, common, branch, head),
+		rounds: savedRounds(root, common, branch, head, landed),
 		rules: shown(root, "REVIEW.md", [base.sha]),
 		...(limit !== undefined && { limit }),
 	});

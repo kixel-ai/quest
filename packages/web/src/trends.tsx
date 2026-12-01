@@ -209,7 +209,7 @@ const SIZE_SERIES: Series[] = [
 
 /** Which of `SIZE_SERIES` a size is. */
 const sizeIndex = (size: string | null) => {
-	const i = SIZES.findIndex((s) => s === size);
+	const i = (SIZES as readonly (string | null)[]).indexOf(size);
 	return i < 0 ? SIZES.length : i;
 };
 

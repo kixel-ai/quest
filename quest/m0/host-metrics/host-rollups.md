@@ -42,6 +42,5 @@ Tests: `parseHostMetrics` accepts valid payloads and rejects unknown fields, neg
 
 ## Required
 
-- [Opt-in setup](/quest/m0/host-metrics/opt-in-setup.md) - checks host-wide `hostMetrics` opt-in and clears pending queues on opt-out
 - [Command resource capture](/quest/m0/host-metrics/command-resources.md) - produces `host-runs/` gate runs and pre-launch `agent-admit` waits
 - [Cache savings](/quest/m0/host-metrics/cache-savings.md) - produces `cache-savings/` logs and configured cache `/metrics` deltas

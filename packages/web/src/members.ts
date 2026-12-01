@@ -45,7 +45,7 @@ export async function lookup(
 		FROM accounts a`,
 	).all<{ github_id: number; login: string; installation: number | null }>();
 	const results = all.filter((a) => a.installation === null || only === undefined || only.includes(a.github_id));
-	return charged(env, review ? { asker: user.id, review } : "members", async () => {
+	return charged(env, review ? { asker: user.id, review, members: true } : "members", async () => {
 		// Asked for by id, since a person's stored login is the one they signed in with, which they may have renamed, and
 		// another account may bear it now.
 		const named = async (): Promise<string> => {
