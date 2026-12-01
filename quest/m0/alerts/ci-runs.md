@@ -36,7 +36,6 @@ Tests: against a fake GitHub and local Worker, a failed, timed-out, or `startup_
 
 ## Required
 
-- [Structured alert ingestion, scoped keys, and deduplication](/quest/m0/alerts/ingest.md) - Repository DO `alerts` store, reserved fingerprint namespaces, and R2 lifecycle log
 - [Count a break on main while main is still red](/quest/m0/open-breaks.md) - shared killed-runner job classification
 
 ## Related
