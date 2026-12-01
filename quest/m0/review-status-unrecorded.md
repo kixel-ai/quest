@@ -18,8 +18,8 @@ Cause, reproduced from the reviewing session's transcript: `recordRounds` (`pack
 - `quest status` and the land gate's reason name the unrecorded state, so `/quest-merge` and `/quest-run` see "passed, awaiting its record on the reviewing host" rather than a failed review. The saved run lives in the reviewing checkout, so the fix is to rerun `quest review` there; say so in the status line.
 - Older gates do not fail closed: their `ATTESTED` rejects the suffix, so `statusHigh` misses a head the review rated high and, with no path held high, `unreviewedHigh` lets it land. Land the parser (reading the suffix, counting its risk) in one PR and the writer in a later one once the merge queue's `quest` has the parser; no other shim (pre-production).
 - Tests: a run whose post is refused for now leaves a failing unrecorded status; a later stored resend turns it to success with the plain description; an unrecorded high status still holds the head at the land gate; `quest status` prints the unrecorded state and the stored-but-unset state.
-- Separately, check Kixel Quest's logs for why `/reviews` answered 503 on membership for over an hour on 2026-12-01 (about 05:00 to 06:01 UTC). If it is the per-person membership backoff, it belongs to [kixel-ai/quest#1100](https://github.com/kixel-ai/quest/pull/1100), which plans that retry; otherwise add a Worker quest for it in this PR.
+- The 2026-12-01 `/reviews` 503 on membership (about 05:00 to 06:01 UTC) came from the legacy Worker's GitHub membership check, which the [visibility pivot](/quest/m0/visibility/README.md) deletes in favor of static bearer tokens; [ingest](/quest/m0/visibility/ingest.md)'s `POST /ingest/reviews` can still fail transiently like any post, so the unrecorded status stays needed and needs no Worker quest here.
 
 ## Related
 
-- [Forge review record](/quest/m0/forge-review-record.md) - the review record `quest status` reads through Kixel Quest
+- [Ingest](/quest/m0/visibility/ingest.md) - moves `review-record.ts`'s post to `POST /ingest/reviews`, which this status must track

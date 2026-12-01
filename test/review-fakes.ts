@@ -8,6 +8,7 @@ import {
 	readdirSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -449,6 +450,16 @@ const HOST_CREDENTIALS = [
 ];
 
 /**
+ * The non-agent tools quest and the tests run, found on the host's PATH once as the tests load, before any test
+ * narrows it.
+ */
+const TOOLS = (
+	process.platform === "win32" ? [] : ["git", process.platform === "darwin" ? "lockf" : "flock", "mkfifo", "true"]
+).map((name) => {
+	return [name, execFileSync("which", [name], { encoding: "utf8" }).trim()] as const;
+});
+
+/**
  * A clone whose origin's main holds instructions and review rules, checked out
  * on a branch that edits its own AGENTS.md and a file in `src/`.
  */
@@ -528,6 +539,20 @@ export function setup(host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECOD
 			.sort()
 			.map((name) => JSON.parse(readFileSync(join(path, name), "utf8")));
 	return { repo, bin, calls: () => read(log) };
+}
+
+/** Put only the non-agent tools and the named fake CLIs on `PATH`, so no other agent CLI is found. */
+export function only(s: Setup, ...names: string[]): void {
+	const dir = tempDir();
+	for (const [name, path] of TOOLS) symlinkSync(path, join(dir, name));
+	for (const name of names) symlinkSync(join(s.bin, name), join(dir, name));
+	stubEnv("PATH", dir);
+}
+
+/** Delete a fake CLI and leave only the others and the non-agent tools on `PATH`, so no installed one answers for it. */
+export function without(s: Setup, name: string): void {
+	rmSync(join(s.bin, name));
+	only(s, ...readdirSync(s.bin));
 }
 
 /**
