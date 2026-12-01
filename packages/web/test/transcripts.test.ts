@@ -230,7 +230,9 @@ test("an agreed session's transcript is read by its sender and its repository's 
 	for (const owned of github.repos.values()) owned.maintainers.add("bob");
 	vi.setSystemTime(NOW + 122_000);
 	expect(await read(bob, "s1")).toBe(text);
-	await env.DB.prepare("UPDATE people SET transcripts_at = NULL WHERE github_id = ?").bind(ALICE).run();
+	await env.DB.prepare("UPDATE people SET transcripts_at = NULL, transcripts_off_at = ? WHERE github_id = ?")
+		.bind(NOW + 122_000, ALICE)
+		.run();
 	expect(await read(bob, "s1")).toBe(404);
 	expect(await read(alice, "s1")).toBe(text);
 	expect(main(await browser("alice").page("/tokens"))).toContain("Delete the transcripts left");
