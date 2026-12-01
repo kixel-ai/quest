@@ -3,6 +3,7 @@
 // of requests and some uploads pass the Worker's body cap. A job trades its Actions OIDC token (src/oidc.ts) here for a
 // B2 application key minted for it alone, scoped to the bucket and expiring on its own, so no repository holds a key.
 
+import { ENDPOINT, REGION } from "./b2";
 import * as oidc from "./oidc";
 
 /** The bucket every public repository's mbx shares, with its namespace split per runner platform, not per repository. */
@@ -10,10 +11,6 @@ const BUCKET = "mbx-public";
 
 /** `mbx-public`'s id, which `b2_create_key` scopes a key by; the minting key may not list buckets to look it up. */
 const BUCKET_ID = "b3c56c69a44d1deda12c0a18";
-
-/** B2's S3 endpoint and region for the bucket's `us-east-005` account. */
-const ENDPOINT = "https://s3.us-east-005.backblazeb2.com";
-const REGION = "us-east-005";
 
 const AUTHORIZE = "https://api.backblazeb2.com/b2api/v4/b2_authorize_account";
 

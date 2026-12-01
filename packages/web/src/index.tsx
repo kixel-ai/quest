@@ -1,4 +1,4 @@
-import { ALERT_BODY_LIMIT, QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
+import { ALERT_BODY_LIMIT, QUOTA_RESOURCES, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-core/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -41,6 +41,7 @@ import { browsing, Metrics, Series } from "./series";
 import * as shortLinks from "./short-links";
 import { numberOf } from "./slugs";
 import * as spend from "./spend";
+import * as tasks from "./tasks";
 import * as timing from "./timing";
 import * as transcripts from "./transcripts";
 import * as trends from "./trends";
@@ -76,6 +77,27 @@ app.post("/mbx/credentials", async (c) => {
 	if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
 	return c.json(outcome.body);
 });
+
+// `quest run`'s task result cache (src/tasks.ts): a lookup names a run's digests, and an upload holds one pass with its
+// reports, whose JUnit XML can run to megabytes.
+for (const [path, limit, handle] of [
+	["/tasks/lookup", tasks.LOOKUP_LIMIT, tasks.lookup],
+	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
+] as const) {
+	app.post(
+		path,
+		bodyLimit({ maxSize: limit, onError: (c) => c.json({ error: `Over ${limit} bytes.` }, 413) }),
+		async (c) => {
+			let body: string;
+			try {
+				body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(await c.req.arrayBuffer());
+			} catch {
+				return c.json({ error: "Not UTF-8." }, 400);
+			}
+			return handle(c.env, c.req.header("Authorization"), body, Date.now());
+		},
+	);
+}
 
 // `quest`'s record sender, with a token from `quest login` rather than a cookie. One upload holds the sessions a host queued
 // for one repository, which comes to kilobytes each; the limit keeps a Worker from parsing more than it can hold.
@@ -313,7 +335,7 @@ app.post(
 	bodyLimit({ maxSize: 4096, onError: (c) => c.json({ error: "invalid_request" }, 413) }),
 	async (c) => {
 		c.header("Cache-Control", "no-store");
-		const collected = await login.collect(c.env, await c.req.text(), Date.now());
+		const collected = await login.collect(c.env, await c.req.text());
 		return c.json(collected.body, collected.status);
 	},
 );
@@ -822,20 +844,20 @@ app.get("/factory/pulls", person, async (c) => {
 	);
 });
 
-// Returns a class of change to a tap: a pull request removing it from its risk file, in the person's name, which lands
-// as their decision. Only a maintainer of its repository, who taps its merge cards, may.
-app.post("/factory/classes", person, async (c) => {
+// Returns a low path to a tap: a pull request removing it from its risk file's `## Low` list, in the person's name,
+// which lands as their decision. Only a maintainer of its repository, who taps its merge cards, may.
+app.post("/factory/low", person, async (c) => {
 	const me = c.get("person");
 	if (me.maintains.size === 0) return c.notFound();
 	const form = await readForm(c);
-	const [repo, name, sha] = ["repo", "class", "sha"].map((field) => form.get(field));
+	const [repo, name, sha] = ["repo", "pattern", "sha"].map((field) => form.get(field));
 	const days = factory.parseSpan(String(form.get("days") ?? ""));
-	if (typeof name !== "string" || typeof sha !== "string" || days === null) return c.text("Not a class.", 400);
+	if (typeof name !== "string" || typeof sha !== "string" || days === null) return c.text("Not a low path.", 400);
 	const now = Date.now();
-	const row = (await factory.report(c.env, me.githubId, { days, repository: null }, now)).classes.find(
-		(r) => String(r.repositoryId) === repo && r.name === name && r.sha === sha && me.maintains.has(r.repositoryId),
+	const row = (await factory.report(c.env, me.githubId, { days, repository: null }, now)).low.find(
+		(r) => String(r.repositoryId) === repo && r.pattern === name && r.sha === sha && me.maintains.has(r.repositoryId),
 	);
-	if (!row) return c.text("That class changed since the page showed it, or is no longer listed. Look again.", 409);
+	if (!row) return c.text("That low path changed since the page showed it, or is no longer listed. Look again.", 409);
 	// The page this redirects back to would build from the report it kept this minute and offer the tap again instead of
 	// linking the pull request it opens, so drop that report first, where failing to changes nothing.
 	const scope = form.get("scope");
@@ -855,7 +877,7 @@ app.post("/factory/classes", person, async (c) => {
 	}
 	// Back to the page the form was on, narrowed to a repository when it was.
 	const back = factory.factoryHref({ days, repository });
-	return c.redirect(`${back}#class-${row.repositoryId}-${encodeURIComponent(name)}`);
+	return c.redirect(`${back}#${factory.lowAnchor(row)}`);
 });
 
 // Retries or clears a run attempt whose read was given up, as listed on the factory page. Only a maintainer of its
@@ -1663,13 +1685,13 @@ app.get("/inbox", timing.timed, person, async (c) => {
 const sha = (repository: string, commit: string | null) =>
 	commit && <a href={`${github.GITHUB}/${repository}/commit/${commit}`}>{commit.slice(0, 7)}</a>;
 
-/** How an entry joined the queue: a person's pick, the control plane's own pull request, or a class of change. */
+/** How an entry joined the queue: a person's pick, the control plane's own pull request, or a low change. */
 function picked(entry: queues.View["entries"][number]): string {
 	switch (entry.source) {
 		case "own":
 			return entry.picked_by ?? "its own";
 		case "class":
-			return `merges on its own as ${entry.picked_by === null ? "a class" : factory.withHint(entry.picked_by, entry.title)}`;
+			return `merges on its own as low${entry.picked_by === null ? "" : ` under ${entry.picked_by}`}`;
 		default:
 			return `picked by ${entry.picked_by ?? "unknown"}`;
 	}
@@ -2157,7 +2179,6 @@ export { Queue } from "./queue";
 export { Log } from "./raw";
 export { Installation } from "./repos";
 export { Repository } from "./repository";
-export { Mirror, Refs } from "./retired-forge";
 export { Runs } from "./runs";
 export { Tokens } from "./tokens";
 

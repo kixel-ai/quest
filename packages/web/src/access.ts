@@ -12,11 +12,10 @@ export const ELIGIBLE = "EXISTS (SELECT 1 FROM org_memberships WHERE github_id =
 
 /**
  * Whether person `person`, the SQL expression for their id, `?1` unless given, holds at least `level` in repository
- * `r`: a member of the account its installation is on reads and writes, and an owner maintains. Negative ids belong to
- * the retired forge and grant nothing.
+ * `r`: a member of the account its installation is on reads and writes, and an owner maintains.
  */
 export function holds(level: Access, person = "?1"): string {
 	const role = level === Access.maintain ? ` AND m.role = '${ADMIN}'` : "";
-	return `(r.id > 0 AND EXISTS (SELECT 1 FROM org_memberships m JOIN installations i ON i.account_id = m.account_id
+	return `(EXISTS (SELECT 1 FROM org_memberships m JOIN installations i ON i.account_id = m.account_id
 		WHERE m.github_id = ${person} AND i.id = r.installation_id${role}))`;
 }

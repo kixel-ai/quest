@@ -1486,10 +1486,8 @@ export interface Closed {
 	tier: string | null;
 	reason: string | null;
 	size: string | null;
-	/** The class of change it merged on its own under. */
-	mergedClass: string | null;
-	/** The `## Automatic` class its review record named, which a tap may have landed it in. */
-	recordedClass: string | null;
+	/** The low paths, joined by `, `, it merged on its own under; null when it did not. */
+	mergedLow: string | null;
 	/** What it is, when the control plane opened it itself. */
 	own: string | null;
 	/**
@@ -1502,6 +1500,8 @@ export interface Closed {
 	taps: number;
 	/** The paths it changed; null when unread, or too many to read whole. */
 	paths: string[] | null;
+	/** Whether it adds to plans, which no tier lands on its own; null when unread. */
+	plansAdded: boolean | null;
 	/** The local reviewers its `## Review` record names; null when unread. */
 	reviewers: LocalReview[] | null;
 	/** Each round a writer posted, in the order posted. */
@@ -1673,10 +1673,10 @@ interface ClosedRow {
 	reason: string | null;
 	size: string | null;
 	merged_class: string | null;
-	recorded_class: string | null;
 	head_sha: string | null;
 	tapped_by: number | null;
 	paths: string | null;
+	plans_added: number | null;
 	reviewers: string | null;
 	rounds: string;
 	culprit: number;
@@ -1694,8 +1694,8 @@ const FAILED = `SELECT DISTINCT q.repository_id, q.number FROM (${TESTED}) q
  * tapped Merge is a person id, whose login D1 holds; the index's taps are read after, by {@link withIndex}.
  */
 const CLOSED_COLUMNS = `r.id AS repository_id, r.owner || '/' || r.name AS repository, c.number, c.title, c.url,
-	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class, c.recorded_class,
-	c.head_sha, c.tapped_by, c.paths, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
+	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class,
+	c.head_sha, c.tapped_by, c.paths, c.plans_added, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
 	fl.number IS NOT NULL AS failed`;
 
 /** What {@link withIndex} reads of a closed PR from its repository's index: who tapped Delete as a person id. */
@@ -1730,13 +1730,13 @@ function toClosed(row: Shown): Closed {
 		tier: row.tier,
 		reason: row.reason,
 		size: row.size,
-		mergedClass: row.merged_class,
-		recordedClass: row.recorded_class,
+		mergedLow: row.merged_class,
 		own: row.own,
 		tapped: row.tapped,
 		deleted: row.deleted,
 		taps: row.taps,
 		paths: row.paths === null ? null : (JSON.parse(row.paths) as string[]),
+		plansAdded: row.plans_added === null ? null : row.plans_added === 1,
 		reviewers,
 		rounds: posted,
 		tallies: reviewers === null && posted.length === 0 ? null : rounds.withPosted(reviewers ?? [], posted),

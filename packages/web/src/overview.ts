@@ -208,7 +208,8 @@ export interface FailingRead {
 export interface Anomalies {
 	queues: BrokenQueue[];
 	reads: FailingRead[];
-	classes: Flagged[];
+	/** The low paths whose breakage rose. */
+	low: Flagged[];
 	/** How many gated queues this app runs without an error. */
 	running: number;
 	/** How many gated bases another app's queue lands, which this one leaves alone. */
@@ -217,7 +218,7 @@ export interface Anomalies {
 
 /** Whether nothing needs steering, so the home page leaves the section out. */
 export function healthy(a: Anomalies): boolean {
-	return a.queues.length + a.reads.length + a.classes.length === 0;
+	return a.queues.length + a.reads.length + a.low.length === 0;
 }
 
 type GatedQueue = Omit<BrokenQueue, "error"> & { error: string | null; elsewhere: string | null };
@@ -233,7 +234,7 @@ async function gatedQueues(env: Env, person: number): Promise<GatedQueue[]> {
 
 /** What needs attention in the repositories the person can read, merge queues only where they maintain. */
 export async function anomalies(env: Env, person: number, now: number): Promise<Anomalies> {
-	const [queues, { results: reads }, classes] = await Promise.all([
+	const [queues, { results: reads }, low] = await Promise.all([
 		gatedQueues(env, person),
 		env.DB.prepare(
 			`SELECT r.owner || '/' || r.name AS repository, CASE WHEN ${MAINTAINED} THEN ${FAILURE} END AS error,
@@ -249,6 +250,6 @@ export async function anomalies(env: Env, person: number, now: number): Promise<
 		running: queues.filter((q) => q.error === null && q.elsewhere === null).length,
 		elsewhere: queues.filter((q) => q.error === null && q.elsewhere !== null).length,
 		reads,
-		classes,
+		low,
 	};
 }
