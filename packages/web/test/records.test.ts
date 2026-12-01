@@ -1689,6 +1689,25 @@ test("a failed push on the default branch keeps why its jobs failed, and one who
 		{ id: 941, failed: "[0,0,0]" },
 		{ id: 942, failed: "[1]" },
 	]);
+
+	// After the default branch is renamed, a rerun of 942 whose runner was killed is still on it, as its first attempt
+	// was read, so its annotations are read, and the failed attempt before it stands.
+	repo.branches.set("main", repo.commit);
+	repo.defaultBranch = "trunk";
+	await setDefaultBranch(EXAMPLE, "trunk");
+	const rerun = repo.runs.find((run) => run.id === 942);
+	if (!rerun) throw new Error("no run 942");
+	Object.assign(rerun, {
+		attempt: 2,
+		earlier: [rerun.jobs],
+		jobs: [job("test", "failure", ["Process completed with exit code 143."])],
+	});
+	await suiteDone(942);
+	const reruns = (await logged(`repository/${EXAMPLE}`)).filter((entry) => entry.kind === "run");
+	expect((reruns.at(-1)?.body as { annotations?: unknown } | undefined)?.annotations).toEqual([
+		["Process completed with exit code 143."],
+	]);
+	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.run])).toEqual([["red", null, 942]]);
 });
 
 test("one command rebuilds every dropped view to the same rows and the same factory page, for an admin only", async () => {

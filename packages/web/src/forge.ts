@@ -902,17 +902,30 @@ async function reviewerLogs(
 const ANNOTATION_LIMIT = 1000;
 
 /**
+ * Whether `run` is on the default branch as its row keeps it, which its first attempt read decided, so a rerun after
+ * the branch was renamed still counts as on it; for a run not yet read, whether it is on the default branch now.
+ */
+async function onDefault({ repo, db, defaultBranch }: Reader, run: RestRun): Promise<boolean> {
+	const row = await db
+		.prepare("SELECT on_default FROM runs WHERE repository_id = ? AND id = ? ORDER BY attempt LIMIT 1")
+		.bind(repo.id, run.id)
+		.first<{ on_default: number }>();
+	return row === null ? run.head_branch === defaultBranch : row.on_default === 1;
+}
+
+/**
  * Each job's annotation messages for a failed push run on the default branch, which say whether its runner was
  * killed, null for a job that did not fail; none for any other run. A job's check run shares its id, and GitHub keeps
  * at most 50 annotations a job, so one page holds them all.
  */
 async function failureAnnotations(
-	{ repo, client, defaultBranch }: Reader,
+	reader: Reader,
 	run: RestRun,
 	jobs: RestJob[],
 ): Promise<{ annotations?: (string[] | null)[] }> {
+	const { repo, client } = reader;
 	if (run.status !== "completed" || run.conclusion !== "failure" || run.event !== "push") return {};
-	if (run.head_branch !== defaultBranch || run.head_repository?.id !== repo.id) return {};
+	if (run.head_repository?.id !== repo.id || !(await onDefault(reader, run))) return {};
 	const annotations = await Promise.all(
 		jobs.map(async (job) => {
 			if (!unfinished(job.conclusion)) return null;
