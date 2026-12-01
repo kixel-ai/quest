@@ -88,15 +88,26 @@ export function parseAlert(value: unknown): AlertEvent {
 }
 
 /** The URL parser every runtime this module runs in has, which its narrow types leave out. */
-const URL = (globalThis as unknown as { URL: new (url: string) => { protocol: string; host: string } }).URL;
+const URL = (
+	globalThis as unknown as {
+		URL: new (url: string) => { protocol: string; host: string; username: string; password: string };
+	}
+).URL;
 
 function https(value: unknown): string {
 	const fail = () => alert.fail(`url is not an https URL of at most ${URL_LIMIT} characters`);
 	if (typeof value !== "string" || value.length > URL_LIMIT || !value.startsWith("https://")) return fail();
 	if (LINE_BREAKING.test(value) || /[\s\\]/.test(value)) return fail();
+	// Credentials in a link would stay in the immutable log, so any userinfo is refused, even an empty one the parser
+	// drops. The authority ends at the first `/`, `?`, or `#`, so an `@` past it is the path's, query's, or fragment's.
+	// An empty one is refused, since the parser would skip the extra slashes and read the authority after them.
+	const authority = value.slice("https://".length).split(/[/?#]/, 1)[0] ?? "";
+	if (authority === "") return fail();
+	if (authority.includes("@")) return alert.fail("url embeds credentials before its host");
 	try {
 		const parsed = new URL(value);
-		if (parsed.protocol !== "https:" || parsed.host === "") return fail();
+		if (parsed.protocol !== "https:" || parsed.host === "" || parsed.username !== "" || parsed.password !== "")
+			return fail();
 	} catch {
 		return fail();
 	}

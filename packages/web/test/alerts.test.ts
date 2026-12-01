@@ -324,6 +324,30 @@ test("a link may name its host by IPv6 address and port", async () => {
 	expect(await rows("SELECT url FROM alerts")).toEqual([{ url }]);
 });
 
+test("a link that embeds credentials before its host is refused, and an `@` after it is kept", async () => {
+	const key = await mint("probe:prod");
+	const credentials = "malformed alert: url embeds credentials before its host";
+	for (const [url, error] of [
+		["https://probe:password@status.example.com/checks/1", credentials],
+		["https://probe@status.example.com", credentials],
+		// Empty userinfo, which the parser drops.
+		["https://@status.example.com/", credentials],
+		["https://status.example.com@evil.example.com?q=1", credentials],
+		// Extra slashes, past which the parser reads the authority.
+		[
+			"https:///probe:password@status.example.com/",
+			"malformed alert: url is not an https URL of at most 2048 characters",
+		],
+	]) {
+		const res = await send(key, alertOf({ url }));
+		expect({ status: res.status, body: await res.json() }, url).toEqual({ status: 400, body: { error } });
+	}
+	expect(await logged()).toEqual([]);
+	const url = "https://status.example.com/users/@probe?by=ops@example.com#@top";
+	await raised(key, { url });
+	expect(await rows("SELECT url FROM alerts")).toEqual([{ url }]);
+});
+
 test("a key is minted only by a maintainer of its repository, for a source and label in bounds", async () => {
 	const res = await bob.post("/alerts/keys", { repository: String(EXAMPLE), source: "probe", label: "mine" });
 	expect(res.status).toBe(400);
