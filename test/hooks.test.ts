@@ -287,7 +287,10 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 				expect(JSON.parse(hook({ ...call, agent_id: agent, tool_input: original }, deps))).toEqual({
 					hookSpecificOutput: {
 						hookEventName: "PreToolUse",
-						updatedInput: { ...original, command: `${command} --claude-session '${agent ?? "parent"}'${suffix}` },
+						updatedInput: {
+							...original,
+							command: `${command} --claude-session '${agent ?? "parent"}'${suffix}`,
+						},
 					},
 				});
 			}
