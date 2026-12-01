@@ -329,10 +329,10 @@ export const RETRY = 60 * 1000;
 
 /**
  * The work the object's one alarm runs, each at its own time: the index's reads and what follows them, a batch of the
- * run reads waiting, what follows a batch that read any, the workflow series posts marked, and each base's queue pass.
- * Each keeps when it is next due under {@link DUE} and its name.
+ * run reads waiting, what follows a batch that read any, the workflow series posts marked, the sweep, and each base's
+ * queue pass. Each keeps when it is next due under {@link DUE} and its name.
  */
-type Task = "index" | "runs" | "ran" | "workflow" | `queue:${string}`;
+type Task = "index" | "runs" | "ran" | "workflow" | "sweep" | `queue:${string}`;
 
 /** The storage key prefix under which each {@link Task} keeps when it is next due. */
 const DUE = "due:";
@@ -506,6 +506,19 @@ interface Ran {
  * a read waits for until then; `true` from a Worker before derivations were named.
  */
 const DERIVED = "raw:derived";
+
+/**
+ * The slug tracking repository ?1 named ?4 gives it, as `available`: the one it holds or chose, else ?7, its name
+ * normalized, unless another repository without a slug shares that name; none while another repository or choice holds
+ * it.
+ */
+const SLUG = `WITH chosen(slug) AS (SELECT coalesce(
+	(SELECT slug FROM repositories WHERE id = ?1),
+	(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
+	(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories WHERE id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
+available(slug) AS (SELECT slug FROM chosen
+	WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
+	AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))`;
 
 /** Where the object notes the derivation whose rebuild last failed, and when, which it tries again after a while. */
 const REDERIVE_FAILED = "raw:rederive-failed";
@@ -979,7 +992,10 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/** Starts indexing the repository, or records its new name, default branch, or visibility. */
-	track(info: Info): Promise<void> {
+	async track(info: Info): Promise<void> {
+		// The cron tracks every repository before it requests their sweeps, so one already tracked as `info` says returns
+		// without waiting behind an operation under way, as a sweep, which would hold the cron for every other.
+		if (await this.#tracked(info)) return;
 		const track = async () => {
 			const old = await this.ctx.storage.get<Info>("info");
 			const before = await viewers(this.env, info.id);
@@ -989,15 +1005,7 @@ export class Repository extends DurableObject<Env> {
 				.first<{ slug: string | null }>();
 			const [written, assigned] = await this.env.DB.batch([
 				this.env.DB.prepare(
-					`WITH chosen(slug) AS (SELECT coalesce(
-					(SELECT slug FROM repositories WHERE id = ?1),
-					(SELECT slug FROM repository_slug_choices WHERE repository_id = ?1),
-					(SELECT ?7 WHERE NOT EXISTS (SELECT 1 FROM repositories
-						WHERE id <> ?1 AND slug IS NULL AND name = ?4 COLLATE NOCASE)))),
-				available(slug) AS (SELECT slug FROM chosen
-					WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.slug = chosen.slug AND r.id <> ?1)
-					AND NOT EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.slug = chosen.slug AND c.repository_id <> ?1))
-				INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, slug)
+					`${SLUG} INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, slug)
 				SELECT ?1, ?2, ?3, ?4, ?5, ?6, (SELECT slug FROM available)
 				WHERE (SELECT slug FROM available) IS NOT NULL OR EXISTS (SELECT 1 FROM repositories WHERE id = ?1)
 				ON CONFLICT (id) DO UPDATE SET installation_id = ?2, owner = ?3, name = ?4, default_branch = ?5,
@@ -1048,6 +1056,45 @@ export class Repository extends DurableObject<Env> {
 		};
 		// Tracking does not read the views and may clear them.
 		return this.#serial(track, "action", false);
+	}
+
+	/**
+	 * Whether tracking `info` would change nothing: this object and D1's rows already hold it, with the slug it would be
+	 * given, and its coverage begun.
+	 */
+	async #tracked(info: Info): Promise<boolean> {
+		const old = await this.ctx.storage.get<Info>("info");
+		if (
+			old?.id !== info.id ||
+			old.installationId !== info.installationId ||
+			old.owner !== info.owner ||
+			old.name !== info.name ||
+			old.defaultBranch !== info.defaultBranch ||
+			old.private !== info.private ||
+			!coverage.begun(this.ctx.storage)
+		)
+			return false;
+		// What each statement of the tracking batch checks, so it would write nothing: the row as it is, with the slug it
+		// would be given; that slug's choice assigned; and a block exactly when it has none, as it would write it.
+		const row = await this.env.DB.prepare(
+			`${SLUG} SELECT 1 AS yes FROM repositories r WHERE r.id = ?1 AND r.installation_id = ?2 AND r.owner = ?3
+			AND r.name = ?4 AND r.default_branch = ?5 AND r.private = ?6 AND r.slug IS (SELECT slug FROM available)
+			AND (r.slug IS NULL OR EXISTS (SELECT 1 FROM repository_slug_choices c WHERE c.repository_id = ?1 AND c.assigned = 1))
+			AND (SELECT count(*) FROM repository_slug_blocks b WHERE b.repository_id = ?1) = (r.slug IS NULL)
+			AND (r.slug IS NOT NULL OR EXISTS (SELECT 1 FROM repository_slug_blocks b WHERE b.repository_id = ?1
+				AND b.installation_id = ?2 AND b.owner = ?3 AND b.name = ?4))`,
+		)
+			.bind(
+				info.id,
+				info.installationId,
+				info.owner,
+				info.name,
+				info.defaultBranch,
+				info.private ? 1 : 0,
+				slugs.normalize(info.name),
+			)
+			.first<number>("yes");
+		return row === 1;
 	}
 
 	/**
@@ -1227,8 +1274,30 @@ export class Repository extends DurableObject<Env> {
 	 * guarantee a webhook arrives, and a missed ruleset delivery would otherwise leave required checks stale until
 	 * the PR next changes. After the index gains a fact it reads everything once. Whether or not GitHub answers, it then
 	 * derives the workflow series from what is stored.
+	 * It only asks for one, due at `now`, and returns: the alarm runs it, so a request while one is due changes nothing,
+	 * and one while it runs has it run once more after, however many come, rather than each queueing another behind it.
 	 */
 	async sweep(now: number): Promise<void> {
+		await this.#schedule("sweep", now);
+	}
+
+	/**
+	 * The sweep task. A failure is logged here and recorded on the repository's row by the read that failed; the next
+	 * sweep, not the alarm's retry, tries again, so a sweep that fails is never repeated faster than one that succeeds.
+	 */
+	async #sweep(): Promise<void> {
+		const now = Date.now();
+		try {
+			await this.#sweepIndex(now);
+			await this.#readScores(now);
+		} catch (err) {
+			const info = await this.ctx.storage.get<Info>("info");
+			console.error(`${info ? `${info.owner}/${info.name}` : `repository ${this.#id()}`} sweep:`, err);
+		}
+	}
+
+	/** The sweep's operation on the index: the queues' pokes, the logs' replay, the reconcile, and the workflow series. */
+	async #sweepIndex(now: number): Promise<void> {
 		await this.#serial(async () => {
 			const info = await this.ctx.storage.get<Info>("info");
 			if (!info) return;
@@ -1242,7 +1311,6 @@ export class Repository extends DurableObject<Env> {
 				await this.#workflow(info.id, now);
 			}
 		}, "reconcile");
-		await this.#readScores(now);
 	}
 
 	async #workflow(id: number, now?: number): Promise<void> {
@@ -1307,8 +1375,9 @@ export class Repository extends DurableObject<Env> {
 					removed = resolve;
 				});
 				try {
-					// The index's task, what follows a batch of run reads, and the workflow series wait for this op.
-					const queued = new Set<Task>(["index", "ran", "workflow"]);
+					// The index's task, what follows a batch of run reads, the workflow series, and the sweep's next op wait for
+					// this op, so waiting for them would deadlock.
+					const queued = new Set<Task>(["index", "ran", "workflow", "sweep"]);
 					await Promise.allSettled([...this.#running].filter(([task]) => !queued.has(task)).map(([, run]) => run.done));
 					await this.#drop(id, installationId);
 				} finally {
@@ -2051,12 +2120,16 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * Runs `task`, whose time came. Before the views here are first derived, each waits out the sweep's first backfill of
-	 * the post index, keeping its time a little later, rather than reading the whole posts log; the sweep derives them
-	 * once the backfill settles or fails.
+	 * Runs `task`, whose time came. Before the views here are first derived, each but the sweep waits out the sweep's
+	 * first backfill of the post index, keeping its time a little later, rather than reading the whole posts log; the
+	 * sweep, which the cron requests once its attempt at the index settles, derives them.
 	 */
 	async #run(task: Task): Promise<void> {
-		if (!(await this.ctx.storage.get<string | boolean>(DERIVED)) && (await postIndexBackfilling(this.env)))
+		if (
+			task !== "sweep" &&
+			!(await this.ctx.storage.get<string | boolean>(DERIVED)) &&
+			(await postIndexBackfilling(this.env))
+		)
 			return this.#schedule(task, Date.now() + BURST, true);
 		switch (task) {
 			case "index":
@@ -2065,6 +2138,8 @@ export class Repository extends DurableObject<Env> {
 				return this.#runsBatch();
 			case "ran":
 				return this.#ran();
+			case "sweep":
+				return this.#sweep();
 			case "workflow":
 				// Serial, so the series derive from views the logs have caught up, and only once derived, so one a removal
 				// cleared stays cleared; the sweep derives them otherwise.

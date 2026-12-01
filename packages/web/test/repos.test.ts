@@ -21,7 +21,7 @@ import { FakeGitHub } from "./fake-github";
 import { issue } from "./issue";
 import { expectRebuilt, resetRaw } from "./raw";
 import { attest } from "./review";
-import { alarm, drainQueues } from "./runs";
+import { alarm, drain, drainAll, drainQueues, sweepFails, swept } from "./runs";
 
 const REPO = 100;
 /** The repository's index, in its object. */
@@ -75,10 +75,12 @@ function settle(id = REPO): Promise<boolean> {
 	return alarm(id);
 }
 
+/** Runs the cron, then each repository's sweep it asked for, as their alarms do. */
 async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 async function quests() {
@@ -335,11 +337,11 @@ test("a PR brief keeps the findings a diff-identical head carries, links the cur
 		const res = await alice.fetch("/example/73.json", { headers: { Authorization: `Bearer ${token}` } });
 		return (await res.json<{ findings: unknown[] }>()).findings;
 	};
-	await object().sweep(Date.now());
+	await swept(REPO);
 	await index().prepare("UPDATE pulls SET review_head = NULL WHERE number = 73").run();
 	await runInDurableObject(object(), (_, state) => state.storage.put("schema", SCHEMA.replace(" review-head", "")));
 	expect(await findings()).toEqual([]);
-	await object().sweep(Date.now());
+	await swept(REPO);
 	expect(await findings()).toEqual([{ title: "Nit", severity: "low", path: "a", line: 1 }]);
 	// A push that changes the diff leaves the earlier run's findings judging other code.
 	const changed = "c".repeat(40);
@@ -546,7 +548,9 @@ test("the sweep corrects what a missed webhook left stale, and costs only 304s w
 	await installed();
 	github.log.length = 0;
 	await sweep();
-	const reads = github.log.filter((r) => r.path.startsWith("/repos/"));
+	// The sweep also pokes the base's queue, whose pass reads the base's rules and head afresh.
+	const queue = /^\/repos\/moq-dev\/example\/(rules\/branches|branches|git\/ref\/heads)\/main\b/;
+	const reads = github.log.filter((r) => r.path.startsWith("/repos/") && !queue.test(r.path));
 	expect(reads.length).toBeGreaterThan(0);
 	expect(reads.every((r) => r.status === 304)).toBe(true);
 
@@ -561,6 +565,102 @@ test("the sweep corrects what a missed webhook left stale, and costs only 304s w
 		[3, 0, 0],
 		[4, 1, 0],
 	]);
+});
+
+const LISTING = "/repos/moq-dev/example/pulls?state=open&per_page=100";
+
+/**
+ * Holds the next listing of the repository's open pull requests until `release`, as a sweep that outlasts the cron's
+ * interval; `listed` resolves once it is reached.
+ */
+function holdListing(): { listed: Promise<void>; release: () => void } {
+	let reached!: () => void;
+	const listed = new Promise<void>((resolve) => {
+		reached = resolve;
+	});
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let holding = true;
+	const fetch = github.fetch.bind(github);
+	vi.spyOn(github, "fetch").mockImplementation(async (input, init) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		if (holding && `${url.pathname}${url.search}` === LISTING) {
+			holding = false;
+			reached();
+			await held;
+		}
+		return fetch(input, init);
+	});
+	return { listed, release };
+}
+
+/** Starts a sweep of the repository, returning its end once it reaches the held listing. */
+async function sweeping(listed: Promise<void>): Promise<{ ran: Promise<unknown> }> {
+	const request = object().sweep(Date.now());
+	// Once asked: a sweep the request runs itself reaches the listing without the alarm.
+	const ran = Promise.race([listed, request]).then(() => drain(REPO));
+	await listed;
+	return { ran: Promise.all([request, ran]) };
+}
+
+test("sweep requests that arrive while one runs coalesce into one more", async () => {
+	await installed();
+	await sweep();
+	const { listed, release } = holdListing();
+	github.log.length = 0;
+	const { ran } = await sweeping(listed);
+	const requests = Array.from({ length: 5 }, () => object().sweep(Date.now()));
+	release();
+	await Promise.all([...requests, ran]);
+	await drain(REPO);
+	expect(github.log.filter((r) => r.path === LISTING)).toHaveLength(2);
+});
+
+test("a removal while a sweep runs ends, and the sweep after it finds no repository", async () => {
+	await installed();
+	await sweep();
+	const { listed, release } = holdListing();
+	const { ran } = await sweeping(listed);
+	const removal = object().remove(REPO, INSTALLATION);
+	release();
+	await Promise.all([removal, ran]);
+	expect(await rows("repositories")).toBe(0);
+});
+
+test.each([
+	["holds its slug", async () => {}],
+	[
+		"is blocked from its slug",
+		async () => {
+			// Another repository reserved its name, so it stays indexed without a short name.
+			await env.DB.batch([
+				env.DB.prepare("DELETE FROM repository_slug_choices WHERE repository_id = ?").bind(REPO),
+				env.DB.prepare("UPDATE repositories SET slug = NULL WHERE id = ?").bind(REPO),
+				env.DB.prepare("INSERT INTO repository_slug_choices (repository_id, slug) VALUES (?, 'example')").bind(
+					REPO + 50,
+				),
+				env.DB.prepare(
+					"INSERT INTO repository_slug_blocks (repository_id, installation_id, owner, name) VALUES (?, ?, 'moq-dev', 'example')",
+				).bind(REPO, INSTALLATION),
+			]);
+		},
+	],
+])("tracking a repository already tracked as it is, which %s, never waits behind its sweep", async (_, setup) => {
+	await installed();
+	await sweep();
+	await setup();
+	const { listed, release } = holdListing();
+	const { ran } = await sweeping(listed);
+	const info = { id: REPO, installationId: INSTALLATION, owner: "moq-dev", name: "example", defaultBranch: "main" };
+	// Answered while the sweep still holds the listing: a wait behind it would never end before `release`.
+	await object().track({ ...info, private: true });
+	// A change still takes its turn.
+	const rename = object().track({ ...info, name: "renamed", private: true });
+	release();
+	await Promise.all([rename, ran]);
+	expect(await env.DB.prepare("SELECT name FROM repositories WHERE id = ?").bind(REPO).first("name")).toBe("renamed");
 });
 
 /** The pull request's `quest status` facts as the index holds them, parsed. */
@@ -929,7 +1029,7 @@ test("a sweep whose claim read failed reads the claims again", async () => {
 	// A PR opens from the claim branch without a webhook, and the claim read after the listing fails.
 	github.setPull(REPO, { number: 4, head: "quest/m0/blocked", sha: "c".repeat(40) });
 	github.down = "/git/matching-refs/";
-	await expect(repos.sweep(env, Date.now())).rejects.toThrow(/sweep failed/);
+	await sweepFails(sweep);
 	github.down = null;
 	// Neither the listing nor the branches have changed since, so only the failed read says to look again.
 	await sweep();
@@ -1606,7 +1706,7 @@ test("a daily pass resumed on a new day reads again what the last day wrote", as
 	vi.setSystemTime(new Date("2030-03-05T23:59:00Z"));
 	let spent = 0;
 	github.limit = (_, path) => path.endsWith("/check-runs") && ++spent > 1;
-	await expect(repos.sweep(env, Date.now())).rejects.toThrow(/sweep failed/);
+	await sweepFails(sweep);
 	github.limit = null;
 	vi.setSystemTime(new Date("2030-03-06T00:01:00Z"));
 	github.log.length = 0;
@@ -1618,7 +1718,7 @@ test("a daily pass resumed on a new day reads again what the last day wrote", as
 	vi.setSystemTime(new Date("2030-03-07T12:00:00Z"));
 	spent = 0;
 	github.limit = (_, path) => path.endsWith("/check-runs") && ++spent > 1;
-	await expect(repos.sweep(env, Date.now())).rejects.toThrow(/sweep failed/);
+	await sweepFails(sweep);
 	github.limit = null;
 	github.log.length = 0;
 	await sweep();

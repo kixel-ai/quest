@@ -42,7 +42,7 @@ import {
 	viewRows,
 	viewsOf,
 } from "./raw";
-import { alarm, drainAll, reread, setDefaultBranch } from "./runs";
+import { alarm, drain, drainAll, reread, setDefaultBranch } from "./runs";
 
 const EXAMPLE = 100;
 /** The repository's index, in its object. */
@@ -2632,6 +2632,25 @@ test("a newly tracked repository's alarm tasks leave initialization to the index
 	expect(await tasks()).not.toContain("due:ran");
 	await records.replayPosts(env);
 	await object(EXAMPLE).replayPosts();
+});
+
+test("a sweep requested during the index backfill derives a newly tracked repository's views", async () => {
+	const id = 102;
+	await github.createRepo(id, "moq-dev", "new", TREE);
+	github.installations.get(INSTALLATION)?.repositories.add(id);
+	await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES ('indexed/posts', 'log/posts/')").run();
+	await object(id).track({
+		id,
+		installationId: INSTALLATION,
+		owner: "moq-dev",
+		name: "new",
+		defaultBranch: "main",
+		private: false,
+	});
+	await object(id).sweep(Date.now());
+	await drain(id);
+	expect(await runInDurableObject(object(id), (_, state) => state.storage.get<string>("raw:derived"))).toBe(DERIVATION);
+	await records.indexPosts(env);
 });
 
 test.each([

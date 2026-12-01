@@ -26,7 +26,7 @@ import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { issue } from "./issue";
 import { behindTheLog, dbFor, expectRebuilt, resetRaw, viewsOf } from "./raw";
-import { elapse } from "./runs";
+import { drainAll, elapse, swept } from "./runs";
 
 const EXAMPLE = 100;
 const INSTALLATION = 7;
@@ -66,6 +66,7 @@ async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 async function pullEvent(action: string, number: number): Promise<void> {
@@ -383,7 +384,7 @@ test("replay refreshes the workflow totals when owed posts arrive after reconcil
 		context: { sender: ALICE, host: "host", repositories: { "moq-dev/example": EXAMPLE } },
 		body: JSON.stringify({ records: [session("owed")], breakages: [] }),
 	});
-	await object().sweep(NOW);
+	await swept(EXAMPLE);
 	expect((await of("#1"))["cost/by-size/usd/size:M"]).toBeUndefined();
 	await records.indexPosts(env);
 	// The replay leaves the series to their own task, so an upload never waits behind a reconcile.

@@ -19,7 +19,7 @@ import { FakeGitHub, type FakePull } from "./fake-github";
 import { issue } from "./issue";
 import { behindTheLog, emptyTables, expectRebuilt, resetRaw, viewsOf } from "./raw";
 import { attest } from "./review";
-import { drainQueues, passQueues, alarm as read } from "./runs";
+import { drainQueues, passQueues, alarm as read, swept } from "./runs";
 
 const REPO = 600;
 /** The repository's index, in its object. */
@@ -64,7 +64,7 @@ async function settle(): Promise<void> {
 
 /** The repository's sweep, whose backstop pokes the queues the webhooks may have missed. */
 async function sweepQueues(): Promise<void> {
-	await env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO))).sweep(Date.now());
+	await swept(REPO);
 }
 
 function repo() {
@@ -412,7 +412,7 @@ test("Merge picks the head on the card as the person, and the queue takes it", a
 	await viewsOf(REPO).prepare("UPDATE closed_pulls SET tapped_by = NULL").run();
 	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(REPO)));
 	await runInDurableObject(object, (_, state) => state.storage.delete("statuses"));
-	await object.sweep(Date.now());
+	await swept(REPO);
 	expect(await closed()).toEqual({ tapped_by: 1, merged_class: null });
 });
 

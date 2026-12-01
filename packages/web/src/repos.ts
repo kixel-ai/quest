@@ -389,8 +389,10 @@ async function refreshAll(env: Env, ids: number[], now: number): Promise<void> {
 
 /**
  * The slow reconcile behind the webhooks: every installation GitHub lists or D1 holds is refreshed, then each
- * repository's own sweep reads only what changed. Every one is attempted even when another fails, and any failure
- * fails the sweep.
+ * repository's object is asked for its own sweep, which reads only what changed. The object runs that sweep in its
+ * alarm and logs its failures there, so this never waits on one: a repository whose sweep outlasts the interval would
+ * otherwise hold this past its wall time. Every one is attempted even when another fails, and any failure, a
+ * repository's object not reached included, fails the sweep.
  */
 export async function sweep(
 	env: Env,
