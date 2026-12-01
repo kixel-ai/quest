@@ -250,7 +250,13 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 		const report = { limit: limitOf(res), free: await free(res) };
 		const path = route(input, init);
 		if (resource === "core" && !report.free && !res.headers.has("x-ratelimit-resource"))
-			tally.unreported.push({ installation, route: path, at, window: admission.ticket.window });
+			// A gate one deploy back names no window.
+			tally.unreported.push({
+				installation,
+				route: path,
+				at,
+				window: (admission.ticket as Ticket).window,
+			});
 		else note(tally, installation, report, path);
 		await settle(report);
 		return res;
