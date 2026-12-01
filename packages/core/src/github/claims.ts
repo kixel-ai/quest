@@ -132,7 +132,7 @@ async function canPush(github: GitHubReader, repository: Repository, login: stri
 	return WRITE.includes(string(object(await response.json()).permission));
 }
 
-/** The head commit, URL, and base branch of each PR from `head`'s `branch` that merged into `repository`. */
+/** The head commit, URL, and base branch of each PR from `head`'s `branch` that landed in `repository` ({@link pullLanded}). */
 export async function mergedPulls(
 	github: GitHubReader,
 	repository: Repository,
@@ -141,13 +141,46 @@ export async function mergedPulls(
 ): Promise<{ head: string; url: string; base: string }[]> {
 	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
 	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
-	return rows
-		.filter((row) => typeof row.merged_at === "string")
-		.map((row) => ({
+	const merged: { head: string; url: string; base: string }[] = [];
+	for (const row of rows) {
+		if (!(await pullLanded(github, repository, row))) continue;
+		merged.push({
 			head: string(object(row.head).sha),
 			url: string(row.html_url),
 			base: string(object(row.base).ref),
-		}));
+		});
+	}
+	return merged;
+}
+
+/** The login Kixel Quest's queue comments as: a `[bot]` login names one GitHub App, so no one else can post as it. */
+export const QUEUE_APP = "kixel-quest[bot]";
+
+/** The hidden line of the queue's landing comment: the commit that landed, then the PR head the queue tested. */
+const LANDED = /^<!-- quest land: landed ([0-9a-f]{40}) ([0-9a-f]{40}) -->$/m;
+
+/** The hidden line of the queue's landing comment for `commit`, landed from the PR head `tested`. */
+export const landedMarker = (commit: string, tested: string) => `<!-- quest land: landed ${commit} ${tested} -->`;
+
+/**
+ * Whether the PR `row`, as REST returns it, landed in `repository`: GitHub marked it merged, or it is closed and Kixel
+ * Quest's queue, which closes a PR whose head it cannot move, commented that it landed it, with its head still the one
+ * the queue tested or the commit that landed, and that commit is on its base. A PR pushed to after the queue's comment
+ * holds work that did not land.
+ */
+export async function pullLanded(github: GitHubReader, repository: Repository, row: ObjectValue): Promise<boolean> {
+	if (typeof row.merged_at === "string") return true;
+	if (row.state !== "closed") return false;
+	const comments = await github.all(`${repositoryPath(repository)}/issues/${row.number}/comments?per_page=100`);
+	for (const comment of comments) {
+		if (comment.user == null || object(comment.user).login !== QUEUE_APP) continue;
+		const marker = LANDED.exec(String(comment.body ?? ""));
+		if (marker === null) continue;
+		const head = string(object(row.head).sha);
+		if (head !== marker[1] && head !== marker[2]) continue;
+		if (await reaches(github, repository, marker[1]!, string(object(row.base).ref))) return true;
+	}
+	return false;
 }
 
 /** Whether commit `head` is `tip` or descends from it, as `repository` compares them; false when it does not hold `tip`. */

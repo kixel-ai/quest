@@ -19,6 +19,7 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { claims, openDrafts, target } from "../packages/cli/src/claims";
+import { QUEUE_APP, landedMarker } from "../packages/core/src/github/claims";
 import { githubRepository, readRemote, remoteRepository } from "../packages/cli/src/github";
 import { type GitHubDependencies, type ObjectValue, reading } from "../packages/core/src/github/client";
 import { GitHubForge } from "../packages/core/src/github/forge";
@@ -88,6 +89,8 @@ interface Pull {
 	merged_at?: string | null;
 	/** The branch the PR targets, `main` unless given. */
 	into?: string;
+	/** Its conversation's comments. */
+	comments?: ObjectValue[];
 	body: string;
 	created_at: string;
 	updated_at: string;
@@ -218,7 +221,12 @@ class FakeGitHub {
 			this.onCreate?.();
 			return json(201, { ...pull, title: body.title, baseRef: body.base });
 		}
-		match = /^\/repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+		match = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(url.pathname);
+		if (match && method === "GET") {
+			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
+			return pull ? json(200, pull.comments ?? []) : json(404, { message: "Not Found" });
+		}
+		match = /^\/repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40}|[\w./-]+)$/.exec(url.pathname);
 		if (match && method === "GET")
 			return this.compares.has(`${match[2]}...${match[3]}`)
 				? json(200, { status: "ahead" })
@@ -519,6 +527,23 @@ describe("start on GitHub", () => {
 		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
 		expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 		expect(git(started.worktree!, "rev-parse", "HEAD")).toBe(started.sha);
+		expect(git(work, "rev-list", "--count", `main..${BRANCH}`)).toBe("1");
+	});
+
+	test("a remainder starts from the base after the queue closed the earlier PR it landed", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const { last } = leftover(work);
+		const github = new FakeGitHub();
+		// GitHub refused to move the head, so the queue closed the PR with its landing comment instead.
+		const commit = git(bare, "rev-parse", "main");
+		const marker = { user: { login: QUEUE_APP }, body: `Landed.\n\n${landedMarker(commit, last)}` };
+		github.closed("example/project", BRANCH, last, false).comments = [marker];
+		github.compares.add(`${commit}...main`);
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
 		expect(git(work, "rev-list", "--count", `main..${BRANCH}`)).toBe("1");
 	});
 

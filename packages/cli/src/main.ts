@@ -825,7 +825,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"any repository. A branch whose tip is a merged PR's head holds nothing, and the claim replaces it " +
 				"with a lease on that tip. A rejected push means someone else pushed the branch first. A branch named after the claim " +
 				"branch's directory, or inside it, refuses the claim too, since git cannot hold both; the refusal names it " +
-				"and whether it is a merged PR's head, and leaves it in place. When two PRs " +
+				"and whether it is a merged PR's head, and leaves it in place. A PR counts as merged when GitHub marks it so, " +
+				"or when Kixel Quest's queue closed it with its landing comment, at the head the queue tested or the commit " +
+				"that landed, with that commit on its base. When two PRs " +
 				"race, as from forks, the earliest open PR keeps the claim; a later one is closed and its branch " +
 				"deleted.\n\n" +
 				"The remote's upstream holds claims: on GitHub, the furthest parent up its fork chain reached through " +

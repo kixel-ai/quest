@@ -359,8 +359,11 @@ keeps the claim and the later one is closed. A branch left at a merged PR's
 head is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
-whether it is a merged PR's head, and leaves it in place. Off GitHub, it pushes
-the branch without a PR.
+whether it is a merged PR's head, and leaves it in place. A PR counts as merged
+when GitHub marks it so, or when Kixel Quest's queue closed it with its landing
+comment, at the head the queue tested or the commit that landed, with that
+commit on its base; `quest review` and `quest advise` read a saved review's PR
+the same way. Off GitHub, it pushes the branch without a PR.
 
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit. Once work is on the branch, hand

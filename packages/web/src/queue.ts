@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { isHoldLabel, type Signal, type Status } from "@kixel-ai/quest-core/core";
-import { GitHubReader, pullRequestStatus } from "@kixel-ai/quest-core/github";
+import { GitHubReader, landedMarker, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { Access } from "./access";
 import { refused } from "./caused";
 import * as fanout from "./fanout";
@@ -1418,7 +1418,7 @@ export class Pass {
 				const url = `https://github.com/${this.name}/commit/${commit}`;
 				await this.#comment(
 					entry.number,
-					`Landed on ${this.base} as [${short(commit)}](${url}) by Kixel Quest's queue.\n\n<!-- quest land: landed ${commit} -->`,
+					`Landed on ${this.base} as [${short(commit)}](${url}) by Kixel Quest's queue.\n\n${landedMarker(commit, entry.head)}`,
 				);
 				await this.#set(entry, { told: COMMENTED });
 			}
