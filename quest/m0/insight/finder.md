@@ -16,11 +16,16 @@ Done: `src/caused.ts` parses a body's `## Caused by` lines (culprit, finder, rev
 Left, each once Waiting's wording lands (amended 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): only `quest land` remains as the merge queue, sharing `packages/core`'s `## Caused by` parser with `packages/server`):
 
 - **Refuse a bare `found by reviewer`** in the shared `caused` refusal validator used by `quest land` (moving the shared validator into `packages/core` if still only in `packages/web/src/caused.ts`).
+- **Unify CLI breakage parsing onto `packages/core`'s `causedBy`** (decided 2026-12-02 in `/quest-import` of [kixel-ai/quest#1201](https://github.com/kixel-ai/quest/issues/1201)): replace `packages/cli/src/breakage.ts`'s stricter regex with the shared `packages/core` parser so CLI escape reads match server parsing, and record 404 culprit PRs in `packages/cli/src/usage.ts` (`unreadCauses`) rather than silently skipping them (rejected: building separate unclassified-bullet or escape-sensitivity reporting tables).
 - **Refuse a line naming a culprit but no severity**, in `quest land`, only in a repository whose authors get the wording: one whose PR's target branch's `flake.lock` pins a `quest` carrying it, so a release-branch queue follows that branch's pin, or, pinning none, whose hosts' installed `quest` does (✅ decided 2026-11-28 in [kixel-ai/quest#988](https://github.com/kixel-ai/quest/pull/988); rejected: an optional severity, which left 74% of finders blank before they were required).
 
-Tests: `quest land` refuses a bare `found by reviewer`, naming its line; a line with no severity is refused in a repository pinning the new wording and passes in one pinning an older `quest`.
+Tests: `quest land` refuses a bare `found by reviewer`, naming its line; a line with no severity is refused in a repository pinning the new wording and passes in one pinning an older `quest`; `packages/cli/src/breakage.ts` parses the same bullet/reference forms as `packages/core`'s `causedBy` and `usage.ts` reports unreadable culprit PRs in `unreadCauses`.
 
 ## Waiting
 
 - CLI rollout: the guide's `## Caused by` format in `assets/context/pr.md` names the reviewer, as `found by reviewer Pullfrog`. Check that a `quest` release carries it and that host configuration pins it, so authors get the wording before the queue refuses a bare `found by reviewer`.
 - CLI rollout: the guide's `## Caused by` format in `assets/context/pr.md` names a severity and a replaced fix, as `(found by check; severity medium; replaces <PR URL>)`, planned in its `quest/m1/caused-by-severity.md` and `quest/m0/escape-window.md`. Check that a `quest` release carries both fields and that host configuration pins it, so the `quest` installed on the agent hosts gives authors the wording before the queues refuse a line without a severity.
+
+## Closes
+
+- [#1201](https://github.com/kixel-ai/quest/issues/1201)

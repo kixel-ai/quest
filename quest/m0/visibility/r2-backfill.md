@@ -13,6 +13,11 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 - Write an idempotent backfill script in `packages/server` (or ClickHouse `s3()` SQL job) reading `log/posts/*.json` and `log/repository/*/*.json` from `kixel-quest-raw` over R2's S3 API.
 - Skip retired negative-ID repository streams and `hosted-closed-pull` entries.
 - Re-use the same normalizers as `packages/server` ingest so backfilled rows match live rows identically (deduplicated by natural keys so re-running the backfill is safe), stripping retired legacy decision fields (`outcome`, `disputes`) from pre-contract R2 decision entries before parsing.
+- Stamp every backfilled row with an explicit historical `ingested_at` instead of letting ClickHouse default to `now64(3)` (which would let a late or repeated backfill overwrite newer live-ingested corrections under `ReplacingMergeTree(ingested_at)`): use the R2 log key's monotonic `<stamp>` for append entries, and use `row.received_at` (clamped before the first log stamp) or epoch `0` (`1970-01-01T00:00:00.000Z`) for `kind: "rows"` seed objects, never the seed object's `entry.at` (`packages/web/src/raw.ts` sets `entry.at = Date.now()` when seeding ran).
 - Verify totals (session count, total API spend, merged PR count, breakage count, review run count, benchmark series count) against the current production D1/DO numbers before cutover, and record the parity check in the PR.
 
-Tests: fixture tests replay sample R2 log objects (posts, closed PRs, runs, metrics archives, retired entries) into ClickHouse and assert exact row counts and idempotency on a second run.
+Tests: fixture tests replay sample R2 log objects (posts, closed PRs, runs, metrics archives, retired entries) into ClickHouse and assert exact row counts and idempotency on a second run; replay an original R2 session and review record both before and after a live-ingested correction (e.g. updated PR attribution with unchanged cost) and repeat the import, verifying every ordering leaves the corrected live row intact; verify a `kind: "rows"` seed with a late `entry.at` never beats a newer log entry.
+
+## Closes
+
+- [#1217](https://github.com/kixel-ai/quest/issues/1217)
