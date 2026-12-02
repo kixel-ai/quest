@@ -19,7 +19,6 @@ permissions:
 
 jobs:
   push:
-    # Kixel Quest writes the CI cache only for a protected main run and refuses every other one.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
