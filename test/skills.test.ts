@@ -134,8 +134,8 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
-/** Winding down drains what runs and plans nothing new; run triages new issues, and its argument narrows only quest starts. */
-test("finish starts no quests and keeps agents running, and run triages issues instead of planning follow-ups", () => {
+/** Winding down drains what runs and plans nothing new; run plans nothing either, and its argument narrows only quest starts. */
+test("finish starts no quests and keeps agents running, and run neither imports issues nor plans follow-ups", () => {
 	const finish = skill("finish")!;
 	expect(finish.skills).toEqual(["run"]);
 	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
@@ -143,8 +143,8 @@ test("finish starts no quests and keeps agents running, and run triages issues i
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
-	expect(run).toMatch(/run `\/quest-import` at the start/);
-	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
+	for (const body of [finish.body, run])
+		expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups|`\/quest-import`/);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {
