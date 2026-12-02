@@ -324,21 +324,13 @@ describe("quest merge's landing check", () => {
 		});
 
 		test.each([
-			[
-				"matched by filename",
-				"quest/m0/one.md",
-				() => "# [M] Reworked\n\n## Goal\n\nA different implementation.\n",
-			],
-			["mentions the issue", "quest/m0/epic/moved.md", () => `# [M] Reworked\n\n## Goal\n\nFinish ${link}.\n`],
-			[
-				"keeps the title",
-				"quest/m0/epic/moved.md",
-				() => "# [M] One\n\n## Goal\n\nA different implementation.\n",
-			],
-			["keeps the goal", "quest/m0/epic/moved.md", () => "# [M] Reworked\n\n## Goal\n\nA quest.\n"],
+			["matched by filename", "quest/m0/one.md", "# [M] Reworked\n\n## Goal\n\nA different implementation.\n"],
+			["mentions the issue", "quest/m0/epic/moved.md", `# [M] Reworked\n\n## Goal\n\nFinish ${link}.\n`],
+			["keeps the title", "quest/m0/epic/moved.md", "# [M] One\n\n## Goal\n\nA different implementation.\n"],
+			["keeps the goal", "quest/m0/epic/moved.md", "# [M] Reworked\n\n## Goal\n\nA quest.\n"],
 		] as const)("refuses when the replacement quest %s", async (_reason, path, replacement) => {
 			const tree = tracked();
-			tree.remove(owner).write(path, replacement());
+			tree.remove(owner).write(path, replacement);
 			tree.write(sibling, TWO.replace(/\n## Required[^]*/, ""));
 			commit(tree, "move and rewrite the quest");
 			expect(git(tree, "diff", "--name-status", "-M", "main", branch)).not.toMatch(/^R/m);
