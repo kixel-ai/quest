@@ -98,7 +98,11 @@ export async function extract(root: string, ref: string, dir: string): Promise<s
 	const staging = mkdtempSync(`${resolve(dir)}-`);
 	try {
 		const tar = join(staging, "tree.tar");
-		const archive = await run(root, "git", "archive", `--output=${tar}`, ref, "packages/core", WORKER_PATH);
+		const cache = await run(root, "git", "ls-tree", "--name-only", ref, "packages/cache/src");
+		if (cache.status !== 0) throw new Error(`git ls-tree ${ref} failed:\n${cache.output}`);
+		const paths = ["packages/core", WORKER_PATH];
+		if (cache.output.trim()) paths.push("packages/cache/src");
+		const archive = await run(root, "git", "archive", `--output=${tar}`, ref, ...paths);
 		if (archive.status !== 0) throw new Error(`git archive ${ref} failed:\n${archive.output}`);
 		const unpacked = await run(staging, "tar", "-xf", tar);
 		if (unpacked.status !== 0) throw new Error(`extracting ${ref} failed:\n${unpacked.output}`);

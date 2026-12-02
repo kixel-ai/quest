@@ -6,7 +6,7 @@ A member of one allowed account cannot read another account's private build outp
 
 ## Plan
 
-Decided 2026-11-29 (maintainer, PR 311): ✅ split per org in this follow-up, keeping the shared `nix-private` bucket until it lands (rejected: holding the internal-only PR for the split; keeping one bucket for good). Amended 2026-12-01 in [stateless B2 cache Worker](/quest/m0/visibility/cache-worker.md): implement this split in `packages/cache` using read-only static per-org bearer tokens and OIDC JWT org claims (zero D1 index or GitHub membership lookups).
+Decided 2026-11-29 (maintainer, PR 311): ✅ split per org in this follow-up, keeping the shared `nix-private` bucket until it lands (rejected: holding the internal-only PR for the split; keeping one bucket for good). Amended 2026-12-01 in [stateless B2 cache Worker](/packages/cache/README.md): implement this split in `packages/cache` using read-only static per-org bearer tokens and OIDC JWT org claims (zero D1 index or GitHub membership lookups).
 
 Until then `/private` admits any holder of the shared private cache token, and `nix-private` holds every such account's closures, so a `moq-dev` token can read `kixel-ai` private outputs.
 
@@ -20,7 +20,3 @@ Until then `/private` admits any holder of the shared private cache token, and `
 
 - Maintainer (action): Create the B2 buckets `nix-private-kixel-ai` and `nix-private-moq-dev` in `us-east-005` (private, keep every file), each with a read key and a write key scoped to it (`listBuckets`, `listFiles`, `readFiles`, `writeFiles`, as the existing keys are), and add them as `packages/cache` Worker secrets. Verify with `wrangler secret list`.
 - Maintainer (action): Generate a signing key pair per account (`nix key generate-secret --key-name nix.kixel.quest-private-kixel-ai-1`, and the same for `moq-dev`), store the secret keys as `packages/cache` Worker secrets, and give the agent the public keys to trust. Verify with `wrangler secret list` and the public keys shown in the PR.
-
-## Required
-
-- [Stateless B2 cache Worker](/quest/m0/visibility/cache-worker.md) - isolates `nix.kixel.quest` into `packages/cache` with static org bearer tokens and zero D1

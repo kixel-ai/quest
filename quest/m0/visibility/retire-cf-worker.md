@@ -24,7 +24,6 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 
 ## Required
 
-- [Stateless B2 cache Worker](/quest/m0/visibility/cache-worker.md) - caches split out before deleting `packages/web`
 - [CLI ingest](/quest/m0/visibility/ingest.md) - live CLI telemetry and queue events moved off Cloudflare
 - [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - historical data preserved before decommission
 - [Thin visibility web UI](/quest/m0/visibility/ui.md) - dashboards live on `https://kixel.quest`
