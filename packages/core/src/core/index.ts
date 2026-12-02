@@ -328,3 +328,4 @@ export {
 } from "./forge";
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
+export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";

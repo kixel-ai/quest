@@ -32,6 +32,12 @@ tier = "gate"
 paths = ["packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 run = "bun run tsc"
 
+# The visibility server, which runs on Bun and so takes Bun's types.
+[tasks.tsc-server]
+tier = "gate"
+paths = ["packages/server/", "packages/cli/", "packages/core/", "tsconfig.json"]
+run = "bun run tsc -p packages/server"
+
 # The Worker-safe readers, held to narrower types than the root project's.
 [tasks.tsc-core]
 tier = "gate"
@@ -80,6 +86,14 @@ bash scripts/release-plan.test.sh
 tier = "gate"
 paths = ["packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 run = "bun run test"
+
+# The visibility server's migrations, views, read-only user, and /api/query, each test file against its own throwaway
+# ClickHouse (the dev shell's), and `quest query` through them.
+[tasks.test-server]
+tier = "gate"
+# The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/.
+paths = ["packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/budget.ts"]
+run = "bun test --timeout 60000 packages/server"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tasks.lifecycle-js]

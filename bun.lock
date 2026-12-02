@@ -41,6 +41,12 @@
         "smol-toml": "1.9.1",
       },
     },
+    "packages/server": {
+      "name": "@kixel-ai/quest-server",
+      "dependencies": {
+        "@kixel-ai/quest-core": "workspace:*",
+      },
+    },
     "packages/web": {
       "name": "@kixel-ai/quest-web",
       "dependencies": {
@@ -234,6 +240,8 @@
     "@kixel-ai/quest-cli": ["@kixel-ai/quest-cli@workspace:packages/cli"],
 
     "@kixel-ai/quest-core": ["@kixel-ai/quest-core@workspace:packages/core"],
+
+    "@kixel-ai/quest-server": ["@kixel-ai/quest-server@workspace:packages/server"],
 
     "@kixel-ai/quest-web": ["@kixel-ai/quest-web@workspace:packages/web"],
 
