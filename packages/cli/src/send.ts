@@ -883,8 +883,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			writeCursor(deps.env, id, read);
 			const exhausted = new Set<string>();
 			for (const q of group) {
-				const name = `${q.pending.harness}\0${q.pending.session}`;
-				const stop = byId.get(name);
+				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
 				if (stop && incomplete.has(stop)) {
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
