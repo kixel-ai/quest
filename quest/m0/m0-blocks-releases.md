@@ -1,23 +1,19 @@
-# [M] m0 holds only release blockers
+# [XS] Move quest's claimed m0 epics to m1
 
 ## Goal
 
-The shipped quest guide says what moq already decided: anything in a repository's `quest/m0/` blocks every release (the `main -> stable` promotion, a `release-plz` patch, and a backport) until a PR fixes it or a maintainer deletes its quest to accept it. Work that can only run after a release goes to a later milestone or waits under `## Parked`, so it never holds the release it waits on. kixel-ai/quest's own m0 then holds only what blocks its next release, so the [m0 gate](/quest/m0/ci/m0-gate.md) doesn't freeze quest's releases once `stable` exists.
-
-Non-goals: re-scoping other repositories' m0 (each does it when it adopts `stable`, as the gate's Plan says), or changing what m1 and later milestones mean beyond "after the release blockers".
+kixel-ai/quest's `quest/m0/` holds only real breakage: this quest, [scheduled green](/quest/m0/scheduled-green/README.md), and [suite load timeouts](/quest/m0/suite-load-timeouts.md). The epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `visibility/`, `telemetry/`, `insight/`, `host-metrics/`, plus [stall detection](/quest/m0/advise-stop.md) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
 
 ## Plan
 
-Decided 2026-12-01 (maintainer, `/quest-plan` of the m0 release rule): ✅ plan this before the gate goes live, writing the rule into the shipped guide and re-scoping quest's own m0, which held 57 quests that day, mostly the visibility, metrics, and CI work its README names (rejected: leaving each repository to re-scope on its own, which leaves quest's releases held until someone does). The source is moq's rule in [moq-dev/moq#10141](https://github.com/moq-dev/moq/pull/10141) (its `quest/README.md`, 2026-12-01).
+Decided 2026-12-02 (maintainer, `/quest-run` on [kixel-ai/quest#1176](https://github.com/kixel-ai/quest/pull/1176#issuecomment-7331857552)): ✅ m0 keeps only real breakage and everything else moves to m1, whose Goal leads with visibility, metrics, and CI (rejected: also keeping the `stable` rollout chain; also keeping the visibility epic). kixel-ai/quest#1176 shipped the guide's release-blocker rule and moved every unclaimed quest.
 
-This quest authorizes editing `assets/AGENTS.md` (the guide's Milestones line, today "ordered by priority horizon") and whatever else ships the guide's wording; follow `quest guide prompting`:
+`quest mv` refuses a quest with a claim branch or open PR, since claims are matched by branch name and a moved quest would read as unclaimed. Move each epic once no quest under it is claimed (`quest unblocked --unclaimed` stderr lists the holds; as of 2026-12-02, kixel-ai/quest#1092 holds `ci/task-cache-remote.md`, kixel-ai/quest#1180 `visibility/cache-worker.md`, kixel-ai/quest#1084, kixel-ai/quest#1189, and kixel-ai/quest#1190 quests in `telemetry/`, and kixel-ai/quest#1140 `insight/cross-repo-culprits.md`; `host-metrics/` has no claim and can move at once, since an m1 quest may require an m0 one). An m0 quest can't require an m1 one, so order the moves: `telemetry/`, `advise-stop.md`, and `review-third-seat.md` move together, and `visibility/` moves last or in the same PR as every remaining epic, since quests in `ci/`, `host-metrics/`, `insight/`, and `telemetry/` require it. Run `quest check` after each move and fix the plain-text mentions it reports. One PR makes the remaining moves once the claims clear and deletes this quest.
 
-- Guide: m0 is the release blockers, which hold every release; m1 onward stay ordered by priority horizon. State that a filed regression or flake ([red suites](/quest/m0/ci/red-suites.md), `quest/m0/flaky/`) lands in m0 and that deleting its quest accepts it, and that post-release work goes later or under `## Parked`. A port onto `stable` is release work, not a blocker: the fix lands on `main` and deletes its m0 quest, and the port's quest goes in a later milestone (usually m1), since an m0 port quest would hold its own backport; a deletion-only PR into `main` removes it once the backport merges. A failure only `stable` has, whose fix `main` already carries, is filed as such a port, and a pending port holds no other release.
-- `README.md`'s milestone paragraph ("give the work a delivery horizon"), `docs/getting-started.md`, and the `examples/` trees whose m0 holds feature work: say the same, and move example work out of m0 where it reads as a release blocker, keeping `README.md` examples consistent with `--help` output.
-- quest's own tree: list every m0 quest and epic with a recommendation (keep as a blocker of the next release, or move to m1 or later with `quest mv`) and ask the maintainer to settle the moves, since moving a quest out of m0 deprioritizes it. Rewrite `quest/m0/README.md`'s Goal and `quest/README.md` to the new meaning.
+## Waiting
 
-Verify with `quest check`, and confirm `quest unblocked` still orders the moved quests as their `Required` links allow (no `Required` link points to a later milestone after the moves).
+- kixel-ai/quest: open PRs hold claims in `ci/` (kixel-ai/quest#1092), `visibility/` (kixel-ai/quest#1180), `telemetry/` (kixel-ai/quest#1084, kixel-ai/quest#1189, kixel-ai/quest#1190), and `insight/` (kixel-ai/quest#1140); `quest unblocked --unclaimed` stderr and `git ls-remote origin 'refs/heads/quest/m0/*'` show which remain
 
 ## Related
 
-- [Hold every PR into stable while main's quest/m0/ holds a quest](/quest/m0/ci/m0-gate.md) - enforces what this writes down
+- [Hold every PR into stable while main's quest/m0/ holds a quest](/quest/m0/ci/m0-gate.md) - enforces the rule this applies

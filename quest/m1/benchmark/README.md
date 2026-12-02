@@ -142,7 +142,7 @@ Per axis, on #819, #832, #849, #850, #871, and #887:
 
 ## Related
 
-- [Routing evidence](/quest/m0/routing-evidence/README.md) - measures what
+- [Routing evidence](/quest/m1/routing-evidence/README.md) - measures what
   each writer and reviewer effort buys; its tallies become records here
 - [Model check](/quest/m1/model-check.md) - retunes routing each milestone
   from the same records

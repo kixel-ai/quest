@@ -44,7 +44,7 @@ That file sits in your quest log, a tree under `quest/`:
 quest/
   README.md           # The roadmap
   m0/
-    README.md         # The first milestone
+    README.md         # What blocks the next release
     export.md         # Ready
     download.md       # Required: export.md
 ```
@@ -53,7 +53,11 @@ Folders are **epics**, and the quests in a folder are its children; its
 README lists only what blocks it, never its children, and holds back every quest
 under it until that clears. The README is the epic's
 own quest, and it becomes ready once its children have merged. The top folders
-(`m0`, `m1`, ...) are **milestones** that give the work a delivery horizon.
+(`m0`, `m1`, ...) are **milestones**. `m0` holds only release blockers, filed
+regressions and flakes included: any quest in it holds every release until a PR
+fixes it or a maintainer deletes its quest to accept it. Later milestones give
+the rest of the work a delivery horizon, including work that can only run after
+a release, such as porting a fix onto a release branch.
 Finishing a quest deletes its file and edits no README, so PRs that finish
 sibling quests do not conflict.
 
@@ -85,6 +89,8 @@ bun link
 With Nix, `nix run github:kixel-ai/quest -- --help` builds and runs it instead.
 Native Windows needs no WSL for Quest: see [installation and removal](docs/windows.md).
 Releases from v0.3.0 on ship Windows ZIPs; v0.1.0 is macOS/Linux-only.
+Current macOS releases require Apple Silicon. Earlier [releases](https://github.com/kixel-ai/quest/releases)
+retain their Intel macOS (`x86_64-apple-darwin`) archives.
 
 The [CSV export example](examples/export/quest/README.md) is a small, working
 quest tree. From this checkout:
@@ -3677,7 +3683,7 @@ losing your plans. The binary carries the skills, your tool manager (mise or nix
 pins its version, and your repository's instructions stay yours. Quest supports
 macOS, Linux, and [native Windows](docs/windows.md).
 
-[The first milestone](quest/m0/) holds the quests that remain.
+[`m0`](quest/m0/) holds what blocks the next release, and [the quest tree](quest/README.md) the rest of the roadmap.
 
 ## Contributing
 

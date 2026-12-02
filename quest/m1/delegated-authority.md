@@ -39,4 +39,4 @@ Candidate options for late review threads, unranked:
 
 ## Related
 
-- [Mistake audit](/quest/m0/mistake-audit.md) - counts "merged past an open signal" escapes, the class problem 2 belongs to
+- [Mistake audit](/quest/m1/mistake-audit.md) - counts "merged past an open signal" escapes, the class problem 2 belongs to
