@@ -51,7 +51,8 @@ export const CLAUDE_LOGGED_OUT =
 
 /**
  * The findings turn's reply, `reply`: FAKE_REPLY, or one finding. A JSON reply without `earlier` settles
- * each earlier finding the prompt numbers as FAKE_DISPOSITION says, `fixed` by default.
+ * each earlier finding the prompt numbers as FAKE_DISPOSITION says, `fixed` by default, and a finding without
+ * `carries` carries the next one kept open.
  */
 const REPLY = `
 const listed = /<earlier-findings>\\n([\\s\\S]*?)\\n<\\/earlier-findings>/.exec(stdin)?.[1] ?? "";
@@ -64,6 +65,11 @@ let reply = process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lan
 try {
 	const parsed = JSON.parse(reply);
 	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
+	// Each finding above low carries the next earlier one kept open, in order; the rest are new.
+	const final = JSON.parse(reply);
+	const kept = (Array.isArray(final.earlier) ? final.earlier : []).filter((each) => each.disposition === "open").map((each) => each.finding);
+	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
+	if (earlier.length > 0 && Array.isArray(final.findings)) reply = JSON.stringify({ ...final, findings: final.findings.map(carry) });
 	if (parsed && typeof parsed === "object" && !("recommendation" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), recommendation: null });
 } catch {}
 `;

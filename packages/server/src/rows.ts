@@ -136,7 +136,14 @@ export function records(upload: RecordUpload, sender: Sender): Rows {
 
 /** A review post's runs, rounds, findings, and outcomes. */
 export function reviews(upload: ReviewUpload, sender: Sender): Rows {
-	const rows: Rows = { review_runs: [], review_rounds: [], review_findings: [], finding_outcomes: [] };
+	const rows: Rows = {
+		review_runs: [],
+		review_rounds: [],
+		review_findings: [],
+		review_round_orders: [],
+		finding_outcomes: [],
+		finding_supersessions: [],
+	};
 	for (const r of upload.runs) {
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
@@ -188,6 +195,15 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
 			});
+			// An acceptance runs no reviewer, so its order would move a round it only repeats.
+			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
+			if (r.order !== undefined && r.outcome !== "findings accepted" && sender.githubId !== null)
+				rows.review_round_orders!.push({
+					...key,
+					seat: round.seat,
+					github_id: sender.githubId,
+					review_order: r.order,
+				});
 			for (const [note, list] of [
 				[false, round.findings],
 				[true, notes],
@@ -207,17 +223,19 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				);
 		}
 	}
-	for (const o of upload.outcomes)
-		rows.finding_outcomes!.push({
+	for (const o of upload.outcomes) {
+		const key = {
 			repository: o.repository,
 			number: u32(o.number, "an outcome's number"),
 			harness: o.harness,
 			session: o.session,
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
-			outcome: o.outcome,
-			reason: o.reason,
-		});
+		};
+		// A supersession keys apart, so it never replaces a verdict however the rows merge.
+		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
+		else rows.finding_outcomes!.push({ ...key, outcome: o.outcome, reason: o.reason });
+	}
 	return rows;
 }
 

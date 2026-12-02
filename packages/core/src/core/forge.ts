@@ -818,6 +818,7 @@ const reviewRun = shape<ReviewRun>({
 			escalatedLevel: nullable(oneOf(LEVELS)),
 		}),
 	),
+	order: maybe(count),
 	status: maybe(name),
 });
 

@@ -5,7 +5,7 @@
 // - CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: a user with DDL, insert, and access-management rights (default user `default`)
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
 // - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` accepts
-// - QUEST_INGEST_TOKEN_SHA256: comma-separated `person@host=<hex SHA-256>` entries naming each ingest token's holder
+// - QUEST_INGEST_TOKEN_SHA256: comma-separated `login:githubId@host=<hex SHA-256>` entries naming each ingest token's holder
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
 //   unset, `/ingest/ci` takes ingest tokens alone
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
