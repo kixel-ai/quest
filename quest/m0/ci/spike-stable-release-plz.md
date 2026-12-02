@@ -5,7 +5,7 @@
 Validate the uniform `main` + `stable` promotion, backport, and stock `release-plz` release workflow end-to-end on `kixel-ai/rind` before rolling it out across all 8 repositories:
 
 1. A passing coalesced nightly on `main` refreshes one open `main -> stable` Promotion PR with zero version bumps (always requiring manual maintainer merge, gated by `quest check --release`, and hitting the remote task cache on `stable`'s merge queue).
-2. Stock upstream `release-plz` runs on `stable` with warm `mbx` and maintains its Release PR on `stable`; merging that bump-only PR (editing only manifest version fields, lockfiles, and `CHANGELOG.md`) takes a fast-path check (`gate` + package dry-run) instead of re-running the full cross-arch release matrix that already passed on `stable`.
+2. Stock upstream `release-plz` runs on `stable` with warm `mbx` and maintains its Release PR on `stable`; merging that bump-only PR (editing only manifest version fields, lockfiles, and `CHANGELOG.md`) takes a fast-path check (`gate` + package dry-run + `quest check --release`) instead of re-running the full cross-arch release matrix that already passed on `stable`.
 3. A manual cherry-pick backport onto `stable` ships a patch past breaking `main` slop, with `cargo-semver-checks` denying accidental API breaks, and is held while rind's `main` `quest/m0/` holds a quest.
 4. An automated low-risk `stable -> main` merge PR (from a bot-owned `quest-sync/stable-to-main` branch pinned to `stable`, merge commit, triggered only on a non-empty tree diff so empty merge-commit loops cannot occur, with the land fixer repairing lockfile/changelog conflicts only on that bot branch) syncs published versions and `CHANGELOG.md` back to `main`.
 
