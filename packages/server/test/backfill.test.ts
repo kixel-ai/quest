@@ -832,3 +832,51 @@ test("live rows outrank imported ones, the index closes a host's incident, and s
 	]);
 	expect(await select("SELECT min(ingested_at) < '2000-01-01' AS old FROM breakages")).toEqual([{ old: 1 }]);
 });
+
+test("a long test id is cut as the Worker cut it", async () => {
+	const long = "x".repeat(2000);
+	const id = archive.workerId("suite", long);
+	const whole = `suite::${long}`;
+	const digest = new DataView(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(whole)))
+		.getBigUint64(0)
+		.toString(16)
+		.padStart(16, "0");
+	expect(id).toBe(`${whole.slice(0, 1007)}#${digest}`);
+	expect(archive.workerId("", "a \tb")).toBe("a b");
+});
+
+test("only a breakage copy's sender, a maintainer, or the index for its own, drops it for an incident", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const post = (sender: number, maintains: number[] | undefined, breakage: Record<string, unknown>) =>
+		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + stamp,
+			context: { sender, repositories: { "kixel-ai/quest": QUEST }, ...(maintains ? { maintains } : {}) },
+			body: JSON.stringify({ records: [], breakages: [breakage] }),
+		});
+	const fix = (fixNumber: number, incident: string | null) => ({
+		repository: "kixel-ai/quest",
+		culprit,
+		fix: fixNumber,
+		incident,
+		found: "check",
+		at: iso(T0),
+	});
+	post(1, [], fix(20, null));
+	// Another host that maintains nothing leaves the first host's copy.
+	post(2, [], fix(20, "inc-a"));
+	post(0, undefined, fix(21, null));
+	// A host, even a maintainer, never drops the index's copy.
+	post(1, [QUEST], fix(21, "inc-b"));
+	const sink = clickhouseSink(db);
+	expect((await backfill(memory(objects), sink)).removed).toEqual({});
+	await sink.flush();
+	expect(await select("SELECT fix, incident FROM breakages FINAL ORDER BY fix, incident")).toEqual([
+		{ fix: 20, incident: "" },
+		{ fix: 20, incident: "inc-a" },
+		{ fix: 21, incident: "" },
+		{ fix: 21, incident: "inc-b" },
+	]);
+});

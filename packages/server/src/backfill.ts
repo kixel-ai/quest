@@ -252,9 +252,17 @@ class Breakages {
 
 	add(b: BreakageRecord, sender: number, maintains: boolean, version: number) {
 		if (b.incident !== null && b.fix !== null) {
-			const copy = { ...b, incident: null };
-			this.#kept.delete(Breakages.key(copy));
-			this.#superseded.set(Breakages.key(copy), copy);
+			// Only the copy's sender or a maintainer drops it, and only the index drops the index's own.
+			const copy = Breakages.key({ ...b, incident: null });
+			const twin = this.#kept.get(copy);
+			if (
+				twin !== undefined &&
+				(maintains || twin.sender === sender) &&
+				(twin.sender !== INDEX_SENDER || sender === INDEX_SENDER)
+			) {
+				this.#kept.delete(copy);
+				this.#superseded.set(copy, twin.b);
+			}
 		}
 		if (b.incident === null)
 			for (const { b: was } of this.#kept.values())

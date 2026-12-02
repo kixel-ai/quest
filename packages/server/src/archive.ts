@@ -3,6 +3,7 @@
 // `<task>/<crate>/`, as `quest run --report` writes them. Only the backfill reads these; a CI job posts its results
 // itself.
 
+import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 
 import { CI_MESSAGE_LIMIT, CI_NAME_LIMIT, type CiBenchmark, type CiTest } from "@kixel-ai/quest-core/core";
@@ -141,10 +142,10 @@ const bytes = (text: string) => encoder.encode(text).length;
  * a row for each report that did not pass, before merging repeats, with its name, and the merged passes' hashes,
  * 65,536 to a row.
  */
-export function storedTests(results: CiTest[], failures: CiTest[], key: string): number {
+export function storedTests(results: CiTest[], failures: string[], key: string): number {
 	const row = bytes(key) + ROW;
 	const passed = results.filter((t) => t.status === "passed").length;
-	const names = failures.reduce((n, t) => n + bytes(t.suite === "" ? t.test : `${t.suite}::${t.test}`), 0);
+	const names = failures.reduce((n, id) => n + bytes(id), 0);
 	return failures.length * row + names + Math.max(1, Math.ceil(passed / 65_536)) * row + passed * 16;
 }
 
@@ -222,6 +223,22 @@ export function benchmarks(text: string, head: string): { points: CiBenchmark[];
 	return { points, stored };
 }
 
+/** The longest test id the Worker kept, and how much of a longer one it kept before `#` and a hash of the whole. */
+const ID_LIMIT = 1024;
+const ID_HEAD = ID_LIMIT - 17;
+
+/**
+ * A test's id as the Worker kept it (packages/web/src/junit.ts's `reports` and `bounded`): `class::name`, its control
+ * characters spaces, a longer one cut and ended with `#` and 16 hex digits of its SHA-256.
+ */
+export function workerId(classname: string, test: string): string {
+	const id = (classname === "" ? test : `${classname}::${test}`).replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+	const chars = [...id];
+	if (chars.length <= ID_LIMIT) return id;
+	const digest = createHash("sha256").update(id).digest("hex").slice(0, 16);
+	return `${chars.slice(0, ID_HEAD).join("")}#${digest}`;
+}
+
 /** A child of `testcase` that says it failed, and one that says it failed before a retry passed. */
 const FAILED = new Set(["failure", "error", "rerunFailure", "rerunError"]);
 const FLAKY = new Set(["flakyFailure", "flakyError"]);
@@ -240,12 +257,12 @@ const name = (value: string): string => {
  * twice merged to its worst status, and each report that failed or flaked before merging, which the Worker charged
  * one by one. Fails on XML that is not well formed, a DTD, or a test with no name.
  */
-export function tests(text: string, task: string, crate: string): { tests: CiTest[]; failures: CiTest[] } {
+export function tests(text: string, task: string, crate: string): { tests: CiTest[]; failures: string[] } {
 	const parser = new SaxesParser();
 	const suites: string[] = [];
 	const found = new Map<string, CiTest>();
-	const failures: CiTest[] = [];
-	let test: (CiTest & { failed: boolean; flaky: boolean; skipped: boolean }) | null = null;
+	const failures: string[] = [];
+	let test: (CiTest & { id: string; failed: boolean; flaky: boolean; skipped: boolean }) | null = null;
 	let depth = 0;
 	const fail = (why: string): never => {
 		throw new Unreadable(`malformed junit.xml: ${why}`);
@@ -269,6 +286,7 @@ export function tests(text: string, task: string, crate: string): { tests: CiTes
 				crate,
 				suite: name(attr("classname") || (suites.at(-1) ?? "")),
 				test: name(attr("name")),
+				id: workerId(attr("classname") || (suites.at(-1) ?? ""), attr("name")),
 				status: "passed",
 				durationMs: Number.isFinite(time) && time >= 0 ? Math.round(time * 1000) : null,
 				message: "",
@@ -291,10 +309,11 @@ export function tests(text: string, task: string, crate: string): { tests: CiTes
 		const { failed, flaky, skipped, ...result } = test;
 		test = null;
 		result.status = failed ? "failed" : flaky ? "flaky" : skipped ? "skipped" : "passed";
-		if (failed || flaky) failures.push(result);
-		const key = JSON.stringify([result.suite, result.test]);
+		const { id, ...row } = result;
+		if (failed || flaky) failures.push(id);
+		const key = JSON.stringify([row.suite, row.test]);
 		const had = found.get(key);
-		if (had === undefined || RANK[result.status] > RANK[had.status]) found.set(key, result);
+		if (had === undefined || RANK[row.status] > RANK[had.status]) found.set(key, row);
 	});
 	try {
 		parser.write(text).close();
