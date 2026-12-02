@@ -152,13 +152,18 @@ export function onGitHub(
 			created[writes.statuses.length - 1] = new Date().toISOString();
 			writes.attestedIn.push(`${attested[1]}/widget`);
 			// Its id is its place among every status set, so each is told apart.
-			return json({ id: writes.statuses.length }, 201);
+			return json({ id: writes.statuses.length, node_id: `SC_${writes.statuses.length}` }, 201);
 		}
 		const statusList = /^\/repos\/(acme|upstream)\/widget\/commits\/([0-9a-f]{40})\/statuses$/.exec(url.pathname);
 		if (statusList && (init?.method ?? "GET") === "GET")
 			return json(
 				writes.statuses
-					.map((status, i) => ({ ...status, id: i + 1, created_at: created[i] ?? new Date().toISOString() }))
+					.map((status, i) => ({
+						...status,
+						id: i + 1,
+						node_id: `SC_${i + 1}`,
+						created_at: created[i] ?? new Date().toISOString(),
+					}))
 					.filter((status) => status.sha === statusList[2])
 					.reverse(),
 			);

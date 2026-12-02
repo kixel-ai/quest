@@ -14,7 +14,7 @@ import {
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
 import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
-import { CLOCK_SKEW, GitHub, link, object, repositoryPath } from "@kixel-ai/quest-core/github/client";
+import { CLOCK_SKEW, GitHub, link, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
@@ -246,6 +246,7 @@ type Unattested = { skipped: string } | { refused: string };
 /** A `quest review` commit status as GitHub lists it. */
 type ReviewStatus = {
 	id: number;
+	node_id: string;
 	state: string;
 	description: string | null;
 	target_url: string | null;
@@ -294,9 +295,9 @@ async function openPull(
 				description: string;
 				/** Run before GitHub is asked again, as after a rate-limit wait; throwing stops the write. */
 				resend?: () => Promise<void>;
-				/** The id of this very write, found stored after a failure that may have hidden it; null when it is not. */
-				landed?: (started: number) => Promise<number | null>;
-			}): Promise<Unattested | { id: number }>;
+				/** This very write, found stored after a failure that may have hidden it; null when it is not. */
+				landed?: (started: number) => Promise<ReviewStatus | null>;
+			}): Promise<Unattested | { id: number; node: string }>;
 			/** The id of the newest `quest review` status on `head` for its diff from the merge base `from`; null when it has none. */
 			newest(head: string, from: string): Promise<number | null>;
 			/** The newest `quest review` status on `head` for any diff, which the one context shows; null when it has none. */
@@ -405,12 +406,15 @@ async function openPull(
 					landed === undefined
 						? true
 						: async (started) => {
-								const id = await landed(started);
-								return id === null ? undefined : new Response(JSON.stringify({ id }), { status: 201 });
+								const found = await landed(started);
+								return found === null ? undefined : new Response(JSON.stringify(found), { status: 201 });
 							},
 				...(resend && { resend }),
 			});
-			if (response.ok) return { id: Number(object(await response.json()).id) };
+			if (response.ok) {
+				const written = object(await response.json());
+				return { id: Number(written.id), node: string(written.node_id) };
+			}
 			const message = String(object(await response.json()).message);
 			if (response.status === 422)
 				return { refused: `GitHub refused the status on ${sha}: ${message}; push it, then review it again` };
@@ -631,7 +635,8 @@ export async function recordRounds(
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
 	const upload = {
-		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
+		// The interim status names the run, so a reader can tell its post is stored while it still says unrecorded.
+		runs: [{ ...reviewRun(reviewed, { ...at, base: pull.base, mergeBase }), ...("id" in failed && { status: failed.node }) }],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
@@ -809,7 +814,7 @@ async function attestPass(
 			newest.description === description &&
 			newest.target_url === target &&
 			Date.parse(newest.created_at) >= started - CLOCK_SKEW
-			? newest.id
+			? newest
 			: null;
 	};
 	try {

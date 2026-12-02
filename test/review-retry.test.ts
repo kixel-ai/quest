@@ -143,7 +143,8 @@ fakes("a saved passing run sets the head's status to success once it is stored",
 	const second = await quest("--root", s.repo, "review");
 	expect(second.code, second.stderr).toBe(0);
 	expect(second.stdout).toMatch(/\nnext done: /);
-	expect(writes.posts[0]!.runs).toMatchObject([{ outcome: "passed" }]);
+	// The resent run names the interim status it set, the first on the repository, so a reader can tell it is stored.
+	expect(writes.posts[0]!.runs).toMatchObject([{ outcome: "passed", status: "SC_1" }]);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 	expect(writes.statuses[1]!.description).toBe(writes.statuses[0]!.description.replace(/, unrecorded$/, ""));
 });
