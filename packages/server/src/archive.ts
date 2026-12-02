@@ -262,7 +262,7 @@ export function tests(text: string, task: string, crate: string): { tests: CiTes
 	const suites: string[] = [];
 	const found = new Map<string, CiTest>();
 	const failures: string[] = [];
-	let test: (CiTest & { id: string; failed: boolean; flaky: boolean; skipped: boolean }) | null = null;
+	let test: (CiTest & { raw: [string, string]; failed: boolean; flaky: boolean; skipped: boolean }) | null = null;
 	let depth = 0;
 	const fail = (why: string): never => {
 		throw new Unreadable(`malformed junit.xml: ${why}`);
@@ -286,7 +286,7 @@ export function tests(text: string, task: string, crate: string): { tests: CiTes
 				crate,
 				suite: name(attr("classname") || (suites.at(-1) ?? "")),
 				test: name(attr("name")),
-				id: workerId(attr("classname") || (suites.at(-1) ?? ""), attr("name")),
+				raw: [attr("classname") || (suites.at(-1) ?? ""), attr("name")],
 				status: "passed",
 				durationMs: Number.isFinite(time) && time >= 0 ? Math.round(time * 1000) : null,
 				message: "",
@@ -309,8 +309,8 @@ export function tests(text: string, task: string, crate: string): { tests: CiTes
 		const { failed, flaky, skipped, ...result } = test;
 		test = null;
 		result.status = failed ? "failed" : flaky ? "flaky" : skipped ? "skipped" : "passed";
-		const { id, ...row } = result;
-		if (failed || flaky) failures.push(id);
+		const { raw, ...row } = result;
+		if (failed || flaky) failures.push(workerId(...raw));
 		const key = JSON.stringify([row.suite, row.test]);
 		const had = found.get(key);
 		if (had === undefined || RANK[row.status] > RANK[had.status]) found.set(key, row);

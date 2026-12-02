@@ -372,6 +372,12 @@ function postRows(
 		const id = context.repositories?.[b.repository];
 		return id !== undefined && context.maintains.includes(id);
 	};
+	// A breakage merges by its repository's GitHub ID, under the latest name, as the Worker keyed it, so a repository
+	// renamed between two reports of one incident keeps one row.
+	const current = (b: BreakageRecord): BreakageRecord => {
+		const id = context.repositories?.[b.repository];
+		return id === undefined ? b : { ...b, repository: named(names, id) };
+	};
 	const sender: Sender = { person: String(context.sender ?? ""), host: context.host ?? BACKFILL_HOST };
 	const body = () => JSON.parse(entry.body as string) as Record<string, unknown>;
 	switch (entry.kind) {
@@ -382,7 +388,7 @@ function postRows(
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
 			for (const b of upload.breakages)
-				breakages.queue(() => [b, context.sender ?? INDEX_SENDER, maintains(b), version]);
+				breakages.queue(() => [current(b), context.sender ?? INDEX_SENDER, maintains(b), version]);
 			return rows.records({ records: upload.records, breakages: [] }, sender);
 		}
 		case "reviews":

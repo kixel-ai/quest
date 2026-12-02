@@ -880,3 +880,44 @@ test("only a breakage copy's sender, a maintainer, or the index for its own, dro
 		{ fix: 21, incident: "inc-b" },
 	]);
 });
+
+test("a renamed repository's incident keeps one row, under its latest name", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	objects.set("log/posts/0000000000000000-breakages-00000000.json", {
+		kind: "rows",
+		at: T0,
+		context: { table: "breakages" },
+		body: [
+			{
+				repository_id: QUEST,
+				culprit: null,
+				fix: null,
+				incident: "inc-r",
+				found: "canary",
+				culprit_record: null,
+				at: T0,
+				sender: 1,
+			},
+		],
+	});
+	const post = (n: number, name: string, body: unknown) =>
+		objects.set(`log/posts/${String(1795900000000 + n).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + n,
+			context: { sender: 1, repositories: { [name]: QUEST } },
+			body: JSON.stringify(body),
+		});
+	// Closed under the old name, then the repository moves.
+	post(1, "moq-dev/quest", {
+		records: [],
+		breakages: [{ repository: "moq-dev/quest", culprit, fix: 12, incident: "inc-r", found: null, at: iso(T0 + 1) }],
+	});
+	post(2, "kixel-ai/quest", { records: [record("s1", { routing: null })], breakages: [] });
+	const sink = clickhouseSink(db);
+	await backfill(memory(objects), sink);
+	await sink.flush();
+	expect(await select("SELECT repository, incident, fix FROM breakages FINAL")).toEqual([
+		{ repository: "kixel-ai/quest", incident: "inc-r", fix: 12 },
+	]);
+});
