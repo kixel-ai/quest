@@ -10,6 +10,8 @@ Non-goals: Grafana, WebSocket live-reload pushing full page re-fetches, interact
 
 Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ single thin custom web app (Bun/Hono + client charts) for quests and metrics, with Cloudflare Access handling human auth on UI routes (and `packages/server` verifying the `Cf-Access-Jwt-Assertion` JWT on every UI and UI-JSON route while `/webhooks/github`, `/ingest/*`, and `/api/query` use Access Bypass with their own HMAC/OIDC/bearer auth) (rejected: Grafana + tiny custom quest UI; Grafana only).
 
+Decided 2026-12-02 on [PR #1260](https://github.com/kixel-ai/quest/pull/1260#issuecomment-7350448417): ✅ refresh timestamped aggregates in ClickHouse on a schedule and show each panel's observation time, so populated pages meet the 50 ms target (rejected: maintaining aggregates on every ingest; relaxing the 50 ms target).
+
 Keep the frontend minimal and read-only, querying ClickHouse curated views (`v_*`) with standard JSON API endpoints + lightweight client charts (e.g., uPlot or Chart.js/ECharts; no 5k LOC of hand-written SSR SVG):
 
 1. **Overview & Quests (`/`):**
@@ -28,9 +30,3 @@ Keep the frontend minimal and read-only, querying ClickHouse curated views (`v_*
 5. **SQL Explorer link / query helper:** read-only SQL scratchpad (or copyable `quest query` command for each chart) so any chart can be drilled into immediately.
 
 Tests: HTTP/UI integration tests against seeded ClickHouse views verify every UI route enforces `Cf-Access-Jwt-Assertion`, returns 200 with accurate aggregates, renders empty/partial states cleanly, and keeps query latency well under 100ms.
-
-## Waiting
-
-- Maintainer: The live ClickHouse dashboards exceed the 50 ms populated-page target on a local seeded server. May the UI read periodically refreshed aggregates that show their observation time?
-  - Refresh timestamped aggregates in ClickHouse (Recommended) - filter the prepared data at read time and disclose its age, including after a failed refresh.
-  - Keep every read current - update the affected summaries on ingestion and account for replacement records, cross-repository fixes and clock-based windows.
