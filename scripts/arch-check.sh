@@ -8,7 +8,6 @@ binary=${1:?usage: arch-check.sh binary target-triple}
 target=${2:?usage: arch-check.sh binary target-triple}
 case "$target" in
     aarch64-apple-darwin) format=Mach-O arch='arm64' ;;
-    x86_64-apple-darwin) format=Mach-O arch='x86_64' ;;
     aarch64-unknown-linux-gnu) format=ELF arch='aarch64' ;;
     x86_64-unknown-linux-gnu) format=ELF arch='x86-64' ;;
     *)

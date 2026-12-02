@@ -16,7 +16,7 @@ Amended 2026-12-01 (maintainer, the cross-repo release model):
 - ✅ Every release candidate runs the repository's release checks on itself before it ships or lands (rejected: reading scheduled runs' verdicts). The same day's later decision in [Uniform main/stable promotion](/quest/m0/ci/release-check-target.md) makes those checks `stable`'s `release-gate` merge queue (nightly suites less weekly ones), replacing the earlier plan of a reusable `release-checks.yml` on single-branch release candidates and direct cuts.
 - ✅ Weekly suites are signal only, and interop never gates a release.
 - ✅ Aim the release checks at about 20 minutes, not as a hard gate, through an m0 optimization quest with measured job times ([Release checks in about 20 minutes](/quest/m0/ci/release-checks-speed.md)).
-- ✅ Drop x86_64 macOS from CI, release checks, and release artifacts ([Drop Intel macOS](/quest/m0/ci/drop-intel-macos.md)).
+- ✅ Drop x86_64 macOS from CI, release checks, and release artifacts.
 
 So this no longer holds releases on scheduled runs: it fixes the red runs because each one is a real break, and because the Windows suite, once it is a release check, would block every promotion to `stable`.
 
