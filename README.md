@@ -1685,6 +1685,8 @@ quest run --tier gate --fail-fast         # the merge gate
 quest run --tier nightly --all            # every nightly task for this host
 quest run --only test                     # one task, whatever its tier
 quest run --no-cache                      # run every task, taking no cached pass
+quest run --no-remote-cache               # use only this user's disk cache
+quest run --no-local-cache                # use only remote cache reads
 quest run --tier gate --query --os linux --os macos   # a runner's matrix
 ```
 
@@ -1818,8 +1820,9 @@ keyed task gets:
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
 
-Every other task keeps the caller's environment. `--no-cache` runs every task
-and records nothing.
+`QUEST_TASK_CACHE_TOKEN` stays in `quest run`. Actions OIDC request variables
+are removed from tasks covered by a cache key. Other tasks keep the caller's
+OIDC variables for their own authentication.
 
 The digest a pass is recorded under covers:
 
@@ -1877,8 +1880,17 @@ Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
 most 256 MiB, least recently used first out. A cached pass is trusted as if
 the task ran, so the cache is trusted only as far as the user account that
 holds it, and `quest run` refuses a directory another user owns or can write.
-A host's merge queue keeps its passes under its runner's own user, and runs
-`--no-cache` when that user also runs code no one reviewed.
+A disk miss looks for the same digest in Kixel Quest by GitHub repository,
+OS and CPU. Public repositories allow anonymous reads. Private repositories
+can use a read-only org bearer in `QUEST_TASK_CACHE_TOKEN`. A remote hit
+replays its reports and warms the disk cache.
+
+Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
+`release` publish valid new passes for their checked-out commit when the
+caller grants `id-token: write`. An active remote request that fails stops
+the run. Use `--no-remote-cache` offline to keep disk caching, or
+`--no-cache` to bypass both caches. Use `--no-local-cache` for remote reads
+only on a runner account that also runs unreviewed code.
 
 ### Publish to the Nix cache
 
@@ -1944,8 +1956,12 @@ a release tag's commit, never a branch:
 jobs:
   platform:
     uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+      # id-token: write # enable only in a job for protected pushes and schedules
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+      no-cache: false # opt in on macOS when the repository uses the Kixel Quest task cache
 ```
 
 This repository's nightly `windows.yml` calls `platform.yml` for its own

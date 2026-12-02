@@ -11,8 +11,12 @@ name: Platform
 #   jobs:
 #     platform:
 #       uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+#       permissions:
+#         contents: read
+#         # id-token: write # enable only in a job for protected pushes and schedules
 #       with:
 #         tier: nightly
+#         no-cache: false # opt in when this repository uses the Kixel Quest task cache
 #
 # A nightly runs every task (`--all`). A release gate, such as a `release`
 # branch's merge group, passes `base: ${{ github.event.merge_group.base_sha }}`
@@ -25,6 +29,10 @@ on:
         description: The quest.toml tier to run, nightly or release-gate.
         required: true
         type: string
+      no-cache:
+        description: Bypass the task-result caches. Set false to opt in on macOS for a repository using the Kixel Quest task cache.
+        default: true
+        type: boolean
       os:
         description: A JSON list of the operating systems to run, macos and windows.
         default: '["macos", "windows"]'
@@ -70,8 +78,8 @@ on:
       MBX_SECRET_ACCESS_KEY:
         required: false
 
-permissions:
-  contents: read
+# Inherit the caller's permissions so protected push/schedule callers can grant id-token: write.
+# Set permissions on the calling job to keep its GITHUB_TOKEN at contents: read.
 
 jobs:
   platform:
@@ -146,7 +154,6 @@ jobs:
           # GITHUB_PATH takes a Windows path there, not Git Bash's.
           if [ "$RUNNER_OS" = Windows ]; then dist=$(cygpath -w "$dist"); fi
           echo "$dist" >> "$GITHUB_PATH"
-      # A hosted runner never sees a pass again, so recording one only costs the digests.
       - name: Run the tasks
         id: run
         working-directory: repo
@@ -154,8 +161,15 @@ jobs:
           OS: ${{ matrix.os }}
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
+          NO_CACHE: ${{ inputs.no-cache }}
+          CACHE_WRITE: >-
+            ${{ !inputs.no-cache && matrix.os == 'macos' && github.ref_protected &&
+                (github.event_name == 'push' || github.event_name == 'schedule') &&
+                (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/release') }}
         run: |
-          args=(--tier "$TIER" --os "$OS" --no-cache --report "$RUNNER_TEMP/quest-report")
+          args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
+          if [[ "$NO_CACHE" == true || "$OS" == windows ]]; then args+=(--no-cache); fi
+          if [[ "$CACHE_WRITE" != true ]]; then unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; fi
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest run "${args[@]}"
       # Kixel Quest reads each task's and crate's reports below the root. quest run

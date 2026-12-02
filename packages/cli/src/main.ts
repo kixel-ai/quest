@@ -356,7 +356,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"time; its reports copy to <dir>/<task>/<crate>/.\n\n" +
 				"A task with cache, by default a Nix task outside the nightly and release tiers that declares no " +
 				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
-				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
+				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
+				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
 				"user. The inputs are the derivation of the shell nix develop enters, which nix path-info --derivation gives, the run " +
 				"script, environment table, report paths, OS and CPU, the tasks it runs after, and the Git ids of " +
@@ -369,7 +370,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				".config/nextest.toml, files outside the member crates its paths select, and inputs. A cached task " +
 				"must not depend on QUEST_TIER or QUEST_BASE, which the digest leaves out so a pass holds across " +
 				"tiers and rebases. A cached pass writes the reports it recorded to the task's paths and under " +
-				"--report. --no-cache runs every task and records nothing. Each task's summary line reads cached " +
+				"--report. Protected GitHub Actions pushes and schedules on main, nightly, and release can publish " +
+				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token for private " +
+				"lookups; public lookups also work anonymously. --no-cache bypasses both caches. " +
+				"--no-remote-cache keeps disk caching. --no-local-cache uses the remote cache for reads only. " +
+				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
 				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
@@ -402,6 +407,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--query", "Print the picked tasks as JSON instead of running them")
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
+		.option("--no-remote-cache", "Use only this user's disk cache")
+		.option("--no-local-cache", "Use only remote cache reads")
 		.action(
 			(options: {
 				tier: TaskTier;
@@ -413,6 +420,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				query?: boolean;
 				report?: string;
 				cache: boolean;
+				localCache: boolean;
+				remoteCache: boolean;
 			}) => {
 				pending = runTasks(
 					{
@@ -426,6 +435,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						query: options.query ?? false,
 						report: options.report,
 						cache: options.cache,
+						localCache: options.localCache,
+						remoteCache: options.remoteCache,
 					},
 					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
 				).catch((error: unknown) => {

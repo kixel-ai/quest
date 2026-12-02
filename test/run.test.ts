@@ -18,9 +18,9 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 import { main } from "../packages/cli/src/main";
-import { REFERENCE_LINE, argvName } from "../packages/core/src/core";
+import { REFERENCE_LINE, type TaskResult, argvName, parseTaskLookup, parseTaskPass } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
-import { type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
+import { type RunIO, type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
 import { initRepository, tempDir } from "./fixture";
 
 // The stubs are shell scripts.
@@ -108,7 +108,7 @@ async function runIn(
 	dir: string,
 	options: Partial<RunOptions> = {},
 	env: NodeJS.ProcessEnv = {},
-	entry?: string[],
+	io: Pick<RunIO, "entry" | "fetch"> = {},
 ): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
 	const { bin, log } = stubs();
 	let stdout = "";
@@ -133,7 +133,7 @@ async function runIn(
 			stderr: (text) => void (stderr += text),
 			env: { PATH: `${bin}:${process.env.PATH}`, ...env },
 			now: () => 0,
-			entry,
+			...io,
 		},
 	);
 	const logged = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
@@ -1098,7 +1098,7 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo ran"\n`,
 	});
 	const { state, entry, env } = optedIn();
-	const first = await runIn(dir, { all: true, cache: true }, env, entry);
+	const first = await runIn(dir, { all: true, cache: true }, env, { entry });
 	expect(first.code, first.stderr).toBe(0);
 	expect(cachedPasses(env)).toEqual([
 		expect.objectContaining({
@@ -1106,7 +1106,7 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 			resources: { provenance: "local", cpuMs: 1500, peakMemBytes: 4096, ioReadBytes: 10, ioWriteBytes: 20 },
 		}),
 	]);
-	const second = await runIn(dir, { all: true, cache: true }, env, entry);
+	const second = await runIn(dir, { all: true, cache: true }, env, { entry });
 	expect(second.stderr).toContain("quest: cached (hit) test\n");
 	const [ran, hit] = savingsLog(state);
 	expect(ran).toMatchObject({
@@ -1141,7 +1141,7 @@ test.if(posix)(
 			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo ran"\n`,
 		});
 		const off = optedIn(false);
-		const first = await runIn(dir, { all: true, cache: true }, off.env, off.entry);
+		const first = await runIn(dir, { all: true, cache: true }, off.env, { entry: off.entry });
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.log.some((line) => line.includes("--log-format"))).toBe(false);
 		expect(cachedPasses(off.env)).toEqual([{ task: "test", crate: null, seconds: 0, reports: [] }]);
@@ -1152,7 +1152,7 @@ test.if(posix)(
 			dir,
 			{ all: true, cache: true },
 			{ ...on.env, XDG_CACHE_HOME: off.env.XDG_CACHE_HOME },
-			on.entry,
+			{ entry: on.entry },
 		);
 		expect(second.stderr).toContain("quest: cached (hit) test\n");
 		expect(savingsLog(on.state)).toMatchObject([
@@ -1179,9 +1179,9 @@ test.if(posix)("an opted-in run logs the tasks its diff skipped, even when none 
 		].join(""),
 	});
 	const { state, entry, env } = optedIn();
-	expect((await runIn(dir, {}, env, entry)).stderr).toContain("quest: no task to run\n");
+	expect((await runIn(dir, {}, env, { entry })).stderr).toContain("quest: no task to run\n");
 	write(dir, { "src/main.ts": "" });
-	expect((await runIn(dir, {}, env, entry)).stdout).toBe("app | app\n");
+	expect((await runIn(dir, {}, env, { entry })).stdout).toBe("app | app\n");
 	const [none, one] = savingsLog(state);
 	expect(none!.units).toEqual([
 		expect.objectContaining({ unit: "docs", outcome: "skipped-diff", savedSeconds: null }),
@@ -1193,7 +1193,7 @@ test.if(posix)("an opted-in run logs the tasks its diff skipped, even when none 
 		expect.objectContaining({ unit: "docs", outcome: "skipped-diff" }),
 	]);
 	// --only and --all pick no diff to skip by.
-	await runIn(dir, { all: true }, env, entry);
+	await runIn(dir, { all: true }, env, { entry });
 	expect(savingsLog(state)[2]!.units).toEqual([
 		expect.objectContaining({ unit: "docs", outcome: "ran" }),
 		expect.objectContaining({ unit: "app", outcome: "ran" }),
@@ -1243,7 +1243,7 @@ test.if(posix)(
 				.map((event) => `@nix ${JSON.stringify(event)}\n`)
 				.join(""),
 		);
-		const out = await runIn(dir, { all: true, cache: true }, env, entry);
+		const out = await runIn(dir, { all: true, cache: true }, env, { entry });
 		expect(out.code, out.stderr).toBe(0);
 		expect(
 			out.log.filter((line) => /^nix (path-info|develop) --log-format internal-json /.test(line)),
@@ -1286,7 +1286,7 @@ test.if(posix)("an opted-in task run through nix develop prints Nix's log as tex
 			.map((event) => `@nix ${JSON.stringify(event)}\n`)
 			.join(""),
 	);
-	const out = await runIn(dir, { all: true }, env, entry);
+	const out = await runIn(dir, { all: true }, env, { entry });
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.stderr).toContain(
 		"test | these 1 paths will be fetched (0.1 MiB download):\ntest |   /nix/store/a\ntest | ran\n",
@@ -1303,4 +1303,251 @@ test.if(posix)("an opted-in task run through nix develop prints Nix's log as tex
 		devShellEvalMs: null,
 		nix: { substituters: { "cache.nixos.org": { paths: 1, downloadBytes: 100 } }, builds: 0 },
 	});
+});
+
+const taskEndpoint = "https://kixel.quest/tasks";
+const taskStorage = "https://s3.us-east-005.backblazeb2.com/tasks-private";
+
+/** Both Worker protocols, with private reads and the legacy parser exercised at the request boundary. */
+function remoteFixture(legacy: boolean) {
+	const dir = repository({
+		"flake.nix": "{}",
+		".gitignore": "report.xml\n",
+		"quest.toml": `[tasks.test]
+tier = "pr"
+run = '''test -z "$QUEST_TASK_CACHE_TOKEN$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+echo "<testsuites/>" > report.xml
+echo ran'''
+junit = "report.xml"
+pass = ["QUEST_TASK_CACHE_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+`,
+	});
+	execFileSync("git", ["-C", dir, "remote", "add", "origin", "git@github.com:Kixel-AI/Fixture.git"]);
+	const sha = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+	const claims = {
+		repository: "Kixel-AI/Fixture",
+		repository_id: "42",
+		repository_visibility: "internal",
+		sha,
+		ref: "refs/heads/main",
+		event_name: "push",
+		ref_protected: "true",
+		exp: 600,
+	};
+	const jwt = () => `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
+	const producer = {
+		ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+		ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+	};
+	const reader = { QUEST_TASK_CACHE_TOKEN: "org-read-token" };
+	const passes = new Map<string, TaskResult>();
+	const calls: string[] = [];
+	let lookupStatus = 200;
+	let uploadStatus = 200;
+	const fetch = (async (input: string | URL, init: RequestInit) => {
+		const url = new URL(input);
+		const bearer = new Headers(init.headers).get("Authorization");
+		expect(init.redirect).toBe("error");
+		if (url.origin === "https://oidc.example") {
+			expect(bearer).toBe("Bearer request-token");
+			expect(url.searchParams.get("audience")).toBe("kixel.quest");
+			return Response.json({ value: jwt() });
+		}
+		if (url.href.startsWith(taskStorage)) {
+			calls.push("download");
+			expect(bearer).toBeNull();
+			const pass = passes.get(
+				url.pathname
+					.split("/")
+					.at(-1)!
+					.replace(/\.json$/, ""),
+			);
+			return pass === undefined ? new Response(null, { status: 404 }) : Response.json(pass);
+		}
+		const authorized = bearer === `Bearer ${jwt()}`;
+		const body = JSON.parse(String(init.body));
+		expect(body.repository).toBe("kixel-ai/fixture");
+		if (url.href === `${taskEndpoint}/lookup`) {
+			calls.push("lookup");
+			if (lookupStatus !== 200) return Response.json({ error: "offline" }, { status: lookupStatus });
+			const { visibility, ...common } = body;
+			if (bearer === null) {
+				expect(visibility).toBeUndefined();
+				return Response.json({ results: parseTaskLookup(common).units.map(() => null) });
+			}
+			if (!legacy) expect(visibility).toBe("private");
+			if (!authorized) expect(bearer).toBe("Bearer org-read-token");
+			if (legacy && visibility !== undefined) return new Response(null, { status: 400 });
+			return Response.json({
+				results: parseTaskLookup(common).units.map(({ digest }) => {
+					const pass = passes.get(digest);
+					const prefix = legacy ? "42" : "kixel-ai/fixture";
+					return pass === undefined
+						? null
+						: {
+								seconds: pass.seconds,
+								url: `${taskStorage}/${prefix}/${body.os}/${body.arch}/test/-/${digest}.json`,
+							};
+				}),
+			});
+		}
+		expect(url.href).toBe(`${taskEndpoint}/upload`);
+		calls.push("upload");
+		expect(authorized && claims.ref_protected === "true").toBe(true);
+		if (uploadStatus !== 200) return new Response(null, { status: uploadStatus });
+		expect(body.visibility).toBe("private");
+		expect(body.repositoryId).toBe(legacy ? 42 : undefined);
+		passes.set(body.digest, parseTaskPass(body.result, { task: "test", crate: null, digest: body.digest }));
+		return Response.json({ stored: true });
+	}) as typeof globalThis.fetch;
+	return {
+		dir,
+		producer,
+		reader,
+		passes,
+		calls,
+		fetch,
+		claims,
+		failLookup: () => {
+			lookupStatus = 503;
+		},
+		failUpload: () => {
+			uploadStatus = 503;
+		},
+	};
+}
+
+test.if(posix)("a protected remote pass supplies reports to another host and records its provenance", async () => {
+	const { dir, producer, reader, calls, fetch, passes } = remoteFixture(false);
+	const first = optedIn();
+	const second = optedIn();
+	const options = { all: true, cache: true };
+	const written = await runIn(dir, options, { ...first.env, ...producer }, { entry: first.entry, fetch });
+	expect(written.code, written.stderr).toBe(0);
+	expect(calls).toEqual(["lookup", "upload"]);
+	expect([...passes.values()][0]?.resources?.provenance).toBe("local");
+
+	// A remote-only reader must ignore the producer's pre-existing disk hit.
+	const report = join(tempDir(), "report");
+	const remoteOnly = await runIn(
+		dir,
+		{ ...options, localCache: false, report },
+		{ ...first.env, ...reader },
+		{ entry: first.entry, fetch },
+	);
+	expect(remoteOnly.stderr).toContain("cached (hit)");
+	expect(calls.slice(-2)).toEqual(["lookup", "download"]);
+	expect(readFileSync(join(report, "test/junit.xml"), "utf8")).toBe("<testsuites/>\n");
+	expect(savingsLog(first.state).at(-1)).toMatchObject({
+		units: [{ outcome: "hit-remote", baselineProvenance: "remote", remoteLatencyMs: 0 }],
+	});
+	expect(cachedPasses(first.env)[0]).toMatchObject({ resources: { provenance: "local" } });
+
+	const anonymous = await runIn(dir, options, { XDG_CACHE_HOME: tempDir() }, { fetch });
+	expect(anonymous.stdout).toContain("ran");
+	expect(calls.at(-1)).toBe("lookup"); // Public lookup never downloads a private pass.
+
+	const other = { ...second.env, ...reader };
+	expect((await runIn(dir, options, other, { fetch })).stderr).toContain("cached (hit)");
+	expect(cachedPasses(other)[0]).toMatchObject({ resources: { provenance: "remote" } });
+	const count = calls.length;
+	expect((await runIn(dir, { ...options, remoteCache: false }, other, { fetch })).stderr).toContain("cached (hit)");
+	expect(calls).toHaveLength(count);
+});
+
+test.if(posix)("the deployed legacy Worker takes the old upload shape without resources", async () => {
+	const { dir, producer, calls, fetch, passes } = remoteFixture(true);
+	const { env, entry } = optedIn();
+	const out = await runIn(dir, { all: true, cache: true }, { ...env, ...producer }, { fetch, entry });
+	expect(out.code, out.stderr).toBe(0);
+	expect(calls).toEqual(["lookup", "lookup", "upload"]);
+	expect([...passes.values()][0]?.resources).toBeUndefined();
+});
+
+test.if(posix)("corrupt remote passes rerun and an authenticated request failure fails the run", async () => {
+	const { dir, producer, reader, calls, fetch, passes, failLookup, failUpload } = remoteFixture(false);
+	const options = { all: true, cache: true };
+	const host = () => ({ XDG_CACHE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir() });
+	const runOnHost = (env: NodeJS.ProcessEnv) => runIn(dir, options, { ...host(), ...env }, { fetch });
+	expect((await runOnHost(producer)).code).toBe(0);
+	for (const pass of passes.values()) pass.reports = [];
+	expect((await runOnHost(reader)).stdout).toContain("ran");
+	expect(calls).toEqual(["lookup", "upload", "lookup", "download"]);
+
+	failUpload();
+	const failed = { ...host(), ...producer };
+	await expect(runIn(dir, options, failed, { fetch })).rejects.toThrow("upload failed (HTTP 503)");
+	expect(cachedPasses(failed)).toEqual([]);
+	failLookup();
+	await expect(runOnHost(reader)).rejects.toThrow("lookup failed (HTTP 503)");
+});
+
+test.if(posix)("an untrusted private job runs without publishing or using local disk in remote-only mode", async () => {
+	const { dir, producer, reader, claims, calls, fetch } = remoteFixture(false);
+	claims.ref_protected = "false";
+	const env = { XDG_CACHE_HOME: join(tempDir(), "unused"), XDG_CONFIG_HOME: tempDir(), ...producer, ...reader };
+	const out = await runIn(dir, { all: true, cache: true, localCache: false }, env, { fetch });
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stdout).toContain("ran");
+	expect(calls).toEqual(["lookup"]);
+	expect(existsSync(env.XDG_CACHE_HOME)).toBe(false);
+	const unconfigured = await runIn(dir, { all: true, cache: true, localCache: false }, { ...producer }, { fetch });
+	expect(unconfigured.stdout).toContain("ran");
+	expect(calls).toEqual(["lookup"]);
+});
+
+test.if(posix)("uncached tasks keep caller OIDC without seeing the task cache token", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.keyed]
+tier = "pr"
+run = 'echo keyed'
+${task("publish", 'test "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" = request-token; test -z "$QUEST_TASK_CACHE_TOKEN"')}`,
+	});
+	execFileSync("git", ["-C", dir, "remote", "add", "origin", "git@github.com:Kixel-AI/Fixture.git"]);
+	const { producer, reader, fetch } = remoteFixture(false);
+	for (const cache of [{ cache: true }, { cache: true, remoteCache: false }, { cache: false }]) {
+		const out = await runIn(
+			dir,
+			{ all: true, ...cache },
+			{ ...producer, ...reader, XDG_CACHE_HOME: tempDir() },
+			{ fetch },
+		);
+		expect(out.code, out.stderr).toBe(0);
+	}
+});
+
+test.if(posix)("empty credential variables leave anonymous reads enabled", async () => {
+	const { dir, fetch, calls } = remoteFixture(false);
+	const out = await runIn(
+		dir,
+		{ all: true, cache: true },
+		{
+			XDG_CACHE_HOME: tempDir(),
+			ACTIONS_ID_TOKEN_REQUEST_URL: "",
+			ACTIONS_ID_TOKEN_REQUEST_TOKEN: "",
+			QUEST_TASK_CACHE_TOKEN: "",
+		},
+		{ fetch },
+	);
+	expect(out.code, out.stderr).toBe(0);
+	expect(calls).toEqual(["lookup"]);
+});
+
+test.if(posix)("a failed cache download gives an opt-out without printing its signed URL", async () => {
+	const { dir, producer, reader, fetch } = remoteFixture(false);
+	const options = { all: true, cache: true };
+	await runIn(dir, options, { ...producer, XDG_CACHE_HOME: tempDir() }, { fetch });
+	const broken = (async (input: string | URL, init: RequestInit) => {
+		if (String(input).startsWith(taskStorage)) throw new Error(`${input}?signature=secret timed out`);
+		return fetch(input, init);
+	}) as typeof globalThis.fetch;
+	const error = await runIn(dir, options, { ...reader, XDG_CACHE_HOME: tempDir() }, { fetch: broken }).catch(
+		(error: Error) => error,
+	);
+	expect(error).toBeInstanceOf(Error);
+	const message = String(error);
+	expect(message).toContain("download");
+	expect(message).toContain("--no-remote-cache");
+	expect(message).not.toContain("signature=secret");
 });
