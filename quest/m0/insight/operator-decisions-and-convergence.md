@@ -15,6 +15,7 @@ Non-goals: web inbox prompt/merge-card taps (cut in the [visibility epic](/quest
 Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): dropped the retired Cloudflare web-inbox prompt/tap persistence and R2 replay steps; implement directly as ClickHouse views (`v_model_cells`, `v_reviewer_roi`, `v_decision_convergence`) and thin UI tables on `/routing`.
 
 - Compute per-seat/per-model reviewer ROI (including shadow seat vs primary seat unique catches and 0–3 wrong-approach catches), risk-classifier override rates, and closed-unmerged PR wasted spend in ClickHouse SQL views over `review_runs`, `review_rounds`, `review_findings`, `decisions`, `sessions`, and `breakages`.
+- Join `finding_outcomes` by the posted finding's key. Exclude `superseded` rows from reviewer precision and ROI numerators and denominators. Report missing outcomes separately as unobserved and require an explicit `fixed` outcome to count a fix.
 - Surface distilled top-line numbers and compact comparison tables on `/routing`, keeping raw per-PR and per-decision rows accessible via paginated drill-downs and `quest query`.
 
 Tests: seeded ClickHouse fixtures verify counterfactual auto-merge simulation, reviewer ROI unique-catch counts (including shadow seats and escaped breakages), and closed-unmerged PR wasted spend.

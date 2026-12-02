@@ -19,8 +19,8 @@ export type Severity = (typeof SEVERITIES)[number];
 export const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
-/** How a posted finding settled: the head fixed it, the author refuted it, or it was left to later work. */
-export const SETTLED = ["fixed", "refuted", "deferred"] as const;
+/** How a posted finding settled, including when a later round or a new session replaced it. */
+export const SETTLED = ["fixed", "refuted", "deferred", "superseded"] as const;
 export type Settled = (typeof SETTLED)[number];
 
 /** One finding a round raised, its lines null where none fits. */

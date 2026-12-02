@@ -831,10 +831,15 @@ export const shownRounds = (alias: string) => `(SELECT json_group_array(json_obj
 /** How many of a round's findings settled each way. */
 export function tallied(
 	round: Pick<ShownRound, "findings">,
-): Record<"fixed" | "refuted" | "deferred" | "open", number> {
+): Record<"fixed" | "refuted" | "deferred" | "superseded" | "open", number> {
 	const count = (outcome: string) => round.findings.filter((f) => f.outcome === outcome).length;
-	const [fixed, refuted, deferred] = [count("fixed"), count("refuted"), count("deferred")];
-	return { fixed, refuted, deferred, open: round.findings.length - fixed - refuted - deferred };
+	return {
+		fixed: count("fixed"),
+		refuted: count("refuted"),
+		deferred: count("deferred"),
+		superseded: count("superseded"),
+		open: count("uncertain"),
+	};
 }
 
 /** The names a PR body's review record gives each reviewer's CLI, as `quest review` writes them. */
@@ -901,7 +906,7 @@ export function withPosted(reviews: LocalReview[], posted: ShownRound[]): LocalR
 			seat,
 			shadow,
 			rounds: (was?.rounds ?? 0) + 1,
-			findings: (was?.findings ?? 0) + r.findings.length,
+			findings: (was?.findings ?? 0) + r.findings.length - t.superseded,
 			fixed: (was?.fixed ?? 0) + t.fixed,
 			refuted: (was?.refuted ?? 0) + t.refuted,
 			score: scores ? r.score : (was?.score ?? null),

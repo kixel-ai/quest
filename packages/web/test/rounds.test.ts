@@ -200,7 +200,7 @@ test("metrics count a seat only posted rounds name, beside the body record's own
 	});
 	const recorded = { seat: "Codex, gpt-6.1-sol, high effort", shadow: false, findings: 2, fixed: 2, refuted: 0 };
 	const posted = [
-		shown({ findings: [finding("fixed"), finding("refuted")] }),
+		shown({ findings: [finding("fixed"), finding("refuted"), finding("superseded")] }),
 		shown({ round: 2, score: 9, rationale: "Lands.", findings: [finding("uncertain")] }),
 		// Named by the record already, so counted once, there.
 		shown({ harness: "codex", model: "gpt-6.1-sol" }),

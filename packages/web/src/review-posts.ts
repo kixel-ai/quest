@@ -1,4 +1,4 @@
-import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
+import { type FindingOutcome, parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { ACCESS_AGE, ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
 import type { Api } from "./github";
@@ -12,7 +12,7 @@ import type { Query } from "./store";
 import type { ReviewMembership } from "./tokens";
 
 // `POST /reviews`: what `quest review` posts of each run and each finding's outcome, appended to the `posts` stream
-// as sent once it is accepted; `rounds` derives its rows.
+// once it is accepted; `rounds` derives its rows.
 
 /** What became of a review post. */
 export type Outcome =
@@ -31,9 +31,11 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const held = await bearer(env, authorization, now, membership);
 	if (held === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	const sender = held.githubId;
+	let payload: unknown;
 	let upload: ReviewUpload;
 	try {
-		upload = parseReviews(JSON.parse(body));
+		payload = JSON.parse(body);
+		upload = parseReviews(payload);
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
@@ -91,9 +93,10 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	};
 	const entry: raw.Entry = { kind: KIND, at: now, context, body };
 	const named = [...new Set(ids.values())];
+	const queries = asked(sender, upload, ids);
 	let appended: string | null = null;
 	while (appended === null) {
-		const checked = await check(env, entry, named, asked(sender, upload, ids));
+		const checked = await check(env, entry, named, queries);
 		if (checked === null) continue;
 		if (writers.length > 0 && checked.reviewVerification !== true)
 			return {
@@ -103,9 +106,15 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			};
 		if (checked.refusal !== null)
 			return { status: 400, error: `The database would refuse its rows: ${checked.refusal}` };
-		const conflict = conflicts(upload, ids, checked.results as unknown as Found[][]);
+		const [theirs, mine, replaced = []] = checked.results as unknown as [Found[], StoredFinding[], FindingKey[]?];
+		const conflict = conflicts(upload, ids, theirs, mine);
 		if (conflict !== "") return { status: 409, error: conflict };
-		appended = await raw.append(env, POSTS, entry, checked.key);
+		const outcomes = reconciled(upload, ids, mine, replaced);
+		const stored =
+			outcomes === upload.outcomes
+				? entry
+				: { ...entry, body: JSON.stringify({ ...(payload as ReviewUpload), outcomes }) };
+		appended = await raw.append(env, POSTS, stored, checked.key);
 	}
 	await derived(env, named);
 	// A writer's run may change a PR's review, which its repository reads again soon, as when a webhook names it. The mark
@@ -230,16 +239,23 @@ interface Found {
 	id: string;
 }
 
+type StoredFinding = Found & { outcome: string };
+type FindingKey = Omit<FindingOutcome, "outcome" | "reason">;
+
+const foundKey = (f: Found) => `${f.repository_id}\0${f.number}\0${f.id}`;
+const outcomeKey = (o: FindingKey, ids: Map<string, number>) =>
+	`${ids.get(o.repository)}\0${o.number}\0${findingId(roundId(o.harness, o.session, o.round), o.finding)}`;
+
 /**
  * The queries each repository the upload names answers before it is appended: the rounds it sends that another
- * person posted, and the findings its outcomes settle that the sender posted.
+ * person posted, the findings its outcomes settle, and any open findings in the sender's session it replaces.
  */
 function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): Query[] {
 	const rounds = upload.runs.flatMap((run) =>
 		run.rounds.map((r) => [ids.get(run.repository), run.number, roundId(r.harness, r.session, r.round)]),
 	);
 	const settled = upload.outcomes.map((o) => [ids.get(o.repository), o.number, findingId(outcomeRound(o), o.finding)]);
-	return [
+	const queries = [
 		{
 			sql: `SELECT o.repository_id, o.number, o.id FROM review_rounds o
 				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
@@ -249,7 +265,7 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
 			params: [JSON.stringify(rounds), sender],
 		},
 		{
-			sql: `SELECT f.repository_id, f.number, f.id FROM review_findings f
+			sql: `SELECT f.repository_id, f.number, f.id, f.outcome FROM review_findings f
 				JOIN review_rounds o ON o.repository_id = f.repository_id AND o.number = f.number AND o.id = f.round_id
 				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
 				JOIN json_each(?1) j ON f.repository_id = j.value ->> '$[0]' AND f.number = j.value ->> '$[1]'
@@ -258,6 +274,47 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
 			params: [JSON.stringify(settled), sender],
 		},
 	];
+	// An ordinary review posts one run with one round per seat. A backfill can post multiple, and an acceptance runs
+	// no reviewer. Neither starts a new session.
+	const [run] = upload.runs;
+	if (
+		upload.runs.length === 1 &&
+		run !== undefined &&
+		run.outcome !== "findings accepted" &&
+		run.rounds.length > 0 &&
+		new Set(run.rounds.map((round) => round.seat)).size === run.rounds.length
+	) {
+		const repositoryId = ids.get(run.repository);
+		if (repositoryId === undefined) throw new Error(`the review's repository ${run.repository} was not resolved`);
+		queries.push({
+			sql: `WITH replaced AS (
+				SELECT o.id, o.harness, o.session, o.round,
+					row_number() OVER (PARTITION BY o.seat ORDER BY o.at DESC, o.round DESC, o.id DESC) AS newest
+				FROM review_rounds o
+				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
+				JOIN json_each(?1) j ON o.seat = j.value ->> '$[0]'
+				WHERE o.repository_id = ?2 AND o.number = ?3 AND o.origin = '${POST}' AND d.sender = ?4
+				AND NOT EXISTS (
+					SELECT 1 FROM review_rounds seen
+					JOIN review_records r ON r.repository_id = seen.repository_id AND r.number = seen.number AND r.id = seen.record
+					WHERE seen.repository_id = ?2 AND seen.number = ?3 AND seen.origin = '${POST}' AND r.sender = ?4
+					AND seen.seat = o.seat AND seen.harness = j.value ->> '$[1]' AND seen.session = j.value ->> '$[2]'
+				)
+			)
+			SELECT ?5 AS repository, f.number, o.harness, o.session, o.round,
+				CAST(substr(f.id, length(o.id) + 2) AS INTEGER) AS finding
+			FROM replaced o JOIN review_findings f ON f.repository_id = ?2 AND f.number = ?3 AND f.round_id = o.id
+			WHERE o.newest = 1 AND f.origin = '${POST}' AND f.outcome = 'uncertain' AND f.severity != 'low'`,
+			params: [
+				JSON.stringify(run.rounds.map((round) => [round.seat, round.harness, round.session])),
+				repositoryId,
+				run.number,
+				sender,
+				run.repository,
+			],
+		});
+	}
+	return queries;
 }
 
 /**
@@ -265,11 +322,10 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
  * person posted, or an outcome for a finding that is neither the sender's stored one nor one the upload raises; `""`
  * for none.
  */
-function conflicts(upload: ReviewUpload, ids: Map<string, number>, found: Found[][]): string {
-	const [theirs = [], mine = []] = found;
+function conflicts(upload: ReviewUpload, ids: Map<string, number>, theirs: Found[], mine: StoredFinding[]): string {
 	if (theirs.length > 0)
 		return `Posted by another person, so only they may replace it: ${theirs.map((r) => `#${r.number} ${r.id}`).join(", ")}.`;
-	const known = new Set(mine.map((f) => `${f.repository_id}\0${f.number}\0${f.id}`));
+	const known = new Set(mine.map(foundKey));
 	// A finding this upload raises is the sender's too, since a round another person posted was refused above, so an
 	// outcome may settle it in the same post, as arbitration refuting a passed run's finding does.
 	for (const run of upload.runs)
@@ -278,10 +334,29 @@ function conflicts(upload: ReviewUpload, ids: Map<string, number>, found: Found[
 				known.add(
 					`${ids.get(run.repository)}\0${run.number}\0${findingId(roundId(r.harness, r.session, r.round), n + 1)}`,
 				);
-	const unknown = upload.outcomes.filter(
-		(o) => !known.has(`${ids.get(o.repository)}\0${o.number}\0${findingId(outcomeRound(o), o.finding)}`),
-	);
+	const unknown = upload.outcomes.filter((o) => !known.has(outcomeKey(o, ids)));
 	if (unknown.length > 0)
 		return `Settles a finding the sender never posted: ${unknown.map((o) => `#${o.number} ${findingId(outcomeRound(o), o.finding)}`).join(", ")}.`;
 	return "";
+}
+
+/** Keeps explicit outcomes and settles what a new session replaces, against the same log position as the append. */
+function reconciled(
+	upload: ReviewUpload,
+	ids: Map<string, number>,
+	mine: StoredFinding[],
+	replaced: FindingKey[],
+): FindingOutcome[] {
+	const settled = new Set(mine.filter((f) => f.outcome !== "uncertain").map(foundKey));
+	const explicit = new Set(upload.outcomes.map((o) => outcomeKey(o, ids)));
+	const outcomes = upload.outcomes.filter((o) => o.outcome !== "superseded" || !settled.has(outcomeKey(o, ids)));
+	for (const finding of replaced) {
+		const key = outcomeKey(finding, ids);
+		if (explicit.has(key)) continue;
+		explicit.add(key);
+		outcomes.push({ ...finding, outcome: "superseded", reason: "A new review session replaced this seat's round." });
+	}
+	return outcomes.length === upload.outcomes.length && outcomes.every((o, i) => o === upload.outcomes[i])
+		? upload.outcomes
+		: outcomes;
 }

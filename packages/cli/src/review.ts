@@ -771,8 +771,8 @@ export interface Reviewed {
 	body?: string;
 	/**
 	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
-	 * posted on, fixed or refuted by a round; the maintainer's accepted ones, deferred on `at`, which the acceptance posts
-	 * its rounds to; and those a failed post left for a later one.
+	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
+	 * acceptance posts its rounds to; and those a failed post left for a later one.
 	 */
 	outcomes: (at: PostedOn) => FindingOutcome[];
 	/**
@@ -4449,29 +4449,22 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 }
 
 /**
- * The outcomes of the findings `round` settled in its seat's saved session, which raised them, for the PR that
- * session's round was posted on, unless it never reached Kixel Quest: each fixed or refuted one, numbered within its
- * round from 1. A repeated round settles nothing new; the branch keeps what its first run's failed post carried.
+ * The outcomes of the previous round's posted findings, numbered within that round from 1. A carried finding's new
+ * copy gets its own outcome later. A repeated round settles nothing new.
  */
 function settledOutcomes(seat: Seat, round: Round): FindingOutcome[] {
-	const raised = seat.session;
-	const at = raised?.posted;
-	if (round.unchanged || at === undefined) return [];
-	return (round.earlier?.findings ?? []).flatMap(({ number, disposition, reason }) =>
-		disposition === "open"
-			? []
-			: [
-					{
-						...at,
-						harness: raised!.last.reviewer,
-						session: raised!.last.session,
-						round: raised!.last.round,
-						finding: number - seat.first + 1,
-						outcome: disposition,
-						reason,
-					},
-				],
-	);
+	const { session } = seat;
+	if (round.unchanged || session?.posted === undefined) return [];
+	const { posted, last } = session;
+	return (round.earlier?.findings ?? []).map(({ number, disposition, reason }) => ({
+		...posted,
+		harness: last.reviewer,
+		session: last.session,
+		round: last.round,
+		finding: number - seat.first + 1,
+		outcome: disposition === "open" ? "superseded" : disposition,
+		reason,
+	}));
 }
 
 /** Whether `past` is finding `a` settled before: the same title at the same file. */

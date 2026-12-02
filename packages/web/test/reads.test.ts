@@ -1195,6 +1195,55 @@ test("a reviews read pages a window's posted runs and settled outcomes by PR, le
 	expect((await read([7], null)).value).toEqual({ pulls: [], next: null });
 });
 
+test("a carried copy and its fix both read as settled beside a truly open finding", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const finding = { path: "a", start: 1, end: 1, severity: "high", title: "Off by one" };
+	const first = reviewRun(1, [finding]);
+	const second = {
+		...first,
+		rounds: [{ ...first.rounds[0], round: 2, findings: [finding, { ...finding, title: "New" }] }],
+	};
+	const third = {
+		...first,
+		rounds: [{ ...first.rounds[0], round: 3, findings: [{ ...finding, title: "Still open" }] }],
+	};
+	const key = { repository: first.repository, number: 1, harness: "codex", session: "s1", finding: 1 };
+	const carried = { ...key, round: 1, outcome: "superseded", reason: "Carried to round 2." };
+	const fixed = { ...key, round: 2, outcome: "fixed", reason: "Fixed in round 3." };
+	const stillOpen = { ...carried, round: 2, finding: 2, reason: "Carried to round 3." };
+	await postReviews(token, [first]);
+	await postReviews(token, [second], [carried]);
+	await postReviews(token, [third], [fixed, stillOpen]);
+	const { value } = await answer(token, "reviews", { repository: WINDOW, numbers: [1], cursor: null });
+	expect(value.pulls).toEqual([{ number: 1, runs: [first, second, third], outcomes: [carried, fixed, stillOpen] }]);
+});
+
+test("a fresh review session replaces its sender's open findings on that PR and seat", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const otherHost = await issue(ALICE, "other-host", NOW);
+	const bob = await issue(BOB, "other-reviewer", NOW);
+	const finding = { path: "a", start: 1, end: 1, severity: "medium", title: "Off by one" };
+	const first = reviewRun(1, [finding, { ...finding, title: "Already fixed" }]);
+	const pick = first.rounds[0];
+	const second = { ...pick, session: "second", seat: "second", findings: [finding] };
+	const bobPick = { ...pick, session: "bob", findings: [finding] };
+	const key = { repository: first.repository, number: 1, harness: pick.harness, session: pick.session, round: 1 };
+	const fixed = { ...key, finding: 2, outcome: "fixed", reason: "Fixed before the reset." };
+	await postReviews(token, [{ ...first, rounds: [pick, second] }, reviewRun(2, [finding])]);
+	await postReviews(token, [], [fixed]);
+	await postReviews(bob, [{ ...first, rounds: [bobPick] }]);
+	const fresh = { ...first, rounds: [{ ...pick, session: "fresh", findings: [finding] }] };
+	await postReviews(otherHost, [fresh]);
+	await postReviews(otherHost, [fresh]);
+	// A stale carry-forward response cannot erase a known fix.
+	await postReviews(token, [], [{ ...fixed, outcome: "superseded", reason: "An older checkout carried it." }]);
+	const { value } = await answer(token, "reviews", { repository: WINDOW, numbers: [1, 2], cursor: null });
+	expect(value.pulls.map(({ outcomes }) => outcomes)).toEqual([
+		[{ ...key, finding: 1, outcome: "superseded", reason: "A new review session replaced this seat's round." }, fixed],
+		[],
+	]);
+});
+
 test("a reviews read is refused when malformed, unauthenticated, or of a repository its person cannot read", async () => {
 	const token = await issue(ALICE, "fedora", NOW);
 	const ok = { repository: WINDOW, numbers: [1], cursor: null };

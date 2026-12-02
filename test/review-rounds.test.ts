@@ -39,6 +39,57 @@ afterEach(() => {
 	unstubAllEnvs();
 });
 
+fakes("a finding carried forward then fixed has an outcome on both posted rounds and counts once", async () => {
+	const { repo } = setup();
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	try {
+		const first = await quest("--root", repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		stubEnv("FAKE_DISPOSITION", "open");
+		const second = await quest("--root", repo, "review", "--responses", responses);
+		expect(second.code, second.stderr).toBe(0);
+		expect(posts[1]?.outcomes).toMatchObject([{ round: 1, finding: 1, outcome: "superseded" }]);
+		stubEnv("FAKE_DISPOSITION", "fixed");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const third = await quest("--root", repo, "review", "--responses", responses, "--json");
+		expect(third.code, third.stderr).toBe(0);
+		expect(posts[2]?.outcomes).toMatchObject([{ round: 2, finding: 1, outcome: "fixed" }]);
+		expect(JSON.parse(third.stdout).tallies).toMatchObject([
+			{ findings: { high: 1, medium: 0, low: 0 }, fixed: 1 },
+		]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("--new posts a replacement session in the same seat and drops its old open tally", async () => {
+	const { repo } = setup();
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	try {
+		const first = await quest("--root", repo, "review", "--harness", "codex");
+		expect(first.code, first.stderr).toBe(0);
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const fresh = await quest("--root", repo, "review", "--new", "--harness", "claude", "--json");
+		expect(fresh.code, fresh.stderr).toBe(0);
+		expect(posts.map(({ runs }) => runs)).toMatchObject([
+			[
+				{
+					number: 7,
+					rounds: [{ harness: "codex", seat: "pick", round: 1, findings: [{ title: FINDING.title }] }],
+				},
+			],
+			[{ number: 7, rounds: [{ harness: "claude", seat: "pick", round: 1, findings: [] }] }],
+		]);
+		expect(JSON.parse(fresh.stdout).tallies).toContainEqual(
+			expect.objectContaining({ reviewer: "codex", findings: { high: 0, medium: 0, low: 0 }, fixed: 0 }),
+		);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("a base that moved on keeps the session, which checks only what changed", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));

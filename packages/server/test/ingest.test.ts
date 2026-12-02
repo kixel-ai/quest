@@ -226,7 +226,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 				round: 2,
 				score: 6,
 				rationale: "one bug",
-				findings: [finding("a bug"), finding("another")],
+				findings: [finding("a bug"), finding("carried forward"), finding("still open")],
 				notes: [finding("a nit", "low")],
 			},
 		],
@@ -242,25 +242,34 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		outcome: "fixed",
 		reason: "fixed in the next head",
 	};
-	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome] })).toEqual({
-		rows: { review_runs: 1, review_rounds: 1, review_findings: 3, finding_outcomes: 1 },
+	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
+	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome, superseded] })).toEqual({
+		rows: { review_runs: 1, review_rounds: 1, review_findings: 4, finding_outcomes: 2 },
 	});
 	expect(await select("SELECT run, tier, classified, level, risk_file, host FROM review_runs FINAL")).toEqual([
 		{ run: "codex:r1:2", tier: "medium", classified: "low", level: "M", risk_file: "none", host: "laptop" },
 	]);
 	expect(await select("SELECT run, findings, notes, score FROM review_rounds FINAL")).toEqual([
-		{ run: "codex:r1:2", findings: 2, notes: 1, score: 6 },
+		{ run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
 	).toEqual([
 		{ note: false, finding: 1, title: "a bug", line_start: 3 },
-		{ note: false, finding: 2, title: "another", line_start: 3 },
+		{ note: false, finding: 2, title: "carried forward", line_start: 3 },
+		{ note: false, finding: 3, title: "still open", line_start: 3 },
 		{ note: true, finding: 1, title: "a nit", line_start: 3 },
 	]);
-	expect(await select("SELECT finding, outcome FROM finding_outcomes FINAL")).toEqual([
+	expect(await select("SELECT finding, outcome FROM finding_outcomes FINAL ORDER BY finding")).toEqual([
 		{ finding: 1, outcome: "fixed" },
+		{ finding: 2, outcome: "superseded" },
 	]);
+	expect(
+		await select(`SELECT countIf(o.outcome = 'fixed') AS fixed, countIf(o.outcome IN ('fixed', 'refuted')) AS judged,
+			countIf(o.outcome = '') AS open
+			FROM review_findings AS f FINAL LEFT JOIN finding_outcomes AS o FINAL
+			USING (repository, number, harness, session, round, finding) WHERE NOT f.note`),
+	).toEqual([{ fixed: 1, judged: 1, open: 1 }]);
 });
 
 test("decisions, quota, heartbeats, and queue events land", async () => {
