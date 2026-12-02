@@ -8,10 +8,10 @@ Take no decision, no `--accept`, and no merge pick of your own: queue each for t
 
 - **Allowed**: start ready quests, fix plain bugs, CI failures, and conflicts, push to open PRs, and run `/quest-review` on PRs without queued `## Waiting` items (`quest ready` drops them). Tell dispatched agents the user is away: they take no decision, `--accept`, or merge pick, and stop at `next decide`.
 - **Wait for the user** (record as PR `## Waiting` or report as blockers):
-  - Any decision (consequential or minor) or `--accept`; follow-up decisions stay in their quest for the pick round.
+  - Any decision (consequential or minor) or `--accept`.
   - Review `next decide` stops: return the PR to draft with the choice, `/quest-advice` among its options, in `## Waiting`.
-  - Any new merge pick: run `/quest-merge` only for picks the user already gave (including `soon` answers); `/quest-run`'s standing pick waits for their return. Never implement a follow-up in place of its quest.
-  - Deleting/deprioritizing quests, closing PRs, taking over stale claims/holds, `/quest-plan`, and human-only actions.
+  - Any new merge pick: run `/quest-merge` only for picks the user already gave (including `soon` answers); `/quest-run`'s standing pick waits for their return.
+  - Deleting/deprioritizing quests, closing PRs, taking over stale claims/holds, `/quest-plan`, `/quest-import` (list untriaged issues by link in the summary instead), and human-only actions.
 
 For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and queue anything unanswered.
 

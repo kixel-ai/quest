@@ -57,7 +57,7 @@ export function parseLine(
 }
 
 /** Claude Code's session logs by session ID, from each config directory Claude Code uses, once each. */
-function claudeLogs(deps: { env: NodeJS.ProcessEnv; home: string }): Map<string, string> {
+export function claudeLogs(deps: { env: NodeJS.ProcessEnv; home: string }): Map<string, string> {
 	const configured = deps.env.CLAUDE_CONFIG_DIR?.split(",")
 		.map((dir) => dir.trim())
 		.filter(Boolean);

@@ -9,4 +9,4 @@ Look for:
 - **Wall-clock tests**: sleeps or real-clock dependencies instead of mocked time.
 - **Drifted mirrors**: handwritten mocks, fixtures, or models that diverged from what they mirror.
 
-Add missing tests, fix wall-clock tests, and delete broken/redundant tests (noting what covers them) in this PR. Coverage needing new infrastructure is a follow-up. Record per-package coverage and measurement method as the next stub's baseline.
+Add missing tests, fix wall-clock tests, and delete broken/redundant tests (noting what covers them) in this PR. Coverage needing new infrastructure is a follow-up issue. Record per-package coverage and measurement method as the next stub's baseline.

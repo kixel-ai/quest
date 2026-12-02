@@ -104,7 +104,7 @@ a terminal, as an agent runs it, it only prints its report and exits 1 when it
 recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
-`quest usage` and the records sender also need `token-max` on the `PATH`;
+`quest usage`, `quest implementer`, and the records sender also need `token-max` on the `PATH`;
 `cargo install --locked token-max` installs it, globally, so ask first.
 
 ## Opt into worktree hooks

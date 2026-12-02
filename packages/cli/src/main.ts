@@ -151,6 +151,7 @@ import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } f
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
+import { implementerLine, sessionWriter } from "./implementer";
 import { TOKEN_MAX_MISSING, daysBefore, runTokenMax, usage, usageDependencies, usageLines } from "./usage";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { version } from "./version";
@@ -1774,6 +1775,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 			if (options.json) print(JSON.stringify(entries));
 			else for (const e of entries) print([e.harness, e.model, e.effort].join("\t"));
+		});
+
+	program
+		.command("implementer")
+		.summary("Print the running agent session's Implementer line, read from its transcript")
+		.description(
+			"Print the `Implementer: <harness>, <model>, <effort>` line for a PR's ## Models record, naming the " +
+				"running agent session's model and effort with the most spend so far, as token-max prices its transcript " +
+				"on this host. The session is the one CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names; when those and a " +
+				"Claude Code session's sub-agents, whose commands carry its ID, name several, it is the one whose " +
+				"transcript holds this command's shell call still waiting on its result. The effort comes from the " +
+				"transcript, not CLAUDE_EFFORT, which keeps the startup value after /effort. Fails outside an agent " +
+				"session, without token-max, when it cannot tell which session runs it, and when the session's spend " +
+				"records no model or effort; the agent then writes the line itself, with unknown for what the session " +
+				"does not report.",
+		)
+		.action(() => {
+			const writer = sessionWriter({
+				env: process.env,
+				home: homedir(),
+				sessions: (since) => runTokenMax(since, []),
+			});
+			print(implementerLine(writer));
 		});
 
 	program

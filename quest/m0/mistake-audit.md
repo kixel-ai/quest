@@ -5,14 +5,14 @@
 Every week, the mistakes agents keep making in moq-dev's quest
 repositories are grouped into classes, from the forge's records and the
 maintainer's typed messages, and each class that recurred gets a follow-up
-quest that fixes it at its source, for the maintainer's pick. Recurring;
-nothing ends it.
+GitHub issue, in the repository that owns its source, proposing the fix
+there for `/quest-import` triage. Recurring; nothing ends it.
 
 ## Plan
 
 Moved whole from kixel-ai/quest's `quest/m0/mistake-audit.md` on 2026-11-22 (maintainer, `/quest-plan` of the follow-ups of the earlier change): ✅ move the audit whole into kixel.quest, keeping its weekly date, then delete it there (rejected: deleting it in favor of the former bottleneck ranking's friction axis, which reads only session records and would drop escape classification, eval-set cases, and typed messages; dropping the follow-up). Server-coupled factory tooling lives here since 2026-11-21. Use the deterministic measurements in the factory page where they cover part of the audit. The auto-filer removal retired the friction ranking.
 
-A public audit PR and its quests may use public references and aggregates safe to publish. Keep private repository and organization names, PR numbers, paths, host identifiers, and typed messages in local evidence. Never quote a typed message or publish identifying details from a private deployment.
+A public audit PR and its issues may use public references and aggregates safe to publish. Keep private repository and organization names, PR numbers, paths, host identifiers, and typed messages in local evidence. Never quote a typed message or publish identifying details from a private deployment.
 
 Decided 2026-11-09 (user, /quest-plan, from a comparison with
 [pstack](https://github.com/cursor/plugins/tree/main/pstack)'s `/correct`
@@ -100,10 +100,9 @@ Agent's choices, for the implementer to revisit. Each run:
   culprit's diff, including one a reviewer might plausibly have caught, or
   as runtime: a nightly-only or platform lane, or a test the gate skipped.
   Tag races separately; a race is runtime only when the diff does not show
-  it. Each runtime class's follow-up belongs to the repository that
-  owns that gate, so it goes in the run PR's `## Follow-ups` for
-  `/quest-plan` there, as the guide's Creation section says (user,
-  2026-11-11, [routing evidence](https://github.com/kixel-ai/quest/blob/main/quest/m0/routing-evidence/README.md)).
+  it. Each runtime class's follow-up issue goes to the repository that
+  owns that gate (user, 2026-11-11, [routing evidence](https://github.com/kixel-ai/quest/blob/main/quest/m0/routing-evidence/README.md);
+  filed as issues since 2026-12-01, maintainer, `/quest-plan`).
 - Record an escape only as its fix's `## Caused by` line: add no eval
   case and keep no eval set or baseline (maintainer, 2026-11-23,
   [kixel-ai/quest#850](https://github.com/kixel-ai/quest/pull/850#issuecomment-7118749036),
@@ -115,10 +114,11 @@ Agent's choices, for the implementer to revisit. Each run:
 - Fix each class at the highest level that holds: a design change that
   removes the mistake, then a check whose message names the fix (a type,
   a lint, a hook, a command's refusal), then a test, and a prose rule
-  last, only for a judgment call. A check's quest cites public evidence or summarizes the anonymized example it would have caught.
-- Each fix is a follow-up quest in the run's PR, as the guide's Creation
-  section describes, for the repository that owns it. The audit itself
-  edits no `AGENTS.md`, `CONTRIBUTING.md`, or skill.
+  last, only for a judgment call. A check's issue cites public evidence or summarizes the anonymized example it would have caught.
+- File each fix as a follow-up issue on the repository that owns it
+  (searching its open issues first) and link it in the run PR's
+  `## Follow-ups`; the run adds no quests besides its own next run. The
+  audit itself edits no `AGENTS.md`, `CONTRIBUTING.md`, or skill.
 - Tally the decision prompts per skill: how often the answer was the
   agent's own recommendation. Propose a change only where that is nearly
   always. `quest messages --json` prints each answer as a `kind: "answer"`
