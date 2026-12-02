@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { isHoldLabel, type Signal, type Status } from "@kixel-ai/quest-core/core";
-import { GitHubReader, pullRequestStatus } from "@kixel-ai/quest-core/github";
+import { GitHubReader, landedComment, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { Access } from "./access";
 import { refused } from "./caused";
 import * as fanout from "./fanout";
@@ -62,6 +62,14 @@ export const TOLD = 4;
  */
 const candidateBranch = (base: string) => `quest-queue/${base}/candidate`;
 const scratchBranch = (base: string) => `quest-merge/${base}`;
+
+/**
+ * A squash message with the markers that keep GitHub Actions from running on a push, such as `[skip ci]`, unbracketed,
+ * whether a pick's title or a quest path in a note holds one: CI would not build the candidate, which would then wait on
+ * its checks forever.
+ */
+const unskipped = (message: string) =>
+	message.replace(/\[(skip ci|ci skip|no ci|skip actions|actions skip)\]/gi, (_, marker: string) => `(${marker})`);
 
 /**
  * Which of a repository's queues a change concerns: one base's, as a pick may start a queue none serves yet; the gated
@@ -139,11 +147,6 @@ export class Queue extends DurableObject<Env> {
 		await this.ctx.storage.deleteAll();
 		return due;
 	}
-}
-
-/** The object base `base` of repository `repositoryId` ran its queue in before it moved into the repository's. */
-export function retired(env: Env, repositoryId: number, base: string) {
-	return env.QUEUE.get(env.QUEUE.idFromName(`${repositoryId}:${base}`));
 }
 
 /** The repository a pass works on, as its object holds it. */
@@ -302,7 +305,7 @@ const PULLS = `query QueuePulls($owner: String!, $name: String!, $base: String!,
 
 /**
  * How a pull request joined the queue: a person's pick, the auto-merge `quest merge` pins to its head; the control
- * plane's own pull request; or a class of change its base's risk file lets merge on its own.
+ * plane's own pull request; or a low change its base's risk file lets merge on its own, stored as `class`.
  */
 type Source = "pick" | "own" | "class";
 
@@ -327,7 +330,7 @@ interface Entry {
 	url: string;
 	head: string;
 	source: Source;
-	/** Who picked it; for its own pull request, what kind it is; and for a class of change, its name. */
+	/** Who picked it; for its own pull request, what kind it is; and for a low change, the low paths covering it. */
 	picked_by: string | null;
 	picked_at: string;
 	state: "waiting" | "queued" | "testing" | "landed" | "dropped";
@@ -546,7 +549,7 @@ export class Pass {
 	/**
 	 * The picks on GitHub: each open, ready pull request into the base whose auto-merge pins its head, as `quest merge`
 	 * sets it in a person's name, that the control plane recorded as its own at that head, or that the index found
-	 * merges on its own at that head, by a class read from the risk file the base holds now. A pick whose head moved,
+	 * merges on its own at that head, by the low paths of the risk file the base holds now. A pick whose head moved,
 	 * or that pins none, cannot stand.
 	 */
 	async #picks(rules: Rules, baseSha: string): Promise<{ picks: Map<number, Pick>; ejects: Eject[] }> {
@@ -587,18 +590,19 @@ export class Pass {
 			(o) => o.kind !== "investigation" && (o.kind !== "decision" || (defaulted && o.answering === 1)),
 		);
 		const owned = new Map(results.map((row) => [row.number, row]));
-		// A class lands only into the default branch; a pick an older Worker made elsewhere does not stand.
+		// A low change lands on its own only into the default branch; a pick an older Worker made elsewhere does not stand.
+		// A row an older Worker judged by a class names no low paths, and waits for the index to judge it again.
 		const { results: classed } = defaulted
 			? await this.db
 					.prepare(
 						`SELECT number, head_sha, merges, status_at, marked_at FROM pulls WHERE repository_id = ? AND base = ?
-						AND json_extract(merges, '$.class') IS NOT NULL`,
+						AND json_extract(merges, '$.low') IS NOT NULL`,
 					)
 					.bind(this.repo.id, this.base)
 					.all<{ number: number; head_sha: string; merges: string; status_at: number; marked_at: number | null }>()
 			: { results: [] };
 		const merging = new Map(classed.map((row) => [row.number, row]));
-		// A class read from a risk file the base has since changed may have been narrowed: it waits for the index to
+		// Low paths read from a risk file the base has since changed may have been narrowed: it waits for the index to
 		// judge the pull request again against the new one, which it is asked to.
 		let riskFile: string | null | undefined;
 		const stale: number[] = [];
@@ -630,13 +634,13 @@ export class Pass {
 			}
 			const row = merging.get(node.number);
 			if (!row || this.#fork(node) || row.head_sha !== node.headRefOid) continue;
-			const merges = JSON.parse(row.merges) as { class: string; risk: string; at: string };
+			const merges = JSON.parse(row.merges) as { low: string; risk: string | null; at: string };
 			if (riskFile === undefined) riskFile = (await riskEntry(this.client, this.path, baseSha))?.sha ?? null;
 			if (merges.risk !== riskFile) {
 				stale.push(node.number);
 				continue;
 			}
-			picks.set(node.number, { node, source: "class", by: merges.class, at: merges.at });
+			picks.set(node.number, { node, source: "class", by: merges.low, at: merges.at });
 			if (row.marked_at !== null && row.marked_at >= row.status_at) this.#stale.add(node.number);
 		}
 		for (const number of stale) this.reread.add(number);
@@ -680,22 +684,36 @@ export class Pass {
 		}
 		for (const pick of picks.values()) {
 			const entry = this.#entries.get(pick.node.number);
-			if (
-				entry &&
-				(ACTIVE.includes(entry.state) || (entry.head === pick.node.headRefOid && entry.picked_at === pick.at))
-			)
-				continue;
+			const same = entry !== undefined && entry.head === pick.node.headRefOid && entry.picked_at === pick.at;
+			// A pick no person made stands until its head moves, so one dropped for its description alone resumes once the
+			// description is mended.
+			const mended =
+				same && entry.state === "dropped" && entry.reason === "caused_by" && refused(pick.node.body) === null;
+			if (entry && (ACTIVE.includes(entry.state) || (same && !mended))) continue;
 			// How it last left is told first, as replacing the entry would forget it.
 			if (entry && entry.told < TOLD) {
 				this.#deferred.push(entry.number);
 				continue;
 			}
-			await this.#upsert(pick);
+			await this.#upsert(pick, mended ? this.#resumed(entry) : []);
 		}
 	}
 
-	/** Writes a new pick as waiting, replacing how the PR last left the queue. */
-	async #upsert(pick: Pick): Promise<Entry> {
+	/**
+	 * The statement that starts a resumed pick's next stretch now, as a stretch of no length ending now: the one before
+	 * ended at its drop, and the time it sat dropped was no time queued.
+	 */
+	#resumed(entry: Entry): Statement[] {
+		if (entry.source === "pick") return [];
+		return [
+			this.db
+				.prepare("INSERT INTO own_stretches (repository_id, number, from_at, to_at) VALUES (?1, ?2, ?3, ?3)")
+				.bind(this.repo.id, entry.number, this.now),
+		];
+	}
+
+	/** Writes a new pick as waiting, replacing how the PR last left the queue, with `also` in the same batch. */
+	async #upsert(pick: Pick, also: Statement[] = []): Promise<Entry> {
 		const entry: Entry = {
 			number: pick.node.number,
 			title: pick.node.title,
@@ -712,7 +730,7 @@ export class Pass {
 			told: 0,
 			updated_at: this.now,
 		};
-		await this.db
+		const write = this.db
 			.prepare(
 				`INSERT OR REPLACE INTO queue_entries (repository_id, base, number, title, url, head, source, picked_by,
 				picked_at, state, reason, detail, candidate, commit_sha, told, updated_at)
@@ -731,8 +749,8 @@ export class Pass {
 				entry.state,
 				entry.detail,
 				this.now,
-			)
-			.run();
+			);
+		await this.db.batch([write, ...also]);
 		this.#entries.set(entry.number, entry);
 		return entry;
 	}
@@ -848,7 +866,7 @@ export class Pass {
 	/**
 	 * Why a pick merging on its own no longer may, as GitHub has it now rather than as the index last read it, or null
 	 * when it still may: its body, base, and head, and `status` read just before with the review that counts for it. The
-	 * index judges its files and class.
+	 * index judges its files against the low paths.
 	 */
 	async #unmerging(entry: Entry, status: Status): Promise<string | null> {
 		const pull = await this.client.get<{ body: string | null; base: { ref: string }; head: { sha: string } }>(
@@ -865,13 +883,9 @@ export class Pass {
 		);
 		const why = unmergeable(pull.body ?? "", review);
 		if (why !== null) return why;
-		// A run posted since the index read it may name another class, or none, while staying low; and only a run on
-		// this very head, or one it carries across clean merges of the base that names the base's risk file, binds its
-		// class to that file, as the index judged it.
-		const { risk } = review.status;
-		if (!review.bound) return "its review record names an earlier head";
-		const named = risk !== null && "class" in risk ? risk.class : null;
-		return named === entry.picked_by ? null : `its review record names ${named === null ? "no class" : named} now`;
+		// Only a run on this very head, or one it carries across clean merges of the base that names the base's risk file,
+		// binds its tier to that file, as the index judged it.
+		return review.bound ? null : "its review record names an earlier head";
 	}
 
 	/** Drops a pick whose head a signal holds, in the words Quest's queue uses. */
@@ -905,7 +919,8 @@ export class Pass {
 				await this.#drop(entry, "changes_requested", "a reviewer requested changes");
 				continue;
 			} else if (caused !== null) {
-				// Before a candidate is built. The drop disarms the pick, so a mended description needs a fresh pick, not a push.
+				// Before a candidate is built. The drop disarms a person's pick, so a mended description needs a fresh pick, not
+				// a push; a pick no person made resumes once its description is mended.
 				await this.#drop(entry, "caused_by", caused);
 				continue;
 			} else if (rules.threads && (unresolved > 0 || node.reviewThreads?.pageInfo.hasNextPage)) {
@@ -1142,7 +1157,7 @@ export class Pass {
 			return true;
 		}
 		// One that GitHub says may no longer merge on its own holds the landing, without a word, until the index reads it
-		// again, which it is asked to, and either clears its class or lets it land; its read pokes this queue again.
+		// again, which it is asked to, and either clears its low paths or lets it land; its read pokes this queue again.
 		if (unmerging.length > 0) {
 			for (const number of unmerging) this.reread.add(number);
 			return false;
@@ -1160,7 +1175,7 @@ export class Pass {
 
 	/**
 	 * Whether each of `numbers` that merges on its own still does as the index has it now: its row is at the entry's
-	 * head under the entry's class, and no webhook marked it since its read.
+	 * head under the entry's low paths, and no webhook marked it since its read.
 	 */
 	async #merging(numbers: number[]): Promise<boolean> {
 		for (const number of numbers) {
@@ -1174,7 +1189,7 @@ export class Pass {
 				(await this.db
 					.prepare(
 						`SELECT 1 FROM pulls WHERE repository_id = ?1 AND number = ?2 AND head_sha = ?3 AND base = ?4
-						AND json_extract(merges, '$.class') = ?5 AND (marked_at IS NULL OR marked_at < status_at)`,
+						AND json_extract(merges, '$.low') = ?5 AND (marked_at IS NULL OR marked_at < status_at)`,
 					)
 					.bind(this.repo.id, number, entry.head, this.base, entry.picked_by)
 					.first());
@@ -1265,7 +1280,7 @@ export class Pass {
 					}
 				: undefined;
 			const squash = await this.client.post<{ sha: string }>(`${this.path}/git/commits`, {
-				message: `${entry.title} (#${number})${joined.notes.map((note) => `\n\n${note}`).join("")}`,
+				message: unskipped(`${entry.title} (#${number})${joined.notes.map((note) => `\n\n${note}`).join("")}`),
 				tree: joined.tree,
 				parents: [tip],
 				...(author ? { author } : {}),
@@ -1406,10 +1421,7 @@ export class Pass {
 			const commit = entry.commit_sha as string;
 			if (entry.told < COMMENTED) {
 				const url = `https://github.com/${this.name}/commit/${commit}`;
-				await this.#comment(
-					entry.number,
-					`Landed on ${this.base} as [${short(commit)}](${url}) by Kixel Quest's queue.\n\n<!-- quest land: landed ${commit} -->`,
-				);
+				await this.#comment(entry.number, landedComment(this.base, commit, entry.head, url));
 				await this.#set(entry, { told: COMMENTED });
 			}
 			const pull = await this.client.get<{
@@ -1732,10 +1744,7 @@ export interface View {
  */
 export async function list(env: Env, person: number): Promise<View[]> {
 	const repos = await fanout.repositories(env, person, Access.maintain);
-	const views = await fanout.each(env, repos, async (db, repo) =>
-		Promise.all((await gated(db, repo.id)).map((q) => view(db, repo, q.base))),
-	);
-	return views.flat().filter((v) => v !== null);
+	return (await fanout.each(env, repos, (db, repo) => views(db, repo, null))).flat();
 }
 
 /**
@@ -1763,52 +1772,73 @@ export async function gated(db: Db, id: number): Promise<Gated[]> {
 
 /** One base's queue as the page shows it, or null when no gated queue serves it, from its repository's database `db`. */
 export async function view(db: Db, repo: Repo, base: string): Promise<View | null> {
-	const [queue, candidate, entries] = await db.batch([
+	return (await views(db, repo, base))[0] ?? null;
+}
+
+/**
+ * Each gated queue of the repository as the page shows it, by base, or base `base`'s alone when given, from its database
+ * `db` in one batch.
+ */
+async function views(db: Db, repo: Repo, base: string | null): Promise<View[]> {
+	const [queues, candidates, entries] = await db.batch([
 		db
 			.prepare(
-				`SELECT error, refusal, CASE WHEN error IS NULL THEN refusal END AS elsewhere FROM queues
-				WHERE repository_id = ? AND base = ? AND gated = 1`,
+				`SELECT base, error, refusal, CASE WHEN error IS NULL THEN refusal END AS elsewhere FROM queues
+				WHERE repository_id = ?1 AND (?2 IS NULL OR base = ?2) AND gated = 1 ORDER BY base`,
 			)
 			.bind(repo.id, base),
 		db
 			.prepare(
-				`SELECT n, sha, base_sha, state, checks FROM queue_candidates WHERE repository_id = ? AND base = ?
-			AND state IN ('building', 'testing') LIMIT 1`,
+				`SELECT base, n, sha, base_sha, state, checks FROM queue_candidates WHERE repository_id = ?1
+				AND (?2 IS NULL OR base = ?2) AND state IN ('building', 'testing')`,
 			)
 			.bind(repo.id, base),
 		db
 			.prepare(
-				`SELECT * FROM queue_entries WHERE repository_id = ? AND base = ?
+				`SELECT * FROM queue_entries WHERE repository_id = ?1 AND (?2 IS NULL OR base = ?2)
 			ORDER BY CASE WHEN state IN ('landed', 'dropped') THEN 1 ELSE 0 END, CASE WHEN state IN ('landed', 'dropped')
 			THEN -updated_at ELSE 0 END, picked_at, number`,
 			)
 			.bind(repo.id, base),
 	]);
-	const gated = queue?.results[0] as
-		| { error: string | null; refusal: string | null; elsewhere: string | null }
-		| undefined;
-	if (!gated) return null;
-	const c = candidate?.results[0] as
-		| { n: number; sha: string | null; base_sha: string | null; state: string; checks: string | null }
-		| undefined;
-	return {
-		repository: `${repo.owner}/${repo.name}`,
-		base,
-		error: gated.error,
-		refused: gated.error !== null && gated.error === gated.refusal,
-		elsewhere: gated.elsewhere,
-		candidate: c
-			? {
-					n: c.n,
-					sha: c.sha,
-					baseSha: c.base_sha,
-					state: c.state,
-					checks: c.checks === null ? null : (JSON.parse(c.checks) as Checks),
-				}
-			: null,
-		entries: ((entries?.results ?? []) as unknown as Entry[]).map(({ told: _, updated_at, ...entry }) => ({
-			...entry,
-			updatedAt: updated_at,
-		})),
+	type Candidate = {
+		base: string;
+		n: number;
+		sha: string | null;
+		base_sha: string | null;
+		state: string;
+		checks: string | null;
 	};
+	// A base builds one candidate at a time.
+	const candidate = new Map<string, Candidate>();
+	for (const c of (candidates?.results ?? []) as Candidate[]) if (!candidate.has(c.base)) candidate.set(c.base, c);
+	const lines = (entries?.results ?? []) as unknown as (Entry & { base: string })[];
+	const served = (queues?.results ?? []) as {
+		base: string;
+		error: string | null;
+		refusal: string | null;
+		elsewhere: string | null;
+	}[];
+	return served.map((queue) => {
+		const c = candidate.get(queue.base);
+		return {
+			repository: `${repo.owner}/${repo.name}`,
+			base: queue.base,
+			error: queue.error,
+			refused: queue.error !== null && queue.error === queue.refusal,
+			elsewhere: queue.elsewhere,
+			candidate: c
+				? {
+						n: c.n,
+						sha: c.sha,
+						baseSha: c.base_sha,
+						state: c.state,
+						checks: c.checks === null ? null : (JSON.parse(c.checks) as Checks),
+					}
+				: null,
+			entries: lines
+				.filter((entry) => entry.base === queue.base)
+				.map(({ told: _, updated_at, ...entry }) => ({ ...entry, updatedAt: updated_at })),
+		};
+	});
 }

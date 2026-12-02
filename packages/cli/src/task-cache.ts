@@ -8,9 +8,10 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { parse } from "smol-toml";
 
-import { type ManifestTask, matches } from "@kixel-ai/quest-core/core";
+import { type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
+import { NIX_JSON_LOG, type NixLog } from "./nix-log";
 
 /** A file of the working tree as Git would store it. */
 export interface TreeFile {
@@ -142,7 +143,7 @@ export interface DevShell {
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevShell {
+export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?: NixLog): DevShell {
 	const system = nixSystem();
 	const outputs = [
 		`devShells.${system}.default`,
@@ -151,20 +152,21 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const result = spawnSync(nix, ["path-info", "--derivation", `${top}#${output}`], {
+		const result = spawnSync(nix, ["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${top}#${output}`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
 			maxBuffer: 1 << 24,
 		});
 		if (result.error) throw result.error;
+		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
 			const drv = result.stdout.trim();
 			if (/^\/\S+\.drv$/.test(drv)) return { derivation: drv };
 		}
-		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
+		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
 		throw new Error(
-			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
 		);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
@@ -184,10 +186,23 @@ const MARK = "\0quest-env\0";
  * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
  * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
  */
-export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessEnv): Record<string, string> {
+export function shellEnvironment(
+	nix: string,
+	top: string,
+	base: NodeJS.ProcessEnv,
+	log?: NixLog,
+): Record<string, string> {
 	const result = spawnSync(
 		nix,
-		["develop", top, "--command", "sh", "-c", `printf '\\0quest-env\\0' && exec env -0`],
+		[
+			"develop",
+			...(log ? NIX_JSON_LOG : []),
+			top,
+			"--command",
+			"sh",
+			"-c",
+			`printf '\\0quest-env\\0' && exec env -0`,
+		],
 		{
 			cwd: top,
 			env: base,
@@ -197,10 +212,11 @@ export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessE
 		},
 	);
 	if (result.error) throw result.error;
+	const stderr = log ? log.read(result.stderr) : result.stderr;
 	const mark = result.stdout.lastIndexOf(MARK);
 	if (result.status !== 0 || mark < 0)
 		throw new Error(
-			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
 		);
 	const environment: Record<string, string> = {};
 	for (const entry of result.stdout.slice(mark + MARK.length).split("\0")) {
@@ -399,16 +415,6 @@ export function digest(material: unknown): string {
 	return createHash("sha256").update(JSON.stringify(material)).digest("hex");
 }
 
-/** A pass recorded for a digest. */
-export interface TaskResult {
-	task: string;
-	crate: string | null;
-	/** How long the run that recorded it took. */
-	seconds: number;
-	/** The reports it wrote, by the name `--report` gives each copy, in base64 so any encoding replays as it was. */
-	reports: { name: string; base64: string }[];
-}
-
 /** The cache's size bound; past it, the least recently used passes go first. */
 const LIMIT = 256 * 1024 * 1024;
 
@@ -427,21 +433,11 @@ export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
 	return diskCache(directory, parseResult, LIMIT);
 }
 
+/** A stored pass, or undefined for an entry no current `quest` wrote, which then reads as a miss. */
 function parseResult(value: unknown): TaskResult | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-	const { task, crate, seconds, reports } = value as Record<string, unknown>;
-	if (typeof task !== "string" || (crate !== null && typeof crate !== "string") || typeof seconds !== "number")
+	try {
+		return parseTaskResult(value);
+	} catch {
 		return undefined;
-	if (
-		!Array.isArray(reports) ||
-		!reports.every(
-			(report) =>
-				typeof report === "object" &&
-				report !== null &&
-				typeof report.name === "string" &&
-				typeof report.base64 === "string",
-		)
-	)
-		return undefined;
-	return { task, crate: crate as string | null, seconds, reports };
+	}
 }

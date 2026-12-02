@@ -13,8 +13,8 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
-import { pullsFrom } from "@kixel-ai/quest-core/github/claims";
-import { object, repositoryPath } from "@kixel-ai/quest-core/github/client";
+import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
+import { CLOCK_SKEW, GitHub, object, repositoryPath } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
@@ -30,6 +30,7 @@ import {
 	type Round,
 	SEVERITIES,
 	type Tally,
+	type Unsent,
 	parseBase,
 } from "./review";
 
@@ -227,18 +228,35 @@ export const passed = ({ rounds, tallies, accepted }: Pick<Reviewed, "rounds" | 
 export type Recorded =
 	| {
 			url: string;
-			status?: Unattested;
+			status?: Unattested | Superseded;
 			/** Why nothing was posted, so the status alone records the run. */
 			post?: { skipped: string };
 			/** The fork, as `owner/repo`, when the PR is its own rather than upstream's. */
 			fork?: string;
 			/** The outcomes left out of the post, for repositories Kixel Quest does not serve, to keep for a later one. */
 			left?: FindingOutcome[];
+			/** Why Kixel Quest has not stored the post yet, which the branch keeps for its next run to send. */
+			queued?: string;
 	  }
 	| { skipped: string };
 
 /** Why `quest review` set no status on the head it recorded. */
 type Unattested = { skipped: string } | { refused: string };
+
+/** A `quest review` commit status as GitHub lists it. */
+type ReviewStatus = {
+	id: number;
+	state: string;
+	description: string | null;
+	target_url: string | null;
+	created_at: string;
+};
+
+/** Why a passing run stored on Kixel Quest set no success: a newer `quest review` status on its head governs it. */
+type Superseded = { superseded: string };
+
+/** Why a status was not set, or null when it was. */
+const unattested = (status: Unattested | { id: number }): Unattested | null => ("id" in status ? null : status);
 
 /**
  * The open PR from `branch` into the base `<remote>/<branch>` names, or why there is none: the one from the repository
@@ -268,13 +286,21 @@ async function openPull(
 			mergeBase(head: string): Promise<string | null>;
 			/** The PR author as the forge shows them now, with their push access; throws where the forge does not say. */
 			author(): Promise<{ login: string; writer: boolean; body: string }>;
-			/** Set the `quest review` status on `head`, for its diff from the merge base `from`, or say why not. */
+			/** Set the `quest review` status on `head`, for its diff from the merge base `from`, returning its id, or say why not. */
 			attest(status: {
 				head: string;
 				from: string;
 				state: "success" | "failure";
 				description: string;
-			}): Promise<Unattested | null>;
+				/** Run before GitHub is asked again, as after a rate-limit wait; throwing stops the write. */
+				resend?: () => Promise<void>;
+				/** The id of this very write, found stored after a failure that may have hidden it; null when it is not. */
+				landed?: (started: number) => Promise<number | null>;
+			}): Promise<Unattested | { id: number }>;
+			/** The id of the newest `quest review` status on `head` for its diff from the merge base `from`; null when it has none. */
+			newest(head: string, from: string): Promise<number | null>;
+			/** The newest `quest review` status on `head` for any diff, which the one context shows; null when it has none. */
+			latest(head: string): Promise<ReviewStatus | null>;
 	  }
 	| { skipped: string }
 > {
@@ -324,6 +350,14 @@ async function openPull(
 						? `no open PR from ${branch} into ${base} from ${head.owner} or with a head this checkout holds: ${candidates.map((each) => each.url).join(", ")}`
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
 		};
+	// The head's `quest review` statuses, newest first.
+	const reviewStatuses = async (sha: string) => {
+		const response = await github.client.request(
+			`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`,
+		);
+		const statuses = (await response.json()) as (ReviewStatus & { context: string })[];
+		return statuses.filter((each) => each.context === REVIEW_CONTEXT);
+	};
 	return {
 		url: pull.url,
 		repository: `${repository.owner}/${repository.repo}`.toLowerCase(),
@@ -353,15 +387,23 @@ async function openPull(
 		},
 		author: () => pullAuthor(github.client, repository, pull.number),
 		// The status goes on the person's own token, which the land gate counts only when it can push.
-		attest: async ({ head: sha, from, state, description }) => {
+		attest: async ({ head: sha, from, state, description, resend, landed }) => {
 			const { client } = github;
 			const response = await client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
 				body: { state, context: REVIEW_CONTEXT, description, target_url: reviewTarget(repository, from, sha) },
 				allow: [403, 404, 422],
-				// The latest status per context wins, so setting it again leaves the same state.
-				repeat: true,
+				// The latest status per context wins, so setting it again leaves the same state, unless the caller must know
+				// whether an earlier attempt landed.
+				repeat:
+					landed === undefined
+						? true
+						: async (started) => {
+								const id = await landed(started);
+								return id === null ? undefined : new Response(JSON.stringify({ id }), { status: 201 });
+							},
+				...(resend && { resend }),
 			});
-			if (response.ok) return null;
+			if (response.ok) return { id: Number(object(await response.json()).id) };
 			const message = String(object(await response.json()).message);
 			if (response.status === 422)
 				return { refused: `GitHub refused the status on ${sha}: ${message}; push it, then review it again` };
@@ -373,7 +415,35 @@ async function openPull(
 					}
 				: { skipped: `you cannot push to ${name}, so only a maintainer's round counts` };
 		},
+		// A PR sharing the head with another merge base has its own diff, which its target names.
+		newest: async (sha, from) => {
+			const target = reviewTarget(repository, from, sha);
+			return (await reviewStatuses(sha)).find((each) => each.target_url === target)?.id ?? null;
+		},
+		latest: async (sha) => (await reviewStatuses(sha))[0] ?? null,
 	};
+}
+
+/**
+ * Whether `pull`, as Kixel Quest names it, landed ({@link landedHeads}), read from the PR itself on the person's token, as its body is, since
+ * the forge's list holds only open PRs; it throws where GitHub cannot say.
+ */
+export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
+	const [owner, repo] = pull.repository.split("/");
+	const github = new GitHub(deps.github());
+	const response = await github.request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
+	return (await landedHeads(github, { owner, repo }, object(await response.json()))).length > 0;
+}
+
+/**
+ * The base branch of `pull`, as Kixel Quest names it, while it is open, else null, read from the PR itself on the
+ * person's token; it throws where GitHub cannot say.
+ */
+export async function pullBase(pull: PostedOn, deps: ClaimDependencies): Promise<string | null> {
+	const [owner, repo] = pull.repository.split("/");
+	const response = await new GitHub(deps.github()).request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
+	const body = object(await response.json());
+	return body.state === "open" ? String(object(body.base).ref) : null;
 }
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
@@ -507,20 +577,16 @@ export async function recordRounds(
 		token !== null && pull.fork && !(await new KixelQuest(url, token, deps).serves({ owner, repo }));
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
-	const attest = (state: "success" | "failure") =>
-		pull.attest({
-			head: reviewed.head,
-			from: mergeBase,
-			state,
-			description: attestation(
-				{
-					tier: reviewed.risk.tier,
-					class: reviewed.risk.classified.class,
-					riskFile: riskFileId(reviewed.risk.classified.riskFile),
-				},
-				outcome,
-			),
-		});
+	const description = attestation(
+		{
+			tier: reviewed.risk.tier,
+			riskFile: riskFileId(reviewed.risk.classified.riskFile),
+		},
+		outcome,
+	);
+	const attestId = (state: "success" | "failure") =>
+		pull.attest({ head: reviewed.head, from: mergeBase, state, description });
+	const attest = async (state: "success" | "failure") => unattested(await attestId(state));
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
 	if (pull.fork) {
@@ -547,7 +613,8 @@ export async function recordRounds(
 		const post = { post: { skipped: unposted } };
 		return status === null ? { ...on, ...post } : { ...on, status, ...post };
 	}
-	const status = await attest("failure");
+	const failed = await attestId("failure");
+	const status = unattested(failed);
 	// An acceptance no status records has not happened, so nothing posts it.
 	if (status !== null && reviewed.accepted !== undefined) return { ...on, status };
 	// Kixel Quest refuses a whole upload naming a repository it does not serve, so an outcome kept for a PR there, as a
@@ -561,19 +628,195 @@ export async function recordRounds(
 		const [owner, repo] = other.split("/") as [string, string];
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
-	await postReviews(url, token, deps.fetch, {
+	const upload = {
 		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
-	});
+	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
+	// Another checkout's review of the diff during a Retry-After wait governs it, so this run's post would overturn it,
+	// a PR that replaced this one during it needs its own, and a contributor's body edited during it needs a security
+	// pass that reads it.
+	let waited = false;
+	const superseded = async () => {
+		const moved = waited
+			? ((await replaced(root, reviewed.base.ref, reviewed.branch, pull, deps)) ??
+				(await edited(pull, reviewed.body)))
+			: null;
+		waited = true;
+		return moved ?? ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
+	};
+	const sending = await sendReviews(url, token, deps, upload, superseded);
+	if (sending !== null && "superseded" in sending) throw new Error(`${sending.superseded}, so the run is not sent`);
+	if (sending !== null) {
+		const { queued, until } = sending;
+		// An acceptance is attested only once posted, so one Kixel Quest has not stored yet has not happened.
+		if (reviewed.queue === undefined) throw new Error(queued);
+		reviewed.queue(
+			{
+				pull: at,
+				baseRef: reviewed.base.ref,
+				mergeBase,
+				upload,
+				...("id" in failed ? { failure: failed.id } : { status: failed }),
+				...(until !== undefined && { until }),
+			},
+			left,
+		);
+		return { ...on, queued, ...(status !== null && { status }) };
+	}
 	reviewed.posted?.(at, left);
 	const sent = { ...on, ...(left.length > 0 && { left }) };
 	// A status the token could not set before would fail the same way again.
-	if (status === null && outcome !== "findings open") {
-		const passed = await attest("success");
+	if ("id" in failed && outcome !== "findings open") {
+		const passed = await attestPass(pull, {
+			head: reviewed.head,
+			from: mergeBase,
+			failure: failed.id,
+			description,
+		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
 	return status === null ? sent : { ...sent, status };
+}
+
+/**
+ * Send `unsent`, the run a temporary refusal left saved on `branch`, to the PR it was meant for, which must still be the
+ * branch's open one into `baseRef`, and set its head's status to success once it is stored when it passed, as `recordRounds` would
+ * have. Returns the PR's URL with any status not set, why Kixel Quest has not stored it yet, or why the run is not to be
+ * sent at all: Kixel Quest refused it for good, or a newer status of its diff than the failure it set before its post
+ * governs the head, checked before each send. Throws for any other failure, which leaves the run saved.
+ */
+export async function resendRun(
+	root: string,
+	baseRef: string,
+	branch: string,
+	unsent: Unsent,
+	body: string | undefined,
+	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
+): Promise<
+	{ url: string; status?: Unattested | Superseded } | { queued: string; until?: number } | { refused: string }
+> {
+	const url = kixelUrl(deps.env);
+	const token = requireToken(url, deps.env);
+	// The PR's base now, which a retarget may have changed since the run.
+	const pull = await openPull(root, baseRef, branch, deps);
+	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
+		throw new Error(
+			`the saved run is for ${unsent.pull.repository}#${unsent.pull.number}, but ${branch}'s open PR is now ${"skipped" in pull ? "none" : pull.url}`,
+		);
+	const run = unsent.upload.runs[0]!;
+	// Another review of the diff since, as from another checkout, governs it now. Kixel Quest orders runs as they arrive,
+	// so a late post would overturn it there too, and is never sent.
+	const { failure } = unsent;
+	let waited = false;
+	const superseded = async () => {
+		// A PR retargeted or replaced during the wait is for the next run to settle, as it does before any send.
+		const moved = waited
+			? ((await replaced(root, baseRef, branch, pull, deps)) ?? (await edited(pull, body)))
+			: null;
+		if (moved !== null) throw new Error(`${moved}, so the saved run is kept for the next quest review`);
+		waited = true;
+		return failure === undefined ? null : newerReview(pull, run.head, unsent.mergeBase, failure);
+	};
+	let sent: Awaited<ReturnType<typeof sendReviews>>;
+	try {
+		sent = await sendReviews(url, token, deps, unsent.upload, superseded);
+	} catch (error) {
+		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either.
+		if (error instanceof PostFailure && error.status !== null && error.status < 500 && error.status !== 401)
+			return { refused: error.message };
+		throw error;
+	}
+	if (sent !== null) return "queued" in sent ? sent : { refused: `${sent.superseded}, so the run is not sent` };
+	// A status the token could not set before would fail the same way again, so it is reported as it was.
+	if (unsent.status !== undefined) return { url: pull.url, status: unsent.status };
+	if (run.outcome === "findings open" || failure === undefined) return { url: pull.url };
+	const status = await attestPass(pull, {
+		head: run.head,
+		from: unsent.mergeBase,
+		failure,
+		description: attestation({ tier: run.risk.tier, riskFile: run.risk.riskFile ?? "none" }, run.outcome),
+	});
+	return status === null ? { url: pull.url } : { url: pull.url, status };
+}
+
+/** Why `branch`'s open PR into `baseRef` is no longer `pull`, as after a Retry-After wait; null while it still is. */
+async function replaced(
+	root: string,
+	baseRef: string,
+	branch: string,
+	pull: { url: string; repository: string; number: number },
+	deps: ClaimDependencies,
+): Promise<string | null> {
+	const now = await openPull(root, baseRef, branch, deps);
+	if (!("skipped" in now) && now.repository === pull.repository && now.number === pull.number) return null;
+	return `${branch}'s open PR is now ${"skipped" in now ? "none" : now.url}, not ${pull.url}`;
+}
+
+/** Why a contributor's PR body is no longer `body`, the one the run read, as after a Retry-After wait; null while it is. */
+async function edited(
+	pull: { url: string; body(): Promise<string> },
+	body: string | undefined,
+): Promise<string | null> {
+	if (body === undefined || (await pull.body()) === body) return null;
+	return `the contributor's PR body changed since this run read it, so ${pull.url} needs a review that reads it`;
+}
+
+/** A newer `quest review` status found while setting a pass, which stops the write; only {@link attestPass} catches it. */
+class NewerStatus extends Error {}
+
+/**
+ * Turn a passing run's head to success once its post is stored, the only success written after a post, and only while
+ * `failure`, the status it set before posting, is still the newest `quest review` status on the head for any diff: the
+ * context is one per head, so success would replace a newer review of this diff or of another PR sharing the head.
+ * Checked before the write and again before GitHub is asked again, as after a rate limit. What remains is the one
+ * GitHub request between the read and the write, as on a first-try send, since statuses have no compare-and-set.
+ * Returns why no success was set, or null once it is. Never throws for a newer status, as the post is already stored.
+ */
+async function attestPass(
+	pull: Pick<Extract<Awaited<ReturnType<typeof openPull>>, { url: string }>, "attest" | "latest" | "repository">,
+	{ head, from, failure, description }: { head: string; from: string; failure: number; description: string },
+): Promise<Unattested | Superseded | null> {
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const target = reviewTarget({ owner, repo }, from, head);
+	const check = async () => {
+		if ((await pull.latest(head))?.id !== failure)
+			throw new NewerStatus(`a newer quest review status on ${head} than the one this run set governs it`);
+	};
+	// GitHub may have stored this very write before a failure hid its answer: the newest status, matching it, set since
+	// the attempt began.
+	const landed = async (started: number) => {
+		const newest = await pull.latest(head);
+		return newest !== null &&
+			newest.state === "success" &&
+			newest.description === description &&
+			newest.target_url === target &&
+			Date.parse(newest.created_at) >= started - CLOCK_SKEW
+			? newest.id
+			: null;
+	};
+	try {
+		await check();
+		return unattested(await pull.attest({ head, from, description, state: "success", resend: check, landed }));
+	} catch (error) {
+		if (error instanceof NewerStatus) return { superseded: `${error.message}, so this run's pass is not set` };
+		throw error;
+	}
+}
+
+/**
+ * Why a run that set the failing status `failure` on `head`, for its diff from `from`, no longer governs it: a newer
+ * status of the same diff, as from another checkout's review; null while `failure` is still the newest.
+ */
+async function newerReview(
+	pull: { newest(head: string, from: string): Promise<number | null> },
+	head: string,
+	from: string,
+	failure: number,
+): Promise<string | null> {
+	return (await pull.newest(head, from)) === failure
+		? null
+		: `a newer quest review status on ${head} for the same diff than the one this run set governs it`;
 }
 
 /** How a run left its head, as its status and post name it. */
@@ -599,7 +842,6 @@ export function reviewRun(
 			tier: risk.tier,
 			reason: risk.reason,
 			classified: risk.classified.tier,
-			class: risk.classified.class,
 			classifier:
 				by.kind === "model"
 					? { harness: by.harness, model: by.model, effort: by.effort, session: by.session }
@@ -627,23 +869,86 @@ export function reviewRun(
 	};
 }
 
-/** POST `upload` to Kixel Quest at `url` with `token`, after checking it is one its own `parseReviews` takes. */
-async function postReviews(
+/** The longest `Retry-After` a run waits out to send its post again; a longer one saves the run for the next. */
+export const RETRY_LIMIT_MS = 60_000;
+/** How long a run waits to send again when the refusal names no `Retry-After`, as a dropped connection does not. */
+export const RETRY_DEFAULT_MS = 5_000;
+
+/** Kixel Quest's refusal of a post, and whether it is one a later send may get past: a 429, a 503, or no answer. */
+class PostFailure extends Error {
+	constructor(
+		message: string,
+		/** The HTTP status, null where no answer came. */
+		readonly status: number | null,
+		readonly temporary: boolean,
+		/** How long the answer asked to wait, null where it named nothing. */
+		readonly retryAfter: number | null,
+	) {
+		super(message);
+	}
+}
+
+/**
+ * Send `upload` to Kixel Quest at `url` with `token`, once more after the `Retry-After` of a temporary refusal, unless
+ * that is past {@link RETRY_LIMIT_MS}, asking `superseded` before each attempt why it must not go at all. Returns null
+ * once it is stored; why it is not yet, after a temporary refusal the caller saves it for the next run; or why
+ * `superseded` stopped it. Throws for any other refusal.
+ */
+export async function sendReviews(
 	url: string,
 	token: string,
-	fetch: typeof globalThis.fetch,
+	deps: Pick<ForgeDependencies, "fetch" | "now" | "sleep">,
 	upload: ReviewUpload,
-): Promise<void> {
+	superseded: () => Promise<string | null> = async () => null,
+): Promise<{ queued: string; until?: number } | { superseded: string } | null> {
 	try {
 		parseReviews(upload);
 	} catch (error) {
 		throw new Error(`this quest built a review post its own parseReviews refuses: ${(error as Error).message}`);
 	}
+	let retried = false;
+	for (;;) {
+		const newer = await superseded();
+		if (newer !== null) return { superseded: newer };
+		try {
+			await postReviews(url, token, deps, upload);
+			return null;
+		} catch (error) {
+			if (!(error instanceof PostFailure) || !error.temporary) throw error;
+			const wait = error.retryAfter ?? RETRY_DEFAULT_MS;
+			if (retried || wait > RETRY_LIMIT_MS) {
+				const until = error.retryAfter === null ? undefined : deps.now() + error.retryAfter;
+				return {
+					queued: `${error.message}; the next quest review on this branch sends it${wait > RETRY_LIMIT_MS ? ` from ${new Date(deps.now() + wait).toISOString()}` : ""}`,
+					...(until !== undefined && { until }),
+				};
+			}
+			retried = true;
+			await deps.sleep(wait);
+		}
+	}
+}
+
+/** The wait a `Retry-After` header names, as seconds or an HTTP date, in milliseconds; null where it names none. */
+function retryAfter(header: string | null, now: number): number | null {
+	if (header === null) return null;
+	if (/^\d+$/.test(header.trim())) return Number(header.trim()) * 1000;
+	const at = Date.parse(header);
+	return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+/** POST `upload` to Kixel Quest at `url` with `token`, throwing a {@link PostFailure} unless it is stored. */
+async function postReviews(
+	url: string,
+	token: string,
+	deps: Pick<ForgeDependencies, "fetch" | "now">,
+	upload: ReviewUpload,
+): Promise<void> {
 	const endpoint = `${url}/reviews`;
 	let response: Response;
 	let text: string;
 	try {
-		response = await fetch(endpoint, {
+		response = await deps.fetch(endpoint, {
 			method: "POST",
 			// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
 			redirect: "error",
@@ -657,8 +962,11 @@ async function postReviews(
 		});
 		text = await response.text();
 	} catch (error) {
-		throw new Error(
+		throw new PostFailure(
 			`posting the run to ${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`,
+			null,
+			true,
+			null,
 		);
 	}
 	if (response.ok) return;
@@ -667,8 +975,11 @@ async function postReviews(
 		const error = (JSON.parse(text) as { error?: unknown } | null)?.error;
 		if (typeof error === "string") why = error;
 	} catch {}
-	const retry = response.headers.get("retry-after");
-	throw new Error(
-		`${endpoint} answered HTTP ${response.status}: ${why}${retry === null ? "" : `; try again in ${retry} seconds`}`,
+	const wait = retryAfter(response.headers.get("retry-after"), deps.now());
+	throw new PostFailure(
+		`${endpoint} answered HTTP ${response.status}: ${why}${wait === null ? "" : `; try again in ${Math.ceil(wait / 1000)} seconds`}`,
+		response.status,
+		response.status === 429 || response.status === 503,
+		wait,
 	);
 }

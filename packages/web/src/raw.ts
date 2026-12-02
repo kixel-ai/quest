@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { notify } from "./live";
 import { chunks, fits } from "./records";
+import * as store from "./store";
 
 // The raw store: an R2 bucket that keeps everything the views derive from, as it arrived, forever: each post, and each
 // read of a repository from its forge. Each is one immutable object in a stream's log, `log/<stream>/<stamp>.json`,
@@ -32,8 +33,18 @@ export interface Table {
 	 * their own, before the first append that may derive into it.
 	 */
 	late?: true;
-	/** Whether every row of it derives from the log, none predating it, so no seed copies its rows. */
+	/**
+	 * Whether no seed copies its rows: every row derives from the log, none predating it, or D1 no longer holds them, so
+	 * only a log seeded while it did has any.
+	 */
 	fresh?: true;
+	/**
+	 * Whether D1 drops it, after which only a seed written before then holds its rows from before the log: a log begun
+	 * since has none to copy, and seeding one begun before that lacks the seed fails.
+	 */
+	gone?: true;
+	/** The log's seed of another view that supplies this table's initial rows. */
+	seedFrom?: string;
 }
 
 /** A statement on a stream's views, as D1 and a repository object's database (src/store.ts) both prepare one. */
@@ -64,6 +75,9 @@ export interface Derived {
 	unseen?: true;
 }
 
+/** The key and R2 size of a log object. */
+export type Location = Pick<R2Object, "key" | "size">;
+
 /**
  * One log, and views replaying it writes. A log may have several, each in its own database with its own cursor, as the
  * posts log has in D1 and in each repository's object: each is a stream of the same name, which names the others'
@@ -85,17 +99,16 @@ export interface Stream {
 	others?: Table[];
 	/**
 	 * What writes `entry`, at `key` in the log, into the views, from the two alone, so a replay writes what the first
-	 * write did; `key` is the log's prefix for an entry not yet appended. Its statements are prepared on `env.DB`, which
+	 * write did; `location` is null for an entry not yet appended. Its statements are prepared on `env.DB`, which
 	 * is the views' database, and name each of the stream's tables with `shadow` before it: nothing for the views, or the
 	 * prefix of the tables a rebuild fills.
 	 */
-	derive(env: Env, entry: Entry, shadow: string, key: string): Promise<Derived | null>;
+	derive(env: Env, entry: Entry, shadow: string, location: Location | null): Promise<Derived | null>;
 	/**
-	 * What a rebuild may pass over unread once its shadow tables, named with `shadow`, hold the log's seeds: every entry
-	 * after them up to the key returned derives nothing into these views. Null to replay the whole log. `env` is the
-	 * Worker's.
+	 * A page of the objects that may derive here past `at`, complete through `through`. Null to read the log at
+	 * `at` directly. Seeds are read from the log. `env` is the Worker's.
 	 */
-	from?(env: Env, shadow: string): Promise<string | null>;
+	index?(env: Env, at: string): Promise<{ objects: Location[]; through: string } | null>;
 	/** What a rebuild's swap runs in its batch once the rows are in, for what the views keep apart from the log. */
 	swapped?(env: Env): Prepared[];
 	/**
@@ -297,6 +310,13 @@ export async function seed(env: Env, stream: Stream): Promise<void> {
 	const has = await columns(env.DB, logged(stream));
 	for (const table of missing) {
 		if (table.fresh) continue;
+		// Once D1 drops it, a log begun since has none of its rows from before, and one begun before without its seed
+		// lost them for good.
+		if (table.gone && (has.get(table.name)?.size ?? 0) === 0) {
+			if (have.length > 0)
+				throw new Error(`the raw store's ${stream.name} log lacks the seed of ${table.name}, which D1 dropped`);
+			continue;
+		}
 		const where = { sql: table.where?.sql ?? "true", bind: table.where?.bind ?? [] };
 		const bytes = [...(has.get(table.name) ?? [])]
 			.map((column) => `coalesce(length(cast("${column}" AS BLOB)), 0)`)
@@ -419,16 +439,17 @@ async function columns(db: Database, tables: Table[]): Promise<Map<string, Set<s
 function rows(
 	env: Env,
 	stream: Stream,
-	entry: Entry,
+	seed: { table: string; body: Record<string, unknown>[] },
 	to: { shadow: string; has: Map<string, Set<string>> },
 ): Prepared[] {
 	const db = dbOf(env, stream);
-	const { table } = entry.context as { table: string };
-	if (!stream.tables.some((t) => t.name === table)) throw new Error(`${stream.name} does not derive ${table}`);
-	const kept = stream.seeded?.(on(env, stream), table, entry.body as Record<string, unknown>[], to.shadow);
-	const body = kept?.rows ?? (entry.body as Record<string, unknown>[]);
-	const columns = Object.keys(body[0] ?? {}).filter((column) => to.has.get(table)?.has(column));
-	if (body.length > 0 && columns.length === 0) throw new Error(`a seed of ${table} holds no column it has`);
+	const { table } = seed;
+	const kept = stream.seeded?.(on(env, stream), table, seed.body, to.shadow);
+	const held = kept?.rows ?? seed.body;
+	const columns = Object.keys(held[0] ?? {}).filter((column) => to.has.get(table)?.has(column));
+	if (held.length > 0 && columns.length === 0) throw new Error(`a seed of ${table} holds no column it has`);
+	// Only the columns it inserts are bound, as a table seeded from another's rows takes few of them.
+	const body = held.map((row) => Object.fromEntries(columns.map((column) => [column, row[column] ?? null])));
 	const large = new Set(body.filter((row) => !fits(JSON.stringify(row))));
 	return [
 		...chunks(body.filter((row) => !large.has(row))).map((part) =>
@@ -446,6 +467,10 @@ function rows(
 				)
 				.bind(...columns.map((column) => row[column] ?? null)),
 		),
+		...(body[0] === undefined
+			? []
+			: store.seedFills(table, Object.keys(body[0]), to.has.get(table) ?? new Set(), `${to.shadow}${table}`)
+		).map((sql) => db.prepare(sql)),
 		...(kept?.after ?? []),
 	];
 }
@@ -496,31 +521,32 @@ async function advance(db: Database, name: string, from: string, to: string, sta
 }
 
 /** One object of a log as a replay read it: its entry, why it holds none, or null for one passed over unread. */
-interface Read {
-	key: string;
-	entry: Entry | Error | null;
-}
+type Read = (Location & { entry: Entry | Error }) | { key: string; entry: null };
 
-/** How far a replay reads: up to `until`, and passing over every entry up to `past` unread. */
-interface Bounds {
-	until?: string;
-	past?: string;
-}
-
-/** The next entries of `stream`'s log past `at`, within `bounds`, each with its key, or none at its end. */
-async function entries(env: Env, stream: Stream, at: string, bounds: Bounds): Promise<Read[]> {
-	const listed = await env.RAW.list({ prefix: prefix(stream), startAfter: at });
-	const keys: string[] = [];
+/** Reads the next page and includes a cursor advance over any indexed gap after its last object. */
+async function entries(env: Env, stream: Stream, at: string): Promise<{ page: Read[]; sparse: boolean }> {
+	const seeds = stream.index !== undefined && at < seeded(stream);
+	const indexed = seeds ? null : await stream.index?.(env, at);
+	const listed = indexed ?? (await env.RAW.list({ prefix: prefix(stream), startAfter: at }));
+	const through = seeds ? seeded(stream) : indexed?.through;
+	const objects: Location[] = [];
 	let held = 0;
-	for (const { key, size } of listed.objects) {
-		if (bounds.until !== undefined && key > bounds.until) break;
-		if (bounds.past === undefined || key > bounds.past) held += size;
-		if (held > HELD && keys.length > 0) break;
-		keys.push(key);
+	let complete = !("truncated" in listed) || !listed.truncated;
+	for (const location of listed.objects) {
+		if (through !== undefined && location.key > through) {
+			complete = true;
+			break;
+		}
+		held += location.size;
+		if (held > HELD && objects.length > 0) {
+			complete = false;
+			break;
+		}
+		objects.push(location);
 	}
-	return Promise.all(
-		keys.map(async (key) => {
-			if (bounds.past !== undefined && key <= bounds.past) return { key, entry: null };
+	const page = await Promise.all(
+		objects.map(async (location): Promise<Read> => {
+			const { key } = location;
 			const object = await env.RAW.get(key);
 			if (object === null) throw new Error(`the raw store lost ${key}`);
 			// Outside the parse: a body R2 fails to serve stops the replay, and only one that is not JSON is skipped.
@@ -529,12 +555,15 @@ async function entries(env: Env, stream: Stream, at: string, bounds: Bounds): Pr
 				const entry: unknown = JSON.parse(text);
 				if (typeof entry !== "object" || entry === null || typeof (entry as { kind?: unknown }).kind !== "string")
 					throw new Error("not an entry with a kind");
-				return { key, entry: entry as Entry };
+				return { key, size: location.size, entry: entry as Entry };
 			} catch (err) {
-				return { key, entry: new Error(`not JSON: ${err instanceof Error ? err.message : String(err)}`) };
+				const entry = new Error(`not JSON: ${err instanceof Error ? err.message : String(err)}`);
+				return { key, size: location.size, entry };
 			}
 		}),
 	);
+	if (through !== undefined && complete && (page.at(-1)?.key ?? at) < through) page.push({ key: through, entry: null });
+	return { page, sparse: indexed != null };
 }
 
 /** What SQLite answers when it refuses a statement for the values bound to it, which the same values always meet. */
@@ -560,7 +589,7 @@ export async function refusal(env: Env, stream: Stream, entry: Entry): Promise<s
 	const db = dbOf(env, stream);
 	let statements: Prepared[];
 	try {
-		statements = (await stream.derive(on(env, stream), entry, "", prefix(stream)))?.statements ?? [];
+		statements = (await stream.derive(on(env, stream), entry, "", null))?.statements ?? [];
 	} catch (err) {
 		return err instanceof Error ? err.message : String(err);
 	}
@@ -597,9 +626,9 @@ export interface Replayed {
  * hold back every entry after it: its object is not JSON, deriving its statements throws, or D1 refuses them, alone
  * in their batch, for the values they bind. Any other failure of D1, which may be D1's own, stops the replay for the
  * next to retry. An entry's batches written ahead are written once every entry before it has committed. It reads only
- * within `bounds`, moving the cursor past those it passes over as past entries that derive nothing.
+ * relevant objects in its index's range, advancing the cursor across entries its index says derive nothing.
  */
-async function follow(env: Env, stream: Stream, to: Target, bounds: Bounds = {}): Promise<Replayed | null> {
+async function follow(env: Env, stream: Stream, to: Target): Promise<Replayed | null> {
 	const db = dbOf(env, stream);
 	const others = new Set((stream.others ?? []).map((table) => table.name));
 	let derived = 0;
@@ -608,7 +637,7 @@ async function follow(env: Env, stream: Stream, to: Target, bounds: Bounds = {})
 	for (;;) {
 		let at = await cursor(db, to.cursor);
 		if (at === null) return null;
-		const page = await entries(env, stream, at, bounds);
+		const { page, sparse } = await entries(env, stream, at);
 		if (page.length === 0) return { key: at, entries: derived, shown: seen, skipped };
 		const has = page.some(({ entry }) => entry !== null && !(entry instanceof Error) && entry.kind === ROWS)
 			? await columns(db, stream.tables)
@@ -619,15 +648,21 @@ async function follow(env: Env, stream: Stream, to: Target, bounds: Bounds = {})
 		const derivation = async (j: number): Promise<Derived | Error | null> => {
 			const known = made.get(j);
 			if (known !== undefined) return known;
-			const { key, entry } = page[j] as Read;
+			const read = page[j] as Read;
+			const { entry } = read;
 			let done: Derived | Error | null;
 			try {
 				if (entry instanceof Error) throw entry;
 				if (entry === null || entry.kind === UNSENT) done = null;
-				// Another view's rows from before the log, which derive nothing here.
-				else if (entry.kind === ROWS && others.has((entry.context as { table: string }).table)) done = null;
-				else if (entry.kind === ROWS) done = { statements: rows(env, stream, entry, { shadow: to.shadow, has }) };
-				else done = await stream.derive(on(env, stream), entry, to.shadow, key);
+				else if (entry.kind === ROWS) {
+					const { table } = entry.context as { table: string };
+					const target = stream.tables.find((t) => (t.seedFrom ?? t.name) === table);
+					if (target !== undefined) {
+						const seed = { table: target.name, body: entry.body as Record<string, unknown>[] };
+						done = { statements: rows(env, stream, seed, { shadow: to.shadow, has }) };
+					} else if (others.has(table)) done = null;
+					else throw new Error(`${stream.name} does not derive ${table}`);
+				} else done = await stream.derive(on(env, stream), entry, to.shadow, read);
 			} catch (err) {
 				done = err instanceof Error ? err : new Error(String(err));
 			}
@@ -670,16 +705,35 @@ async function follow(env: Env, stream: Stream, to: Target, bounds: Bounds = {})
 			}
 			if (overtaken) break;
 			const next = (page[j - 1] as Read).key;
+			// The shadows retry entries they read and retain the views' skip records in gaps they passed over.
+			const preserved =
+				sparse && to.shadow !== ""
+					? [
+							db
+								.prepare(
+									`INSERT INTO raw_skipped (stream, key, error)
+								SELECT ?1, key, error FROM raw_skipped WHERE stream = ?2 AND key > ?3 AND key <= ?4
+								AND key NOT IN (SELECT value FROM json_each(?5)) ON CONFLICT DO NOTHING`,
+								)
+								.bind(
+									to.cursor,
+									own(stream),
+									at,
+									next,
+									JSON.stringify(page.slice(i, j).flatMap(({ entry, key }) => (entry === null ? [] : [key]))),
+								),
+						]
+					: [];
 			let moved: boolean;
 			try {
-				moved = await advance(db, to.cursor, at, next, statements);
+				moved = await advance(db, to.cursor, at, next, [...statements, ...preserved]);
 			} catch (err) {
 				if (j - i > 1) {
 					alone = true;
 					continue;
 				}
 				if (!REFUSED.test(String(err))) throw err;
-				moved = await advance(db, to.cursor, at, next, [skip(db, to.cursor, next, err)]);
+				moved = await advance(db, to.cursor, at, next, [skip(db, to.cursor, next, err), ...preserved]);
 				count = 0;
 				shown = 0;
 				skips.push(next);
@@ -791,21 +845,36 @@ async function shadow(env: Env, stream: Stream, to: Target): Promise<void> {
  */
 async function swap(env: Env, stream: Stream, to: Target, built: string, at: string | null): Promise<boolean> {
 	const db = dbOf(env, stream);
-	// Copied by name, so a column a migration added to a view while the rebuild ran takes its default.
-	const shadows = await db.batch<{ name: string }>(
-		stream.tables.map((table) => db.prepare(`SELECT name FROM pragma_table_info('${to.shadow}${table.name}')`)),
+	const declared = await db.batch<{ name: string }>(
+		stream.tables.flatMap((table) =>
+			[to.shadow, ""].map((prefix) => db.prepare(`SELECT name FROM pragma_table_info('${prefix}${table.name}')`)),
+		),
 	);
-	const named = stream.tables.map((_, i) => (shadows[i]?.results ?? []).map((row) => row.name).join(", "));
+	const named = (i: number) => (declared[i]?.results ?? []).map((row) => row.name).join(", ");
+	// A table the stream holds whole is emptied with no WHERE, and one whose columns are the shadow's is filled with
+	// `SELECT *`: SQLite's truncate and transfer optimizations, which clear and copy an emptied table's pages instead of
+	// a row and its every index entry at a time. One a migration added a column to while the rebuild ran is copied by
+	// name, so the column takes its default.
+	const replace = (table: Table, i: number) => {
+		const shadow = named(2 * i);
+		return [
+			table.where === undefined
+				? db.prepare(`DELETE FROM ${table.name}`)
+				: db.prepare(`DELETE FROM ${table.name} WHERE ${table.where.sql}`).bind(...table.where.bind),
+			db.prepare(
+				shadow === named(2 * i + 1)
+					? `INSERT INTO ${table.name} SELECT * FROM ${to.shadow}${table.name}`
+					: `INSERT INTO ${table.name} (${shadow}) SELECT ${shadow} FROM ${to.shadow}${table.name}`,
+			),
+			db.prepare(`DROP TABLE ${to.shadow}${table.name}`),
+		];
+	};
 	try {
 		await db.batch([
 			standing(db, own(stream), at),
 			standing(db, to.cursor, built),
 			...(at === null ? [] : [keeping(db, stream, to)]),
-			...stream.tables.flatMap((table, i) => [
-				db.prepare(`DELETE FROM ${table.name} WHERE ${table.where?.sql ?? "true"}`).bind(...(table.where?.bind ?? [])),
-				db.prepare(`INSERT INTO ${table.name} (${named[i]}) SELECT ${named[i]} FROM ${to.shadow}${table.name}`),
-				db.prepare(`DROP TABLE ${to.shadow}${table.name}`),
-			]),
+			...stream.tables.flatMap(replace),
 			...(stream.swapped?.(on(env, stream)) ?? []),
 			db.prepare("DELETE FROM raw_skipped WHERE stream = ?").bind(own(stream)),
 			db.prepare("UPDATE raw_skipped SET stream = ?1 WHERE stream = ?2").bind(own(stream), to.cursor),
@@ -854,37 +923,21 @@ async function kept(db: Database, stream: Stream, to: Target): Promise<void> {
  * never part, and one cut short, or that fails, leaves the views as they were. It fails, before it swaps, when the swap
  * would lose an entry the views hold, as `kept` says; `raw_skipped` names each entry it skipped under the
  * shadows' cursor until the next rebuild. A rebuild that starts while another runs starts its tables over: both then fill
- * them, and either swaps. What a stream's `from` says derives nothing past the seeds it lists but never reads.
+ * them, and either swaps.
  */
 export async function rebuild(env: Env, stream: Stream): Promise<{ entries: number; skipped: number }> {
 	await seed(env, stream);
 	const to = shadows(stream);
 	await shadow(env, stream, to);
 	let entries = 0;
-	// The seeds first, which the stream may need to see to say what it may pass over.
-	let past: string | undefined;
-	if (stream.from !== undefined) {
-		const seeds = await follow(env, stream, to, { until: seeded(stream) });
-		past = (seeds === null ? null : await stream.from(env, to.shadow)) ?? undefined;
-		entries += seeds?.entries ?? 0;
-	}
 	for (;;) {
 		// The views first: whatever they hold by then, the shadows are then seen to hold too, or an append came between.
 		const held = await follow(env, stream, views(stream));
-		const built = await follow(env, stream, to, { past });
+		const built = await follow(env, stream, to);
 		// Another rebuild swapped these in.
 		if (built === null) break;
 		entries += built.entries;
 		if (held !== null && built.key > held.key) continue;
-		// The entries the views skipped that the shadows passed over unread, past the seeds they read, stay skipped.
-		if (past !== undefined)
-			await dbOf(env, stream)
-				.prepare(
-					`INSERT OR IGNORE INTO raw_skipped (stream, key, error)
-					SELECT ?1, key, error FROM raw_skipped WHERE stream = ?2 AND key > ?3 AND key <= ?4`,
-				)
-				.bind(to.cursor, own(stream), seeded(stream), past)
-				.run();
 		if (await swap(env, stream, to, built.key, held?.key ?? null)) {
 			// The swap may have changed any row of the views, which no open page has read.
 			await notify(env, null);
@@ -953,14 +1006,6 @@ export class Writer {
 			.bind(own(stream), key)
 			.first();
 		if (lost !== null) throw new Error(`${key} does not derive, as raw_skipped says`);
-	}
-
-	/**
-	 * Owes a replay to the next `settle`, which resolves any append left open first, and keeps owing it until a replay
-	 * succeeds: for rows another writer may have logged that the views must hold before anything decides from them.
-	 */
-	async owe(): Promise<void> {
-		await this.#storage.put(this.#owed, true);
 	}
 
 	/**

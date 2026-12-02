@@ -50,9 +50,13 @@
       ...
     }:
     let
-      lib.mkFlake = import ./nix/mk-flake.nix {
-        quest = self;
-        inherit treefmt-nix;
+      lib = {
+        mkFlake = import ./nix/mk-flake.nix {
+          quest = self;
+          inherit treefmt-nix;
+        };
+        # A `shellHook` snippet putting mbx's Cargo shim ahead of the toolchain; `lib.mkFlake`'s dev shell runs it.
+        mbxShellHook = builtins.readFile ./nix/mbx-shell-hook.sh;
       };
     in
     {
@@ -138,10 +142,15 @@
               nixfmt
               # GNU time, which the gate's cancellation tests put between Bash and their leaf.
               time
+              # The visibility server's database, which packages/server's tests start a throwaway copy of.
+              clickhouse
             ]
             # `flock` (the land daemon's repository lock) and `script` (the tests' terminal), which
             # self-hosted NixOS runners don't otherwise provide.
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+          # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
+          # have no /usr/share/zoneinfo.
+          shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           checks = {
             package = quest;
             # The checkout's build checks the tree, since its rules may be newer than the pinned quest's.
@@ -157,7 +166,8 @@
               touch "$out"
             '';
             # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell carries quest and
-            # treefmt and names the root holding this flake, and it adds the formatter and the tree check.
+            # treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
+            # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
               let
                 fixture = lib.mkFlake {
@@ -165,7 +175,10 @@
                   systems = [ system ];
                   perSystem = _: {
                     quest = pkgs.hello;
-                    shell.shellHook = "HOOKED=1";
+                    shell = {
+                      packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
+                      shellHook = "HOOKED=1";
+                    };
                   };
                 };
                 shell = fixture.devShells.${system}.default;
@@ -188,6 +201,33 @@
                   ${shell.shellHook}
                   [ -z "''${QUEST_DEV_SHELL+set}" ]
                 done
+                # No mbx keeps the toolchain's Cargo.
+                [ "$(cargo)" = toolchain ]
+                # A stand-in mbx: one that names a shim puts it first, failing exit code and all.
+                cd "$NIX_BUILD_TOP"
+                mkdir -p fake shim
+                printf '#!/bin/sh\necho shim\n' > shim/cargo
+                chmod +x shim/cargo
+                printf '#!/bin/sh\necho "mbx setup is installed and current: %s"\necho "rust-analyzer: missing"\nexit 1\n' \
+                  "$PWD/shim/cargo" > fake/mbx
+                chmod +x fake/mbx
+                (
+                  PATH=$PWD/fake:$PATH
+                  ${shell.shellHook}
+                  [ "$(cargo)" = shim ]
+                )
+                # One that names a missing shim, or prints no path, keeps the toolchain's, the latter loudly.
+                for line in "mbx setup is not installed: $PWD/none/cargo" "unexpected"; do
+                  printf '#!/bin/sh\necho "%s"\n' "$line" > fake/mbx
+                  (
+                    PATH=$PWD/fake:$PATH
+                    {
+                      ${shell.shellHook}
+                    } 2> err
+                    [ "$(cargo)" = toolchain ]
+                  )
+                done
+                grep -q "not: unexpected" err
                 touch "$out"
               '';
           };

@@ -1,4 +1,4 @@
-import { merge, riskFileId } from "@kixel-ai/quest-core/core";
+import { type ChangedFile, merge, riskFileId } from "@kixel-ai/quest-core/core";
 import { type Context, Hono } from "hono";
 import { fromBase64, sha256 } from "../src/crypto";
 import { EVENTS } from "../src/github";
@@ -84,12 +84,15 @@ export interface FakeJob {
 	conclusion: string | null;
 	/** Its log, which GitHub serves from storage; none answers 410, as once its retention passed. */
 	log?: string;
+	/** The messages of its check run's annotations. */
+	annotations?: string[];
 }
 
 /** An Actions run at its latest attempt; one that only the queue reads needs no more than its id, head, and status. */
 export interface FakeRun {
 	id: number;
 	sha: string;
+	suite?: number;
 	status: string;
 	attempt?: number;
 	event?: string;
@@ -137,6 +140,9 @@ export const STORAGE_HOST = "storage.fake";
 
 /** How many runs GitHub lists at most for a search by commit or creation time. */
 const RUN_SEARCH_CAP = 1000;
+
+// Some fixtures use alphanumeric commit names in place of hex IDs.
+const suiteId = (sha: string) => 1 + Number.parseInt(sha.slice(0, 10), 36);
 
 /** A check run on a commit, with its conclusion once complete. */
 export interface FakeCheck {
@@ -237,6 +243,7 @@ export class FakeGitHub {
 	pem = "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n";
 	readonly installations = new Map<number, FakeInstallation>();
 	readonly repos = new Map<number, FakeRepo>();
+	readonly issues = new Map<string, { title: string; body: string; state: "OPEN" | "CLOSED"; repositoryId?: number }>();
 
 	/** The commit run `id` ran on, which its check suite finishing names. */
 	runSha(id: number): string {
@@ -245,6 +252,13 @@ export class FakeGitHub {
 			if (run) return run.sha;
 		}
 		throw new Error(`no run ${id}`);
+	}
+
+	/** The Actions suite for the fixture runs grouped at a commit. */
+	suite(sha: string, repoId?: number) {
+		const repos = repoId === undefined ? [...this.repos.values()] : [this.repos.get(repoId)];
+		const run = repos.flatMap((repo) => repo?.runs ?? []).find((run) => run.sha === sha);
+		return { id: run?.suite ?? suiteId(sha), head_sha: sha, head_branch: run?.branch, app: { slug: "github-actions" } };
 	}
 	readonly log: Logged[] = [];
 	/** Each fetch of an artifact from storage, and whether it carried a token, which must not leave GitHub. */
@@ -277,9 +291,11 @@ export class FakeGitHub {
 	whileListing: (() => Promise<void>) | null = null;
 	/** Each user's membership lookups, by login. */
 	readonly listings = new Map<string, number>();
-	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
+	/** Each user's membership lookups, by `org/login`. */
+	readonly asked = new Map<string, number>();
 	/** How many of the next lookups of a user by id fail, as an installation that cannot read them does. */
 	nameFailures = 0;
+	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
 	readonly memberships = new Map<string, "admin" | "member" | "pending" | "none" | "down">();
 	/** Commit statuses by commit, newest first, each from the app with that slug. */
 	readonly statuses = new Map<string, { context: string; state: string; app: string }[]>();
@@ -311,7 +327,7 @@ export class FakeGitHub {
 	/** Heads whose diff from a base GitHub refuses to serve, as one too large. */
 	readonly undiffable = new Set<string>();
 	/** Files every comparison lists besides its own, as when GitHub's list reaches its cap of 300. */
-	compareFiles: { filename: string; status: string }[] = [];
+	compareFiles: ChangedFile[] = [];
 	/** Paths committed as symlinks, whose text is the path they point at. */
 	readonly symlinks = new Set<string>();
 	/** Runs once, given the query, before the next GraphQL query is answered, as a push landing mid-read. */
@@ -327,7 +343,7 @@ export class FakeGitHub {
 	/** Requests matching it are answered 429 with an hour's `Retry-After`, as when a rate limit is spent. */
 	limit: ((method: string, path: string) => boolean) | null = null;
 	/** Answers a request with the error it returns, if any, as a ruleset's refusal or a 403 rate limit. */
-	refuse: ((method: string, path: string) => { status: 403 | 404 | 422; message: string } | null) | null = null;
+	refuse: ((method: string, path: string) => { status: 403 | 404 | 410 | 422; message: string } | null) | null = null;
 	/** Runs before each request until it returns true, as something racing the queue's next call. */
 	beforeRequest: ((method: string, path: string) => boolean | Promise<boolean>) | null = null;
 	#codes = new Map<string, { userId: number; challenge: string; redirectUri: string }>();
@@ -565,6 +581,7 @@ export class FakeGitHub {
 			const org = c.req.param("org");
 			const login = c.req.param("login");
 			this.listings.set(login, (this.listings.get(login) ?? 0) + 1);
+			this.asked.set(`${org}/${login}`, (this.asked.get(`${org}/${login}`) ?? 0) + 1);
 			const during = this.whileListing;
 			this.whileListing = null;
 			await during?.();
@@ -598,6 +615,7 @@ export class FakeGitHub {
 		repo.get("/git/ref/heads/*", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const branch = refName(c.req.path, "/git/ref/heads/");
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const sha = this.#branch(r, branch);
 			if (sha === undefined) return c.json({ message: "Not Found" }, 404);
 			return this.#conditional(c, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } });
@@ -708,6 +726,7 @@ export class FakeGitHub {
 		}
 		repo.get("/git/matching-refs/heads/quest/", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const refs = [...r.branches]
 				.filter(([branch]) => branch.startsWith("quest/"))
 				.map(([branch, sha]) => ({ ref: `refs/heads/${branch}`, object: { sha, type: "commit" } }));
@@ -795,6 +814,7 @@ export class FakeGitHub {
 		repo.get("/actions/runs", (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const sha = c.req.query("head_sha");
+			const suite = c.req.query("check_suite_id");
 			const range = c.req.query("created");
 			const created = range === undefined ? undefined : /^(.+)\.\.(.+)$/.exec(range);
 			if (created === null) return c.json({ message: `unsupported created ${range}` }, 422);
@@ -802,6 +822,7 @@ export class FakeGitHub {
 				.filter(
 					(run) =>
 						(sha === undefined || run.sha === sha) &&
+						(suite === undefined || (run.suite ?? suiteId(run.sha)) === Number(suite)) &&
 						(created === undefined ||
 							(Date.parse(run.created ?? run.started ?? "") >= Date.parse(created[1] ?? "") &&
 								Date.parse(run.created ?? run.started ?? "") <= Date.parse(created[2] ?? ""))),
@@ -850,6 +871,17 @@ export class FakeGitHub {
 				workflow_run: { id: run.id, head_sha: run.sha },
 			}));
 			return c.json({ total_count: artifacts.length, artifacts: this.#page(c, artifacts) });
+		});
+		// A job's check run shares its id.
+		repo.get("/check-runs/:id/annotations", (c) => {
+			const job = this.#job(Number(c.req.param("id")));
+			if (job === undefined) return c.json({ message: "Not Found" }, 404);
+			return c.json(
+				this.#page(
+					c,
+					(job.annotations ?? []).map((message) => ({ message, annotation_level: "failure" })),
+				),
+			);
 		});
 		// A job's log, served from storage at a signed URL as an archive is.
 		repo.get("/actions/jobs/:id/logs", (c) => {
@@ -1035,6 +1067,16 @@ export class FakeGitHub {
 			const timestamp = new Date(Date.parse(pull.autoMerge) - 60_000).toISOString();
 			return c.json([{ activity_type: "push", after: pull.sha, ref: `refs/heads/${branch}`, timestamp }]);
 		});
+		// An issue or pull request by number, as REST's issues endpoint gives either: a pull request's has `pull_request`.
+		repo.get("/issues/:number", (c) => {
+			const r = this.#repo(c) as FakeRepo;
+			const number = Number(c.req.param("number"));
+			if (r.pulls.has(number))
+				return c.json({ number, pull_request: { url: `${c.req.url}`.replace("/issues/", "/pulls/") } });
+			const issue = this.issues.get(`${r.id}/${number}`);
+			if (!issue) return c.json({ message: "Not Found" }, 404);
+			return c.json({ number, title: issue.title, body: issue.body, state: issue.state.toLowerCase() });
+		});
 		// What `quest wait` reads of a PR's activity: its comments, as the timeline and the comments list give them, its
 		// head commit, and no review comments.
 		repo.get("/issues/:number/comments", (c) => {
@@ -1147,6 +1189,32 @@ export class FakeGitHub {
 				(r) => r.owner === variables.owner && r.name === (variables.repo ?? variables.name),
 			);
 			if (!token || !r || !token.repositories.has(r.id)) return c.json({ data: { repository: null } });
+			if (query.includes("query ShortQuest(")) {
+				const [commit, path] = String(variables.expression).split(/:(.*)/s);
+				const text = this.commits.get(commit ?? "")?.files.get(path ?? "");
+				return c.json({
+					data: { repository: { databaseId: r.id, object: text === undefined ? null : { text, isTruncated: false } } },
+				});
+			}
+			if (query.includes("query ShortItem(")) {
+				const number = Number(variables.number);
+				const pull = r.pulls.get(number);
+				const issue = this.issues.get(`${r.id}/${number}`);
+				const item = pull
+					? {
+							__typename: "PullRequest",
+							title: pull.title,
+							body: pull.body ?? "",
+							state: pull.state === "open" ? "OPEN" : pull.merged ? "MERGED" : "CLOSED",
+							isDraft: pull.draft,
+							headRefOid: pull.sha,
+							repository: { databaseId: r.id },
+						}
+					: issue
+						? { ...issue, __typename: "Issue", repository: { databaseId: issue.repositoryId ?? r.id } }
+						: null;
+				return c.json({ data: { repository: { issueOrPullRequest: item } } });
+			}
 			if (query.includes("query QueueRepository(")) return c.json({ data: { repository: { id: `R_${r.id}` } } });
 			// Quest's signal reader asks for many PRs at once, by alias.
 			const aliased = [...query.matchAll(/p(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
@@ -1178,7 +1246,7 @@ export class FakeGitHub {
 				);
 				return c.json({ data: { repository } });
 			}
-			// Quest's duplicate check lists every open PR's changed files, then reads the quests they add at each head.
+			// Quest lists every open PR's changed files.
 			if (query.includes("files(first: 100)")) {
 				const nodes = [...r.pulls.values()]
 					.filter((p) => p.state === "open")
@@ -1266,8 +1334,8 @@ export class FakeGitHub {
 					},
 				});
 			}
-			// Quest's status reads the `quest review` status on the head a body record names, which nothing sets here: a
-			// head's review is a posted run alone.
+			// The `quest review` status on the head a body record names, which a body record never sets here: it counts for
+			// nothing. Statuses a test attests are served through `ReviewTiers` below.
 			if (query.includes("query ReviewStatus(") || query.includes("query ReviewAttested(")) {
 				return c.json({ data: { repository: { object: { status: null } } } });
 			}
@@ -1313,23 +1381,38 @@ export class FakeGitHub {
 	}
 
 	/** What `head` changed since `common`, as REST lists a diff's files: a file deleted with its text added elsewhere is renamed. */
-	#changes(common: string | null, head: string): { filename: string; status: string; previous_filename?: string }[] {
+	#changes(common: string | null, head: string): ChangedFile[] {
 		const before = (common === null ? undefined : this.commits.get(common)?.files) ?? new Map<string, string>();
 		const after = this.commits.get(head)?.files ?? new Map<string, string>();
 		const added = [...after].filter(([path]) => !before.has(path));
-		const files: { filename: string; status: string; previous_filename?: string }[] = [];
+		// The lines one text holds more copies of than another, blank and repeated ones included, as a line diff counts
+		// what one side adds whatever order the lines are in.
+		const extra = (from: string, to: string) => {
+			const left = new Map<string, number>();
+			for (const line of from === "" ? [] : from.split("\n")) left.set(line, (left.get(line) ?? 0) + 1);
+			let count = 0;
+			for (const line of to === "" ? [] : to.split("\n")) {
+				const n = left.get(line) ?? 0;
+				if (n > 0) left.set(line, n - 1);
+				else count += 1;
+			}
+			return count;
+		};
+		const counts = (old: string, now: string) => ({ additions: extra(old, now), deletions: extra(now, old) });
+		const files: ChangedFile[] = [];
 		for (const [path, text] of before) {
 			const moved = added.find(([, t]) => t === text)?.[0];
 			if (!after.has(path))
 				files.push(
 					moved
-						? { filename: moved, status: "renamed", previous_filename: path }
-						: { filename: path, status: "removed" },
+						? { filename: moved, status: "renamed", additions: 0, deletions: 0, previous_filename: path }
+						: { filename: path, status: "removed", ...counts(text, "") },
 				);
-			else if (after.get(path) !== text) files.push({ filename: path, status: "modified" });
+			else if (after.get(path) !== text)
+				files.push({ filename: path, status: "modified", ...counts(text, after.get(path) ?? "") });
 		}
-		for (const [path] of added)
-			if (!files.some((f) => f.filename === path)) files.push({ filename: path, status: "added" });
+		for (const [path, text] of added)
+			if (!files.some((f) => f.filename === path)) files.push({ filename: path, status: "added", ...counts("", text) });
 		return files;
 	}
 
@@ -1339,8 +1422,8 @@ export class FakeGitHub {
 		({ publicKey: this.#publicKey, pem: this.pem } = await appKey);
 	}
 
-	/** Creates a repository whose default branch holds `files`. */
-	async createRepo(id: number, owner: string, name: string, files: Record<string, string>): Promise<FakeRepo> {
+	/** Creates a repository with `files` committed to its default branch, or with no commit at all when null. */
+	async createRepo(id: number, owner: string, name: string, files: Record<string, string> | null): Promise<FakeRepo> {
 		const repo: FakeRepo = {
 			id,
 			owner,
@@ -1364,7 +1447,7 @@ export class FakeGitHub {
 			maintainers: new Set(this.users.keys()),
 		};
 		this.repos.set(id, repo);
-		await this.push(id, files);
+		if (files !== null) await this.push(id, files);
 		return repo;
 	}
 
@@ -1550,7 +1633,7 @@ export class FakeGitHub {
 	 * Each merged PR's files as they were when it merged, which GitHub keeps once the base holds its head, by repository
 	 * and number, so an edit after the merge, which replaces the PR's object, keeps them.
 	 */
-	#mergedFiles = new Map<string, { filename: string; status: string; previous_filename?: string }[]>();
+	#mergedFiles = new Map<string, ChangedFile[]>();
 
 	/** Whether GitHub marks merged a PR whose head the default branch holds; it sometimes fails to. */
 	marksMerged = true;
@@ -1734,7 +1817,7 @@ export class FakeGitHub {
 	/** The files a PR changes, as GitHub lists them. */
 	#files(r: FakeRepo, pull: FakePull) {
 		return (
-			pull.files?.map((filename) => ({ filename, status: "modified" })) ??
+			pull.files?.map((filename): ChangedFile => ({ filename, status: "modified", additions: 1, deletions: 1 })) ??
 			this.#mergedFiles.get(`${r.id}#${pull.number}`) ??
 			(this.commits.has(pull.sha)
 				? this.#changes(this.#mergeBase(this.#branch(r, pull.base ?? r.defaultBranch) ?? r.commit, pull.sha), pull.sha)
@@ -1993,6 +2076,7 @@ export class FakeGitHub {
 			updated_at: run.updated ?? run.started ?? run.created ?? new Date().toISOString(),
 			pull_requests: (run.pulls ?? []).map((number) => ({ number, base: { repo: { id: repo.id } } })),
 			workflow_id: run.workflow ?? 1,
+			check_suite_id: run.suite ?? suiteId(run.sha),
 			head_repository:
 				run.fork === null
 					? null
@@ -2151,9 +2235,12 @@ export class FakeGitHub {
 		return items.slice((page - 1) * size, page * size);
 	}
 
-	/** Answers with `body` and its ETag, or `304 Not Modified` when the request already holds that ETag. */
+	/**
+	 * Answers with `body` and its ETag, or `304 Not Modified` when the request already holds that ETag. As GitHub's, the
+	 * ETag covers the token too, so another token's read of the same answer is paid.
+	 */
 	async #conditional(c: Context, body: unknown): Promise<Response> {
-		const etag = `"${await sha1(JSON.stringify(body))}"`;
+		const etag = `"${await sha1(JSON.stringify([c.req.header("Authorization") ?? null, body]))}"`;
 		c.header("ETag", etag);
 		if (c.req.header("If-None-Match") === etag) return c.body(null, 304);
 		return c.json(body);
@@ -2224,6 +2311,12 @@ export class FakeGitHub {
 		return [...this.#access.values(), ...this.#refresh.values()].some((t) => t.userId === userId);
 	}
 
+	/** Every token minted for the installation stops working, as when one is revoked before it expires. */
+	revokeInstallation(installationId: number) {
+		for (const [token, t] of this.#installationTokens)
+			if (t.installationId === installationId) this.#installationTokens.delete(token);
+	}
+
 	/** Every token the person holds stops working, as when they revoke the App in their settings. */
 	revokeUser(userId: number) {
 		for (const map of [this.#access, this.#refresh]) {
@@ -2263,10 +2356,15 @@ export class FakeGitHub {
 		}
 		return Promise.resolve(this.app.fetch(new Request(`http://fake${url.pathname}${url.search}`, req))).then(
 			async (res) => {
-				// As GitHub does, every GET answer carries an ETag of its body, and one the request already holds is a 304.
+				// As GitHub does, every GET answer carries an ETag of its body and the token that read it, and one the request
+				// already holds is a 304.
 				if (req.method === "GET" && res.status === 200 && !res.headers.has("ETag")) {
 					const body = await res.arrayBuffer();
-					const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", body));
+					const token = new TextEncoder().encode(`${req.headers.get("Authorization") ?? ""}\n`);
+					const keyed = new Uint8Array(token.byteLength + body.byteLength);
+					keyed.set(token);
+					keyed.set(new Uint8Array(body), token.byteLength);
+					const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", keyed));
 					const headers = new Headers(res.headers);
 					headers.set("ETag", `"${[...digest].map((b) => b.toString(16).padStart(2, "0")).join("")}"`);
 					const held = req.headers.get("If-None-Match") === headers.get("ETag");

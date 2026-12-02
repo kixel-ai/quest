@@ -4,8 +4,10 @@ import {
 	type History,
 	parseReviews,
 	type ReviewRun,
+	type ReviewsPage,
 	RISK_FILE,
 	riskFileId,
+	SETTLED,
 	type SeatRole,
 	type Status,
 } from "@kixel-ai/quest-core/core";
@@ -93,7 +95,8 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 			run.risk.tier,
 			run.risk.reason,
 			run.risk.classified,
-			run.risk.class,
+			// The column outlived the classes the `## Low` list replaced; nothing reads it.
+			null,
 			c?.harness ?? null,
 			c?.model ?? null,
 			c?.effort ?? null,
@@ -200,36 +203,55 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 	];
 }
 
-/**
- * The runs posted on pull `number` of repository `repositoryId`, whose index `db` is, each as the deployed quest's
- * `parseReviews` reads its posted entry, in the order the Worker received their posts (each entry's `at`, then its
- * sender and the run's place in its post), as the merge gate orders review records. A later run that sends one of its
- * rounds again, corrected or not, changes only the current rows. Throws for a run derived by a Worker from before runs
- * were kept whole, which a rebuild of the posts log fills, rather than read back part of one.
- */
-export async function postedRuns(db: Db, repositoryId: number, number: number): Promise<ReviewRun[]> {
-	const { results } = await db
+/** The PRs of repository `repositoryId` whose review post `entry` holds a run that can gate them. */
+export function governed(entry: raw.Entry, repositoryId: number): number[] {
+	const { repositories, writers, pushVerified } = entry.context as Context;
+	if (!writers.includes(repositoryId) || pushVerified !== true) return [];
+	const { runs } = parseReviews(JSON.parse(entry.body as string));
+	return runs.filter((run) => repositories[run.repository] === repositoryId).map((run) => run.number);
+}
+
+/** A window holding a run derived by a Worker from before runs were kept whole, which a rebuild of the posts log fills. */
+export class Unkept extends Error {}
+
+/** Throws {@link Unkept} naming PRs `numbers`, which hold runs not kept whole, if any. */
+function refuseUnkept(numbers: number[]): void {
+	if (numbers.length > 0)
+		throw new Unkept(
+			`runs not yet kept whole by a rebuild of the posts log, on ${[...new Set(numbers)].map((n) => `#${n}`).join(", ")}`,
+		);
+}
+
+/** The columns of `review_records` that {@link kept} reads a run back from. */
+const KEPT = `number, head, base_ref, base, tier, reason, classified, classifier_harness, classifier_model,
+	classifier_effort, classifier_session, risk_file, outcome, run`;
+
+/** The rows of PRs `numbers` that {@link kept} reads, by number, in the order the Worker received their posts. */
+const keptRows = (db: Db, repositoryId: number, numbers: number[]) =>
+	db
 		.prepare(
-			`SELECT head, base_ref, base, tier, reason, classified, class, classifier_harness, classifier_model,
-				classifier_effort, classifier_session, risk_file, outcome, run
-			FROM review_records WHERE repository_id = ?1 AND number = ?2 ORDER BY at, id`,
+			`SELECT ${KEPT} FROM review_records
+			WHERE repository_id = ?1 AND number IN (SELECT value FROM json_each(?2)) ORDER BY number, at, id`,
 		)
-		.bind(repositoryId, number)
-		.all<KeptRun>();
-	const unkept = results.filter((row) => row.run === null).length;
-	if (unkept > 0) throw new Error(`#${number}'s runs not yet kept whole by a rebuild of the posts log: ${unkept}`);
-	return results.map((d) => {
+		.bind(repositoryId, JSON.stringify(numbers));
+
+/**
+ * The runs `rows` hold, each as the deployed quest's `parseReviews` read its posted entry. Throws {@link Unkept} for a
+ * run derived by a Worker from before runs were kept whole, rather than read back part of one.
+ */
+function kept(rows: KeptRun[]): ReviewRun[] {
+	refuseUnkept(rows.filter((row) => row.run === null).map((row) => row.number));
+	return rows.map((d) => {
 		const { repository, rounds, ...calibration } = JSON.parse(d.run as string) as Omit<ReviewRun, Columned>;
 		return {
 			repository,
-			number,
+			number: d.number,
 			head: d.head,
 			base: { ref: d.base_ref, sha: d.base },
 			risk: {
 				tier: d.tier,
 				reason: d.reason,
 				classified: d.classified,
-				class: d.class,
 				classifier:
 					d.classifier_harness === null
 						? null
@@ -248,19 +270,100 @@ export async function postedRuns(db: Db, repositoryId: number, number: number): 
 	});
 }
 
+/**
+ * The runs posted on pulls `numbers` of repository `repositoryId`, whose index `db` is, each as the deployed quest's
+ * `parseReviews` reads its posted entry, by number, then in the order the Worker received their posts (each entry's
+ * `at`, then its sender and the run's place in its post), as the merge gate orders review records. A later run that
+ * sends one of its rounds again, corrected or not, changes only the current rows. Throws {@link Unkept} for a run
+ * derived by a Worker from before runs were kept whole.
+ */
+export async function postedRuns(db: Db, repositoryId: number, numbers: number[]): Promise<ReviewRun[]> {
+	return kept((await keptRows(db, repositoryId, numbers).all<KeptRun>()).results);
+}
+
+/**
+ * The most characters of runs and outcomes one page of {@link postedPage} holds, past its first PR, which it
+ * holds whatever its size, since a page never splits a PR: about one post's worth, as a post holds at most a megabyte.
+ */
+export const PAGE = 1024 * 1024;
+
+/**
+ * What an outcome's row costs a page past its reason, `review_findings` aliased `f`: its round's id twice over, for the
+ * harness and session it repeats, and room for the repository's name, its numbers, and its keys.
+ */
+const OUTCOME = "2 * length(f.round_id) + 256";
+
+/** The settled outcomes of posted findings, as `review_findings` aliased `f` holds them. */
+const SETTLED_POSTED = `f.origin = '${POST}' AND f.outcome IN (${SETTLED.map((outcome) => `'${outcome}'`).join(", ")})`;
+
+/**
+ * The page of posted reviews of those of PRs `numbers` after `after` that have any, in repository `repositoryId`,
+ * whose index `db` is: each PR's runs, as {@link postedRuns} reads them, and the outcomes its posted findings now hold,
+ * each naming the repository as the run that last sent its round did. Throws {@link Unkept} while any run of the
+ * window from `after` on is one a rebuild has not kept whole, so no page serves part of the window's history.
+ */
+export async function postedPage(db: Db, repositoryId: number, numbers: number[], after: number): Promise<ReviewsPage> {
+	const { results: sizes } = await db
+		.prepare(
+			`SELECT number, sum(length(reason) + coalesce(length(run), 0)) + coalesce((SELECT sum(length(f.reason) + ${OUTCOME})
+					FROM review_findings f WHERE f.repository_id = ?1 AND f.number = d.number AND ${SETTLED_POSTED}), 0) AS size,
+				max(run IS NULL) AS unkept
+			FROM review_records d
+			WHERE repository_id = ?1 AND number IN (SELECT value FROM json_each(?2)) AND number > ?3
+			GROUP BY number ORDER BY number`,
+		)
+		.bind(repositoryId, JSON.stringify(numbers), after)
+		.all<{ number: number; size: number; unkept: number }>();
+	refuseUnkept(sizes.filter((row) => row.unkept === 1).map((row) => row.number));
+	const page: number[] = [];
+	let size = 0;
+	for (const row of sizes) {
+		if (page.length > 0 && size + row.size > PAGE) break;
+		page.push(row.number);
+		size += row.size;
+	}
+	if (page.length === 0) return { pulls: [], next: null };
+	const [runs, outcomes] = await db.batch([
+		keptRows(db, repositoryId, page),
+		// Only a posted finding's current row holds its outcome, which a later post may have settled or reopened.
+		db
+			.prepare(
+				`SELECT d.run ->> '$.repository' AS repository, f.number, r.harness, r.session, r.round,
+					CAST(substr(f.id, length(f.round_id) + 2) AS INTEGER) AS finding, f.outcome, f.reason
+				FROM review_findings f
+				JOIN review_rounds r ON r.repository_id = f.repository_id AND r.number = f.number AND r.id = f.round_id
+				JOIN review_records d ON d.repository_id = r.repository_id AND d.number = r.number AND d.id = r.record
+				WHERE f.repository_id = ?1 AND f.number IN (SELECT value FROM json_each(?2)) AND ${SETTLED_POSTED}
+				ORDER BY f.number, r.harness, r.session, r.round, finding`,
+			)
+			.bind(repositoryId, JSON.stringify(page)),
+	]);
+	const read = kept((runs?.results ?? []) as unknown as KeptRun[]);
+	const settled = (outcomes?.results ?? []) as unknown as FindingOutcome[];
+	const last = page[page.length - 1] as number;
+	return {
+		pulls: page.map((number) => ({
+			number,
+			runs: read.filter((run) => run.number === number),
+			outcomes: settled.filter((o) => o.number === number),
+		})),
+		next: sizes.length > page.length ? String(last) : null,
+	};
+}
+
 /** The fields of a posted run that `review_records` keeps in columns of their own, not in its `run`. */
 const COLUMNED = ["number", "head", "base", "risk", "outcome"] as const;
 type Columned = (typeof COLUMNED)[number];
 
-/** A `review_records` row as {@link postedRuns} reads it. */
+/** A `review_records` row as {@link kept} reads it. */
 interface KeptRun {
+	number: number;
 	head: string;
 	base_ref: string;
 	base: string;
 	tier: ReviewRun["risk"]["tier"];
 	reason: string;
 	classified: ReviewRun["risk"]["classified"];
-	class: string | null;
 	classifier_harness: string | null;
 	classifier_model: string | null;
 	classifier_effort: string | null;
@@ -278,7 +381,6 @@ export interface Posted {
 	tier: "low" | "medium" | "high";
 	reason: string;
 	classified: "low" | "medium" | "high";
-	class: string | null;
 	/** The base's risk file its classifier read, as quest's `riskFileId` names it, or null when the run did not say. */
 	riskFile: string | null;
 	outcome: ReviewRun["outcome"];
@@ -297,7 +399,7 @@ async function candidates(db: Db, repositoryId: number, number: number, head: st
 	// When the PR first had each head, which the index keeps beside them.
 	const { results } = await db
 		.prepare(
-			`SELECT id, head, base_ref, base, tier, reason, classified, class, risk_file, outcome, at, (SELECT h.seen_at FROM pull_heads h
+			`SELECT id, head, base_ref, base, tier, reason, classified, risk_file, outcome, at, (SELECT h.seen_at FROM pull_heads h
 			WHERE h.repository_id = d.repository_id AND h.number = d.number AND h.head_sha = d.head) AS seen
 		FROM review_records d WHERE repository_id = ?1 AND number = ?2 AND writer = 1 AND push_verified = 1
 		ORDER BY head = ?3 DESC, seen IS NULL, seen DESC, at DESC, id DESC`,
@@ -311,7 +413,6 @@ async function candidates(db: Db, repositoryId: number, number: number, head: st
 			tier: Posted["tier"];
 			reason: string;
 			classified: Posted["classified"];
-			class: string | null;
 			risk_file: string | null;
 			outcome: Posted["outcome"];
 			at: number;
@@ -337,6 +438,8 @@ export interface HeadReview<S extends Reviewed = Status> {
 	source: "post" | null;
 	/** When the review that counts was posted; else null. */
 	at: number | null;
+	/** The head of the posted run that applies to the live head, a withdrawn one included; else null. */
+	reviewed: string | null;
 	/**
 	 * Whether what counts is a writer's posted run with findings open that applies to the head, on it or on one with the
 	 * same diff, which takes its review away; a stale run's findings judged other code.
@@ -345,7 +448,7 @@ export interface HeadReview<S extends Reviewed = Status> {
 	/** Whether what counts is a run on an earlier head that the live head only cleanly merged the base into since. */
 	carried: boolean;
 	/**
-	 * Whether the class of what counts binds to the base's risk file as it is now: a run on the head itself, or one
+	 * Whether the tier of what counts binds to the base's risk file as it is now: a run on the head itself, or one
 	 * carried across clean merges of the base that names that file, as quest's land gate counts it.
 	 */
 	bound: boolean;
@@ -385,6 +488,7 @@ export async function counted<S extends Reviewed>(
 		status: { ...status, reviewRecord: null, risk: null },
 		source: null,
 		at: null,
+		reviewed: null,
 		withdrawn: false,
 		carried: false,
 		bound: false,
@@ -428,12 +532,12 @@ export async function counted<S extends Reviewed>(
 							tier: posted.tier,
 							reason: posted.reason,
 							classified: posted.classified,
-							class: posted.class,
 							state,
 						},
 					},
 		source: "post",
 		at: posted.at,
+		reviewed: tapped || state === "current" || state === "diff-identical" ? posted.head : null,
 		withdrawn: posted.outcome === "findings open" && (tapped || state === "current" || state === "diff-identical"),
 		carried,
 		// `standing` already found any risk file it names to be the base's.
@@ -655,7 +759,7 @@ async function standing(
 ): Promise<"current" | "diff-identical" | "carried" | "kept" | "stale" | "unknown" | "moved" | null> {
 	if ((await reads.mergeBase(posted.head)) !== posted.base) return null;
 	// Its tier set how much review the head got, so a run classified against a risk file the base has since changed,
-	// which may no longer hold that tier or offer its class, covers it no longer. Only an open PR can still land, and a
+	// which may no longer hold that tier, covers it no longer. Only an open PR can still land, and a
 	// closed one's base may be gone.
 	if (state === "open" && posted.riskFile !== null && posted.riskFile !== (await reads.riskFile())) return "moved";
 	if (posted.head === head) return "current";
@@ -675,7 +779,7 @@ async function relation(head: string, then: string, reads: Reads, carries: () =>
 	if (then === head) return "same";
 	const [now, was] = [await reads.diff(head), await reads.diff(then)];
 	const same = now !== null && now === was;
-	// Walked even for the same diff, since only a carry across clean merges of the base binds a run's class to the
+	// Walked even for the same diff, since only a carry across clean merges of the base binds a run's tier to the
 	// head, and a merge of the base changes the diff's text wherever the base touched the PR's files.
 	if (await carries()) return same ? "kept" : "carried";
 	if (same) return "same";

@@ -18,7 +18,7 @@ The CLI's evidence and experiment design live here. The [routing view](/quest/m0
 
 ## Plan
 
-Decided 2026-11-22 (maintainer, `/quest-plan` in the earlier change): ✅ Kixel Quest reads experiments out itself, putting a decision prompt in the inbox when one reaches its sample, with the tally and its routing chart (rejected: a recurring agent quest; the view only). Delete this quest once its [readouts](/quest/m0/insight/readouts.md) land; until then, run as below.
+Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): inbox-prompt readouts were cut along with the web inbox; once the [routing view](/quest/m0/insight/routing-view.md) and `quest query` ClickHouse views are live, readouts run directly against ClickHouse. Until then, run as below.
 
 Decided 2026-11-11 (user, /quest-plan, from an audit of PRs merged
 2026-11-01 to 11-11 in moq-dev/moq, a private deployment repository and kixel-ai/quest):
@@ -81,8 +81,8 @@ Readout, the agent's choices for the implementer to revisit:
   strictly worse with advisors, M raised hand-backs from 53% to 76% and cut
   merges from 78% to 65% ($8.65 vs $12.09), S saved only $0.55/PR ($3.24 vs
   $3.79, 0.88 vs 0.80 review sessions), and `--advisor` is unsupported by T3
-  `delegate_task` and Claude native subagents. `ARMS` is cleared until
-  [M writer effort](/quest/m0/m-writer-effort.md). The shadow reviewer
+  `delegate_task` and Claude native subagents. The next cohort splits M
+  between Opus high and medium for the [M writer readout](/quest/m0/m-writer-effort-readout.md). The shadow reviewer
   stopped running on 2026-11-25 (maintainer, rejecting keeping L's shadow
   until its 116 first rounds), so read the shadow pairs gathered before
   then, and compare reviewer models and efforts from `quest usage`'s
@@ -300,7 +300,7 @@ replaced 6.1 11-24, and the review prompt changed 11-25.
     its extra seat buys (rejected: a size-only ladder now; keeping it with
     no test).
   - New arms? ✅ The second-seat ablation, now, and
-    [M writer effort](/quest/m0/m-writer-effort.md) after the advisor
+    [M writer effort](/quest/m0/m-writer-effort-readout.md) after the advisor
     readout (rejected: S on Opus low against medium; plan-time splitting at
     L and XL; escalating at review round 5, which #882's round-3 stop
     already covers).
@@ -360,4 +360,4 @@ Baseline from the 2026-11-11 audit, at API list price:
 - [Model check](/quest/m1/model-check.md) - retunes the tables each
   milestone from these tallies
 - [Second-seat ablation](/quest/m0/second-seat-ablation.md) (parked 2026-11-28 while raising the review bar),
-  [M writer effort](/quest/m0/m-writer-effort.md), and [Level-escalation A/B](/quest/m0/rung-escalation-ab.md) - the active and parked experiments from the 2026-11-28 audits
+  [M writer effort readout](/quest/m0/m-writer-effort-readout.md), and [Level-escalation A/B](/quest/m0/rung-escalation-ab.md) - the active and parked experiments from the 2026-11-28 audits

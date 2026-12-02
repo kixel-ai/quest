@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -21,8 +21,10 @@ import {
 	effortOf,
 	fakes,
 	git,
+	only,
 	quest,
 	setup,
+	without,
 	write,
 } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -222,7 +224,6 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 					tier: "high",
 					reason: "Touches auth.",
 					classified: "high",
-					class: null,
 					classifier: null,
 					riskFile: "none",
 				},
@@ -365,11 +366,7 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 fakes("a missing or logged-out reviewer CLI with no reviewer after it is an outage", async () => {
 	const s = setup();
 	await classified(s);
-	// Only git is on PATH, so no codex install outside the fakes is found either.
-	const only = join(s.bin, "..", "git-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	stubEnv("PATH", only);
+	only(s);
 	const missing = await quest("--root", s.repo, "review");
 	expect(missing.code).toBe(3);
 	expect(missing.stderr).toContain("codex is not installed");
@@ -475,8 +472,27 @@ fakes("a reviewer's first turn that hit its usage limit after its session opened
 	const queued: { harness: string; session: string }[] = [];
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
 	// Sol's session spent tokens before the limit ended its turn, and Opus then answered in its place.
-	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
-	expect(queued.some((each) => each.harness === "claude")).toBe(true);
+	const sol = { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" };
+	expect(queued).toContainEqual(
+		expect.objectContaining({
+			harness: "codex",
+			session: "thread-1",
+			routing: { size: "S", picked: sol, arm: null, cohort: null, passed: [] },
+		}),
+	);
+	// Opus's session records the level whose ladder seated it, and Sol's fall at its usage limit before it.
+	expect(queued).toContainEqual(
+		expect.objectContaining({
+			harness: "claude",
+			routing: {
+				size: "S",
+				picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+				arm: null,
+				cohort: null,
+				passed: [{ ...sol, reason: "limited" }],
+			},
+		}),
+	);
 });
 
 fakes("a seat cancelled by its sibling's usage limit queues no session but its own", async () => {
@@ -489,7 +505,7 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
 	stubEnv("FAKE_LIMITED", "reset");
 	// Without agy, Neon cannot stand in for Sol, so the limit ends the run.
-	rmSync(join(s.bin, "agy"));
+	without(s, "agy");
 	const started = join(s.bin, "..", "claude-turn");
 	execFileSync("mkfifo", [started]);
 	stubEnv("FAKE_HANG_CLAUDE", started);
@@ -509,7 +525,7 @@ fakes("a seat cancelled by its sibling's usage limit still queues the session it
 	stubEnv("FAKE_FAILS", "claude-opus-5-5");
 	stubEnv("FAKE_LIMITED", "reset");
 	// Without agy, Neon cannot stand in for Opus, so the limit ends the run.
-	rmSync(join(s.bin, "agy"));
+	without(s, "agy");
 	const opened = join(s.bin, "..", "codex-thread");
 	execFileSync("mkfifo", [opened]);
 	stubEnv("FAKE_HANG_CODEX", opened);
@@ -546,12 +562,7 @@ fakes("a reviewer at its usage limit passes the round to the next eligible one, 
 
 fakes("a reviewer CLI that is not installed passes the round to the next eligible one", async () => {
 	const s = setup(null);
-	// Only git and Claude Code are on PATH, so no codex install outside the fakes is found either.
-	const only = join(s.bin, "..", "claude-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	symlinkSync(join(s.bin, "claude"), join(only, "claude"));
-	stubEnv("PATH", only);
+	only(s, "claude");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("\nskipped codex gpt-6.2-sol xhigh not installed\n");

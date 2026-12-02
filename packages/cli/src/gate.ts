@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
 	closeSync,
 	constants as fs,
+	createReadStream,
 	existsSync,
 	linkSync,
 	lstatSync,
@@ -37,10 +38,12 @@ import {
 	signalGroup,
 } from "./interrupt";
 import { stubbed } from "./job";
+import { type CommandMetrics, commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
+import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import { cgroupUsage, measuredRun, questScope, scopeGroup, startTime, systemdScopes } from "./supervise";
+import { cgroupMetrics, cgroupUsage, measuredRun, questScope, scopeGroup, startTime, systemdScopes } from "./supervise";
 
 /**
  * One admitted command: a unique id, the wall-clock time it was admitted, and the process ID of
@@ -963,7 +966,52 @@ export const PRIORITY = "QUEST_GATE_PRIORITY";
  * already have it (see `forwards`), so each one's own handling of it runs; killing stops them
  * outright.
  */
-export type Owner = (command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation) => Promise<number>;
+export type Owner = (
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	cancel: Cancellation,
+	report?: ReportMetrics,
+) => Promise<number>;
+
+type ReportMetrics = (resources: Partial<CommandMetrics>) => void;
+
+/** Bun exposes the exited child's rusage without sampling its PID or descendants. */
+function measuredChild(command: string[], env: NodeJS.ProcessEnv, report: ReportMetrics, detached = false) {
+	const { Bun } = globalThis as typeof globalThis & {
+		Bun: {
+			spawn(options: { cmd: string[]; env: NodeJS.ProcessEnv; detached: boolean; stdio: string[] }): {
+				pid: number;
+				exited: Promise<number>;
+				stdio: (number | null)[];
+				kill(signal: NodeJS.Signals): void;
+				resourceUsage():
+					| {
+							cpuTime: { total: bigint; user: bigint; system: bigint };
+							maxRSS: number;
+					  }
+					| undefined;
+			};
+		};
+	};
+	const child = Bun.spawn({
+		cmd: command,
+		env,
+		detached,
+		stdio: detached ? ["inherit", "inherit", "inherit", "pipe"] : ["inherit", "inherit", "inherit"],
+	});
+	const exit = child.exited.then((status) => {
+		const usage = child.resourceUsage();
+		if (usage !== undefined)
+			report({
+				cpuMs: Number(usage.cpuTime.total) / 1000,
+				cpuUserMs: Number(usage.cpuTime.user) / 1000,
+				cpuSystemMs: Number(usage.cpuTime.system) / 1000,
+				peakMemBytes: usage.maxRSS,
+			});
+		return status;
+	});
+	return { child, exit };
+}
 
 /**
  * Run the command as a plain child. `held` says whether an enclosing owner that signals everything
@@ -972,26 +1020,38 @@ export type Owner = (command: string[], env: NodeJS.ProcessEnv, cancel: Cancella
  * both to it: a repeated signal, such as the SIGTERM Just forwards to its own child on top of the
  * owner's, is no kill here.
  */
-function plain(held: boolean): Owner {
-	return (command, env, cancel) =>
-		new Promise((resolve, reject) => {
-			const child = spawn(command[0], command.slice(1), { env, stdio: "inherit" });
-			const stop = () => {
-				if (forwards(cancel.signal, held)) child.kill(requested(cancel.signal));
-			};
-			const terminate = () => {
-				if (!(held && received(cancel.signal))) child.kill("SIGKILL");
-			};
-			const cleanup = follow(cancel, stop, terminate);
-			child.once("error", (error) => {
-				cleanup();
-				reject(error);
-			});
-			child.once("close", (code, killed) => {
-				cleanup();
-				resolve(code ?? (killed ? 128 + constants.signals[killed] : 1));
-			});
-		});
+function plain(held: boolean, ipc = false): Owner {
+	return async (command, env, cancel, report) => {
+		const { child, exit } =
+			report && !ipc && process.platform !== "win32"
+				? measuredChild(command, env, report)
+				: plainChild(command, env, ipc ? report : undefined);
+		const stop = () => {
+			if (forwards(cancel.signal, held)) child.kill(requested(cancel.signal));
+		};
+		const terminate = () => {
+			if (!(held && received(cancel.signal))) child.kill("SIGKILL");
+		};
+		const cleanup = follow(cancel, stop, terminate);
+		try {
+			return await exit;
+		} finally {
+			cleanup();
+		}
+	};
+}
+
+function plainChild(command: string[], env: NodeJS.ProcessEnv, receive?: ReportMetrics) {
+	const child = spawn(command[0], command.slice(1), {
+		env,
+		stdio: receive ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
+	});
+	if (receive) child.on("message", (metrics) => receive(metrics as Partial<CommandMetrics>));
+	const exit = new Promise<number>((resolve, reject) => {
+		child.once("error", reject);
+		child.once("close", (code, killed) => resolve(code ?? (killed ? 128 + constants.signals[killed] : 1)));
+	});
+	return { child, exit };
 }
 
 /** Run the command as a plain child, for a caller whose own owner already holds its descendants. */
@@ -1009,12 +1069,13 @@ export const inside: Owner = plain(true);
  */
 function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
-	const run: Owner = async (command, env, cancel) => {
+	const run: Owner = async (command, env, cancel, report) => {
 		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
 			env,
 			cancel,
 			within: enclosing,
 			slice: BACKGROUND_SLICE,
+			resources: report && ((group) => report(cgroupMetrics(group))),
 		});
 		used = cpu === null ? null : Math.round(cpu / 1000);
 		return status;
@@ -1036,7 +1097,9 @@ export const bound = (unit: string, enclosing: string): Measuring => background(
  * (see job.ts), so every descendant stops once the command exits or the gate stops the stub. The
  * stub lowers itself to below-normal priority first, which everything it starts inherits.
  */
-export const job: Owner = (command, env, cancel) => direct(...stubbed(command, env), cancel);
+const jobChild = plain(false, true);
+export const job: Owner = (command, env, cancel, report) =>
+	jobChild(...stubbed(command, env, report !== undefined), cancel, report);
 
 /**
  * Run the command as the leader of a new session, whose process group holds every descendant that
@@ -1053,50 +1116,61 @@ export const job: Owner = (command, env, cancel) => direct(...stubbed(command, e
  * holder has exited, so each one, such as a leaf that outlives the wrappers around it, finishes its
  * own cleanup before the rest of the group is killed, unless a second signal kills it first.
  */
-export const group: Owner = (command, env, cancel) =>
-	new Promise((resolve, reject) => {
-		const child = spawn("nice", ["-n", "10", ...command], {
-			env: { ...env, [GROUP]: "1" },
-			stdio: ["inherit", "inherit", "inherit", "pipe"],
-			detached: true,
-		});
-		const token = child.stdio[TOKEN] as Readable;
-		const released = new Promise<void>((resolve) => {
-			token.once("end", resolve);
-			token.once("close", resolve);
-			token.once("error", () => resolve());
-		});
-		token.resume(); // Holders' writes are discarded; only the end matters.
-		child.once("error", reject);
-		const pid = child.pid;
-		if (pid === undefined) return; // It never started.
-		let signalled = false;
-		const stop = () => {
-			signalled = true;
-			signalGroup(pid, requested(cancel.signal));
-		};
-		const terminate = () => signalGroup(pid, "SIGKILL");
-		const cleanup = follow(cancel, stop, terminate);
-		const killed = new Promise<void>((resolve) => {
-			if (cancel.kill.aborted) resolve();
-			else cancel.kill.addEventListener("abort", () => resolve(), { once: true });
-		});
-		child.once("exit", async (code, name) => {
-			// Every process in the group got the signal, so let each holder finish its own cleanup.
-			if (signalled) await Promise.race([released, killed]);
-			cleanup();
-			token.destroy();
-			try {
-				// The group outlives its leader while any member remains, so its ID is not reused yet. A
-				// group that emptied during the drain could only be mistaken once the host cycled through
-				// every process ID.
-				terminate();
-			} catch (error) {
-				return reject(error);
-			}
-			resolve(code ?? 128 + constants.signals[name!]);
-		});
+export const group: Owner = async (command, env, cancel, report) => {
+	const { pid, exit, token } = groupChild(["nice", "-n", "10", ...command], { ...env, [GROUP]: "1" }, report);
+	const released = new Promise<void>((resolve) => {
+		token.once("end", resolve);
+		token.once("close", resolve);
+		token.once("error", () => resolve());
 	});
+	token.resume(); // Holders' writes are discarded; only the end matters.
+	if (pid === undefined) {
+		token.destroy();
+		return exit; // It never started.
+	}
+	let signalled = false;
+	const stop = () => {
+		signalled = true;
+		signalGroup(pid, requested(cancel.signal));
+	};
+	const terminate = () => signalGroup(pid, "SIGKILL");
+	const cleanup = follow(cancel, stop, terminate);
+	let releaseKill: () => void;
+	const killed = new Promise<void>((resolve) => {
+		releaseKill = () => resolve();
+		if (cancel.kill.aborted) resolve();
+		else cancel.kill.addEventListener("abort", releaseKill, { once: true });
+	});
+	try {
+		const status = await exit;
+		// Every process in the group got the signal, so let each holder finish its own cleanup.
+		if (signalled) await Promise.race([released, killed]);
+		// The group outlives its leader while any member remains, so its ID is not reused yet.
+		terminate();
+		return status;
+	} finally {
+		cleanup();
+		cancel.kill.removeEventListener("abort", releaseKill!);
+		token.destroy();
+	}
+};
+
+function groupChild(command: string[], env: NodeJS.ProcessEnv, report?: ReportMetrics) {
+	if (report) {
+		const { child, exit } = measuredChild(command, env, report, true);
+		return { pid: child.pid, exit, token: createReadStream("", { fd: child.stdio[TOKEN]! }) };
+	}
+	const child = spawn(command[0], command.slice(1), {
+		env,
+		stdio: ["inherit", "inherit", "inherit", "pipe"],
+		detached: true,
+	});
+	const exit = new Promise<number>((resolve, reject) => {
+		child.once("error", reject);
+		child.once("exit", (code, name) => resolve(code ?? 128 + constants.signals[name!]));
+	});
+	return { pid: child.pid, exit, token: child.stdio[TOKEN] as Readable };
+}
 
 /** The descriptor on which the group owner hands its command the token (see `group`). */
 const TOKEN = 3;
@@ -1167,6 +1241,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export interface GateOptions {
 	/** The admission ledger and host measures; this user's on this host when omitted. */
 	host?: Host;
+	/** An internal file for per-unit metrics from an opted-in gate. */
+	metricsOut?: string;
 }
 
 /** What one gate observed of its run, for its record. */
@@ -1177,6 +1253,8 @@ interface Observed {
 	unit?: string;
 	/** The CPU milliseconds the command used, where its owner measured them. */
 	cpu?: number | null;
+	waitReason?: Waiting;
+	resources?: Partial<CommandMetrics>;
 }
 
 /**
@@ -1188,39 +1266,43 @@ interface Observed {
  */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
-	const record = outermost ? recordFile(process.env) : undefined;
-	// An outermost gate in an agent session logs its waits for the session's record.
-	const waits = outermost && envSessions().length > 0;
 	const started = Date.now();
+	const output = process.platform === "win32" ? undefined : options.metricsOut;
+	const consent = outermost || output !== undefined ? hostMetricsConsent() : undefined;
+	const metricsOut = consent ? output : undefined;
+	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
+	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
-	const directory = record || waits ? process.cwd() : "";
+	const directory = waits || (outermost && process.env[RECORD]) ? process.cwd() : "";
+	let source: ReturnType<typeof gateSource> | undefined;
+	if (outermost && consent) {
+		try {
+			source = gateSource(command, directory || process.cwd(), process.env);
+		} catch (error) {
+			warnHostMetrics(error);
+		}
+	}
+	const record = outermost ? recordFile(process.env) : undefined;
 	const cancel = interrupts();
 	const observed: Observed = {};
+	const collect = source !== undefined || metricsOut !== undefined;
 	try {
 		let status: number;
 		let failure: unknown;
 		try {
-			status = await gated(command, options, outermost, cancel, observed);
+			status = await gated(command, options, outermost, cancel, observed, collect);
 		} catch (error) {
 			failure = error;
 			// The status the CLI exits with for a gate's own failure.
 			status = 1;
 		}
-		const iso = (ms: number) => new Date(ms).toISOString();
-		const ended = iso(Date.now());
-		if (waits) {
+		const now = Date.now();
+		const ended = isoTime(now);
+		const start = isoTime(started);
+		const admitted = observed.admitted === undefined ? null : isoTime(observed.admitted);
+		const persist = async (write: () => void | Promise<void>) => {
 			try {
-				logWait(
-					{
-						kind: "gate",
-						command: argvName(command, runs(process.env, directory)),
-						start: iso(started),
-						admitted: observed.admitted === undefined ? null : iso(observed.admitted),
-						end: ended,
-						cpu: observed.cpu ?? null,
-					},
-					{ cwd: directory },
-				);
+				await write();
 			} catch (error) {
 				// A cancelled run exits as it would have, logged or not.
 				if (cancel.signal.aborted) process.stderr.write(`quest gate: ${message(error)}\n`);
@@ -1229,6 +1311,53 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 					status = 1;
 				}
 			}
+		};
+		if (waits)
+			await persist(() =>
+				logWait(
+					{
+						kind: "gate",
+						command: source?.command ?? argvName(command, runs(process.env, directory)),
+						start,
+						admitted,
+						end: ended,
+						cpu: observed.cpu ?? null,
+					},
+					{ cwd: directory },
+				),
+			);
+		const resources = observed.resources ?? {};
+		if (consent && collect) {
+			const write = () =>
+				consent(() => {
+					try {
+						if (source !== undefined)
+							logHostRun(
+								{
+									kind: "gate",
+									...source,
+									start,
+									admitted,
+									end: ended,
+									waitReason: observed.waitReason ?? null,
+									exit: status,
+									cancelled: cancel.signal.aborted,
+									...commandMetrics(resources),
+								},
+								now,
+								process.env,
+							);
+					} catch (error) {
+						warnHostMetrics(error);
+					}
+					if (metricsOut !== undefined && observed.resources !== undefined)
+						writeFileSync(metricsOut, `${JSON.stringify(unitMetrics(resources))}\n`, {
+							mode: 0o600,
+							flag: "wx",
+						});
+				});
+			// Host metrics never change the measured command's outcome; a task runner reads a missing file as unmeasured.
+			await write().catch(warnHostMetrics);
 		}
 		if (!record) {
 			if (failure !== undefined) throw failure;
@@ -1238,8 +1367,8 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 			`${JSON.stringify({
 				command,
 				directory,
-				started: iso(started),
-				admitted: observed.admitted === undefined ? null : iso(observed.admitted),
+				started: start,
+				admitted,
 				ended,
 				cpu: observed.cpu ?? null,
 				unit: observed.unit ?? null,
@@ -1277,6 +1406,7 @@ async function gated(
 	outermost: boolean,
 	cancel: ReturnType<typeof interrupts>,
 	observed: Observed,
+	collect: boolean,
 ): Promise<number> {
 	const { run, unit } = owner();
 	let admitted: { host: Host; id: string } | undefined;
@@ -1285,6 +1415,7 @@ async function gated(
 		const shown = new Set<Waiting>();
 		try {
 			const notice = (reason: Waiting) => {
+				if (collect) observed.waitReason ??= reason;
 				if (shown.has(reason)) return;
 				shown.add(reason);
 				process.stderr.write(`${notices[reason]}\n`);
@@ -1319,7 +1450,16 @@ async function gated(
 	observed.unit = unit;
 	let result: number;
 	try {
-		result = await run(command, env, cancel);
+		result = await run(
+			command,
+			env,
+			cancel,
+			collect
+				? (metrics) => {
+						observed.resources = metrics;
+					}
+				: undefined,
+		);
 	} finally {
 		stop.abort();
 		if ("cpu" in run) observed.cpu = run.cpu();

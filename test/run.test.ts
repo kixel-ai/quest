@@ -1,14 +1,24 @@
 // quest run: picking tasks from a change, running them in their order through the gate and the Nix dev shell,
 // and collecting their reports.
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
 import { main } from "../packages/cli/src/main";
-import { REFERENCE_LINE } from "../packages/core/src/core";
+import { REFERENCE_LINE, argvName } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
 import { initRepository, tempDir } from "./fixture";
@@ -52,6 +62,8 @@ function stubs(): { bin: string; log: string } {
 		join(bin, "nix"),
 		script(
 			[
+				// An opted-in run asks for Nix's JSON log, which the repository's `.git/stub-nix-log` holds.
+				'if [ "$2" = --log-format ]; then sub=$1; shift 3; set -- "$sub" "$@"; repo=$2; [ "$1" = path-info ] && repo=${3%%#*}; cat "$repo/.git/stub-nix-log" >&2 2>/dev/null; fi',
 				`if [ "$1" = path-info ]; then printf '%s\\n' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
@@ -96,6 +108,7 @@ async function runIn(
 	dir: string,
 	options: Partial<RunOptions> = {},
 	env: NodeJS.ProcessEnv = {},
+	entry?: string[],
 ): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
 	const { bin, log } = stubs();
 	let stdout = "";
@@ -120,6 +133,7 @@ async function runIn(
 			stderr: (text) => void (stderr += text),
 			env: { PATH: `${bin}:${process.env.PATH}`, ...env },
 			now: () => 0,
+			entry,
 		},
 	);
 	const logged = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
@@ -489,9 +503,11 @@ test.if(posix)("quest run runs a fixture repository's quest.toml end to end", as
 	expect(readFileSync(join(report, "test", "junit.xml"), "utf8")).toBe("<testsuites/>\n");
 });
 
+/** The public key of Kixel Quest's cache. */
+const KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
+
 /** A flake.nix that substitutes from Kixel Quest's cache. */
-const CACHED_FLAKE =
-	'{\n  nixConfig = {\n    extra-substituters = [ "https://nix.kixel.quest" ];\n  };\n  outputs = _: { };\n}\n';
+const CACHED_FLAKE = `{\n  nixConfig = {\n    extra-substituters = [ "https://nix.kixel.quest" ];\n    extra-trusted-public-keys = [ "${KEY}" ];\n  };\n  outputs = _: { };\n}\n`;
 
 test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's cache in nixConfig", () => {
 	const problems = (flake: string | null) =>
@@ -501,6 +517,9 @@ test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's 
 		});
 	const missing = [
 		"quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in extra-substituters",
+	];
+	const untrusted = [
+		`quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${KEY} in extra-trusted-public-keys`,
 	];
 	// Even a manifest whose every task sets nix = false opts into Kixel Quest, which needs Nix.
 	expect(problems(null)).toEqual([
@@ -523,7 +542,36 @@ test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's 
 		// A `with` whose `;` is inside a bracket, before it.
 		'{ outputs = p: { devShells.x = with p; mkShell { }; }; nixConfig.extra-substituters = [ "https://nix.kixel.quest" ]; }',
 	])
-		expect(problems(flake), flake).toEqual([]);
+		// Each lists the cache, and none trusts its key.
+		expect(problems(flake), flake).toEqual(untrusted);
+	const listed = 'nixConfig.extra-substituters = [ "https://nix.kixel.quest" ];';
+	for (const keys of [
+		`nixConfig.trusted-public-keys = [ "cache.nixos.org-1:x" "${KEY}" ];`,
+		`nixConfig = { "extra-trusted-public-keys" = "cache.nixos.org-1:x ${KEY}"; };`,
+	])
+		expect(problems(`{ ${listed} ${keys} }`), keys).toEqual([]);
+	for (const keys of [
+		`# nixConfig.extra-trusted-public-keys = [ "${KEY}" ];`,
+		'nixConfig.extra-trusted-public-keys = [ "nix.kixel.quest-1:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];',
+		`outputs = _: { nixConfig.extra-trusted-public-keys = [ "${KEY}" ]; };`,
+		`nixConfig.extra-substituters2 = [ "${KEY}" ];`,
+	])
+		expect(problems(`{ ${listed} ${keys} }`), keys).toEqual(untrusted);
+	// Nix applies the base setting after extra-<setting>, replacing what it added.
+	expect(
+		problems(
+			`{ ${listed} nixConfig.extra-trusted-public-keys = [ "${KEY}" ]; nixConfig.trusted-public-keys = [ "cache.nixos.org-1:x" ]; }`,
+		),
+	).toEqual([
+		`quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list ${KEY} in trusted-public-keys`,
+	]);
+	expect(
+		problems(
+			'{ nixConfig = { substituters = [ "https://cache.nixos.org" ]; extra-substituters = [ "https://nix.kixel.quest" ]; }; }',
+		),
+	).toEqual([
+		"quest.toml: the repository opts into Kixel Quest, so flake.nix's nixConfig must list https://nix.kixel.quest in substituters",
+	]);
 	for (const flake of [
 		"{ outputs = _: { }; }",
 		'{\n  # nixConfig.extra-substituters = [ "https://nix.kixel.quest" ];\n}',
@@ -814,6 +862,7 @@ test.if(posix)(
 		for (const [name, value, flags, profile] of [
 			["NEXTEST_PROFILE", "ci", "shell", "ci"],
 			["RUSTFLAGS", "-D warnings", "-D warnings", "unset"],
+			["CI", "true", "shell", "unset"],
 		] as const) {
 			const keyed = (task: string, secret: string, token: string) =>
 				`${task.padEnd(5)} | ${task} flags=${flags} profile=${profile} secret=${secret} token=${token} home=${home} tmp=${tmp}`;
@@ -947,3 +996,311 @@ test.if(posix)(
 		expect(existsSync(join(report, "bad"))).toBe(false);
 	},
 );
+
+test.if(posix)("an opted-in run attributes its task through its own gate even with an older Quest on PATH", () => {
+	const dir = repository({ "quest.toml": task("lint-app", "echo done") });
+	const state = tempDir();
+	write(state, { "quest/config.json": '{"telemetry":{"hostMetrics":true}}' });
+	const old = tempDir();
+	writeFileSync(join(old, "quest"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+	const entry = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+	const result = spawnSync(
+		process.execPath,
+		["--no-env-file", entry, "run", "--tier", "pr", "--all", "--no-cache", "--root", dir],
+		{
+			env: {
+				...process.env,
+				PATH: `${old}:${process.env.PATH}`,
+				XDG_CONFIG_HOME: state,
+				XDG_STATE_HOME: state,
+				QUEST_GATE_ADMITTED: undefined,
+				QUEST_GATE_PRIORITY: "1",
+				// The caller's record still gets the gate's line beside the run's own measures.
+				QUEST_GATE_RECORD: join(state, "record.jsonl"),
+			},
+			encoding: "utf8",
+		},
+	);
+	expect(result.status, result.stderr).toBe(0);
+	expect(readFileSync(join(state, "record.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
+	const logs = join(state, "quest", "host-runs");
+	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
+	expect(records.map((line) => JSON.parse(line))).toEqual([
+		expect.objectContaining({
+			kind: "gate",
+			command: "echo",
+			task: "lint-app",
+			crate: null,
+			exit: 0,
+		}),
+	]);
+	// The run's log holds what its own gate measured, as the gate's log does.
+	const [{ cpuMs, peakMemBytes }] = records.map((line) => JSON.parse(line));
+	expect(savingsLog(state)).toEqual([
+		expect.objectContaining({
+			kind: "run",
+			repository: null,
+			units: [expect.objectContaining({ unit: "lint-app", outcome: "ran", cpuMs, peakMemBytes })],
+		}),
+	]);
+});
+
+/**
+ * An opted-in host's state and config directory, and a Quest of this run's own (`entry`) whose gate writes fixed
+ * measures to its `--metrics-out` and runs its command, as the real gate on Linux does.
+ */
+function optedIn(enabled = true): { state: string; entry: string[]; env: NodeJS.ProcessEnv } {
+	const state = tempDir();
+	write(state, { "quest/config.json": JSON.stringify({ telemetry: { hostMetrics: enabled } }) });
+	const bin = tempDir();
+	const measures = '{"cpuMs":1500,"peakMemBytes":4096,"ioReadBytes":10,"ioWriteBytes":20}';
+	writeFileSync(
+		join(bin, "quest"),
+		[
+			"#!/bin/sh",
+			'[ "$1" = gate ] || exit 99',
+			"shift",
+			`if [ "$1" = --metrics-out ]; then printf '%s\\n' ${quote(measures)} > "$2"; shift 2; fi`,
+			// The command, as the real gate names it for its logs.
+			`printf '%s\\n' "$@" > ${quote(join(bin, "gated"))}`,
+			'exec "$@"',
+		].join("\n"),
+		{ mode: 0o755 },
+	);
+	// Stands in for Bun, which runs the entry script after Quest's `--no-env-file`.
+	writeFileSync(join(bin, "bun"), '#!/bin/sh\nshift\nexec "$@"\n', { mode: 0o755 });
+	return {
+		state,
+		entry: [join(bin, "quest"), join(bin, "bun")],
+		env: { XDG_CONFIG_HOME: state, XDG_STATE_HOME: state, XDG_CACHE_HOME: tempDir() },
+	};
+}
+
+function savingsLog(state: string): Record<string, unknown>[] {
+	const dir = join(state, "quest", "cache-savings");
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir)
+		.filter((file) => file.endsWith(".jsonl"))
+		.flatMap((file) => readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean))
+		.map((line) => JSON.parse(line));
+}
+
+function cachedPasses(env: NodeJS.ProcessEnv): Record<string, unknown>[] {
+	const dir = join(env.XDG_CACHE_HOME!, "quest", "tasks");
+	return readdirSync(dir)
+		.filter((name) => /^[0-9a-f]{64}$/.test(name))
+		.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+}
+
+test.if(posix)("an opted-in run records its measures with each pass and logs what each hit saved", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo ran"\n`,
+	});
+	const { state, entry, env } = optedIn();
+	const first = await runIn(dir, { all: true, cache: true }, env, entry);
+	expect(first.code, first.stderr).toBe(0);
+	expect(cachedPasses(env)).toEqual([
+		expect.objectContaining({
+			task: "test",
+			resources: { provenance: "local", cpuMs: 1500, peakMemBytes: 4096, ioReadBytes: 10, ioWriteBytes: 20 },
+		}),
+	]);
+	const second = await runIn(dir, { all: true, cache: true }, env, entry);
+	expect(second.stderr).toContain("quest: cached (hit) test\n");
+	const [ran, hit] = savingsLog(state);
+	expect(ran).toMatchObject({
+		kind: "run",
+		tier: "pr",
+		devShellEvalMs: 0,
+		devShellCaptureMs: 0,
+		nix: { substituters: {}, builds: 0 },
+		units: [{ unit: "test", outcome: "ran", seconds: 0, cpuMs: 1500, peakMemBytes: 4096, savedSeconds: null }],
+	});
+	expect(hit).toMatchObject({
+		units: [
+			{
+				unit: "test",
+				outcome: "hit-local",
+				baselineProvenance: "local",
+				seconds: null,
+				savedSeconds: 0,
+				savedCpuMs: 1500,
+				savedPeakMemBytes: 4096,
+			},
+		],
+	});
+	expect(statSync(join(state, "quest", "cache-savings")).mode & 0o777).toBe(0o700);
+});
+
+test.if(posix)(
+	"an opted-out run measures and logs nothing, and an opted-in hit on its pass saves no estimate",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo ran"\n`,
+		});
+		const off = optedIn(false);
+		const first = await runIn(dir, { all: true, cache: true }, off.env, off.entry);
+		expect(first.code, first.stderr).toBe(0);
+		expect(first.log.some((line) => line.includes("--log-format"))).toBe(false);
+		expect(cachedPasses(off.env)).toEqual([{ task: "test", crate: null, seconds: 0, reports: [] }]);
+		expect(savingsLog(off.state)).toEqual([]);
+
+		const on = optedIn();
+		const second = await runIn(
+			dir,
+			{ all: true, cache: true },
+			{ ...on.env, XDG_CACHE_HOME: off.env.XDG_CACHE_HOME },
+			on.entry,
+		);
+		expect(second.stderr).toContain("quest: cached (hit) test\n");
+		expect(savingsLog(on.state)).toMatchObject([
+			{
+				units: [
+					{
+						outcome: "hit-local",
+						baselineProvenance: null,
+						savedSeconds: null,
+						savedCpuMs: null,
+						savedPeakMemBytes: null,
+					},
+				],
+			},
+		]);
+	},
+);
+
+test.if(posix)("an opted-in run logs the tasks its diff skipped, even when none is left to run", async () => {
+	const dir = repository({
+		"quest.toml": [
+			task("docs", "echo docs", 'paths = ["docs/"]'),
+			task("app", "echo app", 'paths = ["src/"]'),
+		].join(""),
+	});
+	const { state, entry, env } = optedIn();
+	expect((await runIn(dir, {}, env, entry)).stderr).toContain("quest: no task to run\n");
+	write(dir, { "src/main.ts": "" });
+	expect((await runIn(dir, {}, env, entry)).stdout).toBe("app | app\n");
+	const [none, one] = savingsLog(state);
+	expect(none!.units).toEqual([
+		expect.objectContaining({ unit: "docs", outcome: "skipped-diff", savedSeconds: null }),
+		expect.objectContaining({ unit: "app", outcome: "skipped-diff" }),
+	]);
+	expect(none).toMatchObject({ devShellEvalMs: null, devShellCaptureMs: null, nix: null });
+	expect(one!.units).toEqual([
+		expect.objectContaining({ unit: "app", outcome: "ran", cpuMs: 1500 }),
+		expect.objectContaining({ unit: "docs", outcome: "skipped-diff" }),
+	]);
+	// --only and --all pick no diff to skip by.
+	await runIn(dir, { all: true }, env, entry);
+	expect(savingsLog(state)[2]!.units).toEqual([
+		expect.objectContaining({ unit: "docs", outcome: "ran" }),
+		expect.objectContaining({ unit: "app", outcome: "ran" }),
+	]);
+});
+
+test.if(posix)(
+	"an opted-in run tallies what Nix substituted for its dev shell, naming only public caches",
+	async () => {
+		const dir = repository({
+			"flake.nix": '{ nixConfig.extra-substituters = [ "https://nix.example.com" ]; }',
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo ran"\n`,
+		});
+		const { state, entry, env } = optedIn();
+		writeFileSync(
+			join(dir, ".git", "stub-nix-log"),
+			[
+				{
+					action: "start",
+					id: 1,
+					parent: 0,
+					type: 108,
+					level: 0,
+					text: "",
+					fields: ["/nix/store/a", "https://nix.example.com"],
+				},
+				{
+					action: "start",
+					id: 2,
+					parent: 1,
+					type: 101,
+					level: 4,
+					text: "downloading",
+					fields: ["https://nix.example.com/nar/a"],
+				},
+				{ action: "result", id: 2, type: 105, fields: [700, 700, 0, 0] },
+				{
+					action: "start",
+					id: 3,
+					parent: 0,
+					type: 108,
+					level: 0,
+					text: "",
+					fields: ["/nix/store/b", "http://192.168.1.5:5000"],
+				},
+			]
+				.map((event) => `@nix ${JSON.stringify(event)}\n`)
+				.join(""),
+		);
+		const out = await runIn(dir, { all: true, cache: true }, env, entry);
+		expect(out.code, out.stderr).toBe(0);
+		expect(
+			out.log.filter((line) => /^nix (path-info|develop) --log-format internal-json /.test(line)),
+		).toHaveLength(2);
+		// Each of the two Nix runs, evaluating and capturing the shell, logged the same substitutions.
+		expect(savingsLog(state)[0]!.nix).toEqual({
+			substituters: {
+				"nix.example.com": { paths: 2, downloadBytes: 1400 },
+				peer: { paths: 2, downloadBytes: 0 },
+			},
+			builds: 0,
+		});
+	},
+);
+
+test.if(posix)("an opted-in task run through nix develop prints Nix's log as text and tallies it", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo ran >&2"\n`,
+	});
+	const { state, entry, env } = optedIn();
+	writeFileSync(
+		join(dir, ".git", "stub-nix-log"),
+		[
+			{ action: "msg", level: 3, msg: "these 1 paths will be fetched (0.1 MiB download):\n  /nix/store/a" },
+			{ action: "msg", level: 5, msg: "evaluating file" },
+			{
+				action: "start",
+				id: 1,
+				parent: 0,
+				type: 108,
+				level: 0,
+				text: "",
+				fields: ["/nix/store/a", "https://cache.nixos.org"],
+			},
+			{ action: "start", id: 2, parent: 1, type: 101, level: 4, text: "downloading", fields: [] },
+			{ action: "result", id: 2, type: 105, fields: [40, 100, 0, 0] },
+			{ action: "result", id: 2, type: 105, fields: [100, 100, 0, 0] },
+		]
+			.map((event) => `@nix ${JSON.stringify(event)}\n`)
+			.join(""),
+	);
+	const out = await runIn(dir, { all: true }, env, entry);
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain(
+		"test | these 1 paths will be fetched (0.1 MiB download):\ntest |   /nix/store/a\ntest | ran\n",
+	);
+	expect(out.stderr).not.toContain("@nix");
+	expect(out.stderr).not.toContain("evaluating file");
+	// The gate still sees through `nix develop` to the task's own command.
+	const gated = readFileSync(join(dirname(entry[0]!), "gated"), "utf8")
+		.trimEnd()
+		.split("\n");
+	expect(gated.slice(1, 3)).toEqual(["develop", "--log-format"]);
+	expect(argvName(gated, () => true)).toBe("echo");
+	expect(savingsLog(state)[0]).toMatchObject({
+		devShellEvalMs: null,
+		nix: { substituters: { "cache.nixos.org": { paths: 1, downloadBytes: 100 } }, builds: 0 },
+	});
+});

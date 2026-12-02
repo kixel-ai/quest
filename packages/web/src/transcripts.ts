@@ -135,7 +135,8 @@ export type Read = { status: 200; body: ReadableStream; size: number } | { statu
 
 /**
  * The transcript of a session, for its sender or, under the agreement and repository it was uploaded with, an owner of
- * the account that holds that repository, as GitHub's memberships say within the last minute. An owner's read is logged
+ * the account that holds that repository, as GitHub's memberships say within the last minute (of the accounts they
+ * own in, or every account for anyone who owns none). An owner's read is logged
  * before it is served. Anyone else, and a session with no transcript, is told the same: there is none they may read.
  */
 export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
@@ -152,13 +153,31 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 			.first<{ sender: number; repository_id: number; agreed: number | null }>();
 	const row = await record();
 	if (row?.sender !== reader) {
-		// Read whether or not the session exists, so the answer does not tell which sessions do.
-		// Judged by the account of the session's repository once there is one, so another account's outage holds nothing up.
-		if (!(await reread(env, reader, now - READ_AGE, now, row ? [row.repository_id] : []))) throw new Unknown();
+		// What is read again comes from the reader, never the row, so a partial outage answers a session that exists and
+		// one that does not alike. A maintainer waits only on the accounts they maintain in, an outage elsewhere holding
+		// them up no more than it does a transcript they could not read anyway; anyone else waits on every account.
+		const { results: maintained } = await env.DB.prepare(
+			`SELECT min(r.id) AS id FROM repositories r WHERE ${holds(Access.maintain)} GROUP BY r.installation_id`,
+		)
+			.bind(reader)
+			.all<{ id: number }>();
+		if (
+			!(await reread(
+				env,
+				reader,
+				now - READ_AGE,
+				now,
+				maintained.map(({ id }) => id),
+			))
+		)
+			throw new Unknown();
 		// Only a sender who still agrees shares with maintainers, so what a failed turning off left is theirs alone.
 		const id = row?.agreed != null ? row.repository_id : null;
-		const maintains = await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)
-			.bind(reader, id)
+		// Checked since the re-read, should the repository have moved to an account it did not ask.
+		const maintains = await env.DB.prepare(
+			`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain, "?1", "?3")}`,
+		)
+			.bind(reader, id, now - READ_AGE)
 			.all();
 		if (maintains.results.length === 0) return none;
 	}
@@ -224,8 +243,10 @@ const READS_SHOWN = 20;
 
 /** Where the person's transcripts stand, with the page of reads before read `before`, or the latest. */
 export async function setting(env: Env, githubId: number, before: number | null = null): Promise<Setting> {
-	const [since, reads] = await Promise.all([
-		agreed(env, githubId),
+	const [turned, reads] = await Promise.all([
+		env.DB.prepare("SELECT transcripts_at AS since, transcripts_off_at AS off FROM people WHERE github_id = ?")
+			.bind(githubId)
+			.first<{ since: number | null; off: number | null }>(),
 		env.DB.prepare(
 			`SELECT coalesce((SELECT login FROM people p WHERE p.github_id = t.reader), '#' || t.reader) AS reader,
 				coalesce((SELECT r.owner || '/' || r.name FROM repositories r WHERE r.id = t.repository_id), '') AS repository,
@@ -236,8 +257,10 @@ export async function setting(env: Env, githubId: number, before: number | null 
 			.bind(githubId, before)
 			.all<Reading>(),
 	]);
-	// While it is on, the page offers turning it off whatever is stored.
-	const stored = since !== null || (await raw.hasTranscripts(env, githubId));
+	// While it is on, the page offers turning it off whatever is stored. Off, only one turned off before, which may have
+	// left some, lists the bucket: none was ever stored for one never turned on.
+	const since = turned?.since ?? null;
+	const stored = since !== null || (turned?.off != null && (await raw.hasTranscripts(env, githubId)));
 	const page = reads.results.slice(0, READS_SHOWN);
 	const older = reads.results.length > READS_SHOWN ? (page.at(-1)?.id ?? null) : null;
 	return { since, stored, reads: page, older };

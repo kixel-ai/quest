@@ -19,6 +19,7 @@ import {
 	fold,
 	parseSessions,
 	share,
+	unheaded,
 	usage,
 	usageLines,
 } from "../packages/cli/src/usage";
@@ -95,6 +96,7 @@ describe("parseSessions", () => {
 			parent: null,
 			review: false,
 			cwd: WORK,
+			recorded: false,
 			repositories: ["acme/proj"],
 			branches: [
 				{
@@ -185,6 +187,7 @@ describe("causes", () => {
 		expect(read("lost a frame (found by canary; incident https://alerts.example/1)")).toEqual({
 			number: 7,
 			found: "canary",
+			reviewer: null,
 			incident: "https://alerts.example/1",
 			replaces: null,
 		});
@@ -193,6 +196,7 @@ describe("causes", () => {
 		).toEqual({
 			number: 7,
 			found: "person",
+			reviewer: null,
 			incident: "x",
 			replaces: 9,
 		});
@@ -204,6 +208,7 @@ describe("causes", () => {
 		expect(read("lost a frame (found by queue; replaces #9; incident x)")).toEqual({
 			number: 7,
 			found: "queue",
+			reviewer: null,
 			incident: "x",
 			replaces: null,
 		});
@@ -212,7 +217,7 @@ describe("causes", () => {
 			`- ${link(7)} - a (replaces https://github.com/moq-dev/moq/pull/9)\n- ${link(7)} - b (replaces https://github.com/moq-dev/moq/pull/8; incident x)`,
 		);
 		expect(causeLines(two, repository).map((line) => line.replaces)).toEqual([9, 8]);
-		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, incident: "x" }]);
+		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, reviewer: null, incident: "x" }]);
 		// Another repository's PR replaces nothing here.
 		expect(read("lost a frame (replaces https://github.com/moq-dev/quest/pull/9)")).toMatchObject({
 			replaces: null,
@@ -227,11 +232,38 @@ describe("causes", () => {
 			`- ${link(7)} - lost a frame (incident a)\n- ${link(7)} - again (found by person; incident b)\n- ${link(7)} - plain\n- ${link(7)} - dup (incident a)\n- ${link(8)} - other`,
 		);
 		expect(culprits(lines, repository)).toEqual([
-			{ number: 7, found: null, incident: "a" },
-			{ number: 7, found: "person", incident: "b" },
-			{ number: 8, found: null, incident: null },
+			{ number: 7, found: null, reviewer: null, incident: "a" },
+			{ number: 7, found: "person", reviewer: null, incident: "b" },
+			{ number: 8, found: null, reviewer: null, incident: null },
 		]);
 		expect(causes(lines, repository)).toEqual([7, 8]);
+	});
+
+	test("keeps the reviewer a reviewer finder names, with or without an incident after it", () => {
+		const read = (line: string) => culprits(body(`- ${link(7)} - ${line}`), repository);
+		expect(read("lost a frame (found by reviewer Pullfrog)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: null },
+		]);
+		expect(read("lost a frame (found by reviewer Pullfrog; incident 123)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: "123" },
+		]);
+		expect(
+			read("lost a frame (found by the reviewer Claude Code; replaces https://github.com/moq-dev/moq/pull/9)"),
+		).toEqual([{ number: 7, found: "reviewer", reviewer: "Claude Code", incident: null }]);
+		// A bare reviewer names none, and another finder still reads as before.
+		expect(read("lost a frame (found by reviewer)")).toEqual([
+			{ number: 7, found: "reviewer", reviewer: null, incident: null },
+		]);
+		expect(read("lost a frame (found by person; incident 123)")).toEqual([
+			{ number: 7, found: "person", reviewer: null, incident: "123" },
+		]);
+		// Only a reviewer takes a name: another finder followed by words, or a name in its own parenthesis, reads as none.
+		expect(read("lost a frame (found by canary deploy; incident 123)")).toEqual([
+			{ number: 7, found: null, reviewer: null, incident: null },
+		]);
+		expect(read("lost a frame (found by reviewer (Pullfrog))")).toEqual([
+			{ number: 7, found: null, reviewer: null, incident: null },
+		]);
 	});
 });
 
@@ -253,49 +285,54 @@ describe("escapes", () => {
 		body,
 	});
 	const culprit = pull(1, "merged", -1, 0);
-	const judged = (pulls: Pull[], now: number) => escapes([culprit, ...pulls], repository, day(-10), day(now)).get(1);
+	const trusted = async () => true;
+	const judged = async (pulls: Pull[], now: number, canPush: (pull: Pull) => Promise<boolean> = trusted) =>
+		(await escapes([culprit, ...pulls], repository, day(-10), day(now), canPush)).get(1);
 
-	test("counts a fix still open by its opening, within each window", () => {
-		expect(judged([pull(2, "open", 6, null, fix(1))], 7)).toEqual({ 7: true, 28: null });
-		expect(judged([pull(2, "open", 8, null, fix(1))], 28)).toEqual({ 7: false, 28: true });
+	test("counts a fix still open by its opening, within each window", async () => {
+		expect(await judged([pull(2, "open", 6, null, fix(1))], 7)).toEqual({ 7: true, 28: null });
+		expect(await judged([pull(2, "open", 8, null, fix(1))], 28)).toEqual({ 7: false, 28: true });
 		// A PR merged fewer than a window's days ago has no result for it, nor does an unmerged one.
-		expect(judged([pull(2, "open", 1, null, fix(1))], 6)).toEqual({ 7: null, 28: null });
-		expect(escapes([pull(3, "open", 0, null)], repository, day(-10), day(30)).get(3)).toEqual({
+		expect(await judged([pull(2, "open", 1, null, fix(1))], 6)).toEqual({ 7: null, 28: null });
+		expect((await escapes([pull(3, "open", 0, null)], repository, day(-10), day(30), trusted)).get(3)).toEqual({
 			7: null,
 			28: null,
 		});
 		// Merged before the listing starts, its fixes may predate it, so it is not judged.
-		expect(escapes([culprit], repository, day(1), day(30)).get(1)).toEqual({ 7: null, 28: null });
+		expect((await escapes([culprit], repository, day(1), day(30), trusted)).get(1)).toEqual({ 7: null, 28: null });
 		// A fix opened before its culprit merged, such as a stacked PR, found no escape.
-		expect(judged([pull(2, "merged", -1, 3, fix(1))], 30)).toEqual({ 7: false, 28: false });
+		expect(await judged([pull(2, "merged", -1, 3, fix(1))], 30)).toEqual({ 7: false, 28: false });
 	});
 
-	test("keeps a superseded fix's opening and drops an abandoned one", () => {
+	test("keeps a superseded fix's opening and drops an abandoned one", async () => {
 		const closed = pull(2, "closed", 6, 9, fix(1, " (incident a)"));
 		// Replaced the day it closed, by a fix sharing its incident or naming it.
-		expect(judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30)).toEqual({ 7: true, 28: true });
+		expect(await judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30)).toEqual({
+			7: true,
+			28: true,
+		});
 		const named = fix(1, " (replaces https://github.com/acme/proj/pull/2)");
-		expect(judged([pull(2, "closed", 6, 9), pull(3, "open", 9, null, named)], 30)).toMatchObject({ 7: true });
+		expect(await judged([pull(2, "closed", 6, 9), pull(3, "open", 9, null, named)], 30)).toMatchObject({ 7: true });
 		// The closed fix blamed another PR for the same incident.
 		const blamed = `## Caused by\n\n- [acme/proj#5](https://github.com/acme/proj/pull/5) - wrong (incident a)\n`;
 		expect(
-			judged([pull(2, "closed", 6, 9, blamed), pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30),
+			await judged([pull(2, "closed", 6, 9, blamed), pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30),
 		).toEqual({
 			7: true,
 			28: true,
 		});
 		// A shared incident ties back only to a fix opened earlier: a later attempt, abandoned, lends its chain nothing.
 		const later = pull(4, "closed", 12, 13, fix(5, " (replaces https://github.com/acme/proj/pull/2; incident a)"));
-		expect(judged([pull(2, "closed", 6, 7), pull(3, "merged", 9, 10, fix(1, " (incident a)")), later], 30)).toEqual(
-			{
-				7: false,
-				28: true,
-			},
-		);
+		expect(
+			await judged([pull(2, "closed", 6, 7), pull(3, "merged", 9, 10, fix(1, " (incident a)")), later], 30),
+		).toEqual({
+			7: false,
+			28: true,
+		});
 		// A later fix taking over one incident inherits only that line's replacement, not its sibling line's.
 		const sibling = `${fix(1, " (replaces https://github.com/acme/proj/pull/3; incident x)")}- [acme/proj#1](https://github.com/acme/proj/pull/1) - also (replaces https://github.com/acme/proj/pull/2)\n`;
 		const takeover = [pull(2, "closed", 6, 7), pull(3, "closed", 8, 9), pull(4, "closed", 9, 11, sibling)];
-		expect(judged([...takeover, pull(5, "open", 12, null, fix(1, " (incident x)"))], 30)).toEqual({
+		expect(await judged([...takeover, pull(5, "open", 12, null, fix(1, " (incident x)"))], 30)).toEqual({
 			7: false,
 			28: true,
 		});
@@ -304,10 +341,60 @@ describe("escapes", () => {
 		const twice = `${fix(1, " (incident y)")}- [acme/proj#1](https://github.com/acme/proj/pull/1) - also (incident x)\n`;
 		const paths = [pull(2, "closed", 6, 7), pull(3, "closed", 8, 9, both), pull(4, "closed", 9, 10, twice)];
 		const over = fix(1, " (replaces https://github.com/acme/proj/pull/4)");
-		expect(judged([...paths, pull(6, "open", 12, null, over)], 30)).toMatchObject({ 7: true });
+		expect(await judged([...paths, pull(6, "open", 12, null, over)], 30)).toMatchObject({ 7: true });
 		// Abandoned, it counts for nothing, nor backdates a later fix of the same culprit for another incident.
-		expect(judged([closed], 30)).toEqual({ 7: false, 28: false });
-		expect(judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident b)"))], 30)).toEqual({ 7: false, 28: true });
+		expect(await judged([closed], 30)).toEqual({ 7: false, 28: false });
+		expect(await judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident b)"))], 30)).toEqual({
+			7: false,
+			28: true,
+		});
+	});
+
+	test("adopts only the opening of an explicitly replaced untrusted fix", async () => {
+		const earlier = pull(2, "closed", 6, 7, fix(1, " (incident a)"));
+		const later = pull(3, "closed", 8, 9, fix(1, " (incident a; replaces https://github.com/acme/proj/pull/2)"));
+		const untrusted = async () => false;
+		const merged = (note: string) => pull(4, "merged", 9, 10, fix(1, note));
+		expect(await judged([earlier, later, merged(" (incident a)")], 30, untrusted)).toMatchObject({ 7: false });
+		expect(
+			await judged([earlier, later, merged(" (replaces https://github.com/acme/proj/pull/3)")], 30, untrusted),
+		).toMatchObject({ 7: false });
+		expect(
+			await judged([earlier, merged(" (replaces https://github.com/acme/proj/pull/2)")], 30, untrusted),
+		).toMatchObject({ 7: true });
+	});
+
+	test("only checks permissions for claims that could add an escape in a mature window", async () => {
+		const forbidden = async ({ number }: Pull) => {
+			throw new Error(`permission of #${number} is unavailable`);
+		};
+		const late = pull(3, "open", 10, null, fix(1, " (incident a)"));
+		const closedLate = pull(2, "closed", 9, 10, fix(1, " (incident a)"));
+		expect(await judged([late, closedLate], 11, forbidden)).toEqual({ 7: false, 28: null });
+		const closedEarly = pull(2, "closed", 6, 7);
+		const replacement = pull(3, "merged", 10, 11, fix(1, " (replaces https://github.com/acme/proj/pull/2)"));
+		expect(await judged([closedEarly, replacement], 30, forbidden)).toEqual({ 7: true, 28: true });
+	});
+
+	test("leaves a window unknown when an unread fix could have opened it, unless a trusted fix settles it", async () => {
+		const unread = (pulls: Pull[], numbers: number[], now = 30) =>
+			escapes([culprit, ...pulls], repository, day(-10), day(now), trusted, undefined, new Set(numbers)).then(
+				(result) => result.get(1),
+			);
+		const redacted = (created: number) => pull(9, "merged", created, created + 1);
+		expect(await unread([redacted(5)], [9])).toEqual({ 7: null, 28: null });
+		expect(await unread([redacted(10)], [9])).toEqual({ 7: false, 28: null });
+		// Opened before the culprit merged, it can open no window of its own.
+		expect(await unread([redacted(-1)], [9])).toEqual({ 7: false, 28: false });
+		// An earlier closed PR inside the window could be what it replaced, whatever that PR names.
+		expect(await unread([pull(2, "closed", 3, 4), redacted(20)], [9])).toEqual({ 7: null, 28: null });
+		expect(await unread([pull(2, "closed", 21, 22), redacted(20)], [9])).toEqual({ 7: false, 28: null });
+		// A PR opened before the culprit merged can replace one opened while it was open.
+		expect(await unread([pull(2, "closed", 3, 4), pull(9, "merged", -1, 10)], [9])).toEqual({ 7: null, 28: null });
+		// A trusted fix still establishes the escape.
+		expect(await unread([pull(3, "merged", 2, 3, fix(1)), redacted(5)], [9])).toEqual({ 7: true, 28: true });
+		// The culprit's own unread body decides nothing about it.
+		expect(await unread([], [1])).toEqual({ 7: false, 28: false });
 	});
 });
 
@@ -398,7 +485,7 @@ describe("PR records", () => {
 	const risk: Risk = {
 		tier: "medium",
 		reason,
-		classified: { tier: "medium", reason, by: { kind: "paths" }, class: null, riskFile: null, usage: [] },
+		classified: { tier: "medium", reason, by: { kind: "paths" }, riskFile: null, usage: [] },
 	};
 	const at = {
 		branch: round.branch,
@@ -606,6 +693,36 @@ describe("PR records", () => {
 	});
 });
 
+describe("unheaded", () => {
+	test("keeps waiting on the recorded upstream for a branch only the fork's PR heads", () => {
+		const branches = [{ name: "quest/m0/fork", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }];
+		// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
+		const [session] = parse(
+			exported(THREAD, "gpt-6.2-sol", "high", 1, { repositoriesSource: "recorded", branches }),
+		);
+		const started = () => ({ origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null });
+		const fork: Pull = {
+			number: 20,
+			url: "https://github.com/acme/proj/pull/20",
+			title: "",
+			branch: "quest/m0/fork",
+			repository: "fork/proj",
+			state: "open",
+			draft: false,
+			created: Date.parse("2026-11-06T09:00:00Z"),
+			closed: null,
+			body: "",
+		};
+		const waiting = (pulls: Pull[]) => unheaded([session!], [session!], pulls, undefined, started).get(session!);
+		// Credited to the fork's PR, it still waits on the upstream, whose PR on the same branch would win.
+		expect(waiting([fork])).toEqual([
+			{ name: "quest/m0/fork", first: Date.parse("2026-11-06T10:05:00Z"), repositories: ["acme/proj"] },
+		]);
+		// Once the upstream's PR opens there, nothing ranks above it.
+		expect(waiting([fork, { ...fork, number: 21, repository: "acme/proj" }])).toBeUndefined();
+	});
+});
+
 describe("share", () => {
 	const spend = (model: string, effort: string, cost: number, role?: "implementing" | "iterating") => ({
 		model,
@@ -721,7 +838,6 @@ describe("usage", () => {
 	const RISK = [
 		"- Risk: high, `It rewrites the wire format.`",
 		`- Classified: medium by Claude Code, claude-haiku-5-5, low effort, session \`${OWNED}\``,
-		"- Class: `tests`",
 	].join("\n");
 	const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
 	const pr = (number: number, branch: string, body: string, created: string, extra: object = {}) => ({
@@ -741,7 +857,9 @@ describe("usage", () => {
 	});
 
 	/** The fixture repository and its PRs and sessions, with `more` PRs and exported sessions besides. */
-	function setup(more: { pulls?: object[]; sessions?: object[] } = {}) {
+	function setup(
+		more: { pulls?: ReturnType<typeof pr>[]; sessions?: object[]; edits?: Record<number, object[]> } = {},
+	) {
 		const dir = tempDir();
 		const root = join(dir, "repo");
 		mkdirSync(root);
@@ -858,7 +976,7 @@ describe("usage", () => {
 		const fork13 = unrated.replaceAll(THREAD, "thread-fork");
 		// #11 also names #2, older than the window and read on its own, which a customer found, and #99, which is no PR.
 		const body11 =
-			"Fix.\n\n## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - missed a case\n" +
+			"Fix.\n\n## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - missed a case (found by reviewer Pullfrog)\n" +
 			"- [acme/proj#2](https://github.com/acme/proj/pull/2) - dropped a header (found by a customer; incident page 7)\n" +
 			"- [acme/proj#99](https://github.com/acme/proj/pull/99) - mistyped\n";
 		const body2 =
@@ -930,8 +1048,30 @@ describe("usage", () => {
 		];
 		const requests: string[] = [];
 		const connection = (nodes: object[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
+		const editPage = (number: number, after: boolean) => {
+			const edits =
+				more.edits?.[number] ??
+				(number === 10
+					? [
+							{
+								editedAt: "2026-11-06T12:00:00Z",
+								diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n",
+							},
+							{ editedAt: "2026-11-06T10:00:00Z", diff: null },
+						]
+					: []);
+			// #10 was handed back before `quest ready` dropped its `## Waiting` section.
+			return !after && edits.length > 100
+				? { pageInfo: { hasNextPage: true, endCursor: `edits-${number}` }, nodes: edits.slice(0, 100) }
+				: connection(after ? edits.slice(100) : edits);
+		};
 		// #10's final head got a bot's review with one thread, which the agent fixed.
-		const activity = (number: number) => ({
+		const activity = (number: number, after: boolean) => ({
+			body: pulls.find((pull) => pull.number === number)?.body,
+			lastEditedAt:
+				more.edits?.[number]?.[0] && "editedAt" in more.edits[number][0]
+					? more.edits[number][0].editedAt
+					: null,
 			headRefOid: "b".repeat(40),
 			commits: connection([{ commit: { oid: "b".repeat(40), committedDate: "2026-11-06T14:00:00Z" } }]),
 			reviews: connection(
@@ -971,10 +1111,7 @@ describe("usage", () => {
 					: [],
 			),
 			comments: connection([]),
-			// #10 was handed back as a draft before `quest ready` dropped its `## Waiting` section.
-			userContentEdits: connection(
-				number === 10 ? [{ diff: "Body.\n\n## Waiting\n\n- Maintainer: pick one\n" }, { diff: null }] : [],
-			),
+			userContentEdits: editPage(number, after),
 		});
 		const fetch = async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
@@ -998,9 +1135,18 @@ describe("usage", () => {
 							},
 						},
 					});
+				if (typeof variables.number === "number" && typeof variables.userContentEdits === "string")
+					return json({ data: { repository: { pullRequest: activity(variables.number, true) } } });
 				const numbers = [...query.matchAll(/p(\d+): pullRequest/g)].map((match) => Number(match[1]));
 				return json({
-					data: { repository: Object.fromEntries(numbers.map((number) => [`p${number}`, activity(number)])) },
+					data: {
+						repository: Object.fromEntries(
+							numbers.map((number) => [
+								`p${number}`,
+								activity(number, query.includes(`after: "edits-${number}"`)),
+							]),
+						),
+					},
 				});
 			}
 			if (url.pathname === "/repos/acme/proj")
@@ -1015,6 +1161,38 @@ describe("usage", () => {
 			// A transferred repository: GitHub redirects its former name to the current one.
 			if (url.pathname === "/repos/old/proj") return json({ owner: { login: "Acme" }, name: "proj" });
 			if (url.pathname === "/repos/acme/proj/pulls") return json(pulls);
+			if (url.pathname === "/repos/acme/proj/contents/RISK.md")
+				return json({
+					content: Buffer.from("# Risk\n\n## Low\n\n- `test/` - only tests\n").toString("base64"),
+				});
+			const files = /^\/repos\/acme\/proj\/pulls\/(\d+)\/files$/.exec(url.pathname);
+			if (files) {
+				const number = Number(files[1]);
+				// GitHub lists at most 3000 files, so a list that long may be cut short.
+				if (number === 11) {
+					const page = Number(url.searchParams.get("page") ?? 1);
+					const next = new URL(url);
+					next.searchParams.set("page", String(page + 1));
+					return new Response(
+						JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ filename: `src/${page}/${i}.ts` }))),
+						{
+							headers: {
+								"content-type": "application/json",
+								...(page < 30 ? { link: `<${next}>; rel="next"` } : {}),
+							},
+						},
+					);
+				}
+				return json(
+					number === 10
+						? [{ filename: "test/new.test.ts", previous_filename: "test/old.test.ts" }]
+						: [{ filename: "src/a.ts" }],
+				);
+			}
+			if (url.pathname === "/repos/acme/proj/collaborators/writer/permission")
+				return json({ permission: "write" });
+			if (url.pathname === "/repos/acme/proj/collaborators/reader/permission")
+				return json({ permission: "read" });
 			if (url.pathname === "/repos/acme/proj/pulls/2")
 				return json(
 					pr(2, "old/b", body2, "2026-10-19T00:00:00Z", {
@@ -1072,6 +1250,136 @@ describe("usage", () => {
 		expect(requests.filter((path) => path === "/repos/old/proj")).toHaveLength(1);
 		// A name GitHub does not serve stays as recorded, so another repository's branch of the same name is still no match.
 		expect(on).not.toContain(OTHER);
+	});
+
+	test("counts a session whose checkout is gone toward the repository and PR it started on", async () => {
+		const STARTED = "88888888-8888-8888-8888-888888888888";
+		const REUSED = "99999999-9999-9999-9999-999999999999";
+		const BEFORE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+		const RECORDED = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+		const branches = [{ name: "quest/m0/a", first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		const { root, deps, sessions } = setup({
+			sessions: [
+				// Deleted checkouts token-max resolves nothing for, each in a folder of its own.
+				exported(STARTED, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null, branches }),
+				exported(BEFORE, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null, branches }),
+				// Its folder now holds a checkout of another repository, which token-max resolves.
+				exported(REUSED, "claude-opus-5-5", "high", 1, {
+					cwd: removed(),
+					repositories: ["https://github.com/other/repo.git"],
+					branches,
+				}),
+				// A Codex log recorded its repository at its start, which stands over a start this host kept.
+				exported(RECORDED, "gpt-6.2-sol", "high", 1, {
+					cwd: removed(),
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches,
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			[STARTED, REUSED].includes(session)
+				? { origin: "acme/proj", repositories: ["acme/proj"], branch: "t3/scratch" }
+				: session === RECORDED
+					? { origin: "other/repo", repositories: ["other/repo"], branch: null }
+					: null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const on = report.pulls.find((p) => p.number === 10)!.sessions.map((s) => s.session);
+		expect(on).toEqual(expect.arrayContaining([STARTED, REUSED, RECORDED]));
+		// One that started before Quest's hooks kept starts has no repository to count toward, as before.
+		expect(on).not.toContain(BEFORE);
+		// A survived checkout's sessions count as they did without starts kept.
+		const without = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		const kept = (r: typeof report) =>
+			r.pulls.map((p) => [
+				p.number,
+				p.sessions.map((s) => s.session).filter((id) => ![STARTED, REUSED, RECORDED].includes(id!)),
+			]);
+		expect(kept(report)).toEqual(kept(without));
+	});
+
+	test("counts a session toward a PR headed from the fork its checkout's origin pushed to", async () => {
+		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const UPSTREAM = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+		const MIRRORED = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
+		const HELPER = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		// A Codex log records the upstream origin fetches from, not the fork it pushes to.
+		const codex = (session: string, branch: string) =>
+			exported(session, "gpt-6.2-sol", "high", 1, {
+				cwd: removed(),
+				repositories: ["https://github.com/acme/proj.git"],
+				repositoriesSource: "recorded",
+				branches: on(branch),
+			});
+		const { root, deps, sessions } = setup({
+			pulls: [
+				pr(20, "quest/m0/fork", "", "2026-11-06T09:00:00Z", {
+					head: { ref: "quest/m0/fork", repo: { full_name: "fork/proj" } },
+				}),
+			],
+			sessions: [
+				codex(FORKED, "quest/m0/fork"),
+				// A helper on a scratch branch of its own inherits its parent's fork PR.
+				{ ...codex(HELPER, "t3/scratch"), parent: FORKED },
+				// On a branch both the upstream and the fork head a PR from: the upstream's, which its log records, wins.
+				codex(UPSTREAM, "quest/m0/a"),
+				// Its origin fetched from a mirror off GitHub, so token-max resolves nothing and only its start names the fork.
+				exported(MIRRORED, "claude-opus-5-5", "high", 1, {
+					cwd: removed(),
+					repositories: null,
+					branches: on("quest/m0/fork"),
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			[FORKED, UPSTREAM, HELPER].includes(session)
+				? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null }
+				: session === MIRRORED
+					? { origin: null, repositories: ["fork/proj"], branch: null }
+					: null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)!.sessions.map((s) => s.session);
+		expect(of(20)).toEqual(expect.arrayContaining([FORKED, MIRRORED, HELPER]));
+		expect(of(10)).toContain(UPSTREAM);
+	});
+
+	test("lends a deleted folder only the repository its sessions fetched from", async () => {
+		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const BORROWER = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+		const folder = removed();
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
+		const { root, deps, sessions } = setup({
+			pulls: [
+				// The fork also heads a PR from #10's branch.
+				pr(21, "quest/m0/a", "", "2026-11-06T09:00:00Z", {
+					head: { ref: "quest/m0/a", repo: { full_name: "fork/proj" } },
+				}),
+			],
+			sessions: [
+				// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
+				exported(FORKED, "gpt-6.2-sol", "high", 1, {
+					cwd: folder,
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches: on("quest/m0/fork"),
+				}),
+				// No start or log of its own, so it borrows the folder's evidence.
+				exported(BORROWER, "claude-opus-5-5", "high", 1, {
+					cwd: folder,
+					repositories: null,
+					branches: on("quest/m0/a"),
+				}),
+			],
+		});
+		const started = (_harness: string, session: string) =>
+			session === FORKED ? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null } : null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)?.sessions.map((s) => s.session);
+		// It matches as on main, by the upstream alone, rather than going unmatched between the upstream and the fork.
+		expect(of(10)).toContain(BORROWER);
+		expect(of(21) ?? []).not.toContain(BORROWER);
 	});
 
 	test("judges each merged PR's escapes at the injected clock", async () => {
@@ -1409,13 +1717,13 @@ describe("usage", () => {
 			"  review: Codex, openai/gpt-6.2-sol, medium effort, shadow; not in the latest run; rounds 1, findings 3 (high 3): fixed 2, refuted 1, open 0\n",
 		);
 		expect(text).toContain(
-			"#10 L high merged: PR 10 (quest/m0/a)\n  risk: high, It rewrites the wire format.; raised from medium by a reviewer; class tests\n",
+			"#10 L high merged: PR 10 (quest/m0/a)\n  risk: high, It rewrites the wire format.; raised from medium by a reviewer\n",
 		);
 		expect(text).toContain("#11 - - merged: PR 11 (fix/a)\n");
 		// #11 breaks down by culprit, #2 read from GitHub; #12 never merged, and #99 is no PR.
-		expect(report.breakages.map((b) => [b.culprit?.number, b.fix, b.found, b.at])).toEqual([
-			[10, 11, null, "2026-11-06T20:00:00.000Z"],
-			[2, 11, "customer", "2026-11-06T20:00:00.000Z"],
+		expect(report.breakages.map((b) => [b.culprit?.number, b.fix, b.found, b.reviewer, b.at])).toEqual([
+			[10, 11, "reviewer", "Pullfrog", "2026-11-06T20:00:00.000Z"],
+			[2, 11, "customer", null, "2026-11-06T20:00:00.000Z"],
 		]);
 		expect(report.breakages.map((b) => b.incident)).toEqual([null, "page 7"]);
 		expect(report.breakages[1]!.culprit).toEqual({
@@ -1429,7 +1737,7 @@ describe("usage", () => {
 		expect(report.breakages[0]!.culprit).toMatchObject({ tier: "high", size: "L" });
 		expect(text).toContain(
 			"Breakages, by the merged fix naming its culprit under ## Caused by:\n" +
-				"   #10  high, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, finder unrecorded, opened before it merged\n" +
+				"   #10  high, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, found by reviewer Pullfrog, opened before it merged\n" +
 				"   #2   no tier, XS, written by gpt-6.2-sol low, no local review; fixed by #11, closing incident page 7, found by customer, 17.8d after merge\n",
 		);
 		// #10 is the one PR with a tier, and a later PR fixed it; #11, #5, and #6 of the rest merged.
@@ -1440,10 +1748,18 @@ describe("usage", () => {
 		expect(text).toContain(
 			"By risk tier:\n   high  1 PRs, 1 merged, 1 raised by a reviewer, 0 overridden, 1 later fixed; waited on a person 0s\n   -     9 PRs, 3 merged, 0 raised by a reviewer, 0 overridden, 0 later fixed; waited on a person 0s",
 		);
-		// A class the classifier named, though the high tier keeps it from landing without a pick.
-		expect(report.classes).toEqual([{ class: "tests", pulls: 1, low: 0, merged: 1, culprits: 1, person: 0 }]);
+		// #10 changed only tests, which the base's ## Low list covers, though its high tier kept it from landing without
+		// a pick; #5 changed a path no low path names, and #11's list GitHub cut short.
+		expect(report.low).toEqual([
+			{ pattern: "quest/", merged: 0, low: 0, culprits: 0, person: 0 },
+			{ pattern: "test/", merged: 1, low: 0, culprits: 1, person: 0 },
+		]);
+		expect(report.unreadPaths).toEqual([11]);
 		expect(text).toContain(
-			"By automatic class:\n   tests  1 PRs, 0 low, 1 merged, 1 later fixed; waited on a person 0s",
+			"By low path, over merged PRs it covers:\n" +
+				"   quest/  0 merged, 0 low, 0 later fixed; waited on a person 0s\n" +
+				"   test/   1 merged, 0 low, 1 later fixed; waited on a person 0s\n" +
+				"  paths cut short, counted under none: #11\n",
 		);
 		expect(text).toContain("findings 2 (high 1, low 1): fixed 1, refuted 0, settled 1, open 0\n");
 		expect(text).toContain(
@@ -1616,6 +1932,14 @@ describe("usage", () => {
 					`- Implementer: Claude Code, claude-sonnet-5-5, high effort (iterate, M, ${advisedB})`,
 					`- Implementer: Claude Code, claude-sonnet-5-5, medium effort (iterate, M, ${advisedB})`,
 				),
+				// An iterate that reported no effort leaves the treatment unverified, so it counts apart.
+				armed(
+					31,
+					"quest/m0/unverified",
+					"- Size: M",
+					"- Implementer: Claude Code, claude-opus-5-5, medium effort (arm A)",
+					"- Implementer: Claude Code, claude-opus-5-5 (iterate, M, arm A)",
+				),
 			],
 			sessions: [
 				// The advised writer's session, whose advisor's tokens token-max reports under Opus.
@@ -1664,6 +1988,7 @@ describe("usage", () => {
 			]),
 		).toEqual([
 			["M", null, "A", "claude-opus-5-5", "medium", null, 1, 1, 2, 0, 0],
+			["M", null, "A", "claude-opus-5-5", "unknown", null, 1, 1, 2, 0, 0],
 			["M", null, "B", "claude-opus-5-5", "high", null, 2, 2, 4, 4, 9],
 			["M", "advisor-2026-11", "A", "claude-opus-5-5", "high", null, 1, 1, 2, 0, 0],
 			// The advisor's spend counts in its arm's.
@@ -1687,6 +2012,162 @@ describe("usage", () => {
 		expect(text).toContain(
 			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n",
 		);
+	});
+
+	test("reads the M writer cohort's 7-day escapes and mean merged cost including fixes", async () => {
+		const at = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
+		const writer = (arm: "A" | "B") => ({
+			harness: "Claude Code",
+			model: "claude-opus-5-5",
+			effort: arm === "A" ? "high" : "medium",
+		});
+		const armed = (number: number, arm: "A" | "B", day: number) => {
+			const { harness, model, effort } = writer(arm);
+			const note = `arm ${arm}, cohort m-writer-effort`;
+			const body = [
+				"## Models",
+				"",
+				"- Size: M",
+				`- Implementer: ${harness}, ${model}, ${effort} effort (${note})`,
+				`- Implementer: ${harness}, ${model}, ${effort} effort (iterate, XS, ${note})`,
+				"",
+				"## Review",
+				"",
+				"Rewritten by `quest review` after each round.",
+				"",
+				"- Reviewer: Codex, gpt-6.2-sol, high effort",
+				"- Score: 8/10, `Ok.`",
+				"- Rounds: 1; first round 1 (medium 1); findings 1 (medium 1): fixed 1, refuted 0, open 0",
+			].join("\n");
+			return pr(number, `quest/m0/arm-${number}`, body, at(6), { merged_at: at(day), closed_at: at(day) });
+		};
+		const cause = (...numbers: number[]) =>
+			`## Caused by\n\n${numbers.map((n) => `- [acme/proj#${n}](https://github.com/acme/proj/pull/${n}) - regression\n`).join("")}`;
+		const spent = (number: number, effort: string, cost: number, day = 6) =>
+			exported(`00000000-aaaa-bbbb-cccc-0000000000${number}`, "claude-opus-5-5", effort, cost, {
+				branches: [{ name: `quest/m0/arm-${number}`, first: at(day), last: at(day) }],
+				start: at(day),
+				end: at(day),
+				cwd: `/arm-${number}`,
+			});
+		const open = (login: string) => ({
+			state: "open",
+			merged_at: null,
+			closed_at: null,
+			user: { login, type: "User" },
+			author_association: "MEMBER",
+		});
+		const { root, deps, sessions, requests } = setup({
+			pulls: [
+				armed(40, "A", 7),
+				armed(41, "B", 7),
+				armed(42, "B", 18),
+				armed(43, "B", 7),
+				// Share with #2 outside the window. #99 is a mistyped link and gets no share.
+				pr(44, "quest/m0/arm-44", cause(43), at(13), {
+					merged_at: at(16),
+					closed_at: at(16),
+					updated_at: at(17),
+				}),
+				// An open fix counts as an escape only when its author can push.
+				pr(45, "fix/open", cause(41), at(12), open("writer")),
+				// A later merged fix with no session coverage leaves #41's cost a lower bound.
+				pr(46, "fix/unpriced", cause(41), at(15), { merged_at: at(16), closed_at: at(16) }),
+				pr(47, "fix/untrusted", cause(43), at(12), open("reader")),
+			],
+			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6, 13)],
+			edits: {
+				44: [
+					...Array.from({ length: 100 }, () => ({ editedAt: at(17), diff: cause(43) })),
+					{ editedAt: at(13), diff: cause(40, 2, 99) },
+				],
+			},
+		});
+		const base = deps(sessions);
+		const atReadout = { ...base, github: () => ({ ...base.github(), now: () => Date.parse(at(20)) }) };
+		const options = { since: "2026-11-05" };
+		const report = await usage(root, options, atReadout);
+		expect(report.arms).toMatchObject([
+			{
+				arm: "A",
+				cohort: "m-writer-effort",
+				effort: "high",
+				escaped: 1,
+				judged: 1,
+				firstRounds: { pulls: 1 },
+				mergedSpend: { pulls: 1, cost: 11, complete: true },
+			},
+			{
+				arm: "B",
+				cohort: "m-writer-effort",
+				effort: "medium",
+				escaped: 1,
+				judged: 2,
+				firstRounds: { pulls: 3 },
+				mergedSpend: { pulls: 2, cost: 8, complete: false },
+			},
+		]);
+		const output = usageLines(report).join("\n");
+		expect(output).toContain("7-day escapes 1/2 (50%)");
+		expect(output).toContain("~$4.00 or more per merged PR incl. fixes over 2/3 with spend");
+		requests.length = 0;
+		const narrowed = await usage(root, { ...options, pr: 40 }, atReadout);
+		expect(narrowed.pulls.map((pull) => pull.number)).toEqual([40]);
+		expect(narrowed.arms).toEqual([report.arms[0]!]);
+		expect(requests.filter((path) => path.includes("/collaborators/"))).toEqual([]);
+
+		// A redacted fix opened inside #40's window: #40's escape is unknown and every earlier arm cost a lower bound.
+		const hidden = setup({
+			pulls: [
+				armed(40, "A", 7),
+				armed(41, "B", 7),
+				pr(48, "fix/redacted", cause(41), at(9), { merged_at: at(19), closed_at: at(19), updated_at: at(20) }),
+			],
+			sessions: [spent(40, "high", 8), spent(41, "medium", 5)],
+			edits: {
+				48: [
+					{ editedAt: at(20), diff: cause(41) },
+					{ editedAt: at(9), deletedAt: at(20), diff: null },
+				],
+			},
+		});
+		const hiddenBase = hidden.deps(hidden.sessions);
+		const redacted = await usage(hidden.root, options, {
+			...hiddenBase,
+			github: () => ({ ...hiddenBase.github(), now: () => Date.parse(at(20)) }),
+		});
+		expect(redacted.unreadFixes).toEqual([48]);
+		expect(redacted.arms).toMatchObject([
+			{ arm: "A", escaped: 0, judged: 0, mergedSpend: { pulls: 1, cost: 8, complete: false } },
+			{ arm: "B", escaped: 0, judged: 0, mergedSpend: { pulls: 1, cost: 5, complete: false } },
+		]);
+	});
+
+	test("reports a redacted merge-time revision as unavailable without using older or newer claims", async () => {
+		const cause = "## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - regression\n";
+		const editedAt = "2026-11-08T00:00:00Z";
+		const { root, deps } = setup({
+			pulls: [
+				pr(42, "fix/redacted", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
+				pr(43, "fix/unedited", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
+				// Edited in the second it merged, so the edit may follow the merge.
+				pr(44, "fix/tied", cause, "2026-11-06T00:00:00Z"),
+			],
+			edits: {
+				42: [
+					{ editedAt, diff: cause },
+					{ editedAt: "2026-11-06T17:00:00Z", deletedAt: editedAt, diff: null },
+					{ editedAt: "2026-11-06T00:00:00Z", diff: cause },
+				],
+				44: [{ editedAt: "2026-11-07T00:00:00Z", diff: cause }],
+			},
+		});
+		const report = await usage(root, { since: "2026-11-05", pr: 10 }, deps(null));
+		expect(report.unreadFixes).toEqual([42, 44]);
+		expect(report.pulls[0]?.fixedBy).toContain(43);
+		expect(report.pulls[0]?.fixedBy).not.toContain(42);
+		expect(report.breakages.some((item) => item.fix === 42)).toBe(false);
+		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42, #44.");
 	});
 
 	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {

@@ -1,6 +1,7 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -28,9 +29,11 @@ import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
 import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
 import { readCalls } from "../packages/cli/src/calls";
+import { readRouting } from "../packages/cli/src/routing";
 import { logDirectory } from "../packages/cli/src/waits";
-import { run, tempDir } from "./fixture";
+import { initRepository, run, tempDir } from "./fixture";
 import { git } from "../packages/cli/src/git";
+import { readStarted, saveStarted } from "../packages/cli/src/routing";
 
 const ours = { type: "command", command: HOOK_COMMAND };
 const codexOurs = { type: "command", command: CODEX_HOOK_COMMAND };
@@ -247,6 +250,94 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	});
 });
 
+test("a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays", () => {
+	const env = { XDG_STATE_HOME: tempDir() };
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `# Agents\n\n${REFERENCE_LINE}\n`);
+	init(root);
+	const transcript = join(tempDir(), "s.jsonl");
+	writeFileSync(transcript, "");
+	// Origin fetches from the upstream and pushes to a fork, which heads the PR; another remote is no PR's.
+	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/Up/Proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "set-url", "--push", "origin", "git@github.com:me/proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://github.com/acme/mirror.git"]);
+	execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "base"]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
+	const start = (input: object, deps: Parameters<typeof hook>[1] = { env }) =>
+		JSON.parse(hook({ hook_event_name: "SessionStart", cwd: root, transcript_path: transcript, ...input }, deps));
+	expect(start({ session_id: "s1", source: "startup" })).toEqual({
+		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
+	});
+	const first = { origin: "up/proj", repositories: ["up/proj", "me/proj"], branch: "quest/m0/a" };
+	expect(readStarted(env, "claude", "s1")).toEqual(first);
+	// A resumed or compacted session began before, maybe elsewhere, so it keeps nothing new.
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "other"]);
+	for (const source of ["resume", "compact"]) start({ session_id: "s1", source });
+	start({ session_id: "s0", source: "resume" });
+	expect([readStarted(env, "claude", "s1"), readStarted(env, "claude", "s0")]).toEqual([first, null]);
+	// A Claude Code subagent keeps its own, under its agent ID, as token-max names its session.
+	hook(
+		{ hook_event_name: "SubagentStart", cwd: root, session_id: "s1", agent_id: "a1", transcript_path: transcript },
+		{ env },
+	);
+	expect(readStarted(env, "claude", "a1")).toEqual({ ...first, branch: "other" });
+	// A resumed subagent starts again under the same ID and keeps its first start.
+	execFileSync("git", ["-C", root, "checkout", "-q", "quest/m0/a"]);
+	hook(
+		{ hook_event_name: "SubagentStart", cwd: root, session_id: "s1", agent_id: "a1", transcript_path: transcript },
+		{ env },
+	);
+	expect(readStarted(env, "claude", "a1")).toEqual({ ...first, branch: "other" });
+	// Codex names no harness in its input, so its flag does; a detached checkout started on no branch. A URL rewrite
+	// reads as Quest reads it.
+	execFileSync("git", ["-C", root, "checkout", "-q", "--detach"]);
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "gh:acme/proj"]);
+	execFileSync("git", ["-C", root, "config", "--unset", "remote.origin.pushurl"]);
+	execFileSync("git", ["-C", root, "config", "url.https://github.com/.insteadOf", "gh:"]);
+	start({ session_id: "t1", source: "startup" }, { env, codex: true });
+	expect(readStarted(env, "codex", "t1")).toEqual({ origin: "acme/proj", repositories: ["acme/proj"], branch: null });
+	expect(readStarted(env, "claude", "t1")).toBeNull();
+	// An origin fetching from a mirror off GitHub and pushing to GitHub keeps the repository it pushes to, with no
+	// origin to route by, as its live checkout has none.
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://gitlab.com/acme/proj.git"]);
+	execFileSync("git", ["-C", root, "remote", "set-url", "--push", "origin", "git@github.com:Me/Proj.git"]);
+	start({ session_id: "m1", source: "startup" });
+	expect(readStarted(env, "claude", "m1")).toEqual({ origin: null, repositories: ["me/proj"], branch: null });
+	execFileSync("git", ["-C", root, "config", "--unset", "remote.origin.pushurl"]);
+	// An origin off GitHub has no PR for a record to name; an ephemeral session keeps no transcript to report.
+	start({ session_id: "s2", source: "startup" });
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/acme/proj.git"]);
+	start({ session_id: "s3", source: "startup", transcript_path: null });
+	expect([readStarted(env, "claude", "s2"), readStarted(env, "claude", "s3")]).toEqual([null, null]);
+	// A day later, a new start drops each whose transcript is gone, but not a Codex rollout archived since, which
+	// token-max still reads; an unreadable one reads as none.
+	const codex = tempDir();
+	const rollout = join(codex, "sessions", "2026", "11", "06", "rollout-2026-11-06T10-00-00-t2.jsonl");
+	mkdirSync(join(codex, "archived_sessions"), { recursive: true });
+	writeFileSync(join(codex, "archived_sessions", "rollout-2026-11-06T10-00-00-t2.jsonl"), "");
+	const kept = { origin: "acme/proj", repositories: ["acme/proj"], branch: null };
+	saveStarted(env, "codex", "t2", { ...kept, transcript: rollout });
+	const later = join(tempDir(), "later.jsonl");
+	writeFileSync(later, "");
+	rmSync(transcript);
+	const dir = join(env.XDG_STATE_HOME, "quest", "started");
+	const day = Date.now() + 25 * 3_600_000;
+	saveStarted(env, "claude", "s4", { ...kept, transcript: later }, day);
+	expect(readStarted(env, "claude", "s1")).toBeNull();
+	expect(readStarted(env, "codex", "t2")).toEqual(kept);
+	expect(readStarted(env, "claude", "s4")).toEqual(kept);
+	for (const name of readdirSync(dir)) if (name.endsWith(".json")) writeFileSync(join(dir, name), "{");
+	expect(readStarted(env, "claude", "s4")).toBeNull();
+	// A start that cannot be kept still loads the rules, and tells the person.
+	const unwritable = { XDG_STATE_HOME: tempDir() };
+	mkdirSync(join(unwritable.XDG_STATE_HOME, "quest"));
+	writeFileSync(join(unwritable.XDG_STATE_HOME, "quest", "started"), "");
+	expect(start({ session_id: "s5", source: "startup", transcript_path: later }, { env: unwritable })).toEqual({
+		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
+		systemMessage: expect.stringContaining("quest: cannot keep where this session started"),
+	});
+});
+
 test("SessionStart adds nothing where the repository does not use Quest", () => {
 	expect(hook({ hook_event_name: "SessionStart", cwd: checkout("# Agents\n\nRun the tests.\n") })).toBe("");
 	expect(hook({ hook_event_name: "SessionStart", cwd: checkout(null) })).toBe("");
@@ -263,6 +354,81 @@ function sampled(usage = 5_000) {
 	const sample = () => ({ at: "2026-11-15T10:00:00.000Z", cgroup: "/app.slice/agent.scope", usage });
 	return { env, sample, lines: () => readCalls(Date.parse("2026-11-15T00:00:00Z"), env) };
 }
+
+test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # inside'", "~/.nix-profile/bin/quest"])(
+	"Claude's Bash hook supplies the native child's session ID for %s records route",
+	(executable) => {
+		const cwd = checkout(`${REFERENCE_LINE}\n`);
+		const deps = sampled();
+		const command = `${executable} records route --size M --harness claude --model claude-opus-5-5 --effort high`;
+		const call = {
+			hook_event_name: "PreToolUse",
+			cwd,
+			session_id: "parent",
+			tool_use_id: "t1",
+			tool_name: "Bash",
+			tool_input: { command, description: "Record routing" },
+		};
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records sender" } }, deps)).toBe("");
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: `cd repo && ${command}` } }, deps)).toBe("");
+		expect(hook({ ...call, agent_id: "child", tool_input: { command: `bash -c "${command}"` } }, deps)).toBe("");
+		for (const agent of [undefined, "child"]) {
+			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
+				const original = { ...call.tool_input, command: `${command}${suffix}` };
+				expect(JSON.parse(hook({ ...call, agent_id: agent, tool_input: original }, deps))).toEqual({
+					hookSpecificOutput: {
+						hookEventName: "PreToolUse",
+						updatedInput: {
+							...original,
+							command: `${command} --claude-session '${agent ?? "parent"}'${suffix}`,
+						},
+					},
+				});
+			}
+		}
+	},
+);
+
+test("Codex's trusted hook saves only a literal route for the calling session", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const env = { ...deps.env, CODEX_THREAD_ID: "parent" };
+	const command = "quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh";
+	const call = {
+		hook_event_name: "PreToolUse",
+		cwd,
+		session_id: "child",
+		turn_id: "turn",
+		tool_use_id: "tool",
+		tool_name: "Bash",
+	};
+	const run = (command: string) => hook({ ...call, tool_input: { command } }, { ...deps, env, codex: true });
+	for (const invalid of [
+		`${command} && echo extra`,
+		`${command} --model $(echo model)`,
+		`${command} --claude-session parent`,
+		`${command} --harness claude`,
+		`${command} --arm B`,
+		`${command} --help`,
+	])
+		expect(JSON.parse(run(invalid)).hookSpecificOutput.permissionDecision).toBe("deny");
+	expect(run(`echo ${command}`)).toBe("");
+	expect(readRouting(env, "codex", "child")).toBeNull();
+	const args = "--arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
+	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
+		hookEventName: "PreToolUse",
+		permissionDecision: "allow",
+		updatedInput: { command: "printf '%s\\n' 'Quest recorded session routing.'" },
+	});
+	expect(readRouting(env, "codex", "child")).toEqual({
+		size: "M",
+		picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+		arm: "B",
+		cohort: "m-writer-effort",
+		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
+	});
+	expect(readRouting(env, "codex", "parent")).toBeNull();
+});
 
 test("PreToolUse denies a call that breaks a checked rule, only where the repository uses Quest", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
@@ -530,8 +696,36 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		expect(read(session_id, file)).toBe("");
 		expect(edit(file, { session_id })).toBe("");
 	}
-	// A Read of a file no pack covers injects nothing.
+	// A Read of a file no pack covers injects nothing, including reading AGENTS.md/SKILL.md (prompting fires on writes).
 	expect(read("s-read-md", "README.md")).toBe("");
+	expect(read("s-read-agents", "AGENTS.md")).toBe("");
+	expect(read("s-read-skill", ".claude/skills/foo/SKILL.md")).toBe("");
+	// Editing or writing instruction or skill files injects the prompting pack once.
+	for (const [session_id, file] of [
+		["s-edit-agents", "sub/AGENTS.md"],
+		["s-edit-review", "REVIEW.md"],
+		["s-edit-skill", "skills/foo/SKILL.md"],
+		["s-edit-rule", ".claude/rules/custom.md"],
+		["s-edit-agents-rule", ".agents/rules/style.md"],
+		["s-edit-asset-skill", "assets/skills/run.md"],
+		["s-edit-asset-audit", "assets/audits/instructions.md"],
+	] as const) {
+		expect(JSON.parse(edit(file, { session_id }))).toEqual({
+			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
+		});
+		expect(edit(file, { session_id })).toBe("");
+	}
+	// Relative edit paths resolve against the hook's working directory before directory matching.
+	expect(JSON.parse(edit("run.md", { session_id: "s-edit-rel-skill", cwd: join(cwd, "assets", "skills") }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["prompting"]) },
+	});
+	// Ancestor directories outside the checkout root do not trigger directory-based packs like uniffi.
+	const ffiAncestor = join(tempDir(), "ffi", "site");
+	mkdirSync(join(ffiAncestor, ".git"), { recursive: true });
+	writeFileSync(join(ffiAncestor, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	expect(JSON.parse(edit("src/app.ts", { session_id: "s-ffi-ancestor", cwd: ffiAncestor }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
+	});
 	// A UniFFI Rust edit injects only the unseen uniffi pack.
 	expect(JSON.parse(edit("rs/moq-ffi/src/lib.rs"))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["uniffi"]) },

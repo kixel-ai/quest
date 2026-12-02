@@ -1,12 +1,21 @@
-import { branchQuest, recordedRisk, SIZES, type Size } from "@kixel-ai/quest-core/core";
+import {
+	addsPlans,
+	branchQuest,
+	type ChangedFile,
+	changedPaths,
+	recordedRisk,
+	SIZES,
+	type Size,
+} from "@kixel-ai/quest-core/core";
 import { brief } from "./cards";
 import { type Api, GitHubError } from "./github";
+import { failedOnItsOwn, unfinished } from "./jobs";
 import * as metrics from "./metrics";
 import * as milestones from "./milestones";
 import * as online from "./online";
 import type * as raw from "./raw";
 import { type LocalReview, localReviews } from "./review";
-import { asD1, type Db } from "./store";
+import { asD1, type Db, METRIC_VIEWS } from "./store";
 
 // What the record store adds from GitHub alone: each PR's facts once it closes, and each Actions run with its runner
 // time, the PRs it tested, and the metrics it uploaded, all read by the
@@ -64,11 +73,10 @@ interface ClosedEntry extends raw.Entry {
 		/** Historical stretches from when Merge taps could wait. */
 		intents?: { head: string; github_id: number; state: string; created_at: number; ended_at: number | null }[];
 		/**
-		 * The tier, reason, and class of the writer's posted run its open row counted as it closed, null when that row
-		 * counted none, and absent when no open row was left to read, as on a later read, which keeps what the first
-		 * recorded. `class` is absent from entries logged before it was kept, which take the body's.
+		 * The tier and reason of the writer's posted run its open row counted as it closed, null when that row counted
+		 * none, and absent when no open row was left to read, as on a later read, which keeps what the first recorded.
 		 */
-		posted?: { tier: string; reason: string; class?: string | null } | null;
+		posted?: { tier: string; reason: string } | null;
 	};
 	/** `threads` are its review threads, which a read from before online reviewers were recorded lacks. */
 	body: {
@@ -97,8 +105,12 @@ interface ScoresEntry extends raw.Entry {
 interface RunEntry extends raw.Entry {
 	kind: "run";
 	context: { linked: number[]; defaultBranch: string | null };
-	/** `logs` holds each job's log, null where GitHub no longer serves it, for an online reviewer's finished run. */
-	body: { run: RestRun; jobs: RestJob[]; logs?: (string | null)[] };
+	/**
+	 * `logs` holds each job's log, null where GitHub no longer serves it, for an online reviewer's finished run.
+	 * `annotations` holds each job's annotation messages, by job, null for one that did not fail, for a failed or
+	 * cancelled push run on the default branch, absent from any other run's and from entries logged before they were read.
+	 */
+	body: { run: RestRun; jobs: RestJob[]; logs?: (string | null)[]; annotations?: (string[] | null)[] };
 }
 
 /** A run, or one attempt of it, that GitHub answered it no longer has. */
@@ -122,32 +134,26 @@ interface ReopenedEntry extends raw.Entry {
 function recorded(repositoryId: number): raw.Table[] {
 	const where = { sql: "repository_id = ?", bind: [repositoryId] };
 	return [
-		...["closed_pulls", "runs", "run_pulls", "review_runs", "quest_days"].map((name) => ({ name, where })),
+		...["closed_pulls", "runs", "run_pulls", "review_runs", "quest_days"].map((name) => ({
+			name,
+			where,
+			gone: true as const,
+		})),
 		// Shared with the rounds `quest review` posts, so only the rows of GitHub's reads are this stream's.
 		...["review_rounds", "review_findings"].map((name) => ({
 			name,
 			where: { sql: `repository_id = ? AND origin = '${FORGE}'`, bind: [repositoryId] },
+			gone: true as const,
 		})),
 	];
 }
 
-/** The tables of a repository's log from what its runs measured. */
-function measurements(repositoryId: number): raw.Table[] {
-	const where = { sql: "repository_id = ?", bind: [repositoryId] };
-	return [
-		// Points before their series, so a rebuild's swap finds the points to replace by the series it replaces.
-		{
-			name: "metric_points",
-			where: { sql: "series_id IN (SELECT id FROM metric_series WHERE repository_id = ?)", bind: [repositoryId] },
-			late: true as const,
-		},
-		...["metric_series", "metric_runs", "test_results", "test_passes"].map((name) => ({
-			name,
-			where,
-			late: true as const,
-		})),
-	];
-}
+/**
+ * The tables of a repository's log from what its runs measured. D1 no longer holds them, so a log begun now seeds none;
+ * an older log's seeds of them, from when it did, still derive. They are in the repository's own object, which holds
+ * no other repository's rows, so each is the stream's whole and a rebuild's swap replaces it in SQLite's fast paths.
+ */
+const MEASUREMENTS: raw.Table[] = METRIC_VIEWS.map((name) => ({ name, fresh: true }));
 
 /**
  * A repository's GitHub reads, in the order read, with its quest tree once a day, and the rows they write in `db`, its
@@ -156,7 +162,7 @@ function measurements(repositoryId: number): raw.Table[] {
 export function stream(repositoryId: number, db: Db): raw.Stream {
 	return {
 		name: `repository/${repositoryId}`,
-		tables: [...recorded(repositoryId), ...measurements(repositoryId)],
+		tables: [...recorded(repositoryId), ...MEASUREMENTS],
 		db: asD1(db),
 		async derive(env, entry, shadow) {
 			switch (entry.kind) {
@@ -246,10 +252,7 @@ export function summaryLine(body: string): string | null {
 const PULL_FILES = 3000;
 
 /** A pull request's file as the REST API lists it. */
-interface RestFile {
-	filename: string;
-	previous_filename?: string;
-}
+type RestFile = ChangedFile;
 
 /** A pull request's timeline event, as the issue events API lists it. */
 export interface IssueEvent {
@@ -325,13 +328,13 @@ function landing(events: IssueEvent[], createdAt: number): { ready: number; pick
 }
 
 /**
- * The statement that records `pull`, just closed: its tier, reason, and class from the writer's posted run its open row
+ * The statement that records `pull`, just closed: its tier and reason from the writer's posted run its open row
  * counted, else from its body; its size, summary, and local reviewers from its body; the paths it changed, its
- * submitted reviews, its time picked or queued, the class of change it merged on its own under or the person whose
+ * submitted reviews, its time picked or queued, the low paths it merged on its own under or the person whose
  * Merge tap made the pick the queue landed or merged it, and what it reverts. The control plane's own PRs, and those
  * merging on their own, are queued without a pick, so their time is the stretches the queue kept as they left it, and
  * the one they are still in. A direct tap records its pick time without adding queue time. A later read never lowers the
- * time first recorded, nor forgets the class, the tap, or a posted run's tier and class, as a queue entry a prune or a repository's removal deleted can
+ * time first recorded, nor forgets the low paths, the tap, or a posted run's tier, as a queue entry a prune or a repository's removal deleted can
  * no longer be read. It also keeps when it was marked ready for review and first picked, which time its phases. What it
  * read is appended to the repository's log, and its row is derived by the time this resolves.
  */
@@ -368,8 +371,8 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 		// no recorded end, and its PR may close long after the Worker stopped acting on it.
 		db
 			.prepare(
-				`SELECT head, github_id, state, created_at, ended_at FROM merge_intents
-				WHERE repository_id = ? AND number = ? AND ended_at IS NOT NULL ORDER BY created_at, id`,
+				`SELECT head, github_id, state, created_at, ended_at FROM merge_waits
+				WHERE repository_id = ? AND number = ? ORDER BY created_at`,
 			)
 			.bind(repo.id, pull.number)
 			.all<NonNullable<ClosedEntry["context"]["intents"]>[number]>(),
@@ -377,11 +380,11 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 		db
 			.prepare(
 				`SELECT json_extract(risk, '$.tier') AS tier, json_extract(risk, '$.reason') AS reason,
-					json_extract(risk, '$.class') AS class, json_extract(review_record, '$.source') = 'post' AS posted
+					json_extract(review_record, '$.source') = 'post' AS posted
 				FROM pulls WHERE repository_id = ? AND number = ?`,
 			)
 			.bind(repo.id, pull.number)
-			.first<{ tier: string | null; reason: string | null; class: string | null; posted: number | null }>(),
+			.first<{ tier: string | null; reason: string | null; posted: number | null }>(),
 	]);
 	// A tap landed it only when the pick the queue landed is the one the tap made: one at an older head, or one dropped
 	// and made again, did not.
@@ -412,7 +415,7 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 				: {
 						posted:
 							open.posted === 1 && open.tier !== null && open.reason !== null
-								? { tier: open.tier, reason: open.reason, class: open.class }
+								? { tier: open.tier, reason: open.reason }
 								: null,
 					}),
 		},
@@ -453,17 +456,16 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 	const named = reverted(body, repo);
 	const createdAt = Date.parse(pull.created_at);
 	const phases = landing([...events, ...picks], createdAt);
-	// GitHub cuts a longer list short, which no class can be judged on.
-	const paths =
-		files === null || files.length >= PULL_FILES
-			? null
-			: files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
+	// GitHub cuts a longer list short, which no low path can be judged on.
+	const whole = files === null || files.length >= PULL_FILES ? null : files;
+	const paths = whole && changedPaths(whole);
 	return env.DB.prepare(
 		`INSERT INTO ${shadow}closed_pulls (repository_id, number, title, url, author, base, head_ref, quest, created_at,
 			closed_at, merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits, head_sha,
-			merged_class, summary, paths, reviewers, tapped_by, ready_at, picked_at, recorded_class, author_id, posted_risk)
+			merged_class, summary, paths, reviewers, tapped_by, ready_at, picked_at, recorded_class, author_id, posted_risk,
+			plans_added)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-			?24, ?25, ?26, ?27, ?28, ?29, coalesce(?30, 0))
+			?24, ?25, ?26, ?27, ?28, ?29, coalesce(?30, 0), ?31)
 		ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?29, base = ?6,
 			head_ref = ?7, quest = ?8, created_at = ?9, closed_at = ?10, merged_at = ?11, merge_sha = ?12,
 			tier = CASE WHEN ?30 IS NULL AND posted_risk = 1 THEN tier ELSE ?13 END,
@@ -473,7 +475,7 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 			head_sha = ?20, merged_class = coalesce(?21, merged_class), summary = ?22, paths = ?23, reviewers = ?24,
 			tapped_by = coalesce(?25, tapped_by), ready_at = ?26,
 			picked_at = CASE WHEN picked_at IS NULL THEN ?27 WHEN ?27 IS NULL THEN picked_at ELSE min(picked_at, ?27) END,
-			recorded_class = CASE WHEN ?30 IS NULL AND posted_risk = 1 THEN recorded_class ELSE ?28 END`,
+			recorded_class = ?28, plans_added = ?31`,
 	).bind(
 		repo.id,
 		pull.number,
@@ -510,9 +512,11 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 				: (direct?.github_id ?? merged?.github_id ?? null),
 		phases.ready,
 		direct === undefined ? phases.picked : Math.min(phases.picked ?? direct.at, direct.at),
-		posted?.class === undefined ? (risk?.class ?? null) : posted.class,
+		// Nothing names a class since the `## Low` list replaced them.
+		null,
 		pull.user?.id ?? null,
 		posted === undefined ? null : posted === null ? 0 : 1,
+		whole && (addsPlans(whole) ? 1 : 0),
 	);
 }
 
@@ -635,6 +639,8 @@ interface RestRun {
 	/** Its run's title, which a workflow's `run-name` sets, such as Pullfrog's naming the PR it reviews. */
 	display_title?: string;
 	workflow_id: number;
+	/** The run's check suite, which GitHub keeps across its attempts; absent from entries a test fixture logged. */
+	check_suite_id?: number;
 	event: string;
 	status: string | null;
 	conclusion: string | null;
@@ -705,7 +711,7 @@ async function linked(db: Db, repo: Target, run: RestRun): Promise<number[]> {
 const JUDGED = "repository_id = ?1 AND id = ?2 AND (?3 IS NULL OR attempt = ?3)";
 
 /**
- * Reads one attempt of a run, its latest when none is named, appends the read to the repository's log, and derives
+ * Reads one attempt of a run, appends the read to the repository's log, and derives
  * its row, which replaces the attempt's jobs and their runner time. The PRs it links are added to the run's, never
  * replaced: GitHub stops linking a run to its PR once the PR closes, and a queue candidate is pruned, so a later read
  * knows less. A finished attempt is then taken up, once: its metrics artifacts are appended to the log, which derives
@@ -714,27 +720,26 @@ const JUDGED = "repository_id = ?1 AND id = ?2 AND (?3 IS NULL OR attempt = ?3)"
  * was deleted, loses its rows.
  * True when it wrote or forgot a push to the default branch, whose failure is a breakage.
  */
-export async function readRun(reader: Reader, id: number, attempt?: number): Promise<boolean> {
+export async function readRun(
+	reader: Reader,
+	id: number,
+	attempt: number,
+	learn: (known: Known) => void,
+): Promise<boolean> {
 	const { repo, client, log, db } = reader;
 	let run: RestRun;
 	try {
-		run =
-			attempt === undefined
-				? await client.get<RestRun>(`${path(repo)}/actions/runs/${id}`)
-				: await client.get<RestRun>(`${path(repo)}/actions/runs/${id}/attempts/${attempt}`);
+		run = await client.get<RestRun>(`${path(repo)}/actions/runs/${id}/attempts/${attempt}`);
 	} catch (err) {
 		if (!(err instanceof GitHubError)) throw err;
 		// GitHub failing on this attempt's own request is the attempt's, as no failure of ours or of anything else is.
-		if (err.status >= 500) throw new RunUnread(err, null);
+		if (err.status >= 500) throw new RunUnread(err);
 		if (err.status !== 404) throw err;
 		// Gone only while the repository is still reached at its path: a token that lost it, as mid-transfer, or another
 		// repository that took its old name, fails the read instead.
 		const reached = await client.get<{ id: number }>(path(repo));
 		if (reached.id !== repo.id) throw new Error(`${path(repo)} is now repository ${reached.id}, not ${repo.id}`);
-		await db
-			.prepare(`DELETE FROM judged_runs WHERE ${JUDGED}`)
-			.bind(repo.id, id, attempt ?? null)
-			.run();
+		await db.prepare(`DELETE FROM judged_runs WHERE ${JUDGED}`).bind(repo.id, id, attempt).run();
 		// Only what the log holds is forgotten, so a run or an attempt it never read adds nothing to it.
 		const [held] = await log.read<{ pushed: number }>([
 			db
@@ -744,18 +749,19 @@ export async function readRun(reader: Reader, id: number, attempt?: number): Pro
 					UNION ALL SELECT 0 FROM run_pulls WHERE repository_id = ?1 AND id = ?2
 						AND NOT EXISTS (SELECT 1 FROM runs WHERE repository_id = ?1 AND id = ?2) LIMIT 1`,
 				)
-				.bind(repo.id, id, attempt ?? null),
+				.bind(repo.id, id, attempt),
 		]);
 		if (!held?.length) return false;
 		const gone: GoneEntry = {
 			kind: "run-gone",
 			at: Date.now(),
 			context: { metrics: true },
-			body: { id, attempt: attempt ?? null },
+			body: { id, attempt },
 		};
 		await log.write(gone);
 		return held.some((row) => row.pushed === 1);
 	}
+	learn(knownOf(repo, run, run.run_attempt));
 	try {
 		return await readAttempt(reader, run);
 	} catch (err) {
@@ -763,7 +769,7 @@ export async function readRun(reader: Reader, id: number, attempt?: number): Pro
 		// database, or our own code, or GitHub refusing for a rate limit or a credential, is no attempt's to be given up on. So
 		// is a failure of the next attempt's request or of storage, which are plain errors.
 		if (!(err instanceof GitHubError) || err.status < 500) throw err;
-		throw new RunUnread(err, knownOf(repo, run, run.run_attempt));
+		throw new RunUnread(err);
 	}
 }
 
@@ -772,13 +778,21 @@ export interface Seen {
 	status: string | null;
 	conclusion: string | null;
 	updated: string;
+	/** When the attempt started, which a period missing it is judged by; absent where GitHub did not say. */
+	started?: string | null;
 }
 
-const seenOf = (run: RestRun): Seen => ({ status: run.status, conclusion: run.conclusion, updated: run.updated_at });
+const seenOf = (run: RestRun): Seen => ({
+	status: run.status,
+	conclusion: run.conclusion,
+	updated: run.updated_at,
+	started: run.run_started_at,
+});
 
 /** What `run` says of its attempt `attempt`: its branch and workflow, and its state only when it is the latest. */
 const knownOf = (repo: Target, run: RestRun, attempt: number): Known => ({
 	branch: branchOf(repo, run) ?? "",
+	event: run.event,
 	workflow: run.name ?? "",
 	seen: attempt === run.run_attempt ? seenOf(run) : { status: null, conclusion: null, updated: "" },
 });
@@ -786,20 +800,15 @@ const knownOf = (repo: Target, run: RestRun, attempt: number): Known => ({
 /** What a failed read had learned of its attempt before it failed, for a page to list it when given up. */
 export interface Known {
 	branch: string;
+	event?: string;
 	workflow: string;
 	seen: Seen;
 }
 
-/**
- * GitHub failing with a server error on a run attempt's own requests, carrying what the read had learned of the
- * attempt, null when its first request failed; its message is the failure without GitHub's answer, which may be a page.
- */
+/** GitHub failing on a run attempt's own requests, without the response body, which may be a page. */
 export class RunUnread extends Error {
-	readonly known: Known | null;
-
-	constructor(cause: GitHubError, known: Known | null) {
+	constructor(cause: GitHubError) {
 		super(cause.message.replace(/(: \d{3})\b[\s\S]*$/, "$1"), { cause });
-		this.known = known;
 	}
 }
 
@@ -816,7 +825,12 @@ async function readAttempt(reader: Reader, run: RestRun): Promise<boolean> {
 		kind: "run",
 		at: Date.now(),
 		context: { linked: await linked(db, repo, run), defaultBranch: reader.defaultBranch },
-		body: { run, jobs: items, ...(await reviewerLogs(reader, run, items)) },
+		body: {
+			run,
+			jobs: items,
+			...(await reviewerLogs(reader, run, items)),
+			...(await failureAnnotations(reader, run, items)),
+		},
 	};
 	await log.write(entry);
 	const written = await db
@@ -880,6 +894,48 @@ async function reviewerLogs(
 			}),
 	);
 	return { logs };
+}
+
+/** The most characters of one annotation's message a read keeps, enough to say why its job failed. */
+const ANNOTATION_LIMIT = 1000;
+
+/**
+ * Whether `run` is on the default branch as its row keeps it, which its first attempt read decided, so a rerun after
+ * the branch was renamed still counts as on it; for a run not yet read, whether it is on the default branch now.
+ */
+async function onDefault({ repo, db, defaultBranch }: Reader, run: RestRun): Promise<boolean> {
+	const row = await db
+		.prepare("SELECT on_default FROM runs WHERE repository_id = ? AND id = ? ORDER BY attempt LIMIT 1")
+		.bind(repo.id, run.id)
+		.first<{ on_default: number }>();
+	return row === null ? run.head_branch === defaultBranch : row.on_default === 1;
+}
+
+/**
+ * Each job's annotation messages for a failed or cancelled push run on the default branch, which say whether its runner
+ * was killed or it timed out, null for a job that did not fail; none for any other run. GitHub concludes a run whose
+ * only unfinished job hit its `timeout-minutes` as cancelled, like the job. A job's check run shares its id, and GitHub keeps
+ * at most 50 annotations a job, so one page holds them all.
+ */
+async function failureAnnotations(
+	reader: Reader,
+	run: RestRun,
+	jobs: RestJob[],
+): Promise<{ annotations?: (string[] | null)[] }> {
+	const { repo, client } = reader;
+	if (run.status !== "completed" || run.event !== "push") return {};
+	if (run.conclusion !== "failure" && run.conclusion !== "cancelled") return {};
+	if (run.head_repository?.id !== repo.id || !(await onDefault(reader, run))) return {};
+	const annotations = await Promise.all(
+		jobs.map(async (job) => {
+			if (!unfinished(job.conclusion)) return null;
+			const page = await client.get<{ message: string }[]>(
+				`${path(repo)}/check-runs/${job.id}/annotations?per_page=50`,
+			);
+			return page.map((a) => a.message.slice(0, ANNOTATION_LIMIT));
+		}),
+	);
+	return { annotations };
 }
 
 /** The statements that record what an online reviewer's run spent, from its jobs' logs. */
@@ -957,7 +1013,7 @@ function goneStatements(
 
 /** The statements that record a run attempt, and add the PRs it tested, from its entry. */
 function runStatements(env: Env, shadow: string, repositoryId: number, entry: RunEntry): D1PreparedStatement[] {
-	const { run, jobs } = entry.body;
+	const { run, jobs, annotations } = entry.body;
 	const insert = env.DB.prepare(
 		`INSERT OR IGNORE INTO ${shadow}run_pulls (repository_id, id, number) VALUES (?, ?, ?)`,
 	);
@@ -966,11 +1022,12 @@ function runStatements(env: Env, shadow: string, repositoryId: number, entry: Ru
 			// Whether it ran on the default branch is kept as its first attempt read was, so renaming that branch rewrites
 			// no history, even for a later rerun.
 			`INSERT INTO ${shadow}runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion,
-				started_at, runner_ms, jobs, workflow_id, on_default)
+				started_at, runner_ms, jobs, workflow_id, on_default, check_suite_id)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, coalesce(
-				(SELECT on_default FROM ${shadow}runs WHERE repository_id = ?1 AND id = ?2 ORDER BY attempt LIMIT 1), ?6 = ?13, 0))
+				(SELECT on_default FROM ${shadow}runs WHERE repository_id = ?1 AND id = ?2 ORDER BY attempt LIMIT 1), ?6 = ?13, 0), ?14)
 			ON CONFLICT (repository_id, id, attempt) DO UPDATE SET workflow = ?4, event = ?5, head_branch = ?6,
-				head_sha = ?7, conclusion = ?8, started_at = ?9, runner_ms = ?10, jobs = ?11, workflow_id = ?12
+				head_sha = ?7, conclusion = ?8, started_at = ?9, runner_ms = ?10, jobs = ?11, workflow_id = ?12,
+				check_suite_id = ?14
 			RETURNING event = 'push' AND on_default = 1 AS pushed`,
 		).bind(
 			repositoryId,
@@ -984,17 +1041,19 @@ function runStatements(env: Env, shadow: string, repositoryId: number, entry: Ru
 			started(run),
 			runnerMs(jobs),
 			JSON.stringify(
-				jobs.map((job) => ({
+				jobs.map((job, i) => ({
 					name: job.name,
 					runner: job.runner_name,
 					labels: job.labels,
 					started: job.started_at,
 					completed: job.completed_at,
 					conclusion: job.conclusion,
+					failed: failedOnItsOwn(job.conclusion, annotations?.[i] ?? []),
 				})),
 			),
 			run.workflow_id,
 			entry.context.defaultBranch,
+			run.check_suite_id ?? null,
 		),
 		...entry.context.linked.map((number) => insert.bind(repositoryId, run.id, number)),
 		...spentStatements(env, shadow, repositoryId, entry),
@@ -1091,14 +1150,45 @@ async function oldestFirst(repo: Target, client: Api, reads: Map<string, Read>):
 		.map(({ id, attempt, known }) => ({ id, attempt, known }));
 }
 
+/** A discovery read's scope. Its SHA is also usable by an older Worker that does not know the narrower scope. */
+export interface Discovery {
+	kind: "head";
+	sha: string;
+	/** A check suite's ID, or a rerun's workflow run ID; `branch` is the suite's head branch, null for a fork's. */
+	scope?: { kind: "suite" | "workflow"; id: number; branch?: string | null };
+}
+
 /**
- * The attempts of the runs on commit `sha` the index lacks or holds unfinished, as when its check suite finished,
- * oldest first, less those in `given` that GitHub does not report changed, as {@link reconcileReads} does.
+ * Missing or unfinished attempts in a discovery read's scope, except unchanged given-up attempts. A rerun's scope tells
+ * `learn` what its run says of itself first.
  */
-export async function headReads(reader: Reader, sha: string, given: Map<string, Seen>): Promise<Attempt[]> {
+export async function scopedReads(
+	reader: Reader,
+	{ sha, scope }: Discovery,
+	given: Map<string, Seen>,
+	learn: (known: Known) => void,
+): Promise<Attempt[]> {
 	const { repo, client } = reader;
-	const runs = await search(repo, client, `head_sha=${encodeURIComponent(sha)}`);
-	if (runs === null) throw new Error(`${repo.owner}/${repo.name} has over ${SEARCH_CAP} runs on ${sha}`);
+	let runs: RestRun[] | null;
+	if (scope?.kind === "workflow") {
+		try {
+			runs = [await client.get<RestRun>(`${path(repo)}/actions/runs/${scope.id}`)];
+		} catch (err) {
+			if (!(err instanceof GitHubError)) throw err;
+			if (err.status === 404) return [];
+			if (err.status < 500) throw err;
+			// A broken single-run endpoint must not strand the discovery while the list still answers.
+			const listed = await search(repo, client, `head_sha=${encodeURIComponent(sha)}`);
+			if (listed === null) throw err;
+			runs = listed.filter((run) => run.id === scope.id);
+		}
+		// What the run says of itself, before its attempts are read, which may fail.
+		for (const run of runs) learn(knownOf(repo, run, run.run_attempt));
+	} else {
+		const query = scope?.kind === "suite" ? `check_suite_id=${scope.id}` : `head_sha=${encodeURIComponent(sha)}`;
+		runs = await search(repo, client, query);
+		if (runs === null) throw new Error(`${repo.owner}/${repo.name} has over ${SEARCH_CAP} runs matching ${query}`);
+	}
 	const reads = await unsettled(reader, runs);
 	await leaveGiven(reader, runs, reads, given, false);
 	return oldestFirst(repo, client, reads);
@@ -1110,7 +1200,7 @@ const OWN_BRANCH = new Set(["push", "schedule", "workflow_dispatch", "repository
 /**
  * The attempts of the runs created in the last few days that the index lacks, and every attempt it holds from before
  * it completed, however old, since GitHub does not promise each check suite's webhook arrives, oldest first. A rerun of an
- * older run is found by its check suite finishing instead. An attempt it holds finished but not ingested, as when the
+ * older run is found by its own suite or job delivery, or a scheduled completion. An attempt it holds finished but not ingested, as when the
  * read that found it finished failed after its row was derived, is read again too, unless it is older than anything a page would show. An attempt in `given`, a read given up on, as `id:attempt` by what
  * GitHub last said of it, is left out until GitHub reports that changed, so the daily pass does not restart its
  * retries: by the listing for a run it lists, and by asking for one it had not finished when last seen that has left the
@@ -1147,6 +1237,7 @@ export async function reconcileReads(reader: Reader, now: number, given: Map<str
 				// keeps the bare name, so only an event that runs on this repository's own branches vouches for it.
 				known: {
 					branch: OWN_BRANCH.has(row.event) ? (row.head_branch ?? "") : "",
+					event: row.event,
 					workflow: row.workflow,
 					seen: {
 						status: row.conclusion === null ? "in_progress" : "completed",

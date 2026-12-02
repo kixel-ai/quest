@@ -17,24 +17,26 @@
 // CI writes with its GitHub Actions OIDC token instead of a stored key (src/oidc.ts): `POST /push/upload` presigns a
 // B2 `PUT` for each NAR, bound to the hash its key names, which the job uploads directly, since a Worker request body caps at 100 MB, then
 // `POST /push/narinfo` has the Worker sign each path's metadata with the cache's key and store it, so no job ever
-// holds a B2 write key or a signing key. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
+// holds a B2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
+// closure uploads nothing. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
 // copying each object onto itself, which B2 stores as a new upload. A public repository's `main` or tag run writes the
 // public buckets; a private repository's writes only nix-private.
 
-import { AwsClient } from "aws4fetch";
+import type { AwsClient } from "aws4fetch";
 import { Access, holds } from "./access";
 import * as alert from "./alert";
 import { Unknown } from "./auth";
+import { amzDate, client, discard, ENDPOINT, each } from "./b2";
 import { sha256 } from "./crypto";
+import type { Api } from "./github";
+import { installationClient } from "./installation";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
 import * as records from "./records";
+import * as spend from "./spend";
 
 /** The host the cache answers on. */
 export const HOST = "nix.kixel.quest";
-
-const ENDPOINT = "https://s3.us-east-005.backblazeb2.com";
-const REGION = "us-east-005";
 
 /** A bucket a push names. */
 export type Cache = "public-release" | "public-ci" | "private";
@@ -66,18 +68,14 @@ const UPLOAD_AGE = 60 * 60;
 /** The largest push request: a list of keys or narinfos, never a NAR, which goes straight to B2. */
 const PUSH_LIMIT = 1024 * 1024;
 
-/** The most store path hashes one refresh names: each costs up to three B2 requests, six at a time. */
-const REFRESH_LIMIT = 1000;
+/** The most store path hashes one refresh or missing query names: each costs up to three B2 requests, six at a time. */
+const HASH_LIMIT = 1000;
 
 /** How long a token's holder is trusted to read a private repository before their access is checked again. */
 const GRANT_AGE = 60 * 1000;
 
 /** The events whose `main` or tag runs may write: never `pull_request_target` or `workflow_run`, which act on a PR. */
 const EVENTS = new Set(["push", "schedule", "workflow_dispatch", "release"]);
-
-// No retries: a failed read is a miss now, not seconds of backoff while Nix waits, and a failed write fails the push.
-const client = (accessKeyId: string, secretAccessKey: string) =>
-	new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: REGION, retries: 0 });
 
 /** The read-only key of `cache`'s bucket. A missing secret is a deploy error, which `secrets.required` catches. */
 function reader(env: Env, cache: Cache): AwsClient {
@@ -113,6 +111,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext): 
 		if (path === "/push/upload") return push(request, env, now, upload);
 		if (path === "/push/narinfo") return push(request, env, now, narinfo);
 		if (path === "/push/refresh") return push(request, env, now, refresh);
+		if (path === "/push/missing") return push(request, env, now, missing);
 		return json({ error: "Not a push endpoint." }, 404);
 	}
 	if (request.method !== "GET" && request.method !== "HEAD") {
@@ -165,7 +164,8 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext): 
 		const url = objectUrl(cache, key);
 		let response: Response;
 		try {
-			response = await b2.fetch(url, { method: request.method });
+			// A GET even for a HEAD, whose body is dropped: B2 answers a read key's HEAD of a missing NAR with a 403.
+			response = await b2.fetch(url);
 		} catch (error) {
 			console.error(`Nix cache read unavailable: ${cache}/${key}`, error);
 			failed = true;
@@ -257,11 +257,6 @@ async function keep(b2: AwsClient, url: string, edge: Request, etag: string, hea
 		// Nothing waits on it: the read was answered, and the next one reads B2 again.
 		console.error(`Nix cache edge fill failed: ${edge.url}`, error);
 	}
-}
-
-/** Drops a body the Worker won't forward. One that already failed has nothing left to drop. */
-async function discard(response: Response): Promise<void> {
-	await response.body?.cancel().catch(() => {});
 }
 
 /**
@@ -411,6 +406,88 @@ const json = (body: unknown, status = 200) =>
 		headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
 	});
 
+/** A ruleset as GitHub lists it, and the rules and ref conditions it reads back with them. */
+interface Ruleset {
+	id: number;
+	target?: string;
+	enforcement: string;
+	conditions?: { ref_name?: { include?: string[]; exclude?: string[] } } | null;
+	rules?: { type: string }[];
+	/** Who may skip its rules; GitHub shows it only to a reader allowed to edit the ruleset, which the App is. */
+	bypass_actors?: { actor_id: number | null; actor_type: string }[];
+}
+
+/** GitHub Actions' own App, whose token any writer's workflow on any branch holds. */
+const ACTIONS_APP = 15368;
+
+/**
+ * Whether `actor` may bypass a tag ruleset without letting an ordinary writer create the tag: an organization or
+ * enterprise owner, the repository's Admin or Maintain role, or an App other than GitHub Actions, whose key its
+ * installer keeps. The Write role, teams, deploy keys, and anything newer are not.
+ */
+function trustedBypass(actor: { actor_id: number | null; actor_type: string }): boolean {
+	switch (actor.actor_type) {
+		case "OrganizationAdmin":
+		case "EnterpriseOwner":
+			return true;
+		case "RepositoryRole":
+			// GitHub's built-in roles: 2 is Maintain and 5 is Admin.
+			return actor.actor_id === 2 || actor.actor_id === 5;
+		case "Integration":
+			return actor.actor_id !== null && actor.actor_id !== ACTIONS_APP;
+		default:
+			return false;
+	}
+}
+
+/**
+ * Whether GitHub's ref `pattern` matches `ref`, as its rulesets read fnmatch: `*` and `?` stop at `/`. Null for syntax
+ * this does not read (`**`, classes, braces, escapes), which a caller must take the safe way.
+ */
+export function refMatches(pattern: string, ref: string): boolean | null {
+	if (pattern === "~ALL") return true;
+	if (/\*\*|[[\]{}\\~]/.test(pattern)) return null;
+	const source = pattern
+		.replace(/[.+^$|()]/g, "\\$&")
+		.replace(/\*/g, "[^/]*")
+		.replace(/\?/g, "[^/]");
+	return new RegExp(`^${source}$`).test(ref);
+}
+
+/**
+ * Whether the repository at `path`'s active tag rulesets, its organization's included, restrict both creating and
+ * updating `ref` for everyone but a {@link trustedBypass} actor, so no ordinary writer could have put a run on it.
+ * A ruleset that lets anyone else bypass it, or whose bypass list GitHub leaves out, guards nothing. Throws when
+ * GitHub cannot say, so a failed read never admits a push.
+ */
+export async function tagGuarded(api: Api, path: string, ref: string): Promise<boolean> {
+	const { items } = await api.all<Ruleset>(`${path}/rulesets?targets=tag&includes_parents=true&per_page=100`);
+	const blocked = new Set<string>();
+	for (const listed of items) {
+		if (listed.enforcement !== "active" || (listed.target !== undefined && listed.target !== "tag")) continue;
+		// The list leaves out each ruleset's conditions and rules.
+		const ruleset = await api.get<Ruleset>(`${path}/rulesets/${listed.id}`);
+		if (ruleset.enforcement !== "active" || ruleset.target !== "tag") continue;
+		const names = ruleset.conditions?.ref_name;
+		// An include pattern this cannot read matches nothing, and an exclude pattern it cannot read matches everything.
+		if (!(names?.include ?? []).some((pattern) => refMatches(pattern, ref) === true)) continue;
+		if ((names?.exclude ?? []).some((pattern) => refMatches(pattern, ref) !== false)) continue;
+		if (ruleset.bypass_actors === undefined || !ruleset.bypass_actors.every(trustedBypass)) continue;
+		for (const rule of ruleset.rules ?? []) blocked.add(rule.type);
+	}
+	return blocked.has("creation") && blocked.has("update");
+}
+
+/**
+ * Tags found unguarded, by `<repository id> <ref>`, until when to keep refusing them without reading GitHub again, so
+ * a tag run's repeated requests spend little. A guarded verdict is never kept: a ruleset loosened since must reach the
+ * next request.
+ */
+const refused = new Map<string, number>();
+
+/** How long an unguarded tag is refused without reading its rulesets again. */
+const REFUSAL_AGE = 60 * 1000;
+
 /** A verified push: the job's claims and the caches it may write. */
 interface Pusher {
 	claims: oidc.Claims;
@@ -418,8 +495,9 @@ interface Pusher {
 }
 
 /**
- * Checks a push's OIDC token, then hands its JSON body to `handle`: a `main` or tag run of a repository the App is
- * installed on, started by a trusted event, writes the public caches if the repository is public, else nix-private.
+ * Checks a push's OIDC token, then hands its JSON body to `handle`: a protected `main` or release tag run of a
+ * repository the App is installed on, started by a trusted event, writes the public caches if the repository is public,
+ * else nix-private. A release tag is a `v*` one, or another its repository's tag rulesets restrict creating and moving.
  */
 async function push(
 	request: Request,
@@ -435,29 +513,32 @@ async function push(
 		throw err;
 	}
 	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
-	// writer's to push. Tags only under `v*`, the release tags the organizations' shared ruleset lets only admins create
-	// or move (the repository's managed ruleset), since a rule on another tag might only guard its deletion.
-	// The ruleset's `v*` matches no `/`, so neither does this.
-	const ref = claims.ref === "refs/heads/main" || /^refs\/tags\/v[^/]*$/.test(claims.ref);
+	// writer's to push. A `v*` tag is a release tag the organizations' shared ruleset lets only admins create or move
+	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
+	const release = /^refs\/tags\/v[^/]*$/.test(claims.ref);
+	const tag = !release && claims.ref.startsWith("refs/tags/");
+	const ref = claims.ref === "refs/heads/main" || release || tag;
 	if (!ref || !claims.protected || !EVENTS.has(claims.event)) {
 		return json(
-			{ error: `Only a protected main or v* tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.` },
+			{
+				error: `Only a protected main or tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.`,
+			},
 			403,
 		);
 	}
 	// Under the account the App's installation is allowed for, since a transferred repository keeps its id.
 	const row = await env.DB.prepare(
-		`SELECT r.private FROM repositories r JOIN installations i ON i.id = r.installation_id
+		`SELECT r.private, r.installation_id, r.owner, r.name FROM repositories r
+		JOIN installations i ON i.id = r.installation_id
 		JOIN accounts a ON a.github_id = i.account_id WHERE r.id = ?1 AND a.github_id = ?2`,
 	)
 		.bind(claims.repositoryId, claims.ownerId)
-		.first<{ private: number }>();
+		.first<{ private: number; installation_id: number; owner: string; name: string }>();
 	if (row === null) return json({ error: `The Kixel Quest App is not installed on ${claims.repository}.` }, 403);
 	const isPublic = claims.visibility === "public";
 	if (isPublic !== (row.private === 0)) {
 		return json({ error: `${claims.repository} changed visibility; push again once Kixel Quest sees it.` }, 409);
 	}
-
 	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
 	const declared = request.headers.get("Content-Length");
 	const length = Number(declared);
@@ -465,6 +546,40 @@ async function push(
 		const status = declared === null ? 411 : 413;
 		return json({ error: `A push takes a Content-Length of at most ${PUSH_LIMIT} bytes.` }, status);
 	}
+	if (tag) {
+		// `ref_protected` is also true for a tag a rule guards only against deletion, which any writer could create.
+		const key = `${claims.repositoryId} ${claims.ref}`;
+		let guarded = (refused.get(key) ?? 0) <= now ? null : false;
+		if (guarded === null) {
+			try {
+				guarded = await spend.charged(env, "nix", async () =>
+					tagGuarded(
+						await installationClient(env, row.installation_id, now),
+						`/repos/${row.owner}/${row.name}`,
+						claims.ref,
+					),
+				);
+			} catch (err) {
+				console.error(`Reading ${claims.repository}'s tag rulesets failed`, err);
+				return json({ error: `Kixel Quest could not read ${claims.repository}'s tag rulesets; push again.` }, 503);
+			}
+			for (const [kept, until] of refused) if (until <= now) refused.delete(kept);
+			if (!guarded) refused.set(key, now + REFUSAL_AGE);
+			else refused.delete(key);
+		}
+		if (!guarded) {
+			return json(
+				{
+					error:
+						`${claims.ref} pushes to the Nix cache only once an active ruleset of ${claims.repository} restricts ` +
+						"both creating and updating it, and lets only owners, the Admin and Maintain roles, and Apps other " +
+						"than GitHub Actions bypass it (a ruleset whose bypass list the App cannot read, as an organization's, counts for none).",
+				},
+				403,
+			);
+		}
+	}
+
 	let body: unknown;
 	try {
 		body = JSON.parse(await request.text());
@@ -498,9 +613,6 @@ function target(pusher: Pusher, body: Record<string, unknown>): Cache | Response
 	return cache;
 }
 
-/** SigV4's timestamp for `now`, so a presigned URL's lifetime runs from the request's clock. */
-const amzDate = (now: number) => new Date(now).toISOString().replace(/[-:]|\.\d{3}/g, "");
-
 /**
  * `{cache, nars: ["nar/<filehash>.nar.<ext>", ...]}`: a presigned `PUT`, valid {@link UPLOAD_AGE}, for each, bound to
  * the SHA-256 its key names and to no content encoding, so B2 refuses any other bytes and no URL can overwrite a stored
@@ -525,17 +637,6 @@ async function upload(env: Env, pusher: Pusher, body: Record<string, unknown>, n
 		uploads[nar] = { url: signed.url, headers };
 	}
 	return json({ uploads, expiresAt: new Date(now + UPLOAD_AGE * 1000).toISOString() });
-}
-
-/** How many B2 requests a push keeps in flight: a Worker opens six connections at once. */
-const PARALLEL = 6;
-
-/** Runs `work` over `items`, {@link PARALLEL} at a time. */
-async function each<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
-	const out: R[] = [];
-	for (let i = 0; i < items.length; i += PARALLEL)
-		out.push(...(await Promise.all(items.slice(i, i + PARALLEL).map(work))));
-	return out;
 }
 
 /** A stored narinfo's `NarHash` and `NarSize`, which say which contents it signs for its store path. */
@@ -683,15 +784,10 @@ async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>):
 	if (!pusher.caches.includes("public-ci")) {
 		return json({ error: `${pusher.claims.repository} may push only to nix-private, which keeps every path.` }, 403);
 	}
-	const hashes = body.hashes;
-	if (!Array.isArray(hashes) || !hashes.every((hash) => typeof hash === "string" && NARINFO.test(`${hash}.narinfo`))) {
-		return json({ error: 'Expected "hashes": a list of store path hashes.' }, 400);
-	}
-	if (hashes.length > REFRESH_LIMIT) {
-		return json({ error: `A refresh names at most ${REFRESH_LIMIT} paths; send the rest in another.` }, 413);
-	}
+	const hashes = storeHashes(body);
+	if (hashes instanceof Response) return hashes;
 	const b2 = writer(env, "public-ci");
-	const outcomes = await each([...new Set(hashes as string[])], async (hash) => {
+	const outcomes = await each(hashes, async (hash) => {
 		const key = `${hash}.narinfo`;
 		const res = await b2.fetch(objectUrl("public-ci", key));
 		if (res.status === 200) {
@@ -702,10 +798,11 @@ async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>):
 		}
 		await discard(res);
 		if (res.status !== 404) throw new Error(`nix-public-ci answered ${res.status} to GET ${key}`);
-		const release = await reader(env, "public-release").fetch(objectUrl("public-release", key), { method: "HEAD" });
+		// A GET, as `serves` reads: no read key's HEAD is trusted to answer a miss with a 404.
+		const release = await reader(env, "public-release").fetch(objectUrl("public-release", key));
 		await discard(release);
 		if (release.status !== 200 && release.status !== 404) {
-			throw new Error(`nix-public-release answered ${release.status} to HEAD ${key}`);
+			throw new Error(`nix-public-release answered ${release.status} to GET ${key}`);
 		}
 		return [hash, release.status === 200 ? "release" : "missing"] as const;
 	});
@@ -714,4 +811,76 @@ async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>):
 		return json({ error: "The cache no longer holds these paths; push them anew.", missing }, 409);
 	}
 	return json({ hashes: Object.fromEntries(outcomes) });
+}
+
+/** The distinct store path hashes `body.hashes` names, at most {@link HASH_LIMIT}, else the refusal. */
+function storeHashes(body: Record<string, unknown>): string[] | Response {
+	const hashes = body.hashes;
+	if (!Array.isArray(hashes) || !hashes.every((hash) => typeof hash === "string" && NARINFO.test(`${hash}.narinfo`))) {
+		return json({ error: 'Expected "hashes": a list of store path hashes.' }, 400);
+	}
+	if (hashes.length > HASH_LIMIT) {
+		return json({ error: `A request names at most ${HASH_LIMIT} paths; send the rest in another.` }, 413);
+	}
+	return [...new Set(hashes as string[])];
+}
+
+/**
+ * The buckets whose copy of a path spares a push to `cache` from uploading it, in the order asked: each bucket its
+ * readers ask, except that a release asks only its own, since nix-public-ci expires. A CI push asks nix-public-ci
+ * first, since its refresh needs both of that bucket's copies even when a release holds the path. A private push names
+ * no reused path to refresh, so a path it leaves to nix-public-ci is uploaded to nix-private by its first push after no
+ * public push keeps it any longer.
+ */
+const HOLDERS: Record<Cache, Cache[]> = {
+	"public-release": ["public-release"],
+	"public-ci": ["public-ci", "public-release"],
+	private: PRIVATE,
+};
+
+/**
+ * `{cache, hashes: ["<store path hash>", ...]}`: answers `{missing: [...]}`, the hashes whose narinfo no bucket in
+ * {@link HOLDERS} for `cache` holds, in the order asked, which the push then uploads.
+ */
+async function missing(env: Env, pusher: Pusher, body: Record<string, unknown>): Promise<Response> {
+	const cache = target(pusher, body);
+	if (cache instanceof Response) return cache;
+	const hashes = storeHashes(body);
+	if (hashes instanceof Response) return hashes;
+	// The first bucket holding the path's narinfo decides: a narinfo whose NAR is gone is pushed anew.
+	const held = await each(hashes, async (hash) => {
+		for (const holder of HOLDERS[cache]) {
+			const copy = await serves(env, holder, hash);
+			if (copy !== "absent") return copy === "whole";
+		}
+		return false;
+	});
+	return json({ missing: hashes.filter((_, i) => !held[i]) });
+}
+
+/**
+ * Whether `cache` holds the narinfo of the path `hash` names and, in nix-public-ci, the NAR it names too: every write
+ * stores or copies a NAR before its narinfo, so the lifecycle can hide the NAR a day before the narinfo, and a push
+ * skipping that path would then fail its refresh until the narinfo expires too.
+ */
+async function serves(env: Env, cache: Cache, hash: string): Promise<"whole" | "narinfo" | "absent"> {
+	// GETs, whose bodies are dropped unread: B2 answers a read key's HEAD of a missing NAR with a 403, not a 404.
+	const b2 = reader(env, cache);
+	const key = `${hash}.narinfo`;
+	const res = await b2.fetch(objectUrl(cache, key));
+	if (res.status !== 200) {
+		await discard(res);
+		if (res.status === 404) return "absent";
+		throw new Error(`${BUCKET[cache]} answered ${res.status} to GET ${key}`);
+	}
+	if (cache !== "public-ci") {
+		await discard(res);
+		return "whole";
+	}
+	const { url } = parseNarInfo(await res.text());
+	const nar = await b2.fetch(objectUrl(cache, url));
+	await discard(nar);
+	if (nar.status !== 200 && nar.status !== 404)
+		throw new Error(`${BUCKET[cache]} answered ${nar.status} to GET ${url}`);
+	return nar.status === 200 ? "whole" : "narinfo";
 }

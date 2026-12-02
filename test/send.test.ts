@@ -5,22 +5,36 @@ import { gunzipSync } from "node:zlib";
 
 import { expect, test } from "bun:test";
 
-import { REFERENCE_LINE, parseDecisions, parseUpload } from "../packages/core/src/core";
+import {
+	type Heartbeat,
+	REFERENCE_LINE,
+	type Routing,
+	parseDecisions,
+	parseHeartbeat,
+	parseUpload,
+} from "../packages/core/src/core";
 import { hook } from "../packages/cli/src/hooks";
 import {
+	HEARTBEAT_INTERVAL,
+	RECORDS_INTERVAL,
 	type Pending,
 	type SendDependencies,
+	heartbeat,
 	parseInstant,
 	queue,
 	reportIncident,
 	runSender,
 	sendPass,
+	writeFailure,
 } from "../packages/cli/src/send";
+import { saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
-import { tempDir } from "./fixture";
+import { run, tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
 import { login } from "../packages/cli/src/login";
+import { setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 /** The Kixel Quest the tests' users hold a token for, as `QUEST_KIXEL_URL` names it, and where it takes records. */
 const URL_ = "https://kixel.example";
@@ -123,10 +137,12 @@ function sender(
 	const asked: string[] = [];
 	const windows: Date[] = [];
 	const slept: number[] = [];
+	const beats: { token: string; body: Heartbeat }[] = [];
+	const beat = { status: 200 };
 	const clock = clockOf(env);
 	const json = (value: unknown) =>
 		new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
-	const github = async (input: string | URL | Request) => {
+	const github = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
 		// A transferred repository: GitHub redirects its former name to the current one.
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
@@ -140,7 +156,16 @@ function sender(
 				fork: false,
 			});
 		// No PR body was ever edited, so each reads as it stands.
-		if (url.pathname === "/graphql") return json({ data: { repository: {} } });
+		if (url.pathname === "/graphql") {
+			const { query } = JSON.parse(String(init?.body)) as { query: string };
+			const unedited = (number: number) => ({
+				body: (pulls as { number: number; body?: string }[]).find((pull) => pull.number === number)?.body ?? "",
+				lastEditedAt: null,
+				userContentEdits: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+			});
+			const nodes = [...query.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, unedited(Number(m[1]))]);
+			return json({ data: { repository: Object.fromEntries(nodes) } });
+		}
 		if (url.pathname === "/repos/acme/other/pulls") return json([]);
 		if (url.pathname === "/repos/acme/proj/pulls/3") return json(CULPRIT);
 		if (url.pathname === "/repos/acme/proj/pulls")
@@ -203,6 +228,16 @@ function sender(
 				});
 				return new Response("", { status: transcriptStatus });
 			}
+			if (String(input) === `${URL_}/heartbeats`) {
+				expect([init?.method, init?.redirect]).toEqual(["POST", "error"]);
+				beats.push({
+					token: String((init?.headers as Record<string, string>).authorization),
+					body: parseHeartbeat(JSON.parse(String(init?.body))),
+				});
+				return beat.status === 200
+					? json({ ended: beats.at(-1)!.body.ended.length, refused: [] })
+					: new Response("", { status: beat.status });
+			}
 			expect(String(input)).toBe(ENDPOINT);
 			// A redirect fails the upload, never followed into a GET or off Kixel Quest with the token.
 			expect(init?.redirect).toBe("error");
@@ -218,7 +253,7 @@ function sender(
 				: new Response("", { status: answered });
 		}) as typeof fetch,
 	};
-	return { deps, uploads, transcripts, asked, windows, slept, clock };
+	return { deps, uploads, transcripts, asked, windows, slept, clock, beats, beat };
 }
 
 /** A merged PR older than any window, which later PRs name as a culprit. */
@@ -249,7 +284,7 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 	];
 	const { deps, uploads, windows } = sender(env, 200, sessions);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, decisions: 0, refused: false },
 	]);
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	expect(uploads).toHaveLength(1);
@@ -333,6 +368,26 @@ test("an opted-out session's transcript is not uploaded", async () => {
 	expect(transcripts).toEqual([]);
 });
 
+test("setup can stop the remaining transcript uploads during a sender pass", async () => {
+	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [transcriptFile("parent\n")] }),
+		session("sub", "quest/m0/a", { parent: "s1", files: [transcriptFile("sub\n")] }),
+	];
+	const { deps, uploads, transcripts } = sender(env, 200, sessions);
+	const fetch = deps.fetch;
+	deps.fetch = (async (...args: Parameters<typeof fetch>) => {
+		const result = await fetch(...args);
+		if (args[1]?.method === "PUT") await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+		return result;
+	}) as typeof fetch;
+	queue(stopped(checkout()), env);
+	await sendPass(deps);
+	expect(uploads).toHaveLength(1);
+	expect(transcripts).toHaveLength(1);
+});
+
 test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-in, records still sent", async () => {
 	const env = home();
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);
@@ -341,10 +396,13 @@ test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-i
 	const refused = sender(env, 200, sessions, () => {}, [], ["acme/proj"], 403);
 	queue(stopped(root), env);
 	expect(await sendPass(refused.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
 	expect(refused.transcripts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
+	const notices: string[] = [];
+	await setupTelemetry({ transcripts: true }, { env, say: (line) => notices.push(line) });
+	expect(notices).toContain(`To enable transcript uploads for ${URL_}, run \`quest login --transcripts\`.`);
 	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("uploads none until `quest login`")]);
 	await sendPass(refused.deps);
 	expect(refused.uploads).toHaveLength(2);
@@ -533,8 +591,15 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
 	queue(stopped(root), env);
 	const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
-	const github = pass.deps.github;
-	pass.deps.github = () => ({
+	forkOfAcme(pass.deps);
+	const [sent] = await sendPass(pass.deps);
+	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
+});
+
+/** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub. */
+function forkOfAcme(deps: SendDependencies): void {
+	const github = deps.github;
+	deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
@@ -554,8 +619,33 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
-	const [sent] = await sendPass(pass.deps);
-	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
+}
+
+test("a fork's stops are named once its next attempt finds where they go, not while it backs off", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	queue(stopped(root), env);
+	let status = 500;
+	const pass = sender(env, () => status, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
+	forkOfAcme(pass.deps);
+	await expect(sendPass(pass.deps)).rejects.toThrow("answered 500");
+	// S2 stops while the fork backs off, when where its records go may still move between the fork and its upstream.
+	queue({ ...stopped(root), session: "s2" }, env);
+	expect(await sendPass(pass.deps)).toEqual([]);
+	expect(await heartbeat(pass.deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
+	expect(pass.beats.at(-1)!.body.ended.map((e) => e.session)).toEqual(["s1"]);
+	// Its next attempt finds the repository and names S2, with S1 again, which Kixel Quest keeps once.
+	status = 200;
+	pass.clock.now += HEARTBEAT_INTERVAL;
+	await sendPass(pass.deps);
+	await heartbeat(pass.deps);
+	expect(
+		pass.beats
+			.at(-1)!
+			.body.ended.map((e) => `${e.repository} ${e.session}`)
+			.sort(),
+	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
 test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
@@ -616,7 +706,7 @@ test("a token Kixel Quest refuses at GET /forge drops the queue and stops sendin
 			? new Response("", { status: 401 })
 			: fetch(input, init)) as typeof globalThis.fetch;
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, breakages: 0, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -671,7 +761,7 @@ test("a failed upload stays queued and is said once; a refused token stops sendi
 
 	const refusing = sender(env, 403, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -709,13 +799,13 @@ test("a failing group backs off, doubling, without widening the others' window",
 	const root = checkout();
 	queue(stopped(root), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	// Within its wait, the group sits the pass out: no token-max run, no upload.
 	failing.clock.now += 30_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	expect(failing.windows).toHaveLength(1);
 	failing.clock.now += 30_000;
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 2 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	failing.clock.now += 60_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	// Another repository's stop, queued later, is sent from its own start meanwhile.
@@ -745,7 +835,7 @@ test("an unreadable backoff file reads as none, so it blocks no group", async ()
 	const env = home();
 	queue(stopped(checkout()), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "backoff");
 	const [name] = readdirSync(dir);
 	expect(readdirSync(dir)).toEqual([name]);
@@ -772,7 +862,7 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	queue({ ...stopped(root), session: "gone" }, env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
 	expect(pending(env)).toEqual([]);
@@ -787,11 +877,15 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 	queue(stopped(root), env);
 	const other = checkout();
 	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/fork.git"]);
+	const borrowed = checkout();
 	const sessions = [
 		session("s1", "quest/m0/a"),
 		// Live checkouts: this one, another of the same origin, and another origin's.
 		session("here", "quest/m0/a", { parent: "s1", cwd: root }),
 		session("twin", "quest/m0/a", { parent: "s1", cwd: checkout() }),
+		// A live checkout that token-max resolved nothing for, whose folder another repository's session used.
+		session("borrowed", "quest/m0/a", { parent: "s1", cwd: borrowed, repositories: null }),
+		session("stranger", "main", { cwd: borrowed, repositories: ["acme/other"] }),
 		// A deleted folder routes by the checkout still holding its nearest existing parent.
 		session("hereGone", "quest/m0/a", { parent: "s1", cwd: join(root, "deleted", "sub") }),
 		// A deleted nested clone of another repository, inside this checkout.
@@ -801,10 +895,10 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 			repositories: ["acme/other"],
 		}),
 		session("fork", "quest/m0/a", { parent: "s1", cwd: other, repositories: ["acme/fork", "acme/proj"] }),
-		// Deleted checkouts: every repository resolved must be this one's.
+		// Deleted checkouts: every repository known for the folder must be this one's, and one must be known.
 		session("gone", "quest/m0/a", { parent: "s1" }),
-		session("goneFork", "quest/m0/a", { parent: "s1", repositories: ["acme/fork", "acme/proj"] }),
-		session("unknown", "quest/m0/a", { parent: "s1", repositories: null }),
+		session("goneFork", "quest/m0/a", { parent: "s1", cwd: "/fork", repositories: ["acme/fork", "acme/proj"] }),
+		session("unknown", "quest/m0/a", { parent: "s1", cwd: "/unknown", repositories: null }),
 	];
 	const { deps, uploads } = sender(env, 200, sessions);
 	await sendPass(deps);
@@ -812,6 +906,7 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 		"s1",
 		"here",
 		"twin",
+		"borrowed",
 		"hereGone",
 		"gone",
 	]);
@@ -850,7 +945,7 @@ test("Claude Code's and Codex's Stop queue the session", () => {
 	expect(hook({ ...base, session_id: "e1", transcript_path: null, turn_id: "t1" }, deps)).toBe("");
 });
 
-test("the sender passes every interval, records its PID, and outlives a failed pass", async () => {
+test("the sender retries on the next records pass, keeping the minute tick", async () => {
 	const env = home();
 	writeFileSync(senderPid(env), "");
 	const root = checkout();
@@ -862,18 +957,78 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 		slept.push(ms);
 		clock.now += ms;
 		status = 200;
-		if (slept.length === 3) throw new Error("stopped");
+		if (slept.length === 15) expect(uploads).toHaveLength(1);
+		if (slept.length === 16) throw new Error("stopped");
 	};
 	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
-	expect(slept).toEqual([60_000, 60_000, 60_000]);
-	// The failed pass keeps the session; the next sends it, and the last finds the queue empty.
+	expect(slept).toEqual(Array(16).fill(60_000));
+	// The failed pass keeps the session; the next sends it, and clears the queue. A failed pass still beats,
+	// naming the session whose upload failed.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
-		expect.stringContaining("answered 500"),
-		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
+		expect.stringContaining("tried again in 15 minutes"),
+		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
+		`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
+});
+
+test("a busy sender scans at startup and at most four times in the first hour", async () => {
+	const env = home();
+	const root = checkout();
+	const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const scans: number[] = [];
+	const start = clock.now;
+	const list = deps.sessions;
+	deps.sessions = (since) => {
+		scans.push(clock.now - start);
+		return list(since);
+	};
+	queue(stopped(root), env);
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now - start === HEARTBEAT_INTERVAL) throw new Error("stopped");
+		if ((clock.now - start) % RECORDS_INTERVAL === 60_000) queue(stopped(root), env);
+	};
+	await expect(runSender(deps, () => {})).rejects.toThrow("stopped");
+	expect(scans).toEqual([0, RECORDS_INTERVAL, 2 * RECORDS_INTERVAL, 3 * RECORDS_INTERVAL]);
+});
+
+test.each([200, 500])("a heartbeat due after a records pass names its new stop (first response %i)", async (status) => {
+	const env = home();
+	const root = checkout();
+	const { deps, beats, beat, clock, windows, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const start = clock.now;
+	clock.now = start - 35 * 60_000;
+	await heartbeat(deps);
+	clock.now = start;
+	beat.status = status;
+	const log: string[] = [];
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now === start + 3 * 60_000) queue(stopped(root), env);
+		if (clock.now === start + RECORDS_INTERVAL) {
+			expect(beats).toHaveLength(1);
+			expect(windows).toEqual([]);
+			expect(pending(env)).toHaveLength(1);
+		}
+		if (clock.now === start + RECORDS_INTERVAL + 60_000) {
+			expect(beats).toHaveLength(2);
+			expect(uploads).toHaveLength(1);
+			expect(pending(env)).toEqual([]);
+			beat.status = 200;
+		}
+		if (clock.now === start + RECORDS_INTERVAL + 2 * 60_000) throw new Error("stopped");
+	};
+	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
+	expect(windows).toHaveLength(1);
+	expect(beats.slice(1).map((attempt) => attempt.body.ended)).toEqual(
+		Array(status === 500 ? 2 : 1).fill([{ repository: "acme/proj", harness: "claude", session: "s1" }]),
+	);
+	expect(log[0]).toBe(`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`);
+	if (status === 500) expect(log[1]).toContain("heartbeats answered 500");
+	expect(log.at(-1)).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
 });
 
 test("a stop with no sender running queues the session and says so once per outage", () => {
@@ -925,9 +1080,16 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 	await sendPass(later.deps);
 	expect(later.uploads).toEqual([]);
 	expect(pending(env)).toEqual([]);
+	// The refusal is said at a stop even after another failure replaced the sender's notice of it, once.
+	writeFailure(env, "elsewhere answered 500");
+	expect(queue(stopped(root), env).notices).toEqual([
+		"quest: elsewhere answered 500",
+		expect.stringContaining(`${URL_} refused this host's token, so it sends no session records`),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
-test("the sender sends the breakages a merged fix in its window names, reading an older culprit", async () => {
+test("an upload names no breakage a merged fix's body holds, leaving them to Kixel Quest", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
 	const fix = {
@@ -936,31 +1098,15 @@ test("the sender sends the breakages a merged fix in its window names, reading a
 		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
 		merged_at: "2026-11-06T10:50:00Z",
 		created_at: "2026-11-06T10:20:00Z",
-		updated_at: "2026-11-06T10:50:00Z",
+		updated_at: "2026-11-06T11:00:00Z",
 		closed_at: "2026-11-06T10:50:00Z",
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n",
+		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by canary; incident deploy 42)\n",
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
-	expect(parseUpload(uploads[0]!.body).breakages).toEqual([
-		{
-			repository: "acme/proj",
-			culprit: {
-				number: 3,
-				merged: "2026-10-01T00:00:00.000Z",
-				tier: null,
-				size: "M",
-				writers: [{ harness: "Claude Code", model: "claude-opus-5-5", effort: "medium" }],
-				reviewers: [],
-			},
-			fix: 8,
-			incident: null,
-			found: "queue",
-			at: "2026-11-06T10:20:00.000Z",
-		},
-	]);
+	expect(parseUpload(uploads[0]!.body).breakages).toEqual([]);
 });
 
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {
@@ -1004,39 +1150,6 @@ test("an incident is posted at once, open until reported again with its culprit,
 	).rejects.toThrow("run `quest login`");
 });
 
-test("a fix that merges after its sessions were sent reaches the store with the next session", async () => {
-	const env = home();
-	const root = checkout();
-	queue(stopped(root), env);
-	const fix = (merged: boolean) => ({
-		...CULPRIT,
-		number: 8,
-		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
-		state: merged ? "closed" : "open",
-		merged_at: merged ? "2026-11-06T12:30:00Z" : null,
-		closed_at: merged ? "2026-11-06T12:30:00Z" : null,
-		created_at: "2026-11-06T10:20:00Z",
-		updated_at: merged ? "2026-11-06T12:30:00Z" : "2026-11-06T10:20:00Z",
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame\n",
-	});
-	const open = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix(false)]);
-	expect((await sendPass(open.deps))[0]).toMatchObject({ records: 1, breakages: 0 });
-	// The next session starts after the fix merged, so its own window alone would miss the fix.
-	writeFileSync(join(root, "later.jsonl"), `{"type":"user","timestamp":"2026-11-06T13:00:00Z"}\n`);
-	queue({ ...stopped(root), session: "s2", transcript: join(root, "later.jsonl") }, env);
-	const later = session("s2", "main", {
-		start: Date.parse("2026-11-06T13:00:00Z"),
-		end: Date.parse("2026-11-06T13:30:00Z"),
-		branches: [
-			{ name: "main", first: Date.parse("2026-11-06T13:00:00Z"), last: Date.parse("2026-11-06T13:30:00Z") },
-		],
-	});
-	const merged = sender(env, 200, [later], () => {}, [fix(true)]);
-	merged.clock.now = Date.parse("2026-11-06T14:00:00Z");
-	await sendPass(merged.deps);
-	expect(parseUpload(merged.uploads[0]!.body).breakages.map((b) => [b.culprit?.number, b.fix])).toEqual([[3, 8]]);
-});
-
 test("an incident reported from a subdirectory as `.`, as with no --root, finds its checkout", async () => {
 	const env = home();
 	const root = checkout();
@@ -1050,27 +1163,6 @@ test("an incident reported from a subdirectory as `.`, as with no --root, finds 
 	} finally {
 		process.chdir(before);
 	}
-});
-
-test("a merged fix naming an open incident sends one record under the incident, once however many name it", async () => {
-	const env = home();
-	queue(stopped(checkout()), env);
-	const fix = (number: number, updated: string) => ({
-		...CULPRIT,
-		number,
-		head: { ref: `fix/${number}`, repo: { full_name: "acme/proj" } },
-		merged_at: updated,
-		created_at: "2026-11-06T10:20:00Z",
-		updated_at: updated,
-		closed_at: updated,
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by canary; incident deploy 42)\n",
-	});
-	const pulls = [fix(9, "2026-11-06T10:55:00Z"), fix(8, "2026-11-06T10:50:00Z")];
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, pulls);
-	await sendPass(deps);
-	expect(parseUpload(uploads[0]!.body).breakages.map((b) => [b.culprit?.number, b.fix, b.incident, b.found])).toEqual(
-		[[3, 9, "deploy 42", "canary"]],
-	);
 });
 
 test("an incident's --at must be a date and time with a Z or offset, on a real calendar day", () => {
@@ -1152,6 +1244,97 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	expect(pending(env)).toEqual([]);
 	// s2 stays remembered, as main heads no PR either.
 	expect(remembered(env)).toEqual(["s2"]);
+});
+
+test("a session whose checkout is deleted names the repository and PR it started on", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+	// s2's start names the repository's former name, which GitHub now serves as acme/proj.
+	saveStarted(env, "claude", "s2", {
+		origin: "old/proj",
+		repositories: ["old/proj"],
+		branch: "fix/y",
+		transcript: transcript(),
+	});
+	for (const id of ["s1"])
+		hook(
+			{
+				hook_event_name: "SessionStart",
+				cwd: root,
+				session_id: id,
+				source: "startup",
+				transcript_path: transcript(),
+			},
+			{ env },
+		);
+	for (const id of ["s1", "s2", "s3"]) queue({ ...stopped(root), session: id }, env);
+	rmSync(root, { recursive: true });
+	// token-max resolves no repository for a deleted checkout.
+	const gone = { cwd: root, repositories: null, files: [transcript()] };
+	const sessions = [
+		// Its transcript names the branch it moved to; its start names the repository.
+		session("s1", "fix/x", gone),
+		// Its transcript names no branch, so the one it started on heads its PR.
+		session("s2", "fix/y", { ...gone, branches: [] }),
+		// It started before Quest's hooks kept starts, in a folder no other session's start names.
+		session("s3", "fix/x", { ...gone, cwd: join(root, "elsewhere") }),
+		// Its parent's sub-agent in the same deleted folder, which no stop names, goes with it.
+		session("sub", "HEAD", { ...gone, parent: "s1" }),
+		// A sub-agent in a deleted checkout of its own, whose origin pushes to a fork, goes by the origin it fetched from.
+		session("isolated", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+		// One there with no start of its own borrows only the origin that one fetched from, not the fork it pushed to.
+		session("borrower", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+		// One whose origin fetched from a mirror off GitHub has no origin to route by, as its live checkout had none.
+		session("mirrored", "fix/x", { ...gone, parent: "s1", cwd: join(root, "mirrored") }),
+	];
+	saveStarted(env, "claude", "isolated", {
+		origin: "acme/proj",
+		repositories: ["acme/proj", "me/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
+	saveStarted(env, "claude", "mirrored", {
+		origin: null,
+		repositories: ["acme/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
+	const pulls = [opened(9, "fix/x", "2026-11-06T10:20:00Z"), opened(10, "fix/y", "2026-11-06T10:20:00Z")];
+	const { deps, uploads } = sender(env, 200, sessions, () => {}, pulls);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.branch])).toEqual([
+		["s1", [9], "fix/x"],
+		["s2", [10], "fix/y"],
+		["s3", [], "fix/x"],
+		["sub", [9], "fix/x"],
+		["isolated", [9], "fix/x"],
+		["borrower", [9], "fix/x"],
+	]);
+});
+
+test("a session sent before a PR opened on the branch it started on is resent with that PR", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+	const file = transcript();
+	hook(
+		{ hook_event_name: "SessionStart", cwd: root, session_id: "s1", source: "startup", transcript_path: file },
+		{ env },
+	);
+	queue(stopped(root), env);
+	// Its transcript names only the branch it moved to.
+	const first = session("s1", "fix/x", { files: [file] });
+	await sendPass(sender(env, 200, [first]).deps);
+	expect(remembered(env)).toEqual(["s1"]);
+	const s2 = later(env, root, "s2");
+	const pr = opened(9, "fix/y", "2026-11-06T13:30:00Z");
+	const next = sender(env, 200, [first, s2], () => {}, [pr]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	await sendPass(next.deps);
+	const resend = sender(env, 200, [first, s2], () => {}, [pr]);
+	await sendPass(resend.deps);
+	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
 });
 
 test("a session remembered under a repository's former name is resent once a PR opens on its branch there", async () => {
@@ -1392,14 +1575,20 @@ test.each([
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two", [GONE]: "three" });
 	const root = checkout();
 	queue({ ...stopped(root), session: "s1" }, env);
-	queue({ ...stopped(root), session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const laterStop = stopped(root);
+	writeFileSync(laterStop.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...laterStop, session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
 	queue({ ...stopped(root), session: "s3" }, { ...env, QUEST_KIXEL_URL: GONE });
 	// The person removed one token after its record was queued.
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
 	const sessions = [session("s1", "quest/m0/a"), session("s2", "quest/m0/a"), session("s3", "quest/m0/a")];
-	const { deps, uploads } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
+	const { deps, uploads, windows } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
 	const hosts = viaHosts(deps);
 	expect(await sendPass(deps)).toHaveLength(2);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
 	// Queue files are named by random IDs, so the Kixel Quests are reached in no fixed order.
 	const reached = hosts.filter((h) => h.path === "/records").map((h) => [h.host, h.token]);
 	expect(reached.sort()).toEqual([
@@ -1407,6 +1596,90 @@ test.each([
 		[OTHER, "Bearer two"],
 	]);
 	expect(uploads.map((u) => parseUpload(u.body).records.map((r) => r.session)).sort()).toEqual([["s1"], ["s2"]]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a resumed session's uploaded cost is independent of another destination's cutoff", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), env);
+	const resumed = { ...stopped(root), session: "resumed" };
+	const cutoff = Date.parse("2026-11-06T10:30:00Z");
+	writeFileSync(resumed.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	const other = { ...env, QUEST_KIXEL_URL: OTHER };
+	queue(resumed, other);
+
+	const old = session("s1", "quest/m0/a");
+	const recent = session("resumed", "quest/m0/a");
+	const { deps, uploads, clock } = sender(env, 200, []);
+	viaHosts(deps);
+	deps.sessions = (since) => {
+		if (since.getTime() >= cutoff) return [recent];
+		// token-max aggregates both requests at the wider cutoff, with the same session end.
+		return [old, { ...recent, cost: 5, models: [{ ...recent.models[0]!, input: 2, cost: 5 }] }];
+	};
+	await sendPass(deps);
+
+	clock.now += RECORDS_INTERVAL;
+	queue(resumed, other);
+	await sendPass(deps);
+
+	const costs = uploads
+		.filter((upload) => upload.token === "Bearer two")
+		.flatMap((upload) => parseUpload(upload.body).records.map((record) => record.models[0]?.cost));
+	expect(costs).toEqual([2, 2]);
+});
+
+test("a failed scan leaves other destinations running and backs off the groups that set its cutoff", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), { ...env, QUEST_KIXEL_URL: OTHER });
+	const latest = stopped(root);
+	writeFileSync(latest.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...latest, session: "s2" }, env);
+	const otherRoot = checkout();
+	execFileSync("git", ["-C", otherRoot, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue({ ...latest, cwd: otherRoot, session: "s3" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const sessions = [
+		session("s1", "main"),
+		session("s2", "main"),
+		session("s3", "main", { repositories: ["acme/other"] }),
+	];
+	const { deps, clock, windows } = sender(env, 200, sessions, undefined, [], ["acme/proj", "acme/other"]);
+	const hosts = viaHosts(deps);
+	const list = deps.sessions;
+	let unreadable = true;
+	deps.sessions = (since) => {
+		const result = list(since);
+		if (unreadable && since.getTime() === Date.parse("2026-11-06T10:00:00Z"))
+			throw new Error("old checkout is unreadable");
+		return result;
+	};
+
+	await expect(sendPass(deps)).rejects.toThrow(
+		`acme/proj to ${OTHER}: old checkout is unreadable (tried again in 30 minutes)`,
+	);
+	expect(hosts.filter((host) => host.path === "/records").map((host) => host.host)).toEqual([URL_]);
+	expect(pending(env)).toHaveLength(2);
+	// The remaining work in the first pass can outlast the failing group's one-minute timed wait.
+	clock.now += RECORDS_INTERVAL + 2 * deps.interval;
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/other"],
+	]);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
+	expect(pending(env)).toHaveLength(1);
+
+	unreadable = false;
+	clock.now += RECORDS_INTERVAL;
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/proj"],
+	]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -1600,7 +1873,7 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toHaveLength(1);
 	clock.now += 60_000;
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 1, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 1, refused: false },
 	]);
 	expect(uploads).toHaveLength(2);
 	expect(posts).toHaveLength(2);
@@ -1635,6 +1908,7 @@ test("the sender posts each session's asked decisions after its records, retryin
 
 test("a failed read of the PRs' body history backs the group off before anything is sent, so nothing goes twice", async () => {
 	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
 	const root = checkout();
 	queue(stopped(root), env);
 	const { deps, uploads, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
@@ -1665,6 +1939,7 @@ test("a failed read of the PRs' body history backs the group off before anything
 
 test("decisions never hold back records or refuse the token: what they fail on is said once and dropped", async () => {
 	const env = home();
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
 	const root = checkout();
 	const pass = async (answer: number | { refused: string[] }, files = [askedTranscript()]) => {
 		queue(stopped(root), env);
@@ -1690,46 +1965,294 @@ test("decisions never hold back records or refuse the token: what they fail on i
 	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "refused"))).toBe(false);
 });
 
-test("a decision post over Kixel Quest's size limit is split", async () => {
+test("decisions are posted only while the origin's transcript consent is on, with no PR body history read without it", async () => {
 	const env = home();
+	const root = checkout();
+	const sent = async (stage: string) => {
+		queue(stopped(root), env);
+		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+		const github = deps.github;
+		let graphql = 0;
+		deps.github = () => {
+			const base = github();
+			return {
+				...base,
+				fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+					if (new URL(String(input)).pathname === "/graphql") graphql++;
+					return (base.fetch as typeof fetch)(input, init);
+				}) as typeof fetch,
+			};
+		};
+		const posts = decisionsAnswer(deps, [{ refused: [] }]);
+		const [pass] = await sendPass(deps);
+		return { stage, records: pass!.records, decisions: pass!.decisions, posts: posts.length, graphql };
+	};
+	// No consent yet: records only.
+	expect(await sent("declined")).toEqual({ stage: "declined", records: 1, decisions: 0, posts: 0, graphql: 0 });
 	saveLogin(URL_, { token: "secret", transcripts: true }, env);
-	queue(stopped(checkout()), env);
-	const long = "x".repeat(150);
-	const many = Array.from({ length: 6000 }, (_, i) => ({
-		question: `${long} ${i}?`,
-		header: "H",
-		multiSelect: false,
-		options: [{ label: `${long} (Recommended)` }],
-	}));
-	const path = transcriptFile(
-		[
-			{
-				type: "assistant",
-				timestamp: "2026-11-06T10:05:00Z",
-				message: {
-					content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
+	const agreed = await sent("agreed");
+	expect([agreed.records, agreed.decisions, agreed.posts]).toEqual([1, 1, 1]);
+	expect(agreed.graphql).toBeGreaterThan(0);
+	// Opting out stops the next pass's decisions.
+	await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+	expect(await sent("opted out")).toEqual({ stage: "opted out", records: 1, decisions: 0, posts: 0, graphql: 0 });
+});
+
+test("decisions stop with the consent they are read under: a transcript 403, or an opt-out while a pass is in flight", async () => {
+	const run = async (change: "refused" | "opt-out") => {
+		const env = home();
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		const root = checkout();
+		let graphql = 0;
+		let n = 0;
+		// A new session each pass, so no decision of the last is cached with its PR's history.
+		const pass = async () => {
+			const id = `s${++n}`;
+			queue({ ...stopped(root), session: id }, env);
+			const { deps } = sender(
+				env,
+				200,
+				[session(id, "quest/m0/a", { files: [askedTranscript()] })],
+				() => {},
+				[],
+				["acme/proj"],
+				change === "refused" ? 403 : 200,
+			);
+			const github = deps.github;
+			deps.github = () => {
+				const base = github();
+				return {
+					...base,
+					fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+						if (new URL(String(input)).pathname === "/graphql") graphql++;
+						return (base.fetch as typeof fetch)(input, init);
+					}) as typeof fetch,
+				};
+			};
+			if (change === "opt-out") {
+				const upload = deps.fetch;
+				deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+					const response = await upload(input, init);
+					if (String(input) === ENDPOINT)
+						await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+					return response;
+				}) as typeof globalThis.fetch;
+			}
+			const posts = decisionsAnswer(deps, [{ refused: [] }]);
+			const [sent] = await sendPass(deps);
+			expect(sent!.decisions).toBe(0);
+			return posts.length;
+		};
+		// The decisions were built before the consent went, but are not posted.
+		expect(await pass()).toBe(0);
+		expect(graphql).toBeGreaterThan(0);
+		graphql = 0;
+		expect(await pass()).toBe(0);
+		expect(graphql).toBe(0);
+	};
+	await run("refused");
+	await run("opt-out");
+});
+
+test.each([false, true])(
+	"a decision post over Kixel Quest's size limit is split (opt-out after the first: %p)",
+	async (optOut) => {
+		const env = home();
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		queue(stopped(checkout()), env);
+		const long = "x".repeat(150);
+		const many = Array.from({ length: 6000 }, (_, i) => ({
+			question: `${long} ${i}?`,
+			header: "H",
+			multiSelect: false,
+			options: [{ label: `${long} (Recommended)` }],
+		}));
+		const path = transcriptFile(
+			[
+				{
+					type: "assistant",
+					timestamp: "2026-11-06T10:05:00Z",
+					message: {
+						content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions: many } }],
+					},
 				},
-			},
-			{
-				type: "user",
-				timestamp: "2026-11-06T10:06:00Z",
-				cwd: "/w",
-				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }] },
-				toolUseResult: {
-					questions: many,
-					answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
+				{
+					type: "user",
+					timestamp: "2026-11-06T10:06:00Z",
+					cwd: "/w",
+					message: {
+						role: "user",
+						content: [{ type: "tool_result", tool_use_id: "q", content: "answered" }],
+					},
+					toolUseResult: {
+						questions: many,
+						answers: Object.fromEntries(many.map((q) => [q.question, `${long} (Recommended)`])),
+					},
 				},
-			},
-		]
-			.map((line) => JSON.stringify(line))
-			.join("\n") + "\n",
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n") + "\n",
+		);
+		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
+		// A malformed answer to one post is said, and the rest are still sent.
+		const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
+		if (optOut) {
+			const post = deps.fetch;
+			deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+				const response = await post(input, init);
+				if (String(input) === `${URL_}/decisions`)
+					await setupTelemetry({ transcripts: false }, { env, say: () => {} });
+				return response;
+			}) as typeof globalThis.fetch;
+		}
+		const [sent] = await sendPass(deps);
+		if (optOut) {
+			// Withdrawn while the first post was in flight: the rest are not sent, nor counted.
+			expect(posts).toHaveLength(1);
+			expect(sent!.decisions).toBeLessThan(6000);
+			return;
+		}
+		expect(posts.length).toBeGreaterThan(1);
+		const sizes = posts.map((p) => JSON.stringify(p.body).length);
+		expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
+		expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
+	},
+);
+
+test.each([
+	{
+		flags: ["--passed", "codex/gpt-6.2-sol/xhigh=logged-out", "--passed", "agy/gemini-4-neon/high=missing"],
+		arm: null,
+		cohort: null,
+		passed: [
+			{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh", reason: "logged-out" },
+			{ harness: "agy", model: "gemini-4-neon", effort: "high", reason: "missing" },
+		],
+	},
+	{ flags: ["--arm", "B", "--cohort", "m-writer-effort"], arm: "B", cohort: "m-writer-effort", passed: [] },
+] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed">)[])(
+	"a delegated child records its brief's routing and the sender attaches it to that child's record",
+	async ({ flags, ...assignment }) => {
+		const env = home();
+		const cwd = checkout();
+		const routing: Routing = {
+			size: "M",
+			picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+			...assignment,
+		};
+		const brief = [
+			"--root",
+			cwd,
+			"records",
+			"route",
+			"--size",
+			"M",
+			"--harness",
+			"claude",
+			"--model",
+			"claude-opus-5-5",
+			"--effort",
+			"medium",
+		];
+		stubEnv("XDG_STATE_HOME", env.XDG_STATE_HOME);
+		stubEnv("CODEX_THREAD_ID", "coordinator");
+		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+		try {
+			expect(run(...brief, ...flags).stderr).toContain("the environment names no claude session");
+			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+			const unbound = run(...brief, ...flags);
+			expect(unbound.code).toBe(2);
+			expect(unbound.stderr).toContain("with the Quest hook installed");
+			expect(run(...brief, ...flags, "--claude-session", "sub")).toEqual({ code: 0, stdout: "", stderr: "" });
+			const invalid = run(...brief, "--arm", "A", "--claude-session", "sub");
+			expect(invalid.code).toBe(2);
+			expect(invalid.stderr).toContain("the routing's arm and cohort go together");
+		} finally {
+			unstubAllEnvs();
+		}
+		queue(stopped(cwd), env);
+		const { deps, uploads } = sender(env, 200, [
+			session("s1", "quest/m0/a"),
+			session("sub", "quest/m0/a", { parent: "s1" }),
+		]);
+		await sendPass(deps);
+		const records = parseUpload(uploads[0]!.body).records;
+		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: routing });
+	},
+);
+
+test("invalid routing fails at its source, with a review seat still queued", () => {
+	const env = home();
+	const routing: Routing = {
+		size: "M",
+		picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+		arm: "B",
+		cohort: null,
+		passed: [],
+	};
+	expect(() => saveRouting(env, "claude", "s2", routing)).toThrow("the routing's arm and cohort go together");
+	const seat = queue(
+		{
+			harness: "codex",
+			session: "seat",
+			cwd: checkout(),
+			start: Date.parse("2026-11-06T10:00:00Z"),
+			pull: null,
+			branch: "quest/m0/a",
+			role: "reviewing",
+			routing,
+		},
+		env,
 	);
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
-	// A malformed answer to one post is said, and the rest are still sent.
-	const posts = decisionsAnswer(deps, ["malformed", { refused: [] }]);
+	expect(seat).toEqual({
+		queued: true,
+		notices: [expect.stringContaining("cannot keep this session's routing: malformed session record")],
+	});
+});
+
+test("the sender's hourly heartbeat names each session it saw end, once, and beats with none", async () => {
+	const env = home();
+	const root = checkout();
+	const { deps, beats, beat, clock } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
+	// Nothing ended yet still beats, so a quiet host shows it runs.
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 0 }]);
+	queue(stopped(root), env);
 	await sendPass(deps);
-	expect(posts.length).toBeGreaterThan(1);
-	const sizes = posts.map((p) => JSON.stringify(p.body).length);
-	expect(Math.max(...sizes)).toBeLessThan(1024 * 1024);
-	expect(posts.flatMap((p) => (p.body as { decisions: unknown[] }).decisions)).toHaveLength(6000);
+	// Within the hour, the sessions wait for the next beat.
+	expect(await heartbeat(deps)).toEqual([]);
+	clock.now += HEARTBEAT_INTERVAL;
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 1 }]);
+	expect(beats.map((b) => b.body.ended)).toEqual([
+		[],
+		[{ repository: "acme/proj", harness: "claude", session: "s1" }],
+	]);
+	expect(beats[1]!.token).toBe("Bearer secret");
+
+	// A session is named even when its record fails to upload, so records a host stops delivering show as lost. A
+	// failed beat keeps its sessions for the next, which a session stopping twice joins once.
+	queue({ ...stopped(root), session: "s2" }, env);
+	queue({ ...stopped(root), session: "s2" }, env);
+	const failing = sender(env, 500, [session("s2", "quest/m0/a")]);
+	await expect(sendPass(failing.deps)).rejects.toThrow("answered 500");
+	// A session stopping while its group backs off is named too, under the repository last found served.
+	queue({ ...stopped(root), session: "s3" }, env);
+	expect(await sendPass(failing.deps)).toEqual([]);
+	clock.now += HEARTBEAT_INTERVAL;
+	beat.status = 500;
+	await expect(heartbeat(deps)).rejects.toThrow(`${URL_}/heartbeats answered 500`);
+	beat.status = 200;
+	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 2 }]);
+	expect(beats.at(-1)!.body.ended).toEqual([
+		{ repository: "acme/proj", harness: "claude", session: "s2" },
+		{ repository: "acme/proj", harness: "claude", session: "s3" },
+	]);
+
+	// A refused token is said, as a refused upload is, and sends no more heartbeats, or records.
+	clock.now += HEARTBEAT_INTERVAL;
+	beat.status = 401;
+	await expect(heartbeat(deps)).rejects.toThrow(`${URL_} refused this host's token (401)`);
+	clock.now += HEARTBEAT_INTERVAL;
+	const sent = beats.length;
+	expect(await heartbeat(deps)).toEqual([]);
+	expect(beats).toHaveLength(sent);
 });

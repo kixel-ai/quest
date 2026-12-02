@@ -1,6 +1,10 @@
 // `quest login`: this host gets a token to post with once a person signed in at Kixel Quest approves the code it shows,
 // as OAuth's device authorization grant (RFC 8628) does, which Kixel Quest's `/login/device` and `/login/token` serve.
-import { kixelUrl, removeLogin, saveLogin, tokenFor } from "./tokens";
+import { type Login, holdingLogins, kixelUrl, loginFor, tokenFor, updateLogin } from "./tokens";
+
+const REQUEST_TIMEOUT = 30_000;
+// Leave room for the client and database clocks to disagree before the client can time out.
+const COLLECTION_WINDOW = REQUEST_TIMEOUT - 10_000;
 
 /** What signing in needs from its host. */
 export interface LoginDependencies {
@@ -16,9 +20,14 @@ export interface LoginDependencies {
 }
 
 /** What `quest login` tells the person before they choose whether to upload transcripts. */
-export const TRANSCRIPTS_QUESTION =
-	"Upload this host's agent transcripts with its session records? A transcript holds everything a session saw, which " +
+export const TRANSCRIPTS_QUESTION = (url: string) =>
+	`Upload this host's agent transcripts, and the decision records read from them, with its session records to ${url}? A transcript holds everything a session saw, which ` +
 	"can include pasted secrets and file contents, and the maintainers of the repository it worked on can read it. [y/N] ";
+
+/** Whether the person answered yes to a default-no prompt. */
+export function answeredYes(answer: string): boolean {
+	return ["y", "yes"].includes(answer.trim().toLowerCase());
+}
 
 /** The URL signed in to and the name its token carries, once Kixel Quest issued a token and it is stored. */
 export interface SignedIn {
@@ -28,12 +37,18 @@ export interface SignedIn {
 }
 
 /**
- * Ask whether to upload transcripts, show a code to approve at Kixel Quest, wait for the approval, store the token
- * it issues, replacing this host's earlier one.
+ * Resolve transcript consent, show a code to approve at Kixel Quest, and store the token it issues once approved.
  */
-export async function login(deps: LoginDependencies): Promise<SignedIn> {
+export async function login(deps: LoginDependencies, transcriptsOverride?: boolean): Promise<SignedIn> {
 	const url = kixelUrl(deps.env);
-	const transcripts = await askTranscripts(deps);
+	// Take the sign-ins lock first: one held from another host must fail before a new token revokes the working one.
+	await updateLogin(url, deps.env, (current) => current);
+	const previous = loginFor(url, deps.env);
+	// Whether a decline was saved since this login read its choice, which then wins over an opt-in.
+	const declinedSince = (current: Login | null) =>
+		current?.transcripts === false &&
+		(previous?.transcripts !== false || previous.token !== current.token || previous.decline !== current.decline);
+	const transcripts = transcriptsOverride ?? (await chooseTranscripts(deps, url, previous));
 	const label = deps.hostname;
 	const code = parseCode(await post(deps, url, "/login/device", { label, transcripts }), url);
 	deps.say(`Open ${code.verification_uri}, sign in with GitHub, and enter the code ${code.user_code}.`);
@@ -41,12 +56,30 @@ export async function login(deps: LoginDependencies): Promise<SignedIn> {
 	const deadline = deps.now() + code.expires_in * 1000;
 	for (;;) {
 		await deps.sleep(code.interval * 1000);
-		if (deps.now() >= deadline) throw new Error(expired);
-		const answer = await post(deps, url, "/login/token", { device_code: code.device_code });
-		const token = issued(answer, url);
-		if (token === null) continue;
-		saveLogin(url, { token, transcripts }, deps.env);
-		return { url, label, transcripts };
+		const consent = await holdingLogins(deps.env, async (change) => {
+			const now = deps.now();
+			if (now >= deadline) throw new Error(expired);
+			// Collecting the token would turn on transcript storage at Kixel Quest despite the newer decline.
+			if (transcripts && declinedSince(loginFor(url, deps.env)))
+				throw new Error(
+					`transcript uploads for ${url} were declined while this code was pending; run \`quest login --no-transcripts\` to sign in without them`,
+				);
+			const token = issued(
+				await post(deps, url, "/login/token", {
+					device_code: code.device_code,
+					deadline: Math.min(deadline, now + COLLECTION_WINDOW),
+				}),
+				url,
+			);
+			if (token === null) return null;
+			let consent = transcripts;
+			change(url, (current) => {
+				consent = transcripts && !declinedSince(current);
+				return { token, transcripts: consent, decline: current?.decline };
+			});
+			return consent;
+		});
+		if (consent !== null) return { url, label, transcripts: consent };
 	}
 }
 
@@ -56,7 +89,7 @@ export async function login(deps: LoginDependencies): Promise<SignedIn> {
  */
 export async function logout(
 	deps: Pick<LoginDependencies, "env" | "fetch">,
-): Promise<{ url: string; removed: boolean }> {
+): Promise<{ url: string; removed: boolean; revoked: boolean }> {
 	const { env } = deps;
 	const url = kixelUrl(env);
 	const token = tokenFor(url, env);
@@ -68,18 +101,29 @@ export async function logout(
 			);
 	}
 	// A `quest login` that saved its token while the revoke was in flight holds one this did not revoke; keep it.
-	if (tokenFor(url, env) !== token)
-		throw new Error(`this host signed in to ${url} again while logging out; run \`quest logout\` again`);
-	return { url, removed: removeLogin(url, env) };
+	let removed = false;
+	await updateLogin(url, env, (current) => {
+		if ((current?.token ?? null) !== token)
+			throw new Error(`this host signed in to ${url} again while logging out; run \`quest logout\` again`);
+		removed = current !== null;
+		return null;
+	});
+	return { url, removed, revoked: token !== null };
 }
 
-const expired = "the code expired before anyone approved it; run `quest login` again for a new one";
+const expired = "the code expired before sign-in completed; run `quest login` again for a new one";
 
-/** Whether the person agrees to upload transcripts: only a yes does, as `[y/N]` says. */
-async function askTranscripts(deps: LoginDependencies): Promise<boolean> {
-	const answer = await deps.ask(TRANSCRIPTS_QUESTION);
+/** Reuse a pre-login choice or ask for consent anew when replacing a token. */
+async function chooseTranscripts(deps: LoginDependencies, url: string, saved: Login | null): Promise<boolean> {
+	if (saved?.token === null) {
+		deps.say(
+			`Using the transcript choice saved by \`quest setup\` for ${url} (${saved.transcripts ? "yes" : "no"}).`,
+		);
+		return saved.transcripts;
+	}
+	const answer = await deps.ask(TRANSCRIPTS_QUESTION(url));
 	if (answer === null) throw new Error("no answer to whether to upload transcripts, so this host is not signed in");
-	return ["y", "yes"].includes(answer.trim().toLowerCase());
+	return answeredYes(answer);
 }
 
 /** What Kixel Quest answered a request: its status and parsed JSON body. */
@@ -97,6 +141,7 @@ async function post(deps: Pick<LoginDependencies, "fetch">, url: string, path: s
 			method: "POST",
 			// The request or answer carries a token, which is Kixel Quest's alone, so it follows no redirect elsewhere.
 			redirect: "error",
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT),
 			headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "quest" },
 			body: JSON.stringify(body),
 		});

@@ -25,7 +25,7 @@ const write = (root, path, text) => {
 };
 const read = (root, path) => readFileSync(join(root, path), "utf8");
 const assertFile = (root, path, expected) => assert.equal(read(root, path), expected, `user content changed: ${path}`);
-const skills = ["afk", "finish", "import", "iterate", "merge", "plan", "review", "run", "start"];
+const skills = ["afk", "brainstorm", "finish", "import", "iterate", "merge", "plan", "review", "run", "start"];
 const destinations = [".claude/skills", ".agents/skills"];
 try {
 	// Run the caller's binary in place, so the cleanup below never deletes an executable it just ran:
@@ -109,7 +109,7 @@ try {
 		run(root, "check");
 		assert.equal(
 			run(root, "unblocked"),
-			"1\tquest/m0/one.md\n0\tquest/m1/audit-code.md\n0\tquest/m1/audit-cost.md\n0\tquest/m1/audit-deps.md\n0\tquest/m1/audit-docs.md\n0\tquest/m1/audit-instructions.md\n0\tquest/m1/audit-invariants.md\n0\tquest/m1/audit-tests.md\n0\tquest/m1/audit-tree.md\n",
+			"1\tquest/m0/one.md\n0\tquest/m1/audit-ci.md\n0\tquest/m1/audit-code.md\n0\tquest/m1/audit-cost.md\n0\tquest/m1/audit-deps.md\n0\tquest/m1/audit-docs.md\n0\tquest/m1/audit-instructions.md\n0\tquest/m1/audit-invariants.md\n0\tquest/m1/audit-tests.md\n0\tquest/m1/audit-tree.md\n",
 		);
 		assert.equal(run(root, "unblocked", join(root, "quest", "m0", "one.md")), "");
 		assert.equal(run(root, "unblocked", join("quest", "m0", "one.md")), "");

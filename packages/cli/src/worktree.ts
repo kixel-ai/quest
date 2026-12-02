@@ -18,7 +18,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -64,10 +64,10 @@ interface Registry {
 	records: WorktreeRecord[];
 }
 
-/** Another live process holds the registry lock. */
+/** Another live process holds the directory lock. */
 export class Busy extends Error {}
 
-/** Runs a registry operation, waiting out the short critical sections of concurrent hooks and commands. */
+/** Run an operation, waiting out the short critical sections of concurrent hooks and commands. */
 export async function waiting<T>(action: () => T | Promise<T>): Promise<T> {
 	for (;;) {
 		try {
@@ -370,11 +370,13 @@ export function derivedDefaults(main: string): { reserve: number; scratch: strin
 }
 
 /**
- * The registry lock is a directory holding one file named for its owner. It is created whole by a
+ * This directory lock holds one file named for its owner. It is created whole by a
  * rename, which fails while a non-empty lock exists. A dead owner's lock is reclaimed by unlinking
- * that exact owner file, so a reclaimer can never remove a lock some later owner took.
+ * that exact owner file, so a reclaimer can never remove a lock some later owner took. A lock held
+ * from another host, such as on a shared config volume, fails at once: this host cannot tell whether
+ * that owner is gone, so waiting on it could hang forever.
  */
-export function acquire(lock: string): string {
+export function acquire(lock: string, resource = "worktree registry"): string {
 	const token = randomUUID();
 	const staging = `${lock}.${token}`;
 	mkdirSync(staging, { mode: 0o700 });
@@ -409,10 +411,11 @@ export function acquire(lock: string): string {
 					if (code(error) === "ENOENT") continue;
 					throw error;
 				}
-				if (alive(owner))
-					throw new Busy(
-						`worktree registry is locked by process ${owner.pid} on ${owner.host ?? "an unknown host"}: ${lock}`,
+				if (owner.host !== hostname())
+					throw new Error(
+						`${resource} is locked by process ${owner.pid} on another host (${owner.host ?? "unknown"}); remove ${lock} once that process is gone`,
 					);
+				if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`);
 				try {
 					unlinkSync(join(lock, holder));
 				} catch (error) {
@@ -439,12 +442,35 @@ export function unlock(lock: string, token: string): void {
 	}
 }
 
+/** The state directory shared by commands that read or update the worktree registry. */
+const worktreeHome = (env: NodeJS.ProcessEnv) =>
+	env.QUEST_WORKTREE_HOME ?? join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees");
+
+function matchingWorktrees(records: WorktreeRecord[], id: string): WorktreeRecord[] {
+	const exact = records.find((item) => item.id === id);
+	return exact === undefined ? records.filter((item) => item.name === id) : [exact];
+}
+
+/** Read a uniquely named checkout's path without reconciling or changing the registry. */
+export function worktreePath(id: string | undefined, env = process.env): string | null {
+	if (id === undefined) return null;
+	try {
+		// Registry writes are atomic, so an observer does not need the writer's lock.
+		const registry = JSON.parse(readFileSync(join(worktreeHome(env), "registry.json"), "utf8")) as Registry;
+		if (registry.version !== 1) return null;
+		const matches = matchingWorktrees(registry.records, id);
+		const record = matches.length === 1 ? matches[0] : undefined;
+		return record && record.phase !== "creating" && existsSync(join(record.path, ".git")) ? record.path : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Every checkout of this user and host is recorded in one registry across repositories. */
 export class Worktrees {
 	readonly home: string;
 	constructor(
-		home = process.env.QUEST_WORKTREE_HOME ??
-			join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees"),
+		home = worktreeHome(process.env),
 		private readonly scopes: Scopes = hostScopes(home),
 	) {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -493,9 +519,7 @@ export class Worktrees {
 	}
 	/** Names are unique per repository, so a name that several repositories use needs the ID. */
 	private find(registry: Registry, id: string): WorktreeRecord {
-		const byId = registry.records.find((item) => item.id === id);
-		if (byId) return byId;
-		const named = registry.records.filter((item) => item.name === id);
+		const named = matchingWorktrees(registry.records, id);
 		if (named.length > 1)
 			throw new Error(
 				`worktree name is used in several repositories; give the ID instead: ${named.map((item) => `${item.id} (${item.repository})`).join(", ")}`,

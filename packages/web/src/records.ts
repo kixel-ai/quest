@@ -1,6 +1,7 @@
 import type { Role } from "@kixel-ai/quest-core/core";
 import { Access, ELIGIBLE, holds } from "./access";
 import { ACCESS_AGE, current, type ReviewCheck, Unknown } from "./auth";
+import { breakagesOf, type Fix } from "./caused";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
 import * as decisionRecords from "./decision-records";
@@ -16,13 +17,14 @@ export { chunks, fits } from "./chunks";
 
 import {
 	type BreakageRecord,
+	parseBreakage,
 	parseUpload,
 	type RecordUpload,
 	type SessionRecord,
 	type SessionWait,
 	WAIT_KINDS,
 } from "./schema";
-import { type Db, people, type Query, type Value } from "./store";
+import { type Db, people, type Query, type Statement, type Value } from "./store";
 import { VISIBLE } from "./visible";
 
 // The benchmark's record store: each agent session's record and each breakage as `quest` uploads them, beside what the
@@ -151,13 +153,14 @@ interface UploadContext {
 /** The tables the posts log derives in each repository's object: that repository's sessions, breakages, and reviews. */
 const POSTED: raw.Table[] = [
 	...["session_records", "session_pulls", "session_models", "session_times", "breakages", "review_records"].map(
-		(name) => ({ name }),
+		(name) => ({ name, gone: true as const }),
 	),
 	// Shared with the online reviewers' rounds a repository's reads derive, so only posted rows are this stream's.
 	...["review_rounds", "review_findings"].map((name) => ({
 		name,
 		// Literal, since `rounds` imports this module and is not yet evaluated when this is.
 		where: { sql: "origin = 'post'", bind: [] },
+		gone: true as const,
 	})),
 	// Literal, since `decision-records` imports this module and is not yet evaluated when this is. D1 never held these.
 	...["decision_records", "decision_record_disputes"].map((name) => ({ name, fresh: true as const })),
@@ -187,59 +190,180 @@ export const POSTS: raw.Stream = {
 	},
 };
 
-/** The cursor of {@link NAMES}, how far `posts_named` holds the posts log. */
-const NAMED_AT = "named/posts";
+/** Who sends the uploads the index appends of each merged fix it reads: no person, as no GitHub ID is 0. */
+export const INDEX_SENDER = 0;
+
+/** In a breakage's upsert, that a person's copy meets the index's row, which it changes only in part. */
+const HOST_OVER_INDEX = `(was.sender = ${INDEX_SENDER} AND excluded.sender <> ${INDEX_SENDER})`;
 
 /**
- * The first entry of the posts log naming each repository, in D1's `posts_named`, which a repository's object rebuilding
- * its views of the log reads from. Its own views of the log, with their own cursor, so only this Worker's sweep moves
- * them, and a replay or rebuild of {@link POSTS} by the Worker a deploy back never leaves them short of where they say.
+ * Appends to the posts log, as {@link INDEX_SENDER}'s upload, the breakages merged `fix`'s `## Caused by` lines
+ * record in its own repository, `id`, however it merged, so a host's copy is not their only source, and returns whether
+ * it appended any. A line naming another repository, or one no store would take, is left out, and nothing is appended
+ * when no line is left. The repository's object derives it at its next replay of the posts log, as a rebuild does again.
  */
-const NAMES: raw.Stream = {
+export async function indexFix(env: Env, fix: Fix, id: number, now: number): Promise<boolean> {
+	const breakages = breakagesOf(fix).flatMap((b) => {
+		try {
+			return [parseBreakage(b)];
+		} catch (err) {
+			console.error(`${fix.repository}#${fix.number}: a Caused by line no store takes:`, err);
+			return [];
+		}
+	});
+	if (breakages.length === 0) return false;
+	const context: UploadContext = { sender: INDEX_SENDER, repositories: { [fix.repository]: id } };
+	await raw.append(env, POSTS, { kind: UPLOAD, at: now, context, body: JSON.stringify({ records: [], breakages }) });
+	return true;
+}
+
+/** How far the per-repository post index holds the log. */
+const INDEXED_AT = "indexed/posts";
+const INDEX_SEEDED = "indexed/posts/seeded";
+
+/**
+ * The post keys each repository needs, with session locations as of this index's cursor. The transcript lookup's
+ * `session_owners` can lead or lag this replay, so it cannot tell where a session was just before this upload.
+ */
+const INDEX: raw.Stream = {
 	name: POSTS.name,
-	cursor: NAMED_AT,
-	tables: [{ name: "posts_named", fresh: true }],
+	cursor: INDEXED_AT,
+	tables: [
+		{ name: "posts_by_repository", fresh: true },
+		{ name: "posts_index_holders", fresh: true, seedFrom: "session_records" },
+	],
 	others: [...SHARED, ...POSTED],
-	async derive(env, entry, shadow, key) {
-		if (entry.kind === heartbeats.KIND) return { statements: [], unseen: true };
+	async derive(env, entry, shadow, location) {
+		if (entry.kind === heartbeats.KIND) return null;
 		if (entry.kind !== UPLOAD && entry.kind !== rounds.KIND && entry.kind !== decisionRecords.KIND)
 			throw new Error(`the posts log holds no ${entry.kind}`);
+		if (location === null) throw new Error("a post must be appended before indexing");
+		const { key, size } = location;
 		const { repositories } = entry.context as { repositories: Record<string, number> };
-		return {
-			unseen: true,
-			statements: [
-				env.DB.prepare(
-					`INSERT INTO ${shadow}posts_named (repository_id, key) SELECT DISTINCT value, ?2 FROM json_each(?1) WHERE true
-					ON CONFLICT (repository_id) DO UPDATE SET key = min(${shadow}posts_named.key, excluded.key)`,
-				).bind(JSON.stringify(Object.values(repositories)), key),
-			],
-		};
+		const posts = `${shadow}posts_by_repository`;
+		const statements = chunks([...new Set(Object.values(repositories))]).map((part) =>
+			env.DB.prepare(
+				`INSERT INTO ${posts} (repository_id, key, size) SELECT value, ?2, ?3 FROM json_each(?1) WHERE true
+				ON CONFLICT (repository_id, key) DO NOTHING`,
+			).bind(part, key, size),
+		);
+		if (entry.kind === UPLOAD) {
+			const holders = `${shadow}posts_index_holders`;
+			// Every repository that ever held a session, whatever its sender, so a move one refused still reaches it.
+			for (const part of sessionLocations(entry).parts) {
+				// This SELECT runs after every preceding entry's changes, and before our changes, in the cursor batch.
+				statements.push(
+					env.DB.prepare(
+						`INSERT INTO ${posts} (repository_id, key, size)
+						SELECT DISTINCT h.repository_id, ?2, ?3 FROM json_each(?1) j JOIN ${holders} h
+						ON h.harness = j.value ->> 'harness' AND h.session = j.value ->> 'session'
+						WHERE h.repository_id <> (j.value ->> 'repository')
+						ON CONFLICT (repository_id, key) DO NOTHING`,
+					).bind(part, key, size),
+					env.DB.prepare(
+						`INSERT INTO ${holders} (harness, session, repository_id)
+						SELECT value ->> 'harness', value ->> 'session', value ->> 'repository' FROM json_each(?1)
+						WHERE value ->> 'repository' IS NOT NULL ON CONFLICT DO NOTHING`,
+					).bind(part),
+				);
+			}
+		}
+		return { statements, unseen: true };
 	},
 };
 
-/** Brings `posts_named` up to the posts log, from the whole log the first time; the sweep's, so no post waits on it. */
-export async function indexNamed(env: Env): Promise<void> {
-	// The log's first seeding is D1's posts views', which then start their cursor past it.
+/** Brings the post index up to the log, resuming where a sweep cut short stopped. */
+export async function indexPosts(env: Env): Promise<void> {
+	const { cursor, seeded } = await postIndexState(env);
+	if (cursor === null) {
+		// The cursor and its projection start empty together. The log may take several sweeps to index.
+		await env.DB.batch([
+			...INDEX.tables.map(({ name }) =>
+				env.DB.prepare(`DELETE FROM ${name} WHERE NOT EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?)`).bind(
+					INDEXED_AT,
+				),
+			),
+			env.DB.prepare(
+				"DELETE FROM raw_skipped WHERE stream = ?1 AND NOT EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?1)",
+			).bind(INDEXED_AT),
+			env.DB.prepare(
+				"DELETE FROM raw_cursors WHERE stream = ?1 AND NOT EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?2)",
+			).bind(INDEX_SEEDED, INDEXED_AT),
+			env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES (?, 'log/posts/') ON CONFLICT DO NOTHING").bind(
+				INDEXED_AT,
+			),
+		]);
+	}
 	await raw.seed(env, POSTS);
-	await raw.replay(env, NAMES);
+	const replayed = await raw.replay(env, INDEX);
+	if (!seeded || cursor === null)
+		await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES (?, ?) ON CONFLICT DO NOTHING")
+			.bind(INDEX_SEEDED, replayed.key)
+			.run();
+}
+
+async function postIndexState(env: Env): Promise<{ cursor: string | null; seeded: boolean }> {
+	const found = await env.DB.prepare(
+		`SELECT (SELECT key FROM raw_cursors WHERE stream = ?1) AS cursor,
+		EXISTS (SELECT 1 FROM raw_cursors WHERE stream = ?2) AS seeded`,
+	)
+		.bind(INDEXED_AT, INDEX_SEEDED)
+		.first<{ cursor: string | null; seeded: number }>();
+	return { cursor: found?.cursor ?? null, seeded: found?.seeded === 1 };
+}
+
+/** Whether the post index has finished its first backfill. */
+export async function postIndexSeeded(env: Env): Promise<boolean> {
+	return (await postIndexState(env)).seeded;
+}
+
+/** A first-time repository alarm can leave its post initialization to the sweep while the index catches up. */
+export async function postIndexBackfilling(env: Env): Promise<boolean> {
+	const { cursor, seeded } = await postIndexState(env);
+	return cursor !== null && !seeded;
+}
+
+/** Rebuilds the index for the repository views after the shared posts rebuild has checked for intentional losses. */
+export async function rebuildPostIndex(env: Env, skipped: { key: string; error: string }[]): Promise<void> {
+	// With no index yet, each repository rebuild reads the raw log directly.
+	if ((await postIndexState(env)).cursor === null) return;
+	for (const part of chunks(skipped)) {
+		await env.DB.prepare(
+			`INSERT INTO raw_skipped (stream, key, error)
+			SELECT ?2, value ->> 'key', value ->> 'error' FROM json_each(?1) WHERE true ON CONFLICT DO NOTHING`,
+		)
+			.bind(part, INDEXED_AT)
+			.run();
+	}
+	await raw.rebuild(env, INDEX);
 }
 
 /**
- * How far `posts_named` holds the posts log, read with the first entry naming repository `id`, or null for none, and
- * the first entry it skipped, which may have named it; null before its first replay.
+ * The repository's next indexed keys, with enough of the global cursor to advance over irrelevant keys.
+ * After an indexing error the index may have missed a move, so the replay reads that suffix directly. A move a
+ * repository refused needs no bound: the index keeps every repository that held a session, so later moves reach them.
  */
-async function named(
-	env: Env,
-	id: number,
-): Promise<{ through: string; first: string | null; skipped: string | null } | null> {
-	const [at, first, skipped] = await env.DB.batch<{ key: string | null }>([
-		env.DB.prepare("SELECT key FROM raw_cursors WHERE stream = ?").bind(NAMED_AT),
-		env.DB.prepare("SELECT key FROM posts_named WHERE repository_id = ?").bind(id),
-		env.DB.prepare("SELECT min(key) AS key FROM raw_skipped WHERE stream = ?").bind(NAMED_AT),
+async function indexed(env: Env, id: number, at: string): Promise<{ objects: raw.Location[]; through: string } | null> {
+	const page = 128;
+	const [state, keys] = await env.DB.batch<{ key: string; skipped: string | null; size: number }>([
+		// A post D1's own views skip too, as one an admin named a meant loss, holds no move anything derives.
+		env.DB.prepare(
+			`SELECT key, (SELECT min(key) FROM raw_skipped WHERE stream = ?1
+				AND key NOT IN (SELECT key FROM raw_skipped WHERE stream = ?2)) AS skipped
+			FROM raw_cursors WHERE stream = ?1`,
+		).bind(INDEXED_AT, POSTS.name),
+		env.DB.prepare(
+			"SELECT key, size FROM posts_by_repository WHERE repository_id = ? AND key > ? ORDER BY key LIMIT ?",
+		).bind(id, at, page),
 	]);
-	const through = at?.results[0]?.key;
-	if (through === undefined || through === null) return null;
-	return { through, first: first?.results[0]?.key ?? null, skipped: skipped?.results[0]?.key ?? null };
+	const cursor = state?.results[0];
+	if (cursor === undefined) return null;
+	// The key without its extension sorts immediately before the object it names.
+	const beforeSkip = cursor.skipped?.slice(0, -".json".length);
+	const through = beforeSkip !== undefined && beforeSkip < cursor.key ? beforeSkip : cursor.key;
+	if (through <= at) return null;
+	const objects = (keys?.results ?? []).filter(({ key }) => key <= through);
+	return { objects, through: objects.length === page ? (objects.at(-1)?.key ?? through) : through };
 }
 
 /**
@@ -248,21 +372,30 @@ async function named(
  * moves it, as only they replace its record.
  */
 function owners(env: Env, entry: raw.Entry, shadow: string): D1PreparedStatement[] {
+	const { sender, parts } = sessionLocations(entry);
+	return parts.map((part) => keepOwners(env, `${shadow}session_owners`, part, sender));
+}
+
+/** The session locations in an upload, ready to bind to SQLite. */
+function sessionLocations(entry: raw.Entry): { sender: number; parts: string[] } {
 	const { sender, repositories } = entry.context as UploadContext;
 	const ids = new Map(Object.entries(repositories));
-	const rows = parseUpload(JSON.parse(entry.body as string)).records.map((r) => ({
+	const rows = parseUpload(JSON.parse(entry.body as string), "stored").records.map((r) => ({
 		harness: r.harness,
 		session: r.session,
 		repository: ids.get(r.repository),
 	}));
-	return chunks(rows).map((part) =>
-		env.DB.prepare(
-			`INSERT INTO ${shadow}session_owners (harness, session, sender, repository_id)
-			SELECT value ->> 'harness', value ->> 'session', ?2, value ->> 'repository' FROM json_each(?1) WHERE true
-			ON CONFLICT (harness, session) DO UPDATE SET repository_id = excluded.repository_id
-			WHERE ${shadow}session_owners.sender = excluded.sender`,
-		).bind(part, sender),
-	);
+	return { sender, parts: chunks(rows) };
+}
+
+/** Updates session locations, as only the original sender can. */
+function keepOwners(env: Env, table: string, part: string, sender: number): D1PreparedStatement {
+	return env.DB.prepare(
+		`INSERT INTO ${table} (harness, session, sender, repository_id)
+		SELECT value ->> 'harness', value ->> 'session', ?2, value ->> 'repository' FROM json_each(?1) WHERE true
+		ON CONFLICT (harness, session) DO UPDATE SET repository_id = excluded.repository_id
+		WHERE ${table}.sender = excluded.sender`,
+	).bind(part, sender);
 }
 
 /**
@@ -276,6 +409,7 @@ export function posted(repositoryId: number, db: D1Database): raw.Stream {
 		tables: POSTED,
 		others: SHARED,
 		db,
+		index: (env, at) => indexed(env, repositoryId, at),
 		async derive(env, entry, shadow) {
 			if (entry.kind === heartbeats.KIND) return { statements: [], unseen: true };
 			if (entry.kind === rounds.KIND) {
@@ -289,7 +423,7 @@ export function posted(repositoryId: number, db: D1Database): raw.Stream {
 			}
 			if (entry.kind !== UPLOAD) throw new Error(`the posts log holds no ${entry.kind}`);
 			const { sender, host, repositories, maintains } = entry.context as UploadContext;
-			const upload = parseUpload(JSON.parse(entry.body as string));
+			const upload = parseUpload(JSON.parse(entry.body as string), "stored");
 			const ids = new Map(Object.entries(repositories));
 			const here = (r: { repository: string }) => ids.get(r.repository) === repositoryId;
 			// One naming only other repositories changes nothing a page here shows, unless a session it sends again
@@ -314,26 +448,6 @@ export function posted(repositoryId: number, db: D1Database): raw.Stream {
 					),
 				],
 			};
-		},
-		// Past the seeds, an entry derives here only once one names this repository in its context, as every one deriving
-		// here does: before then an upload sending a session again for another repository leaves none here, unless the
-		// seeds hold one. An entry the index skipped may have named it, so it is read too.
-		async from(env, shadow) {
-			if ((await db.prepare(`SELECT 1 FROM ${shadow}session_records LIMIT 1`).first()) !== null) return null;
-			const found = await named(env, repositoryId);
-			if (found === null) return null;
-			// A key is its stamp and `.json`, so the stamp alone sorts after every key before it and before it.
-			const before = (key: string) => {
-				if (!key.endsWith(".json") || key > found.through)
-					throw new Error(`the index of the posts log holds ${key}, no key of it through ${found.through}`);
-				return key.slice(0, -".json".length);
-			};
-			// The earliest of them, keys sorting as strings.
-			const [earliest] = [found.first, found.skipped]
-				.flatMap((key) => (key === null ? [] : [before(key)]))
-				.concat(found.through)
-				.sort();
-			return earliest ?? found.through;
 		},
 		seeded(env, table, rows, shadow) {
 			// A session's models and times name no repository: its record does, and it sorts after its models and before
@@ -415,7 +529,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const sender = token.githubId;
 	let upload: RecordUpload;
 	try {
-		upload = parseUpload(JSON.parse(body));
+		upload = parseUpload(JSON.parse(body), "sent");
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
@@ -640,9 +754,10 @@ function breakageKeys(breakages: BreakageRecord[], ids: Map<string, number>): [n
  */
 function claimed(keys: [number, string][], sender: number, maintains: number[]): Query {
 	return {
+		// The index's own rows are none: a host's copy of one is taken, and derives nothing over it.
 		sql: `SELECT repository_id || ' ' || key AS name FROM breakages
 			WHERE (repository_id, key) IN (SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each(?1))
-				AND sender <> ?2 AND repository_id NOT IN (SELECT value FROM json_each(?3))`,
+				AND sender <> ?2 AND sender <> ${INDEX_SENDER} AND repository_id NOT IN (SELECT value FROM json_each(?3))`,
 		params: [JSON.stringify(keys), sender, JSON.stringify(maintains)],
 	};
 }
@@ -782,6 +897,9 @@ function breakageKey(b: BreakageRecord): string {
  * earlier version of its `## Caused by` may have sent, and such a copy sent later is dropped, so one breakage is never
  * counted twice. Only `who.sender`, or a maintainer of its repository, replaces another person's row: the upload was
  * checked against the views it followed, and every statement holds to that as well, since a rebuild may change them.
+ * The index's own reading of a merged fix ({@link INDEX_SENDER}) replaces any row, keeping a host's culprit record of
+ * the same culprit, which the index's lacks. A host's copy of the index's row changes only what the index cannot know:
+ * the culprit record of the same culprit, and an incident's earlier report.
  */
 function breakageStatements(
 	env: Env,
@@ -802,7 +920,8 @@ function breakageStatements(
 		statements.push(
 			env.DB.prepare(
 				`DELETE FROM ${shadow}breakages WHERE (repository_id, key) IN (SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each(?1))
-				AND (?2 IS NULL OR sender = ?3 OR repository_id IN (SELECT value FROM json_each(?2)))`,
+				AND (?2 IS NULL OR sender = ?3 OR repository_id IN (SELECT value FROM json_each(?2)))
+				AND (sender <> ${INDEX_SENDER} OR ?3 = ${INDEX_SENDER})`,
 			).bind(part, maintains, sender),
 		);
 	const rows = breakages.map((b) => ({
@@ -813,6 +932,9 @@ function breakageStatements(
 		fix: b.fix,
 		incident: b.incident,
 		found: b.found,
+		reviewer: b.reviewer ?? null,
+		severity: b.severity ?? null,
+		replaces: b.replaces ?? null,
 		at: Date.parse(b.at),
 	}));
 	// Incidents go first, so a copy naming none, sent with its incident or after it, finds it and is dropped.
@@ -823,19 +945,35 @@ function breakageStatements(
 	for (const part of parts)
 		statements.push(
 			env.DB.prepare(
-				`INSERT INTO ${shadow}breakages AS was (repository_id, key, culprit, culprit_record, fix, incident, found, at, sender, received_at)
+				`INSERT INTO ${shadow}breakages AS was (repository_id, key, culprit, culprit_record, fix, incident, found,
+					reviewer, severity, replaces, at, sender, received_at)
 				SELECT value ->> 'repository', value ->> 'key', value ->> 'culprit', value ->> 'record', value ->> 'fix',
-					value ->> 'incident', value ->> 'found', value ->> 'at', ?2, ?3
+					value ->> 'incident', value ->> 'found', value ->> 'reviewer', value ->> 'severity', value ->> 'replaces',
+					value ->> 'at', ?2, ?3
 				FROM json_each(?1) WHERE (value ->> 'incident' IS NOT NULL OR NOT EXISTS (
 					SELECT 1 FROM ${shadow}breakages b WHERE b.repository_id = value ->> 'repository' AND b.incident IS NOT NULL
 					AND b.culprit = value ->> 'culprit' AND b.fix = value ->> 'fix'))
-				ON CONFLICT (repository_id, key) DO UPDATE SET culprit = coalesce(excluded.culprit, was.culprit),
-					culprit_record = CASE WHEN excluded.culprit IS NULL THEN was.culprit_record ELSE excluded.culprit_record END,
-					fix = coalesce(excluded.fix, was.fix),
-					found = CASE WHEN was.incident IS NULL THEN excluded.found ELSE coalesce(excluded.found, was.found) END,
-					at = CASE WHEN was.incident IS NULL THEN excluded.at ELSE min(was.at, excluded.at) END,
-					sender = excluded.sender, received_at = excluded.received_at
-				WHERE ?4 IS NULL OR was.sender = excluded.sender OR was.repository_id IN (SELECT value FROM json_each(?4))`,
+				ON CONFLICT (repository_id, key) DO UPDATE SET
+					culprit = CASE WHEN ${HOST_OVER_INDEX} THEN was.culprit ELSE coalesce(excluded.culprit, was.culprit) END,
+					culprit_record = CASE WHEN excluded.culprit IS NULL
+							OR (was.culprit IS NOT excluded.culprit AND ${HOST_OVER_INDEX}) THEN was.culprit_record
+						WHEN excluded.sender = ${INDEX_SENDER} AND was.culprit = excluded.culprit THEN was.culprit_record
+						ELSE excluded.culprit_record END,
+					fix = CASE WHEN ${HOST_OVER_INDEX} THEN was.fix ELSE coalesce(excluded.fix, was.fix) END,
+					found = CASE WHEN ${HOST_OVER_INDEX} THEN was.found WHEN was.incident IS NULL THEN excluded.found
+						ELSE coalesce(excluded.found, was.found) END,
+					reviewer = CASE WHEN ${HOST_OVER_INDEX} THEN was.reviewer
+						WHEN was.incident IS NULL OR excluded.found IS NOT NULL THEN excluded.reviewer ELSE was.reviewer END,
+					severity = CASE WHEN ${HOST_OVER_INDEX} THEN was.severity WHEN was.incident IS NULL THEN excluded.severity
+						ELSE coalesce(excluded.severity, was.severity) END,
+					replaces = CASE WHEN ${HOST_OVER_INDEX} THEN was.replaces WHEN was.incident IS NULL THEN excluded.replaces
+						ELSE coalesce(excluded.replaces, was.replaces) END,
+					at = CASE WHEN was.incident IS NOT NULL THEN min(was.at, excluded.at)
+						WHEN ${HOST_OVER_INDEX} THEN was.at ELSE excluded.at END,
+					sender = CASE WHEN ${HOST_OVER_INDEX} THEN was.sender ELSE excluded.sender END,
+					received_at = excluded.received_at
+				WHERE ?4 IS NULL OR was.sender = excluded.sender OR was.sender = ${INDEX_SENDER}
+					OR was.repository_id IN (SELECT value FROM json_each(?4))`,
 			).bind(part, sender, now, maintains),
 		);
 	return statements;
@@ -990,33 +1128,37 @@ const TESTED = `SELECT *, 1.0 / count(*) OVER (PARTITION BY repository_id, id) A
 	WHERE u.event IN ('pull_request', 'pull_request_target')
 		AND NOT EXISTS (SELECT 1 FROM run_pulls z WHERE z.repository_id = u.repository_id AND z.id = u.id))`;
 
+/** The index's own pull requests and taps of the closed PRs it is asked about. */
+type HeldRow = { number: number; kind: string; action: string; head: string; github_id: number };
+
 /**
- * What the index of repository `id`, in `db`, its object, holds of each of its closed PRs in `rows`: whether the
- * control plane opened it, its taps, and who last tapped Delete at the head it closed at, in `rows`' order.
+ * The statements reading what the index of repository `id`, in `db`, its object, holds of the closed PRs whose numbers
+ * `numbers`, SQL over `binds` from `?2`, lists: whether the control plane opened each, and its taps in order.
  */
-async function withIndex(db: Db, id: number, rows: ClosedRow[]): Promise<Held[]> {
-	if (rows.length === 0) return [];
-	const numbers = JSON.stringify(rows.map((row) => row.number));
-	const [own, taps] = await db.batch<{ number: number; kind: string; action: string; head: string; github_id: number }>(
-		[
-			db
-				.prepare(
-					"SELECT number, kind FROM own_pulls WHERE repository_id = ? AND number IN (SELECT value FROM json_each(?))",
-				)
-				.bind(id, numbers),
-			db
-				.prepare(
-					`SELECT number, action, head, github_id FROM taps WHERE repository_id = ? AND number IN (SELECT value FROM json_each(?))
-					ORDER BY at`,
-				)
-				.bind(id, numbers),
-		],
-	);
-	const kinds = new Map((own?.results ?? []).map((row) => [row.number, row.kind]));
+function heldBy(db: Db, id: number, numbers: string, binds: Value[]): Statement[] {
+	return [
+		db
+			.prepare(`SELECT number, kind FROM own_pulls WHERE repository_id = ?1 AND number IN (${numbers})`)
+			.bind(id, ...binds),
+		db
+			.prepare(
+				`SELECT number, action, head, github_id FROM taps WHERE repository_id = ?1 AND number IN (${numbers})
+				ORDER BY at`,
+			)
+			.bind(id, ...binds),
+	];
+}
+
+/**
+ * What the index held of each of `rows`, as {@link heldBy} read it into `own` and `taps`: whether the control plane
+ * opened it, its taps, and who last tapped Delete at the head it closed at, in `rows`' order.
+ */
+function heldOf(rows: ClosedRow[], own: HeldRow[], taps: HeldRow[]): Held[] {
+	const kinds = new Map(own.map((row) => [row.number, row.kind]));
 	const byNumber = new Map(rows.map((row) => [row.number, row]));
 	const count = new Map<number, number>();
 	const deleters = new Map<number, number>();
-	for (const tap of taps?.results ?? []) {
+	for (const tap of taps) {
 		count.set(tap.number, (count.get(tap.number) ?? 0) + 1);
 		const row = byNumber.get(tap.number);
 		if (tap.action === "delete" && row && row.merged_at === null && tap.head === row.head_sha)
@@ -1027,6 +1169,14 @@ async function withIndex(db: Db, id: number, rows: ClosedRow[]): Promise<Held[]>
 		deleter: deleters.get(row.number) ?? null,
 		taps: count.get(row.number) ?? 0,
 	}));
+}
+
+/** What the index of repository `id`, in `db`, its object, holds of each of its closed PRs in `rows`, in their order. */
+async function withIndex(db: Db, id: number, rows: ClosedRow[]): Promise<Held[]> {
+	if (rows.length === 0) return [];
+	const numbers = JSON.stringify(rows.map((row) => row.number));
+	const [own, taps] = await db.batch<HeldRow>(heldBy(db, id, "SELECT value FROM json_each(?2)", [numbers]));
+	return heldOf(rows, own?.results ?? [], taps?.results ?? []);
 }
 
 /** The closed PRs of `rows`, each with what its index held, and the logins of who tapped Merge and Delete on it. */
@@ -1068,15 +1218,21 @@ export const REVERTS = `SELECT x.repository_id, x.number AS fix, x.merged_at, j.
 	WHERE y.repository_id = x.repository_id AND y.merge_sha = j.value AND x.merged_at IS NOT NULL AND y.number <> x.number`;
 
 /**
- * Each push run on its default branch, as first read, that starts a break: its latest attempt failed where its
- * workflow's last finished run before it passed, and its next finished run failed too, so the failure outlasted the
- * run, as a runner killed mid-test or a flake's does not. Runs are ordered by id, as GitHub creates them on each push.
+ * Each push run on its default branch, as first read, that starts a break: its latest finished attempt failed where
+ * its workflow's last finished run before it passed. It counts as soon as it fails, so a break shows while the default
+ * branch is still red, and one the next merge fixed forward still names its culprit; a rerun attempt that passed is
+ * what clears a flake. A failed or cancelled attempt is finished only when one of its jobs failed on its own (`failed`,
+ * as `jobs.failedOnItsOwn` judges it), as one GitHub stopped at its timeout did: one that failed only because its runner
+ * was killed, or whose unfinished jobs were all cancelled short of their timeout, is not, so a rerun whose runner was
+ * killed leaves the attempt before it standing. A job with no `failed`, as in rows seeded before
+ * the raw log, is judged by its conclusion alone, as `failedOnItsOwn` judges a job with no annotations. Runs are
+ * ordered by id, as GitHub creates them on each push.
  * `adjacent` says whether the run just before it passed on the commit its own merged onto, the previous PR merged
- * into the same base, which makes its commit the first bad one; after a cancelled run, a commit no run was read for,
- * or a push no PR merged, a commit between may have broken it and the culprit is not known. Nor is it when another PR
- * merged into the base the same second as its PR or as the one before, since the queue lands a batch in one push that
- * GitHub often dates alike. Each closed PR it looks among is a seek of `closed_pulls_base_merged`, without which a red
- * run cost the square of its base's history.
+ * into the same base, which makes its commit the first bad one; after a cancelled or killed run, a commit no run was
+ * read for, or a push no PR merged, a commit between may have broken it and the culprit is not known. Nor is it when
+ * another PR merged into the base the same second as its PR or as the one before, since the queue lands a batch in one
+ * push that GitHub often dates alike. Each closed PR it looks among is a seek of `closed_pulls_base_merged`, without
+ * which a red run cost the square of its base's history.
  */
 export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha IS (SELECT CASE WHEN COUNT(*) = 1
 			THEN MAX(p.merge_sha) END FROM closed_pulls c
@@ -1087,21 +1243,27 @@ export const RED = `SELECT u.*, u.just_before IS 'success' AND u.just_before_sha
 			AND NOT EXISTS (SELECT 1 FROM closed_pulls s WHERE s.repository_id = c.repository_id AND s.base = c.base
 				AND s.merged_at = c.merged_at AND s.number <> c.number)) AS adjacent
 	FROM (
-	SELECT u.*, lag(u.conclusion) OVER w AS before, lead(u.conclusion) OVER w AS after FROM (
-		SELECT u.*, lag(u.conclusion) OVER w AS just_before, lag(u.head_sha) OVER w AS just_before_sha FROM runs u
-		WHERE u.event = 'push' AND u.on_default = 1
-		AND u.attempt = (SELECT max(z.attempt) FROM runs z WHERE z.repository_id = u.repository_id AND z.id = u.id)
+	SELECT u.*, lag(u.outcome) OVER w AS before FROM (
+		SELECT u.*, lag(u.outcome) OVER w AS just_before, lag(u.head_sha) OVER w AS just_before_sha FROM (
+			SELECT u.* FROM (SELECT u.*, row_number() OVER (PARTITION BY u.repository_id, u.id
+				ORDER BY u.outcome IS NULL, u.attempt DESC) AS latest FROM (
+				SELECT u.*, CASE WHEN u.conclusion = 'success' THEN 'success' WHEN u.conclusion IN ('failure', 'cancelled')
+					AND EXISTS (SELECT 1 FROM json_each(u.jobs) j WHERE coalesce(j.value ->> 'failed',
+						j.value ->> 'conclusion' NOT IN ('success', 'skipped', 'neutral', 'cancelled'))) THEN 'failure' END AS outcome
+				FROM runs u WHERE u.event = 'push' AND u.on_default = 1) u) u WHERE u.latest = 1) u
 		WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u
-	WHERE u.conclusion IN ('success', 'failure')
+	WHERE u.outcome IS NOT NULL
 	WINDOW w AS (PARTITION BY u.repository_id, coalesce(u.workflow_id, u.workflow) ORDER BY u.id)) u
-	WHERE u.conclusion = 'failure' AND u.before = 'success' AND u.after = 'failure'`;
+	WHERE u.outcome = 'failure' AND u.before = 'success'`;
 
 /**
- * The CTEs every query reading `CULPRIT` holds: each PR a revert names its culprit, and each red run that starts a
- * break. Materialized once, where a subquery of each closed PR would read them all again for each PR.
+ * The CTEs every query reading `CULPRIT` or `FOUND` holds: each revert and the culprit it names, and each red run that
+ * starts a break, with the closed PR whose merge it names as its `culprit` when it is `adjacent`. Materialized once,
+ * where a subquery of each closed PR would read them all again for each PR.
  */
-export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id, culprit FROM (${REVERTS})),
-	red AS MATERIALIZED (${RED})`;
+export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id, culprit, fix FROM (${REVERTS})),
+	red AS MATERIALIZED (SELECT u.*, CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
+		WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END AS culprit FROM (${RED}) u)`;
 
 /**
  * Whether closed PR `c` is a culprit, as `breakages` lists them: reported, reverted, or its merge started a break. Its
@@ -1109,8 +1271,7 @@ export const CULPRITS = `reverted AS MATERIALIZED (SELECT DISTINCT repository_id
  */
 export const CULPRIT = `(EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id = c.repository_id AND b.culprit = c.number)
 	OR EXISTS (SELECT 1 FROM reverted v WHERE v.repository_id = c.repository_id AND v.culprit = c.number)
-	OR (c.merge_sha IS NOT NULL AND EXISTS (SELECT 1 FROM red e WHERE e.repository_id = c.repository_id
-		AND e.head_sha = c.merge_sha AND e.adjacent)))`;
+	OR EXISTS (SELECT 1 FROM red e WHERE e.repository_id = c.repository_id AND e.culprit = c.number))`;
 
 /** Each closed PR in a group. */
 function pullUnits(by: Dimension): string | null {
@@ -1147,6 +1308,45 @@ interface TotalsRow {
  * queue time, and culprits.
  */
 export async function rollup(env: Env, githubId: number, by: Dimension, filter: Filter = {}): Promise<Totals[]> {
+	const [totals] = await rollups(env, githubId, [{ by, filter }]);
+	return totals ?? [];
+}
+
+/** One {@link rollup} of {@link rollups}. */
+export interface Rollup {
+	by: Dimension;
+	filter: Filter;
+}
+
+/**
+ * Each of `asks` as {@link rollup} reads it, every one's query in one call to each repository's object. They must name
+ * the same repository, or none.
+ */
+export async function rollups(env: Env, githubId: number, asks: Rollup[]): Promise<Totals[][]> {
+	const repository = asks[0]?.filter.repository ?? null;
+	if (asks.some((ask) => (ask.filter.repository ?? null) !== repository))
+		throw new Error("rollups read together must name the same repository");
+	const queries = asks.map(({ by, filter }) => rollupQuery(by, filter));
+	const repos = await fanout.repositories(env, githubId, Access.read, repository);
+	const parts = await fanout.each(env, repos, async (db, repo) =>
+		(
+			await db.batch<TotalsRow>(
+				queries.map((query, i) => db.prepare(query.sql).bind(...filterBinds(repo, (asks[i] as Rollup).filter))),
+			)
+		).map((result) => result.results),
+	);
+	return queries.map((query, i) => {
+		const merged = new Map<string | null, TotalsRow>();
+		for (const row of parts.flatMap((part) => part[i] ?? [])) {
+			const was = merged.get(row.key);
+			merged.set(row.key, was ? added(was, row) : row);
+		}
+		return [...merged.values()].sort((a, b) => byKey(a.key, b.key)).map((row) => totals(row, query.model, query.forge));
+	});
+}
+
+/** {@link rollup}'s query in each repository, and whether its rows carry models' or forges' axes. */
+function rollupQuery(by: Dimension, filter: Filter): { sql: string; model: boolean; forge: boolean } {
 	const model = by === "model" || by === "effort";
 	// Runs and closed PRs are no session's, so a role has none.
 	const sessionsOnly = model || filter.role !== undefined;
@@ -1197,26 +1397,7 @@ export async function rollup(env: Env, githubId: number, by: Dimension, filter: 
 	const sql = `WITH ${ctes.join(",\n")}
 		SELECT key, ${every.map((name) => `max(${name}) AS ${name}`).join(", ")}
 		FROM (${sides.join(" UNION ALL ")}) GROUP BY key`;
-	const repos = await fanout.repositories(env, githubId, Access.read, filter.repository ?? null);
-	const parts = await fanout.each(
-		env,
-		repos,
-		async (db, repo) =>
-			(
-				await db
-					.prepare(sql)
-					.bind(...filterBinds(repo, filter))
-					.all<TotalsRow>()
-			).results,
-	);
-	const merged = new Map<string | null, TotalsRow>();
-	for (const row of parts.flat()) {
-		const was = merged.get(row.key);
-		merged.set(row.key, was ? added(was, row) : row);
-	}
-	return [...merged.values()]
-		.sort((a, b) => byKey(a.key, b.key))
-		.map((row) => totals(row, model, runs !== null || pulls !== null));
+	return { sql, model, forge: runs !== null || pulls !== null };
 }
 
 /** Orders keys as SQLite does: null first, then by code unit. */
@@ -1316,10 +1497,8 @@ export interface Closed {
 	tier: string | null;
 	reason: string | null;
 	size: string | null;
-	/** The class of change it merged on its own under. */
-	mergedClass: string | null;
-	/** The `## Automatic` class its review record named, which a tap may have landed it in. */
-	recordedClass: string | null;
+	/** The low paths, joined by `, `, it merged on its own under; null when it did not. */
+	mergedLow: string | null;
 	/** What it is, when the control plane opened it itself. */
 	own: string | null;
 	/**
@@ -1332,6 +1511,8 @@ export interface Closed {
 	taps: number;
 	/** The paths it changed; null when unread, or too many to read whole. */
 	paths: string[] | null;
+	/** Whether it adds to plans, which no tier lands on its own; null when unread. */
+	plansAdded: boolean | null;
 	/** The local reviewers its `## Review` record names; null when unread. */
 	reviewers: LocalReview[] | null;
 	/** Each round a writer posted, in the order posted. */
@@ -1503,10 +1684,10 @@ interface ClosedRow {
 	reason: string | null;
 	size: string | null;
 	merged_class: string | null;
-	recorded_class: string | null;
 	head_sha: string | null;
 	tapped_by: number | null;
 	paths: string | null;
+	plans_added: number | null;
 	reviewers: string | null;
 	rounds: string;
 	culprit: number;
@@ -1524,8 +1705,8 @@ const FAILED = `SELECT DISTINCT q.repository_id, q.number FROM (${TESTED}) q
  * tapped Merge is a person id, whose login D1 holds; the index's taps are read after, by {@link withIndex}.
  */
 const CLOSED_COLUMNS = `r.id AS repository_id, r.owner || '/' || r.name AS repository, c.number, c.title, c.url,
-	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class, c.recorded_class,
-	c.head_sha, c.tapped_by, c.paths, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
+	c.author, c.summary, c.closed_at, c.merged_at, c.tier, c.reason, c.size, c.merged_class,
+	c.head_sha, c.tapped_by, c.paths, c.plans_added, c.reviewers, ${rounds.shownRounds("c")} AS rounds, ${CULPRIT} AS culprit,
 	fl.number IS NOT NULL AS failed`;
 
 /** What {@link withIndex} reads of a closed PR from its repository's index: who tapped Delete as a person id. */
@@ -1560,13 +1741,13 @@ function toClosed(row: Shown): Closed {
 		tier: row.tier,
 		reason: row.reason,
 		size: row.size,
-		mergedClass: row.merged_class,
-		recordedClass: row.recorded_class,
+		mergedLow: row.merged_class,
 		own: row.own,
 		tapped: row.tapped,
 		deleted: row.deleted,
 		taps: row.taps,
 		paths: row.paths === null ? null : (JSON.parse(row.paths) as string[]),
+		plansAdded: row.plans_added === null ? null : row.plans_added === 1,
 		reviewers,
 		rounds: posted,
 		tallies: reviewers === null && posted.length === 0 ? null : rounds.withPosted(reviewers ?? [], posted),
@@ -1577,6 +1758,32 @@ function toClosed(row: Shown): Closed {
 	};
 }
 
+/** A span's closed PRs, read once when first asked for, which each part of a page takes its own span of. */
+export interface ClosedRead {
+	since: number;
+	until: number;
+	read: () => Promise<Closed[]>;
+}
+
+/** {@link closedPulls}'s span from `since` until `until`, read once when first asked for. */
+export function closedOnce(
+	env: Env,
+	githubId: number,
+	span: { since: number; until: number; repository: number | null },
+): ClosedRead {
+	let read: Promise<Closed[]> | null = null;
+	return { since: span.since, until: span.until, read: () => (read ??= closedPulls(env, githubId, span)) };
+}
+
+/** The PRs of `closed` that closed from `since` until `until`, a span within the one it reads, newest first. */
+export async function closedWithin(closed: ClosedRead, since: number, until: number): Promise<Closed[]> {
+	if (since < closed.since || until > closed.until)
+		throw new Error(
+			`closed PRs from ${since} until ${until} are outside those read, ${closed.since} until ${closed.until}`,
+		);
+	return (await closed.read()).filter((pull) => pull.closed >= since && pull.closed < until);
+}
+
 /** Every PR of what the person can read that closed from `since` until `until`, epoch ms, newest first. */
 export async function closedPulls(
 	env: Env,
@@ -1585,16 +1792,27 @@ export async function closedPulls(
 ): Promise<Closed[]> {
 	const repos = await fanout.repositories(env, githubId, Access.read, repository);
 	const parts = await fanout.each(env, repos, async (db, repo) => {
-		const { results } = await db
-			.prepare(
-				`WITH ${REPOSITORY}, ${CULPRITS}, failed AS (${FAILED})
+		// What the index holds of them in the same call, of every PR that closed in the span.
+		const [closed, own, taps] = await db.batch([
+			db
+				.prepare(
+					`WITH ${REPOSITORY}, ${CULPRITS}, failed AS (${FAILED})
 				SELECT ${CLOSED_COLUMNS} FROM closed_pulls c JOIN repositories r ON r.id = c.repository_id
 				LEFT JOIN failed fl ON fl.repository_id = c.repository_id AND fl.number = c.number
 				WHERE c.closed_at >= ?4 AND c.closed_at < ?5`,
-			)
-			.bind(...filterBinds(repo, { since, until }))
-			.all<ClosedRow>();
-		const held = await withIndex(db, repo.id, results);
+				)
+				.bind(...filterBinds(repo, { since, until })),
+			...heldBy(db, repo.id, "SELECT number FROM closed_pulls WHERE closed_at >= ?2 AND closed_at < ?3", [
+				since,
+				until,
+			]),
+		]);
+		const results = (closed?.results ?? []) as unknown as ClosedRow[];
+		const held = heldOf(
+			results,
+			(own?.results ?? []) as unknown as HeldRow[],
+			(taps?.results ?? []) as unknown as HeldRow[],
+		);
 		return results.map((row, i) => [row, held[i] as Held] as [ClosedRow, Held]);
 	});
 	const rows = parts
@@ -1617,6 +1835,12 @@ export interface Breakage {
 	incident: string | null;
 	/** Who or what found it; a red run is found by a check. */
 	found: string | null;
+	/** The reviewer a `reviewer` finder names, such as `Pullfrog`. */
+	reviewer: string | null;
+	/** How far it reached, as the fix's line says. */
+	severity: string | null;
+	/** The closed fix that the fix redoes, in the same repository. */
+	replaces: number | null;
 	/** When it was found, epoch ms. */
 	at: number;
 	/** The red run's id. */
@@ -1635,6 +1859,9 @@ type BreakageRow = ClosedRow & {
 	fix: number | null;
 	incident: string | null;
 	found: string | null;
+	reviewer: string | null;
+	severity: string | null;
+	replaces: number | null;
 	at: number;
 	run: number | null;
 	merged: number | null;
@@ -1644,27 +1871,51 @@ type BreakageRow = ClosedRow & {
 	breakage_repository: string;
 };
 
+/** That revert `v` is a breakage its own `## Caused by` reports too, which counts it once, with its finder. */
+const REPORTED_REVERT = `EXISTS (SELECT 1 FROM breakages rb WHERE rb.repository_id = v.repository_id
+	AND rb.culprit = v.culprit AND rb.fix = v.fix)`;
+
 /**
- * Every breakage in a repository's object, one row each (its repository_id, source, culprit, fix, incident, found, at,
- * run, and culprit record), filtered by repository ?2, culprit PR ?3, and found in [?4, ?5) when given. Its query holds
- * {@link REPOSITORY} among its CTEs.
+ * Each culprit's first red run, as its `at` and `run`: SQLite takes a bare column from the row `min` picks. Its query
+ * holds `CULPRITS` among its CTEs.
+ */
+const FIRST_RED = `SELECT repository_id, culprit, min(started_at) AS at, id AS run FROM red WHERE culprit IS NOT NULL
+	GROUP BY repository_id, culprit`;
+
+/**
+ * Every breakage in a repository's object, one row each (its repository_id, source, culprit, fix, incident, found,
+ * reviewer, severity, replaces, at, run, culprit record, and a `key` that tells it apart from its source's others),
+ * filtered by repository ?2, culprit PR ?3, and found in [?4, ?5) when given. A red run whose culprit a report found by
+ * `check` or an unreported revert names is the same break, so it counts once, as that fix: found as early as the red
+ * run, which it links, and by `check`. A report found any other way names a culprit but not which of its breaks, so
+ * the red run stays its own. Its query holds {@link REPOSITORY} and {@link CULPRITS} among its CTEs.
  */
 export const FOUND = `
-		SELECT b.repository_id, 'reported' AS source, b.culprit, b.fix, b.incident, b.found, b.at, NULL AS run,
-			b.culprit_record AS record
-		FROM breakages b JOIN repositories r ON r.id = b.repository_id WHERE ${filters("b.culprit = ?3", "b.at")}
+		SELECT b.repository_id, 'reported' AS source, b.culprit, b.fix, b.incident, b.found, b.reviewer, b.severity,
+			b.replaces, min(b.at, coalesce(e.at, b.at)) AS at, e.run, b.culprit_record AS record, b.key
+		FROM breakages b JOIN repositories r ON r.id = b.repository_id
+		LEFT JOIN (${FIRST_RED}) e ON e.repository_id = b.repository_id AND e.culprit = b.culprit AND b.found = 'check'
+		WHERE ${filters("b.culprit = ?3", "min(b.at, coalesce(e.at, b.at))")}
 		UNION ALL
-		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, NULL, v.merged_at, NULL, NULL
-		FROM (${REVERTS}) v JOIN repositories r ON r.id = v.repository_id WHERE ${filters("v.culprit = ?3", "v.merged_at")}
+		SELECT v.repository_id, 'revert', v.culprit, v.fix, NULL, CASE WHEN e.run IS NOT NULL THEN 'check' END, NULL, NULL, NULL,
+			min(v.merged_at, coalesce(e.at, v.merged_at)), e.run, NULL, '#' || v.fix || ' #' || v.culprit
+		FROM (${REVERTS}) v JOIN repositories r ON r.id = v.repository_id
+		LEFT JOIN (${FIRST_RED}) e ON e.repository_id = v.repository_id AND e.culprit = v.culprit
+		WHERE ${filters("v.culprit = ?3", "min(v.merged_at, coalesce(e.at, v.merged_at))")} AND NOT ${REPORTED_REVERT}
 		UNION ALL
-		SELECT u.repository_id, 'red', CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
-			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, NULL, NULL, 'check', u.started_at, u.id, NULL
-		FROM (${RED}) u JOIN repositories r ON r.id = u.repository_id
-		WHERE ${filters("u.adjacent AND u.head_sha IN (SELECT c.merge_sha FROM closed_pulls c WHERE c.repository_id = r.id AND c.number = ?3)", "u.started_at")}`;
+		SELECT u.repository_id, 'red', u.culprit, NULL, NULL, 'check', NULL, NULL, NULL, u.started_at, u.id, NULL,
+			CAST(u.id AS TEXT)
+		FROM red u JOIN repositories r ON r.id = u.repository_id
+		WHERE ${filters("u.culprit = ?3", "u.started_at")}
+			AND NOT EXISTS (SELECT 1 FROM breakages b WHERE b.repository_id = u.repository_id AND b.culprit = u.culprit
+				AND b.found = 'check')
+			AND NOT EXISTS (SELECT 1 FROM reverted v WHERE v.repository_id = u.repository_id AND v.culprit = u.culprit
+				AND NOT ${REPORTED_REVERT})`;
 
 /**
  * Every breakage of what the person can read, newest first: those reported, each merged PR's reverts, and each run on
- * a default branch that starts a break (`RED`), under the PR whose merge it tested.
+ * a default branch that starts a break (`RED`) that no report or revert already counts (as {@link FOUND} folds them),
+ * under the PR whose merge it tested.
  */
 export async function breakages(env: Env, githubId: number, filter: Filter = {}): Promise<Breakage[]> {
 	const repos = await fanout.repositories(env, githubId, Access.read, filter.repository ?? null);
@@ -1672,7 +1923,8 @@ export async function breakages(env: Env, githubId: number, filter: Filter = {})
 		const { results } = await db
 			.prepare(
 				`WITH ${REPOSITORY}, ${CULPRITS}, found AS (${FOUND}), failed AS (${FAILED})
-				SELECT f.source, f.culprit AS breakage_culprit, f.fix, f.incident, f.found, f.at, f.run,
+				SELECT f.source, f.culprit AS breakage_culprit, f.fix, f.incident, f.found, f.reviewer, f.severity, f.replaces,
+					f.at, f.run,
 					coalesce(c.merged_at, (julianday(f.record ->> '$.merged') - 2440587.5) * 86400000) AS merged,
 					coalesce(c.tier, f.record ->> '$.tier') AS breakage_tier, coalesce(c.size, f.record ->> '$.size') AS breakage_size,
 					c.number IS NOT NULL AS indexed, r.owner || '/' || r.name AS breakage_repository, ${CLOSED_COLUMNS}
@@ -1705,6 +1957,9 @@ export async function breakages(env: Env, githubId: number, filter: Filter = {})
 		fix: row.fix,
 		incident: row.incident,
 		found: row.found,
+		reviewer: row.reviewer,
+		severity: row.severity,
+		replaces: row.replaces,
 		at: row.at,
 		run: row.run,
 		merged: row.merged === null ? null : Math.round(row.merged),

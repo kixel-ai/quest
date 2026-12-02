@@ -19,8 +19,7 @@
 		"threads": [],
 		"signals": [],
 		"holds": [],
-		"starterHold": null,
-		"duplicates": []
+		"starterHold": null
 	},
 	"asOf": "2026-11-25T04:10:00Z"
 }

@@ -35,7 +35,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 		new URL(input).pathname === "/reviews"
-			? new Response('{"error":"Try later."}', { status: 503 })
+			? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 			: github(input, init),
 	);
 	try {
@@ -269,7 +269,7 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	const common = tempDir();
 	mkdirSync(join(common, "quest", "review"), { recursive: true });
 	writeFileSync(sessionFile(common, "feature"), JSON.stringify(floorless));
-	expect(() => savedRounds(common, common, "feature", "a")).toThrow("run `quest review --new`");
+	expect(() => savedRounds(common, common, "feature", "a", false)).toThrow("run `quest review --new`");
 	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
 	expect(parseState({ ...current, history })).toEqual({ ...current, history });
 	// A session saved before its start was kept cannot be queued whole, so it needs --new.

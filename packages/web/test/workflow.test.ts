@@ -3,7 +3,6 @@ import {
 	createExecutionContext,
 	createScheduledController,
 	env,
-	runInDurableObject,
 	SELF,
 	waitOnExecutionContext,
 } from "cloudflare:test";
@@ -11,6 +10,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import worker from "../src/index";
+import * as raw from "../src/raw";
 import * as records from "../src/records";
 import type { BreakageRecord, SessionRecord } from "../src/schema";
 import {
@@ -26,7 +26,7 @@ import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { issue } from "./issue";
 import { behindTheLog, dbFor, expectRebuilt, resetRaw, viewsOf } from "./raw";
-import { elapse } from "./runs";
+import { drainAll, elapse, swept } from "./runs";
 
 const EXAMPLE = 100;
 const INSTALLATION = 7;
@@ -66,6 +66,7 @@ async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 async function pullEvent(action: string, number: number): Promise<void> {
@@ -210,22 +211,9 @@ beforeEach(async () => {
 			"sessions",
 			"tokens",
 			"record_tokens",
-			"session_records",
 			"session_owners",
-			"session_pulls",
-			"session_models",
-			"session_times",
-			"breakages",
-			"closed_pulls",
-			"runs",
-			"judged_runs",
-			"run_pulls",
 			"own_stretches",
 			"queue_drops",
-			"workflow_versions",
-			"workflow_series",
-			"workflow_points",
-			"workflow_marks",
 			"people",
 			"app",
 		].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
@@ -253,7 +241,6 @@ beforeEach(async () => {
 	await new Browser().signIn(github, "alice");
 	// What the setup itself marked is derived, so each test sees only its own.
 	await sweep();
-	await env.DB.batch(["workflow_points", "workflow_series"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
 	await resetRaw();
 });
 
@@ -301,7 +288,11 @@ test("a quest PR's phases, timed by the index as it happened, sum to its lead ti
 		)
 		.bind(EXAMPLE, "d".repeat(40), NOW + 52 * MIN)
 		.run();
-	await env.DB.prepare("INSERT INTO workflow_marks (repository_id, number) VALUES (?, 1)").bind(EXAMPLE).run();
+	await fanout
+		.index(env, EXAMPLE)
+		.prepare("INSERT INTO workflow_marks (repository_id, number) VALUES (?, 1)")
+		.bind(EXAMPLE)
+		.run();
 	await upload([
 		session("build", {
 			start: at(12),
@@ -384,6 +375,25 @@ test("a quest PR's phases, timed by the index as it happened, sum to its lead ti
 	expect(await of("#1")).toEqual({});
 });
 
+test("replay refreshes the workflow totals when owed posts arrive after reconciliation", async () => {
+	await closed(1, { size: "M" });
+	await sweep();
+	await raw.append(env, records.POSTS, {
+		kind: "records",
+		at: NOW,
+		context: { sender: ALICE, host: "host", repositories: { "moq-dev/example": EXAMPLE } },
+		body: JSON.stringify({ records: [session("owed")], breakages: [] }),
+	});
+	await swept(EXAMPLE);
+	expect((await of("#1"))["cost/by-size/usd/size:M"]).toBeUndefined();
+	await records.indexPosts(env);
+	// The replay leaves the series to their own task, so an upload never waits behind a reconcile.
+	await object().replayPosts();
+	expect((await of("#1"))["cost/by-size/usd/size:M"]).toBeUndefined();
+	await elapse(object());
+	expect(await of("#1")).toMatchObject({ "cost/by-size/usd/size:M": 2, "cost/by-size/tokens/size:M": 1000 });
+});
+
 test("a fix's and a revert's spend is charged to the PR each redoes, split among the PRs each fixed", async () => {
 	// It writes closed PRs and runs itself, after the repository's log began.
 	behindTheLog();
@@ -437,6 +447,76 @@ test("a fix's and a revert's spend is charged to the PR each redoes, split among
 	await viewsOf(EXAMPLE).prepare("DELETE FROM closed_pulls WHERE repository_id = ? AND number = 4").bind(EXAMPLE).run();
 	await sweep();
 	expect(await of("#1")).toMatchObject({ "rework/reverts/count/": 0, "rework/spend/usd/": 2 });
+});
+
+test("a red run counts once with a fix that reports it found by check or reverts it unreported, found when it went red", async () => {
+	behindTheLog();
+	// PR 2 broke main and PR 3 fixed it forward, reporting it; PR 4 broke it again and PR 5 reverted it unreported. PR 6
+	// broke main too, and PR 7 fixed a bug of its that a customer reported, which a culprit alone can't tell apart.
+	for (const n of [1, 2, 3, 4, 5, 6, 7])
+		await closed(n, {
+			merged_at: NOW + n * MIN,
+			closed_at: NOW + n * MIN,
+			reverts: n === 5 ? "[4]" : "[]",
+		});
+	const run = viewsOf(EXAMPLE).prepare(
+		`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
+			runner_ms, jobs, on_default) VALUES (?, ?, 1, 'check', 'push', 'main', ?, ?, ?, 0, ?, 1)`,
+	);
+	const outcomes = ["success", "failure", "success", "failure", "success", "failure", "success"];
+	await viewsOf(EXAMPLE).batch(
+		outcomes.map((conclusion, i) =>
+			run.bind(
+				EXAMPLE,
+				10 + i,
+				`m${i + 1}`.padEnd(40, "0"),
+				conclusion,
+				NOW + (i + 1) * MIN + 1,
+				JSON.stringify(conclusion === "success" ? [] : [{ conclusion, failed: true }]),
+			),
+		),
+	);
+	const culprit = (number: number) => ({
+		number,
+		merged: at(number),
+		tier: null,
+		size: null,
+		writers: [],
+		reviewers: [],
+	});
+	await upload(
+		[],
+		[
+			{ repository: "moq-dev/example", culprit: culprit(2), fix: 3, incident: null, found: "check", at: at(3) },
+			{ repository: "moq-dev/example", culprit: culprit(6), fix: 7, incident: null, found: "customer", at: at(30) },
+		],
+	);
+	await sweep();
+	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.fix, b.found, b.at, b.run])).toEqual([
+		["reported", 6, 7, "customer", NOW + 30 * MIN, null],
+		["red", 6, null, "check", NOW + 6 * MIN + 1, 15],
+		["revert", 4, 5, "check", NOW + 4 * MIN + 1, 13],
+		["reported", 2, 3, "check", NOW + 2 * MIN + 1, 11],
+	]);
+	expect(
+		await sql(
+			`SELECT p.subject, p.at FROM workflow_points p JOIN workflow_series s ON s.id = p.series_id
+			WHERE s.repository_id = ? AND s.axis = 'bugs' ORDER BY p.at`,
+			EXAMPLE,
+		),
+	).toEqual([
+		{ subject: "reported pull:2:3", at: NOW + 2 * MIN + 1 },
+		{ subject: "revert #5 #4", at: NOW + 4 * MIN + 1 },
+		{ subject: "red 15", at: NOW + 6 * MIN + 1 },
+		{ subject: "reported pull:6:7", at: NOW + 30 * MIN },
+	]);
+	// The unreported revert's red run found it, so it counts as found by check.
+	expect([...(await points())].filter(([key]) => key.includes(" bugs/"))).toEqual([
+		["red 15 bugs/escaped/count/found:check", 1],
+		["reported pull:2:3 bugs/escaped/count/found:check", 1],
+		["reported pull:6:7 bugs/escaped/count/found:customer", 1],
+		["revert #5 #4 bugs/escaped/count/found:check", 1],
+	]);
 });
 
 test("friction reads whether an iterate or a session it spawned pushed", async () => {
@@ -620,29 +700,6 @@ test("each sweep snapshots the open PRs and m0's quests by age, replacing the da
 	await sweep();
 	expect(await hours()).toMatchObject({ "ship/open-pulls/count/": 0 });
 	expect(Object.keys(await hours()).filter((key) => key.startsWith("ship/open-pull-age"))).toEqual([]);
-});
-
-test("the views' first derivation copies the daily snapshots from D1, which no log holds, and keeps today's own", async () => {
-	const day = (offset: number) => new Date(NOW + offset * 24 * 60 * MIN).toISOString().slice(0, 10);
-	// As D1 held them before the move: two days' snapshots, today's among them, and a merged PR's point, which derives.
-	await env.DB.batch([
-		env.DB.prepare(
-			`INSERT INTO workflow_series (id, repository_id, axis, measure, unit, grouping) VALUES
-			(1, ?1, 'ship', 'open-pulls', 'count', ''), (2, ?1, 'ship', 'lead', 'ms', '')`,
-		).bind(EXAMPLE),
-		env.DB.prepare(
-			`INSERT INTO workflow_points (series_id, repository_id, subject, pull, at, value) VALUES
-			(1, ?1, ?2, NULL, ?3, 7), (1, ?1, ?4, NULL, ?5, 9), (2, ?1, '#3', 3, ?3, 60000)`,
-		).bind(EXAMPLE, day(-1), NOW - 24 * 60 * MIN, day(0), NOW),
-	]);
-	// As at the first read after the deploy that moved the series here.
-	await runInDurableObject(object(), (_, state) => state.storage.delete("raw:derived"));
-	await sweep();
-	const all = await points();
-	expect(all.get(`${day(-1)} ship/open-pulls/count/`)).toBe(7);
-	// Today's is the sweep's own, of nothing open, not D1's.
-	expect(all.get(`${day(0)} ship/open-pulls/count/`)).toBe(0);
-	expect([...all.keys()].filter((key) => key.startsWith("#3 "))).toEqual([]);
 });
 
 test("a quest's history keeps when it was seen and first ready past its deletion, and a returning path starts anew", async () => {

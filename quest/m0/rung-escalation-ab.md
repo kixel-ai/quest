@@ -32,7 +32,7 @@ Tests: deterministic per-PR arm draw independent of head/host changes; Arm A ste
 
 ## Waiting
 
-- Worker rollout: Verify the deployed Worker accepts and reads back the `escalation` fields on `POST /reviews` runs before enabling the sender. The repository index is maintained by `packages/web/src/rounds.ts`.
+- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that the `escalation` fields on a review run are stored and read back cleanly.
 
 ## Required
 

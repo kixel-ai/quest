@@ -9,7 +9,7 @@ went, and the reviewers still run nothing from a reviewed head.
 
 ## Plan
 
-Decided 2026-11-22 (maintainer, `/quest-plan` in the earlier change): ✅ Kixel Quest reads experiments out itself, putting a decision prompt in the inbox when one reaches its sample, with the tally and its routing chart (rejected: a recurring agent quest; the view only). Once its [readouts](/quest/m0/insight/readouts.md) land, trim this quest to what they do not do, bumping stale model ids and running `just review-sandbox` with the installed CLIs, and delete its tallies and charts (amended 2026-11-23, review of the earlier Worker change; rejected: deleting it whole, which would leave the sandbox test with no owner); until then, run as below.
+Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): inbox-prompt readouts were cut; read the milestone's routing tallies directly from ClickHouse via `quest query` (or `quest usage` until backfilled), bump stale model ids, and run `just review-sandbox` with the installed CLIs.
 
 Recurring, decided 2026-10-28 (user, /quest-plan of the follow-ups from
 [kixel-ai/quest#271](https://github.com/kixel-ai/quest/pull/271)) as the

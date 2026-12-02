@@ -11,11 +11,12 @@ import { ROLES } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
-import { queuedMs } from "../src/forge";
+import { queuedMs, stream } from "../src/forge";
 import worker from "../src/index";
 import { installationClient } from "../src/installation";
 import * as raw from "../src/raw";
 import * as records from "../src/records";
+import { DERIVATION } from "../src/rederive.gen";
 import { RETRY } from "../src/repository";
 import {
 	type BreakageRecord,
@@ -27,21 +28,21 @@ import {
 	WAIT_KINDS,
 } from "../src/schema";
 import { Browser, ORIGIN } from "./browser";
-import { FakeGitHub, type FakeRun } from "./fake-github";
+import { FakeGitHub, type FakeJob, type FakeRun } from "./fake-github";
 import { issue } from "./issue";
 import {
 	behindTheLog,
 	dbFor,
 	dropViews,
 	expectRebuilt,
-	intoD1,
+	intoSeeds,
 	resetRaw,
 	stored,
 	VIEWS,
 	viewRows,
 	viewsOf,
 } from "./raw";
-import { alarm, drainAll, reread, setDefaultBranch } from "./runs";
+import { alarm, drain, drainAll, reread, setDefaultBranch } from "./runs";
 
 const EXAMPLE = 100;
 /** The repository's index, in its object. */
@@ -161,8 +162,11 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => github.fetch(input, init));
 	for (const id of [EXAMPLE, OTHER])
 		for (const owner of [INSTALLATION, INSTALLATION + 1]) await object(id).remove(id, owner);
-	// A removal keeps the stretches GitHub cannot give again.
-	for (const id of [EXAMPLE, OTHER]) await fanout.index(env, id).prepare("DELETE FROM own_stretches").run();
+	// A removal keeps the stretches GitHub cannot give again, and which landings the index read.
+	for (const id of [EXAMPLE, OTHER]) {
+		const db = fanout.index(env, id);
+		await db.batch([db.prepare("DELETE FROM own_stretches"), db.prepare("DELETE FROM indexed_fixes")]);
+	}
 	await env.DB.batch(
 		[
 			"deliveries",
@@ -171,21 +175,9 @@ beforeEach(async () => {
 			"sessions",
 			"tokens",
 			"record_tokens",
-			"session_records",
 			"session_owners",
-			"session_pulls",
-			"session_models",
-			"session_times",
 			"heartbeats",
 			"heartbeat_sessions",
-			"breakages",
-			"closed_pulls",
-			"runs",
-			"judged_runs",
-			"run_pulls",
-			"review_rounds",
-			"review_findings",
-			"review_runs",
 			"own_stretches",
 			"people",
 			"app",
@@ -219,7 +211,6 @@ beforeEach(async () => {
 	// Signing in reads which repositories each can read.
 	for (const login of ["alice", "bob"]) await new Browser().signIn(github, login);
 	// The setup's own daily quest counts, so each test's log holds only the reads it makes (test/trends.test.ts logs them).
-	await env.DB.prepare("DELETE FROM quest_days").run();
 	await resetRaw();
 });
 
@@ -322,6 +313,7 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 			size: "XL",
 			picked: { harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 			arm: null,
+			cohort: null,
 			passed: [{ harness: "claude", model: "claude-fable-5-2", effort: "high", reason: "limited" }],
 		},
 	});
@@ -341,12 +333,13 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 	const picked = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 	const passed = { ...picked, reason: "limited" };
 	for (const [routing, error] of [
-		[{ size: "M", picked, arm: null, passed: [passed] }, "the routing passes over the entry it ran"],
+		[{ size: "M", picked, arm: null, cohort: null, passed: [passed] }, "the routing passes over the entry it ran"],
 		[
 			{
 				size: "M",
 				picked,
 				arm: null,
+				cohort: null,
 				passed: [
 					{ ...passed, model: "x" },
 					{ ...passed, model: "x" },
@@ -354,11 +347,16 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 			},
 			"the routing passes over an entry twice",
 		],
-		[{ size: "M", picked, arm: null, passed: [{ ...passed, model: "x", reason: "bored" }] }, "a passed entry's reason"],
-		[{ size: "M", picked, arm: "C", passed: [] }, "the routing's arm"],
-		[{ size: "XXL", picked, arm: null, passed: [] }, "the routing's size"],
 		[
-			{ size: "M", picked: { ...picked, seat: "pick" }, arm: null, passed: [] },
+			{ size: "M", picked, arm: null, cohort: null, passed: [{ ...passed, model: "x", reason: "bored" }] },
+			"a passed entry's reason",
+		],
+		[{ size: "M", picked, arm: "C", cohort: "c", passed: [] }, "the routing's arm"],
+		[{ size: "XXXL", picked, arm: null, cohort: null, passed: [] }, "the routing's size"],
+		[{ size: "M", picked, arm: "A", cohort: null, passed: [] }, "the routing's arm and cohort go together"],
+		[{ size: "M", picked, arm: null, passed: [] }, "the routing's cohort"],
+		[
+			{ size: "M", picked: { ...picked, seat: "pick" }, arm: null, cohort: null, passed: [] },
 			"the routed entry has an unknown field seat",
 		],
 	] as const) {
@@ -367,6 +365,28 @@ test("a session keeps its routing as sent, a fall past a writer at its usage lim
 		expect(await res.json()).toEqual({ error: `malformed session record: ${error}` });
 	}
 	expect(await sql("SELECT session FROM session_records WHERE session = 's3'")).toEqual([]);
+});
+
+test("a rebuild reads a stored routing from before cohorts as having none, keeping its arm", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const picked = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+	const armed = { size: "M" as const, picked, arm: "A" as const, cohort: "m-writer-effort", passed: [] };
+	const unarmed = { ...armed, arm: null, cohort: null };
+	const upload = { records: [session("s1", { routing: armed }), session("s2", { routing: unarmed })], breakages: [] };
+	expect((await send(token, upload)).status).toBe(200);
+	// As a Worker from before cohorts were sent kept it in the posts log.
+	for (const [key, text] of await stored("log/posts/")) {
+		const entry = JSON.parse(text);
+		if (entry.kind !== "records") continue;
+		const body = JSON.parse(entry.body);
+		for (const r of body.records) delete r.routing.cohort;
+		await env.RAW.put(key, JSON.stringify({ ...entry, body: JSON.stringify(body) }));
+	}
+	// The deploy of a changed derivation: the next read rebuilds the views from the whole log.
+	await runInDurableObject(object(EXAMPLE), (_, state) => state.storage.put("raw:derived", true));
+	const rows = await sql<{ record: string }>("SELECT record FROM session_records ORDER BY session");
+	expect(rows.map((r) => JSON.parse(r.record).routing)).toEqual([{ ...armed, cohort: null }, unarmed]);
+	expect(await sql("SELECT error FROM posts_derived WHERE repository_id = ?", EXAMPLE)).toEqual([{ error: null }]);
 });
 
 test("an upload accepts the shared auditing role alongside other session roles", async () => {
@@ -513,21 +533,21 @@ test("each PR's, model's, and repository's totals equal the sums of the sessions
 		{ id: 22, pulls: [], ms: attempts(), linked: false, event: "push" },
 	];
 	const head = (run: { id: number }) => (run.id === 22 ? "h11" : `h${run.id}`);
-	await env.DB.batch(
+	await index().batch(
 		runs.flatMap((run) => [
 			...run.ms.map((ms, i) =>
-				env.DB.prepare(
-					`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion,
+				index()
+					.prepare(
+						`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion,
 						started_at, runner_ms, jobs, on_default) VALUES (?, ?, ?, 'check', ?, NULL, ?, 'success', ?, ?, '[]', 0)`,
-				).bind(EXAMPLE, run.id, i + 1, run.event, head(run), NOW, ms),
+					)
+					.bind(EXAMPLE, run.id, i + 1, run.event, head(run), NOW, ms),
 			),
 			...(run.linked
 				? run.pulls.map((n) =>
-						env.DB.prepare("INSERT INTO run_pulls (repository_id, id, number) VALUES (?, ?, ?)").bind(
-							EXAMPLE,
-							run.id,
-							n,
-						),
+						index()
+							.prepare("INSERT INTO run_pulls (repository_id, id, number) VALUES (?, ?, ?)")
+							.bind(EXAMPLE, run.id, n),
 					)
 				: []),
 		]),
@@ -688,6 +708,9 @@ test("an incident stays open until its culprit is known, and the fix that closes
 			fix: 4,
 			incident: "https://alerts.example/1",
 			found: "canary",
+			reviewer: null,
+			severity: null,
+			replaces: null,
 			at: NOW,
 			run: null,
 			// The index never saw the culprit close, so the fix's report of it stands in.
@@ -712,6 +735,135 @@ test("an incident stays open until its culprit is known, and the fix that closes
 	]);
 	const [kept] = await sql<{ culprit_record: string }>("SELECT culprit_record FROM breakages");
 	expect(JSON.parse(kept?.culprit_record ?? "")).toEqual(culprit);
+});
+
+test("a fix whose closed read fails after its lines are appended records them when the read is retried", async () => {
+	const body = [
+		"Fix.",
+		"",
+		"## Caused by",
+		"",
+		"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by check)",
+		"",
+	].join("\n");
+	github.setPull(EXAMPLE, { number: 6, sha: "6".repeat(40), body });
+	await deliver("pull_request", {
+		action: "opened",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 6, base: { ref: "main" } },
+	});
+	await settle();
+	github.setPull(EXAMPLE, { number: 6, state: "closed", merged: true, mergeSha: "m".repeat(40), files: ["src/a.ts"] });
+	// The read of its close fails once the lines are in the posts log.
+	github.down = "/pulls/6/reviews";
+	await deliver("pull_request", {
+		action: "closed",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 6, base: { ref: "main" } },
+	});
+	await settle();
+	github.down = null;
+	expect(await sql("SELECT key FROM breakages")).toEqual([]);
+	// The retry derives them, with no sweep.
+	vi.setSystemTime(Date.now() + RETRY);
+	await settle();
+	expect(await sql("SELECT key, sender FROM breakages")).toEqual([{ key: "pull:3:6", sender: records.INDEX_SENDER }]);
+});
+
+test("a fix merged by hand records its lines in its own repository from the index once", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	await merge(3);
+	// Alerts a host reported against each repository: the fix's line closes the one in its own.
+	const alert = (repository: string, incident: string): BreakageRecord => ({
+		repository,
+		culprit: null,
+		fix: null,
+		incident,
+		found: "canary",
+		at: at(-5),
+	});
+	const alerts = [alert("moq-dev/example", "alert 1"), alert("moq-dev/other", "alert 2")];
+	expect((await send(alice, { records: [], breakages: alerts })).status).toBe(200);
+	const lines = (...items: string[]) => ["Fix.", "", "## Caused by", "", ...items, ""].join("\n");
+	await merge(
+		6,
+		lines(
+			"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - dropped a row (found by reviewer Pullfrog; severity high; replaces https://github.com/moq-dev/example/pull/5)",
+			"- [moq-dev/example#7](https://github.com/moq-dev/example/pull/7) - wrong order (found by person; incident alert 1)",
+			"- [moq-dev/other#7](https://github.com/moq-dev/other/pull/7) - another repository (found by person; incident alert 2)",
+			"- [moq-dev/example#0](https://github.com/moq-dev/example/pull/0) - no such PR (found by check)",
+		),
+	);
+	// It redoes a fix in another repository, which is left out.
+	await merge(
+		8,
+		lines(
+			"- [moq-dev/example#3](https://github.com/moq-dev/example/pull/3) - again (found by check; replaces https://github.com/moq-dev/other/pull/4)",
+		),
+	);
+	const found = (await records.breakages(env, ALICE)).sort(
+		(a, b) => (a.incident ?? "").localeCompare(b.incident ?? "") || (b.fix ?? 0) - (a.fix ?? 0),
+	);
+	expect(
+		found.map((b) => [b.repository, b.culprit, b.fix, b.incident, b.found, b.reviewer, b.severity, b.replaces]),
+	).toEqual([
+		["moq-dev/example", 3, 8, null, "check", null, null, null],
+		["moq-dev/example", 3, 6, null, "reviewer", "Pullfrog", "high", 5],
+		// The alert keeps when it fired; the fix's line closes it, naming its culprit and how it was found.
+		["moq-dev/example", 7, 6, "alert 1", "person", null, null, null],
+		// The line naming another repository's culprit leaves its alert open.
+		["moq-dev/other", null, null, "alert 2", "canary", null, null, null],
+	]);
+	expect(found[2]?.at).toBe(Date.parse(at(-5)));
+	expect(await sql("SELECT key, sender FROM breakages ORDER BY key")).toEqual([
+		{ key: "incident:alert 1", sender: records.INDEX_SENDER },
+		{ key: "pull:3:6", sender: records.INDEX_SENDER },
+		{ key: "pull:3:8", sender: records.INDEX_SENDER },
+	]);
+
+	// An edit after the merge records nothing more, as the index reads a landed fix's lines once.
+	const entries = async () => (await stored("log/posts/")).size;
+	const before = await entries();
+	github.setPull(EXAMPLE, { number: 8, body: lines("- [moq-dev/example#2](u) - another (found by check)") });
+	await deliver("pull_request", {
+		action: "edited",
+		installation: { id: INSTALLATION },
+		repository: { id: EXAMPLE },
+		pull_request: { number: 8, base: { ref: "main" } },
+	});
+	await settle();
+	expect(await entries()).toBe(before);
+
+	// A host's copy, as `quest` parses it today, fills in the culprit as its body recorded it and nothing else, and an
+	// earlier report of the alert moves when it was found.
+	const record = { number: 3, merged: at(-60), tier: "low" as const, size: "S" as const, writers: [], reviewers: [] };
+	const copy: BreakageRecord = {
+		repository: "moq-dev/example",
+		culprit: record,
+		fix: 6,
+		incident: null,
+		found: "person",
+		at: at(1),
+	};
+	const res = await send(alice, {
+		records: [session("s1")],
+		breakages: [copy, { ...(alerts[0] as BreakageRecord), at: at(-9) }],
+	});
+	expect(await res.json()).toMatchObject({ breakages: 2, refused: [] });
+	await sweep();
+	const after = await records.breakages(env, ALICE);
+	expect(after.find((b) => b.fix === 6 && b.incident === null)).toMatchObject({
+		found: "reviewer",
+		reviewer: "Pullfrog",
+		severity: "high",
+	});
+	expect(after.find((b) => b.incident === "alert 1")).toMatchObject({ culprit: 7, fix: 6, at: Date.parse(at(-9)) });
+	const [kept] = await sql<{ culprit_record: string; sender: number }>(
+		"SELECT culprit_record, sender FROM breakages WHERE key = 'pull:3:6'",
+	);
+	expect(kept).toEqual({ culprit_record: JSON.stringify(record), sender: records.INDEX_SENDER });
 });
 
 test("two people sending one session at once leave one copy whole, and the other is refused", async () => {
@@ -760,16 +912,25 @@ test("a revert read before its culprit closed, and the first red run of a break,
 	// It writes closed PRs and runs itself, after the repository's log began.
 	behindTheLog();
 	const sha = (n: number) => String(n % 10).repeat(39) + String(Math.floor(n / 10));
-	const insert = env.DB.prepare(
+	const insert = index().prepare(
 		`INSERT INTO closed_pulls (repository_id, number, title, url, author, base, head_ref, quest, created_at, closed_at,
 			merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits, head_sha)
 		VALUES (?1, ?2, 't', 'https://github.com/moq-dev/before-transfer/pull/' || ?2, NULL, 'main', 'b', NULL, ?3, ?4, ?4, ?5,
 			'low', 'r', 'S', '[]', 0, '[]', ?6, 'h')`,
 	);
-	const run = env.DB.prepare(
+	const run = index().prepare(
 		`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
-			runner_ms, jobs, on_default) VALUES (?, ?, ?, ?, 'push', 'main', ?, ?, ?, 0, '[]', 1)`,
+			runner_ms, jobs, on_default) VALUES (?, ?, ?, ?, 'push', 'main', ?, ?, ?, 0, ?, 1)`,
 	);
+	// A failed run's job failed on its own, unless its runner was killed; a row seeded before the raw log has no `failed`.
+	const failed = (conclusion: string) =>
+		JSON.stringify(
+			conclusion === "success"
+				? []
+				: conclusion === "seeded"
+					? [{ conclusion: "failure" }]
+					: [{ conclusion: "failure", failed: conclusion === "failure" }],
+		);
 	// Each workflow's push runs, in the order GitHub created them, each on the merge of the PR it names.
 	const runs: [string, number, string | null][] = [
 		// PR 7 broke check: it passed on PR 8's merge, failed on PR 7's twice, and failed again on PR 9's.
@@ -778,7 +939,7 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["check", 9, "failure"],
 		// A runner killed mid-test failed lint on PR 11's merge, which passed again on PR 12's: no break.
 		["lint", 10, "success"],
-		["lint", 11, "failure"],
+		["lint", 11, "killed"],
 		["lint", 12, "success"],
 		// PR 14's run was cancelled, so build broke at PR 14's merge or PR 15's, and no one is named.
 		["build", 13, "success"],
@@ -800,8 +961,25 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["ci", 25, null],
 		["ci", 27, "failure"],
 		["ci", 28, "failure"],
+		// PR 30 broke fmt and PR 31 fixed it forward: the break still names PR 30.
+		["fmt", 29, "success"],
+		["fmt", 30, "failure"],
+		["fmt", 31, "success"],
+		// A runner was killed on PR 33's merge, so bench broke at PR 33's or PR 34's, and no one is named.
+		["bench", 32, "success"],
+		["bench", 33, "killed"],
+		["bench", 34, "failure"],
+		// Main is still red on PR 36's merge, the newest run: the break counts now.
+		["deploy", 35, "success"],
+		["deploy", 36, "failure"],
+		// PR 38 broke ship, and a rerun whose runner was killed leaves the failed attempt before it standing.
+		["ship", 37, "success"],
+		["ship", 38, "failure"],
+		// A row seeded before the raw log judges its job by its conclusion: PR 40 broke docs.
+		["docs", 39, "success"],
+		["docs", 40, "seeded"],
 	];
-	await env.DB.batch([
+	await index().batch([
 		// PR 5 reverts PR 6's merge by commit and closed first.
 		insert.bind(EXAMPLE, 5, NOW, NOW + 2, sha(5), JSON.stringify([sha(6)])),
 		insert.bind(EXAMPLE, 6, NOW, NOW + 1, sha(6), "[]"),
@@ -809,12 +987,31 @@ test("a revert read before its culprit closed, and the first red run of a break,
 			insert.bind(EXAMPLE, pull, NOW, NOW + 3 + i - (pull === 23 || pull === 25 ? 1 : 0), sha(pull), "[]"),
 		),
 		...runs.flatMap(([workflow, pull, conclusion], i) =>
-			conclusion === null ? [] : [run.bind(EXAMPLE, 100 + i, 1, workflow, sha(pull), conclusion, NOW + 100 + i)],
+			conclusion === null
+				? []
+				: [
+						run.bind(
+							EXAMPLE,
+							100 + i,
+							1,
+							workflow,
+							sha(pull),
+							conclusion === "killed" || conclusion === "seeded" ? "failure" : conclusion,
+							NOW + 100 + i,
+							failed(conclusion),
+						),
+					],
 		),
-		run.bind(EXAMPLE, 101, 2, "check", sha(7), "failure", NOW + 200),
+		run.bind(EXAMPLE, 101, 2, "check", sha(7), "failure", NOW + 200, failed("failure")),
+		run.bind(EXAMPLE, 131, 2, "ship", sha(38), "failure", NOW + 201, failed("killed")),
 	]);
 	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.fix, b.run])).toEqual([
 		["red", 7, null, 101],
+		["red", 40, null, 133],
+		["red", 38, null, 131],
+		["red", 36, null, 129],
+		["red", null, null, 127],
+		["red", 30, null, 123],
 		["red", null, null, 120],
 		["red", null, null, 116],
 		["red", null, null, 112],
@@ -822,9 +1019,9 @@ test("a revert read before its culprit closed, and the first red run of a break,
 		["revert", 6, 5, null],
 	]);
 	const [low] = await records.rollup(env, ALICE, "tier");
-	expect([low?.key, low?.forge?.closed, low?.forge?.culprits]).toEqual(["low", 24, 2]);
+	expect([low?.key, low?.forge?.closed, low?.forge?.culprits]).toEqual(["low", 36, 6]);
 	const culprits = (await records.closedPulls(env, ALICE, { since: NOW, until: NOW + 100 })).filter((p) => p.culprit);
-	expect(culprits.map((p) => p.number).sort()).toEqual([6, 7]);
+	expect(culprits.map((p) => p.number).sort((a, b) => a - b)).toEqual([6, 7, 30, 36, 38, 40]);
 	// The URL read when it closed named the repository as it was; its link names it as it is.
 	expect(culprits.map((p) => p.url)).toContain("https://github.com/moq-dev/example/pull/7");
 	// The closed PRs merged around a red run's are seeks by base and merge time, never a range over the repository's
@@ -894,7 +1091,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await settle();
 	expect(await sql("SELECT id, attempt, runner_ms, conclusion FROM runs")).toEqual([
@@ -922,7 +1119,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(903) },
+		check_suite: github.suite(github.runSha(903)),
 	});
 	await settle();
 	expect(await sql("SELECT number FROM run_pulls WHERE id = 903")).toEqual([]);
@@ -997,7 +1194,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: "3".repeat(40) },
+		check_suite: github.suite("3".repeat(40)),
 	});
 	await settle();
 	expect(await sql("SELECT id, attempt, runner_ms FROM runs WHERE id = 902")).toEqual([
@@ -1074,7 +1271,7 @@ test("the index records each PR as it closes, each run's runner time, and revert
 	expect(sizes.find((t) => t.key === "M")?.forge?.queuedMs).toBe(queued);
 });
 
-test("a full read records again each closed PR recorded before its paths were read, and reads the classes", async () => {
+test("a full read records again each closed PR recorded before its paths were read, and reads the low paths", async () => {
 	const body = [
 		"Adds it,",
 		"in two lines.",
@@ -1120,7 +1317,7 @@ test("a full read records again each closed PR recorded before its paths were re
 	];
 	expect(await row()).toEqual(recorded);
 	expect(await sql("SELECT risk FROM repositories WHERE id = ?", EXAMPLE)).toEqual([
-		{ risk: JSON.stringify({ sha: null, classes: [], problems: [] }) },
+		{ risk: JSON.stringify({ sha: null, high: [], low: [], problems: [] }) },
 	]);
 
 	// As a row recorded before the index read paths, and a repository whose object read under the schema before.
@@ -1130,18 +1327,18 @@ test("a full read records again each closed PR recorded before its paths were re
 	await sweep();
 	expect(await row()).toEqual(recorded);
 	expect(await sql("SELECT risk FROM repositories WHERE id = ?", EXAMPLE)).toEqual([
-		{ risk: JSON.stringify({ sha: null, classes: [], problems: [] }) },
+		{ risk: JSON.stringify({ sha: null, high: [], low: [], problems: [] }) },
 	]);
 
-	// A tree the Worker one deploy back indexed the same day, which read no `## Automatic` classes, is read again.
+	// A tree the Worker one deploy back indexed the same day, which read no `## Low` list, is read again.
 	await env.DB.prepare("UPDATE repositories SET risk = NULL").run();
 	await runInDurableObject(object(EXAMPLE), async (_, state) => {
-		const { automatic: _read, ...tree } = (await state.storage.get<{ automatic?: true }>("tree")) ?? {};
+		const { lowPaths: _read, ...tree } = (await state.storage.get<{ lowPaths?: true }>("tree")) ?? {};
 		await state.storage.put("tree", tree);
 	});
 	await sweep();
 	expect(await sql("SELECT risk FROM repositories WHERE id = ?", EXAMPLE)).toEqual([
-		{ risk: JSON.stringify({ sha: null, classes: [], problems: [] }) },
+		{ risk: JSON.stringify({ sha: null, high: [], low: [], problems: [] }) },
 	]);
 });
 
@@ -1280,7 +1477,7 @@ async function suiteDone(id: number): Promise<void> {
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(id) },
+		check_suite: github.suite(github.runSha(id)),
 	});
 	await settle();
 }
@@ -1351,7 +1548,7 @@ test("a run first seen at a rerun has its earlier attempts read, each charged to
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: "d".repeat(40) },
+		check_suite: github.suite("d".repeat(40)),
 	});
 	await settle();
 	expect(await sql("SELECT attempt, runner_ms FROM runs WHERE id = 911 ORDER BY attempt")).toEqual([
@@ -1394,15 +1591,22 @@ test("the daily pass finds a run that GitHub's 1,000-run search cap leaves out o
 	repo.runs.push({ id: 1, sha: "e".repeat(40), status: "completed", started: at(-24 * 60), jobs: [job(-60, -50)] });
 	const held = Array.from({ length: 1200 }, (_, i) => i + 2);
 	for (const id of held) repo.runs.push({ id, sha: "f".repeat(40), status: "completed", started: at(-24 * 60 + id) });
-	await env.DB.batch(
-		held.flatMap((id) => [
-			env.DB.prepare(
-				`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
+	// It writes runs itself, after the repository's log began.
+	behindTheLog();
+	await index().batch(
+		held.map((id) =>
+			index()
+				.prepare(
+					`INSERT INTO runs (repository_id, id, attempt, workflow, event, head_branch, head_sha, conclusion, started_at,
 					runner_ms, jobs, on_default) VALUES (?, ?, 1, 'check', 'pull_request', NULL, ?, 'success', 0, 0, '[]', 0)`,
-			).bind(EXAMPLE, id, "f".repeat(40)),
-			env.DB.prepare("INSERT INTO judged_runs (repository_id, id, attempt) VALUES (?, ?, 1)").bind(EXAMPLE, id),
-		]),
+				)
+				.bind(EXAMPLE, id, "f".repeat(40)),
+		),
 	);
+	await index()
+		.prepare("INSERT INTO judged_runs (repository_id, id, attempt) SELECT ?, value, 1 FROM json_each(?)")
+		.bind(EXAMPLE, JSON.stringify(held))
+		.run();
 	vi.setSystemTime(NOW + 24 * 60 * 60 * 1000);
 	await sweep();
 	expect(await sql("SELECT id, runner_ms FROM runs WHERE id = 1")).toEqual([{ id: 1, runner_ms: 10 * 60_000 }]);
@@ -1465,9 +1669,9 @@ async function rebuild(token: string): Promise<{ status: number; lines: string[]
 	return { status: res.status, lines: (await res.text()).trim().split("\n") };
 }
 
-/** Closes PR `number` of the example repository as merged, and reads it. */
-async function merge(number: number): Promise<void> {
-	github.setPull(EXAMPLE, { number, sha: String(number).repeat(40), body: REVIEWED("medium") });
+/** Closes PR `number` of the example repository as merged, with `body`, and reads it. */
+async function merge(number: number, body = REVIEWED("medium")): Promise<void> {
+	github.setPull(EXAMPLE, { number, sha: String(number).repeat(40), body });
 	await deliver("pull_request", {
 		action: "opened",
 		installation: { id: INSTALLATION },
@@ -1599,6 +1803,89 @@ test("each GitHub read of a closed PR or a run is in the raw store as GitHub ans
 	expect(await sql("SELECT id FROM runs")).toEqual([]);
 });
 
+test("a failed push on the default branch keeps why its jobs failed, and one whose runner was killed breaks nothing", async () => {
+	const repo = github.repos.get(EXAMPLE);
+	if (!repo) throw new Error("no repo");
+	const job = (name: string, conclusion: string, annotations?: string[]) => ({
+		name,
+		runner: "fedora",
+		started: at(0),
+		completed: at(1),
+		conclusion,
+		...(annotations && { annotations }),
+	});
+	const push = async (id: number, conclusion: string, jobs: FakeJob[]) => {
+		repo.runs.push({
+			id,
+			sha: String(id % 10).repeat(40),
+			status: "completed",
+			conclusion,
+			event: "push",
+			branch: "main",
+			started: at(id - 900),
+			jobs,
+		});
+		await suiteDone(id);
+	};
+	await push(940, "success", [job("test", "success")]);
+	// Its runner stopped mid-test, and `fail-fast` cancelled the job beside it.
+	const killed = [
+		job("build", "success"),
+		job("test", "failure", ["Process completed with exit code 143."]),
+		job("lint", "cancelled", ["The operation was canceled."]),
+	];
+	await push(941, "failure", killed);
+	expect(await records.breakages(env, ALICE)).toEqual([]);
+	// Main is red on the newest run: the break counts at once, though the killed run before it hides its culprit.
+	await push(942, "failure", [job("test", "failure", ["Process completed with exit code 1."])]);
+	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.run])).toEqual([["red", null, 942]]);
+
+	const runs = (await logged(`repository/${EXAMPLE}`)).filter((entry) => entry.kind === "run");
+	expect(runs.map((entry) => (entry.body as { annotations?: unknown }).annotations)).toEqual([
+		undefined,
+		[null, ["Process completed with exit code 143."], ["The operation was canceled."]],
+		[["Process completed with exit code 1."]],
+	]);
+	const failed = await sql(
+		"SELECT id, (SELECT json_group_array(j.value ->> 'failed') FROM json_each(jobs) j) AS failed FROM runs ORDER BY id",
+	);
+	expect(failed).toEqual([
+		{ id: 940, failed: "[0]" },
+		{ id: 941, failed: "[0,0,0]" },
+		{ id: 942, failed: "[1]" },
+	]);
+	// A run cancelled with the default branch's next push breaks nothing, but one whose only unfinished job hit its
+	// timeout, which GitHub concludes as cancelled, breaks it.
+	await push(943, "success", [job("test", "success")]);
+	await push(944, "cancelled", [job("test", "cancelled", ["The operation was canceled."])]);
+	expect((await records.breakages(env, ALICE)).map((b) => b.run)).toEqual([942]);
+	const timedOut = ["The job has exceeded the maximum execution time of 1h0m0s", "The operation was canceled."];
+	await push(945, "cancelled", [job("build", "success"), job("test", "cancelled", timedOut)]);
+	expect((await records.breakages(env, ALICE)).map((b) => b.run)).toEqual([945, 942]);
+
+	// After the default branch is renamed, a rerun of 942 whose runner was killed is still on it, as its first attempt
+	// was read, so its annotations are read, and the failed attempt before it stands.
+	repo.branches.set("main", repo.commit);
+	repo.defaultBranch = "trunk";
+	await setDefaultBranch(EXAMPLE, "trunk");
+	const rerun = repo.runs.find((run) => run.id === 942);
+	if (!rerun) throw new Error("no run 942");
+	Object.assign(rerun, {
+		attempt: 2,
+		earlier: [rerun.jobs],
+		jobs: [job("test", "failure", ["Process completed with exit code 143."])],
+	});
+	await suiteDone(942);
+	const reruns = (await logged(`repository/${EXAMPLE}`)).filter((entry) => entry.kind === "run");
+	expect((reruns.at(-1)?.body as { annotations?: unknown } | undefined)?.annotations).toEqual([
+		["Process completed with exit code 143."],
+	]);
+	expect((await records.breakages(env, ALICE)).map((b) => [b.source, b.culprit, b.run])).toEqual([
+		["red", null, 945],
+		["red", null, 942],
+	]);
+});
+
 test("one command rebuilds every dropped view to the same rows and the same factory page, for an admin only", async () => {
 	const alice = await issue(ALICE, "host", NOW);
 	const bob = await issue(BOB, "host", NOW);
@@ -1606,8 +1893,7 @@ test("one command rebuilds every dropped view to the same rows and the same fact
 	// Rows from before the raw store, which only the rebuild's seed can keep.
 	await send(alice, { records: [session("old", { pulls: [2] })], breakages: [] });
 	await merge(2);
-	await intoD1(EXAMPLE);
-	await resetRaw();
+	await intoSeeds(EXAMPLE);
 
 	await merge(3);
 	const repo = github.repos.get(EXAMPLE);
@@ -1625,7 +1911,7 @@ test("one command rebuilds every dropped view to the same rows and the same fact
 		action: "completed",
 		installation: { id: INSTALLATION },
 		repository: { id: EXAMPLE },
-		check_suite: { head_sha: github.runSha(900) },
+		check_suite: github.suite(github.runSha(900)),
 	});
 	await settle();
 	await send(alice, { records: [session("s1", { pulls: [3] }), session("s2", { pulls: [2, 3] })], breakages: [] });
@@ -1656,6 +1942,25 @@ test("one command rebuilds every dropped view to the same rows and the same fact
 	expect(await viewRows()).toEqual(rows);
 	await sweep();
 	expect(await browser.page("/factory")).toBe(page);
+});
+
+test("a rebuild from a seed written before closed PRs recorded plan additions infers them from its paths", async () => {
+	await env.DB.prepare("UPDATE people SET admin = 1").run();
+	const admin = await issue(ALICE, "host", NOW);
+	await merge(2);
+	const rows = await viewRows();
+	expect(await sql("SELECT number, plans_added FROM closed_pulls WHERE paths IS NOT NULL")).toEqual([
+		{ number: 2, plans_added: 0 },
+	]);
+	await intoSeeds(EXAMPLE);
+	// The seed as a Worker wrote it before the column existed.
+	const key = `log/repository/${EXAMPLE}/${"0".repeat(16)}-closed_pulls-${"0".repeat(8)}.json`;
+	const seed = JSON.parse((await (await env.RAW.get(key))?.text()) ?? "null") as { body: Record<string, unknown>[] };
+	for (const row of seed.body) delete row.plans_added;
+	await env.RAW.put(key, JSON.stringify(seed));
+	await dropViews(EXAMPLE);
+	expect((await rebuild(admin)).lines.at(-1)).toMatch(/^rebuilt /);
+	expect(await viewRows()).toEqual(rows);
 });
 
 test("a refused append fails the post or the read, and leaves no row without a raw source", async () => {
@@ -2264,30 +2569,22 @@ test("an upload in the log for another person's session leaves every row of that
 	expect(await viewRows()).toEqual(rows);
 });
 
-test("rows from before the raw store too large to bind as JSON are derived again whole, a seed holding few", async () => {
-	// Escaping doubles every quote, so each row D1 holds is over the 2 MB a bound value takes as JSON.
+test("rows from before the raw store too large to bind as JSON are derived again whole from their seed", async () => {
+	// Escaping doubles every quote, so each row is over the 2 MB a bound value takes as JSON.
 	const record = '"'.repeat(1_100_000);
-	for (const name of ["large-0", "large-1", "small"])
-		await env.DB.prepare(
-			`INSERT INTO session_records (harness, session, repository_id, sender, role, cost, complete, started_at, ended_at,
-				pulls, record, received_at) VALUES ('claude', ?, ?, ?, 'implementing', 0, 1, 0, 0, 0, ?, 0)`,
-		)
-			.bind(name, EXAMPLE, ALICE, name === "small" ? "{}" : record)
-			.run();
-	const rows = await viewRows();
+	const alice = await issue(ALICE, "host", NOW);
+	await send(alice, { records: ["large-0", "large-1", "small"].map((id) => session(id)), breakages: [] });
 	await sweep();
-	// The two large rows exceed one seed's bytes together, and the small one joins the second; whose each session is
-	// fits one.
-	expect((await logged("posts")).map((entry) => (entry.body as unknown[]).length)).toEqual([3, 1, 2]);
-	await env.DB.batch(VIEWS.map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
-	await env.DB.prepare("DELETE FROM raw_cursors").run();
+	await viewsOf(EXAMPLE).prepare("UPDATE session_records SET record = ? WHERE session <> 'small'").bind(record).run();
+	await intoSeeds(EXAMPLE);
+	await dropViews(EXAMPLE);
 	await env.DB.prepare("UPDATE people SET admin = 1").run();
-	expect((await rebuild(await issue(ALICE, "host", NOW))).lines).toContain("posts 1");
-	expect(await viewRows()).toEqual(rows);
-	expect(await sql("SELECT session, length(record) AS n FROM session_records ORDER BY session")).toEqual([
+	expect((await rebuild(alice)).status).toBe(200);
+	expect(
+		await sql("SELECT session, length(record) AS n FROM session_records WHERE session LIKE 'large-%' ORDER BY session"),
+	).toEqual([
 		{ session: "large-0", n: record.length },
 		{ session: "large-1", n: record.length },
-		{ session: "small", n: 2 },
 	]);
 });
 
@@ -2320,55 +2617,29 @@ test("withdrawing transcript permission deletes every transcript its person sent
 	expect(await sql("SELECT session FROM session_records")).toEqual([{ session: "s1" }]);
 });
 
-test("rows from before the raw store are copied into it by the first sweep, with nothing read or sent", async () => {
-	await env.DB.batch([
-		env.DB.prepare(
-			`INSERT INTO closed_pulls (repository_id, number, title, url, base, head_ref, head_sha, created_at, closed_at,
-				reviews, queued_ms, reverts, reverted_commits) VALUES (?, 1, 'Old', 'u', 'main', 'b', 'aaaa', 1, 2, '[]', 1500, '[]', '[]')`,
-		).bind(EXAMPLE),
-		env.DB.prepare(
-			`INSERT INTO session_models (harness, session, model, effort, input, cache_write, cache_read, output, cost, complete)
-			VALUES ('claude', 'old', 'm', NULL, 1, 2, 3, 4, 2.5, 1), ('claude', 'old', 'm', NULL, 1, 2, 3, 4, 2.5, 1)`,
-		),
-	]);
-	const rows = await viewRows();
+test("once D1 drops a record view, a log begun since seeds none of it, and one begun before without its seed is refused", async () => {
 	await sweep();
-	expect((await logged(`repository/${EXAMPLE}`)).map((entry) => [entry.kind, entry.context])).toEqual([
-		["rows", { table: "closed_pulls" }],
-	]);
-	expect((await logged("posts")).map((entry) => [entry.kind, entry.context])).toEqual([
-		["rows", { table: "session_models" }],
-	]);
-	// A seeding cut short before it finished is done again, and writes no seed a second time.
-	const seeds = await stored("log/");
-	await env.DB.prepare("DELETE FROM raw_cursors").run();
-	await runInDurableObject(env.LOG.get(env.LOG.idFromName("posts")), (_, state) => state.storage.deleteAll());
-	const versions = async () => (await env.RAW.list({ prefix: "log/" })).objects.map((o) => [o.key, o.version]);
-	const written = await versions();
-	await sweep();
-	expect(await versions()).toEqual(written);
-	expect(await stored("log/")).toEqual(seeds);
-	// D1 notes again the late tables that joined the posts log, and how far the index of it holds once the sweep replayed
-	// it. A repository's object keeps its own cursor, and notes the late tables of its views.
-	expect(await sql("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
-		["joined/posts", "named/posts", "posts"].map((stream) => ({ stream })),
-	);
-	expect(await indexed("SELECT stream FROM raw_cursors ORDER BY stream")).toEqual(
-		[`joined/repository/${EXAMPLE}`, "posts", `repository/${EXAMPLE}`].map((stream) => ({ stream })),
-	);
-	expect(await viewRows()).toEqual(rows);
-
-	// A seed keeps the columns of its day: one its table has since dropped is left out when it is derived again.
-	const [seed] = [...seeds].filter(([key]) => key.includes("closed_pulls")) as [[string, string]];
-	const old = JSON.parse(seed[1]) as { body: Record<string, unknown>[] };
-	await env.RAW.put(seed[0], JSON.stringify({ ...old, body: old.body.map((row) => ({ ...row, dropped: 1 })) }));
-
-	// As when D1 is lost: the rebuild finds them in the raw store alone.
-	await env.DB.batch(VIEWS.map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
-	await env.DB.prepare("DELETE FROM raw_cursors").run();
-	await env.DB.prepare("UPDATE people SET admin = 1").run();
-	expect((await rebuild(await issue(ALICE, "host", NOW))).lines.at(-1)).toBe("rebuilt 1");
-	expect(await viewRows()).toEqual(rows);
+	const repository = stream(EXAMPLE, index());
+	const head = env.LOG.get(env.LOG.idFromName(repository.name));
+	await env.DB.prepare("ALTER TABLE quest_days RENAME TO quest_days_kept").run();
+	try {
+		// As a log seeded before the table joined its stream.
+		await runInDurableObject(head, async (_, state) => {
+			const tables = (await state.storage.get<string[]>("tables")) ?? [];
+			await state.storage.put(
+				"tables",
+				tables.filter((name) => name !== "quest_days"),
+			);
+		});
+		await expect(raw.seed(env, repository)).rejects.toThrow(/lacks the seed of quest_days, which D1 dropped/);
+		// As a log begun after the drop.
+		await runInDurableObject(head, (_, state) => state.storage.deleteAll());
+		await raw.seed(env, repository);
+		expect(await head.tables([])).toContain("quest_days");
+		expect((await logged(repository.name)).map((entry) => entry.context)).toEqual([]);
+	} finally {
+		await env.DB.prepare("ALTER TABLE quest_days_kept RENAME TO quest_days").run();
+	}
 });
 
 test("a resent session that moves repository leaves the one it left by that one's next replay, which tells its readers", async () => {
@@ -2405,45 +2676,195 @@ test("a resent session that moves repository leaves the one it left by that one'
 	]);
 });
 
-test("a repository's object rebuilding its views of the posts log reads from the first post naming it, as far as the index holds", async () => {
-	const token = await issue(ALICE, "host", NOW);
+/** Appends an accepted upload whose derivation is still owed to the sweep. */
+function owedPost(record: SessionRecord, repository: number): Promise<string> {
+	return raw.append(env, records.POSTS, {
+		kind: "records",
+		at: NOW,
+		context: { sender: ALICE, host: "host", repositories: { [record.repository]: repository } },
+		body: JSON.stringify({ records: [record], breakages: [] }),
+	});
+}
+
+test("the Worker sweep fetches each post only for D1, its index, and the repositories it affects", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	// The first sweep indexes the existing upload. The next reads three new ones.
+	await sweep();
 	const other = (id: string) => session(id, { repository: "moq-dev/other" });
-	for (const record of [other("o1"), other("o2"), session("e1"), other("o3")])
-		expect((await send(token, { records: [record], breakages: [] })).status).toBe(200);
-	const keys = [...(await stored("log/posts/")).keys()].filter((key) => !key.startsWith("log/posts/0000000000000000"));
-	expect(keys).toHaveLength(4);
-	const rebuilt = async (id: number) => (await raw.rebuild(env, records.posted(id, viewsOf(id)))).entries;
-	// Nothing indexes the log until the sweep first replays it.
-	expect(await rebuilt(EXAMPLE)).toBe(4);
+	const exampleKey = await owedPost(session("example"), EXAMPLE);
+	const moveKey = await owedPost(other("moving"), OTHER);
+	const otherKey = await owedPost(other("other"), OTHER);
 
+	const read = vi.spyOn(env.RAW, "get");
 	await sweep();
-	expect(await sql("SELECT repository_id, key FROM posts_named ORDER BY repository_id")).toEqual([
-		{ repository_id: EXAMPLE, key: keys[2] },
-		{ repository_id: OTHER, key: keys[0] },
+	const counts = [exampleKey, otherKey, moveKey].map((key) => read.mock.calls.filter(([got]) => got === key).length);
+	read.mockRestore();
+	expect(counts).toEqual([3, 3, 4]);
+	expect(await sql("SELECT session FROM session_records ORDER BY session")).toEqual([{ session: "example" }]);
+	expect((await viewsOf(OTHER).prepare("SELECT session FROM session_records ORDER BY session").all()).results).toEqual([
+		{ session: "moving" },
+		{ session: "other" },
 	]);
-	// The upload naming this repository and those after it, which may move a session away; for one never named, those
-	// past where the index holds.
-	expect((await send(token, { records: [other("o4")], breakages: [] })).status).toBe(200);
-	expect(await rebuilt(EXAMPLE)).toBe(3);
-	expect(await rebuilt(OTHER)).toBe(5);
-	expect(await rebuilt(102)).toBe(1);
-	await sweep();
-	expect(await rebuilt(102)).toBe(0);
+	for (const id of [EXAMPLE, OTHER])
+		expect(await viewsOf(id).prepare("SELECT key FROM raw_cursors WHERE stream = 'posts'").first()).toEqual({
+			key: otherKey,
+		});
+});
 
-	// An entry the index skipped may have named it, so it reads from there.
-	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('named/posts', ?, 'lost')")
-		.bind(keys[1])
+test("a stalled post index does not hold back an owed session move", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	await sweep();
+	await owedPost(session("moving", { repository: "moq-dev/other" }), OTHER);
+
+	const restore = await failing("posts_by_repository", env.DB);
+	try {
+		await expect(sweep()).rejects.toThrow("d1_is_down");
+	} finally {
+		await restore();
+	}
+	expect(await sql("SELECT session FROM session_records")).toEqual([]);
+	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
+});
+
+test("a newly tracked repository's alarm tasks leave initialization to the index backfill", async () => {
+	const id = 102;
+	await github.createRepo(id, "moq-dev", "new", TREE);
+	github.installations.get(INSTALLATION)?.repositories.add(id);
+	const old = await owedPost(session("elsewhere"), EXAMPLE);
+	await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES ('indexed/posts', 'log/posts/')").run();
+	await object(id).track({
+		id,
+		installationId: INSTALLATION,
+		owner: "moq-dev",
+		name: "new",
+		defaultBranch: "main",
+		private: false,
+	});
+	// Every task, not only the index's, keeps its time for after the backfill.
+	const tasks = () =>
+		runInDurableObject(object(id), async (_, state) => [...(await state.storage.list({ prefix: "due:" })).keys()]);
+	await runInDurableObject(object(id), (_, state) => state.storage.put("due:ran", Date.now()));
+	const read = vi.spyOn(env.RAW, "get");
+	await alarm(id);
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
+	const derived = () => runInDurableObject(object(id), (_, state) => state.storage.get<string>("raw:derived"));
+	expect(await derived()).toBeUndefined();
+	expect(await tasks()).toEqual(expect.arrayContaining(["due:index", "due:ran"]));
+	await records.indexPosts(env);
+	read.mockClear();
+	await alarm(id);
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(old);
+	expect(await derived()).toBe(DERIVATION);
+	expect(await tasks()).not.toContain("due:ran");
+	await records.replayPosts(env);
+	await object(EXAMPLE).replayPosts();
+});
+
+test("a sweep requested during the index backfill derives a newly tracked repository's views", async () => {
+	const id = 102;
+	await github.createRepo(id, "moq-dev", "new", TREE);
+	github.installations.get(INSTALLATION)?.repositories.add(id);
+	await env.DB.prepare("INSERT INTO raw_cursors (stream, key) VALUES ('indexed/posts', 'log/posts/')").run();
+	await object(id).track({
+		id,
+		installationId: INSTALLATION,
+		owner: "moq-dev",
+		name: "new",
+		defaultBranch: "main",
+		private: false,
+	});
+	await object(id).sweep(Date.now());
+	await drain(id);
+	expect(await runInDurableObject(object(id), (_, state) => state.storage.get<string>("raw:derived"))).toBe(DERIVATION);
+	await records.indexPosts(env);
+});
+
+test.each([
+	["the upload body cannot be parsed", { body: "{" }],
+	["the repository rejects the upload timestamp", { at: null }],
+])("an admin rebuild removes a session when %s", async (_reason, invalid) => {
+	await env.DB.prepare("UPDATE people SET admin = 1 WHERE github_id = ?").bind(ALICE).run();
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("moving")], breakages: [] })).status).toBe(200);
+	const moved = session("moving", { repository: "moq-dev/other" });
+	const lost = await raw.append(env, records.POSTS, {
+		kind: "records",
+		at: NOW,
+		context: { sender: ALICE, host: "host", repositories: { "moq-dev/example": EXAMPLE, "moq-dev/other": OTHER } },
+		body: JSON.stringify({ records: [moved, session("alongside")], breakages: [] }),
+	});
+	const resent = await owedPost(moved, OTHER);
+	await sweep();
+	// Every repository that held the session reads the resend, whichever moves it derived.
+	expect(await sql("SELECT key FROM posts_by_repository WHERE repository_id = ? AND key = ?", EXAMPLE, resent)).toEqual(
+		[{ key: resent }],
+	);
+
+	// An older copy stops deriving and the admin means to lose it. The resend now removes the original copy.
+	const text = await (await env.RAW.get(lost))?.text();
+	if (text === undefined) throw new Error("the move was not logged");
+	await env.RAW.put(lost, JSON.stringify({ ...JSON.parse(text), ...invalid }));
+	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('posts', ?, 'retired')").bind(lost).run();
+	expect((await rebuild(alice)).lines.at(-1)).toMatch(/^rebuilt /);
+	expect(await sql("SELECT session FROM session_records")).toEqual([]);
+	expect(await viewsOf(OTHER).prepare("SELECT session FROM session_records").first()).toEqual({ session: "moving" });
+	// The meant loss leaves the index whole: a later post another repository sends reaches this one only if it names it.
+	const elsewhere = await owedPost(session("elsewhere", { repository: "moq-dev/other" }), OTHER);
+	const later = await owedPost(session("later"), EXAMPLE);
+	await records.indexPosts(env);
+	const read = vi.spyOn(env.RAW, "get");
+	await object(EXAMPLE).replayPosts();
+	expect(read.mock.calls.map(([key]) => key)).not.toContain(elsewhere);
+	expect(read.mock.calls.map(([key]) => key)).toContain(later);
+	expect(await sql("SELECT session FROM session_records")).toEqual([{ session: "later" }]);
+	await env.RAW.put(lost, text);
+	behindTheLog();
+});
+
+test("indexed rebuild matches full replay, including a move from a seeded session and an unfinished index", async () => {
+	const alice = await issue(ALICE, "host", NOW);
+	expect((await send(alice, { records: [session("seeded")], breakages: [] })).status).toBe(200);
+	await intoSeeds(EXAMPLE);
+
+	const other = (id: string) => session(id, { repository: "moq-dev/other" });
+	const named = await owedPost(session("example"), EXAMPLE);
+	const move = await owedPost(other("seeded"), OTHER);
+	const skipped = await owedPost(other("other"), OTHER);
+	await records.indexPosts(env);
+	const tail = await owedPost(session("tail"), EXAMPLE);
+	expect(await sql("SELECT key FROM posts_by_repository WHERE repository_id = ? ORDER BY key", EXAMPLE)).toEqual([
+		{ key: named },
+		{ key: move },
+	]);
+
+	const stream = records.posted(EXAMPLE, viewsOf(EXAMPLE));
+	const rows = () => sql("SELECT session FROM session_records ORDER BY session");
+	const replay = async (posted: raw.Stream) => {
+		const read = vi.spyOn(env.RAW, "get");
+		await raw.rebuild(env, posted);
+		const keys = read.mock.calls.map(([key]) => key).filter((key) => [named, move, skipped, tail].includes(key));
+		read.mockRestore();
+		return keys;
+	};
+	// Bring the live views through the tail first so the measurements count only the rebuild's shadow replay.
+	await raw.replay(env, stream);
+	expect(await replay(stream)).toEqual([named, move, tail]);
+	const sparse = await rows();
+	const full = { ...stream };
+	delete full.index;
+	expect(await replay(full)).toEqual([named, move, skipped, tail]);
+	expect(await rows()).toEqual(sparse);
+	expect(sparse).toEqual([{ session: "example" }, { session: "tail" }]);
+
+	// A skipped move might make every later departure unknown, so the suffix is read from R2.
+	await env.DB.prepare("INSERT INTO raw_skipped (stream, key, error) VALUES ('indexed/posts', ?, 'lost')")
+		.bind(move)
 		.run();
-	expect(await rebuilt(EXAMPLE)).toBe(4);
-	await env.DB.prepare("DELETE FROM raw_skipped WHERE stream = 'named/posts'").run();
-	// Its views lost, the next sweep reads the whole log again.
-	await env.DB.batch([
-		env.DB.prepare("DELETE FROM raw_cursors WHERE stream = 'named/posts'"),
-		env.DB.prepare("DELETE FROM posts_named"),
-	]);
-	expect(await rebuilt(EXAMPLE)).toBe(5);
-	await sweep();
-	expect(await rebuilt(EXAMPLE)).toBe(3);
+	expect(await replay(stream)).toEqual([named, move, skipped, tail]);
+	expect(await rows()).toEqual(sparse);
+	await records.replayPosts(env);
 });
 
 /** A Pullfrog run's log as Actions serves it: the seat it resolved, and the table that closes it. */

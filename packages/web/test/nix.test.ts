@@ -7,9 +7,10 @@ import {
 	waitOnExecutionContext,
 } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { base64url, fromBase64, sha256 } from "../src/crypto";
+import { base64url, fromBase64, seal, sha256 } from "../src/crypto";
 import worker from "../src/index";
 import { narChecksum, parseNarInfo } from "../src/narinfo";
+import { refMatches } from "../src/nix";
 import { AUDIENCE, ISSUER } from "../src/oidc";
 
 // The Nix cache against a fake B2 that checks which key signed each request, and a fake GitHub OIDC issuer.
@@ -49,6 +50,12 @@ let requests: string[];
 let edge: Map<string, { body: string; headers: [string, string][] }>;
 /** The alert webhook's posts, as the Nix cache's pager sends them. */
 let pages: string[];
+/** moq-dev/open's rulesets, as GitHub answers a single one's read. */
+let rulesets: { id: number; target: string; enforcement: string; conditions: unknown; rules: { type: string }[] }[];
+/** The status GitHub answers a ruleset read with, when not 200. */
+let rulesetsDown: number | null;
+/** Every GitHub API path the Worker read. */
+let githubReads: string[];
 /** Objects, by `bucket/key`, whose next whole read breaks after this many bytes; `meanwhile` runs once it is answered. */
 let breaks: Map<string, { after: number; meanwhile?: () => void }>;
 
@@ -84,7 +91,11 @@ async function fakeB2(request: Request): Promise<Response> {
 		return new Response(null, { status: 200 });
 	}
 	const object = buckets.get(bucket)?.get(key);
-	if (object === undefined) return new Response(null, { status: 404 });
+	if (object === undefined) {
+		// As B2 answers a read key's HEAD of a missing NAR, though a GET of it, or a HEAD of a missing narinfo, is a 404.
+		const denied = request.method === "HEAD" && access === keys.read && key.startsWith("nar/");
+		return new Response(null, { status: denied ? 403 : 404 });
+	}
 	const bytes = new TextEncoder().encode(object.body);
 	const checksum = base64(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 	const headers = {
@@ -114,6 +125,22 @@ async function fakeB2(request: Request): Promise<Response> {
 		},
 	});
 	return new Response(body, { headers });
+}
+
+/** GitHub's ruleset reads for moq-dev/open, as its installation's token makes them. */
+function fakeRulesets(request: Request): Response {
+	const url = new URL(request.url);
+	githubReads.push(`${url.pathname}${url.search}`);
+	if (request.headers.get("Authorization") !== "Bearer inst-40") return new Response(null, { status: 401 });
+	if (rulesetsDown !== null) return new Response("{}", { status: rulesetsDown });
+	if (url.pathname === "/repos/moq-dev/open/rulesets") {
+		expect(url.searchParams.get("targets")).toBe("tag");
+		expect(url.searchParams.get("includes_parents")).toBe("true");
+		return Response.json(rulesets.map(({ id, target, enforcement }) => ({ id, target, enforcement })));
+	}
+	const id = /^\/repos\/moq-dev\/open\/rulesets\/(\d+)$/.exec(url.pathname)?.[1];
+	const ruleset = rulesets.find((r) => String(r.id) === id);
+	return ruleset === undefined ? new Response(null, { status: 404 }) : Response.json(ruleset);
 }
 
 const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
@@ -190,8 +217,8 @@ beforeAll(async () => {
 	)) as CryptoKeyPair;
 	await env.DB.batch([
 		env.DB.prepare(
-			`INSERT INTO installations (id, account, account_id, updated_at) VALUES (40, 'moq-dev', ${MOQ_DEV}, 0)`,
-		),
+			"INSERT INTO installations (id, account, account_id, updated_at, token, token_expires_at) VALUES (40, 'moq-dev', ?1, 0, ?2, ?3)",
+		).bind(MOQ_DEV, await seal(env, "installation:40:token", "inst-40"), NOW + 365 * DAY),
 		env.DB.prepare(
 			`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private) VALUES
 			(${PUBLIC_REPO}, 40, 'moq-dev', 'open', 'main', 0), (${PRIVATE_REPO}, 40, 'moq-dev', 'closed', 'main', 1)`,
@@ -223,6 +250,9 @@ beforeEach(() => {
 	edge = new Map();
 	breaks = new Map();
 	pages = [];
+	rulesets = [];
+	rulesetsDown = null;
+	githubReads = [];
 	// The Cache API is off in tests, so one that holds what it is given stands in for the data center's.
 	vi.spyOn(caches, "default", "get").mockReturnValue({
 		match: async (key: Request) => {
@@ -240,6 +270,7 @@ beforeEach(() => {
 			return Response.json({ keys: [{ ...jwk, kid: KID, alg: "RS256", use: "sig" }] });
 		}
 		if (request.url.startsWith(`${B2}/`)) return fakeB2(request);
+		if (request.url.startsWith("https://api.github.com/")) return fakeRulesets(request);
 		if (request.url === env.ALERT_WEBHOOK) {
 			pages.push((await request.json<{ content: string }>()).content);
 			return new Response(null, { status: 204 });
@@ -298,6 +329,17 @@ describe("reads", () => {
 			`GET nix-public-release/${"b".repeat(32)}.narinfo`,
 			`GET nix-public-ci/${"b".repeat(32)}.narinfo`,
 		]);
+	});
+
+	test("a HEAD of a NAR only nix-public-ci holds finds it past the release's miss", async () => {
+		// A miss in both buckets is a 404, not a 403 read as a deploy error.
+		expect((await read(`/${NAR_KEY}`, { method: "HEAD" })).status).toBe(404);
+		put("nix-public-ci", NAR_KEY, NAR_BODY);
+		const nar = await read(`/${NAR_KEY}`, { method: "HEAD" });
+		expect(nar.status).toBe(200);
+		expect(nar.body).toBeNull();
+		expect(nar.headers.get("Content-Length")).toBe(String(NAR_BODY.length));
+		expect(requests.filter((r) => r.startsWith("HEAD "))).toEqual([]);
 	});
 
 	test("anything but a narinfo or a NAR is never asked of B2", async () => {
@@ -608,6 +650,54 @@ describe("pushes", () => {
 		expect(requests).toEqual([]);
 	});
 
+	test("a push asks which paths to upload: each bucket its readers ask, but a release only its own", async () => {
+		const ask = async (cache: string, claims?: Record<string, unknown>) => {
+			const res = await push("missing", { cache, hashes: [HASH_A, HASH_B, HASH_A] }, claims);
+			expect(res.status).toBe(200);
+			return ((await res.json()) as { missing: string[] }).missing;
+		};
+		const closed = {
+			repository: "moq-dev/closed",
+			repository_id: String(PRIVATE_REPO),
+			repository_visibility: "private",
+		};
+		expect(await ask("public-ci")).toEqual([HASH_A, HASH_B]);
+		put("nix-public-ci", `${HASH_A}.narinfo`, narinfo());
+		put("nix-public-release", `${HASH_B}.narinfo`, "released");
+		// nix-public-ci's lifecycle may hide a NAR before the narinfo naming it, which is then pushed anew.
+		expect(await ask("public-ci")).toEqual([HASH_A]);
+		put("nix-public-ci", NAR_KEY, NAR_BODY);
+		expect(await ask("public-ci")).toEqual([]);
+		// A tag build of a path main already pushed still uploads it, so the release keeps it once CI's copy expires.
+		expect(await ask("public-release", { ref: "refs/tags/v1" })).toEqual([HASH_A]);
+		expect(await ask("private", closed)).toEqual([]);
+		// Even when a release holds it too, since a CI push refreshes both of nix-public-ci's copies; a private push
+		// reads the release first.
+		put("nix-public-release", `${HASH_A}.narinfo`, narinfo());
+		buckets.get("nix-public-ci")?.delete(NAR_KEY);
+		expect(await ask("public-ci")).toEqual([HASH_A]);
+		expect(await ask("private", closed)).toEqual([]);
+		buckets.delete("nix-public-ci");
+		buckets.delete("nix-public-release");
+		expect(await ask("private", closed)).toEqual([HASH_A, HASH_B]);
+		put("nix-private", `${HASH_A}.narinfo`, narinfo());
+		expect(await ask("private", closed)).toEqual([HASH_B]);
+		// Only GETs, signed by each bucket's read key.
+		expect(requests.every((r) => r.startsWith("GET "))).toBe(true);
+	});
+
+	test("a missing query names a cache the job may write and a bounded list of store path hashes", async () => {
+		expect((await push("missing", { cache: "private", hashes: [HASH_A] })).status).toBe(403);
+		expect((await push("missing", { cache: "public-ci", hashes: [PATH_A] })).status).toBe(400);
+		expect((await push("missing", { hashes: [HASH_A] })).status).toBe(400);
+		expect((await push("missing", { cache: "public-ci", hashes: Array(1001).fill(HASH_A) })).status).toBe(413);
+		expect(
+			(await push("missing", { cache: "public-ci", hashes: [HASH_A] }, { event_name: "pull_request" })).status,
+		).toBe(403);
+		down.add("nix-public-release");
+		expect((await push("missing", { cache: "public-ci", hashes: [HASH_A] })).status).toBe(500);
+	});
+
 	test("a release keeps its own build of a path nix-public-ci serves with other contents", async () => {
 		const other = narinfo().replace(/NarHash: .*/, `NarHash: sha256:1${"4".repeat(51)}`);
 		put("nix-public-ci", `${HASH_A}.narinfo`, other);
@@ -711,6 +801,147 @@ describe("pushes", () => {
 		["a token not valid yet", { nbf: NOW / 1000 + 120 }, 401],
 	])("%s is refused", async (_, claims, status) => {
 		expect((await push("upload", { cache: "public-ci", nars: [NAR_KEY] }, claims)).status).toBe(status);
+	});
+
+	describe("a tag outside v*", () => {
+		// Each test's own tag, since the Worker keeps a tag's verdict for a minute and the clock stands still.
+		let release = 0;
+		let claims: Record<string, unknown>;
+		beforeEach(() => {
+			claims = { ref: `refs/tags/moq-relay-v1.2.${release++}`, event_name: "push" };
+		});
+		const tagRuleset = (id: number, include: string[], types: string[], extra: Record<string, unknown> = {}) => ({
+			id,
+			target: "tag",
+			enforcement: "active",
+			conditions: { ref_name: { include, exclude: [] } },
+			rules: types.map((type) => ({ type })),
+			bypass_actors: [],
+			...extra,
+		});
+		const guarding = (bypass_actors: unknown = []) =>
+			tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"], { bypass_actors });
+		const upload = () => push("upload", { cache: "public-release", nars: [NAR_KEY] }, claims);
+
+		test("pushes once an active ruleset restricts creating and updating it", async () => {
+			rulesets = [tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update", "deletion"])];
+			expect((await upload()).status).toBe(200);
+			expect(githubReads).toEqual([
+				"/repos/moq-dev/open/rulesets?targets=tag&includes_parents=true&per_page=100",
+				"/repos/moq-dev/open/rulesets/1",
+			]);
+		});
+
+		test("reads the rulesets again for each request of a guarded tag, but keeps refusing an unguarded one", async () => {
+			rulesets = [guarding()];
+			expect((await upload()).status).toBe(200);
+			expect((await upload()).status).toBe(200);
+			expect(githubReads).toHaveLength(4);
+			// Loosened to let the Write role bypass it: the next request is refused.
+			rulesets = [guarding([{ actor_id: 4, actor_type: "RepositoryRole" }])];
+			expect((await upload()).status).toBe(403);
+			expect((await upload()).status).toBe(403);
+			expect(githubReads).toHaveLength(6);
+		});
+
+		test("pushes when everyone the ruleset lets bypass it is an owner, an admin or maintainer, or an App", async () => {
+			// moq-dev/moq's "release tags": the Maintain role and the quest land App.
+			rulesets = [
+				guarding([
+					{ actor_id: 2, actor_type: "RepositoryRole", bypass_mode: "always" },
+					{ actor_id: 1039466, actor_type: "Integration", bypass_mode: "always" },
+					{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" },
+					{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" },
+				]),
+			];
+			expect((await upload()).status).toBe(200);
+		});
+
+		test("pushes when two rulesets restrict creating and updating it between them", async () => {
+			rulesets = [tagRuleset(1, ["~ALL"], ["creation"]), tagRuleset(2, ["refs/tags/moq-*"], ["update"])];
+			expect((await upload()).status).toBe(200);
+		});
+
+		test.each([
+			["only deletion is restricted", [tagRuleset(1, ["refs/tags/moq-relay-v*"], ["deletion"])]],
+			["only creation is restricted", [tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "deletion"])]],
+			["only update is restricted", [tagRuleset(1, ["refs/tags/moq-relay-v*"], ["update", "deletion"])]],
+			["no ruleset names it", [tagRuleset(1, ["refs/tags/moq-cli-v*"], ["creation", "update"])]],
+			[
+				"the ruleset excludes it",
+				[
+					tagRuleset(1, ["~ALL"], ["creation", "update"], {
+						conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/tags/moq-relay-*"] } },
+					}),
+				],
+			],
+			[
+				"the ruleset only evaluates",
+				[tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"], { enforcement: "evaluate" })],
+			],
+			["the Write role may bypass it", [guarding([{ actor_id: 4, actor_type: "RepositoryRole" }])]],
+			["GitHub Actions may bypass it", [guarding([{ actor_id: 15368, actor_type: "Integration" }])]],
+			["a deploy key may bypass it", [guarding([{ actor_id: null, actor_type: "DeployKey" }])]],
+			["a team may bypass it", [guarding([{ actor_id: 7, actor_type: "Team" }])]],
+			[
+				"GitHub leaves out who may bypass it",
+				[tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"], { bypass_actors: undefined })],
+			],
+			["the ruleset is a branch one", [tagRuleset(1, ["~ALL"], ["creation", "update"], { target: "branch" })]],
+			[
+				"the ruleset's pattern is one this does not read",
+				[tagRuleset(1, ["refs/tags/moq-relay-v[0-9]*"], ["creation", "update"])],
+			],
+		])("is refused when %s", async (_, given) => {
+			rulesets = given;
+			const res = await upload();
+			expect(res.status).toBe(403);
+			expect(await res.json()).toMatchObject({
+				error: expect.stringContaining("restricts both creating and updating"),
+			});
+			expect(requests).toEqual([]);
+		});
+
+		test("fails loudly when GitHub can't say which rulesets guard it", async () => {
+			rulesets = [tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"])];
+			for (const status of [403, 404, 500]) {
+				rulesetsDown = status;
+				const res = await upload();
+				expect(res.status).toBe(503);
+				expect(await res.json()).toEqual({
+					error: "Kixel Quest could not read moq-dev/open's tag rulesets; push again.",
+				});
+			}
+			expect(requests).toEqual([]);
+		});
+
+		test("is refused without a protection rule, before any ruleset read", async () => {
+			rulesets = [tagRuleset(1, ["refs/tags/moq-relay-v*"], ["creation", "update"])];
+			expect(
+				(await push("upload", { cache: "public-ci", nars: [NAR_KEY] }, { ...claims, ref_protected: "false" })).status,
+			).toBe(403);
+			expect(githubReads).toEqual([]);
+		});
+
+		test("a v* tag and main read no rulesets", async () => {
+			expect((await push("upload", { cache: "public-release", nars: [NAR_KEY] }, { ref: "refs/tags/v1" })).status).toBe(
+				200,
+			);
+			expect((await push("upload", { cache: "public-ci", nars: [NAR_KEY] })).status).toBe(200);
+			expect(githubReads).toEqual([]);
+		});
+	});
+
+	test("GitHub's ref patterns match as fnmatch with `/` kept, and unread syntax says so", () => {
+		expect(refMatches("refs/tags/moq-relay-v*", "refs/tags/moq-relay-v1.2.3")).toBe(true);
+		expect(refMatches("refs/tags/moq-relay-v*", "refs/tags/moq-relay-v1/x")).toBe(false);
+		expect(refMatches("refs/tags/v?", "refs/tags/v1")).toBe(true);
+		expect(refMatches("refs/tags/v?", "refs/tags/v12")).toBe(false);
+		expect(refMatches("refs/tags/c.v*", "refs/tags/cxv1")).toBe(false);
+		expect(refMatches("~ALL", "refs/tags/anything/at/all")).toBe(true);
+		for (const pattern of ["refs/tags/**", "refs/tags/v[0-9]", "refs/tags/{a,b}", "refs/tags/\\*", "~DEFAULT_BRANCH"]) {
+			expect(refMatches(pattern, "refs/tags/v1")).toBeNull();
+		}
 	});
 
 	test("a token GitHub did not sign, or no token, is refused", async () => {

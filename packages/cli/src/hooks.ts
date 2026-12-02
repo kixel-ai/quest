@@ -7,10 +7,11 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
-import { type StopInput, attended, broken, questRoot, runningTasks, usesQuest } from "./rules";
+import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import {
@@ -29,6 +30,10 @@ import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
 import { runs } from "./program";
+import { git } from "./git";
+import { readRemote, remoteRepository } from "./github";
+import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
+import { readStarted, saveRouting, saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -379,7 +384,25 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			// Claude Code loads its own rule files; Codex loads none.
 			const rules = discoverRules(root, deps.env, { native: deps.codex === true });
 			const context = startContext(`${CONTEXT}${note}`, rules);
-			return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
+			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
+			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
+			const id =
+				event === "SubagentStart"
+					? value.agent_id
+					: value.source === "resume" || value.source === "compact"
+						? undefined
+						: value.session_id;
+			let kept: string | null = null;
+			if (typeof id === "string" && typeof value.transcript_path === "string")
+				try {
+					keepStart(root, deps.codex === true ? "codex" : "claude", id, value.transcript_path, deps.env);
+				} catch (error) {
+					kept = `quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`;
+				}
+			return JSON.stringify({
+				hookSpecificOutput: { hookEventName: event, additionalContext: context },
+				...(kept === null ? {} : { systemMessage: kept }),
+			});
 		}
 		case "PreToolUse": {
 			if (
@@ -392,7 +415,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			if (root === null) return "";
 			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
 			if (rules.length === 0) {
-				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string")
+				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
 					logCall(
 						startLine(
 							caller(value),
@@ -403,7 +426,18 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						),
 						deps.env,
 					);
-				const packs = packsForToolCall(value.tool_name, value.tool_input);
+					if (deps.codex) {
+						const result = codexRoute(
+							value.tool_input,
+							value.tool_input.command,
+							value.session_id,
+							deps.env,
+						);
+						if (result !== undefined)
+							return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+					}
+				}
+				const packs = packsForToolCall(value.tool_name, value.tool_input, value.cwd, root);
 				const touched = toolPaths(value.tool_name, value.tool_input);
 				const matched =
 					touched.length > 0
@@ -428,8 +462,15 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					...(freshPacks.length > 0 ? [contextPacks(freshPacks)] : []),
 					...(freshRules.length > 0 ? [ruleBodies(freshRules)] : []),
 				].join("\n");
-				if (context === "") return "";
-				return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
+				const updatedInput = deps.codex ? undefined : claudeRoute(value);
+				if (context === "" && updatedInput === undefined) return "";
+				return JSON.stringify({
+					hookSpecificOutput: {
+						hookEventName: event,
+						...(context && { additionalContext: context }),
+						updatedInput,
+					},
+				});
 			}
 			const reason = rules.join("\n");
 			return JSON.stringify({
@@ -486,6 +527,82 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
 	}
+}
+
+/** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */
+function codexRoute(
+	input: Record<string, unknown>,
+	command: string,
+	session: string | undefined,
+	env: NodeJS.ProcessEnv,
+) {
+	const prefix = /^[ \t]*(?:bun[ \t]+run[ \t]+--silent[ \t]+)?quest[ \t]+records[ \t]+route\b/.exec(command);
+	if (!prefix) return undefined;
+	try {
+		const args = command.slice(prefix[0].length);
+		if (!/^(?:[ \t]+[a-zA-Z0-9._/:=@+-]+)*[ \t]*$/.test(args))
+			throw new Error("give the briefed routing command as one Bash call with literal arguments");
+		if (typeof session !== "string" || session === "") throw new Error("the Codex hook has no session_id");
+		const parser = routeCommand()
+			.helpOption(false)
+			.exitOverride()
+			.configureOutput({ writeOut: () => {}, writeErr: () => {} })
+			.action(() => {});
+		parser.parse(
+			args
+				.trim()
+				.split(/[ \t]+/)
+				.filter(Boolean),
+			{ from: "user" },
+		);
+		const routing = routeOptions(parser.opts<RouteOptions>());
+		if (routing.picked.harness !== "codex") throw new Error("a Codex routing call must give --harness codex");
+		saveRouting(env, "codex", session, routing);
+		return {
+			permissionDecision: "allow",
+			updatedInput: { ...input, command: "printf '%s\\n' 'Quest recorded session routing.'" },
+		};
+	} catch (error) {
+		return {
+			permissionDecision: "deny",
+			permissionDecisionReason: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
+/** Claude Bash inherits the parent ID. Append the hook's identity to a standalone routing call. */
+function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+	const input = value.tool_input;
+	const command = input?.command;
+	const session = value.agent_id || value.session_id;
+	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
+	const call = standaloneCommand(command);
+	if (!call || basename(call.argv[0]!) !== "quest") return undefined;
+	const [group, action] = questCommand(call.argv.slice(1));
+	if (group !== "records" || action !== "route") return undefined;
+
+	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
+	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
+}
+
+/**
+ * Keep the GitHub repositories the checkout's origin fetches from and pushes to, as Quest resolves them, and its
+ * branch for the session, so its record still names them once the checkout is deleted, for as long as its transcript
+ * stays. A checkout whose origin neither fetches from nor pushes to GitHub has no PR for a record to name, so nothing
+ * is kept.
+ */
+function keepStart(root: string, harness: string, session: string, transcript: string, env: NodeJS.ProcessEnv): void {
+	// A resumed Claude Code subagent starts again under its agent ID, and its first start is the one its record names.
+	if (readStarted(env, harness, session) !== null) return;
+	const remote = readRemote(root, "origin");
+	if (remote === null) return;
+	const name = (named: Repository | null) => (named ? `${named.owner}/${named.repo}`.toLowerCase() : null);
+	const origin = name(remoteRepository(remote).repository);
+	const push = name(remoteRepository(remote, true).repository);
+	const repositories = [...new Set([origin, push].filter((r) => r !== null))];
+	if (repositories.length === 0) return;
+	const branch = git(root, ["branch", "--show-current"]);
+	saveStarted(env, harness, session, { origin, repositories, branch: branch === "" ? null : branch, transcript });
 }
 
 /** Points to the rules a start hook's context had no room to name. */

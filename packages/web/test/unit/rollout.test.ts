@@ -105,6 +105,11 @@ test("a target that skews with no live commit deploys at once", async () => {
 	expect(await next(trees, skews)).toEqual({ deploy: "d", wait: [] });
 });
 
+test("redeploying the serving commit waits for an incompatible older version", async () => {
+	const trees = { live: ["a", "b"], current: "b", target: "b", after: [] };
+	expect(await next(trees, skewing("a>b").skews)).toEqual({ deploy: undefined, wait: ["a"] });
+});
+
 test("a target that skews with the version being replaced deploys the commit before first, then waits for it", async () => {
 	// c adds a method d calls; both landed after b.
 	const { skews } = skewing("b>d", "b>e");

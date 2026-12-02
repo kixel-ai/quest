@@ -71,8 +71,9 @@ export async function claimBranches(github: GitHubReader, repository: Repository
 
 /**
  * Which of `branches` someone holds: the earliest open PR from it in either source, else its branch in
- * either. A branch whose tip is a merged PR's head holds nothing: its work landed. A closed, unmerged
- * PR's branch still holds its quest, since that work may be wanted back. A fork's own branches and PRs
+ * either. A branch whose tip is a merged PR's head holds nothing: its work landed. A closed PR the queue
+ * landed counts as merged ({@link landedHeads}); any other closed, unmerged PR's branch still holds its quest,
+ * since that work may be wanted back. A fork's own branches and PRs
  * count, so a claim pushed there is seen before its PR opens. Tips a source leaves out are read here.
  */
 export async function held(github: GitHubReader, sources: ClaimSources, branches: string[]): Promise<Holdings> {
@@ -132,6 +133,78 @@ async function canPush(github: GitHubReader, repository: Repository, login: stri
 	return WRITE.includes(string(object(await response.json()).permission));
 }
 
+/** The head commit, URL, and base branch of each PR from `head`'s `branch` that landed in `repository`, once per head it landed at ({@link landedHeads}). */
+export async function mergedPulls(
+	github: GitHubReader,
+	repository: Repository,
+	head: Repository,
+	branch: string,
+): Promise<{ head: string; url: string; base: string }[]> {
+	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
+	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
+	const heads = await Promise.all(rows.map((row) => landedHeads(github, repository, row)));
+	return rows.flatMap((row, i) =>
+		heads[i]!.map((sha) => ({ head: sha, url: string(row.html_url), base: string(object(row.base).ref) })),
+	);
+}
+
+/** The login Kixel Quest's queue comments as: a `[bot]` login names one GitHub App, so no one else can post as it. */
+export const QUEUE_APP = "kixel-quest[bot]";
+
+/**
+ * The queue's landing comment: its fixed opening, then the hidden line naming the commit that landed and the PR head
+ * the queue tested. The opening keeps a marker line inside another of its comments, such as a drop's quoted check
+ * names, from counting.
+ */
+const LANDED =
+	/^Landed on [^\n]* by Kixel Quest's queue\.\r?\n\r?\n<!-- quest land: landed ([0-9a-f]{40}) ([0-9a-f]{40}) -->$/;
+
+/** The queue's landing comment, which {@link landedHeads} reads, for `commit` landed on `base` from the PR head `tested`. */
+export const landedComment = (base: string, commit: string, tested: string, url: string) =>
+	`Landed on ${base} as [${commit.slice(0, 7)}](${url}) by Kixel Quest's queue.\n\n${landedMarker(commit, tested)}`;
+
+/** The hidden line of the queue's landing comment for `commit`, landed from the PR head `tested`. */
+export const landedMarker = (commit: string, tested: string) => `<!-- quest land: landed ${commit} ${tested} -->`;
+
+/**
+ * The heads at which the PR `row`, as REST returns it, landed in `repository`, none when it did not: its head when
+ * GitHub marked it merged, or, when it is closed and Kixel Quest's queue, which closes a PR whose head it cannot move,
+ * commented that it landed it, both the head the queue tested and the commit that landed, provided the PR's head is
+ * still one of them and that commit is on its base. A PR pushed to after the queue's comment holds work that did not
+ * land, and a comment someone edited since is not the queue's word.
+ */
+export async function landedHeads(github: GitHubReader, repository: Repository, row: ObjectValue): Promise<string[]> {
+	if (typeof row.merged_at === "string") return [string(object(row.head).sha)];
+	if (row.state !== "closed") return [];
+	const comments = await github.all(`${repositoryPath(repository)}/issues/${row.number}/comments?per_page=100`);
+	for (const comment of comments) {
+		if (comment.user == null || object(comment.user).login !== QUEUE_APP) continue;
+		if (comment.updated_at !== comment.created_at) continue;
+		const marker = LANDED.exec(String(comment.body ?? ""));
+		if (marker === null) continue;
+		const [, commit, tested] = marker as unknown as [string, string, string];
+		const head = string(object(row.head).sha);
+		if (head !== commit && head !== tested) continue;
+		if (await reaches(github, repository, commit, string(object(row.base).ref))) return [tested, commit];
+	}
+	return [];
+}
+
+/** Whether commit `head` is `tip` or descends from it, as `repository` compares them; false when it does not hold `tip`. */
+export async function reaches(
+	github: GitHubReader,
+	repository: Repository,
+	tip: string,
+	head: string,
+): Promise<boolean> {
+	const response = await github.request(`${repositoryPath(repository)}/compare/${tip}...${head}?per_page=1`, {
+		allow: [404, 422],
+	});
+	if (!response.ok) return false;
+	const status = string(object(await response.json()).status);
+	return status === "ahead" || status === "identical";
+}
+
 /** The URL of the PR from `head`'s `branch` that merged into `repository` with `tip` as its head, or `null`. */
 export async function mergedPull(
 	github: GitHubReader,
@@ -140,15 +213,10 @@ export async function mergedPull(
 	branch: string,
 	tip: string,
 ): Promise<string | null> {
-	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
-	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
+	const pulls = await mergedPulls(github, repository, head, branch);
 	const pull = landed(
 		tip,
-		rows.map((row) => ({
-			head: string(object(row.head).sha),
-			merged: typeof row.merged_at === "string",
-			url: string(row.html_url),
-		})),
+		pulls.map(({ head, url }) => ({ head, merged: true, url })),
 	);
 	return pull?.url ?? null;
 }

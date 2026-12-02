@@ -1,7 +1,8 @@
 import * as fanout from "./fanout";
-import { credentials } from "./installation";
+import { credentials, forget } from "./installation";
 import { notify } from "./live";
 import * as repos from "./repos";
+import type { Read } from "./runs";
 
 /** Whether `signature`, GitHub's `X-Hub-Signature-256`, is the HMAC of `body` under the App's webhook secret. */
 async function signed(secret: string, signature: string | undefined, body: ArrayBuffer): Promise<boolean> {
@@ -33,6 +34,7 @@ const REPOSITORY_EVENTS = [
 	"check_suite",
 	"status",
 	"workflow_job",
+	"workflow_run",
 ];
 
 /** A signed delivery that does not have the shape its event promises. */
@@ -64,6 +66,21 @@ function text(payload: unknown, path: string): string {
 	const value = at(payload, path);
 	if (typeof value !== "string") throw new Malformed(`bad ${path}`);
 	return value;
+}
+
+function optionalText(payload: unknown, path: string): string | null | undefined {
+	const value = at(payload, path);
+	if (value != null && typeof value !== "string") throw new Malformed(`bad ${path}`);
+	return value;
+}
+
+/** Whether a `workflow_run` delivery is a scheduled run's completion, the only one read. */
+const scheduledCompletion = (payload: unknown) =>
+	text(payload, "action") === "completed" && text(payload, "workflow_run.event") === "schedule";
+
+/** A scoped read, with a commit-wide fallback that an older repository object can process. */
+function runChange(sha: string, read: Read) {
+	return { heads: [sha], runs: [read] };
 }
 
 /**
@@ -121,6 +138,8 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 		// Who installed it is a fact of the `created` delivery alone, which no later read of GitHub's can say.
 		const installer =
 			event === "installation" && text(payload, "action") === "created" ? text(payload, "sender.login") : null;
+		// The repositories it reaches may have changed, which only a new token lists.
+		await forget(env, installation);
 		const indexed = await repos.installation(env, installation).refresh(installation, now, installer);
 		// A repository just added is shown to its account's members, whose open pages read again.
 		if (indexed) await notify(env, null);
@@ -146,6 +165,8 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 		return;
 	}
 	if (!REPOSITORY_EVENTS.includes(event)) return;
+	// Every run sends several of these, and only a scheduled completion is read, so the rest skip the repository lookup.
+	if (event === "workflow_run" && !scheduledCompletion(payload)) return;
 
 	const repositoryId = id(payload, "repository.id");
 	const installation = id(payload, "installation.id");
@@ -157,7 +178,16 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 	)
 		.bind(repositoryId, installation)
 		.first<{ owner: string; name: string; default_branch: string; private: number }>();
-	if (!row) return;
+	if (!row) {
+		// One created in or transferred into an installation on all repositories, which sends no
+		// `installation_repositories`, so only a new token lists it.
+		if (event === "repository") {
+			await forget(env, installation);
+			const indexed = await repos.installation(env, installation).refresh(installation, now);
+			if (indexed) await notify(env, null);
+		}
+		return;
+	}
 	const repository = repos.repository(env, repositoryId);
 	// Its visibility changed, which the installation's object reads from GitHub rather than from the payload.
 	if (typeof visibility === "boolean" && (visibility ? 1 : 0) !== row.private)
@@ -206,11 +236,43 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 			if (at(payload, "issue.pull_request") != null) await repository.changed({ pulls: [id(payload, "issue.number")] });
 			return;
 		case "workflow_job":
-			// A rerun's finished job also reads its commit's runs, as its suite finishing does: the daily pass lists only
-			// runs created in its last few days, so a rerun of an older one would otherwise hang on that one delivery.
-			if (text(payload, "action") === "completed" && id(payload, "workflow_job.run_attempt") > 1)
-				await repository.changed({ heads: [text(payload, "workflow_job.head_sha")] });
+			// A rerun of an old workflow is outside the daily search. Read its own history if its suite is missed.
+			if (text(payload, "action") === "completed" && id(payload, "workflow_job.run_attempt") > 1) {
+				const sha = text(payload, "workflow_job.head_sha");
+				await repository.changed(
+					runChange(sha, {
+						kind: "head",
+						sha,
+						scope: {
+							kind: "workflow",
+							id: id(payload, "workflow_job.run_id"),
+						},
+					}),
+				);
+			}
 			return;
+		case "workflow_run": {
+			// A scheduled completion must be discovered even when another suite at its SHA has already been read.
+			await repository.changed(
+				runChange(text(payload, "workflow_run.head_sha"), {
+					kind: "run",
+					completion: true,
+					id: id(payload, "workflow_run.id"),
+					attempt: id(payload, "workflow_run.run_attempt"),
+					known: {
+						branch: optionalText(payload, "workflow_run.head_branch") ?? "",
+						event: "schedule",
+						workflow: optionalText(payload, "workflow_run.name") ?? "",
+						seen: {
+							status: text(payload, "workflow_run.status"),
+							conclusion: optionalText(payload, "workflow_run.conclusion") ?? null,
+							updated: text(payload, "workflow_run.updated_at"),
+						},
+					},
+				}),
+			);
+			return;
+		}
 		default: {
 			// A check or status names its commit, and a check run omits PRs from forks, so its PRs are found by head.
 			const sha = text(payload, event === "status" ? "sha" : `${event}.head_sha`);
@@ -218,15 +280,28 @@ async function apply(env: Env, event: string, payload: unknown, now: number): Pr
 			const action = text(payload, event === "status" ? "state" : "action");
 			// Only a check or suite that finished, or a status that settled, is worth reading a pull request's status again
 			// for; one starting would cost a read of every pull request at the commit for each job, so it only stops serving
-			// them. A finished suite also says its commit's runs may be read: an Actions run is one suite, so each attempt is
-			// read once it finishes, rather than once per job, and a rerun too old for the daily pass is still read.
+			// them. A finished Actions suite also reads its own run's attempts, including reruns too old for the daily pass.
 			// A `quest review` status decides the review record of a pull request whose record names its commit, which a
 			// carried review leaves older than its head.
 			const reviewed = event === "status" && at(payload, "context") === "quest review";
+			const actionsSuite =
+				event === "check_suite" &&
+				at(payload, "check_suite.app") != null &&
+				at(payload, "check_suite.app.slug") === "github-actions";
 			if (event === "status" ? action !== "pending" : action === "completed")
 				await repository.changed({
 					commit: sha,
-					...(event === "check_suite" ? { heads: [sha] } : {}),
+					...(actionsSuite
+						? runChange(sha, {
+								kind: "head",
+								sha,
+								scope: {
+									kind: "suite",
+									id: id(payload, "check_suite.id"),
+									branch: optionalText(payload, "check_suite.head_branch"),
+								},
+							})
+						: {}),
 					...(reviewed ? { reviewed } : {}),
 				});
 			else await repository.started(sha);

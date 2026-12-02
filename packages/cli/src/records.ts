@@ -1,12 +1,20 @@
 // Each session's record, as `quest usage` prints it and the stop hook sends it: its PRs, role, spend, and waits.
-import { type GatedRun, type Role, type SessionRecord, type SessionWait, branchQuest } from "@kixel-ai/quest-core/core";
+import {
+	type GatedRun,
+	type Role,
+	type Routing,
+	type SessionRecord,
+	type SessionWait,
+	branchQuest,
+} from "@kixel-ai/quest-core/core";
 import { type CallLine, sessionGroup, shellGroups } from "./calls";
+import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
 import type { Pins, Pull, Session } from "./usage";
 import type { LoggedWait } from "./waits";
 
-/** The role the first quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
+/** The role the first role-bearing quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
 const SKILL_ROLES: Record<string, Role> = {
 	"quest-plan": "planning",
 	"quest-recurring": "planning",
@@ -52,6 +60,10 @@ export interface RecordInput {
 	emit?: Set<Session>;
 	/** The window's start, epoch ms: a person's wait that ended before it, like a logged one, is left out. */
 	since: number;
+	/** What `quest` routed a session on this host for, or null; by default, none. */
+	routing?: (harness: string, session: string) => Routing | null;
+	/** Where a session on this host started, or null; by default, nowhere known. */
+	started?: (session: Session) => Started | null;
 }
 
 const id = (harness: string, session: string) => `${harness}\0${session}`;
@@ -75,6 +87,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	}
 	const parentOf = (s: Session) => (s.parent === null ? undefined : byId.get(id(s.harness, s.parent)));
 	const pinOf = (s: Session) => (s.id === null ? undefined : input.pins?.get(id(s.harness, s.id)));
+	// The branch its transcript named last, else the one it started on.
+	const lastBranch = (s: Session) => namedBranch(s) ?? input.started?.(s)?.branch ?? null;
 
 	// Another host's directories cannot be looked up here, so its sessions compare their exact directories.
 	const rootOf = (s: Session) => (s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd);
@@ -128,8 +142,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		if (pinned) return pinned;
 		if (s.id !== null && input.classifiers.has(s.id)) return "classifying";
 		if (s.review || (s.id !== null && input.reviewers.has(s.id))) return "reviewing";
-		const skill = factsOf(s)?.skill;
-		const fromSkill = skill ? SKILL_ROLES[skill] : undefined;
+		const skills = factsOf(s)?.skills ?? [];
+		const fromSkill = skills.map((name) => SKILL_ROLES[name]).find((role): role is Role => role !== undefined);
 		if (fromSkill) return fromSkill;
 		const own = ownOf(s);
 		const parent = parentOf(s);
@@ -140,6 +154,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		}
 		const branch = own?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
+		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
 		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";
 		return s.start < own.created ? "implementing" : "iterating";
 	};
@@ -208,6 +223,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						? []
 						: null,
 			split: null,
+			routing: s.host === null && s.id !== null ? (input.routing?.(s.harness, s.id) ?? null) : null,
 		});
 	}
 	return records;
@@ -235,7 +251,7 @@ function readFacts(s: Session): TranscriptFacts | null {
 }
 
 /** The branch a session named last, or null. */
-function lastBranch(s: Session): string | null {
+function namedBranch(s: Session): string | null {
 	return [...s.branches].sort((a, b) => b.last - a.last)[0]?.name ?? null;
 }
 

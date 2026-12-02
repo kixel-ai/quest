@@ -90,6 +90,7 @@ test("an internal skill composes into others but is neither installed nor listed
 	expect(SKILLS.map((s) => s.name)).toEqual([
 		"advice",
 		"afk",
+		"brainstorm",
 		"finish",
 		"import",
 		"iterate",
@@ -133,16 +134,17 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
-/** Winding down drains what runs and still plans follow-ups; run's argument narrows only quest starts. */
-test("finish starts no quests, keeps agents running, and plans follow-ups as run does", () => {
+/** Winding down drains what runs and plans nothing new; run triages new issues, and its argument narrows only quest starts. */
+test("finish starts no quests and keeps agents running, and run triages issues instead of planning follow-ups", () => {
 	const finish = skill("finish")!;
 	expect(finish.skills).toEqual(["run"]);
 	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
 	expect(finish.body).toMatch(/stop no running agents/);
-	expect(finish.body).toMatch(/then `\/quest-plan` unowned follow-ups/);
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
+	expect(run).toMatch(/run `\/quest-import` at the start/);
+	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {
@@ -193,10 +195,7 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
 	expect(advice.body).toContain(
-		"An accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch` and upstream write access.",
-	);
-	expect(advice.body).toContain(
-		"On your own fork PR without that access, pass the acceptance pick to `/quest-review` to record and hand off its outside wait.",
+		"An accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch` (without upstream write access, hand it off via `/quest-review`).",
 	);
 	expect(advice.body).toContain("Only the user closes the PR on a drop.");
 	expect(advice.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
@@ -206,4 +205,14 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 		/when the user answers a decision with `\/quest-advice`, run it inline and keep the decision open/,
 	);
 	expect(run).toMatch(/no work beyond the claim pushed or in its checkout/);
+});
+
+/** Brainstorming stays read-only until the user picks what to spike or send to /quest-plan. */
+test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and loads its guide sections", () => {
+	const brainstorm = skill("brainstorm")!;
+	expect(brainstorm.skills).toEqual([]);
+	expect(brainstorm.guide).toEqual(["Model", "Coordination", "Summaries", "Questions"]);
+	expect(brainstorm.body).toMatch(/Stay read-only/);
+	expect(brainstorm.body).toMatch(/throwaway worktree with no PR or remote write/);
+	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });

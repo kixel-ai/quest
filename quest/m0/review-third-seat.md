@@ -40,7 +40,7 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 
 ## Waiting
 
-- Worker rollout: Verify the deployed Worker accepts `level` in a review run, stores it in `packages/web/src/rounds.ts`, and returns it on readback before enabling the sender.
+- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that a review run carrying `level` is stored and read back cleanly.
 
 ## Required
 

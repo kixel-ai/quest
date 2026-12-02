@@ -29,7 +29,6 @@ import {
 import { readHoldStatus } from "./hold";
 import { authorAccess, readSignals, requiredPosters } from "./signals";
 import { login } from "./online-review";
-import { duplicateQuests } from "./duplicates";
 import { countedReview, reviewStatuses } from "./review-trust";
 
 /**
@@ -194,7 +193,6 @@ export async function pullRequestStatus(
 			tier: counted.attested.tier,
 			reason: null,
 			classified: null,
-			class: counted.attested.class,
 			state,
 		};
 	}
@@ -210,8 +208,7 @@ export async function pullRequestStatus(
 			required.has(login({ __typename: "Bot", login: due.reviewer })!),
 		);
 	}
-	const duplicates = first!.state === "OPEN" ? await duplicateQuests(github, pr) : [];
-	return { ...status, holds: ownership.holds, starterHold: ownership.starter, duplicates };
+	return { ...status, holds: ownership.holds, starterHold: ownership.starter };
 }
 
 /** The blob of the risk file at the tip of a PR node's base, or null where it has none. */
@@ -486,7 +483,6 @@ function summarize(
 		signals: [],
 		holds: [],
 		starterHold: null,
-		duplicates: [],
 	};
 }
 

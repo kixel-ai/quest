@@ -33,13 +33,15 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import type { Arm, Level, PassedReason, Routing } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
-import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
+import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
+import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
 import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
 
@@ -54,6 +56,15 @@ export interface Launch {
 	/** Claude Code's `--permission-mode`, or Codex's sandbox mode. */
 	permissionMode: string;
 	worktree: string;
+	/** What a start was routed for, which the new session's record carries; absent for a launch no ranking chose. */
+	routing?: Routed;
+}
+
+/** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
+export interface Routed {
+	size: Level;
+	arm: Arm | null;
+	cohort: string | null;
 }
 
 /** What an agent run reports when its process exits. */
@@ -523,8 +534,70 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	const harness = HARNESS[launch.harness];
 	const id = session ?? randomUUID();
 	const [name, ...args] = session === undefined ? harness.start(launch, id) : harness.resume(launch, id);
-	requireProgram(name!, deps.env);
+	try {
+		requireProgram(name!, deps.env);
+	} catch (error) {
+		if (session === undefined) passOver(launch, worktree, deps, "missing");
+		throw error;
+	}
 	return { worktree, checkouts, checkout, id, name: name!, args };
+}
+
+/**
+ * Where the entries a worktree's starts fell past wait for the start that runs: each routed start whose CLI was missing,
+ * or whose session was logged out or at its usage limit, in the order they fell, cleared once a turn there finishes.
+ */
+const passedPath = (deps: AgentDependencies, worktree: string) =>
+	join(spawnDirectory(deps.base, worktree), "passed", `${digest(worktree)}.json`);
+
+type Passed = Routing["passed"][number];
+
+/** The branch `worktree` has checked out, or null when its HEAD is detached. */
+function branchOf(worktree: string): string | null {
+	try {
+		return git(worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
+ * size, as a quest dispatched again after a decision opened, follows another ranking, and a start on another branch,
+ * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
+ * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
+ */
+function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
+	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
+}
+
+/** Record that a routed start in `worktree` fell past its entry, for `reason`. */
+function passOver(launch: Launch, worktree: string, deps: AgentDependencies, reason: PassedReason): void {
+	if (launch.routing === undefined) return;
+	const path = passedPath(deps, worktree);
+	const entry = { harness: launch.harness, model: launch.model, effort: launch.effort };
+	// An entry that falls again keeps its first place in the ranking's order, with its latest reason.
+	const fell = passedOver(deps, worktree, launch.routing.size);
+	const at = fell.findIndex((each) => sameRouted(each, entry));
+	const kept =
+		at === -1 ? [...fell, { ...entry, reason }] : fell.map((each, i) => (i === at ? { ...entry, reason } : each));
+	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), { recursive: true, mode: 0o700 });
+	save(path, { size: launch.routing.size, branch: branchOf(worktree), passed: kept });
+}
+
+const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
+	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
+
+/**
+ * The routing of a start's new session: its entry, and those starts in its worktree fell past before it. Starts fall
+ * down a ranking in order, so when its own entry fell before, only the entries that fell ahead of it rank above it.
+ */
+function routingOf(launch: Launch & { routing: Routed }, worktree: string, deps: AgentDependencies): Routing {
+	const picked = { harness: launch.harness, model: launch.model, effort: launch.effort };
+	const fell = passedOver(deps, worktree, launch.routing.size);
+	const at = fell.findIndex((each) => sameRouted(each, picked));
+	return { ...launch.routing, picked, passed: at === -1 ? fell : fell.slice(0, at) };
 }
 
 /**
@@ -586,11 +659,22 @@ export async function runAgent(
 			terminate("SIGKILL");
 		}
 	};
+	const routing =
+		session === undefined && launch.routing
+			? routingOf({ ...launch, routing: launch.routing }, worktree, deps)
+			: undefined;
 	const announce = (value: string | undefined) => {
 		if (value === undefined || value === state.session) return;
 		state.session = value;
 		update();
 		deps.stdout(`session ${value}\n`);
+		// Its record is still sent without it, so the agent keeps running.
+		if (routing !== undefined)
+			try {
+				saveRouting(deps.env, launch.harness, value, routing);
+			} catch (error) {
+				deps.stderr(`quest: cannot keep this session's routing: ${(error as Error).message}\n`);
+			}
 	};
 
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -679,6 +763,11 @@ export async function runAgent(
 		}
 		if (outcome === "logged-out")
 			deps.stderr(`quest: ${name} is logged out; run \`${LOGINS[launch.harness].command}\`\n`);
+		// A routed start that could not run passes its entry to the next start in the worktree. Any turn there that
+		// finishes, a resume included, settles them; a failed or stopped one leaves them for the start that follows.
+		if (routing !== undefined && (outcome === "logged-out" || outcome === "limited"))
+			passOver(launch, worktree, deps, outcome);
+		if (outcome === "finished") rmSync(passedPath(deps, worktree), { force: true });
 		deps.stdout(`outcome ${outcome}\n`);
 		if (result.reply !== undefined) deps.stdout(`\n${result.reply}\n`);
 		return interrupted || EXIT[outcome];
@@ -781,9 +870,54 @@ export async function stopAll(root: string, deps: AgentDependencies): Promise<vo
 	let stopped = false;
 	for (const record of records(dir)) stopped = (await stopRecord(record, deps)) || stopped;
 	stopped = (await stopRuns(dir, undefined, deps)) || stopped;
+	await waitersRead(dir);
 	rmSync(dir, { recursive: true, force: true });
 	if (!stopped) deps.stdout("no agent running\n");
 }
+
+/**
+ * Wait until no live `quest agent wait` still follows a run in `dir`, so each reads the outcome before the run is
+ * deleted. A wait polls, so it can be a poll behind the exit; one stuck longer than the stop grace loses the run.
+ */
+async function waitersRead(dir: string): Promise<void> {
+	const deadline = Date.now() + STOP_GRACE_MS;
+	const following = (path: string) => {
+		try {
+			const waiter = load<Runner>(path);
+			return (
+				waiter !== undefined &&
+				alive(waiter.pid) &&
+				(waiter.start === undefined || processStart(waiter.pid) === waiter.start)
+			);
+		} catch (error) {
+			// Windows can fail a read of a file its wait is removing; one gone since has finished.
+			if (existsSync(path)) throw error;
+			return false;
+		}
+	};
+	// A launch may retire a run between the listing and the check, carrying its waiters along, so both names count.
+	const followed = (run: string) =>
+		[run, `${run}${RETIRED}`].some((path) =>
+			entries(path).some(
+				(name) => name.startsWith(WAITER) && name.endsWith(".json") && following(join(path, name)),
+			),
+		);
+	const listed = () => [...runs(dir), ...runs(dir, undefined, true).map((run) => run.slice(0, -RETIRED.length))];
+	while (listed().some(followed) && Date.now() < deadline) await sleep(POLL_MS);
+}
+
+/** The names in `dir`, or none once it is gone. */
+function entries(dir: string): string[] {
+	try {
+		return readdirSync(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+/** The prefix of the file each `quest agent wait` keeps in the run it follows, naming its process. */
+const WAITER = "wait.";
 
 /** What a detached run reads: the launch, its prompt or message, the session it resumes, and when it was started. */
 interface Turn {
@@ -884,11 +1018,7 @@ export const runner = {
 		(process.platform === "linux" && questScope() !== undefined),
 	/** Start `quest agent run <run>` in a process of its own, returning its pid. */
 	detach(run: string, deps: AgentDependencies): number {
-		const [script = "", executable = process.execPath] = deps.entry ?? [process.argv[1] ?? "", process.execPath];
-		// A compiled quest runs its script from its own virtual file system; a bundle or source file runs under Bun.
-		const self = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)
-			? [executable]
-			: [executable, "--no-env-file", script];
+		const self = questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]);
 		// The run's own failures, such as a crash, land beside the agent's stderr.
 		const err = openSync(join(run, "err"), "a", 0o600);
 		try {
@@ -944,7 +1074,7 @@ function reserve(parent: string, worktree: string): () => void {
 	const lock = join(parent, `.${digest(worktree)}.lock`);
 	let token: string;
 	try {
-		token = acquire(lock);
+		token = acquire(lock, "agent launch");
 	} catch (error) {
 		if (error instanceof Busy) throw new Error(`an agent is already starting in ${worktree}`);
 		throw error;
@@ -1086,24 +1216,41 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 	// A runner is checked against its start time when the wait first sees it, as start hands the run from itself
 	// to the detached process; polling then reads only whether its pid lives.
 	let bound: { runner: Runner; live: boolean } | undefined;
-	for (;;) {
-		const code = exit();
-		if (code !== undefined) return report(code);
-		const current = attempt("runner", (path) => ({ runner: json<Runner>(path), path }));
-		if (current !== undefined && current.runner.pid !== bound?.runner.pid)
-			bound = { runner: current.runner, live: lives(current.runner, current.path) };
-		const running =
-			bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
-		if (!running) {
-			const ended = exit();
-			if (ended !== undefined) return report(ended);
-			// Start may have handed the run to the detached runner since the read, or a stop may still be recording
-			// the outcome of a runner it killed: either way the turn is not lost yet.
-			const latest = attempt("runner", json<Runner>);
-			const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
-			const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
-			if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
+	// Registers this wait, so `stop --all` deletes the run only once the wait has read its outcome.
+	const waiter = `${WAITER}${randomUUID()}.json`;
+	attempt(waiter, (path) => save(path, runnerOf(process.pid)));
+	try {
+		return await follow();
+	} finally {
+		for (const run of [found, `${found}${RETIRED}`]) {
+			try {
+				rmSync(join(run, waiter), { force: true });
+			} catch (error) {
+				// Windows refuses to remove a file `stop --all` is reading; it then sees this process gone instead.
+				if (!["EPERM", "EBUSY", "EFAULT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+			}
 		}
-		await sleep(POLL_MS);
+	}
+	async function follow(): Promise<number> {
+		for (;;) {
+			const code = exit();
+			if (code !== undefined) return report(code);
+			const current = attempt("runner", (path) => ({ runner: json<Runner>(path), path }));
+			if (current !== undefined && current.runner.pid !== bound?.runner.pid)
+				bound = { runner: current.runner, live: lives(current.runner, current.path) };
+			const running =
+				bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
+			if (!running) {
+				const ended = exit();
+				if (ended !== undefined) return report(ended);
+				// Start may have handed the run to the detached runner since the read, or a stop may still be recording
+				// the outcome of a runner it killed: either way the turn is not lost yet.
+				const latest = attempt("runner", json<Runner>);
+				const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
+				const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
+				if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
+			}
+			await sleep(POLL_MS);
+		}
 	}
 }
