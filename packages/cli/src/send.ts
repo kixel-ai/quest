@@ -1092,7 +1092,7 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 		try {
 			const answers = sessionAnswers(session, name);
 			if (!answers?.length) continue;
-			// A sub-agent stops without the hook, so its parent's stop names its rules.
+			// A parent's queued stop names the rules for children without their own queue entries.
 			const stop =
 				queued.get(`${session.harness}\0${session.id}`) ?? queued.get(`${session.harness}\0${session.parent}`);
 			sessions.push({ session, record, answers, rulesVersion: stop?.rules ?? "unknown" });
