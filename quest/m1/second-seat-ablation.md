@@ -10,7 +10,7 @@ Non-goals: levels `XXS`–`S` and `XL`–`XXL`, whose seat counts stay as they a
 
 Parked 2026-11-28 (maintainer, `/quest-plan` raising the bar: "Never lower rungs"): ✅ park this ablation until maintainer agreement data justify testing 1-seat levels `M`–`L` (rejected: keeping it active in m0 while raising the bar).
 
-Decided 2026-11-28 (maintainer, `/quest-plan` of the agent audit's follow-ups, recorded in [routing evidence](/quest/m0/routing-evidence/README.md)):
+Decided 2026-11-28 (maintainer, `/quest-plan` of the agent audit's follow-ups, recorded in [routing evidence](/quest/m1/routing-evidence/README.md)):
 
 - Risk tier? ✅ Keep the model-classified tier and let this ablation decide what its extra seat buys (rejected: a size-only ladder now, keeping path-held high and low auto-land; keeping it with no test). The audit found tier adds no escape signal once size is known: a likelihood-ratio test of size plus tier against size alone gave 10.4 on 9 degrees of freedom (p about 0.3), over the 775 sized and tiered PRs merged 2026-11-09 to 11-21 and at least 7 days old. Within S and M, high-tier PRs escaped about 1.6 times as often as medium ones, which was not significant. At L there was no gap.
 - Start and scope? ✅ Start as soon as it ships, on every level `M` and `L` head, path-held high included (rejected: skipping path-held high heads; waiting for the 2026-12-04 advisor readout).
@@ -37,5 +37,5 @@ Tests: the draw is stable across heads and tier changes; an arm-B head on level 
 
 ## Related
 
-- [M writer effort readout](/quest/m0/m-writer-effort-readout.md) - the writer A/B decided on the same metric
-- [Routing evidence](/quest/m0/routing-evidence/README.md) - the audit readout behind this
+- [M writer effort readout](/quest/m1/m-writer-effort-readout.md) - the writer A/B decided on the same metric
+- [Routing evidence](/quest/m1/routing-evidence/README.md) - the audit readout behind this

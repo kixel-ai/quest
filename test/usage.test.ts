@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
@@ -11,6 +11,7 @@ import { classifierSessions, parseReview, reviewSessions } from "../packages/cli
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
+import { saveStarted } from "../packages/cli/src/routing";
 import {
 	type Pull,
 	type Session,
@@ -21,10 +22,12 @@ import {
 	share,
 	unheaded,
 	usage,
+	usageDependencies,
 	usageLines,
 } from "../packages/cli/src/usage";
 import type { LoggedWait } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
 const CLAUDE = "0d8d9084-40a0-48e2-921b-8ba0d67baa2f";
@@ -1284,7 +1287,7 @@ describe("usage", () => {
 				: session === RECORDED
 					? { origin: "other/repo", repositories: ["other/repo"], branch: null }
 					: null;
-		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => started });
 		const on = report.pulls.find((p) => p.number === 10)!.sessions.map((s) => s.session);
 		expect(on).toEqual(expect.arrayContaining([STARTED, REUSED, RECORDED]));
 		// One that started before Quest's hooks kept starts has no repository to count toward, as before.
@@ -1298,6 +1301,91 @@ describe("usage", () => {
 			]);
 		expect(kept(report)).toEqual(kept(without));
 	});
+
+	test.skipIf(process.platform === "win32")(
+		"counts a deleted checkout using the SSH host's session start",
+		async () => {
+			const recovered = "88888888-8888-8888-8888-888888888888";
+			const fallback = "99999999-9999-9999-9999-999999999999";
+			const before = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+			const copied = "12121212-1212-1212-1212-121212121212";
+			const neighbor = "13131313-1313-1313-1313-131313131313";
+			const copiedCheckout = removed();
+			const { root, deps, sessions } = setup({
+				sessions: [
+					exported(recovered, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null }),
+					exported(recovered, "claude-opus-5-5", "high", 2, {
+						host: "box",
+						cwd: removed(),
+						repositories: null,
+						branches: [],
+					}),
+					exported(fallback, "claude-opus-5-5", "high", 3, { host: "box", cwd: removed() }),
+					exported(before, "claude-opus-5-5", "high", 4, { host: "box", cwd: removed(), repositories: null }),
+					exported(copied, "claude-opus-5-5", "high", 5, { cwd: copiedCheckout, repositories: null }),
+					exported(copied, "claude-opus-5-5", "high", 5, { host: "box", cwd: removed(), repositories: null }),
+					exported(neighbor, "claude-opus-5-5", "high", 6, { cwd: copiedCheckout, repositories: null }),
+				],
+			});
+			const remote = join(tempDir(), "remote state");
+			const local = tempDir();
+			const transcript = join(remote, "session.jsonl");
+			const branch = "quest/m0/a";
+			saveStarted({ XDG_STATE_HOME: remote }, "claude", recovered, {
+				origin: "acme/proj",
+				repositories: ["acme/proj"],
+				branch,
+				transcript,
+			});
+			saveStarted({ XDG_STATE_HOME: remote }, "claude", copied, {
+				origin: "acme/proj",
+				repositories: ["acme/proj"],
+				branch,
+				transcript,
+			});
+			saveStarted({ XDG_STATE_HOME: local }, "claude", recovered, {
+				origin: "other/repo",
+				repositories: ["other/repo"],
+				branch,
+				transcript,
+			});
+			const bin = tempDir();
+			writeFileSync(
+				join(bin, "ssh"),
+				`#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$2" = box ] || exit 1
+shift 2
+export XDG_STATE_HOME="$TEST_REMOTE_STATE"
+printf "login banner\\n"
+exec sh -c "$*"
+`,
+				{ mode: 0o755 },
+			);
+			stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+			stubEnv("XDG_STATE_HOME", local);
+			stubEnv("TEST_REMOTE_STATE", remote);
+			try {
+				const github = deps(sessions);
+				const report = await usage(
+					root,
+					{ since: "2026-11-05", ssh: ["box"], pr: 10 },
+					{
+						...usageDependencies(github),
+						...github,
+					},
+				);
+				expect(report.pulls[0]!.sessions.filter((s) => s.host === "box").map((s) => s.session)).toEqual([
+					recovered,
+					fallback,
+				]);
+				expect(report.pulls[0]!.sessions.find((s) => s.session === copied)?.host).toBeNull();
+				expect(report.pulls[0]!.sessions.some((s) => s.session === neighbor)).toBe(false);
+			} finally {
+				unstubAllEnvs();
+			}
+		},
+	);
 
 	test("counts a session toward a PR headed from the fork its checkout's origin pushed to", async () => {
 		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
@@ -1339,7 +1427,7 @@ describe("usage", () => {
 				: session === MIRRORED
 					? { origin: null, repositories: ["fork/proj"], branch: null }
 					: null;
-		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => started });
 		const of = (number: number) => report.pulls.find((p) => p.number === number)!.sessions.map((s) => s.session);
 		expect(of(20)).toEqual(expect.arrayContaining([FORKED, MIRRORED, HELPER]));
 		expect(of(10)).toContain(UPSTREAM);
@@ -1375,7 +1463,7 @@ describe("usage", () => {
 		});
 		const started = (_harness: string, session: string) =>
 			session === FORKED ? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null } : null;
-		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started });
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => started });
 		const of = (number: number) => report.pulls.find((p) => p.number === number)?.sessions.map((s) => s.session);
 		// It matches as on main, by the upstream alone, rather than going unmatched between the upstream and the fork.
 		expect(of(10)).toContain(BORROWER);

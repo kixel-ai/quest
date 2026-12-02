@@ -44,7 +44,7 @@ That file sits in your quest log, a tree under `quest/`:
 quest/
   README.md           # The roadmap
   m0/
-    README.md         # The first milestone
+    README.md         # What blocks the next release
     export.md         # Ready
     download.md       # Required: export.md
 ```
@@ -53,7 +53,11 @@ Folders are **epics**, and the quests in a folder are its children; its
 README lists only what blocks it, never its children, and holds back every quest
 under it until that clears. The README is the epic's
 own quest, and it becomes ready once its children have merged. The top folders
-(`m0`, `m1`, ...) are **milestones** that give the work a delivery horizon.
+(`m0`, `m1`, ...) are **milestones**. `m0` holds only release blockers, filed
+regressions and flakes included: any quest in it holds every release until a PR
+fixes it or a maintainer deletes its quest to accept it. Later milestones give
+the rest of the work a delivery horizon, including work that can only run after
+a release, such as porting a fix onto a release branch.
 Finishing a quest deletes its file and edits no README, so PRs that finish
 sibling quests do not conflict.
 
@@ -85,6 +89,8 @@ bun link
 With Nix, `nix run github:kixel-ai/quest -- --help` builds and runs it instead.
 Native Windows needs no WSL for Quest: see [installation and removal](docs/windows.md).
 Releases from v0.3.0 on ship Windows ZIPs; v0.1.0 is macOS/Linux-only.
+Current macOS releases require Apple Silicon. Earlier [releases](https://github.com/kixel-ai/quest/releases)
+retain their Intel macOS (`x86_64-apple-darwin`) archives.
 
 The [CSV export example](examples/export/quest/README.md) is a small, working
 quest tree. From this checkout:
@@ -2825,11 +2831,16 @@ the 95% Wilson interval of that rate rather than a bare percentage, how many too
 typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
 
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
-the token-max installed there, matching each through the repositories resolved
-on its own host. A host that fails fails the report, naming it; drop it from
+token-max and reads the corresponding start records on that host. Those records
+can identify a session's repository and branch after its checkout is deleted.
+The SSH command uses `sh` and `base64` on the destination and reads
+`$XDG_STATE_HOME/quest/started` (`~/.local/state/quest/started` by default).
+If the hooks use a custom `XDG_STATE_HOME`, supply it to non-interactive SSH too.
+A host that fails fails the report, naming it; drop it from
 `--ssh` to report without it. A session found on several hosts, such as a
 history copied between them, counts once at its costliest copy, and the report
-says how many copies it folded from which hosts. A session with a request
+says how many copies it folded from which hosts. If that copy has no saved
+start, it uses the start its other copies agree on. A session with a request
 token-max could not price, or a transcript line it could not read or that was
 unfinished, is listed under `Lower bounds` with its unreadable lines, and every
 cost it reaches reads `or more`. The land fixer's container keeps no session log, so
@@ -3672,7 +3683,7 @@ losing your plans. The binary carries the skills, your tool manager (mise or nix
 pins its version, and your repository's instructions stay yours. Quest supports
 macOS, Linux, and [native Windows](docs/windows.md).
 
-[The first milestone](quest/m0/) holds the quests that remain.
+[`m0`](quest/m0/) holds what blocks the next release, and [the quest tree](quest/README.md) the rest of the roadmap.
 
 ## Contributing
 

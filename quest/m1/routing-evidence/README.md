@@ -11,7 +11,7 @@ to the maintainer as a decision, and the end of the writer A/B.
 
 Non-goal: catching runtime escapes, such as nightly-only lanes, platform
 builds, and races, in each repository's gate. Each repository's quest tree
-owns that work. [The mistake audit](/quest/m0/mistake-audit.md) files it
+owns that work. [The mistake audit](/quest/m1/mistake-audit.md) files it
 there.
 
 The CLI's evidence and experiment design live here. The [routing view](/quest/m0/insight/routing-view.md) owns the operator charts and uses the same cohorts and measurement rules.
@@ -82,7 +82,7 @@ Readout, the agent's choices for the implementer to revisit:
   merges from 78% to 65% ($8.65 vs $12.09), S saved only $0.55/PR ($3.24 vs
   $3.79, 0.88 vs 0.80 review sessions), and `--advisor` is unsupported by T3
   `delegate_task` and Claude native subagents. The next cohort splits M
-  between Opus high and medium for the [M writer readout](/quest/m0/m-writer-effort-readout.md). The shadow reviewer
+  between Opus high and medium for the [M writer readout](/quest/m1/m-writer-effort-readout.md). The shadow reviewer
   stopped running on 2026-11-25 (maintainer, rejecting keeping L's shadow
   until its 116 first rounds), so read the shadow pairs gathered before
   then, and compare reviewer models and efforts from `quest usage`'s
@@ -292,24 +292,25 @@ replaced 6.1 11-24, and the review prompt changed 11-25.
   $6.65, L $15.77, XL $31.64.
 - Coverage of merged non-bot PRs since 11-01: size 68%, tier 43%, review
   tally 46%, writer effort known 27%, any session cost 43%. About $12.6k of
-  about $67k of host spend traced to a PR; see
-  [deleted checkouts](/quest/m0/telemetry/usage-deleted-checkouts.md).
+  about $67k of host spend traced to a PR. On the busiest agent host, sessions
+  with deleted checkouts and a recorded branch accounted for 86% of Claude
+  spend, with no resolved repository.
 - Decided 2026-11-28 (maintainer, `/quest-plan` of the audit's follow-ups):
   - Risk tier? ✅ Keep it, and let the
-    [second-seat ablation](/quest/m0/second-seat-ablation.md) decide what
+    [second-seat ablation](/quest/m1/second-seat-ablation.md) decide what
     its extra seat buys (rejected: a size-only ladder now; keeping it with
     no test).
   - New arms? ✅ The second-seat ablation, now, and
-    [M writer effort](/quest/m0/m-writer-effort-readout.md) after the advisor
+    [M writer effort](/quest/m1/m-writer-effort-readout.md) after the advisor
     readout (rejected: S on Opus low against medium; plan-time splitting at
     L and XL; escalating at review round 5, which #882's round-3 stop
     already covers).
   - Metric for those arms? ✅ 7-day escapes, with first-round findings and
     cost beside them (rejected: first-round findings at 0.25 per PR, which
     stays the rule for the other arms).
-  - Severity? ✅ [`## Caused by` lines carry one](/quest/m0/caused-by-severity.md)
+  - Severity? ✅ [`## Caused by` lines carry one](/quest/m1/caused-by-severity.md)
     (rejected: dropping it; a mistake-audit tally only).
-- Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Park [second-seat ablation](/quest/m0/second-seat-ablation.md) ("never lower rungs" while raising the bar), replace `#882`'s fixed round-3 stop with [score-progress and dispute stall detection](/quest/m0/advise-stop.md), delete `advise-replay.md` and `advise-trigger.md`, add [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) (stepping up `+1` level vs. handing back on stall), and calibrate gates with decision and maintainer-agreement telemetry (asked decisions landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053); remaining: [unasked decisions](/quest/m0/telemetry/unasked-decisions.md), [dispute rulings](/quest/m0/telemetry/dispute-rulings.md)).
+- Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Park [second-seat ablation](/quest/m1/second-seat-ablation.md) ("never lower rungs" while raising the bar), replace `#882`'s fixed round-3 stop with [score-progress and dispute stall detection](/quest/m0/advise-stop.md), delete `advise-replay.md` and `advise-trigger.md`, add [Level-escalation A/B test](/quest/m1/rung-escalation-ab.md) (stepping up `+1` level vs. handing back on stall), and calibrate gates with decision and maintainer-agreement telemetry (asked decisions landed in [kixel-ai/quest#1053](https://github.com/kixel-ai/quest/pull/1053); remaining: [unasked decisions](/quest/m0/telemetry/unasked-decisions.md), [dispute rulings](/quest/m0/telemetry/dispute-rulings.md)).
 - Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar), moved here 2026-11-30 from the decision telemetry quest (maintainer, /quest-run on [kixel-ai/quest#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)): ✅ any recommendation to relax or remove a gate states, per decision category, a pre-registered minimum sample size N and a confidence bound, such as the Wilson 95% lower bound on maintainer agreement and the upper bound on the 7-day escape rate, never a bare percentage; and no gate is lowered or removed without the maintainer's sign-off. `quest usage`'s `Decisions asked` table reports both bounds, counting escapes once per PR.
 
 Baseline from the 2026-11-11 audit, at API list price:
@@ -359,5 +360,5 @@ Baseline from the 2026-11-11 audit, at API list price:
 
 - [Model check](/quest/m1/model-check.md) - retunes the tables each
   milestone from these tallies
-- [Second-seat ablation](/quest/m0/second-seat-ablation.md) (parked 2026-11-28 while raising the review bar),
-  [M writer effort readout](/quest/m0/m-writer-effort-readout.md), and [Level-escalation A/B](/quest/m0/rung-escalation-ab.md) - the active and parked experiments from the 2026-11-28 audits
+- [Second-seat ablation](/quest/m1/second-seat-ablation.md) (parked 2026-11-28 while raising the review bar),
+  [M writer effort readout](/quest/m1/m-writer-effort-readout.md), and [Level-escalation A/B](/quest/m1/rung-escalation-ab.md) - the active and parked experiments from the 2026-11-28 audits

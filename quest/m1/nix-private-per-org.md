@@ -10,7 +10,7 @@ Decided 2026-11-29 (maintainer, PR 311): ✅ split per org in this follow-up, ke
 
 Until then `/private` admits any holder of the shared private cache token, and `nix-private` holds every such account's closures, so a `moq-dev` token can read `kixel-ai` private outputs.
 
-- One bucket per account (`nix-private-kixel-ai`, `nix-private-moq-dev`, and `nix-private-kixelated` if it keeps a private repository), each with a read key, a write key, a signing key, and a read-only static org bearer token hash, all `packages/cache` Worker secrets like the existing ones in [the Nix cache quest](/quest/m0/nix-cache.md).
+- One bucket per account (`nix-private-kixel-ai`, `nix-private-moq-dev`, and `nix-private-kixelated` if it keeps a private repository), each with a read key, a write key, a signing key, and a read-only static org bearer token hash, all `packages/cache` Worker secrets like the existing ones in [the Nix cache quest](/quest/m1/nix-cache.md).
 - `/private/<account>/…` (or mapped directly from the static org bearer token): a request reads only the bucket(s) its static token authorizes, in a fixed priority, then the public buckets, with zero D1 or GitHub membership lookups. A member of several accounts trusts each signing key from their `netrc`/`nix.conf`.
 - `/push` presigns into the bucket of the pushing repository's account only, resolving the account directly from the signed OIDC JWT's `repository_owner` / `repository_owner_id` claim against the static org allowlist in `packages/cache/wrangler.jsonc`.
 - Move each account's existing `nix-private` objects to its bucket (the narinfos name their repository's account), then retire `nix-private` and its `-2` keys.
