@@ -294,7 +294,7 @@ paths = []
 tier = "gate"
 run = "e2e"
 after = ["build"]
-paths = ["src/"]
+paths = ["e2e/"]
 os = ["linux"]
 
 [tasks.bench]
@@ -305,6 +305,7 @@ run = "bench"
 tier = "release"
 run = "publish"
 after = ["build"]
+paths = ["release/"]
 `;
 
 const pick = (overrides: Partial<TaskPick>): string[] =>
@@ -324,9 +325,48 @@ test("a change picks the tasks whose paths or inputs it touches and none it only
 	expect(pick({ changed: ["src/notes.md"] })).toEqual(["build", "lint"]);
 });
 
+test("only paths that affect a producer and survive each consumer's exclusions travel down a chain", () => {
+	const chain = manifest(`
+[tasks.verify]
+tier = "gate"
+run = "verify"
+after = ["bundle"]
+paths = ["test/"]
+exclude = ["src/**/*.md"]
+
+[tasks.bundle]
+tier = "gate"
+run = "bundle"
+after = ["build"]
+paths = ["bundle/"]
+exclude = ["src/private/"]
+
+[tasks.build]
+tier = "pr"
+run = "build"
+paths = ["src/"]
+inputs = ["schema/"]
+
+[tasks.sibling]
+tier = "gate"
+run = "sibling"
+after = ["build"]
+paths = ["sibling/"]
+`);
+	const selected = (changed: string[]) =>
+		pickTasks(chain, { tier: "gate", only: null, changed, os: ["linux"] }).map((task) => task.name);
+	expect(selected(["schema/config.json"])).toEqual(["build", "bundle", "verify", "sibling"]);
+	expect(selected(["README.md"])).toEqual([]);
+	expect(selected(["test/verify.ts"])).toEqual(["build", "bundle", "verify"]);
+	expect(selected(["src/private/key.ts", "README.md"])).toEqual(["build", "sibling"]);
+	expect(selected(["src/notes.md", "src/private/key.ts", "README.md"])).toEqual(["build", "bundle", "sibling"]);
+});
+
 test("a run of a tier also runs the tiers before it, and a release run only release tasks", () => {
 	expect(pick({ tier: "gate", changed: ["src/a.ts"] })).toEqual(["build", "test", "lint", "e2e"]);
 	expect(pick({ tier: "nightly", changed: null })).toEqual(["build", "test", "lint", "docs", "e2e", "bench"]);
+	expect(pick({ tier: "release", changed: ["src/a.ts"] })).toEqual([]);
+	expect(pick({ tier: "release", changed: ["release/a.ts"] })).toEqual(["build", "publish"]);
 	expect(pick({ tier: "release", changed: null })).toEqual(["build", "publish"]);
 });
 
@@ -337,11 +377,13 @@ test("a change to quest.toml or an invalidate_all path picks every task of the t
 
 test("a task runs only for the operating systems it lists", () => {
 	expect(pick({ tier: "gate", changed: null, os: ["macos"] })).toEqual(["build", "test", "lint", "docs"]);
+	expect(pick({ tier: "gate", changed: ["src/a.ts"], os: ["macos"] })).toEqual(["build", "test", "lint"]);
 	expect(pick({ tier: "gate", changed: null, os: ["windows"] })).toEqual([]);
 });
 
 test("only runs the named tasks whatever their tier or the change, with what they run after", () => {
 	expect(pick({ only: ["publish", "bench"] })).toEqual(["build", "bench", "publish"]);
+	expect(pick({ tier: "gate", only: ["build"], changed: ["src/a.ts"] })).toEqual(["build"]);
 	expect(() => pick({ only: ["nope"] })).toThrow("quest.toml declares no task named nope");
 	expect(() => pick({ only: ["e2e"], os: ["macos"] })).toThrow("task e2e runs only on linux");
 });

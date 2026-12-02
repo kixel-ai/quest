@@ -503,6 +503,44 @@ test.if(posix)("quest run runs a fixture repository's quest.toml end to end", as
 	expect(readFileSync(join(report, "test", "junit.xml"), "utf8")).toBe("<testsuites/>\n");
 });
 
+test.if(posix)("a scoped quest run fails when a producer changes the input a downstream check reads", () => {
+	const dir = repository({
+		".gitignore": "out/\n",
+		"src/value": "original\n",
+		"test/expected": "original\n",
+		"quest.toml": [
+			task("build", "mkdir -p out; cp src/value out/value", 'paths = ["src/"]'),
+			task("bundle", "cp out/value out/bundle", 'paths = ["bundle/"]\nafter = ["build"]'),
+			task("verify", "cmp out/bundle test/expected", 'paths = ["test/"]\nafter = ["bundle"]'),
+			task("sibling", "echo sibling", 'paths = ["other/"]\nafter = ["build"]'),
+		].join(""),
+	});
+	const bin = realQuest();
+	const scoped = () =>
+		spawnSync(join(bin, "quest"), ["--root", dir, "run", "--tier", "gate", "--base", "HEAD"], {
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" },
+		});
+
+	write(dir, { "src/value": "changed\n" });
+	const producer = scoped();
+	expect(producer.status, producer.stderr).toBe(1);
+	expect(readFileSync(join(dir, "out", "bundle"), "utf8")).toBe("changed\n");
+	expect(producer.stderr).toContain("verify failed");
+
+	write(dir, { "src/value": "original\n", "README.md": "unrelated\n" });
+	const unrelated = scoped();
+	expect(unrelated.status, unrelated.stderr).toBe(0);
+	expect(unrelated.stderr).not.toContain(" started");
+
+	rmSync(join(dir, "README.md"));
+	write(dir, { "test/expected": "changed\n" });
+	const consumer = scoped();
+	expect(consumer.status, consumer.stderr).toBe(1);
+	const started = consumer.stderr.split("\n").filter((line) => line.endsWith(" started"));
+	expect(started).toEqual(["quest: build started", "quest: bundle started", "quest: verify started"]);
+});
+
 /** The public key of Kixel Quest's cache. */
 const KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
 

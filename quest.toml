@@ -158,14 +158,14 @@ run = "cd packages/web && bun --no-env-file scripts/check-skew.ts"
 
 [tasks.test-web-unit]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/web/.gitignore", ".gitignore", "packages/core/", "packages/cache/src/"]
+paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/web/wrangler.jsonc", "tsconfig.json"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project unit"
 
 [tasks.test-web-integration]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
+paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "tsconfig.json"]
 exclude = ["packages/web/src/client/", "packages/web/test/unit/", "packages/web/test/workers/"]
 after = ["web-assets"]
@@ -173,7 +173,7 @@ run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --projec
 
 [tasks.test-web-workerd]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
+paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "tsconfig.json"]
 # Shared test helpers affect both suites. The integration test files sit directly under test/.
 exclude = ["packages/web/test/unit/", "packages/web/test/*.test.ts"]
