@@ -218,3 +218,13 @@ test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and load
 	expect(brainstorm.body).toMatch(/throwaway worktree with no PR or remote write/);
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });
+
+/** Every triaged issue either gets tracked with the `quest` label or closed so future imports never re-triage it. */
+test("import triages adversarially into Plan or Close with no unlabeled Leave open bucket", () => {
+	const body = skill("import")!.body;
+	expect(body).toMatch(/Be adversarial:.*worth fixing/);
+	expect(body).toMatch(/into `Plan` or `Close`/);
+	expect(body).not.toContain("Leave open");
+	expect(body).toMatch(/never leave a triaged issue open without the `quest` label/);
+	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
+});
