@@ -53,45 +53,48 @@ const GATEWAY_FLAGS = [
 		'env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"]}}',
 ];
 
-fakes("Codex carries the custom provider its own config selects, skipping the stored login it never sends", async () => {
-	const s = setup();
-	await classified(s);
-	write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
-	// The stored login would fail its check, and the provider's header variable passes though Codex's are stripped.
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	stubEnv("CODEX_GATEWAY_ORG", "org");
-	stubEnv("CODEX_API_KEY", "stray-key");
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	const calls = s.calls();
-	expect(calls.map((call) => call.argv[0])).not.toContain("login");
-	const turns = calls.filter((call) => call.argv[0] === "exec");
-	expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
-	for (const call of turns) {
-		const flags = call.argv.join("\n");
-		expect(flags).toContain(GATEWAY_FLAGS.join("\n"));
-		// The rest of the user's config stays ignored.
-		expect(flags).not.toContain("gpt-user");
-		expect(flags).not.toContain("on-request");
-		expect(call.env.CODEX_GATEWAY_ORG).toBe("org");
-		expect(call.env.CODEX_API_KEY).toBeUndefined();
-	}
+fakes(
+	"Codex carries the custom provider its own config selects, skipping the stored login it never sends",
+	async () => {
+		const s = setup();
+		await classified(s);
+		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+		// The stored login would fail its check, and the provider's header variable passes though Codex's are stripped.
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		stubEnv("CODEX_GATEWAY_ORG", "org");
+		stubEnv("CODEX_API_KEY", "stray-key");
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		const calls = s.calls();
+		expect(calls.map((call) => call.argv[0])).not.toContain("login");
+		const turns = calls.filter((call) => call.argv[0] === "exec");
+		expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
+		for (const call of turns) {
+			const flags = call.argv.join("\n");
+			expect(flags).toContain(GATEWAY_FLAGS.join("\n"));
+			// The rest of the user's config stays ignored.
+			expect(flags).not.toContain("gpt-user");
+			expect(flags).not.toContain("on-request");
+			expect(call.env.CODEX_GATEWAY_ORG).toBe("org");
+			expect(call.env.CODEX_API_KEY).toBeUndefined();
+		}
 
-	// OPENAI_BASE_URL still wins over the configured provider.
-	const t = setup();
-	await classified(t);
-	write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
-	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-	stubEnv("CODEX_API_KEY", "gateway-key");
-	const routed = await quest("--root", t.repo, "review", "--harness", "codex");
-	expect(routed.code, routed.stderr).toBe(0);
-	const routedTurns = t.calls().filter((call) => call.argv[0] === "exec");
-	expect(routedTurns.length).toBeGreaterThan(0);
-	for (const call of routedTurns) {
-		expect(call.argv.join(" ")).toContain('-c openai_base_url="http://127.0.0.1:4000/v1"');
-		expect(call.argv.join(" ")).not.toContain("model_provider");
-	}
-});
+		// OPENAI_BASE_URL still wins over the configured provider.
+		const t = setup();
+		await classified(t);
+		write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
+		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+		stubEnv("CODEX_API_KEY", "gateway-key");
+		const routed = await quest("--root", t.repo, "review", "--harness", "codex");
+		expect(routed.code, routed.stderr).toBe(0);
+		const routedTurns = t.calls().filter((call) => call.argv[0] === "exec");
+		expect(routedTurns.length).toBeGreaterThan(0);
+		for (const call of routedTurns) {
+			expect(call.argv.join(" ")).toContain('-c openai_base_url="http://127.0.0.1:4000/v1"');
+			expect(call.argv.join(" ")).not.toContain("model_provider");
+		}
+	},
+);
 
 /** The provider `config` selects, read from a fresh CODEX_HOME. */
 function providerOf(config: string) {
@@ -103,7 +106,9 @@ function providerOf(config: string) {
 test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
 	expect(codexProvider({ CODEX_HOME: tempDir() })).toBeUndefined();
 	expect(providerOf('model = "gpt-user"\n')).toBeUndefined();
-	expect(providerOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"'))).toBeUndefined();
+	expect(
+		providerOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"')),
+	).toBeUndefined();
 	expect(providerOf('model_provider = "ollama"\n')).toBeUndefined();
 });
 
@@ -123,7 +128,11 @@ test.each([
 	["a dotted id", 'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n', "not only letters"],
 	["a non-table", 'model_provider = "x"\nmodel_providers = { x = "X" }\n', "is not a table"],
 	["invalid TOML", 'model_provider = "x\n', "cannot carry"],
-	["a literal token", 'model_provider = "x"\n[model_providers.x]\nexperimental_bearer_token = "t"\n', "env_key or auth"],
+	[
+		"a literal token",
+		'model_provider = "x"\n[model_providers.x]\nexperimental_bearer_token = "t"\n',
+		"env_key or auth",
+	],
 	["a literal header", 'model_provider = "x"\n[model_providers.x]\nhttp_headers = { A = "b" }\n', "env_http_headers"],
 ])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {
 	expect(() => providerOf(config)).toThrow(message);

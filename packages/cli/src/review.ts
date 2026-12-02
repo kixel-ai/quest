@@ -1474,7 +1474,11 @@ const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 function inlineToml(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.map(inlineToml).join(",")}]`;
 	// A parsed table has no prototype; a date has Date's, so it falls through.
-	if (typeof value === "object" && value !== null && [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
+	if (
+		typeof value === "object" &&
+		value !== null &&
+		[null, Object.prototype].includes(Object.getPrototypeOf(value))
+	) {
 		const entries = Object.entries(value).map(
 			([key, item]) => `${BARE_KEY.test(key) ? key : JSON.stringify(key)}=${inlineToml(item)}`,
 		);
@@ -1501,7 +1505,11 @@ export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
 		throw error;
 	}
 	const unsupported = (why: string) =>
-		new ReviewerUnavailableError("codex", "not supported", `quest review cannot carry ${file}'s model provider: ${why}`);
+		new ReviewerUnavailableError(
+			"codex",
+			"not supported",
+			`quest review cannot carry ${file}'s model provider: ${why}`,
+		);
 	let config: Record<string, unknown>;
 	try {
 		config = parseToml(source);
@@ -1517,8 +1525,7 @@ export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
 	const table = record(config.model_providers)?.[selected];
 	if (table === undefined) return undefined;
 	const fields = record(table);
-	if (fields === undefined || Array.isArray(table))
-		throw unsupported(`model_providers.${selected} is not a table`);
+	if (fields === undefined || Array.isArray(table)) throw unsupported(`model_providers.${selected} is not a table`);
 	if (!BARE_KEY.test(selected))
 		throw unsupported(`its id ${JSON.stringify(selected)} is not only letters, digits, '_', and '-'`);
 	// The table travels in Codex's arguments, which other local users can read, so it holds no literal credential.
@@ -1527,7 +1534,9 @@ export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
 		["http_headers", "env_http_headers"],
 	] as const)
 		if (fields[field] !== undefined)
-			throw unsupported(`model_providers.${selected}.${field} may hold a credential, which quest passes only by ${instead}`);
+			throw unsupported(
+				`model_providers.${selected}.${field} may hold a credential, which quest passes only by ${instead}`,
+			);
 	const inline = inlineToml(table);
 	let back: unknown;
 	try {
@@ -2578,7 +2587,11 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	// A host that cannot confine the CLI is that, whatever else the turn reported.
 	if (reply.unconfined) return new ReviewerUnavailableError(cli.harness, "not supported", reply.unconfined);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
-	if (cli.harness === "codex" && (cli.env.OPENAI_BASE_URL || cli.provider) && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
+	if (
+		cli.harness === "codex" &&
+		(cli.env.OPENAI_BASE_URL || cli.provider) &&
+		RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`)
+	)
 		return new ReviewLimitError(cli.harness, null, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
