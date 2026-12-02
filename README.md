@@ -1958,6 +1958,7 @@ jobs:
       id-token: write # optional, for trusted push/schedule task-cache writes
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+      no-cache: false # opt in on macOS when the repository uses the Kixel Quest task cache
 ```
 
 This repository's nightly `windows.yml` calls `platform.yml` for its own

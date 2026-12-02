@@ -1491,4 +1491,63 @@ test.if(posix)("an untrusted private job runs without publishing or using local 
 	expect(out.stdout).toContain("ran");
 	expect(calls).toEqual(["lookup"]);
 	expect(existsSync(env.XDG_CACHE_HOME)).toBe(false);
+	const unconfigured = await runIn(dir, { all: true, cache: true, localCache: false }, { ...producer }, { fetch });
+	expect(unconfigured.stdout).toContain("ran");
+	expect(calls).toEqual(["lookup"]);
+});
+
+test.if(posix)("uncached tasks keep caller OIDC without seeing the task cache token", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.keyed]
+tier = "pr"
+run = 'echo keyed'
+${task("publish", 'test "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" = request-token; test -z "$QUEST_TASK_CACHE_TOKEN"')}`,
+	});
+	execFileSync("git", ["-C", dir, "remote", "add", "origin", "git@github.com:Kixel-AI/Fixture.git"]);
+	const { producer, reader, fetch } = remoteFixture(false);
+	for (const cache of [{ cache: true }, { cache: true, remoteCache: false }, { cache: false }]) {
+		const out = await runIn(
+			dir,
+			{ all: true, ...cache },
+			{ ...producer, ...reader, XDG_CACHE_HOME: tempDir() },
+			{ fetch },
+		);
+		expect(out.code, out.stderr).toBe(0);
+	}
+});
+
+test.if(posix)("empty credential variables leave anonymous reads enabled", async () => {
+	const { dir, fetch, calls } = remoteFixture(false);
+	const out = await runIn(
+		dir,
+		{ all: true, cache: true },
+		{
+			XDG_CACHE_HOME: tempDir(),
+			ACTIONS_ID_TOKEN_REQUEST_URL: "",
+			ACTIONS_ID_TOKEN_REQUEST_TOKEN: "",
+			QUEST_TASK_CACHE_TOKEN: "",
+		},
+		{ fetch },
+	);
+	expect(out.code, out.stderr).toBe(0);
+	expect(calls).toEqual(["lookup"]);
+});
+
+test.if(posix)("a failed cache download gives an opt-out without printing its signed URL", async () => {
+	const { dir, producer, reader, fetch } = remoteFixture(false);
+	const options = { all: true, cache: true };
+	await runIn(dir, options, { ...producer, XDG_CACHE_HOME: tempDir() }, { fetch });
+	const broken = (async (input: string | URL, init: RequestInit) => {
+		if (String(input).startsWith(taskStorage)) throw new Error(`${input}?signature=secret timed out`);
+		return fetch(input, init);
+	}) as typeof globalThis.fetch;
+	const error = await runIn(dir, options, { ...reader, XDG_CACHE_HOME: tempDir() }, { fetch: broken }).catch(
+		(error: Error) => error,
+	);
+	expect(error).toBeInstanceOf(Error);
+	const message = String(error);
+	expect(message).toContain("download");
+	expect(message).toContain("--no-remote-cache");
+	expect(message).not.toContain("signature=secret");
 });

@@ -11,8 +11,12 @@ name: Platform
 #   jobs:
 #     platform:
 #       uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+#       permissions:
+#         contents: read
+#         id-token: write # optional, for task-cache writes on protected pushes and schedules
 #       with:
 #         tier: nightly
+#         no-cache: false # opt in when this repository uses the Kixel Quest task cache
 #
 # A nightly runs every task (`--all`). A release gate, such as a `release`
 # branch's merge group, passes `base: ${{ github.event.merge_group.base_sha }}`
@@ -26,8 +30,8 @@ on:
         required: true
         type: string
       no-cache:
-        description: Bypass the task-result caches for this run.
-        default: false
+        description: Bypass the task-result caches. Set false to opt in on macOS for a repository using the Kixel Quest task cache.
+        default: true
         type: boolean
       os:
         description: A JSON list of the operating systems to run, macos and windows.
@@ -75,7 +79,7 @@ on:
         required: false
 
 # Inherit the caller's permissions so protected push/schedule callers can grant id-token: write.
-# Callers need only contents: read for their GITHUB_TOKEN.
+# Set permissions on the calling job to keep its GITHUB_TOKEN at contents: read.
 
 jobs:
   platform:
