@@ -23,10 +23,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, posix } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { parse as parseToml } from "smol-toml";
+import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
 	LEVELS,
@@ -1004,6 +1004,8 @@ export interface Provider {
 	name: string;
 	/** The flags that define and select it. */
 	flags: string[];
+	/** The variable it reads its key from, which must be set, if any. */
+	key?: string;
 	/** Variables it reads a key or header from, which pass though the review strips them otherwise. */
 	credentials: string[];
 	/** Whether it sends the CLI's stored login, which the login check then speaks for. */
@@ -1090,7 +1092,7 @@ interface Reviewer {
 	 * The custom provider the user's own config makes the CLI's default, for a CLI that skips that config, which every
 	 * turn then carries. A route in `env` wins, so this is asked only without one.
 	 */
-	provider?(env: NodeJS.ProcessEnv): Provider | undefined;
+	provider?(env: NodeJS.ProcessEnv, root: string): Provider | undefined;
 	/** Whether the host session manages the CLI's provider, so the routes and credentials in `env` are the host's. */
 	managed?(env: NodeJS.ProcessEnv): boolean;
 	/** The error for a gateway in `env` with no credential of its own, to which the CLI would send its stored login. */
@@ -1488,14 +1490,42 @@ function inlineToml(value: unknown): string {
 	return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
 
+/** The provider fields quest carries, none of which holds a literal credential: the table travels in Codex's arguments. */
+const PROVIDER_FIELDS = new Set([
+	"name",
+	"base_url",
+	"wire_api",
+	"env_key",
+	"env_key_instructions",
+	"env_http_headers",
+	"query_params",
+	"requires_openai_auth",
+	"request_max_retries",
+	"stream_max_retries",
+	"stream_idle_timeout_ms",
+	"websocket_connect_timeout_ms",
+	"supports_websockets",
+	"auth",
+]);
+const AUTH_FIELDS = new Set(["command", "args", "timeout_ms", "refresh_interval_ms", "cwd"]);
+const QUERY_PARAMS = new Set(["api-version"]);
+
+/** Whether `path` lies in `root`, both resolved through symlinks as far as they exist. */
+function inside(path: string, root: string): boolean {
+	const real = (at: string) => (existsSync(at) ? realpathSync(at) : at);
+	const from = relative(real(root), real(path));
+	return from === "" || (!from.startsWith("..") && !isAbsolute(from));
+}
+
 /**
  * The custom provider that the Codex config in `env`'s CODEX_HOME, else `~/.codex`, selects with `model_provider`,
- * from its active profile if it names one. Its table is copied whole, so Codex runs the provider's own auth command
- * or reads its own key variable, and quest never reads the credential; a literal one is refused, since the table
- * travels in Codex's arguments. A built-in provider, which a config cannot
- * redefine, has no table and stays the default `--ignore-user-config` leaves.
+ * from its active profile if it names one, for a review of the checkout at `root`. Its table is copied whole, so Codex
+ * runs the provider's own auth command or reads its own key variable, and quest never reads the credential. Only
+ * fields that hold no literal credential pass, since the table travels in Codex's arguments, and the auth command
+ * runs nothing from the checkout under review, since it runs outside the sandbox. A built-in provider, which a config
+ * cannot redefine, has no table and stays the default `--ignore-user-config` leaves.
  */
-export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
+export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | undefined {
 	const file = join(env.CODEX_HOME || join(env.HOME || homedir(), ".codex"), "config.toml");
 	let source: string;
 	try {
@@ -1514,7 +1544,9 @@ export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
 	try {
 		config = parseToml(source);
 	} catch (error) {
-		throw unsupported((error as Error).message);
+		// The parser's message quotes the source, which may hold a credential.
+		const at = error instanceof TomlError ? ` at line ${error.line}, column ${error.column}` : "";
+		throw unsupported(`it is not valid TOML${at}`);
 	}
 	const profile = config.profile;
 	const selected =
@@ -1525,18 +1557,35 @@ export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
 	const table = record(config.model_providers)?.[selected];
 	if (table === undefined) return undefined;
 	const fields = record(table);
-	if (fields === undefined || Array.isArray(table)) throw unsupported(`model_providers.${selected} is not a table`);
+	const at = `model_providers.${selected}`;
+	if (fields === undefined || Array.isArray(table)) throw unsupported(`${at} is not a table`);
 	if (!BARE_KEY.test(selected))
 		throw unsupported(`its id ${JSON.stringify(selected)} is not only letters, digits, '_', and '-'`);
-	// The table travels in Codex's arguments, which other local users can read, so it holds no literal credential.
-	for (const [field, instead] of [
-		["experimental_bearer_token", "env_key or auth"],
-		["http_headers", "env_http_headers"],
-	] as const)
-		if (fields[field] !== undefined)
-			throw unsupported(
-				`model_providers.${selected}.${field} may hold a credential, which quest passes only by ${instead}`,
-			);
+	const extra = (keys: string[], allowed: Set<string>) => keys.find((key) => !allowed.has(key));
+	const field = extra(Object.keys(fields), PROVIDER_FIELDS);
+	if (field !== undefined)
+		throw unsupported(
+			`${at}.${field} is no field quest carries; a credential passes only by env_key, env_http_headers, or auth`,
+		);
+	const query = extra(Object.keys(record(fields.query_params) ?? {}), QUERY_PARAMS);
+	if (query !== undefined) throw unsupported(`${at}.query_params.${query} may hold a credential`);
+	if (typeof fields.base_url === "string" && URL.canParse(fields.base_url)) {
+		const url = new URL(fields.base_url);
+		if (url.username || url.password) throw unsupported(`${at}.base_url holds a credential`);
+	}
+	const auth = record(fields.auth);
+	if (auth !== undefined) {
+		const key = extra(Object.keys(auth), AUTH_FIELDS);
+		if (key !== undefined) throw unsupported(`${at}.auth.${key} is no field quest carries`);
+		// A relative command or directory would resolve in the checkout, whose files the change under review controls.
+		const { command, cwd } = auth;
+		if (typeof command === "string" && /[/\\]/.test(command) && !isAbsolute(command))
+			throw unsupported(`${at}.auth.command is a relative path`);
+		if (typeof cwd === "string" && !isAbsolute(cwd)) throw unsupported(`${at}.auth.cwd is a relative path`);
+		for (const path of [command, cwd])
+			if (typeof path === "string" && isAbsolute(path) && inside(path, root))
+				throw unsupported(`${at}.auth runs from ${path}, inside the checkout under review`);
+	}
 	const inline = inlineToml(table);
 	let back: unknown;
 	try {
@@ -1545,11 +1594,12 @@ export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
 		back = undefined;
 	}
 	if (!isDeepStrictEqual(back, table))
-		throw unsupported(`model_providers.${selected} holds a value, such as a date, that no inline table keeps`);
+		throw unsupported(`${at} holds a value, such as a date, that no inline table keeps`);
 	const headers = record(fields.env_http_headers) ?? {};
 	return {
 		name: `model provider "${selected}" in ${file}`,
 		flags: ["-c", `model_provider=${JSON.stringify(selected)}`, "-c", `model_providers.${selected}=${inline}`],
+		...(typeof fields.env_key === "string" && { key: fields.env_key }),
 		credentials: [fields.env_key, ...Object.values(headers)].filter((name) => typeof name === "string"),
 		login: fields.requires_openai_auth === true,
 	};
@@ -2450,7 +2500,13 @@ async function prepare(
 	const bare = reviewer.bareGateway?.(env);
 	if (bare) throw new ReviewerUnavailableError(harness, "gateway without credential", bare);
 	const routes = reviewer.routes(env);
-	const provider = routes.length > 0 ? undefined : reviewer.provider?.(env);
+	const provider = routes.length > 0 ? undefined : reviewer.provider?.(env, cwd);
+	if (provider?.key !== undefined && !set(env[provider.key]))
+		throw new ReviewerUnavailableError(
+			harness,
+			"logged out",
+			`${harness}'s ${provider.name} reads its key from ${provider.key}, which is unset`,
+		);
 	const connected = {
 		...strippedEnvironment(env),
 		...pick(env, reviewer.connection),
@@ -2523,7 +2579,10 @@ async function prepare(
 	return { harness, reviewer, env: withCredentials, unauthorized: rejected, signal, ...carried };
 }
 
-/** The environment `quest review` runs `harness`'s CLI in, for a caller that runs it with the same login. */
+/**
+ * The environment `quest review` runs `harness`'s CLI in, for a caller that runs it with the same login. It holds a
+ * carried provider's variables but not the flags that select it.
+ */
 export async function reviewerEnvironment(
 	harness: AskHarness,
 	cwd: string,
@@ -2533,10 +2592,9 @@ export async function reviewerEnvironment(
 }
 
 /**
- * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
- * brief throttle, but a gateway such as CLIProxyAPI, at OPENAI_BASE_URL or as a
- * custom provider, has already retried every credential it pools, so there it is
- * the pool's usage limit.
+ * Codex's failure once it gave up retrying a 429. From the provider that may be
+ * a brief throttle, but a gateway such as CLIProxyAPI has already retried every
+ * credential it pools, so there it is the pool's usage limit.
  */
 export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
 
@@ -2587,11 +2645,7 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	// A host that cannot confine the CLI is that, whatever else the turn reported.
 	if (reply.unconfined) return new ReviewerUnavailableError(cli.harness, "not supported", reply.unconfined);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
-	if (
-		cli.harness === "codex" &&
-		(cli.env.OPENAI_BASE_URL || cli.provider) &&
-		RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`)
-	)
+	if (cli.harness === "codex" && cli.env.OPENAI_BASE_URL && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewLimitError(cli.harness, null, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
