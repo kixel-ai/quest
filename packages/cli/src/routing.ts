@@ -1,5 +1,6 @@
 // Quest keeps separate files for each session's routing and where it started. The delegated session itself,
 // `quest agent start`, or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -42,11 +43,11 @@ const SWEEP = 24 * 3_600_000;
 
 type Kind = "routing" | "started";
 
+const stateFile = (harness: string, session: string) =>
+	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
+
 const path = (env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string) =>
-	join(
-		logDirectory(kind, env),
-		`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`,
-	);
+	join(logDirectory(kind, env), stateFile(harness, session));
 
 /** The session's state of `kind` as parsed JSON, or undefined when none is kept. */
 function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string): unknown {
@@ -140,13 +141,74 @@ export function saveStarted(
  * start it cannot parse is null too, since a start only stands in for what token-max cannot resolve.
  */
 export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: string): Started | null {
-	let value: unknown;
 	try {
-		value = read(env, "started", harness, session);
+		return startedFields(read(env, "started", harness, session));
 	} catch (error) {
 		if (error instanceof SyntaxError) return null;
 		throw error;
 	}
+}
+
+/** Read only the starts requested by a usage report, in one SSH call to their host. */
+export function readRemoteStarts(
+	host: string,
+	sessions: { harness: string; id: string }[],
+): (harness: string, session: string) => Started | null {
+	const files = [...new Set(sessions.map(({ harness, id }) => stateFile(harness, id)))];
+	// One frame even for an absent file. Base64 keeps file bytes, including bad JSON, out of the framing.
+	const command = `sh -c 'dir=\${XDG_STATE_HOME:-$HOME/.local/state}/quest/started
+while IFS= read -r name; do
+  file="$dir/$name"
+  if [ -e "$file" ]; then
+    [ -f "$file" ] && base64 < "$file" || exit 1
+  fi
+  printf "\\000" || exit 1
+done'`;
+	const result = spawnSync(
+		"ssh",
+		[
+			"-T",
+			"-x",
+			"-a",
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			"ClearAllForwardings=yes",
+			"-o",
+			"PermitLocalCommand=no",
+			"-o",
+			"RemoteCommand=none",
+			"-o",
+			"StdinNull=no",
+			"-o",
+			"ForkAfterAuthentication=no",
+			"-o",
+			"ControlPersist=no",
+			"--",
+			host,
+			command,
+		],
+		{ input: files.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 30 },
+	);
+	const failure = `Cannot read session starts on SSH host ${JSON.stringify(host)}`;
+	if (result.error) throw new Error(`${failure}: ${result.error.message}`, { cause: result.error });
+	if (result.status !== 0) throw new Error(`${failure}: ssh exited ${result.signal ?? result.status}`);
+	const frames = result.stdout.split("\0", files.length + 2);
+	if (frames.pop() !== "" || frames.length !== files.length) throw new Error(`${failure}: incomplete response`);
+	const starts = new Map<string, Started>();
+	for (const [index, bytes] of frames.entries()) {
+		if (bytes === "") continue;
+		try {
+			const start = startedFields(JSON.parse(Buffer.from(bytes, "base64").toString("utf8")));
+			if (start !== null) starts.set(files[index]!, start);
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+		}
+	}
+	return (harness, session) => starts.get(stateFile(harness, session)) ?? null;
+}
+
+function startedFields(value: unknown): Started | null {
 	const kept = parseStarted(value);
 	return kept === null ? null : { origin: kept.origin, repositories: kept.repositories, branch: kept.branch };
 }
