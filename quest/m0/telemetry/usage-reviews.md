@@ -20,4 +20,4 @@ Tests: a PR with a posted run and no body record reports its tier, reviewers, fi
 
 ## Waiting
 
-- ClickHouse ingest rollout: [the ingest server](/quest/m0/visibility/ingest.md) writes a repository's posted review runs and outcomes into the `review_runs`, `review_rounds`, `review_findings`, and `finding_outcomes` tables that `quest query` reads (replacing the retired `/forge` proxy).
+- ClickHouse ingest rollout: [the ingest server](https://github.com/kixel-ai/quest/pull/1258) writes a repository's posted review runs and outcomes into the `review_runs`, `review_rounds`, `review_findings`, and `finding_outcomes` tables that `quest query` reads (replacing the retired `/forge` proxy).

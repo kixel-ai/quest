@@ -2987,6 +2987,17 @@ the sender cannot read, so the sender asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
+With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, the sender posts
+records, incidents, heartbeats, quota samples (`POST` only), and decision
+records (only after `quest setup --decisions`) to that server's `/ingest/*`
+with the ingest token, and uploads no transcripts; `quest review` posts its
+runs to `/ingest/reviews`, and `quest land` reports queue transitions to
+`/ingest/queue` without waiting on them. The ingest server lists no
+repositories, so records and reviews still need this host's `quest login`:
+Kixel Quest's `GET /forge` decides which repositories they cover. Each queued
+upload stays with the destination it was queued for, so setting or clearing
+the ingest variables never sends it to the other.
+
 The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
 and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
 sender per user, `quest records sender`, sends the queue at startup and every

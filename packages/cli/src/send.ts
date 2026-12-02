@@ -62,7 +62,15 @@ import {
 	updatedPulls,
 } from "./usage";
 import { decisionsEnabled } from "./telemetry-config";
-import { kixelUrl, notSignedIn, requireToken, telemetryUrl, telemetryToken, telemetryRecovery } from "./tokens";
+import {
+	kixelUrl,
+	notSignedIn,
+	requireToken,
+	telemetryRecovery,
+	telemetryToken,
+	telemetryUrl,
+	tokenFor,
+} from "./tokens";
 import { sendTranscripts, transcriptsAllowed } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
@@ -179,6 +187,10 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 	const token = telemetryToken(url, env);
 	if (token === null)
 		return said(`login:${url}`, `quest: ${notSignedIn(url)}, so it sends no session records until then.`);
+	// Until cutover, Kixel Quest's `/forge` decides which repositories ingest records cover, so it needs a sign-in too.
+	const worker = kixelUrl(env);
+	if (url !== worker && tokenFor(worker, env) === null)
+		return said(`login:${worker}`, `quest: ${notSignedIn(worker)}, so it sends no session records until then.`);
 	// Said here, once per refused token, since the sender's failure notice may be replaced before a stop reads it;
 	// marked said, not repeated, when that notice was just said.
 	if (existsSync(refusal(env, url, token))) {

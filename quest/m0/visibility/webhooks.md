@@ -8,7 +8,7 @@ Non-goals: `/forge` GitHub read proxying, periodic 15-minute full-repo reconcile
 
 ## Plan
 
-Split from the [ingest](/quest/m0/visibility/ingest.md) quest after [kixel-ai/quest#1177](https://github.com/kixel-ai/quest/pull/1177) added `packages/server`'s `/ingest/*` endpoints. Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ payload-only GitHub webhooks for PR lifecycle (0 GitHub API calls) + `push`-triggered `quest/` tree fetch on `main` pushes only; webhook redelivery runs at startup and hourly; `/webhooks/github` runs under a Cloudflare Access Bypass policy and enforces its own HMAC.
+Split from the [ingest](https://github.com/kixel-ai/quest/pull/1258) quest after [kixel-ai/quest#1177](https://github.com/kixel-ai/quest/pull/1177) added `packages/server`'s `/ingest/*` endpoints. Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ payload-only GitHub webhooks for PR lifecycle (0 GitHub API calls) + `push`-triggered `quest/` tree fetch on `main` pushes only; webhook redelivery runs at startup and hourly; `/webhooks/github` runs under a Cloudflare Access Bypass policy and enforces its own HMAC.
 
 Build on `packages/server`: route `/webhooks/github` beside `/ingest/*` in `src/main.ts`, reuse `src/http.ts`'s `bounded` helper (GitHub caps a payload at 25 MB, so raise `Bun.serve`'s `maxRequestBodySize`, now the largest `INGEST` limit, to match) and `src/clickhouse.ts`'s `insert`, and map rows by each table's column comments (a `## Caused by` breakage's `fix_repository` is the fix's own repository, which may differ from the culprit's `repository`; `0`/`''` stand for an absent culprit, fix, or incident).
 

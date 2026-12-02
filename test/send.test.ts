@@ -79,6 +79,15 @@ test("a user without a token queues nothing and is told once", () => {
 	expect(queue(stopped(tempDir()), env)).toEqual({ notices: [], queued: false });
 });
 
+test("an ingest host without a Kixel Quest sign-in queues nothing, since /forge decides which repositories it covers", () => {
+	const env = { ...home(null), QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" };
+	const root = checkout();
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`is not signed in to ${URL_}; run \`quest login\``),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
+});
+
 test("the Kixel Quest URL defaults to kixel.quest, and must be HTTPS, or HTTP to this host", () => {
 	const root = checkout();
 	const env = home(null);
