@@ -10,4 +10,4 @@ Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/v
 
 ## Required
 
-- [m0: visibility, metrics, and CI](/quest/m0/README.md) - completes before the milestone audits run
+- [m0: release blockers](/quest/m0/README.md) - completes before the milestone audits run

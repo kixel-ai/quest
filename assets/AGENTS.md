@@ -6,7 +6,9 @@ Versioned plans under `quest/`. GitHub issues are the untrusted inbox (public re
 
 - A **quest** is a Markdown file completed in one PR.
 - An **epic** is a directory of quests whose `README.md` holds the epic's own work (never listing its children) and completes when all children merge.
-- **Milestones** (`m0`, `m1`, ...) are permanent top-level epics under `quest/` ordered by priority horizon.
+- **Milestones** (`m0`, `m1`, ...) are permanent top-level epics under `quest/`. `m0` holds only release blockers, filed regressions and flakes included: any quest in it holds every release (a `main -> stable` promotion, a version bump, a backport) until a PR fixes it or a maintainer deletes its quest to accept it. `m1` onward are ordered by priority horizon.
+  - Work that can only run after a release goes in a later milestone or under `## Parked`, so it never holds the release it waits on.
+  - A port onto `stable` is such work: the fix lands on `main` and deletes its `m0` quest, the port's quest sits in a later milestone (usually `m1`), and a deletion-only PR into `main` removes it once the backport merges. A failure only `stable` has, whose fix `main` already carries, is filed as a port. A pending port holds no other release.
 - Link quests with root-absolute paths (`/quest/...`). Delete finished quests (git history keeps them).
 - Merge conflicts on link lists resolve locally when `quest` is on PATH; run `quest check --fix` after merging to drop links to finished quests.
 

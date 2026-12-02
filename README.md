@@ -44,7 +44,7 @@ That file sits in your quest log, a tree under `quest/`:
 quest/
   README.md           # The roadmap
   m0/
-    README.md         # The first milestone
+    README.md         # What blocks the next release
     export.md         # Ready
     download.md       # Required: export.md
 ```
@@ -53,7 +53,11 @@ Folders are **epics**, and the quests in a folder are its children; its
 README lists only what blocks it, never its children, and holds back every quest
 under it until that clears. The README is the epic's
 own quest, and it becomes ready once its children have merged. The top folders
-(`m0`, `m1`, ...) are **milestones** that give the work a delivery horizon.
+(`m0`, `m1`, ...) are **milestones**. `m0` holds only release blockers, filed
+regressions and flakes included: any quest in it holds every release until a PR
+fixes it or a maintainer deletes its quest to accept it. Later milestones give
+the rest of the work a delivery horizon, including work that can only run after
+a release, such as porting a fix onto a release branch.
 Finishing a quest deletes its file and edits no README, so PRs that finish
 sibling quests do not conflict.
 
