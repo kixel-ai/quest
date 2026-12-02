@@ -22,7 +22,13 @@ export async function github(id: number, pem: string) {
 			body: body ? JSON.stringify(body) : undefined,
 			redirect: "error",
 			signal: AbortSignal.timeout(30_000),
-			headers: { Authorization: `Bearer ${token}`, "User-Agent": "quest-server" },
+			headers: {
+				Accept: "application/vnd.github+json",
+				Authorization: `Bearer ${token}`,
+				"User-Agent": "quest-server",
+				"X-GitHub-Api-Version": "2022-11-28",
+				...(body && { "Content-Type": "application/json" }),
+			},
 		});
 	}
 	const app = async (path: string, method: string, body?: object) =>

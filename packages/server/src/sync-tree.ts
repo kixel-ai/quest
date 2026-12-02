@@ -1,4 +1,5 @@
-import { object, string } from "@kixel-ai/quest-core/github/client";
+import { mergedPull } from "@kixel-ai/quest-core/github/claims";
+import { GitHubReader, object, string } from "@kixel-ai/quest-core/github/client";
 import { type Connection, exec, insert } from "./clickhouse";
 import { fetchTree, github } from "./github";
 import { writeTree } from "./tree";
@@ -48,14 +49,23 @@ export async function syncTree(repository: string) {
 	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) => pullRow(repository, p));
 	if (pulls.length) await insert(db, "pulls", pulls);
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
-	const branches = refs.map((r) => ({
-		repository,
-		head_ref: string(r.ref).slice("refs/heads/".length),
-		head_sha: string(object(r.object).sha),
-		deleted: false,
-		version: 0,
-		delivery: "seed",
-	}));
+	// A branch left behind by a PR that merged or the queue landed holds no claim; the seed has no such PRs to say so.
+	const reader = new GitHubReader({
+		fetch,
+		now: Date.now,
+		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+		readToken: token,
+		warn: console.warn,
+		quota: "fail",
+	});
+	const [owner, repo] = repository.split("/") as [string, string];
+	const branches = [];
+	for (const r of refs) {
+		const head_ref = string(r.ref).slice("refs/heads/".length);
+		const head_sha = string(object(r.object).sha);
+		if ((await mergedPull(reader, { owner, repo }, { owner, repo }, head_ref, head_sha)) !== null) continue;
+		branches.push({ repository, head_ref, head_sha, deleted: false, version: 0, delivery: "seed" });
+	}
 	if (branches.length) await insert(db, "claim_branches", branches);
 	await snapshot(db, repository, sha, string(meta.pushed_at), token);
 }

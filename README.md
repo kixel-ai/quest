@@ -3120,8 +3120,6 @@ store reads them from GitHub itself.
 
 ### Querying telemetry
 
-On the visibility server, run `quest sync-tree <owner/repo>` once per repository before webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest tree, open PRs, and upstream claim refs.
-
 `quest query "<SQL>"` runs one read-only SQL statement on the visibility
 server's ClickHouse, at the origin `QUEST_INGEST_URL` names (required; it has
 no default), with the read-only token in `QUEST_QUERY_TOKEN`, and prints the result
@@ -3136,13 +3134,18 @@ $ quest query --schema --format markdown
 ```
 
 The curated views join and deduplicate the raw tables: `v_quests` (each
-repository's latest quest tree), `v_milestones` and `v_burndown`, `v_open_prs`,
+repository's latest quest tree), `v_claims` (each quest's live claim),
+`v_milestones` and `v_burndown`, `v_open_prs`,
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, and `v_session_pulls`. A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
+
+Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
+webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
+tree, open PRs, and upstream claim refs that did not land.
 
 ### Typed messages
 

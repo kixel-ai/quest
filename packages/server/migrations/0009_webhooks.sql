@@ -40,8 +40,8 @@ FROM (
 	UNION ALL
 	SELECT repository, concat(head_ref, '.md') AS quest, head_ref AS url, 1 AS priority, observed_at AS opened_at, 0 AS number
 	FROM claim_branches FINAL
-	WHERE NOT deleted AND (repository, head_ref, head_sha) NOT IN (
-		SELECT p.head_repository, p.head_ref, p.head_sha FROM pulls AS p FINAL
+	WHERE NOT deleted AND (repository, repository, head_ref, head_sha) NOT IN (
+		SELECT p.repository, p.head_repository, p.head_ref, p.head_sha FROM pulls AS p FINAL
 		WHERE p.state = 'merged' OR (p.state = 'closed' AND (p.repository, p.base, p.number, p.head_sha) IN (
 			SELECT repository, base, number, candidate FROM queue_landings FINAL
 		))

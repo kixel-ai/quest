@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { type Connection, rows } from "../src/clickhouse";
+import { type Connection, insert, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
@@ -115,16 +115,54 @@ const event = (pr: object, action: string, review?: object) =>
 		}),
 	);
 test("PR and review deliveries deduplicate, older payloads lose and a merged cross-repository fix records both repositories", async () => {
-	const merged = { ...fix, state: "closed", merged_at: newer, closed_at: newer, updated_at: newer };
+	const merged = {
+		...fix,
+		body: fix.body + "\n- org/base#5 - wrong (found by queue)",
+		state: "closed",
+		merged_at: newer,
+		closed_at: newer,
+		updated_at: newer,
+	};
+	// A host's earlier record of the same breakage, whose culprit record the fix's own read lacks, and a culprit PR
+	// known only from its webhook.
+	await insert(db, "breakages", [
+		{
+			repository: "other/project",
+			culprit: 3,
+			culprit_merged: "2025-12-01T00:00:00Z",
+			culprit_size: "S",
+			culprit_writers: [{ harness: "claude", model: "m", effort: "high" }],
+			fix_repository: repo,
+			fix: 9,
+			incident: "",
+			found: "check",
+			at: old,
+		},
+	]);
+	await insert(db, "pulls", [
+		{
+			repository: repo,
+			number: 5,
+			state: "merged",
+			head_ref: "x",
+			head_sha: sha(5),
+			size: "L",
+			merged_at: old,
+			updated_at: old,
+		},
+	]);
 	for (const [kind, data, id] of [
 		["pull_request", event(merged, "closed"), "merge"],
 		["pull_request", event(merged, "closed"), "merge"],
 		["pull_request_review", event(fix, "submitted", { state: "APPROVED", submitted_at: old }), "review"],
 	] as const)
 		expect((await deliver(kind, data, id)).status).toBe(204);
-	expect(await rows(db, "SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL")).toEqual([
-		{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 1 },
-	]);
+	expect(
+		await rows(
+			db,
+			"SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL WHERE number = 9",
+		),
+	).toEqual([{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 1 }]);
 	expect(await rows(db, "SELECT delivery,review_state FROM pull_events FINAL ORDER BY delivery")).toEqual([
 		{ delivery: "merge", review_state: "" },
 		{ delivery: "review", review_state: "approved" },
@@ -132,12 +170,28 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	expect(
 		await rows(
 			db,
-			"SELECT repository,culprit,fix_repository,fix,severity,replaces_repository,replaces FROM breakages FINAL",
+			`SELECT repository,culprit,toString(culprit_merged) AS culprit_merged,culprit_size,length(culprit_writers) AS writers,
+				fix_repository,fix,severity,replaces_repository,replaces FROM breakages FINAL ORDER BY repository`,
 		),
 	).toEqual([
 		{
+			repository: repo,
+			culprit: 5,
+			culprit_merged: "2026-01-01 00:00:00.000",
+			culprit_size: "L",
+			writers: 0,
+			fix_repository: repo,
+			fix: 9,
+			severity: null,
+			replaces_repository: null,
+			replaces: null,
+		},
+		{
 			repository: "other/project",
 			culprit: 3,
+			culprit_merged: "2025-12-01 00:00:00.000",
+			culprit_size: "S",
+			writers: 1,
 			fix_repository: repo,
 			fix: 9,
 			severity: "high",
@@ -155,13 +209,14 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		["quest/m0/c.md", "# [S] C\n## Scheduled\n- 2000-01-01"],
 		["quest/m0/epic/README.md", "# Epic\n## Scheduled\n- 2000-01-02\n## Required\n- [B](/quest/m0/b.md)"],
 		["quest/m0/epic/d.md", "# [S] D"],
+		["quest/m0/undated.md", "# [S] Undated\n## Scheduled\n- after launch"],
 	]);
 	await writeTree(db, repository, sha(7), "1999-12-31T00:00:00Z", files, new Map());
 	const observed = () =>
 		rows(db, "SELECT path,state,claim_url FROM v_quests WHERE repository='org/live' ORDER BY path");
 	const counts = () =>
 		rows(db, "SELECT ready,claimed,blocked,scheduled FROM v_milestones WHERE repository='org/live'");
-	expect(await counts()).toEqual([{ ready: 3, claimed: 0, blocked: 1, scheduled: 0 }]);
+	expect(await counts()).toEqual([{ ready: 3, claimed: 0, blocked: 2, scheduled: 0 }]);
 	const before = await rows(db, "SELECT * FROM v_burndown WHERE repository='org/live'");
 	let lookups = 0;
 	let snapshots = 0;
@@ -228,7 +283,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	await refs("delete", { ...payload, ref_type: "branch", ref: "quest/m0/b" }, "delete");
 	await refs("push", { ...payload, ref: "refs/heads/quest/m0/b" }, "delayed");
 	expect(lookups).toBe(2);
-	expect(await counts()).toEqual([{ ready: 3, claimed: 0, blocked: 1, scheduled: 0 }]);
+	expect(await counts()).toEqual([{ ready: 3, claimed: 0, blocked: 2, scheduled: 0 }]);
 	expect(await rows(db, "SELECT * FROM v_burndown WHERE repository='org/live'")).toEqual(before);
 	const main = { ...payload, ref: "refs/heads/main" };
 	await refs("push", { ...main, commits: [{ modified: ["README.md"] }] }, "other");

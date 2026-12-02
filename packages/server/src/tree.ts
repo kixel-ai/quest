@@ -29,8 +29,8 @@ export async function writeTree(
 	const afterSchedules = new Set(ready(docs, "9999-12-31"));
 	const rows = docs.map((doc) => {
 		const family = [doc, ...ancestors(docs, doc.path)];
-		const dates = family.flatMap((d) => entries(d, "Scheduled").map(dateOf));
-		if (dates.includes(null)) throw new Error(`${doc.path}: invalid Scheduled date`);
+		// An undated entry holds its quest forever, as `pending` reads it, so `ready` below already blocks it.
+		const dates = family.flatMap((d) => entries(d, "Scheduled").flatMap((e) => dateOf(e) ?? []));
 		const scheduled_until = dates.sort().at(-1) ?? null;
 		const waiting = waits(doc).map((w) => w.text);
 		const epic = isEpic(docs, doc);

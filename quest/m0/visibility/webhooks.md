@@ -31,5 +31,6 @@ Tests: HMAC verification refuses a bad or missing signature in constant time; a 
 
 ## Waiting
 
+- Maintainer (action): before the next Worker deploy, subscribe the existing App to the `delete` event in its settings, since each Worker sweep reports a missing subscription until then; the Worker ignores `delete` deliveries.
 - Host configuration: provision the existing App credentials (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`) and the queue identity (`QUEST_QUEUE_SENDER`) from the secrets manager, deploy the server with `GITHUB_WEBHOOK_FORWARD_URL` set to the legacy Worker's `/github/webhook` and the webhook Access Bypass, then verify a signed delivery reaches both stores.
-- Maintainer (action): on the server host, run `quest sync-tree <owner/repo>` for each installation repository, then switch the existing App's webhook URL to `/webhooks/github`, enable the `delete` event, retain the Worker's credentials, and verify delivery history and branch deletion after cutover.
+- Maintainer (action): on the server host, run `quest sync-tree <owner/repo>` for each installation repository, then switch the existing App's webhook URL to `/webhooks/github`, retain the Worker's credentials, and verify delivery history and branch deletion after cutover.

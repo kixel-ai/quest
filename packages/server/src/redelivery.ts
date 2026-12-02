@@ -45,7 +45,9 @@ export function recovery(request: (path: string, method: string) => Promise<Resp
 		const start = Date.now();
 		try {
 			await redeliver(request, since);
-			since = start;
+			// Overlap the next window past GitHub's 10 s delivery timeout and clock skew, so an attempt still in flight
+			// when this sweep listed is seen next time; a GUID that since succeeded is skipped.
+			since = start - 300_000;
 		} catch (error) {
 			console.error("GitHub redelivery sweep failed", error);
 		} finally {

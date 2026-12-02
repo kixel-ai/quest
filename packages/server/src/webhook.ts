@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
-import { type Connection, insert } from "./clickhouse";
+import { type Connection, insert, rows } from "./clickhouse";
 import { boundedBytes, text } from "./http";
 
 /** GitHub’s maximum delivery size in bytes. */
@@ -62,28 +62,79 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 	await insert(db, "pulls", [row]);
 	if (event !== "pull_request" || payload.action !== "closed" || row.state !== "merged") return;
 	const seen = new Set<string>();
-	const breaks = causedBy(row.body).flatMap((line) => {
-		if (line.repository === repository && line.culprit === row.number) return [];
+	const lines = causedBy(row.body).filter((line) => {
+		if (line.repository === repository && line.culprit === row.number) return false;
 		const key = JSON.stringify([line.repository, line.incident ?? line.culprit]);
-		if (seen.has(key)) return [];
+		if (seen.has(key)) return false;
 		seen.add(key);
-		return [
-			{
-				repository: line.repository,
-				culprit: line.culprit,
-				fix_repository: repository,
-				fix: row.number,
-				incident: line.incident ?? "",
-				found: line.found,
-				severity: line.severity,
-				reviewer: line.reviewer,
-				replaces_repository: line.replaces?.repository ?? null,
-				replaces: line.replaces?.number ?? null,
-				at: row.opened_at,
-			},
-		];
+		return true;
 	});
+	const breaks = [];
+	for (const line of lines) {
+		const incident = line.incident ?? "";
+		// The breakages table replaces by key, so merge with what a host already posted, as backfill.ts's Breakages
+		// does: a host's culprit record of the same culprit stays, and an incident keeps when it was first found.
+		const params = {
+			param_repo: line.repository,
+			param_incident: incident,
+			param_fix_repo: repository,
+			param_fix: String(row.number),
+			param_culprit: String(line.culprit),
+		};
+		const [was] = await rows<Breakage>(
+			db,
+			`SELECT culprit, culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers, found, reviewer,
+				severity, replaces_repository, replaces, at, toUnixTimestamp64Milli(at) AS at_ms FROM breakages FINAL
+			WHERE repository = {repo:String} AND incident = {incident:String} AND (incident != '' OR
+				(fix_repository = {fix_repo:String} AND fix = {fix:UInt32} AND culprit = {culprit:UInt32}))`,
+			params,
+		);
+		const [culprit] = await rows<{ merged_at: string | null; size: string | null }>(
+			db,
+			"SELECT merged_at, size FROM pulls FINAL WHERE repository = {repo:String} AND number = {culprit:UInt32}",
+			params,
+		);
+		const same = was !== undefined && was.culprit === line.culprit;
+		const named = incident !== "";
+		breaks.push({
+			repository: line.repository,
+			culprit: line.culprit,
+			culprit_merged: (same ? was.culprit_merged : null) ?? culprit?.merged_at ?? null,
+			culprit_tier: same ? was.culprit_tier : null,
+			culprit_size: (same ? was.culprit_size : null) ?? culprit?.size ?? null,
+			culprit_writers: same ? was.culprit_writers : [],
+			culprit_reviewers: same ? was.culprit_reviewers : [],
+			fix_repository: repository,
+			fix: row.number,
+			incident,
+			found: line.found ?? (named ? was?.found : null) ?? null,
+			severity: line.severity ?? (named ? was?.severity : null) ?? null,
+			reviewer: line.reviewer ?? (named && line.found === null ? was?.reviewer : null) ?? null,
+			replaces_repository: line.replaces?.repository ?? (named ? was?.replaces_repository : null) ?? null,
+			replaces: line.replaces?.number ?? (named ? was?.replaces : null) ?? null,
+			at:
+				named && was !== undefined && Number(was.at_ms) < Date.parse(string(row.opened_at))
+					? was.at
+					: row.opened_at,
+		});
+	}
 	if (breaks.length) await insert(db, "breakages", breaks);
+}
+
+interface Breakage {
+	culprit: number;
+	culprit_merged: string | null;
+	culprit_tier: string | null;
+	culprit_size: string | null;
+	culprit_writers: unknown[];
+	culprit_reviewers: unknown[];
+	found: string | null;
+	reviewer: string | null;
+	severity: string | null;
+	replaces_repository: string | null;
+	replaces: number | null;
+	at: string;
+	at_ms: string | number;
 }
 
 /** Verify and forward the original bytes before applying this server's event filters. */
@@ -104,27 +155,35 @@ export async function handleWebhook(request: Request, config: Webhook) {
 		)
 			headers.set(key, value);
 	}
-	try {
-		const reply = await fetch(config.worker, {
-			method: "POST",
-			headers,
-			body: new Uint8Array(bytes),
-			redirect: "error",
-			signal: AbortSignal.timeout(4000),
-		});
+	// The Worker records a delivery before applying it, so it gets nearly all of GitHub's 10 s, and this server's own
+	// processing runs beside it. Both are idempotent, so either failing fails the delivery for GitHub to redeliver.
+	const forward = fetch(config.worker, {
+		method: "POST",
+		headers,
+		body: new Uint8Array(bytes),
+		redirect: "error",
+		signal: AbortSignal.timeout(9000),
+	}).then(async (reply) => {
 		await reply.body?.cancel();
-		if (!reply.ok) return text(502, "Worker refused delivery");
-	} catch {
-		return text(502, "Worker forward failed");
-	}
-	const event = request.headers.get("x-github-event");
+		return reply.ok;
+	});
+	const [worker, local] = await Promise.allSettled([forward, apply(request.headers, bytes, config)]);
+	if (worker.status === "rejected") return text(502, "Worker forward failed");
+	if (!worker.value) return text(502, "Worker refused delivery");
+	if (local.status === "rejected") throw local.reason;
+	return local.value ?? new Response(null, { status: 204 });
+}
+
+/** This server's filtered handling of a verified delivery: an error response, or null once applied. */
+async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<Response | null> {
+	const event = headers.get("x-github-event");
 	if (!event) return text(400, "missing GitHub event");
 	if (["pull_request", "pull_request_review", "push", "delete"].includes(event)) {
-		const delivery = request.headers.get("x-github-delivery");
+		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");
 		const payload = object(JSON.parse(bytes.toString("utf8")));
 		if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
 		else await pullEvent(config.db, payload, event, delivery);
 	}
-	return new Response(null, { status: 204 });
+	return null;
 }

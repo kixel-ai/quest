@@ -67,8 +67,9 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 			});
 			if (seeded.trim()) return;
 		}
-		const pushed = Number(repo.pushed_at);
-		if (!Number.isFinite(pushed)) throw new Error("push payload lacks repository.pushed_at");
+		const pushed = repo.pushed_at;
+		if (typeof pushed !== "number" || !Number.isFinite(pushed))
+			throw new Error("push payload lacks repository.pushed_at");
 		await snapshot(repository, string(payload.after), new Date(pushed * 1000).toISOString(), installation);
 	};
 }
