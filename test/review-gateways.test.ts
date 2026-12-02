@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
+import { parse as parseToml } from "smol-toml";
 
 import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
@@ -130,7 +131,7 @@ const gatewayFlags = (home: string) => [
 	'model_provider="gateway"',
 	"-c",
 	'model_providers.gateway={name="Gateway",base_url="http://127.0.0.1:8317/v1",wire_api="responses",' +
-		`env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"],cwd="${home}"}}`,
+		`env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"],cwd=${JSON.stringify(home)}}}`,
 ];
 
 fakes(
@@ -230,20 +231,18 @@ test("a Codex profile's provider wins, and one that sends the stored login keeps
 
 test("a carried auth command runs where the user's own Codex runs it, the config's directory", () => {
 	const home = tempDir();
-	write(home, "config.toml", table('auth = { command = "./token.sh", args = ["key"], cwd = "keys" }'));
-	expect(codexRoute({ CODEX_HOME: home }, CHECKOUT)?.provider?.flags[3]).toBe(
-		`model_providers.x={name="X",auth={command="./token.sh",args=["key"],cwd="${home}/keys"}}`,
-	);
 	// Codex expands a leading `~` from HOME, not the config's directory.
 	const user = tempDir();
 	for (const [cwd, expanded] of [
-		["~/keys", `${user}/keys`],
+		["keys", join(home, "keys")],
+		["~/keys", join(user, "keys")],
 		["~", user],
 	]) {
-		write(home, "config.toml", table(`auth = { command = "cat", cwd = "${cwd}" }`));
-		expect(codexRoute({ CODEX_HOME: home, HOME: user, PATH: process.env.PATH }, CHECKOUT)?.provider?.flags[3]).toBe(
-			`model_providers.x={name="X",auth={command="cat",cwd="${expanded}"}}`,
-		);
+		write(home, "config.toml", table(`auth = { command = "./token.sh", args = ["key"], cwd = "${cwd}" }`));
+		const provider = codexRoute({ CODEX_HOME: home, HOME: user }, CHECKOUT)?.provider;
+		expect(parseToml(provider?.flags[3] ?? "")).toEqual({
+			model_providers: { x: { name: "X", auth: { command: "./token.sh", args: ["key"], cwd: expanded } } },
+		});
 	}
 });
 
@@ -262,13 +261,21 @@ test.each([
 	["a missing auth command", table('auth = { command = "quest-no-such-helper" }'), "auth.command is not on PATH"],
 	[
 		"an auth script in the checkout",
-		table(`auth = { command = "/bin/sh", args = ["${CHECKOUT}/token.sh"] }`),
+		table(
+			`auth = { command = ${JSON.stringify(process.execPath)}, args = [${JSON.stringify(join(CHECKOUT, "token.sh"))}] }`,
+		),
 		"inside the checkout",
 	],
-	["an auth command in the checkout", table(`auth = { command = "${CHECKOUT}/token.sh" }`), "inside the checkout"],
+	[
+		"an auth command in the checkout",
+		table(`auth = { command = ${JSON.stringify(join(CHECKOUT, "token.sh"))} }`),
+		"inside the checkout",
+	],
 	[
 		"an auth directory in the checkout",
-		table(`auth = { command = "cat", cwd = "${CHECKOUT}/sub" }`),
+		table(
+			`auth = { command = ${JSON.stringify(process.execPath)}, cwd = ${JSON.stringify(join(CHECKOUT, "sub"))} }`,
+		),
 		"inside the checkout",
 	],
 ])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {
