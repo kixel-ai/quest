@@ -30,6 +30,8 @@ export function filters(params: URLSearchParams) {
 	return {
 		dimension,
 		window: `days = ${days}`,
+		// Daily count charts list every day in the window, so a day without events reads as zero rather than a gap.
+		days: `ORDER BY day WITH FILL FROM toDate(now() - INTERVAL ${days} DAY) TO toDate(now()) + 1`,
 		repo: equals("repo", "repository"),
 		milestone: equals("milestone", "milestone"),
 		state: equals("state", "state"),
@@ -37,7 +39,8 @@ export function filters(params: URLSearchParams) {
 }
 
 type Filters = ReturnType<typeof filters>;
-interface Panel {
+/** One dashboard panel: its query and how to chart it. */
+export interface Panel {
 	title: string;
 	description?: string;
 	chart?: { x: string; y: string[]; group?: string[] };
@@ -49,14 +52,16 @@ interface Panel {
 export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number], Panel> = {
 	pulse: {
 		title: "Cross-repository pulse",
-		description: "Activity in the selected window. Waiting items are the current entries on open PRs and quests.",
+		description:
+			"Activity in the selected window. Waiting items are the current entries on open PRs and unparked quests.",
 		sources: ["ui_merges", "ui_spend", "ui_bugs", "ui_open_prs", "ui_quests"],
-		sql: ({ window, repo }) => `SELECT
-			(SELECT sum(merged) FROM ui_merges WHERE ${window}${repo}) AS merged_prs,
-			(SELECT sum(spend) FROM ui_spend WHERE ${window}${repo}) AS spend_usd,
-			(SELECT count() FROM ui_bugs WHERE ${window}${repo}) AS escaped_bugs,
-			(SELECT sum(waiting) FROM ui_open_prs WHERE 1${repo}) +
-			(SELECT sum(waits) FROM ui_quests WHERE 1${repo}) AS open_waiting_items`,
+		sql: ({ window, repo }) => `SELECT merged_prs, spend_usd, incomplete_sessions, escaped_bugs,
+			prs_waiting + quests_waiting AS open_waiting_items
+			FROM (SELECT sum(merged) AS merged_prs FROM ui_merges WHERE ${window}${repo}) AS m,
+				(SELECT sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${window}${repo}) AS s,
+				(SELECT count() AS escaped_bugs FROM ui_bugs WHERE ${window}${repo}) AS b,
+				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE 1${repo}) AS p,
+				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE state != 'parked'${repo}) AS q`,
 	},
 	milestones: {
 		title: "Milestone progress",
@@ -80,10 +85,15 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	},
 	claims: {
 		title: "Quiet claims",
-		description: "Open quest PRs, least recently updated first.",
-		sources: ["ui_open_prs"],
-		sql: ({ repo }) => `SELECT repository, title, quest, updated_at, pr_url FROM ui_open_prs
-			WHERE notEmpty(quest)${repo} ORDER BY updated_at, repository, number`,
+		description:
+			"Open quest PRs, least recently updated first, after claimed quests with no open PR (a branch alone, or a closed PR's).",
+		sources: ["ui_open_prs", "ui_quests"],
+		sql: ({ repo }) => `SELECT repository, title, quest, updated_at, claim_url FROM (
+				SELECT repository, number, title, assumeNotNull(quest) AS quest, toNullable(updated_at) AS updated_at,
+					pr_url AS claim_url FROM ui_open_prs WHERE notEmpty(quest)
+				UNION ALL SELECT repository, 0, title, path, NULL, claim_url FROM ui_quests
+					WHERE claimed AND (repository, path) NOT IN (SELECT repository, quest FROM ui_open_prs WHERE notEmpty(quest))
+			) WHERE 1${repo} ORDER BY updated_at NULLS FIRST, repository, number, quest`,
 	},
 	pulls: {
 		title: "Open pull requests",
@@ -95,21 +105,23 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	},
 	spend: {
 		title: "Daily spend",
-		description: "Attributed sessions name a quest or PR. Other sessions count toward unclaimed spend.",
+		description:
+			"Attributed sessions name a quest or PR. Other sessions count toward unclaimed spend. A day with incomplete sessions is a lower bound.",
 		chart: { x: "day", y: ["attributed_usd", "unclaimed_usd"] },
 		sources: ["ui_spend"],
-		sql: ({
-			window,
-			repo,
-		}) => `SELECT day, sum(attributed) AS attributed_usd, sum(spend) - attributed_usd AS unclaimed_usd
-			FROM ui_spend WHERE ${window}${repo} GROUP BY day ORDER BY day`,
+		sql: ({ window, repo, days }) => `SELECT day, sum(attributed_spend) AS attributed_usd,
+			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions
+			FROM ui_spend WHERE ${window}${repo} GROUP BY day ${days}`,
 	},
 	breakdown: {
 		title: "Spend by dimension",
+		description:
+			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model.",
 		chart: { x: "day", y: ["spend_usd"], group: ["series"] },
 		sources: ["ui_spend"],
 		sql: ({ window, repo, dimension }) => `SELECT day, ${dimension} AS series, sum(session_count) AS sessions,
-			sum(spend) AS spend_usd FROM ui_spend WHERE ${window}${repo} GROUP BY day, series ORDER BY series, day DESC`,
+			sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${window}${repo}
+			GROUP BY day, series ORDER BY series, day DESC`,
 	},
 	models: {
 		title: "Model quality and cost",
@@ -129,8 +141,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		}) => `SELECT size, harness, model, effort, seat, sum(pr_count) AS prs, sum(finding_count) AS findings,
 			sum(fixed) AS fixed_findings, 100 * fixed_findings / nullIf(sum(settled), 0) AS fixed_pct,
 			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
-			if(sum(unknown_sessions) > 0, NULL, sum(cost)) AS spend_usd, spend_usd / prs AS usd_per_pr,
-			spend_usd / nullIf(fixed_findings, 0) AS usd_per_fix
+			if(sum(unknown_sessions) > 0, NULL, sum(cost)) AS spend_usd, spend_usd / prs AS per_pr_usd,
+			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd
 			FROM ui_reviewers WHERE 1${repo} GROUP BY size, harness, model, effort, seat
 			ORDER BY size, harness, model, effort, seat`,
 	},
@@ -152,13 +164,14 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		title: "Escaped bugs",
 		chart: { x: "day", y: ["escaped_bugs"] },
 		sources: ["ui_bugs"],
-		sql: ({ window, repo }) => `SELECT toDate(found_at) AS day, count() AS escaped_bugs FROM ui_bugs
-			WHERE ${window}${repo} GROUP BY day ORDER BY day`,
+		description: "Bugs found in the window after their culprit merged.",
+		sql: ({ window, repo, days }) => `SELECT toDate(found_at) AS day, count() AS escaped_bugs FROM ui_bugs
+			WHERE ${window}${repo} GROUP BY day ${days}`,
 	},
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs merged in the window, the share named by a breakage to date, grouped by observed writer model and reviewed head tier. A PR can have several writers.",
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and latest review tier. A PR can have several writers.",
 		sources: ["ui_culprits"],
 		sql: ({
 			window,
@@ -179,11 +192,15 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	rework: {
 		title: "Rework and reverts",
 		description:
-			"Merged fixes named by a breakage and merged PRs carrying a GitHub or git revert marker. A PR can be both.",
+			"Landed fixes named by a breakage and landed PRs carrying a GitHub or git revert marker. A PR can be both.",
 		chart: { x: "day", y: ["fixes", "reverts"] },
 		sources: ["ui_merges"],
-		sql: ({ window, repo }) => `SELECT day, sum(fix_count) AS fixes, sum(revert_count) AS reverts FROM ui_merges
-			WHERE ${window}${repo} GROUP BY day ORDER BY day`,
+		sql: ({
+			window,
+			repo,
+			days,
+		}) => `SELECT day, sum(fix_count) AS fixes, sum(revert_count) AS reverts FROM ui_merges
+			WHERE ${window}${repo} GROUP BY day ${days}`,
 	},
 	bugs: {
 		title: "Culprits and fixes",
@@ -197,10 +214,10 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		description: "Daily landings and drops. Queue wait uses the recorded duration on transitions into testing.",
 		chart: { x: "day", y: ["landed", "dropped"] },
 		sources: ["ui_queue"],
-		sql: ({ window, repo }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
+		sql: ({ window, repo, days }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
 			sumIf(events, state = 'dropped') AS dropped,
 			sumIf(duration_sum, state = 'testing') / nullIf(sumIf(durations, state = 'testing'), 0) AS mean_queue_ms
-			FROM ui_queue WHERE ${window}${repo} GROUP BY day ORDER BY day`,
+			FROM ui_queue WHERE ${window}${repo} GROUP BY day ${days}`,
 	},
 	drops: {
 		title: "Queue drops",

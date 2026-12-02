@@ -8,15 +8,17 @@ const label = (key) => key.replaceAll("_", " ");
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 3 });
 
-function display(key, value) {
+// A row with incomplete sessions holds lower bounds on spend.
+function display(key, value, row = {}) {
 	if (value == null || value === "") return "N/A";
-	if (key.endsWith("_usd")) return currency.format(Number(value));
+	if (key.endsWith("_usd"))
+		return (Number(row.incomplete_sessions) > 0 ? "at least " : "") + currency.format(Number(value));
 	if (key.endsWith("_pct")) return number.format(Number(value)) + "%";
 	return typeof value === "number" ? number.format(value) : String(value);
 }
 
-function cell(key, value) {
-	const td = element("td", display(key, value));
+function cell(key, value, row) {
+	const td = element("td", display(key, value, row));
 	if (key.endsWith("_url") && typeof value === "string" && /^https:\/\/github\.com\//.test(value)) {
 		const link = element("a", key === "quest_url" ? "Quest file" : value.split("/").slice(-3).join("/"));
 		link.href = value;
@@ -42,31 +44,20 @@ function table(rows) {
 	const body = table.createTBody();
 	for (const row of rows) {
 		const tr = body.insertRow();
-		for (const key of keys) tr.append(cell(key, row[key]));
+		for (const key of keys) tr.append(cell(key, row[key], row));
 	}
 	wrap.append(table);
 	return wrap;
 }
 
-// Select one series at a time so unrelated units and repositories never share a scale.
-function plot(parent, spec, rows) {
-	const groups = new Map();
-	for (const row of rows) {
-		const name = JSON.stringify((spec.group ?? []).map((key) => row[key]));
-		if (!groups.has(name)) groups.set(name, []);
-		groups.get(name).push(row);
-	}
+// Select one series at a time so unrelated units and repositories never share a scale. Each series covers the whole
+// window, whatever page the table shows.
+function plot(parent, spec) {
 	const select = element("select");
-	for (const name of groups.keys())
-		select.add(
-			new Option(
-				JSON.parse(name)
-					.map((x) => x ?? "Unknown")
-					.join(" / "),
-				name,
-			),
-		);
-	if (spec.group) {
+	spec.series.forEach((series, i) =>
+		select.add(new Option(series.name.map((x) => x ?? "Unknown").join(" / ") || "All", String(i))),
+	);
+	if (spec.series.length > 1 || spec.series[0]?.name.length) {
 		const field = element("label", "Chart series");
 		field.append(select);
 		parent.append(field);
@@ -78,13 +69,7 @@ function plot(parent, spec, rows) {
 	const media = matchMedia("(prefers-color-scheme: dark)");
 	function draw() {
 		chart?.destroy();
-		const points = groups
-			.get(select.value)
-			.map((row) => ({
-				t: Date.parse(row[spec.x].replace(" ", "T") + (row[spec.x].length > 10 ? "Z" : "")) / 1000,
-				row,
-			}))
-			.sort((a, b) => a.t - b.t);
+		const series = spec.series[Number(select.value)];
 		const ink = getComputedStyle(canvas).color;
 		const palette = media.matches ? ["#91d9ad", "#8bbcf3"] : ["#217754", "#385fab"];
 		chart = new uPlot(
@@ -99,14 +84,11 @@ function plot(parent, spec, rows) {
 						label: label(key),
 						stroke: palette[i],
 						width: 2,
-						points: { show: points.length === 1 },
+						points: { show: series.x.length === 1 },
 					})),
 				],
 			},
-			[
-				points.map((p) => p.t),
-				...spec.y.map((key) => points.map(({ row }) => (row[key] == null ? null : Number(row[key])))),
-			],
+			[series.x, ...series.y.map((values) => values.map((value) => (value == null ? null : Number(value))))],
 			canvas,
 		);
 	}
@@ -137,52 +119,55 @@ function freshness(observed, failing) {
 	return note;
 }
 
-async function load(section, offset = 0, history = []) {
+// The first page draws the panel's freshness and chart; later pages of the same refresh replace only the table.
+async function load(section, offset = 0, history = [], generation = null) {
 	const result = section.querySelector(".result");
 	const id = section.dataset.panel;
 	const url = new URL("/api/ui/" + id, location.origin);
 	url.search = location.search;
 	url.searchParams.set("offset", String(offset));
-	result.textContent = "Loading…";
+	if (offset) url.searchParams.set("generation", generation);
+	const body = offset ? result.querySelector(".page") : result;
+	body.textContent = "Loading…";
 	try {
-		const response = await fetch(url);
-		if (!response.ok)
-			throw new Error(
-				response.status === 401
-					? "Access expired. Reload to sign in."
-					: "Panel unavailable (HTTP " + response.status + ").",
-			);
-		const { rows, next, sql, chart, observed, failing } = await response.json();
-		result.replaceChildren(freshness(observed, failing));
-		let dispose;
-		if (!rows.length) result.append(element("p", "No matching records."));
+		// Access answers an expired session with a redirect to its login, which a fetch cannot follow cross-origin.
+		const response = await fetch(url, { redirect: "manual" }).catch(() => null);
+		if (response?.status === 409) return load(section);
+		if (!response || response.type === "opaqueredirect" || response.status === 401)
+			throw new Error("Access expired or the server is unreachable. Reload to sign in.");
+		if (!response.ok) throw new Error("Panel unavailable (HTTP " + response.status + ").");
+		const { rows, next, sql, chart, observed, failing, generation: current } = await response.json();
+		const page = element("div");
+		page.className = "page";
+		if (!offset) {
+			section.dispose?.();
+			section.dispose = undefined;
+			result.replaceChildren(freshness(observed, failing));
+			if (rows.length && chart?.series.length) section.dispose = plot(result, chart);
+			result.append(page);
+		} else body.replaceWith(page);
+		if (!rows.length) page.append(element("p", "No matching records."));
 		else if (id === "pulse") {
 			const stats = element("div");
 			stats.className = "stats";
 			for (const [key, value] of Object.entries(rows[0])) {
 				const stat = element("div");
-				stat.append(element("strong", display(key, value)), element("span", label(key)));
+				stat.append(element("strong", display(key, value, rows[0])), element("span", label(key)));
 				stats.append(stat);
 			}
-			result.append(stats);
-		} else {
-			if (chart) dispose = plot(result, chart, rows);
-			result.append(table(rows));
-		}
+			page.append(stats);
+		} else page.append(table(rows));
 		const controls = element("div");
 		controls.className = "controls";
-		function page(title, target, trail) {
+		function turn(title, target, trail) {
 			const button = element("button", title);
-			button.onclick = () => {
-				dispose?.();
-				load(section, target, trail);
-			};
+			button.onclick = () => load(section, target, trail, current);
 			controls.append(button);
 		}
-		if (history.length) page("Previous", history.at(-1), history.slice(0, -1));
+		if (history.length) turn("Previous", history.at(-1), history.slice(0, -1));
 		if (next !== null || offset)
 			controls.append(element("span", "Rows " + (offset + 1) + "–" + (offset + rows.length)));
-		if (next !== null) page("Next", next, [...history, offset]);
+		if (next !== null) turn("Next", next, [...history, offset]);
 		const details = element("details");
 		const command = "quest query - <<'SQL'\n" + sql + "\nSQL";
 		details.append(element("summary", "Query in CLI"), element("pre", command));
@@ -197,9 +182,9 @@ async function load(section, offset = 0, history = []) {
 		};
 		details.append(copy);
 		controls.append(details);
-		result.append(controls);
+		page.append(controls);
 	} catch (error) {
-		result.textContent = error.message;
+		body.textContent = error.message;
 	}
 }
 for (const section of document.querySelectorAll("[data-panel]")) load(section);

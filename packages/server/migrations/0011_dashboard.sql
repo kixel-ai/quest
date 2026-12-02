@@ -4,34 +4,58 @@
 -- hold one copy per reporting window (`days` 1, 7, or 30), each ending at the refresh. Raw tables are read with FINAL,
 -- since the refresh runs as the migrating user, not the read-only one whose profile applies it.
 
--- Session spend per window, day, and every spend dimension.
+-- PRs that landed: merged on GitHub, or closed by the merge queue after it pushed the tested commit to the base itself
+-- (as for a fork branch it cannot push), which GitHub reports as closed rather than merged.
+CREATE OR REPLACE VIEW v_landed AS
+SELECT repository, number, title, quest, head_sha, body,
+	assumeNotNull(if(state = 'merged', merged_at, closed_at)) AS landed_at
+FROM pulls FINAL
+WHERE (state = 'merged' AND merged_at IS NOT NULL)
+	OR (state = 'closed' AND closed_at IS NOT NULL
+		AND (repository, number) IN (SELECT repository, number FROM queue_events FINAL WHERE state = 'landed'))
+COMMENT 'Landed PRs, merged or closed by the merge queue after landing, with when they landed';
+
+-- Session spend per window, day, and every spend dimension. A session's model and effort spend come from its recorded
+-- per-model costs, and any cost they leave unexplained counts under an unknown model; the first part of each session
+-- carries its session and lower-bound counts.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_spend
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, repository, day)
-AS SELECT days, toDate(start) AS day, repository, role, harness, model, effort, host, count() AS session_count,
-	sum(cost) AS spend, sumIf(cost, notEmpty(pulls) OR notEmpty(ifNull(quest, ''))) AS attributed
-FROM v_sessions ARRAY JOIN [1, 7, 30] AS days
-WHERE start >= now64(3) - toIntervalDay(days)
+AS SELECT days, toDate(start) AS day, repository, role, harness, tupleElement(part, 1) AS model,
+	tupleElement(part, 2) AS effort, host, countIf(i = 1) AS session_count, sum(tupleElement(part, 3)) AS spend,
+	sumIf(tupleElement(part, 3), attributed) AS attributed_spend, countIf(i = 1 AND NOT complete) AS incomplete_count
+FROM (
+	SELECT start, repository, role, harness, host, complete, notEmpty(pulls) OR notEmpty(ifNull(quest, '')) AS attributed,
+		arrayConcat(
+			arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost')), models),
+			[(NULL, NULL, cost - arraySum(m -> tupleElement(m, 'cost'), models))]
+		) AS parts
+	FROM v_sessions
+)
+ARRAY JOIN parts AS part, arrayEnumerate(parts) AS i
+ARRAY JOIN [1, 7, 30] AS days
+WHERE start >= now64(3) - toIntervalDay(days) AND (i = 1 OR abs(tupleElement(part, 3)) > 1e-9)
 GROUP BY days, day, repository, role, harness, model, effort, host
 COMMENT 'Dashboard: session spend per window, day, repository, role, harness, model, effort, and host';
 
--- Merged PRs per window and day, with those a breakage names as its fix and those carrying a revert marker.
+-- Landed PRs per window and day, with those a breakage names as its fix and those carrying a revert marker.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_merges
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, repository, day)
-AS SELECT days, day, repository, count() AS merged, countIf(fixes) AS fix_count, countIf(reverts) AS revert_count
+AS SELECT days, toDate(landed_at) AS day, repository, count() AS merged, countIf(fixes) AS fix_count,
+	countIf(reverts) AS revert_count
 FROM (
-	SELECT toDate(assumeNotNull(merged_at)) AS day, assumeNotNull(merged_at) AS at, repository,
+	SELECT landed_at, repository,
 		(repository, number) IN (SELECT fix_repository, fix FROM breakages FINAL WHERE fix != 0) AS fixes,
 		match(body, '(?m)^Reverts [^[:space:]]+#[0-9]+[[:blank:]]*$|This reverts commit [0-9a-f]{40}') AS reverts
-	FROM pulls FINAL
-	WHERE state = 'merged' AND merged_at IS NOT NULL
+	FROM v_landed
 ) ARRAY JOIN [1, 7, 30] AS days
-WHERE at >= now64(3) - toIntervalDay(days)
+WHERE landed_at >= now64(3) - toIntervalDay(days)
 GROUP BY days, day, repository
-COMMENT 'Dashboard: merged, fix, and revert PRs per window, day, and repository';
+COMMENT 'Dashboard: landed, fix, and revert PRs per window, day, and repository';
 
--- Escaped bugs found in each window, by culprit repository, with their culprit and fix links.
+-- Escaped bugs found in each window, by culprit repository, with their culprit and fix links. A bug found before its
+-- culprit merged did not escape, as in v_model_cells; one whose culprit's merge time is unknown still counts.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_bugs
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, repository, found_at)
@@ -40,31 +64,32 @@ AS SELECT days, culprit_repository AS repository, found_at, incident, culprit_ti
 	concat('https://github.com/', culprit_repository, '/pull/', toString(culprit)) AS culprit_url,
 	concat('https://github.com/', fix_repository, '/pull/', toString(fix)) AS fix_url
 FROM v_escaped_bugs ARRAY JOIN [1, 7, 30] AS days
-WHERE found_at >= now64(3) - toIntervalDay(days)
+WHERE found_at >= now64(3) - toIntervalDay(days) AND (culprit_merged IS NULL OR found_at >= culprit_merged)
 COMMENT 'Dashboard: escaped bugs per window and culprit repository';
 
--- PRs merged in each window by writer model and reviewed head tier, and how many a breakage names as its culprit.
+-- PRs landed in each window by writer model and the tier of their latest review run, and how many a breakage names
+-- as its culprit. Writers are the implementing and iterating sessions; the latest run, not the landed head, gives the
+-- tier, since the queue may land a base merge it prepared on top of the reviewed head.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_culprits
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, repository)
 AS WITH writers AS (
-	SELECT DISTINCT repository, number, model FROM v_session_pulls WHERE role = 'implementing' AND notEmpty(model)
+	SELECT DISTINCT repository, number, model FROM v_session_pulls
+	WHERE role IN ('implementing', 'iterating') AND notEmpty(model)
 ), tiers AS (
-	SELECT repository, number, head, argMax(tier, ingested_at) AS tier FROM review_runs FINAL GROUP BY repository, number, head
+	SELECT repository, number, argMax(tier, ingested_at) AS tier FROM review_runs FINAL GROUP BY repository, number
 )
 SELECT days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
 FROM (
-	SELECT p.repository AS repository, assumeNotNull(p.merged_at) AS at, nullIf(w.model, '') AS model,
-		nullIf(t.tier, '') AS risk_tier,
-		(p.repository, p.number) IN (SELECT repository, culprit FROM breakages FINAL) AS culprit
-	FROM pulls AS p FINAL
-	LEFT JOIN writers AS w ON w.repository = p.repository AND w.number = p.number
-	LEFT JOIN tiers AS t ON t.repository = p.repository AND t.number = p.number AND t.head = p.head_sha
-	WHERE p.state = 'merged' AND p.merged_at IS NOT NULL
+	SELECT l.repository AS repository, l.landed_at AS at, nullIf(w.model, '') AS model, nullIf(t.tier, '') AS risk_tier,
+		(l.repository, l.number) IN (SELECT repository, culprit FROM breakages FINAL) AS culprit
+	FROM v_landed AS l
+	LEFT JOIN writers AS w ON w.repository = l.repository AND w.number = l.number
+	LEFT JOIN tiers AS t ON t.repository = l.repository AND t.number = l.number
 ) ARRAY JOIN [1, 7, 30] AS days
 WHERE at >= now64(3) - toIntervalDay(days)
 GROUP BY days, repository, model, risk_tier
-COMMENT 'Dashboard: merged and culprit PRs per window, repository, writer model, and risk tier';
+COMMENT 'Dashboard: landed and culprit PRs per window, repository, writer model, and risk tier';
 
 -- Merge queue transitions per window and day, with the recorded durations' sum and count.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_queue
@@ -153,7 +178,8 @@ COMMENT 'Dashboard: current quests per milestone by state, with 7-day net progre
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_quests
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (repository, milestone, path)
-AS SELECT repository, milestone, path, kind, title, state, size, length(waits) AS waits, url AS quest_url, claim_url
+AS SELECT repository, milestone, path, kind, title, state, size, length(waits) AS waits, claimed, url AS quest_url,
+	claim_url
 FROM v_quests
 COMMENT 'Dashboard: current quests and epics';
 

@@ -41,7 +41,9 @@ async function data(id: string, query = "") {
 		next: number | null;
 		sql: string;
 		observed: string | null;
+		generation: string;
 		failing: boolean;
+		chart: { y: string[]; series: { name: unknown[]; x: number[]; y: unknown[][] }[] | null };
 	};
 }
 
@@ -129,9 +131,11 @@ test("every page, panel and asset verifies the Access application before serving
 });
 
 test("the read-only panel catalogue handles an empty store", async () => {
+	// The pulse is one row of totals, and each daily count chart lists the window's 8 dates (7 days back to today).
+	const filled = ["spend", "escapes", "rework", "queue"];
 	for (const id of Object.keys(panels)) {
 		const result = await data(id);
-		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : 0);
+		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
 		expect(result.next).toBeNull();
 		expect(Date.now() - Date.parse(result.observed ?? ""), id).toBeLessThan(60_000);
 		expect(result.failing, id).toBe(false);
@@ -239,31 +243,41 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("burndown", filter)).rows[0]).toMatchObject({ open_quests: 1 });
 	expect((await data("quests", filter + "&state=ready")).rows).toEqual([]);
 	expect((await data("quests", filter + "&milestone=m0&state=waiting")).rows[0]?.quest_url).toContain(quest);
-	expect((await data("claims", filter)).rows[0]?.pr_url).toContain("/pull/3");
+	expect((await data("claims", filter)).rows[0]?.claim_url).toContain("/pull/3");
 	expect((await data("pulls", filter)).rows[0]?.waiting).toBe(1);
-	expect((await data("spend", filter)).rows[0]).toMatchObject({ attributed_usd: 4, unclaimed_usd: 1 });
+	// Daily count charts fill the window's quiet days with zeros.
+	const day = (rows: Record<string, unknown>[], key: string) => rows.filter((row) => Number(row[key]) !== 0);
+	const spend = (await data("spend", filter)).rows;
+	expect(spend.length).toBeGreaterThanOrEqual(2);
+	expect(day(spend, "attributed_usd")).toEqual([expect.objectContaining({ attributed_usd: 4, unclaimed_usd: 1 })]);
 	expect((await data("breakdown", filter + "&dimension=role")).rows).toContainEqual(
 		expect.objectContaining({ series: "implementing", spend_usd: 4 }),
 	);
 	expect((await data("models")).rows).toContainEqual(
 		expect.objectContaining({ model: "writer", rounds_per_pull: 0, escape_pct: null }),
 	);
-	expect((await data("reviewers", filter)).rows[0]).toMatchObject({ seat: "shadow", fixed_pct: 100, usd_per_fix: 1 });
+	expect((await data("reviewers", filter)).rows[0]).toMatchObject({ seat: "shadow", fixed_pct: 100, per_fix_usd: 1 });
 	for (const id of ["prCost", "questCost"])
 		expect((await data(id, filter)).rows[0]).toMatchObject({ total_usd: 6, fix_usd: 2 });
-	expect((await data("escapes", filter)).rows[0]?.escaped_bugs).toBe(1);
+	expect(day((await data("escapes", filter)).rows, "escaped_bugs")).toEqual([
+		expect.objectContaining({ escaped_bugs: 1 }),
+	]);
 	expect((await data("culprits", filter)).rows[0]).toMatchObject({
 		model: "writer",
 		risk_tier: "medium",
 		culprit_pct: 100,
 	});
 	expect((await data("finders", filter)).rows[0]?.reviewer).toBe("seat");
-	expect((await data("rework", "?repo=kixel-ai%2Fother")).rows[0]).toMatchObject({ fixes: 1, reverts: 1 });
+	expect(day((await data("rework", "?repo=kixel-ai%2Fother")).rows, "fixes")).toEqual([
+		expect.objectContaining({ fixes: 1, reverts: 1 }),
+	]);
 	expect((await data("bugs", filter)).rows[0]).toMatchObject({
 		culprit_url: "https://github.com/kixel-ai/quest/pull/1",
 		fix_url: "https://github.com/kixel-ai/other/pull/2",
 	});
-	expect((await data("queue", filter)).rows[0]).toMatchObject({ landed: 1, dropped: 1, mean_queue_ms: 3000 });
+	expect(day((await data("queue", filter)).rows, "landed")).toEqual([
+		expect.objectContaining({ landed: 1, dropped: 1, mean_queue_ms: 3000 }),
+	]);
 	expect((await data("drops", filter)).rows[0]?.reason).toBe("failed");
 	expect((await data("benchmarks", filter)).rows[0]?.change_pct).toBe(20);
 	expect((await data("flakes", filter)).rows[0]?.flaky_pct).toBe(50);
@@ -273,36 +287,147 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("quests", "?repo=%27%20OR%201%3D1")).rows).toEqual([]);
 });
 
-test("large result sets page in order, with the whole filtered query available for drill-down", async () => {
+test("large result sets page in order within one refresh, and charts cover the whole window", async () => {
 	const repository = "example/paged";
+	const now = Date.now();
 	const tree = snapshot(
 		repository,
 		1,
-		Date.now(),
+		now,
 		Array.from({ length: 101 }, (_, i) => ({ path: `quest/m0/${String(i).padStart(3, "0")}.md` })),
 	);
 	await insert(db, "quest_trees", [tree.tree]);
 	await insert(db, "quest_snapshots", tree.quests);
+	await insert(
+		db,
+		"benchmarks",
+		Array.from({ length: 150 }, (_, i) => ({
+			repository,
+			branch: "main",
+			commit: sha(i),
+			run_id: i + 1,
+			attempt: 1,
+			at: iso(now - (i + 1) * 60_000),
+			benchmark: "read",
+			measure: "latency",
+			unit: "ms",
+			value: i,
+		})),
+	);
 	await refresh(db);
 	const first = await data("quests", "?repo=example%2Fpaged");
 	expect(first.rows).toHaveLength(100);
 	expect(first.next).toBe(100);
-	const last = await data("quests", "?repo=example%2Fpaged&offset=100");
+	const later = (generation: string) => `/api/ui/quests?repo=example%2Fpaged&offset=100&generation=${generation}`;
+	expect((await get(later("0"))).status).toBe(409);
+	const last = (await (await get(later(first.generation))).json()) as typeof first;
 	expect(last.rows).toHaveLength(1);
 	expect(last.rows[0]?.quest_url).toContain("100.md");
 	expect(last.next).toBeNull();
 	expect(last.sql).toBe(first.sql);
 	expect(last.sql).not.toContain("LIMIT");
+	const benchmarks = await data("benchmarks", "?repo=example%2Fpaged&days=1");
+	expect(benchmarks.rows).toHaveLength(100);
+	expect(benchmarks.chart.series).toHaveLength(1);
+	expect(benchmarks.chart.series![0]!.x).toHaveLength(150);
+	expect(benchmarks.chart.series![0]!.x).toEqual([...benchmarks.chart.series![0]!.x].sort((a, b) => a - b));
+});
+
+test("landing, escape, claim and waiting rules", async () => {
+	const repository = "example/rules";
+	const now = Date.now();
+	const tree = snapshot(repository, 1, now, [
+		{
+			path: "quest/m0/branch.md",
+			claimed: true,
+			claim_url: "https://github.com/example/rules/tree/quest/m0/branch",
+		},
+		{ path: "quest/m0/pr.md", claimed: true, claim_url: "https://github.com/example/rules/pull/3" },
+		{ path: "quest/m0/parked.md", state: "parked", waits: ["later"] },
+		{ path: "quest/m0/live.md", state: "waiting", waits: ["now"] },
+	]);
+	await insert(db, "quest_trees", [tree.tree]);
+	await insert(db, "quest_snapshots", tree.quests);
+	const at = iso(now - 3_600_000);
+	await insert(db, "pulls", [
+		// Closed by the merge queue after it landed the PR on the base itself.
+		pull({ repository, number: 1, state: "closed", closed_at: at, updated_at: at }),
+		pull({ repository, number: 2, state: "closed", closed_at: at, updated_at: at }),
+		pull({ repository, number: 3, quest: "quest/m0/pr.md" }),
+	]);
+	await insert(db, "queue_events", [
+		{
+			repository,
+			base: "main",
+			number: 1,
+			candidate: sha(1),
+			state: "landed",
+			at,
+			duration_ms: null,
+			reason: null,
+		},
+	]);
+	await insert(db, "breakages", [
+		breakage({ repository, culprit: 1, culprit_merged: at, fix_repository: repository, fix: 4, at }),
+		breakage({
+			repository,
+			culprit: 5,
+			culprit_merged: at,
+			fix_repository: repository,
+			fix: 6,
+			at: iso(now - 7_200_000),
+		}),
+	]);
+	await insert(db, "sessions", [
+		session({
+			session: "split",
+			repository,
+			start: at,
+			cost: 5,
+			complete: false,
+			models: [
+				{
+					model: "a",
+					effort: "high",
+					input: 0,
+					cache_write: 0,
+					cache_read: 0,
+					output: 0,
+					cost: 3,
+					complete: true,
+				},
+			],
+		}),
+	]);
+	await refresh(db);
+	const filter = "?repo=example%2Frules&days=1";
+	expect((await data("pulse", filter)).rows[0]).toMatchObject({
+		merged_prs: 1,
+		spend_usd: 5,
+		incomplete_sessions: 1,
+		escaped_bugs: 1,
+		open_waiting_items: 1,
+	});
+	expect((await data("claims", filter)).rows.map((row) => row.quest)).toEqual([
+		"quest/m0/branch.md",
+		"quest/m0/pr.md",
+	]);
+	const models = (await data("breakdown", filter + "&dimension=model")).rows;
+	expect(models.map((row) => [row.series, row.spend_usd])).toEqual([
+		["a", 3],
+		[null, 2],
+	]);
 });
 
 test("panels serve the last refresh and its observation time until the next", async () => {
 	const query = "?repo=example%2Fstale";
 	const before = await data("escapes", query);
-	expect(before.rows).toEqual([]);
+	const found = (result: typeof before) => result.rows.reduce((sum, row) => sum + Number(row.escaped_bugs), 0);
+	expect(found(before)).toBe(0);
 	await insert(db, "breakages", [breakage({ repository: "example/stale", at: iso(Date.now() - 1000) })]);
 	expect(await data("escapes", query)).toEqual(before);
 	await refresh(db);
 	const after = await data("escapes", query);
-	expect(after.rows[0]?.escaped_bugs).toBe(1);
+	expect(found(after)).toBe(1);
 	expect(Date.parse(after.observed!)).toBeGreaterThanOrEqual(Date.parse(before.observed!));
 });

@@ -1,47 +1,47 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { routes } from "../src/main";
+import { type Connection, rows, send } from "../src/clickhouse";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
-import { panels } from "../src/ui/panels";
+import { filters, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { populate, refresh } from "./fixture";
 
 let clickhouse: TestServer;
-let server: ReturnType<typeof Bun.serve>;
+let admin: Connection;
+let reader: Connection;
 
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
-	const db = { ...clickhouse.admin, database: DATABASE };
+	admin = { ...clickhouse.admin, database: DATABASE };
 	await migrate(clickhouse.admin, "reader");
-	await populate(db);
-	await refresh(db);
-	server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		fetch: routes({
-			access: async () => true,
-			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
-			ingest: { db, tokens: [], oidc: null, now: Date.now },
-		}),
-	});
+	await populate(admin);
+	await refresh(admin);
+	reader = { ...admin, user: READONLY_USER, password: "reader" };
 });
 afterAll(async () => {
-	await server?.stop(true);
 	await clickhouse?.stop();
 });
 
-// A page loads its panels in parallel, so each panel's read must fit well inside the 50 ms page target. ClickHouse's
-// own query profile excludes HTTP scheduling on a shared test host, and the median of three reads keeps one unrelated
-// preemption from deciding the result.
-test("every panel reads the populated aggregates within its share of the 50 ms page target", async () => {
-	for (const id of Object.keys(panels)) {
-		const samples: number[] = [];
-		for (let i = 0; i < 3; i++) {
-			const response = await fetch(new URL(`/api/ui/${id}?days=30`, server.url));
-			expect(response.status, id).toBe(200);
-			expect(((await response.json()) as { rows: unknown[] }).rows.length, id).toBeGreaterThan(0);
-			samples.push(Number(response.headers.get("Server-Timing")?.split("dur=")[1]));
-		}
-		expect(samples.sort((a, b) => a - b)[1], id).toBeLessThan(25);
+// The page target rests on each panel reading only its prepared aggregates, never the raw store behind them, so the
+// check counts rows rather than timing a shared host: a panel may read each of its sources whole, once per mention.
+test("every populated panel reads only its own aggregates", async () => {
+	const held = new Map(
+		(
+			await rows<{ name: string; rows: string }>(
+				admin,
+				"SELECT name, total_rows AS rows FROM system.tables WHERE database = currentDatabase()",
+			)
+		).map((table) => [table.name, Number(table.rows)]),
+	);
+	for (const [id, panel] of Object.entries(panels)) {
+		const sql = panel.sql(filters(new URLSearchParams({ days: "30" })));
+		// Without the page's LIMIT, whose read-in-order path counts each row it reads twice.
+		const response = await send(reader, sql, { default_format: "JSON" });
+		expect(response.status, id).toBe(200);
+		const { data, statistics } = (await response.json()) as { data: unknown[]; statistics: { rows_read: number } };
+		expect(data.length, id).toBeGreaterThan(0);
+		const reads = (source: string) => sql.split(new RegExp(`\\b${source}\\b`)).length - 1;
+		const limit = panel.sources.reduce((sum, source) => sum + reads(source) * held.get(source)!, 0);
+		expect(statistics.rows_read, id).toBeLessThanOrEqual(limit);
 	}
 });

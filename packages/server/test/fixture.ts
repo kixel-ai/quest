@@ -30,13 +30,15 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			(q + t) % 6 = 1, NULL
 		FROM (SELECT intDiv(number, 150) AS t, number % 150 AS q FROM numbers(${4 * 4 * days * 150}))
 		WHERE q < 150 - intDiv(t, 16)`,
-		`INSERT INTO sessions (harness, session, repository, quest, pulls, role, size, model, effort, cost, complete, start, end, waits, host, raw)
+		`INSERT INTO sessions (harness, session, repository, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw)
 		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")},
 			if(number % 3 = 0, NULL, concat('quest/m0/q', toString(number % 150), '.md')),
 			if(number % 5 = 0, [], [toUInt32(number % ${pulls} + 1)]),
 			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
-			${pick("['low', 'medium', 'high']", "number")}, (number % 97) / 10, true,
+			${pick("['low', 'medium', 'high']", "number")},
+			[(${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number + 1")}, 'high', 0, 0, 0, 0, (number % 97) / 20, true)],
+			(number % 97) / 10, number % 11 != 0,
 			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},
 			[('gate-queue', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, NULL)],
 			${pick(hosts, "number")}, '{}'
