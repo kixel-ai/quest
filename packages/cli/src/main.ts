@@ -532,7 +532,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"named a quest, and a link in prose stay for the check to report. Refuses outside a git work tree " +
 				"and while a quest file has unresolved conflicts.",
 		)
-		.option("--base <ref>", "Also check the quest branch's diff from its merge base with this ref")
+		.option(
+			"--base <ref>",
+			"Also check the quest branch's diff from its merge base with this ref: it edits its quest and adds none",
+		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option(
 			"--no-stubs",
@@ -988,9 +991,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
-				"signal line per finding or decision that holds the head from landing (see the README); and " +
-				"for an open PR, a duplicate line per quest it adds that another open PR also adds, at the same path or under the same title " +
-				"compared without its size, case, or spacing, giving the quest's path, the other PR's URL, and the other quest's path last. " +
+				"signal line per finding or decision that holds the head from landing (see the README). " +
 				"When Kixel Quest publishes a repository slug, a short-url line appears at the end. " +
 				"A missing value prints as -. --json prints the same PR facts as one deterministic object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +

@@ -62,7 +62,7 @@ function repo(): FakeRepo {
 }
 
 /** The GraphQL queries one pull request's status read costs. */
-const STATUS = 5;
+const STATUS = 4;
 
 /** A body recording a low-risk review of `head`. */
 const body = (head: string) =>
