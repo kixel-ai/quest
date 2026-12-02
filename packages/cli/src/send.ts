@@ -23,6 +23,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
+import { scrapeCacheMetrics } from "./cache-metrics";
 import {
 	type Asked,
 	type BodyVersion,
@@ -320,7 +321,8 @@ function alive(pid: number): boolean {
 /**
  * Run records passes at startup and then every `RECORDS_INTERVAL`, keeping what failed for the
  * next pass and leaving the failure for the stop hook to say. The user's service manager runs exactly one, so no two
- * passes ever overlap and uploads of a session reach the store in order.
+ * passes ever overlap and uploads of a session reach the store in order. Between passes it scrapes any configured
+ * cache's `/metrics` hourly for an opted-in host.
  */
 export async function runSender(deps: SendDependencies, log: (line: string) => void): Promise<never> {
 	const dir = stateDirectory(deps.env);
@@ -346,6 +348,11 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 		try {
 			for (const each of await heartbeat(deps, ranPass ? RECORDS_INTERVAL : 0, retrying))
 				log(`sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`);
+		} catch (error) {
+			log(error instanceof Error ? error.message : String(error));
+		}
+		try {
+			for (const failure of await scrapeCacheMetrics(deps.env, deps.now(), deps.fetch)) log(failure);
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
 		}

@@ -1356,8 +1356,8 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 							flag: "wx",
 						});
 				});
-			if (metricsOut === undefined) await write().catch(warnHostMetrics);
-			else await persist(write);
+			// Host metrics never change the measured command's outcome; a task runner reads a missing file as unmeasured.
+			await write().catch(warnHostMetrics);
 		}
 		if (!record) {
 			if (failure !== undefined) throw failure;
