@@ -6,7 +6,7 @@ Every CI run attempt that today leaves `metrics.json` or `junit.xml` artifacts f
 
 ## Plan
 
-Split from the [ingest server](/quest/m0/visibility/ingest.md) quest, whose `POST /ingest/ci` [kixel-ai/quest#1177](https://github.com/kixel-ai/quest/pull/1177) adds to `packages/server` (until it merges, `ingest.md` also lists this work, and that PR's rewrite drops it): it takes `packages/core`'s `CiUpload` (`parseCi`, bounded by `CI_TEST_LIMIT`, `CI_BENCHMARK_LIMIT`, `CI_MESSAGE_LIMIT`, and `CI_NAME_LIMIT`), with an OIDC token (audience `OIDC_AUDIENCE`) for its own repository, run ID, attempt, commit, event, and branch only, from an owner the server's `QUEST_OIDC_OWNERS` allows.
+Split from the [ingest](/quest/m0/visibility/ingest.md) quest. `packages/server`'s `POST /ingest/ci`, added by [kixel-ai/quest#1177](https://github.com/kixel-ai/quest/pull/1177), takes `packages/core`'s `CiUpload` (`parseCi`, bounded by `CI_TEST_LIMIT`, `CI_BENCHMARK_LIMIT`, `CI_MESSAGE_LIMIT`, and `CI_NAME_LIMIT`), with an OIDC token (audience `OIDC_AUDIENCE`) for its own repository, run ID, attempt, commit, event, and branch only, from an owner the server's `QUEST_OIDC_OWNERS` allows.
 
 - Add a `quest` command that reads a run's JUnit XML (reusing an existing JUnit reader, such as the one `quest run` or `packages/web/src/junit.ts` uses, moved to `packages/core` if shared) and `metrics.json`, builds a `CiUpload`, truncates failure messages to `CI_MESSAGE_LIMIT`, and posts it, taking an OIDC token in GitHub Actions or, elsewhere, `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` through the CLI ingest sender `ingest.md` adds.
 - Call it from the workflows and the `quest land` gate that produce those reports today, after the run attempt ends, without failing the job when the post fails.
@@ -15,4 +15,4 @@ Tests: the command builds a `parseCi`-valid upload from fixture JUnit and `metri
 
 ## Required
 
-- [Ingest](/quest/m0/visibility/ingest.md) - the CLI ingest sender reading `QUEST_INGEST_URL`/`QUEST_INGEST_TOKEN`, and the `/ingest/ci` endpoint until kixel-ai/quest#1177 lands it
+- [Ingest](/quest/m0/visibility/ingest.md) - the CLI ingest sender reading `QUEST_INGEST_URL`/`QUEST_INGEST_TOKEN`

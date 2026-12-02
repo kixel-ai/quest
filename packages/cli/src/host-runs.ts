@@ -1,63 +1,20 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { argvName, recipeWord } from "@kixel-ai/quest-core/core";
-import type { Waiting } from "./gate";
+import {
+	type CommandMetrics,
+	type HostAdmitWait,
+	type HostGateRun,
+	HOST_HARNESSES,
+	argvName,
+	recipeWord,
+} from "@kixel-ai/quest-core/core";
 import { GitError, git } from "./git";
 import { runs } from "./program";
-import { type EnvSession, appendLog, envSessions, logDirectory } from "./waits";
+import { appendLog, envSessions, logDirectory } from "./waits";
 import { worktreePath } from "./worktree";
 
 /** The subset of gate measurements handed to a task runner. */
-export interface UnitMetrics {
-	cpuMs: number | null;
-	peakMemBytes: number | null;
-	ioReadBytes: number | null;
-	ioWriteBytes: number | null;
-}
-
-/** Resources accounted to one gate, with null for counters its owner does not provide. */
-export interface CommandMetrics extends UnitMetrics {
-	cpuUserMs: number | null;
-	cpuSystemMs: number | null;
-	cpuThrottledMs: number | null;
-	peakSwapBytes: number | null;
-	oomKills: number | null;
-	memHighEvents: number | null;
-	ioReadOps: number | null;
-	ioWriteOps: number | null;
-	psiCpuMs: number | null;
-	psiMemMs: number | null;
-	psiIoMs: number | null;
-}
-
-interface GateSource {
-	context: "agent" | "ci" | "land" | "manual";
-	repository: string | null;
-	command: string;
-	recipe: string | null;
-	task: string | null;
-	crate: string | null;
-}
-
-interface GateEnd {
-	start: string;
-	admitted: string | null;
-	end: string;
-	waitReason: Waiting | null;
-	exit: number;
-	cancelled: boolean;
-}
-
-/** A local gate measurement, independent of the session record wire format. */
-export type HostGateRun = { kind: "gate" } & GateSource & GateEnd & CommandMetrics & Partial<EnvSession>;
-
-/** A wait incurred before launching an agent. */
-export type AgentAdmitWait = {
-	kind: "agent-admit";
-	start: string;
-	end: string;
-	waitReason: Waiting;
-} & Partial<EnvSession>;
+export type UnitMetrics = Pick<CommandMetrics, "cpuMs" | "peakMemBytes" | "ioReadBytes" | "ioWriteBytes">;
 
 export const isoTime = (ms: number) => new Date(ms).toISOString();
 
@@ -67,8 +24,10 @@ const CRATE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const SLUG = /^[A-Za-z0-9_.-]+$/;
 
 /** A caller's session identity only when its harness supplied a session ID. */
-export function hostCaller(env: NodeJS.ProcessEnv): EnvSession | undefined {
-	return envSessions(env).find(({ session }) => SESSION.test(session));
+export function hostCaller(env: NodeJS.ProcessEnv): Required<Pick<HostGateRun, "harness" | "session">> | undefined {
+	const caller = envSessions(env).find(({ session }) => SESSION.test(session));
+	const harness = HOST_HARNESSES.find((name) => name === caller?.harness);
+	return caller && harness && { harness, session: caller.session };
 }
 
 /** The `owner/repo` of the checkout at `cwd`'s `origin`, without credentials or host, or null. */
@@ -166,7 +125,11 @@ export function gateContext(env: NodeJS.ProcessEnv): "ci" | "land" | undefined {
 }
 
 /** Identify a gate before its command can modify the working directory. */
-export function gateSource(command: string[], cwd: string, env: NodeJS.ProcessEnv): GateSource & Partial<EnvSession> {
+export function gateSource(
+	command: string[],
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+): Pick<HostGateRun, "context" | "repository" | "command" | "recipe" | "task" | "crate" | "harness" | "session"> {
 	const caller = hostCaller(env);
 	return {
 		...caller,
@@ -208,6 +171,6 @@ export function commandMetrics(metrics: Partial<CommandMetrics>): CommandMetrics
 }
 
 /** Append to the private daily log while the caller holds host-metric consent. */
-export function logHostRun(run: HostGateRun | AgentAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
+export function logHostRun(run: HostGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
 	appendLog(logDirectory("host-runs", env), run, now, "host run");
 }

@@ -1,64 +1,23 @@
 // The opted-in local log of what caching and path skipping saved: one line per `quest run` and per hourly scrape of a
 // configured cache's `/metrics`, under `$XDG_STATE_HOME/quest/cache-savings/`, which the host-metrics sender drains.
-import type { TaskProvenance, TaskResult, TaskTier } from "@kixel-ai/quest-core/core";
-import type { NixSubstitutions } from "./nix-log";
+import type {
+	CacheSavingsSummary,
+	CacheScrapeDelta,
+	SavingOutcome,
+	TaskResult,
+	UnitSaving,
+} from "@kixel-ai/quest-core/core";
 import { appendLog, logDirectory } from "./waits";
-
-/** How one unit of a run got its outcome: run, replayed from this host's or a remote pass, or skipped by the diff. */
-export type SavingOutcome = "ran" | "hit-local" | "hit-remote" | "skipped-diff";
-
-/** One unit of a run and what it used or saved. */
-export interface UnitSaving {
-	/** The task's name, then `:` and the crate's for one crate. */
-	unit: string;
-	task: string;
-	crate: string | null;
-	outcome: SavingOutcome;
-	/** Where the run whose resources a hit saves ran, or null when no opted-in producer measured them. */
-	baselineProvenance: TaskProvenance | null;
-	/** What this run of the unit took, or null when it did not run. */
-	seconds: number | null;
-	cpuMs: number | null;
-	peakMemBytes: number | null;
-	/** The recording run's measures a hit avoided, as baseline estimates, or null when its producer measured none. */
-	savedSeconds: number | null;
-	savedCpuMs: number | null;
-	savedPeakMemBytes: number | null;
-	/** How long a remote lookup and download took, or null for no remote hit. */
-	remoteLatencyMs: number | null;
-	/** The bytes of the reports it wrote or replayed, or null when it wrote none it kept. */
-	reportBytes: number | null;
-}
-
-/** One `quest run`. */
-export interface RunSavings {
-	kind: "run";
-	at: string;
-	/** The repository as `owner/repo`, from its `origin`, or null. */
-	repository: string | null;
-	tier: TaskTier;
-	/** How long fingerprinting and capturing the dev shell took, or null when the run did neither. */
-	devShellEvalMs: number | null;
-	devShellCaptureMs: number | null;
-	/** What the Nix runs of the run substituted and built, or null for a run with no Nix task. */
-	nix: NixSubstitutions | null;
-	units: UnitSaving[];
-}
-
-/** One configured cache's counters, as deltas over `[start, end]`; null for a counter either scrape lacked. */
-export interface ScrapeSavings {
-	kind: "scrape";
-	source: "mbx" | "nix";
-	start: string;
-	end: string;
-	counters: Record<string, number | null>;
-}
 
 /** The directory of the cache-savings log, which opting out of host metrics removes. */
 export const cacheSavingsDirectory = (env: NodeJS.ProcessEnv) => logDirectory("cache-savings", env);
 
 /** Append to today's cache-savings log; the caller holds host-metric consent. */
-export function logCacheSavings(entry: RunSavings | ScrapeSavings, now: number, env: NodeJS.ProcessEnv): void {
+export function logCacheSavings(
+	entry: CacheSavingsSummary | CacheScrapeDelta,
+	now: number,
+	env: NodeJS.ProcessEnv,
+): void {
 	appendLog(cacheSavingsDirectory(env), entry, now, "cache savings");
 }
 

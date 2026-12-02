@@ -1024,6 +1024,10 @@ describe("the review record", () => {
 				{ [A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: findings accepted by advisor`, A) },
 				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
 			],
+			[
+				{ [A]: reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings open, unrecorded`, A) },
+				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings open, unrecorded`,
+			],
 		];
 		for (const [statuses, why] of cases)
 			expect(await read({ statuses })).toMatchObject({
@@ -1043,6 +1047,25 @@ describe("the review record", () => {
 			expect(unread.warnings).toHaveLength(1);
 			expect(unread.warnings[0]).toContain(`GitHub cannot compare ${A} with main`);
 		}
+	});
+
+	test("an unrecorded status supersedes an older pass without counting as a pass itself", async () => {
+		const description = `Risk low, risk file ${RISK_ID}: passed, unrecorded`;
+		for (const state of ["FAILURE", "SUCCESS"] as const) {
+			const unrecorded = reviewStatus(state, description, A);
+			expect(
+				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
+			).toMatchObject({
+				record: "review-record -",
+				warnings: [
+					`example/project#1: the newest quest review status on the head's diff, on ${A}, did not pass`,
+				],
+			});
+		}
+		const unrecorded = reviewStatus("SUCCESS", description, B);
+		expect(await read({ statuses: { [B]: unrecorded }, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
+			record: "review-record -",
+		});
 	});
 
 	test("reads whether a local reviewer ran from the status", async () => {
