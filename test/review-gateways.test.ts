@@ -80,18 +80,18 @@ fakes("OPENAI_BASE_URL takes precedence over the URL in Codex's config", async (
 });
 
 fakes.each([
-	[BASE_URL_CONFIG, "which has no credential"],
-	['openai_base_url = "https://user:sk-1@gateway.invalid/v1"\n', "holds a credential"],
-	['profile = "work"\n[profiles.work]\nopenai_base_url = false\n', "is not a string"],
-	['openai_base_url = "sk-1"\n', "is not an HTTP(S) URL"],
-	['openai_base_url = "sk-1\n', "is not valid TOML"],
-])("Codex refuses an unsafe or invalid config gateway before spawning", async (config, message) => {
+	["no gateway credential", BASE_URL_CONFIG, "which has no credential"],
+	["URL userinfo", 'openai_base_url = "https://user:sk-1@gateway.invalid/v1"\n', "holds a credential"],
+	["a non-string profile URL", 'profile = "work"\n[profiles.work]\nopenai_base_url = false\n', "is not a string"],
+	["an invalid URL", 'openai_base_url = "sk-1"\n', "is not an HTTP(S) URL"],
+	["malformed TOML", 'openai_base_url = "sk-1\n', "is not valid TOML"],
+])("Codex refuses a config with %s before spawning", async (_, config, message) => {
 	const s = setup();
 	await classified(s);
 	write(dirname(s.repo), ".codex/config.toml", config);
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("openai_base_url");
+	expect(result.stderr).toContain(".codex/config.toml");
 	expect(result.stderr).toContain(message);
 	expect(result.stderr).not.toContain("sk-1");
 	expect(s.calls()).toEqual([]);
