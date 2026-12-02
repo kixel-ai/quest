@@ -935,6 +935,103 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("Cargo config cache keys travel across checkouts and distinguish precedence", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tasks.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
+		".cargo/config.toml": '[build]\nrustflags = ["-D", "warnings"]\n',
+	});
+	const parent = tempDir();
+	const otherParent = join(tempDir(), "nested");
+	mkdirSync(otherParent);
+	const first = join(parent, "repo");
+	const second = join(otherParent, "repo");
+	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
+	const firstHome = tempDir();
+	const secondHome = tempDir();
+	for (const root of [parent, otherParent]) write(root, { ".cargo/config": "[net]\nretry = 2\n" });
+	for (const home of [firstHome, secondHome]) write(home, { config: "[net]\nretry = 3\n" });
+
+	const cache = tempDir();
+	const go = (checkout: string, home: string) =>
+		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
+	expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
+	expect((await go(second, secondHome)).stderr).toContain("quest: cached (hit) test\n");
+	// The same texts in different origins reverse the precedence of their settings.
+	write(otherParent, { ".cargo/config": "[net]\nretry = 3\n" });
+	write(secondHome, { config: "[net]\nretry = 2\n" });
+	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
+	// The same ancestor config a level further away has different provenance.
+	execFileSync("git", ["clone", "-q", dir, join(second, "nested")]);
+	rmSync(join(second, ".cargo"), { recursive: true });
+	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
+	write(secondHome, { config: "[net]\nretry = 4\n" });
+	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
+	// Cargo versions disagree on whether to load the same ancestor config again via a symlinked home.
+	const ancestorCargo = join(otherParent, ".cargo");
+	const alias = join(tempDir(), "home");
+	symlinkSync(ancestorCargo, alias);
+	write(secondHome, { config: "[net]\nretry = 3\n" });
+	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
+	expect(ran(await go(join(second, "nested"), ancestorCargo))).toEqual(["test | tested"]);
+	expect(ran(await go(join(second, "nested"), alias))).toEqual(["test | tested"]);
+	expect((await go(join(second, "nested"), alias)).stderr).toContain("quest: cached (hit) test\n");
+});
+
+test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the config location", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tasks.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
+		".cargo/config.toml": '[target.x86_64-unknown-linux-gnu]\nlinker = "../toolchain/cc"\n',
+	});
+	const firstParent = tempDir();
+	const secondParent = tempDir();
+	const first = join(firstParent, "repo");
+	const second = join(secondParent, "repo");
+	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
+	const firstHome = tempDir();
+	const secondHome = tempDir();
+	const cache = tempDir();
+	const go = (checkout: string, home: string) =>
+		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
+	expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
+	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
+	for (const checkout of [first, second]) rmSync(join(checkout, ".cargo/config.toml"));
+	for (const [firstConfig, secondConfig, name, text] of [
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-C", "link-arg=-Tmemory.x"]\n'],
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["--cfg", "@flags"]\n'],
+		[
+			first,
+			second,
+			".cargo/config.toml",
+			'[alias]\ndocs = ["rustdoc", "--lib", "--", "--html-in-header", "header.html"]\n',
+		],
+		[first, second, ".cargo/config.toml", '[alias]\ndocs = "rustdoc --lib -- --html-in-header header.html"\n'],
+		[firstParent, secondParent, ".cargo/config.toml", '[source.local]\ndirectory = "vendor"\n'],
+		[firstHome, secondHome, "config.toml", '[env]\nSDK = { value = "sdk", relative = true }\n'],
+	] as const) {
+		write(firstConfig, { [name]: text });
+		write(secondConfig, { [name]: text });
+		expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
+		expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
+		expect((await go(first, firstHome)).stderr).toContain("quest: cached (hit) test\n");
+		rmSync(join(firstConfig, name));
+		rmSync(join(secondConfig, name));
+	}
+});
+
+test.if(posix)("a Cargo config that includes other files leaves the task uncached", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tasks.test]\ntier = "pr"\nrun = "echo tested"\n',
+		".cargo/config.toml": 'include = ["../outside.toml"]\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const out = await runIn(dir, { all: true, cache: true }, env);
+	expect(out.stderr).toContain("includes other files");
+	expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual(["test | tested"]);
+});
+
 test.if(posix)("a crate that may build a path crate cargo metadata lists nowhere is never cached", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
