@@ -295,8 +295,8 @@ class Token {
 }
 
 /**
- * The cache a job's token writes: a private or internal repository's only nix-private; a public one's tag nix-public-
- * release, and anything else nix-public-ci, where Kixel Quest refuses all but a protected `main` run.
+ * Picks nix-private for private or internal repositories, nix-public-release for public tags, and nix-public-ci for
+ * public branches. The Worker checks admission, including branch protection on `main` and `stable`.
  */
 export function targetCache(claims: { visibility: string; ref: string }): Cache {
 	if (claims.visibility !== "public") return "private";
