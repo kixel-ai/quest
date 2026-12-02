@@ -558,6 +558,8 @@ export async function recordRounds(
 ): Promise<Recorded> {
 	// Checked first, so a host that cannot post sets no status for a run it never records.
 	const url = kixelUrl(deps.env);
+	const ingest = ingestTarget(deps.env);
+	const destination = ingest ? ingest.url + "/ingest" : url;
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
 	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : tokenFor(url, deps.env);
 	if ("skipped" in pull) return pull;
@@ -645,14 +647,7 @@ export async function recordRounds(
 		waited = true;
 		return moved ?? ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
 	};
-	const ingest = ingestTarget(deps.env);
-	const sending = await sendReviews(
-		ingest ? ingest.url + "/ingest" : url,
-		ingest?.token ?? token,
-		deps,
-		upload,
-		superseded,
-	);
+	const sending = await sendReviews(destination, ingest?.token ?? token, deps, upload, superseded);
 	if (sending !== null && "superseded" in sending) throw new Error(`${sending.superseded}, so the run is not sent`);
 	if (sending !== null) {
 		const { queued, until } = sending;
@@ -663,6 +658,7 @@ export async function recordRounds(
 				pull: at,
 				baseRef: reviewed.base.ref,
 				mergeBase,
+				destination,
 				upload,
 				...("id" in failed ? { failure: failed.id } : { status: failed }),
 				...(until !== undefined && { until }),
@@ -705,7 +701,24 @@ export async function resendRun(
 > {
 	const url = kixelUrl(deps.env);
 	const ingest = ingestTarget(deps.env);
-	const token = ingest?.token ?? requireToken(url, deps.env);
+	const destination = ingest ? ingest.url + "/ingest" : url;
+	if (unsent.destination !== destination)
+		throw new Error(
+			`the saved run is for ${unsent.destination}, but this host now posts to ${destination}; restore that configuration to send it, or drop it with --new`,
+		);
+	// Kixel Quest decides which repositories a run may name, ingest's included until cutover.
+	const signedIn = requireToken(url, deps.env);
+	const token = ingest?.token ?? signedIn;
+	if (ingest) {
+		const kixel = new KixelQuest(url, signedIn, deps);
+		for (const named of new Set([
+			unsent.pull.repository,
+			...unsent.upload.outcomes.map((each) => each.repository),
+		])) {
+			const [owner, repo] = named.split("/") as [string, string];
+			if (!(await kixel.serves({ owner, repo }))) return { refused: `${url} does not serve ${named}` };
+		}
+	}
 	// The PR's base now, which a retarget may have changed since the run.
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
@@ -728,7 +741,7 @@ export async function resendRun(
 	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
-		sent = await sendReviews(ingest ? ingest.url + "/ingest" : url, token, deps, unsent.upload, superseded);
+		sent = await sendReviews(destination, token, deps, unsent.upload, superseded);
 	} catch (error) {
 		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either.
 		if (error instanceof PostFailure && error.status !== null && error.status < 500 && error.status !== 401)

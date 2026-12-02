@@ -17,6 +17,7 @@ import {
 	type Repository,
 	type Routing,
 	type SessionRecord,
+	INGEST,
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
@@ -62,15 +63,7 @@ import {
 	updatedPulls,
 } from "./usage";
 import { decisionsEnabled } from "./telemetry-config";
-import {
-	kixelUrl,
-	notSignedIn,
-	requireToken,
-	telemetryRecovery,
-	telemetryToken,
-	telemetryUrl,
-	tokenFor,
-} from "./tokens";
+import { kixelUrl, notSignedIn, telemetryRecovery, telemetryToken, telemetryUrl, tokenFor } from "./tokens";
 import { sendTranscripts, transcriptsAllowed } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
@@ -189,8 +182,16 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		return said(`login:${url}`, `quest: ${notSignedIn(url)}, so it sends no session records until then.`);
 	// Until cutover, Kixel Quest's `/forge` decides which repositories ingest records cover, so it needs a sign-in too.
 	const worker = kixelUrl(env);
-	if (url !== worker && tokenFor(worker, env) === null)
+	const workerToken = url === worker ? token : tokenFor(worker, env);
+	if (workerToken === null)
 		return said(`login:${worker}`, `quest: ${notSignedIn(worker)}, so it sends no session records until then.`);
+	if (url !== worker && existsSync(refusal(env, worker, workerToken))) {
+		const notice = `quest: ${worker} refused this host's token, so it sends no session records until \`quest login\` signs in again.`;
+		const key = `refused:${refusal(env, worker, workerToken)}`;
+		if (!failure?.includes(`${worker} refused this host's token`)) return said(key, notice);
+		once(env, key, notice);
+		return { notices, queued: false };
+	}
 	// Said here, once per refused token, since the sender's failure notice may be replaced before a stop reads it;
 	// marked said, not repeated, when that notice was just said.
 	if (existsSync(refusal(env, url, token))) {
@@ -596,7 +597,16 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	const { sent, failures, notes } = out;
 	// Keep queues pinned to their destination across cutover and rollback.
 	const current = telemetryUrl(deps.env);
-	if (url !== current && (url.endsWith("/ingest") || current.endsWith("/ingest"))) return null;
+	if (url !== current && (url.endsWith("/ingest") || current.endsWith("/ingest"))) {
+		// As when the hooks' environment sets the ingest variables but the installed sender's does not.
+		const waiting = once(
+			deps.env,
+			`elsewhere:${url}:${current}`,
+			`${queued.length} session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
+		);
+		if (waiting !== null) notes.push(waiting);
+		return null;
+	}
 	const token = telemetryToken(url, deps.env);
 	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
@@ -628,7 +638,14 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
 	const worker = url.endsWith("/ingest") ? kixelUrl(deps.env) : url;
-	const kixel = new KixelQuest(worker, worker === url ? token : requireToken(worker, deps.env), {
+	const workerToken = worker === url ? token : tokenFor(worker, deps.env);
+	// Signed out of, or refused by, the Kixel Quest that decides which repositories ingest covers: dropped, as the stop
+	// hook says, rather than failing every pass.
+	if (workerToken === null || (worker !== url && existsSync(refusal(deps.env, worker, workerToken)))) {
+		for (const q of queued) settle(q);
+		return null;
+	}
+	const kixel = new KixelQuest(worker, workerToken, {
 		env: deps.env,
 		fetch: deps.fetch,
 		now: deps.now,
@@ -679,6 +696,16 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 		} catch (error) {
 			if (error instanceof Refused && worker === url) {
 				refuseAll(error.status, origin, 0);
+				return null;
+			}
+			if (error instanceof Refused) {
+				if (tokenFor(worker, deps.env) !== workerToken) return null;
+				refuse(deps.env, worker, workerToken);
+				for (const q of queued) settle(q);
+				for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
+				notes.push(
+					`${worker} refused this host's token (${error.status}), so it is sent no more session records until \`quest login\` signs in again`,
+				);
 				return null;
 			}
 			failed(id, origin, error);
@@ -839,7 +866,9 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
-			const response = await post(deps.fetch, endpoint, token, upload);
+			const response = ingest
+				? await postIngest(deps.fetch, endpoint, token, upload)
+				: await post(deps.fetch, endpoint, token, upload);
 			if (response.status === 401 || response.status === 403) {
 				refuseAll(response.status, key(repository), upload.records.length);
 				break;
@@ -999,6 +1028,36 @@ export async function reportIncident(
 	if (!response.ok)
 		throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 	return breakage;
+}
+
+/**
+ * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits;
+ * returns the first refused answer, else the last. A resent post replaces its sessions' rows, so a retry is safe.
+ */
+async function postIngest(
+	fetch: typeof globalThis.fetch,
+	endpoint: string,
+	token: string,
+	upload: RecordUpload,
+): Promise<Response> {
+	const posts: SessionRecord[][] = [[]];
+	let size = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
+	for (const record of upload.records) {
+		const bytes = Buffer.byteLength(JSON.stringify(record)) + 1;
+		if (posts.at(-1)!.length > 0 && size + bytes > INGEST.records.limit) {
+			posts.push([]);
+			size = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
+		}
+		posts.at(-1)!.push(record);
+		size += bytes;
+	}
+	let response!: Response;
+	for (const [index, records] of posts.entries()) {
+		response = await post(fetch, endpoint, token, { ...upload, records });
+		if (!response.ok || index === posts.length - 1) return response;
+		await response.body?.cancel();
+	}
+	return response;
 }
 
 /** POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. */

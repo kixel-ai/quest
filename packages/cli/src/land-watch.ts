@@ -1,4 +1,3 @@
-import { queueReporter, type QueueReporter } from "./land-events";
 // The merge queue watcher: notice each PR GitHub's merge queue drops unmerged, record why, and say so on it,
 // or, on a base without GitHub's merge queue, run the watcher's own serial queue (`land-queue.ts`).
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -43,6 +42,7 @@ import {
 	readRemoval,
 	requeuedHeads,
 } from "./land-watch-fix";
+import { queueReporter, type QueueReporter } from "./land-events";
 import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
 	BUMP_PERMISSIONS,
@@ -902,14 +902,32 @@ export async function watchPass(
 	return output;
 }
 
-/** Compare GitHub queue snapshots, resolving a disappeared candidate before calling it landed. */
-function observeQueue(report: QueueReporter, warn: (line: string) => void) {
+/**
+ * Compare GitHub queue snapshots, resolving a disappeared candidate before calling it landed. A removal in the timeline
+ * drops its candidate first, so one requeued between two polls still reports its drop and reason.
+ */
+export function observeQueue(report: QueueReporter, warn: (line: string) => void) {
 	const active = new Map<number, { id: string; head: string }>();
+	const removed = new Map<number, Set<string>>();
 	return (pulls: ObjectValue[], github: GitHub) => {
 		const current = new Set<number>();
+		const open = new Set<number>();
 		for (const pull of pulls) {
-			if (!pull.mergeQueueEntry) continue;
 			const number = Number(pull.number);
+			open.add(number);
+			const seen = removed.get(number) ?? new Set<string>();
+			removed.set(number, seen);
+			const removals = pull.removals ? object(pull.removals).nodes : undefined;
+			for (const event of Array.isArray(removals) ? removals : []) {
+				const { id, reason } = object(event);
+				if (typeof id !== "string" || seen.has(id)) continue;
+				seen.add(id);
+				const previous = active.get(number);
+				if (!previous) continue;
+				active.delete(number);
+				report(number, previous.head, "dropped", typeof reason === "string" ? reason : undefined);
+			}
+			if (!pull.mergeQueueEntry) continue;
 			const head = string(pull.headRefOid);
 			current.add(number);
 			const previous = active.get(number);
@@ -918,6 +936,7 @@ function observeQueue(report: QueueReporter, warn: (line: string) => void) {
 			const state = object(pull.mergeQueueEntry).state;
 			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
 		}
+		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
 		for (const [number, { id, head }] of active) {
 			if (current.has(number)) continue;
 			active.delete(number);

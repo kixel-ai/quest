@@ -2294,3 +2294,39 @@ test("ingest posts records and opted-in decisions with the static token while tr
 		expect(transcripts).toEqual([]);
 	}
 });
+
+test("an ingest host whose Kixel Quest sign-in is refused drops its queued records and says so once", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	const root = checkout();
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const posted: string[] = [];
+	deps.fetch = (async (input) => {
+		posted.push(String(input));
+		return new Response("", { status: 401 });
+	}) as typeof fetch;
+	await sendPass(deps);
+	expect(posted).toEqual([`${URL_}/forge`]);
+	expect(pending(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`${URL_} refused this host's token (401), so it is sent no more session records`),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
+});
+
+test("records queued for another destination wait, and the sender says so once", async () => {
+	const env = home();
+	const root = checkout();
+	// The hooks post to ingest, but the sender's own environment names no ingest server.
+	expect(queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).queued).toBe(true);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	await sendPass(deps);
+	await sendPass(deps);
+	expect(uploads).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`1 session records queued for ${URL_}/ingest wait, since this sender posts to ${URL_}`),
+	]);
+});

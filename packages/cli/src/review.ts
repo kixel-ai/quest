@@ -684,6 +684,8 @@ export interface Unsent {
 	pull: PostedOn;
 	baseRef: string;
 	mergeBase: string;
+	/** Where the run was posted, Kixel Quest's URL or the ingest server's `/ingest`, which alone its resend goes to. */
+	destination: string;
 	upload: ReviewUpload;
 	/** The id of the failing status the run set on its head before its post, absent where it set none. */
 	failure?: number;
@@ -3431,6 +3433,7 @@ function unsentRun(value: unknown): boolean {
 		!postedOn(unsent.pull) ||
 		typeof unsent.baseRef !== "string" ||
 		typeof unsent.mergeBase !== "string" ||
+		typeof unsent.destination !== "string" ||
 		(unsent.failure !== undefined && !Number.isSafeInteger(unsent.failure)) ||
 		(unsent.until !== undefined && !Number.isSafeInteger(unsent.until)) ||
 		(unsent.status !== undefined &&

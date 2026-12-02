@@ -8,8 +8,16 @@ export function queueReporter(
 	env: NodeJS.ProcessEnv,
 	deps: { fetch: typeof fetch; now(): number; warn(line: string): void },
 ) {
-	const target = ingestTarget(env);
+	let target: ReturnType<typeof ingestTarget>;
+	try {
+		target = ingestTarget(env);
+	} catch (error) {
+		// Telemetry never stops landing, a misconfigured one included.
+		deps.warn(`quest land: not reporting queue events: ${error instanceof Error ? error.message : String(error)}`);
+		return undefined;
+	}
 	if (!target) return undefined;
+	const { url, token } = target;
 	const active = new Map<number, { candidate: string; state: QueueEvent["state"]; since: number }>();
 	let refused = false;
 	return (number: number, candidate: string, state: QueueEvent["state"], reason?: string) => {
@@ -30,11 +38,11 @@ export function queueReporter(
 		if (state === "landed" || state === "dropped") active.delete(number);
 		else active.set(number, { candidate, state, since: now });
 		void (async () => {
-			const response = await deps.fetch(target.url + INGEST.queue.path, {
+			const response = await deps.fetch(url + INGEST.queue.path, {
 				method: "POST",
 				redirect: "error",
 				signal: AbortSignal.timeout(10_000),
-				headers: { authorization: `Bearer ${target.token}`, "content-type": "application/json" },
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 				body: JSON.stringify({ events: [event] }),
 			});
 			if (response.status === 401) refused = true;

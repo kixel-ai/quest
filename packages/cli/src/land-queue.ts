@@ -161,8 +161,11 @@ class Queue {
 		this.shown = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<number, Shown>) : {};
 	}
 
-	/** Show `view` on PR `number`'s head `head`, writing only a change, and a new check run once one completed. */
-	async show(number: number, head: string, view: View): Promise<void> {
+	/**
+	 * Show `view` on PR `number`'s head `head`, writing only a change, and a new check run once one completed. Queue events
+	 * name `candidate`, the head the queue tested, which its own base merge before landing replaces as the PR's head.
+	 */
+	async show(number: number, head: string, view: View, candidate = head): Promise<void> {
 		const shown = this.shown[number];
 		if (
 			shown?.head === head &&
@@ -215,7 +218,7 @@ class Queue {
 					: view.conclusion === "success"
 						? "landed"
 						: "dropped";
-		this.queue.report?.(number, head, state, state === "dropped" ? view.summary : undefined);
+		this.queue.report?.(number, candidate, state, state === "dropped" ? view.summary : undefined);
 	}
 
 	/** Complete the queue check of each PR that left the queue without an outcome, and forget completed ones. */
@@ -267,7 +270,7 @@ class Queue {
 	/** End `build`: its runs and branch go, its PR shows `view` on `head` if given, and the queue forgets it. */
 	async end(build: Build, view?: View, head = build.entry.head): Promise<void> {
 		await this.clear(build.branch);
-		if (view) await this.show(build.entry.number, head, view);
+		if (view) await this.show(build.entry.number, head, view, build.entry.head);
 		rmSync(buildPath(this.queue.state), { force: true });
 	}
 

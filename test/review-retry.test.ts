@@ -734,3 +734,20 @@ fakes("review retries a temporary ingest refusal using only the host token for t
 	expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
 	expect(writes.posts).toHaveLength(0);
 });
+
+fakes("a run saved for Kixel Quest is not resent to an ingest server configured since", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	expect(unsent(s.repo)).toBeDefined();
+	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stderr).toContain(
+		`the saved run is for ${KIXEL}, but this host now posts to https://visibility.example/ingest`,
+	);
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeDefined();
+});
