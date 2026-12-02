@@ -39,5 +39,5 @@ Each round (at start and when an agent reports): queue all non-decision PR work,
 ## Loop
 
 - Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, wait with `quest wait`, as context directs, only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
-- Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then write the final summary (open issues lacking the `quest` label by link, recommending `/quest-import`; settled/remaining waits with options + recommendations).
+- Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then write the final summary (its own `quest-run/*` PRs; issues opened during the run that still lack the `quest` label, by link, recommending `/quest-import`; settled/remaining waits with options + recommendations).
 - Extra controls: `"decisions"` (batch-ask all pending questions now, then continue) and `"finish up"` (run `/quest-finish`).
