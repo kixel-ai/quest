@@ -1743,6 +1743,10 @@ each with an optional full `commit` ID. A malformed report is named, left out
 of `--report`, and fails the run once its tasks finish, while its task still
 passes, so the tasks after it run; that pass is not cached.
 
+A terminal JUnit failure or error fails the task even if it exits 0. The run
+names the failed testcases and keeps the valid report under `--report`.
+Failures from retries that eventually passed do not fail the task.
+
 `quest run` executes only the host operating system's tasks. `--query`
 accepts any supported operating system and prints the picked tasks without
 running them, so a CI runner can plan its legs before installing a
@@ -1782,7 +1786,8 @@ A task that sets `cache` takes a pass recorded on this host for the same
 inputs instead of running, and records each pass it runs. Its summary line
 reads `cached (hit) <task>` or `ran <task> (<seconds>)`, and the closing
 count says how many passes were cached. A hit writes the reports it recorded
-to the task's `junit` and `metrics` paths and under `--report`.
+to the task's `junit` and `metrics` paths and under `--report`. A pass with a
+terminal JUnit failure or error is a cache miss.
 
 `cache` is on by default for a Nix task, with four exceptions:
 

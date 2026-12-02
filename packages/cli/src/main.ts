@@ -348,7 +348,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Kixel Quest's reader: UTF-8 JUnit XML whose root is testsuites or testsuite, with no DTD and a named " +
 				"testcase only inside a testsuite, and metrics of units and a non-empty list of samples in the " +
 				"Bencher Metric Format. A malformed report is named, left out of --report, and fails the run, while " +
-				"its task passes uncached, so the tasks after it run. A failed task skips the tasks after it, and " +
+				"its task passes uncached, so the tasks after it run. A terminal JUnit failure fails the task even " +
+				"if it exits 0, names the failed tests, and keeps the report. A cached pass with a terminal JUnit " +
+				"failure is a miss. A failed task skips the tasks after it, and " +
 				"with --fail-fast also stops every running task. Exits 1 when a task fails or a report is " +
 				"malformed.\n\n" +
 				"A task with cargo = true runs once per crate of the Cargo workspace at the repository root, which " +

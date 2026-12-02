@@ -1094,6 +1094,77 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)(
+	"terminal JUnit failures fail an exit-zero task without caching it or running its consumer",
+	async () => {
+		const failed = ["failure", "error", "rerunFailure", "rerunError"];
+		const xml = `<testsuite>${failed.map((tag) => `<testcase name="case-${tag}"><${tag}/></testcase>`).join("")}</testsuite>`;
+		const retry =
+			'<testsuite><testcase name="retried"><flakyFailure/><flakyError/></testcase>' +
+			'<testcase name="skipped"><skipped/></testcase>' +
+			'<testcase name="nested"><system-out><failure/></system-out></testcase></testsuite>';
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": [
+				`[tasks.broken]\ntier = "pr"\nrun = '''echo ran; mkdir -p out; echo '${xml}' > out/broken.xml'''\njunit = "out/broken.xml"\ncache = true\n`,
+				task("consumer", "echo consumed", 'after = ["broken"]\nos = ["linux", "macos"]'),
+				task("retried", `mkdir -p out; echo '${retry}' > out/retried.xml`, 'junit = "out/retried.xml"'),
+				task(
+					"nonzero",
+					"mkdir -p out; echo '<testsuite/>' > out/nonzero.xml; exit 7",
+					'junit = "out/nonzero.xml"',
+				),
+			].join(""),
+			".gitignore": "out/\n",
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const report = join(tempDir(), "report");
+		const options = { all: true, cache: true };
+		const out = await runIn(dir, { ...options, report }, env);
+		expect(out.code, out.stderr).toBe(1);
+		const verdict = out.stderr.split("\n").find((line) => line.startsWith("quest: broken failed"));
+		for (const tag of failed) expect(verdict).toContain(`case-${tag}`);
+		expect(out.stderr).toContain("quest: consumer skipped, since broken did not pass");
+		expect(out.stderr).toContain("quest: retried passed");
+		expect(out.stderr).toContain("quest: nonzero failed in 0.0s: exit 7");
+		expect(readFileSync(join(report, "broken", "junit.xml"), "utf8")).toBe(`${xml}\n`);
+		expect(readFileSync(join(report, "nonzero", "junit.xml"), "utf8")).toBe("<testsuite/>\n");
+		expect(cachedPasses(env)).toEqual([]);
+		const repeat = await runIn(dir, options, env);
+		expect(repeat.code, repeat.stderr).toBe(1);
+		expect(repeat.stdout).toContain("| ran\n");
+		expect(repeat.stderr).toContain("quest: consumer skipped, since broken did not pass");
+	},
+);
+
+test.if(posix)("a cached pass with a terminal JUnit failure is a miss", async () => {
+	const green = "<testsuite/>\n";
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = '''echo ran; mkdir -p out; echo '<testsuite/>' > out/test.xml'''\njunit = "out/test.xml"\n`,
+		".gitignore": "out/\n",
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (report?: string) => runIn(dir, { all: true, cache: true, report }, env);
+	expect((await go()).stdout).toBe("test | ran\n");
+	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
+	const cache = join(env.XDG_CACHE_HOME, "quest", "tasks");
+	const entries = readdirSync(cache);
+	expect(entries).toHaveLength(1);
+	const path = join(cache, entries[0]!);
+	const pass = JSON.parse(readFileSync(path, "utf8"));
+	const failed = '<testsuite><testcase name="broken"><failure/></testcase></testsuite>';
+	pass.reports[0].base64 = Buffer.from(failed).toString("base64");
+	writeFileSync(path, JSON.stringify(pass));
+
+	const report = join(tempDir(), "report");
+	const rerun = await go(report);
+	expect(rerun.code, rerun.stderr).toBe(0);
+	expect(rerun.stdout).toBe("test | ran\n");
+	expect(readFileSync(join(report, "test", "junit.xml"), "utf8")).toBe(green);
+	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
+});
+
 test.if(posix)("an opted-in run attributes its task through its own gate even with an older Quest on PATH", () => {
 	const dir = repository({ "quest.toml": task("lint-app", "echo done") });
 	const state = tempDir();
