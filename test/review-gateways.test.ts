@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, expect } from "bun:test";
+import { dirname, join } from "node:path";
+import { afterEach, expect, test } from "bun:test";
 
-import { review, sessionFile } from "../packages/cli/src/review";
+import { ReviewerUnavailableError, codexProvider, review, sessionFile } from "../packages/cli/src/review";
+import { tempDir } from "./fixture";
 import { CLAUDE_LOGGED_OUT, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -26,6 +27,178 @@ fakes.each([
 		expect(call.argv[0]).toBe("exec");
 		expect(call.env[name]).toBe(value);
 	}
+});
+
+/** A Codex config whose default is a gateway that runs its own auth command, beside settings the review ignores. */
+const GATEWAY_CONFIG = `model = "gpt-user"
+model_provider = "gateway"
+approval_policy = "on-request"
+
+[model_providers.gateway]
+name = "Gateway"
+base_url = "http://127.0.0.1:8317/v1"
+wire_api = "responses"
+env_http_headers = { "X-Gateway-Org" = "CODEX_GATEWAY_ORG" }
+
+[model_providers.gateway.auth]
+command = "cat"
+args = ["/run/gateway/client-key"]
+`;
+
+/** The flags carrying `GATEWAY_CONFIG` from the Codex home `home`, where its auth command runs, as in Codex's own sessions. */
+const gatewayFlags = (home: string) => [
+	"-c",
+	'model_provider="gateway"',
+	"-c",
+	'model_providers.gateway={name="Gateway",base_url="http://127.0.0.1:8317/v1",wire_api="responses",' +
+		`env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"],cwd="${home}"}}`,
+];
+
+fakes(
+	"Codex carries the custom provider its own config selects, skipping the stored login it never sends",
+	async () => {
+		const s = setup();
+		await classified(s);
+		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+		// The stored login would fail its check, and the provider's header variable passes though Codex's are stripped.
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		stubEnv("CODEX_GATEWAY_ORG", "org");
+		stubEnv("CODEX_API_KEY", "stray-key");
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		const calls = s.calls();
+		expect(calls.map((call) => call.argv[0])).not.toContain("login");
+		const turns = calls.filter((call) => call.argv[0] === "exec");
+		expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
+		for (const call of turns) {
+			const flags = call.argv.join("\n");
+			expect(flags).toContain(gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"));
+			// The rest of the user's config stays ignored.
+			expect(flags).not.toContain("gpt-user");
+			expect(flags).not.toContain("on-request");
+			expect(call.env.CODEX_GATEWAY_ORG).toBe("org");
+			expect(call.env.CODEX_API_KEY).toBeUndefined();
+		}
+
+		// OPENAI_BASE_URL still wins over the configured provider.
+		const t = setup();
+		await classified(t);
+		write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
+		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+		stubEnv("CODEX_API_KEY", "gateway-key");
+		const routed = await quest("--root", t.repo, "review", "--harness", "codex");
+		expect(routed.code, routed.stderr).toBe(0);
+		const routedTurns = t.calls().filter((call) => call.argv[0] === "exec");
+		expect(routedTurns.length).toBeGreaterThan(0);
+		for (const call of routedTurns) {
+			expect(call.argv.join(" ")).toContain('-c openai_base_url="http://127.0.0.1:4000/v1"');
+			expect(call.argv.join(" ")).not.toContain("model_provider");
+		}
+	},
+);
+
+fakes("a carried Codex provider whose key variable is unset passes its seat on before Codex runs", async () => {
+	const s = setup();
+	await classified(s);
+	write(
+		dirname(s.repo),
+		".codex/config.toml",
+		'model_provider = "gateway"\n[model_providers.gateway]\nname = "Gateway"\n' +
+			'base_url = "http://127.0.0.1:8317/v1"\nenv_key = "CODEX_GATEWAY_KEY"\n',
+	);
+	stubEnv("CODEX_GATEWAY_KEY", " ");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	expect(calls.filter((call) => call.argv[0] === "exec")).toEqual([]);
+	expect(calls.filter((call) => effortOf(call) !== null).length).toBeGreaterThan(0);
+});
+
+/** The checkout a unit test's provider is read for. */
+const CHECKOUT = tempDir();
+
+/** The provider `config` selects, read from a fresh CODEX_HOME. */
+function providerOf(config: string) {
+	const home = tempDir();
+	write(home, "config.toml", config);
+	return codexProvider({ CODEX_HOME: home, PATH: process.env.PATH }, CHECKOUT);
+}
+
+test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
+	expect(codexProvider({ CODEX_HOME: tempDir() }, CHECKOUT)).toBeUndefined();
+	expect(providerOf('model = "gpt-user"\n')).toBeUndefined();
+	expect(
+		providerOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"')),
+	).toBeUndefined();
+	expect(providerOf('model_provider = "ollama"\n')).toBeUndefined();
+});
+
+test("a Codex profile's provider wins, and one that sends the stored login keeps its check", () => {
+	const provider = providerOf(
+		`profile = "work"\nmodel_provider = "openai"\n[profiles.work]\nmodel_provider = "azure"\n` +
+			`[model_providers.azure]\nname = "Azure"\nbase_url = "https://example.invalid/openai"\n` +
+			`env_key = "AZURE_OPENAI_API_KEY"\nquery_params = { api-version = "2025-04-01-preview" }\nrequires_openai_auth = true\n`,
+	);
+	expect(provider?.flags.slice(0, 2)).toEqual(["-c", 'model_provider="azure"']);
+	expect(provider?.key).toBe("AZURE_OPENAI_API_KEY");
+	expect(provider?.credentials).toEqual(["AZURE_OPENAI_API_KEY"]);
+	expect(provider?.login).toBe(true);
+});
+
+test("a carried auth command runs where the user's own Codex runs it, the config's directory", () => {
+	const home = tempDir();
+	write(home, "config.toml", table('auth = { command = "./token.sh", args = ["key"], cwd = "keys" }'));
+	expect(codexProvider({ CODEX_HOME: home }, CHECKOUT)?.flags[3]).toBe(
+		`model_providers.x={name="X",auth={command="./token.sh",args=["key"],cwd="${home}/keys"}}`,
+	);
+	// Codex expands a leading `~` from HOME, not the config's directory.
+	const user = tempDir();
+	for (const [cwd, expanded] of [
+		["~/keys", `${user}/keys`],
+		["~", user],
+	]) {
+		write(home, "config.toml", table(`auth = { command = "cat", cwd = "${cwd}" }`));
+		expect(codexProvider({ CODEX_HOME: home, HOME: user, PATH: process.env.PATH }, CHECKOUT)?.flags[3]).toBe(
+			`model_providers.x={name="X",auth={command="cat",cwd="${expanded}"}}`,
+		);
+	}
+});
+
+const table = (body: string) => `model_provider = "x"\n[model_providers.x]\nname = "X"\n${body}\n`;
+
+test.each([
+	["a date", 'model_provider = "x"\n[model_providers.x]\nname = 2026-01-01\n', "a date"],
+	["a dotted id", 'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n', "not only letters"],
+	["a non-table", 'model_provider = "x"\nmodel_providers = { x = "X" }\n', "is not a table"],
+	["invalid TOML", 'model_provider = "x\nsecret = "sk-1"\n', "is not valid TOML at line 1"],
+	["a literal token", table('experimental_bearer_token = "sk-1"'), "experimental_bearer_token is no field"],
+	["a literal header", table('http_headers = { A = "sk-1" }'), "http_headers is no field"],
+	["a key in the query", table('query_params = { api-key = "sk-1" }'), "query_params.api-key may hold"],
+	["a password in the URL", table('base_url = "https://u:sk-1@gw.invalid/v1"'), "base_url holds a credential"],
+	["an unknown capability", table("capabilities = { secret = true }"), "capabilities.secret is no field"],
+	["a missing auth command", table('auth = { command = "quest-no-such-helper" }'), "auth.command is not on PATH"],
+	[
+		"an auth script in the checkout",
+		table(`auth = { command = "/bin/sh", args = ["${CHECKOUT}/token.sh"] }`),
+		"inside the checkout",
+	],
+	["an auth command in the checkout", table(`auth = { command = "${CHECKOUT}/token.sh" }`), "inside the checkout"],
+	[
+		"an auth directory in the checkout",
+		table(`auth = { command = "cat", cwd = "${CHECKOUT}/sub" }`),
+		"inside the checkout",
+	],
+])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {
+	let error: unknown;
+	try {
+		providerOf(config);
+	} catch (thrown) {
+		error = thrown;
+	}
+	expect(error).toBeInstanceOf(ReviewerUnavailableError);
+	expect((error as Error).message).toContain(message);
+	// No credential from the config reaches the error.
+	expect((error as Error).message).not.toContain("sk-1");
 });
 
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {

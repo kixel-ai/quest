@@ -95,7 +95,8 @@ const logged = (call) => {
  * stored login, so only a credential variable the real CLI reads, or Claude
  * Code's switch to a cloud provider, authenticates; like the real ones,
  * `claude auth status` counts such a variable, and `codex login status` counts
- * CODEX_ACCESS_TOKEN but not CODEX_API_KEY. FAKE_REJECTED has the API
+ * CODEX_ACCESS_TOKEN but not CODEX_API_KEY, and a Codex turn sent to a custom
+ * `model_provider` needs no login. FAKE_REJECTED has the API
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`. FAKE_CLASSIFY fails
@@ -229,7 +230,9 @@ if (process.env.FAKE_HANG_CODEX) {
 	setInterval(() => {}, 1000);
 	return;
 }
-const loggedIn = !fake("FAKE_LOGGED_OUT") || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN;
+// A custom provider authenticates itself, as with its own auth command, whatever the stored login.
+const custom = argv.some((arg) => arg.startsWith("model_provider="));
+const loggedIn = !fake("FAKE_LOGGED_OUT") || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN || custom;
 const rejected = fake("FAKE_REJECTED") ?? (loggedIn ? undefined : "turn");
 if (rejected === "turn") {
 	const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
@@ -502,6 +505,8 @@ export function setup(
 	mkdirSync(log);
 	stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 	stubEnv("FAKE_LOG", log);
+	// A home of its own, so the host's CLI configs, such as Codex's default provider, never reach a review.
+	stubEnv("HOME", dir);
 	// The session's own profile would change the logged-out errors.
 	const unset = [
 		...HOST_CREDENTIALS,
