@@ -1,0 +1,463 @@
+import { deflateRawSync } from "node:zlib";
+
+import { afterAll, beforeAll, expect, test } from "bun:test";
+
+import * as archive from "../src/archive";
+import { BACKFILL_HOST, type Entry, type Source, backfill, clickhouseSink, modelsSize, totals } from "../src/backfill";
+import { type Connection, rows } from "../src/clickhouse";
+import { DATABASE, migrate } from "../src/migrate";
+import { startClickHouse, type TestServer } from "./clickhouse";
+
+const T0 = Date.parse("2026-11-20T00:00:00Z");
+const iso = (ms: number) => new Date(ms).toISOString();
+const sha = (n: number) => String(n).padStart(40, "0");
+const QUEST = 1377544394;
+const RIND = 1436343601;
+
+let clickhouse: TestServer;
+let db: Connection;
+
+beforeAll(async () => {
+	clickhouse = await startClickHouse();
+	db = { ...clickhouse.admin, database: DATABASE };
+	await migrate(clickhouse.admin, "reader-secret");
+});
+
+afterAll(() => clickhouse?.stop());
+
+/** A zip archive as `actions/upload-artifact` writes one: deflated files, sizes in the central directory. */
+function zip(files: Record<string, string>): Uint8Array {
+	const locals: Buffer[] = [];
+	const centrals: Buffer[] = [];
+	let offset = 0;
+	for (const [name, text] of Object.entries(files)) {
+		const raw = Buffer.from(text);
+		const data = deflateRawSync(raw);
+		const path = Buffer.from(name);
+		const local = Buffer.alloc(30);
+		local.writeUInt32LE(0x04034b50, 0);
+		local.writeUInt16LE(8, 8);
+		local.writeUInt16LE(path.length, 26);
+		const central = Buffer.alloc(46);
+		central.writeUInt32LE(0x02014b50, 0);
+		central.writeUInt16LE(8, 10);
+		central.writeUInt32LE(data.length, 20);
+		central.writeUInt32LE(raw.length, 24);
+		central.writeUInt16LE(path.length, 28);
+		central.writeUInt32LE(offset, 42);
+		locals.push(local, path, data);
+		centrals.push(central, path);
+		offset += local.length + path.length + data.length;
+	}
+	const directory = Buffer.concat(centrals);
+	const end = Buffer.alloc(22);
+	end.writeUInt32LE(0x06054b50, 0);
+	end.writeUInt16LE(Object.keys(files).length, 8);
+	end.writeUInt16LE(Object.keys(files).length, 10);
+	end.writeUInt32LE(directory.length, 12);
+	end.writeUInt32LE(offset, 16);
+	return Buffer.concat([...locals, directory, end]);
+}
+
+const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+
+/** A session record as `quest` sends one; `routing` is left out, as senders before it did, unless given. */
+const record = (session: string, fields: Record<string, unknown> = {}) => ({
+	harness: "claude",
+	session,
+	parent: null,
+	repository: "kixel-ai/quest",
+	branch: "quest/m0/a",
+	quest: "quest/m0/a.md",
+	pulls: [7],
+	role: "implementing",
+	models: [
+		{ model: "claude-opus-5-5", effort: "high", input: 1, cacheWrite: 2, cacheRead: 3, output: 4, cost: 1.5, complete: true },
+	],
+	cost: 1.5,
+	complete: true,
+	start: iso(T0),
+	end: iso(T0 + 60_000),
+	waits: [],
+	gated: null,
+	shell: null,
+	split: null,
+	...fields,
+});
+
+const culprit = {
+	number: 5,
+	merged: iso(T0),
+	tier: "high",
+	size: "M",
+	writers: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }],
+	reviewers: [],
+};
+
+const review = (number: number) => ({
+	repository: "kixel-ai/quest",
+	number,
+	head: sha(number),
+	base: { ref: "main", sha: sha(1) },
+	risk: { tier: "medium", reason: "touches the CLI", classified: "medium", classifier: null, riskFile: "none" },
+	outcome: "passed",
+	rounds: [
+		{
+			harness: "codex",
+			model: "gpt-5",
+			effort: "high",
+			seat: "pick",
+			session: `r${number}`,
+			round: 1,
+			score: 9,
+			rationale: "fine",
+			findings: [],
+		},
+	],
+});
+
+/** A decision as senders before the field contract sent it, with an empty `outcome` and `disputes`. */
+const decision = (index: number) => ({
+	repository: "kixel-ai/quest",
+	number: 7,
+	session: "s1",
+	index,
+	at: iso(T0),
+	title: "merge-pick question",
+	actor: { role: "coordinating", harness: "claude", model: "claude-opus-5-5", effort: "high", arm: null, cohort: null },
+	category: "merge-pick",
+	surfaced: true,
+	recommended: null,
+	picked: null,
+	answer: "agreed",
+	outcome: null,
+	load: { prompts: 1, waiting: 0, answerMs: 1000 },
+	disputes: [],
+	rulesVersion: "abc1234",
+});
+
+const pull = (number: number, merged: boolean, fields: Record<string, unknown> = {}) => ({
+	number,
+	title: `PR ${number}`,
+	draft: false,
+	body: "Does a thing.\n\n## Models\n\n- Size: S\n",
+	user: { login: "kixelated" },
+	head: { ref: `quest/m0/p${number}`, sha: sha(number) },
+	base: { ref: "main" },
+	created_at: iso(T0),
+	updated_at: iso(T0 + 3_600_000),
+	closed_at: iso(T0 + 3_600_000),
+	merged_at: merged ? iso(T0 + 3_600_000) : null,
+	...fields,
+});
+
+const run = (id: number, attempt: number, fields: Record<string, unknown> = {}) => ({
+	id,
+	name: "CI",
+	event: "push",
+	head_branch: "main",
+	head_sha: sha(id),
+	run_attempt: attempt,
+	status: "completed",
+	conclusion: "success",
+	created_at: iso(T0),
+	run_started_at: iso(T0),
+	updated_at: iso(T0 + 600_000),
+	repository: { full_name: "kixel-ai/rind" },
+	...fields,
+});
+
+const metricsJson = (head: string, base: string) =>
+	JSON.stringify({
+		units: { instructions: "instructions" },
+		samples: [
+			{ metrics: { "bench::a": { instructions: { value: 100 } }, "bench::b": { instructions: { value: 7 } } } },
+			// A paired comparison's base, which describes another commit.
+			{ commit: base, metrics: { "bench::a": { instructions: { value: 90 } } } },
+		],
+	});
+
+const junit = `<?xml version="1.0"?>
+<testsuites><testsuite name="rind">
+<testcase classname="rind::a" name="passes" time="0.5"/>
+<testcase classname="rind::a" name="fails"><failure message="boom">trace</failure></testcase>
+<testcase classname="rind::a" name="flakes"><flakyFailure message="once"/></testcase>
+<testcase classname="rind::a" name="skips"><skipped/></testcase>
+</testsuite></testsuites>`;
+
+/** The bucket's entries by key; each key's stamp orders it, as the Worker's keys do. */
+function bucket(): Map<string, Entry> {
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (log: string, entry: Entry) =>
+		objects.set(`log/${log}/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	const seed = (log: string, table: string, body: unknown[]) =>
+		objects.set(`log/${log}/0000000000000000-${table}-00000000.json`, {
+			kind: "rows",
+			at: T0,
+			context: { table },
+			body,
+		});
+	const post = (kind: string, body: unknown, context: unknown = { sender: 1, repositories: { "kixel-ai/quest": QUEST } }) =>
+		append("posts", { kind, at: T0 + stamp * 1000, context, body: JSON.stringify(body) });
+
+	// The posts log: D1's rows from before it, then posts as sent.
+	seed("posts", "session_records", [
+		{ harness: "claude", session: "s0", repository_id: QUEST, record: JSON.stringify(record("s0", { cost: 2, models: [{ ...record("s0").models[0], cost: 2 }] })) },
+	]);
+	seed("posts", "breakages", [
+		{ repository_id: QUEST, culprit: 5, fix: 6, incident: null, found: null, culprit_record: JSON.stringify(culprit), at: T0 },
+	]);
+	seed("posts", "session_models", [{ harness: "claude", session: "s0" }]);
+	post("records", { records: [record("s1")], breakages: [] });
+	// A resend replaces the first, with the routing later senders carry.
+	post("records", {
+		records: [
+			record("s1", {
+				cost: 3,
+				models: [{ ...record("s1").models[0], cost: 3 }],
+				routing: { size: "M", picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" }, arm: null, cohort: null, passed: [] },
+			}),
+		],
+		breakages: [{ repository: "kixel-ai/quest", culprit, fix: 8, incident: null, found: "check", at: iso(T0) }],
+	});
+	post("reviews", { runs: [review(7), review(8)], outcomes: [] });
+	post("decision-records", { decisions: [decision(1), decision(2)] });
+	post("heartbeat", { ended: [] }, { sender: 1, host: "desktop", repositories: {} });
+
+	// A repository's log: D1's rows from before it, then GitHub's reads.
+	seed(`repository/${RIND}`, "closed_pulls", [
+		{
+			repository_id: RIND,
+			number: 1,
+			title: "PR 1",
+			url: "https://github.com/kixel-ai/rind/pull/1",
+			author: "kixelated",
+			base: "main",
+			head_ref: "quest/m0/one",
+			head_sha: sha(1),
+			quest: "quest/m0/one.md",
+			created_at: T0,
+			closed_at: T0 + 1000,
+			merged_at: T0 + 1000,
+			size: "XS",
+		},
+	]);
+	// Points sort before the runs and series they name.
+	seed(`repository/${RIND}`, "metric_points", [
+		{ series_id: 1, run_id: 10, attempt: 1, artifact: "kixel-metrics", sample: 0, commit_sha: sha(10), at: T0, value: 5, lower: null, upper: null },
+		{ series_id: 1, run_id: 10, attempt: 1, artifact: "kixel-metrics", sample: 1, commit_sha: sha(9), at: T0, value: 4, lower: null, upper: null },
+	]);
+	seed(`repository/${RIND}`, "metric_runs", [
+		{ repository_id: RIND, run_id: 10, attempt: 1, branch: "main", head_sha: sha(10), at: T0 },
+	]);
+	seed(`repository/${RIND}`, "metric_series", [
+		{ id: 1, repository_id: RIND, branch: "main", benchmark: "bench::old", measure: "instructions", unit: "instructions" },
+	]);
+	seed(`repository/${RIND}`, "run_pulls", [{ repository_id: RIND, id: 10, number: 1 }]);
+	seed(`repository/${RIND}`, "runs", [
+		{
+			repository_id: RIND,
+			id: 10,
+			attempt: 1,
+			workflow: "CI",
+			event: "pull_request",
+			head_branch: "quest/m0/one",
+			head_sha: sha(10),
+			conclusion: "failure",
+			started_at: T0,
+			jobs: JSON.stringify([{ completed: iso(T0 + 5000) }]),
+		},
+		{ repository_id: RIND, id: 11, attempt: 1, workflow: "CI", event: "push", head_branch: "main", head_sha: sha(11), conclusion: null, started_at: T0, jobs: "[]" },
+	]);
+	const repo = (kind: string, body: unknown, context: unknown = null) =>
+		append(`repository/${RIND}`, { kind, at: T0 + stamp * 1000, context, body });
+	const closed = (number: number, merged: boolean) =>
+		repo(
+			"closed-pull",
+			{ pull: pull(number, merged), reviews: [], events: [], files: [] },
+			{ repository: { owner: "kixel-ai", name: "rind" }, own: [], landed: null },
+		);
+	closed(2, true);
+	closed(3, false);
+	closed(4, true);
+	repo("pull-reopened", { pull: { number: 4 } });
+	repo("hosted-closed-pull", { pull: pull(5, true) });
+	repo("pull-scores", { number: 2, reviewers: [] });
+	repo("run", { run: run(20, 1, { status: "in_progress", conclusion: null }), jobs: [] }, { linked: [2], defaultBranch: "main" });
+	repo("run", { run: run(20, 1), jobs: [] }, { linked: [2], defaultBranch: "main" });
+	repo("run", { run: run(21, 1), jobs: [] }, { linked: [], defaultBranch: "main" });
+	repo("run", { run: run(22, 1, { conclusion: "timed_out" }), jobs: [] }, { linked: [], defaultBranch: "main" });
+	repo("run-gone", { id: 21, attempt: null }, { metrics: true });
+	const attempt = (id: number, own = true) => ({
+		id,
+		attempt: 1,
+		workflow: { id: 1, name: "CI" },
+		branch: "main",
+		sha: sha(id),
+		at: T0,
+		own,
+	});
+	repo(
+		"metrics",
+		{
+			artifacts: [
+				{ id: 1, name: "kixel-metrics-linux", zip: base64(zip({ "test/junit.xml": junit, "bench/metrics.json": metricsJson(sha(20), sha(19)) })) },
+				// The same test run by a second job keeps its worst status.
+				{ id: 2, name: "kixel-metrics-macos", zip: base64(zip({ "test/junit.xml": junit.replace('name="passes" time="0.5"/>', 'name="passes"><failure/></testcase>') })) },
+			],
+			unreadable: null,
+		},
+		{ attempt: attempt(20), defaultBranch: "main", tests: 0 },
+	);
+	// The Worker refused a malformed file, so its attempt keeps no results.
+	repo(
+		"metrics",
+		{ artifacts: [{ id: 3, name: "kixel-metrics", zip: base64(zip({ "metrics.json": '{"smoke": 1}' })) }], unreadable: null },
+		{ attempt: attempt(22), defaultBranch: "main", tests: 0 },
+	);
+	// A fork's tests were never kept, though its points were.
+	repo(
+		"metrics",
+		{ artifacts: [{ id: 4, name: "kixel-metrics", zip: base64(zip({ "junit.xml": junit, "metrics.json": metricsJson(sha(23), sha(19)) })) }], unreadable: null },
+		{ attempt: { ...attempt(23, false), branch: "fork:main" }, defaultBranch: "main", tests: 0 },
+	);
+	repo("quests", { quests: [], milestones: [] });
+	// A retired negative-ID log, whose entries are left as they are.
+	objects.set("log/repository/-5/0001795900000000.json", { kind: "mystery", at: T0, context: null, body: null });
+	return objects;
+}
+
+const memory = (objects: Map<string, Entry>): Source => ({
+	async *keys(prefix) {
+		yield* [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+	},
+	read: async (key) => JSON.stringify(objects.get(key)),
+});
+
+const select = (sql: string) => rows(db, sql);
+
+test("the backfill imports every log once, and a second run changes nothing", async () => {
+	const source = memory(bucket());
+	const sink = clickhouseSink(db, 3);
+	const report = await backfill(source, sink);
+	await sink.flush();
+	expect(report.skipped).toEqual({
+		"posts seed session_models (in its session record)": 1,
+		"repository hosted-closed-pull": 1,
+		"repository pull-scores": 1,
+		"repository quests": 1,
+		"repository run not finished when read": 1,
+		"repository seed run not finished": 1,
+		"repository seed metric point of another commit": 1,
+		"repository metrics the Worker could not read": 1,
+		"retired negative-ID repository log": 1,
+	});
+	const first = await totals(db);
+	expect(first).toEqual({
+		sessions: 2,
+		cost: 5,
+		merged: 2,
+		breakages: 2,
+		reviewRuns: 2,
+		// bench::old from the seed, bench::a and bench::b on main and on the fork's branch.
+		benchmarkSeries: 5,
+		ciRuns: 3,
+		tests: 4,
+		decisions: 2,
+	});
+	expect(await select("SELECT session, cost, size, host FROM sessions FINAL ORDER BY session")).toEqual([
+		{ session: "s0", cost: 2, size: null, host: BACKFILL_HOST },
+		{ session: "s1", cost: 3, size: "M", host: BACKFILL_HOST },
+	]);
+	expect(await select("SELECT host FROM heartbeats FINAL")).toEqual([{ host: "desktop" }]);
+	expect(await select("SELECT repository, number, state, quest, size, author FROM pulls FINAL ORDER BY number")).toEqual([
+		{ repository: "kixel-ai/rind", number: 1, state: "merged", quest: "quest/m0/one.md", size: "XS", author: "kixelated" },
+		{ repository: "kixel-ai/rind", number: 2, state: "merged", quest: "quest/m0/p2.md", size: "S", author: "kixelated" },
+		{ repository: "kixel-ai/rind", number: 3, state: "closed", quest: "quest/m0/p3.md", size: "S", author: "kixelated" },
+	]);
+	expect(await select("SELECT run_id, status, number, event, ended_at FROM ci_runs FINAL ORDER BY run_id")).toEqual([
+		{ run_id: 10, status: "failure", number: 1, event: "pull_request", ended_at: "2026-11-20 00:00:05.000" },
+		{ run_id: 20, status: "success", number: 2, event: "push", ended_at: "2026-11-20 00:10:00.000" },
+		{ run_id: 22, status: "failure", number: null, event: "push", ended_at: "2026-11-20 00:10:00.000" },
+	]);
+	expect(await select("SELECT task, test, status, duration_ms, message FROM junit_results FINAL ORDER BY test")).toEqual([
+		{ task: "test", test: "fails", status: "failed", duration_ms: null, message: "boom" },
+		{ task: "test", test: "flakes", status: "flaky", duration_ms: null, message: "" },
+		{ task: "test", test: "passes", status: "failed", duration_ms: null, message: "" },
+		{ task: "test", test: "skips", status: "skipped", duration_ms: null, message: "" },
+	]);
+	expect(await select("SELECT run_id, branch, benchmark, value FROM benchmarks FINAL ORDER BY run_id, benchmark")).toEqual([
+		{ run_id: 10, branch: "main", benchmark: "bench::old", value: 5 },
+		{ run_id: 20, branch: "main", benchmark: "bench::a", value: 100 },
+		{ run_id: 20, branch: "main", benchmark: "bench::b", value: 7 },
+		{ run_id: 23, branch: "fork:main", benchmark: "bench::a", value: 100 },
+		{ run_id: 23, branch: "fork:main", benchmark: "bench::b", value: 7 },
+	]);
+	expect(await select("SELECT ordinal, disputes FROM decisions FINAL ORDER BY ordinal")).toEqual([
+		{ ordinal: 1, disputes: "[]" },
+		{ ordinal: 2, disputes: "[]" },
+	]);
+
+	// Every row is stamped with its entry's time, so a second run replaces each with itself.
+	const counts = async () =>
+		select(
+			"SELECT table, sum(rows) AS n FROM system.parts WHERE database = 'quest' AND active GROUP BY table ORDER BY table",
+		);
+	await select("OPTIMIZE TABLE sessions FINAL");
+	const again = clickhouseSink(db);
+	expect(await backfill(source, again)).toEqual(report);
+	await again.flush();
+	expect(await totals(db)).toEqual(first);
+	for (const table of ["sessions", "pulls", "ci_runs", "junit_results", "benchmarks", "decisions", "breakages"])
+		await select(`OPTIMIZE TABLE ${table} FINAL`);
+	const optimized = await counts();
+	expect(optimized.find((r) => r.table === "sessions")).toEqual({ table: "sessions", n: 2 });
+	expect(optimized.find((r) => r.table === "junit_results")).toEqual({ table: "junit_results", n: 4 });
+});
+
+test("an unknown entry fails the whole import, naming its key", async () => {
+	const objects = new Map<string, Entry>([
+		["log/posts/0001795900000001.json", { kind: "mystery", at: T0, context: null, body: "{}" }],
+	]);
+	await expect(backfill(memory(objects), { insert: async () => {} })).rejects.toThrow(
+		"log/posts/0001795900000001.json: the posts log holds an unknown kind mystery",
+	);
+	// A decision with a real legacy outcome is not silently dropped.
+	const kept = new Map<string, Entry>([
+		["log/posts/0001795900000001.json", { kind: "decision-records", at: T0, context: null, body: JSON.stringify({ decisions: [{ ...decision(1), outcome: "kept" }] }) }],
+	]);
+	await expect(backfill(memory(kept), { insert: async () => {} })).rejects.toThrow("a legacy outcome");
+});
+
+test("archives read as the Worker read them", () => {
+	const files = archive.unzip(zip({ "a/b/junit.xml": junit, "metrics.json": metricsJson(sha(1), sha(2)) }));
+	expect(archive.reports(files, "root").map(({ task, crate }) => ({ task, crate }))).toEqual([
+		{ task: "a", crate: "b" },
+		{ task: "root", crate: "" },
+	]);
+	expect(() => archive.reports(archive.unzip(zip({ "a/b/c/junit.xml": junit })), "root")).toThrow(archive.Unreadable);
+	expect(() => archive.unzip(new Uint8Array([1, 2, 3]))).toThrow(archive.Unreadable);
+	expect(archive.benchmarks(metricsJson(sha(1), sha(2)), sha(1)).map((p) => [p.benchmark, p.value])).toEqual([
+		["bench::a", 100],
+		["bench::b", 7],
+	]);
+	for (const bad of [
+		'{"smoke": 1}',
+		'{"units": {}, "samples": []}',
+		'{"units": {"m": "u"}, "samples": [{"metrics": {"b": {"m": {"value": 5, "upper_value": 1}}}}]}',
+		'{"units": {"m": "u"}, "samples": [{"metrics": {"b": {"x": {"value": 5}}}}]}',
+	])
+		expect(() => archive.benchmarks(bad, sha(1))).toThrow(archive.Unreadable);
+	expect(archive.tests('<testsuite name="s"><testcase name="t" time="1.25"/></testsuite>', "task", "")).toEqual([
+		{ task: "task", crate: "", suite: "s", test: "t", status: "passed", durationMs: 1250, message: "" },
+	]);
+	for (const bad of ["<report/>", "<testsuite><testcase/></testsuite>", "<!DOCTYPE x><testsuite/>", "<testsuite>"])
+		expect(() => archive.tests(bad, "task", "")).toThrow(archive.Unreadable);
+});
+
+test("a PR body's size is its `## Models` entry", () => {
+	expect(modelsSize("## Models\n\n- Size: L\n- Implementer: x")).toBe("L");
+	expect(modelsSize("## Models\n\n- Size: huge\n")).toBeNull();
+	expect(modelsSize("## Summary\n\nSize: L\n\n## Models\n\n- Implementer: x\n")).toBeNull();
+});

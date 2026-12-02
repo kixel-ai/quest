@@ -45,6 +45,7 @@
       "name": "@kixel-ai/quest-server",
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
+        "saxes": "6.0.0",
       },
     },
     "packages/web": {
