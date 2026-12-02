@@ -23,6 +23,7 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 			: status.risk.state === "malformed"
 				? `risk - malformed - ${status.risk.error}`
 				: `risk ${status.risk.tier} ${status.risk.state} ${dash(status.risk.classified)} ${dash(status.risk.reason)}`,
+		unrecordedLine(status.unrecorded),
 		status.autoMerge === null
 			? "auto-merge -"
 			: `auto-merge ${status.autoMerge.method} ${status.autoMerge.enabledBy} ${status.autoMerge.enabledAt} ${dash(status.autoMerge.head)}`,
@@ -58,6 +59,22 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 			: []),
 		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 	];
+}
+
+/** The `review-unrecorded` line: the commit, whether its post is stored, then free text: the outcome and the fix. */
+function unrecordedLine(unrecorded: Status["unrecorded"]): string {
+	if (unrecorded === null) return "review-unrecorded -";
+	const { oid, outcome, stored } = unrecorded;
+	// The saved run lives in the checkout that reviewed, and resends only for the base it reviewed against. An
+	// acceptance is never saved for resending, so only accepting again, with a reason, records it.
+	const rerun = `rerun quest review --base <remote>/<base>${outcome === "findings accepted" ? " --accept <reason>" : ""} in the checkout that reviewed it`;
+	const [state, fix] =
+		stored === true
+			? ["recorded", "recorded, success status not set"]
+			: stored === false
+				? ["awaiting-record", "awaiting its record"]
+				: ["unknown", "awaiting its record or its success status"];
+	return `review-unrecorded ${oid} ${state} ${outcome}, ${fix}; ${rerun}`;
 }
 
 /**
