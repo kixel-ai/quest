@@ -17,7 +17,8 @@ COMMENT 'Landed PRs, merged or closed by the merge queue after landing, with whe
 
 -- Session spend per window, day, and every spend dimension. A session's model and effort spend come from its recorded
 -- per-model costs, and any cost they leave unexplained counts under an unknown model. Each part keeps whether its cost
--- is a lower bound. Keep all recorded parts, and an unknown part only for unexplained cost or a model-less session.
+-- is a lower bound. The unknown part carries any incompleteness that no recorded model explains. Scale costs that
+-- exceed the session total proportionally, as in the spend trends.
 -- Sessions are counted as states, so a dimension's bucket counts each session in it once.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_spend
 REFRESH EVERY 1 MINUTE
@@ -27,20 +28,22 @@ AS SELECT days, toDate(start) AS day, repository, role, harness, tupleElement(pa
 	sum(tupleElement(part, 3)) AS spend, sumIf(tupleElement(part, 3), attributed) AS attributed_spend,
 	countIf(i = 1 AND NOT exact) AS incomplete_count, countIf(NOT tupleElement(part, 4)) AS incomplete_parts
 FROM (
+	WITH arrayAll(m -> tupleElement(m, 'complete'), models) AS priced_models,
+		arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale
 	SELECT harness, session, start, repository, role, host,
 		notEmpty(pulls) OR notEmpty(ifNull(quest, '')) AS attributed,
-		complete AND arrayAll(m -> tupleElement(m, 'complete'), models) AS exact,
+		complete AND priced_models AS exact,
 		arrayConcat(
-			arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost'),
+			arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost') * scale,
 				tupleElement(m, 'complete')), models),
-			[(NULL, NULL, cost - arraySum(m -> tupleElement(m, 'cost'), models), complete)]
+			[(NULL, NULL, greatest(0, cost - recorded), complete OR NOT priced_models)]
 		) AS parts
 	FROM v_sessions
 )
 ARRAY JOIN parts AS part, arrayEnumerate(parts) AS i
 ARRAY JOIN [1, 7, 30] AS days
 WHERE start >= now64(3) - toIntervalDay(days)
-	AND (i < length(parts) OR i = 1 OR abs(tupleElement(part, 3)) > 1e-9)
+	AND (i < length(parts) OR i = 1 OR tupleElement(part, 3) > 1e-9 OR NOT tupleElement(part, 4))
 GROUP BY days, day, repository, role, harness, model, effort, host
 COMMENT 'Dashboard: session spend per window, day, repository, role, harness, model, effort, and host';
 

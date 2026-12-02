@@ -394,6 +394,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 			repository,
 			start: at,
 			cost: 5,
+			complete: false,
 			models: [part("a", 3, true), part("b", 0, false)],
 		}),
 		session({
