@@ -257,13 +257,15 @@ test("malformed telemetry config fails and changing consent preserves other sett
 		{ hostMetrics: "true" },
 		{ cacheMetrics: { mbx: 5 } },
 		{ cgroupGroups: { ci: "ci" } },
+		{ cgroupGroups: { ci: ["ci.slice"] } },
+		{ cgroupGroups: { gated: ["/ci.slice"] } },
 	]) {
 		const malformed = JSON.stringify({ telemetry });
 		writeFileSync(path, malformed);
 		expect(() => hostMetricsEnabled(env)).toThrow(path);
 		expect(readFileSync(path, "utf8")).toBe(malformed);
 	}
-	const telemetry = { cacheMetrics: { mbx: "http://localhost:3000/metrics" }, cgroupGroups: { ci: ["ci.slice"] } };
+	const telemetry = { cacheMetrics: { mbx: "http://localhost:3000/metrics" }, cgroupGroups: { ci: ["/ci.slice"] } };
 	writeFileSync(path, JSON.stringify({ telemetry }));
 	expect(setup(env, "--host-metrics").code).toBe(0);
 	expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ telemetry: { ...telemetry, hostMetrics: true } });

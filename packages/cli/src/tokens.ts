@@ -46,6 +46,33 @@ export function kixelUrl(env: NodeJS.ProcessEnv): string {
 	return url.origin;
 }
 
+/** The variables naming the ingest server and this host's bearer token for it. */
+export const INGEST_URL = "QUEST_INGEST_URL";
+export const INGEST_TOKEN = "QUEST_INGEST_TOKEN";
+
+/**
+ * The ingest server `env` names, as its origin, with this host's static bearer token for it, or null when neither
+ * variable is set. One without the other, a clear-text URL to another host, or a URL with a path throws.
+ */
+export function ingestTarget(env: NodeJS.ProcessEnv): { url: string; token: string } | null {
+	const named = env[INGEST_URL]?.trim() ?? "";
+	const token = env[INGEST_TOKEN]?.trim() ?? "";
+	if (named === "" && token === "") return null;
+	if (named === "" || token === "") throw new Error(`${INGEST_URL} and ${INGEST_TOKEN} must be set together`);
+	let url: URL;
+	try {
+		url = new URL(named);
+	} catch {
+		throw new Error(`${INGEST_URL}: ${named} is not a URL`);
+	}
+	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+		throw new Error(`${INGEST_URL}: ${named} is not an HTTPS URL`);
+	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
+		throw new Error(`${INGEST_URL}: ${named} is not an origin`);
+	return { url: url.origin, token };
+}
+
 /** The token this host signed in to `url` with, or null. */
 export function tokenFor(url: string, env: NodeJS.ProcessEnv = process.env): string | null {
 	return loginFor(url, env)?.token ?? null;

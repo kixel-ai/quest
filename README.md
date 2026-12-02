@@ -3005,6 +3005,26 @@ counting partway through and recorded any attempts. Each upload is queued indepe
 an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 
+With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
+`QUEST_INGEST_TOKEN` naming an ingest server and this host's token for it, the
+sender also samples the host every minute. On Linux it reads `/proc` and `/sys`
+alone, starting no process: CPU, cgroup v2 workload groups, memory, swap, OOM
+kills, pressure stalls, disk and network bytes, and running gates and agents.
+macOS and Windows report CPU, memory, load, and disk space, with Linux-only
+fields null. After each UTC clock hour it posts that hour's rollup with the
+hardware spec and the `host-runs/` and `cache-savings/` entries logged since to
+`/ingest/host-metrics`, as `HostMetricsUpload` in
+`packages/core/src/core/host-metrics.ts` defines. Uploads stay queued under
+`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 404, or a 5xx,
+backing off from a minute to six hours, and entries older than a week are
+dropped. A 401 drops the queue until the token changes.
+
+Cgroups attribute to workload groups: `gated` (`quest-gate-*` scopes and the
+user manager's `background.slice`), `worktree` (`quest-worktree-*` scopes),
+`nix` (`nix-daemon.service`), `sender` (`quest-records.service`), and `other`.
+`telemetry.cgroupGroups` in `config.json` may map `land`, `ci`, `agents`, or
+`nix` to cgroup path prefixes, such as `{"ci": ["/ci.slice"]}`, checked first.
+
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a PR opened since on a sent session's
