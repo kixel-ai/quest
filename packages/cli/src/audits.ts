@@ -4,6 +4,7 @@
 
 import { AUDITS } from "@kixel-ai/quest-core/core";
 import running from "../../../assets/audit.md";
+import ci from "../../../assets/audits/ci.md";
 import code from "../../../assets/audits/code.md";
 import cost from "../../../assets/audits/cost.md";
 import deps from "../../../assets/audits/deps.md";
@@ -13,7 +14,17 @@ import invariants from "../../../assets/audits/invariants.md";
 import tests from "../../../assets/audits/tests.md";
 import tree from "../../../assets/audits/tree.md";
 
-const DEFINITIONS: Readonly<Record<string, string>> = { code, cost, deps, docs, instructions, invariants, tests, tree };
+const DEFINITIONS: Readonly<Record<string, string>> = {
+	ci,
+	code,
+	cost,
+	deps,
+	docs,
+	instructions,
+	invariants,
+	tests,
+	tree,
+};
 
 /** What `quest audit <name>` prints: its definition, then how every audit runs and recurs; undefined for one quest does not ship. */
 export function audit(name: string): string | undefined {
