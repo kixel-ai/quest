@@ -10,6 +10,7 @@
 // repository's log is replayed whole, in order, so a PR reopened since leaves no row, and a run GitHub later lost is
 // deleted from an earlier import. Every row's `ingested_at` is its entry's version, in log order (see `clock`), moved
 // back a century (`HISTORY`), so re-running the import replaces each row with itself and every live post outranks it.
+// Breakages, merged across the whole posts log, take the pass's own time instead, so each pass replaces the last's.
 //
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
 // holds (quest trees, a closed PR's review threads and scores, and the D1 tables a session record already carries).
@@ -236,11 +237,10 @@ interface PostContext {
 /** The sender of the breakages the Worker read from merged fixes' `## Caused by` lines itself. */
 const INDEX_SENDER = 0;
 
-/** One breakage as the Worker kept it: the record, who sent it, and the version that last changed it. */
+/** One breakage as the Worker kept it: the record and who sent it. */
 interface Kept {
 	b: BreakageRecord;
 	sender: number;
-	version: number;
 }
 
 /**
@@ -257,7 +257,7 @@ class Breakages {
 			b.incident === null ? [b.repository, b.culprit?.number ?? null, b.fix] : [b.repository, b.incident],
 		);
 
-	add(b: BreakageRecord, sender: number, maintains: boolean, version: number) {
+	add(b: BreakageRecord, sender: number, maintains: boolean) {
 		if (b.incident !== null && b.fix !== null) {
 			// Only the copy's sender or a maintainer drops it, and only the index drops the index's own.
 			const copy = Breakages.key({ ...b, incident: null });
@@ -282,7 +282,7 @@ class Breakages {
 		const key = Breakages.key(b);
 		const had = this.#kept.get(key);
 		if (had === undefined) {
-			this.#kept.set(key, { b, sender, version });
+			this.#kept.set(key, { b, sender });
 			return;
 		}
 		if (!(had.sender === sender || had.sender === INDEX_SENDER || maintains)) return;
@@ -306,16 +306,16 @@ class Breakages {
 			severity: pick(b.severity, was.severity) ?? null,
 			replaces: pick(b.replaces, was.replaces) ?? null,
 		};
-		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender, version });
+		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender });
 	}
 
-	#queued: (() => [BreakageRecord, number, boolean, number])[] = [];
+	#queued: (() => [BreakageRecord, number, boolean])[] = [];
 
 	/**
 	 * Merge a breakage once the whole posts log is read, in the order queued: a seeded one names its repository by ID
 	 * alone, which a later post may be the first to name.
 	 */
-	queue(next: () => [BreakageRecord, number, boolean, number]) {
+	queue(next: () => [BreakageRecord, number, boolean]) {
 		this.#queued.push(next);
 	}
 
@@ -324,14 +324,10 @@ class Breakages {
 		for (const next of this.#queued.splice(0)) this.add(...next());
 	}
 
-	rows(): rows.Rows {
-		const out: Record<string, unknown>[] = [];
-		for (const { b, version } of this.#kept.values())
-			out.push(
-				...stamped(version, rows.records({ records: [], breakages: [b] }, { person: "", host: BACKFILL_HOST }))
-					.breakages!,
-			);
-		return { breakages: out };
+	/** The merged rows, all stamped with `version`. */
+	rows(version: number): rows.Rows {
+		const breakages = [...this.#kept.values()].map(({ b }) => b);
+		return stamped(version, rows.records({ records: [], breakages }, { person: "", host: BACKFILL_HOST }));
 	}
 }
 
@@ -354,13 +350,7 @@ function seededBreakage(row: Record<string, unknown>, names: Names): unknown {
 const COVERED = new Set(["session_models", "session_times", "session_pulls", "session_owners"]);
 
 /** The rows of one posts entry. */
-function postRows(
-	entry: Entry,
-	names: Names,
-	skipped: Record<string, number>,
-	breakages: Breakages,
-	version: number,
-): rows.Rows {
+function postRows(entry: Entry, names: Names, skipped: Record<string, number>, breakages: Breakages): rows.Rows {
 	const context = (entry.context ?? {}) as PostContext;
 	const maintains = (b: BreakageRecord) => {
 		// A post from before the Worker recorded what its sender maintains replaced any breakage, as the Worker let it.
@@ -384,7 +374,7 @@ function postRows(
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
 			for (const b of upload.breakages)
-				breakages.queue(() => [current(b), context.sender ?? INDEX_SENDER, maintains(b), version]);
+				breakages.queue(() => [current(b), context.sender ?? INDEX_SENDER, maintains(b)]);
 			return rows.records({ records: upload.records, breakages: [] }, sender);
 		}
 		case "reviews":
@@ -414,12 +404,7 @@ function postRows(
 			}
 			if (table === "breakages") {
 				for (const r of list)
-					breakages.queue(() => [
-						parseBreakage(seededBreakage(r, names)),
-						r.sender as number,
-						false,
-						version,
-					]);
+					breakages.queue(() => [parseBreakage(seededBreakage(r, names)), r.sender as number, false]);
 				return {};
 			}
 			if (COVERED.has(table)) {
@@ -994,13 +979,13 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 }
 
 /** Import every log under `log/` from `source` into `sink`. */
-export async function backfill(source: Source, sink: Sink): Promise<Report> {
+export async function backfill(source: Source, sink: Sink, now = Date.now()): Promise<Report> {
 	const report: Report = { rows: {}, skipped: {}, removed: {} };
 	const names: Names = new Map();
 	const breakages = new Breakages();
 	const post = async (key: string, entry: Entry, version: number) => {
 		try {
-			await write(sink, report, stamped(version, postRows(entry, names, report.skipped, breakages, version)));
+			await write(sink, report, stamped(version, postRows(entry, names, report.skipped, breakages)));
 		} catch (error) {
 			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 		}
@@ -1049,28 +1034,16 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 		}
 	}
 	await finish();
-	// Breakages resolve names last, once both logs named every repository. Every pass replays the whole posts log, so it
-	// then replaces every breakage an earlier one imported: it writes the merged set first and only then deletes the
-	// imported rows outside it, such as copies an incident since superseded and rows under a name the repository left.
+	// Breakages resolve names last, once both logs named every repository. Every pass replays the whole posts log, so its
+	// merged set replaces every breakage an earlier pass imported: stamped with this pass's time, it outranks them while
+	// every live row still outranks it, and once it is written the earlier passes' rows go, such as copies an incident
+	// since superseded and rows under a name the repository left.
 	breakages.settle();
-	const merged = breakages.rows();
-	await write(sink, report, merged);
-	const kept = merged.breakages!.map((r) => {
-		const key = r.incident !== "" ? r.incident : `${r.fix_repository}#${r.fix}<${r.culprit}`;
-		return `(${quote(r.repository as string)}, ${quote(key as string)})`;
-	});
+	await write(sink, report, breakages.rows(now));
 	bump(report.removed, "breakages");
-	await sink.remove(
-		"breakages",
-		kept.length === 0
-			? IMPORTED
-			: `${IMPORTED} AND (repository, if(incident != '', incident, concat(fix_repository, '#', toString(fix), '<', toString(culprit)))) NOT IN (${kept.join(", ")})`,
-	);
+	await sink.remove("breakages", `ingested_at < fromUnixTimestamp64Milli(toInt64(${now - HISTORY}), 'UTC')`);
 	return report;
 }
-
-/** A ClickHouse string literal. */
-const quote = (value: string) => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 
 /** The totals to check against the Worker's pages before cutover. */
 export interface Totals {

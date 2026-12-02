@@ -8,6 +8,7 @@ import {
 	type Entry,
 	type Source,
 	backfill,
+	type Sink,
 	clickhouseSink,
 	dirSource,
 	modelsSize,
@@ -446,6 +447,10 @@ function bucket(): Map<string, Entry> {
 	return objects;
 }
 
+/** Each pass a second after the last, as passes run in turn. */
+let pass = Date.UTC(2026, 11, 1);
+const imported = (source: Source, sink: Sink) => backfill(source, sink, (pass += 1000));
+
 const memory = (objects: Map<string, Entry>): Source => ({
 	async *keys(prefix) {
 		yield* [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
@@ -458,7 +463,7 @@ const select = (sql: string) => rows(db, sql);
 test("the backfill imports every log once, and a second run changes nothing", async () => {
 	const source = memory(bucket());
 	const sink = clickhouseSink(db, 3);
-	const report = await backfill(source, sink);
+	const report = await imported(source, sink);
 	await sink.flush();
 	expect(report.skipped).toEqual({
 		"posts seed session_models (in its session record)": 1,
@@ -551,7 +556,7 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		);
 	await select("OPTIMIZE TABLE sessions FINAL");
 	const again = clickhouseSink(db);
-	expect(await backfill(source, again)).toEqual(report);
+	expect(await imported(source, again)).toEqual(report);
 	await again.flush();
 	expect(await totals(db)).toEqual(first);
 	for (const table of ["sessions", "pulls", "ci_runs", "junit_results", "benchmarks", "decisions", "breakages"])
@@ -565,7 +570,7 @@ test("an unknown entry fails the whole import, naming its key", async () => {
 	const objects = new Map<string, Entry>([
 		["log/posts/0001795900000001.json", { kind: "mystery", at: T0, context: null, body: "{}" }],
 	]);
-	await expect(backfill(memory(objects), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
+	await expect(imported(memory(objects), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
 		"log/posts/0001795900000001.json: the posts log holds an unknown kind mystery",
 	);
 	// A decision with a real legacy outcome is not silently dropped.
@@ -580,7 +585,7 @@ test("an unknown entry fails the whole import, naming its key", async () => {
 			},
 		],
 	]);
-	await expect(backfill(memory(kept), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
+	await expect(imported(memory(kept), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
 		"a legacy outcome",
 	);
 });
@@ -688,7 +693,7 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 		},
 	);
 	const run1 = clickhouseSink(db);
-	const first = await backfill(memory(objects), run1);
+	const first = await imported(memory(objects), run1);
 	await run1.flush();
 	expect(first.skipped).toEqual({ "posts unsent": 1, "repository unsent": 1 });
 	expect(await select("SELECT cost FROM sessions FINAL")).toEqual([{ cost: 2 }]);
@@ -704,7 +709,7 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 	// GitHub loses the run after the first import: the second takes it and its results back.
 	repo("run-gone", { id: 30, attempt: null }, { metrics: true });
 	const run2 = clickhouseSink(db);
-	const second = await backfill(memory(objects), run2);
+	const second = await imported(memory(objects), run2);
 	await run2.flush();
 	expect(second.removed).toEqual({ breakages: 1, ci_runs: 1, junit_results: 1, benchmarks: 1 });
 	expect(await select("SELECT run_id FROM ci_runs FINAL")).toEqual([{ run_id: 31 }]);
@@ -742,7 +747,7 @@ test("a later import deletes a breakage copy an incident superseded, and spares 
 	});
 	const once = async () => {
 		const sink = clickhouseSink(db);
-		const report = await backfill(memory(objects), sink);
+		const report = await imported(memory(objects), sink);
 		await sink.flush();
 		return report;
 	};
@@ -833,7 +838,7 @@ test("live rows outrank imported ones, the index closes a host's incident, and s
 		{ ...(await import("./seed")).session({ session: "s7", cost: 7, host: "laptop" }) },
 	]);
 	await sink.flush();
-	await backfill(memory(objects), sink);
+	await imported(memory(objects), sink);
 	await sink.flush();
 	expect(await select("SELECT cost, host FROM sessions FINAL")).toEqual([{ cost: 7, host: "laptop" }]);
 	expect(await select("SELECT repository, incident, fix, found FROM breakages FINAL")).toEqual([
@@ -880,7 +885,7 @@ test("only a breakage copy's sender, a maintainer, or the index for its own, dro
 	// A host, even a maintainer, never drops the index's copy.
 	post(1, [QUEST], fix(21, "inc-b"));
 	const sink = clickhouseSink(db);
-	expect((await backfill(memory(objects), sink)).removed).toEqual({ breakages: 1 });
+	expect((await imported(memory(objects), sink)).removed).toEqual({ breakages: 1 });
 	await sink.flush();
 	expect(await select("SELECT fix, incident FROM breakages FINAL ORDER BY fix, incident")).toEqual([
 		{ fix: 20, incident: "" },
@@ -924,7 +929,7 @@ test("a renamed repository's incident keeps one row, under its latest name", asy
 	});
 	post(2, "kixel-ai/quest", { records: [record("s1", { routing: null })], breakages: [] });
 	const sink = clickhouseSink(db);
-	await backfill(memory(objects), sink);
+	await imported(memory(objects), sink);
 	await sink.flush();
 	expect(await select("SELECT repository, incident, fix FROM breakages FINAL")).toEqual([
 		{ repository: "kixel-ai/quest", incident: "inc-r", fix: 12 },
@@ -952,7 +957,7 @@ test("a later import moves a breakage to its repository's new name, and refuses 
 	});
 	const once = async () => {
 		const sink = clickhouseSink(db);
-		await backfill(memory(objects), sink);
+		await imported(memory(objects), sink);
 		await sink.flush();
 	};
 	post("moq-dev/quest", QUEST, [incident("moq-dev/quest")]);
@@ -990,7 +995,7 @@ test("a failed or empty pass keeps the breakages an earlier one imported, and a 
 	});
 	const once = async () => {
 		const sink = clickhouseSink(db);
-		await backfill(memory(objects), sink);
+		await imported(memory(objects), sink);
 		await sink.flush();
 	};
 	const incidents = async () =>
@@ -1013,8 +1018,8 @@ test("a failed or empty pass keeps the breakages an earlier one imported, and a 
 
 	// A missing mirror or an empty posts log is refused rather than read as having no breakages.
 	const noop = { insert: async () => {}, remove: async () => {} };
-	await expect(backfill(dirSource(".tmp/no-such-mirror"), noop)).rejects.toThrow("is missing");
-	await expect(backfill(memory(new Map()), noop)).rejects.toThrow("the posts log is empty");
+	await expect(imported(dirSource(".tmp/no-such-mirror"), noop)).rejects.toThrow("is missing");
+	await expect(imported(memory(new Map()), noop)).rejects.toThrow("the posts log is empty");
 	expect(await incidents()).toEqual(["it's-1"]);
 
 	// Two repositories naming one slug at the same moment can't be told apart.
@@ -1033,4 +1038,35 @@ test("a failed or empty pass keeps the breakages an earlier one imported, and a 
 	objects.delete(`log/posts/${String(1795900000004).padStart(16, "0")}.json`);
 	await once();
 	expect(await incidents()).toEqual(["inc-2", "it's-1"]);
+});
+
+test("a later pass replaces an earlier one's row at a key the slug's next owner reuses", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	const post = (n: number, name: string, id: number, found: string | null) =>
+		objects.set(`log/posts/${String(1795900000000 + n).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + n,
+			context: { sender: 1, repositories: { [name]: id } },
+			body: JSON.stringify({
+				records: [],
+				breakages:
+					found === null ? [] : [{ repository: name, culprit, fix: 12, incident: null, found, at: iso(T0) }],
+			}),
+		});
+	const once = async () => {
+		const sink = clickhouseSink(db);
+		await imported(memory(objects), sink);
+		await sink.flush();
+	};
+	// The old owner's report comes later in the log than the new owner's will, so it has the higher log version.
+	post(5, "kixel-ai/quest", QUEST, "check");
+	await once();
+	post(2, "kixel-ai/quest", QUEST + 1, "canary");
+	post(6, "kixel-ai/old", QUEST, null);
+	await once();
+	expect(await select("SELECT repository, found FROM breakages FINAL ORDER BY repository")).toEqual([
+		{ repository: "kixel-ai/old", found: "check" },
+		{ repository: "kixel-ai/quest", found: "canary" },
+	]);
 });
