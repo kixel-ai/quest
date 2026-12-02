@@ -1701,6 +1701,7 @@ its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
 and none of its `exclude` patterns. A changed path can also select tasks that
 depend on an affected task through `after`, as long as it survives the
 exclusions of each task along the chain in the selected tier and platform.
+With `paths = []`, `inputs` and affected producers can still select a task.
 `--only` selects the named tasks and their prerequisites. A change to
 `quest.toml` itself, or to a path `invalidate_all` matches, runs every task of
 the tier. `--all` skips the diff. A run of `pr`, `gate`, `nightly`, or

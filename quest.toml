@@ -1,6 +1,6 @@
 # The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
-# check and test tasks. Each task lists the files it reads in `paths` and `inputs`, so an edit skips unrelated tasks,
-# and a task that passed for the same files takes no time the next run.
+# check and test tasks. Tasks declare files in `paths` and `inputs` and inherit inputs from `after` for selection
+# and caching, so an edit skips unrelated tasks and a task can reuse its pass for the same inputs.
 
 [repo]
 # What every task reads without a path of its own: the dev shell (flake, its lock, and the Nix it imports), the dependencies, and the
