@@ -3100,6 +3100,7 @@ export class Repository extends DurableObject<Env> {
 		// A push between the two reads would pair this head's row with the next head's facts; a failed read is retried.
 		if (status.head !== pull.head.sha)
 			throw new Error(`#${pull.number}'s head moved from ${pull.head.sha} to ${status.head} while it was read`);
+		status = await rounds.storedStatus(this.#db, info.id, pull.number, status);
 		const body = pull.body ?? "";
 		const json = (value: unknown) => (value === null ? null : JSON.stringify(value));
 		const { summary, review } = cards.brief(body);
