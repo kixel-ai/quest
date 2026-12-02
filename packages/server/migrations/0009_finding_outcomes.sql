@@ -38,11 +38,11 @@ COMMENT 'Superseded posted findings, keyed like review_findings; v_finding_outco
 -- supersession names it or the same person's newer ordered session holds its seat on the PR.
 CREATE OR REPLACE VIEW v_finding_outcomes AS
 WITH
-	-- One owner per round, the person who posted its first order, so a round replayed under both the Worker's GitHub ID
-	-- and an ingest login still reads as one finding.
+	-- One owner per round, the person who posted its first order, earliest ingested on a tie, so a round replayed under
+	-- both the Worker's GitHub ID and an ingest login still reads as one finding owned by its original poster.
 	rounds AS (
-		SELECT repository, number, harness, session, round, argMin(o.person, o.review_order) AS person,
-			argMin(o.seat, o.review_order) AS seat, min(o.review_order) AS first_order
+		SELECT repository, number, harness, session, round, argMin(o.person, (o.review_order, o.ingested_at)) AS person,
+			argMin(o.seat, (o.review_order, o.ingested_at)) AS seat, min(o.review_order) AS first_order
 		FROM review_round_orders AS o FINAL
 		GROUP BY repository, number, harness, session, round
 	),

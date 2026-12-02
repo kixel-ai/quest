@@ -320,9 +320,17 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	);
 	await insert(db, "review_round_orders", [{ ...newer, session: "someone", review_order: 400, person: "someone" }]);
 	expect((await effective(8))[0]).toEqual({ session: "newer", round: 1, finding: 1, outcome: "" });
-	// The same round replayed under another identity, as a Worker backfill beside direct ingest, reads once.
-	await insert(db, "review_round_orders", [{ ...newer, review_order: 200, person: "12345" }]);
-	expect(await effective(8)).toHaveLength(4);
+	// The same round replayed later under another identity at the same order, as a Worker backfill beside direct ingest,
+	// reads once and keeps its original poster, so the older round it replaced stays superseded.
+	await insert(db, "review_round_orders", [
+		{ ...newer, review_order: 200, person: "12345", ingested_at: "2099-01-01 00:00:00.000" },
+	]);
+	expect(await effective(8)).toEqual([
+		{ session: "newer", round: 1, finding: 1, outcome: "" },
+		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
+		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
+		{ session: "unordered", round: 1, finding: 1, outcome: "" },
+	]);
 });
 
 test("decisions, quota, heartbeats, and queue events land", async () => {
