@@ -14,6 +14,8 @@ export {
 	type Heading,
 	type Link,
 	type Position,
+	dateOf,
+	markdown,
 	branchQuest,
 	children,
 	entries,
@@ -40,7 +42,7 @@ export {
 } from "./doc";
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackProblems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
-export { REVIEW_MARK, reviewSection } from "./review";
+export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
 	ALWAYS_HIGH,
 	addsPlans,
@@ -85,6 +87,7 @@ export { type Missed, type Moved, type Source, move, promote, relocate, remove }
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
 export { type CheckOptions, type Finding, ROOT, check, formatFinding } from "./rules";
+export { issueOwners, issueReferences } from "./issues";
 export {
 	type Draft,
 	type RankedQuest,
@@ -387,3 +390,4 @@ export {
 	type QueueUpload,
 	parseQueue,
 } from "./queue";
+export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

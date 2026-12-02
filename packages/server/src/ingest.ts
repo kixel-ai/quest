@@ -32,6 +32,8 @@ export interface IngestConfig {
 	/** ClickHouse as a user that may insert. */
 	db: Connection;
 	tokens: IngestToken[];
+	/** The `person@host` whose `landed` queue events count as landing evidence; unset, none do. */
+	queueSender?: string;
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
 	oidc: {
 		verify(token: string): Promise<Claims>;
@@ -128,6 +130,16 @@ export async function handleIngest(request: Request, path: string, config: Inges
 				: poster.kind === "token"
 					? ENDPOINTS[kind](value, poster.sender, now)
 					: "this endpoint takes an ingest token";
+		if (
+			kind === "queue" &&
+			poster.kind === "token" &&
+			typeof parsed !== "string" &&
+			config.queueSender === `${poster.sender.person}@${poster.sender.host}`
+		) {
+			parsed.queue_landings = parsed
+				.queue_events!.filter((e) => e.state === "landed")
+				.map(({ repository, base, number, candidate, at }) => ({ repository, base, number, candidate, at }));
+		}
 	} catch (error) {
 		// The core parsers throw plain errors naming the malformed field, as JSON.parse does a malformed body.
 		return refuse(400, error instanceof Error ? error.message : String(error));

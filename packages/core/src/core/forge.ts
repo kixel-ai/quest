@@ -118,6 +118,10 @@ export interface StarterHold {
 	url: string;
 }
 
+/** The outcomes a `quest review` status may say are unrecorded: all but `findings open`, whose status is final. */
+export const UNRECORDED_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted"] as const;
+export type UnrecordedOutcome = (typeof UNRECORDED_OUTCOMES)[number];
+
 /** Everything `quest status` reports about a PR. */
 export interface Status {
 	url: string;
@@ -164,6 +168,12 @@ export interface Status {
 		  }
 		| { state: "malformed"; error: string }
 		| null;
+	/**
+	 * The `quest review` status counting for the head that says its run passed but its post is not yet stored: the
+	 * commit it is on, its outcome, and its GitHub node ID. `stored` is whether Kixel Quest holds a post naming that
+	 * status, so only its success write is missing, or null where the forge cannot tell, as GitHub cannot.
+	 */
+	unrecorded: { oid: string; outcome: UnrecordedOutcome; status: string; stored: boolean | null } | null;
 	reactions: Reaction[];
 	/** Unresolved review threads, oldest first. */
 	threads: Thread[];
@@ -667,6 +677,18 @@ const statusFields = shape<Status>({
 					state: oneOf(reviewStates),
 				})(value, at, strict),
 	),
+	// A server older than this field sends none.
+	unrecorded: maybe(
+		nullable(
+			shape<NonNullable<Status["unrecorded"]>>({
+				oid: string,
+				outcome: oneOf(UNRECORDED_OUTCOMES),
+				status: string,
+				stored: nullable(boolean),
+			}),
+		),
+		null,
+	),
 	reactions: list(shape<Reaction>({ content: string, actor: string, createdAt: time, url: string })),
 	threads: list(
 		shape<Thread>({
@@ -796,6 +818,7 @@ const reviewRun = shape<ReviewRun>({
 			escalatedLevel: nullable(oneOf(LEVELS)),
 		}),
 	),
+	status: maybe(name),
 });
 
 const reviewsPage = shape<ReviewsPage>({
