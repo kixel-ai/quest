@@ -106,7 +106,9 @@ export function dirSource(root: string): Source {
 					.filter((d) => d.isFile())
 					.map((d) => relative(root, join(d.parentPath, d.name)));
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+				// A mirror missing a log would read as empty, and replace every imported breakage with nothing.
+				if ((error as NodeJS.ErrnoException).code === "ENOENT")
+					throw new Error(`${dir} is missing`, { cause: error });
 				throw error;
 			}
 			yield* names.sort();
@@ -199,15 +201,15 @@ const learn = (names: Names, id: number, name: string, at: number) => {
 };
 
 /**
- * The latest name of repository `id`, refusing one another repository took later: the log never says where `id` moved,
+ * The latest name of repository `id`, refusing one another repository took as late or later: the log never says where `id` moved,
  * and writing both under one name would merge their rows.
  */
 const named = (names: Names, id: number): string => {
 	const had = names.get(id);
 	if (had === undefined) throw new Error(`no entry names repository ${id}`);
 	for (const [other, { name, at }] of names)
-		if (other !== id && name === had.name && at > had.at)
-			throw new Error(`repository ${id} last went by ${name}, which repository ${other} took later`);
+		if (other !== id && name === had.name && at >= had.at)
+			throw new Error(`repository ${id} last went by ${name}, which repository ${other} took as late or later`);
 	return had.name;
 };
 
@@ -1004,19 +1006,16 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 		}
 	};
 	const posts = clock();
+	let posted = 0;
 	for await (const key of source.keys("log/posts/")) {
+		posted++;
 		const entry = await entryAt(source, key);
 		const version = posts(entry.at);
 		for (const [name, id] of Object.entries((entry.context as PostContext | null)?.repositories ?? {}))
 			learn(names, id, name, entry.at);
 		await post(key, entry, version);
 	}
-	breakages.settle();
-	// Every pass replays the whole posts log, so it replaces every breakage an earlier one imported, including copies an
-	// incident since superseded and rows under a name the repository has since left.
-	bump(report.removed, "breakages");
-	await sink.remove("breakages", IMPORTED);
-	await write(sink, report, breakages.rows());
+	if (posted === 0) throw new Error("the posts log is empty");
 	// Each repository's keys are contiguous, as they share its prefix.
 	let current = null as { id: number; state: Replayed; clock: (at: number) => number } | null;
 	const finish = async () => {
@@ -1050,8 +1049,28 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 		}
 	}
 	await finish();
+	// Breakages resolve names last, once both logs named every repository. Every pass replays the whole posts log, so it
+	// then replaces every breakage an earlier one imported: it writes the merged set first and only then deletes the
+	// imported rows outside it, such as copies an incident since superseded and rows under a name the repository left.
+	breakages.settle();
+	const merged = breakages.rows();
+	await write(sink, report, merged);
+	const kept = merged.breakages!.map((r) => {
+		const key = r.incident !== "" ? r.incident : `${r.fix_repository}#${r.fix}<${r.culprit}`;
+		return `(${quote(r.repository as string)}, ${quote(key as string)})`;
+	});
+	bump(report.removed, "breakages");
+	await sink.remove(
+		"breakages",
+		kept.length === 0
+			? IMPORTED
+			: `${IMPORTED} AND (repository, if(incident != '', incident, concat(fix_repository, '#', toString(fix), '<', toString(culprit)))) NOT IN (${kept.join(", ")})`,
+	);
 	return report;
 }
+
+/** A ClickHouse string literal. */
+const quote = (value: string) => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 
 /** The totals to check against the Worker's pages before cutover. */
 export interface Totals {

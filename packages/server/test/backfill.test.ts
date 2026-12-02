@@ -3,7 +3,16 @@ import { deflateRawSync } from "node:zlib";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import * as archive from "../src/archive";
-import { BACKFILL_HOST, type Entry, type Source, backfill, clickhouseSink, modelsSize, totals } from "../src/backfill";
+import {
+	BACKFILL_HOST,
+	type Entry,
+	type Source,
+	backfill,
+	clickhouseSink,
+	dirSource,
+	modelsSize,
+	totals,
+} from "../src/backfill";
 import { type Connection, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
@@ -957,6 +966,71 @@ test("a later import moves a breakage to its repository's new name, and refuses 
 	// Another repository takes the new name before the first posts under any other: the log can't tell them apart.
 	post("kixel-ai/quest", QUEST + 1, [incident("kixel-ai/quest")]);
 	await expect(once()).rejects.toThrow(
-		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took later`,
+		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took as late or later`,
 	);
+});
+
+test("a failed or empty pass keeps the breakages an earlier one imported, and a tied name is refused", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	const post = (n: number, name: string, id: number, breakages: Record<string, unknown>[]) =>
+		objects.set(`log/posts/${String(1795900000000 + n).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + n,
+			context: { sender: 1, repositories: { [name]: id } },
+			body: JSON.stringify({ records: [], breakages }),
+		});
+	const incident = (repository: string, name: string) => ({
+		repository,
+		culprit,
+		fix: 12,
+		incident: name,
+		found: "canary",
+		at: iso(T0),
+	});
+	const once = async () => {
+		const sink = clickhouseSink(db);
+		await backfill(memory(objects), sink);
+		await sink.flush();
+	};
+	const incidents = async () =>
+		(await select("SELECT incident FROM breakages FINAL ORDER BY incident")).map((r) => r.incident);
+	post(1, "kixel-ai/quest", QUEST, [incident("kixel-ai/quest", "it's-1")]);
+	await once();
+	expect(await incidents()).toEqual(["it's-1"]);
+
+	// A repository log that fails to read stops the pass before it touches breakages.
+	objects.set(`log/repository/${QUEST}/0001795900000009.json`, {
+		kind: "mystery",
+		at: T0 + 9,
+		context: null,
+		body: {},
+	});
+	post(2, "kixel-ai/quest", QUEST, [incident("kixel-ai/quest", "inc-2")]);
+	await expect(once()).rejects.toThrow("mystery");
+	expect(await incidents()).toEqual(["it's-1"]);
+	objects.delete(`log/repository/${QUEST}/0001795900000009.json`);
+
+	// A missing mirror or an empty posts log is refused rather than read as having no breakages.
+	const noop = { insert: async () => {}, remove: async () => {} };
+	await expect(backfill(dirSource(".tmp/no-such-mirror"), noop)).rejects.toThrow("is missing");
+	await expect(backfill(memory(new Map()), noop)).rejects.toThrow("the posts log is empty");
+	expect(await incidents()).toEqual(["it's-1"]);
+
+	// Two repositories naming one slug at the same moment can't be told apart.
+	const tied = (n: number, id: number) =>
+		objects.set(`log/posts/${String(1795900000000 + n).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + 3,
+			context: { sender: 1, repositories: { "kixel-ai/quest": id } },
+			body: JSON.stringify({ records: [], breakages: [] }),
+		});
+	tied(3, QUEST);
+	tied(4, QUEST + 1);
+	await expect(once()).rejects.toThrow("took as late or later");
+
+	// A successful pass deletes only the imported rows outside its merged set.
+	objects.delete(`log/posts/${String(1795900000004).padStart(16, "0")}.json`);
+	await once();
+	expect(await incidents()).toEqual(["inc-2", "it's-1"]);
 });
