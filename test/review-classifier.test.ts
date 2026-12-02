@@ -462,7 +462,7 @@ fakes(
 				target_url: `https://github.com/acme/widget/compare/${git(s.repo, "merge-base", "origin/main", head)}...${head}`,
 			};
 			expect(writes.statuses).toEqual([
-				{ ...attested, state: "failure" },
+				{ ...attested, state: "failure", description: `${attested.description}, unrecorded` },
 				{ ...attested, state: "success" },
 			]);
 

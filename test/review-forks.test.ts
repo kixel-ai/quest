@@ -40,6 +40,7 @@ fakes("a fork's own PR records its review without a Worker login", async () => {
 		);
 		expect(writes.posts).toHaveLength(0);
 		expect(writes.statuses.map(({ state }) => state)).toEqual(["success"]);
+		expect(writes.statuses[0]!.description).toEndWith(": passed");
 	} finally {
 		unstubAllGlobals();
 	}
@@ -77,6 +78,7 @@ fakes(
 			expect(writes.statuses.map(({ sha, state }) => ({ sha, state }))).toEqual([
 				{ sha: head, state: "success" },
 			]);
+			expect(writes.statuses[0]!.description).toEndWith(": passed");
 			expect(writes.attestedIn).toEqual(["acme/widget"]);
 
 			// A token that cannot push sets no status, so with no post either, nothing records the run.

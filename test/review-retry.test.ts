@@ -128,6 +128,7 @@ fakes("a run refused twice is saved, and the next run on its head sends it with 
 	]);
 	// Open findings leave the head failing.
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
+	expect(writes.statuses[0]!.description).toEndWith(": findings open");
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
@@ -138,12 +139,127 @@ fakes("a saved passing run sets the head's status to success once it is stored",
 	refusing([busy(503), busy(503)]);
 	expect((await quest("--root", s.repo, "review")).code).toBe(1);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
+	expect(writes.statuses[0]!.description).toEndWith(": passed, unrecorded");
 	const second = await quest("--root", s.repo, "review");
 	expect(second.code, second.stderr).toBe(0);
 	expect(second.stdout).toMatch(/\nnext done: /);
 	expect(writes.posts[0]!.runs).toMatchObject([{ outcome: "passed" }]);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
-	expect(writes.statuses[1]!.description).toBe(writes.statuses[0]!.description.replace("findings open", "passed"));
+	expect(writes.statuses[1]!.description).toBe(writes.statuses[0]!.description.replace(/, unrecorded$/, ""));
+});
+
+fakes("a saved passing run finds its status past the first page", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const github = globalThis.fetch;
+	let nextReads = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const url = new URL(input);
+		if (!url.pathname.endsWith("/statuses")) return github(input, init);
+		if (url.searchParams.get("page") === "2") {
+			nextReads++;
+			return github(input, init);
+		}
+		url.searchParams.set("page", "2");
+		return Response.json(
+			Array.from({ length: 100 }, () => ({ context: "build" })),
+			{
+				headers: { link: `<${url}>; rel="next"` },
+			},
+		);
+	});
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code, second.stdout + second.stderr).toBe(0);
+	expect(nextReads).toBeGreaterThan(0);
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
+});
+
+fakes("an unreadable interim status keeps a saved run unsent", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const saved = unsent(s.repo);
+	expect(saved).toBeDefined();
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+		new URL(input).pathname.endsWith("/statuses") ? Response.json([]) : github(input, init),
+	);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stderr).toContain("cannot read the quest review status");
+	expect(second.stderr).toContain("rerun quest review");
+	expect(second.stderr).not.toContain("newer quest review");
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toEqual(saved);
+});
+
+fakes("an interim status GitHub has yet to list leaves the passing run queued", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const github = globalThis.fetch;
+	let visible = false;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+		!visible && new URL(input).pathname.endsWith("/statuses") ? Response.json([]) : github(input, init),
+	);
+	const first = await quest("--root", s.repo, "review");
+	expect(first.code).toBe(1);
+	expect(first.stdout).toContain("record queued: cannot read the quest review status");
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeDefined();
+	visible = true;
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code, second.stdout + second.stderr).toBe(0);
+	expect(second.stdout).toContain("no reviewer ran");
+	expect(writes.posts).toHaveLength(1);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("an interim status that becomes unreadable after a resend leaves the post stored", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+		writes.posts.length > 0 && new URL(input).pathname.endsWith("/statuses")
+			? Response.json([])
+			: github(input, init),
+	);
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stdout).toContain("status refused: cannot read the quest review status");
+	expect(second.stdout).not.toContain("superseded");
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.statuses.map(({ state }) => state)).toEqual(["failure"]);
+	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("an unrecorded acceptance is retried by accepting again", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	refusing([busy(503), busy(503)]);
+	const accept = () => quest("--root", s.repo, "review", "--accept", "Accepted in the test.");
+	const first = await accept();
+	expect(first.code).toBe(1);
+	expect(first.stdout).toContain("the acceptance was not recorded");
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.statuses.at(-1)?.state).toBe("failure");
+	expect(writes.statuses.at(-1)?.description).toEndWith(": findings accepted, unrecorded");
+	expect(unsent(s.repo)).toBeUndefined();
+	const second = await accept();
+	expect(second.code, second.stdout + second.stderr).toBe(0);
+	expect(writes.posts).toHaveLength(2);
+	expect(writes.statuses.at(-1)?.state).toBe("success");
+	expect(writes.statuses.at(-1)?.description).toEndWith(": findings accepted");
 });
 
 fakes("a run on a newer head sends the saved run first, then its own round settles the saved finding", async () => {
@@ -527,7 +643,7 @@ fakes("another checkout's identical pass set before this run's success is a newe
 			writes.statuses.push({
 				...ours,
 				state: "success",
-				description: ours.description.replace("findings open", "passed"),
+				description: ours.description.replace(/, unrecorded$/, ""),
 			});
 			return null;
 		},

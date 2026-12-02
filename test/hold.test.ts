@@ -1285,7 +1285,9 @@ describe("merge --land of a high head", () => {
 				state: "FAILURE",
 				description: `Risk high, risk file none: ${outcome}, unrecorded`,
 			};
-			expect(await refused(land_(pull))).toContain(`since the quest review status on ${HEAD} rates it high`);
+			expect(await refused(land_(pull))).toContain(
+				`the quest review status on ${HEAD} rates it high, and the quest review status on ${HEAD} says ${outcome}, unrecorded`,
+			);
 			expect(pull.writes).toEqual([]);
 		},
 	);

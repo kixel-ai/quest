@@ -29,8 +29,13 @@ export type Outcome = "passed" | "passed with no local reviewer" | "findings acc
 /**
  * The status description `quest review` sets: the head's risk, the base's risk file it was set against, and its outcome.
  */
-export function attestation(risk: Pick<RecordedRisk, "tier" | "riskFile">, outcome: Outcome): string {
-	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}`;
+export function attestation(
+	risk: Pick<RecordedRisk, "tier" | "riskFile">,
+	outcome: Outcome,
+	unrecorded = false,
+): string {
+	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}${suffix}`;
 }
 
 /**
@@ -93,7 +98,11 @@ export async function unreviewedHigh(
 	const high = statusHigh(statuses) ?? (await pathHigh(github, pr, head, risk?.text ?? null));
 	if (high === null) return null;
 	const why = unread === undefined ? "" : ` (reading its merges of the base failed: ${unread})`;
-	return `${sha} is high, since ${high}, and no quest review status covers it${why}`;
+	const review =
+		covered && counted.attested.unrecorded
+			? `the quest review status on ${counted.oid} says ${counted.attested.outcome}, unrecorded`
+			: "no quest review status covers it";
+	return `${sha} is high, since ${high}, and ${review}${why}`;
 }
 
 /** The review that counts for a head: a writer's `quest review` status, and how its diff relates to the head's. */

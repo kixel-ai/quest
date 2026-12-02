@@ -22,6 +22,13 @@ Cause, reproduced from the reviewing session's transcript: `recordRounds` (`pack
 - Tests: a run whose post is refused for now leaves a failing unrecorded status; a later stored resend turns it to success with the plain description; an unrecorded high status still holds the head at the land gate; `quest status` prints the unrecorded state and the stored-but-unset state; a paginated commit status list finds the interim `quest review` status past entry 100; a missing/unreadable interim status reports an unreadable-status error and preserves the saved unsent run rather than reporting a superseding review, while a different status ID still refuses to overwrite.
 - The 2026-12-01 `/reviews` 503 on membership (about 05:00 to 06:01 UTC) came from the legacy Worker's GitHub membership check, which the [visibility pivot](/quest/m0/visibility/README.md) deletes in favor of static bearer tokens; [ingest](/quest/m0/visibility/ingest.md)'s `POST /ingest/reviews` can still fail transiently like any post, so the unrecorded status stays needed and needs no Worker quest here.
 
+## Waiting
+
+- Maintainer: How should `quest status` tell whether the current unrecorded status has a stored post? The existing forge status answer omits the interim status, and its review-history answer cannot distinguish two otherwise identical runs of the same head.
+  - Match the exact interim status ID (Recommended) - carry it in the review post and expose the result in the forge status answer. Deploy the readers before emitting the ID.
+  - Match the run's metadata and posting time - expose the result in the forge status answer without changing review posts, and report uncertainty when repeated reviews cannot be distinguished.
+- Merge queue: The writer can land once the queue daemon runs a Quest build containing [the parser](https://github.com/kixel-ai/quest/pull/1181). Verify the daemon's running build contains that change.
+
 ## Closes
 
 - [#1187](https://github.com/kixel-ai/quest/issues/1187)

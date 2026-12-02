@@ -1058,13 +1058,23 @@ describe("the review record", () => {
 			).toMatchObject({
 				record: "review-record -",
 				warnings: [
-					`example/project#1: the newest quest review status on the head's diff, on ${A}, did not pass`,
+					`example/project#1: the newest quest review status on the head's diff, on ${A}, says passed, unrecorded; rerun quest review on the reviewing host`,
 				],
 			});
 		}
 		const unrecorded = reviewStatus("SUCCESS", description, B);
 		expect(await read({ statuses: { [B]: unrecorded }, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
 			record: "review-record -",
+		});
+	});
+
+	test("an unrecorded acceptance points to rerunning the acceptance", async () => {
+		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
+		expect(await read({ statuses: { [A]: status } })).toMatchObject({
+			record: "review-record -",
+			warnings: [
+				`example/project#1: the newest quest review status on the head's diff, on ${A}, says findings accepted, unrecorded; rerun quest review --accept on the reviewing host`,
+			],
 		});
 	});
 
