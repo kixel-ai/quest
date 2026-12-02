@@ -113,8 +113,8 @@ describe("new quests on a quest branch", () => {
 		const out = tree.run("check", "--base", "main");
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain(
-			`quest: quest/m0/epic/committed.md: branch quest/m0/epic/one ${ADDS}; do the work in this PR or file a ` +
-				"GitHub issue for it, and add quests only on quest-plan/* or quest-import/* branches\n",
+			`quest: quest/m0/epic/committed.md: branch quest/m0/epic/one ${ADDS}; do the work in this PR, file a ` +
+				"GitHub issue for it, or add an m0 release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches\n",
 		);
 		expect(adds(tree).sort()).toEqual([
 			"quest/m0/epic/committed.md",

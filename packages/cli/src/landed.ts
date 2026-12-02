@@ -2,7 +2,7 @@
 // the finished quest or rewrites it to what remains, so either way the diff
 // from the base touches the quest's file. Nor may it add quests: new work
 // found along the way goes to GitHub issues, planned on `quest-plan/*` or
-// `quest-import/*`. Reading the diff needs git, so it lives here rather than
+// `quest-import/*`, except a release blocker, which gets its own `quest-plan/*` PR. Reading the diff needs git, so it lives here rather than
 // in the core.
 
 import { spawnSync } from "node:child_process";
@@ -57,8 +57,8 @@ export function landed(
 		path: file,
 		line: null,
 		message:
-			`branch ${name} adds a quest since ${base}; do the work in this PR or file a GitHub issue for it, ` +
-			"and add quests only on quest-plan/* or quest-import/* branches",
+			`branch ${name} adds a quest since ${base}; do the work in this PR, file a GitHub issue for it, ` +
+			"or add an m0 release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches",
 	}));
 	if (path === null) return findings;
 	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);
