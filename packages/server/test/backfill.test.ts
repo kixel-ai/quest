@@ -871,7 +871,7 @@ test("only a breakage copy's sender, a maintainer, or the index for its own, dro
 	// A host, even a maintainer, never drops the index's copy.
 	post(1, [QUEST], fix(21, "inc-b"));
 	const sink = clickhouseSink(db);
-	expect((await backfill(memory(objects), sink)).removed).toEqual({});
+	expect((await backfill(memory(objects), sink)).removed).toEqual({ breakages: 1 });
 	await sink.flush();
 	expect(await select("SELECT fix, incident FROM breakages FINAL ORDER BY fix, incident")).toEqual([
 		{ fix: 20, incident: "" },
@@ -920,4 +920,43 @@ test("a renamed repository's incident keeps one row, under its latest name", asy
 	expect(await select("SELECT repository, incident, fix FROM breakages FINAL")).toEqual([
 		{ repository: "kixel-ai/quest", incident: "inc-r", fix: 12 },
 	]);
+});
+
+test("a later import moves a breakage to its repository's new name, and refuses a name another repository took", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const post = (name: string, id: number, breakages: Record<string, unknown>[]) =>
+		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + stamp,
+			context: { sender: 1, repositories: { [name]: id } },
+			body: JSON.stringify({ records: [], breakages }),
+		});
+	const incident = (repository: string) => ({
+		repository,
+		culprit,
+		fix: 12,
+		incident: "inc-m",
+		found: "canary",
+		at: iso(T0),
+	});
+	const once = async () => {
+		const sink = clickhouseSink(db);
+		await backfill(memory(objects), sink);
+		await sink.flush();
+	};
+	post("moq-dev/quest", QUEST, [incident("moq-dev/quest")]);
+	await once();
+	post("kixel-ai/quest", QUEST, []);
+	await once();
+	expect(await select("SELECT repository, incident FROM breakages FINAL")).toEqual([
+		{ repository: "kixel-ai/quest", incident: "inc-m" },
+	]);
+
+	// Another repository takes the new name before the first posts under any other: the log can't tell them apart.
+	post("kixel-ai/quest", QUEST + 1, [incident("kixel-ai/quest")]);
+	await expect(once()).rejects.toThrow(
+		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took later`,
+	);
 });

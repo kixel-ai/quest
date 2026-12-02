@@ -198,10 +198,17 @@ const learn = (names: Names, id: number, name: string, at: number) => {
 	if (had === undefined || had.at <= at) names.set(id, { name: name.toLowerCase(), at });
 };
 
+/**
+ * The latest name of repository `id`, refusing one another repository took later: the log never says where `id` moved,
+ * and writing both under one name would merge their rows.
+ */
 const named = (names: Names, id: number): string => {
-	const name = names.get(id)?.name;
-	if (name === undefined) throw new Error(`no entry names repository ${id}`);
-	return name;
+	const had = names.get(id);
+	if (had === undefined) throw new Error(`no entry names repository ${id}`);
+	for (const [other, { name, at }] of names)
+		if (other !== id && name === had.name && at > had.at)
+			throw new Error(`repository ${id} last went by ${name}, which repository ${other} took later`);
+	return had.name;
 };
 
 /** A record from before records carried their routing, which it now names as null. */
@@ -242,8 +249,6 @@ interface Kept {
  */
 class Breakages {
 	#kept = new Map<string, Kept>();
-	/** The copies naming no incident that an incident superseded, which an earlier import may hold. */
-	#superseded = new Map<string, BreakageRecord>();
 
 	static key = (b: BreakageRecord) =>
 		JSON.stringify(
@@ -261,7 +266,6 @@ class Breakages {
 				(twin.sender !== INDEX_SENDER || sender === INDEX_SENDER)
 			) {
 				this.#kept.delete(copy);
-				this.#superseded.set(copy, twin.b);
 			}
 		}
 		if (b.incident === null)
@@ -316,16 +320,6 @@ class Breakages {
 	/** Merge everything queued. */
 	settle() {
 		for (const next of this.#queued.splice(0)) this.add(...next());
-	}
-
-	/** Conditions matching the superseded copies, to delete from an earlier import. */
-	removals(): string[] {
-		return [...this.#superseded]
-			.filter(([key]) => !this.#kept.has(key))
-			.map(
-				([, b]) =>
-					`repository = ${literal(b.repository)} AND incident = '' AND fix = ${b.fix ?? 0} AND culprit = ${b.culprit?.number ?? 0} AND ${IMPORTED}`,
-			);
 	}
 
 	rows(): rows.Rows {
@@ -1018,11 +1012,11 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 		await post(key, entry, version);
 	}
 	breakages.settle();
+	// Every pass replays the whole posts log, so it replaces every breakage an earlier one imported, including copies an
+	// incident since superseded and rows under a name the repository has since left.
+	bump(report.removed, "breakages");
+	await sink.remove("breakages", IMPORTED);
 	await write(sink, report, breakages.rows());
-	for (const condition of breakages.removals()) {
-		bump(report.removed, "breakages");
-		await sink.remove("breakages", condition);
-	}
 	// Each repository's keys are contiguous, as they share its prefix.
 	let current = null as { id: number; state: Replayed; clock: (at: number) => number } | null;
 	const finish = async () => {
