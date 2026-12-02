@@ -1,7 +1,7 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
-import { type Connection, insert } from "../src/clickhouse";
+import { type Connection, exec, insert } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { access } from "../src/ui/access";
@@ -36,15 +36,15 @@ const get = (path: string, assertion: string | null = token) =>
 async function data(id: string, query = "") {
 	const response = await get(`/api/ui/${id}${query}`);
 	expect(response.status, id).toBe(200);
-	return (await response.json()) as {
-		rows: Record<string, unknown>[];
-		next: number | null;
+	const body = (await response.json()) as {
+		columns: string[];
+		rows: unknown[][];
+		truncated: boolean;
 		sql: string;
 		observed: string | null;
-		generation: string;
 		failing: boolean;
-		chart: { y: string[]; series: { name: unknown[]; x: number[]; y: unknown[][] }[] | null };
 	};
+	return { ...body, rows: body.rows.map((row) => Object.fromEntries(body.columns.map((name, i) => [name, row[i]]))) };
 }
 
 beforeAll(async () => {
@@ -74,6 +74,25 @@ beforeAll(async () => {
 afterAll(async () => {
 	await server?.stop(true);
 	await clickhouse?.stop();
+});
+
+test("a token Access's keys cannot settle is refused, and an unreachable key set is an outage", async () => {
+	const keys = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
+	const jwks = { keys: await Promise.all(keys.map(async (pair) => exportJWK(pair.publicKey))) };
+	const request = (assertion: string) =>
+		new Request("http://dashboard/", { headers: { "Cf-Access-Jwt-Assertion": assertion } });
+	const unkeyed = await new SignJWT({ iss: issuer, aud: "dashboard", sub: "u", email: "u@example.com", type: "app" })
+		.setProtectedHeader({ alg: "RS256" })
+		.setExpirationTime("10m")
+		.sign(keys[0].privateKey);
+	const both = access("test-team", "dashboard", (async () => Response.json(jwks)) as unknown as typeof fetch);
+	expect(await both(request(unkeyed))).toBe(false);
+	const down = access(
+		"test-team",
+		"dashboard",
+		(async () => new Response("", { status: 503 })) as unknown as typeof fetch,
+	);
+	await expect(down(request(unkeyed))).rejects.toThrow();
 });
 
 test("every page, panel and asset verifies the Access application before serving content", async () => {
@@ -136,7 +155,7 @@ test("the read-only panel catalogue handles an empty store", async () => {
 	for (const id of Object.keys(panels)) {
 		const result = await data(id);
 		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : filled.includes(id) ? 8 : 0);
-		expect(result.next).toBeNull();
+		expect(result.truncated).toBe(false);
 		expect(Date.now() - Date.parse(result.observed ?? ""), id).toBeLessThan(60_000);
 		expect(result.failing, id).toBe(false);
 	}
@@ -287,61 +306,36 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("quests", "?repo=%27%20OR%201%3D1")).rows).toEqual([]);
 });
 
-test("large result sets page in order within one refresh, and charts cover the whole window", async () => {
+test("a panel returns its whole result up to a bound, with the whole filtered query available for drill-down", async () => {
 	const repository = "example/paged";
 	const now = Date.now();
-	const tree = snapshot(
-		repository,
-		1,
-		now,
-		Array.from({ length: 101 }, (_, i) => ({ path: `quest/m0/${String(i).padStart(3, "0")}.md` })),
-	);
+	const tree = snapshot(repository, 1, now, []);
 	await insert(db, "quest_trees", [tree.tree]);
-	await insert(db, "quest_snapshots", tree.quests);
-	await insert(
+	await exec(
 		db,
-		"benchmarks",
-		Array.from({ length: 150 }, (_, i) => ({
-			repository,
-			branch: "main",
-			commit: sha(i),
-			run_id: i + 1,
-			attempt: 1,
-			at: iso(now - (i + 1) * 60_000),
-			benchmark: "read",
-			measure: "latency",
-			unit: "ms",
-			value: i,
-		})),
+		`INSERT INTO quest_snapshots (repository, commit, pushed_at, path, milestone, title, size, kind, state, requires,
+			waits, claimed, claim_url)
+		SELECT '${repository}', '${sha(1)}', fromUnixTimestamp64Milli(toInt64(${now}), 'UTC'),
+			concat('quest/m0/', leftPad(toString(number), 5, '0'), '.md'), 'm0', 'A quest', 'M', 'quest', 'ready', [], [],
+			false, NULL
+		FROM numbers(10001)`,
 	);
 	await refresh(db);
-	const first = await data("quests", "?repo=example%2Fpaged");
-	expect(first.rows).toHaveLength(100);
-	expect(first.next).toBe(100);
-	const later = (generation: string) => `/api/ui/quests?repo=example%2Fpaged&offset=100&generation=${generation}`;
-	expect((await get(later("0"))).status).toBe(409);
-	const last = (await (await get(later(first.generation))).json()) as typeof first;
-	expect(last.rows).toHaveLength(1);
-	expect(last.rows[0]?.quest_url).toContain("100.md");
-	expect(last.next).toBeNull();
-	expect(last.sql).toBe(first.sql);
-	expect(last.sql).not.toContain("LIMIT");
-	const benchmarks = await data("benchmarks", "?repo=example%2Fpaged&days=1");
-	expect(benchmarks.rows).toHaveLength(100);
-	expect(benchmarks.chart.series).toHaveLength(1);
-	expect(benchmarks.chart.series![0]!.x).toHaveLength(150);
-	expect(benchmarks.chart.series![0]!.x).toEqual([...benchmarks.chart.series![0]!.x].sort((a, b) => a - b));
+	const all = await data("quests", "?repo=example%2Fpaged");
+	expect(all.rows).toHaveLength(10000);
+	expect(all.truncated).toBe(true);
+	expect(all.rows.at(-1)?.quest_url).toContain("09999.md");
+	expect(all.sql).not.toContain("LIMIT");
+	const none = await data("quests", "?repo=example%2Fpaged&state=waiting");
+	expect(none.rows).toEqual([]);
+	expect(none.truncated).toBe(false);
 });
 
-test("landing, escape, claim and waiting rules", async () => {
+test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	const repository = "example/rules";
 	const now = Date.now();
 	const tree = snapshot(repository, 1, now, [
-		{
-			path: "quest/m0/branch.md",
-			claimed: true,
-			claim_url: "https://github.com/example/rules/tree/quest/m0/branch",
-		},
+		{ path: "quest/m0/branch.md", claimed: true },
 		{ path: "quest/m0/pr.md", claimed: true, claim_url: "https://github.com/example/rules/pull/3" },
 		{ path: "quest/m0/parked.md", state: "parked", waits: ["later"] },
 		{ path: "quest/m0/live.md", state: "waiting", waits: ["now"] },
@@ -367,6 +361,8 @@ test("landing, escape, claim and waiting rules", async () => {
 			reason: null,
 		},
 	]);
+	// The queue landed PR 1's head as a base merge it prepared, so no review names that head.
+	await insert(db, "review_runs", [reviewRun({ repository, number: 1, head: sha(9), tier: "high" })]);
 	await insert(db, "breakages", [
 		breakage({ repository, culprit: 1, culprit_merged: at, fix_repository: repository, fix: 4, at }),
 		breakage({
@@ -378,44 +374,51 @@ test("landing, escape, claim and waiting rules", async () => {
 			at: iso(now - 7_200_000),
 		}),
 	]);
+	const part = (model: string, cost: number, complete: boolean) => ({
+		model,
+		effort: "high",
+		input: 0,
+		cache_write: 0,
+		cache_read: 0,
+		output: 0,
+		cost,
+		complete,
+	});
 	await insert(db, "sessions", [
+		// $3 on a, an unpriced request on b, and $2 no recorded model explains.
 		session({
 			session: "split",
 			repository,
 			start: at,
 			cost: 5,
-			complete: false,
-			models: [
-				{
-					model: "a",
-					effort: "high",
-					input: 0,
-					cache_write: 0,
-					cache_read: 0,
-					output: 0,
-					cost: 3,
-					complete: true,
-				},
-			],
+			models: [part("a", 3, true), part("b", 0, false)],
 		}),
+		session({ session: "other", repository, start: at, cost: 1, models: [part("a", 1, true)] }),
 	]);
 	await refresh(db);
 	const filter = "?repo=example%2Frules&days=1";
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
-		spend_usd: 5,
+		spend_usd: 6,
 		incomplete_sessions: 1,
 		escaped_bugs: 1,
 		open_waiting_items: 1,
 	});
-	expect((await data("claims", filter)).rows.map((row) => row.quest)).toEqual([
-		"quest/m0/branch.md",
-		"quest/m0/pr.md",
+	expect((await data("claims", filter)).rows.map((row) => [row.quest, row.claim_url])).toEqual([
+		["quest/m0/branch.md", "https://github.com/example/rules/tree/quest/m0/branch"],
+		["quest/m0/pr.md", "https://github.com/example/rules/pull/3"],
 	]);
 	const models = (await data("breakdown", filter + "&dimension=model")).rows;
-	expect(models.map((row) => [row.series, row.spend_usd])).toEqual([
-		["a", 3],
-		[null, 2],
+	expect(models.map((row) => [row.series, row.sessions, row.spend_usd, row.incomplete_costs])).toEqual([
+		["a", 2, 4, 0],
+		["b", 1, 0, 1],
+		[null, 1, 2, 0],
+	]);
+	expect((await data("breakdown", filter)).rows).toEqual([
+		expect.objectContaining({ series: repository, sessions: 2, spend_usd: 6, incomplete_costs: 1 }),
+	]);
+	expect((await data("culprits", filter)).rows).toEqual([
+		expect.objectContaining({ risk_tier: "high", merged_prs: 1, culprits: 1 }),
 	]);
 });
 

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { html } from "hono/html";
 
 import { type Connection, send } from "../clickhouse";
-import { type Panel, filters, pages, panels } from "./panels";
+import { filters, pages, panels } from "./panels";
 
 const assets = new Map([
 	["/ui/dashboard.css", Bun.file(new URL("dashboard.css", import.meta.url))],
@@ -10,7 +10,8 @@ const assets = new Map([
 	["/ui/uplot.css", Bun.file(require.resolve("uplot/dist/uPlot.min.css"))],
 	["/ui/uplot.js", Bun.file(require.resolve("uplot/dist/uPlot.iife.min.js"))],
 ]);
-const pageSize = 100;
+// The most rows one panel returns; the client pages its table and charts them all, and a larger result says so.
+const rowLimit = 10_000;
 
 function document(path: keyof typeof pages, params: URLSearchParams) {
 	const page = pages[path];
@@ -118,8 +119,6 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 		if (!Object.hasOwn(panels, id)) return c.notFound();
 		const panel = panels[id as keyof typeof panels];
 		const params = new URL(c.req.url).searchParams;
-		const offset = Number(params.get("offset") ?? "0");
-		if (!Number.isSafeInteger(offset) || offset < 0) return c.text("Invalid offset.", 400);
 		let sql: string;
 		try {
 			sql = panel.sql(filters(params));
@@ -131,59 +130,36 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 			const json = async <T>(query: string, format = "JSON") => {
 				const response = await send(db, query, { default_format: format, wait_end_of_query: "1" }, signal);
 				if (!response.ok) throw new Error(await response.text());
-				return (await response.json()) as { data: T[]; statistics: { elapsed: number } };
+				return (await response.json()) as {
+					meta: { name: string }[];
+					data: T[];
+					statistics: { elapsed: number };
+				};
 			};
 			// Read before the rows, so a refresh landing in between makes the label older than the rows, never newer.
-			// A source that never refreshed has no observation time, which leaves the panel's unknown too. The generation
-			// changes with any source's refresh, so a later page from another refresh is refused rather than skewed.
+			// A source that never refreshed has no observation time, which leaves the panel's unknown too.
 			const views = panel.sources.map((source) => `'${source}'`).join(", ");
 			const refresh = (
-				await json<{ sources: number; observed: number | null; generation: string; failing: number }>(
+				await json<{ sources: number; observed: number | null; failing: number }>(
 					`SELECT toUInt32(count()) AS sources, if(countIf(last_success_time IS NULL) > 0, NULL,
-						toUnixTimestamp(min(last_success_time))) AS observed,
-						toString(sum(toUnixTimestamp(ifNull(last_success_time, 0)))) AS generation, max(exception != '') AS failing
+						toUnixTimestamp(min(last_success_time))) AS observed, max(exception != '') AS failing
 					FROM system.view_refreshes WHERE database = currentDatabase() AND view IN (${views})`,
 				)
 			).data[0]!;
 			if (refresh.sources !== panel.sources.length)
 				throw new Error(`only ${refresh.sources} of ${panel.sources.join(", ")} are refreshable views`);
-			const generation = refresh.generation;
-			if (offset > 0 && params.get("generation") !== generation)
-				return c.text("The panel refreshed since its first page.", 409);
-			const [{ data, statistics }, series] = await Promise.all([
-				json<Record<string, unknown>>(`${sql} LIMIT ${pageSize + 1} OFFSET ${offset}`),
-				offset === 0 && panel.chart ? points(panel.chart, sql) : null,
-			]);
+			// One query, so the table and chart come from the same refresh of each source.
+			const { meta, data, statistics } = await json<unknown[]>(`${sql} LIMIT ${rowLimit + 1}`, "JSONCompact");
 			c.header("Server-Timing", `clickhouse;dur=${(statistics.elapsed * 1000).toFixed(2)}`);
 			return c.json({
-				rows: data.slice(0, pageSize),
-				next: data.length > pageSize ? offset + pageSize : null,
+				columns: meta.map((column) => column.name),
+				rows: data.slice(0, rowLimit),
+				truncated: data.length > rowLimit,
 				sql,
-				chart: panel.chart && { y: panel.chart.y, series },
+				chart: panel.chart,
 				observed: refresh.observed === null ? null : new Date(refresh.observed * 1000).toISOString(),
-				generation,
 				failing: refresh.failing === 1,
 			});
-
-			// The chart covers the whole window whatever page the table shows: one compact series per group.
-			async function points(chart: NonNullable<Panel["chart"]>, from: string) {
-				const group = chart.group ?? [];
-				const { data } = await json<unknown[]>(
-					`SELECT ${[...group, `toUnixTimestamp(toDateTime(${chart.x}, 'UTC'))`, ...chart.y].join(", ")}
-					FROM (${from}) ORDER BY ${[...group.map((_, i) => i + 1), group.length + 1].join(", ")}`,
-					"JSONCompact",
-				);
-				const series = new Map<string, { name: unknown[]; x: number[]; y: unknown[][] }>();
-				for (const row of data) {
-					const name = row.slice(0, group.length);
-					const key = JSON.stringify(name);
-					let entry = series.get(key);
-					if (!entry) series.set(key, (entry = { name, x: [], y: chart.y.map(() => []) }));
-					entry.x.push(row[group.length] as number);
-					chart.y.forEach((_, i) => entry.y[i]!.push(row[group.length + 1 + i]));
-				}
-				return [...series.values()];
-			}
 		} catch (error) {
 			console.error(`Dashboard query ${id} failed`, error);
 			return c.text("ClickHouse could not return this panel.", 502);

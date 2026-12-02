@@ -18,11 +18,18 @@ export function access(team: string, audience: string, fetchKeys?: typeof global
 			});
 			return payload.type === "app" && typeof payload.email === "string" && payload.email.length > 0;
 		} catch (error) {
-			// Anything the token alone can cause is a refusal; only failing to read or parse Access's keys is an outage.
+			// What the token alone can cause is a refusal. Anything else, such as Access's key endpoint failing or
+			// answering malformed keys (a plain JOSEError), is an outage.
 			if (
-				error instanceof errors.JOSEError &&
-				!(error instanceof errors.JWKSTimeout) &&
-				!(error instanceof errors.JWKSInvalid)
+				error instanceof errors.JWTClaimValidationFailed ||
+				error instanceof errors.JWTExpired ||
+				error instanceof errors.JWSInvalid ||
+				error instanceof errors.JWTInvalid ||
+				error instanceof errors.JWSSignatureVerificationFailed ||
+				error instanceof errors.JOSEAlgNotAllowed ||
+				error instanceof errors.JOSENotSupported ||
+				error instanceof errors.JWKSNoMatchingKey ||
+				error instanceof errors.JWKSMultipleMatchingKeys
 			)
 				return false;
 			throw error;

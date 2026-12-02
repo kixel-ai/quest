@@ -30,8 +30,14 @@ export function filters(params: URLSearchParams) {
 	return {
 		dimension,
 		window: `days = ${days}`,
-		// Daily count charts list every day in the window, so a day without events reads as zero rather than a gap.
-		days: `ORDER BY day WITH FILL FROM toDate(now() - INTERVAL ${days} DAY) TO toDate(now()) + 1`,
+		// Daily count charts list every day of the window their source observed, so a quiet day reads as zero rather than
+		// a gap; a source that never refreshed observed no days.
+		fill: (source: string) => {
+			const observed = `(SELECT last_success_time FROM system.view_refreshes
+				WHERE database = currentDatabase() AND view = '${source}')`;
+			return `ORDER BY day WITH FILL FROM ifNull(toDate(${observed} - INTERVAL ${days} DAY, 'UTC'), toDate(0))
+				TO ifNull(toDate(${observed}, 'UTC') + 1, toDate(0))`;
+		},
 		repo: equals("repo", "repository"),
 		milestone: equals("milestone", "milestone"),
 		state: equals("state", "state"),
@@ -39,8 +45,7 @@ export function filters(params: URLSearchParams) {
 }
 
 type Filters = ReturnType<typeof filters>;
-/** One dashboard panel: its query and how to chart it. */
-export interface Panel {
+interface Panel {
 	title: string;
 	description?: string;
 	chart?: { x: string; y: string[]; group?: string[] };
@@ -91,7 +96,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({ repo }) => `SELECT repository, title, quest, updated_at, claim_url FROM (
 				SELECT repository, number, title, assumeNotNull(quest) AS quest, toNullable(updated_at) AS updated_at,
 					pr_url AS claim_url FROM ui_open_prs WHERE notEmpty(quest)
-				UNION ALL SELECT repository, 0, title, path, NULL, claim_url FROM ui_quests
+				UNION ALL SELECT repository, 0, title, path, NULL, ifNull(claim_url, concat('https://github.com/', repository,
+					'/tree/', if(endsWith(path, '.md'), substring(path, 1, length(path) - 3), path))) FROM ui_quests
 					WHERE claimed AND (repository, path) NOT IN (SELECT repository, quest FROM ui_open_prs WHERE notEmpty(quest))
 			) WHERE 1${repo} ORDER BY updated_at NULLS FIRST, repository, number, quest`,
 	},
@@ -109,9 +115,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			"Attributed sessions name a quest or PR. Other sessions count toward unclaimed spend. A day with incomplete sessions is a lower bound.",
 		chart: { x: "day", y: ["attributed_usd", "unclaimed_usd"] },
 		sources: ["ui_spend"],
-		sql: ({ window, repo, days }) => `SELECT day, sum(attributed_spend) AS attributed_usd,
+		sql: ({ window, repo, fill }) => `SELECT day, sum(attributed_spend) AS attributed_usd,
 			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions
-			FROM ui_spend WHERE ${window}${repo} GROUP BY day ${days}`,
+			FROM ui_spend WHERE ${window}${repo} GROUP BY day ${fill("ui_spend")}`,
 	},
 	breakdown: {
 		title: "Spend by dimension",
@@ -119,8 +125,12 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model.",
 		chart: { x: "day", y: ["spend_usd"], group: ["series"] },
 		sources: ["ui_spend"],
-		sql: ({ window, repo, dimension }) => `SELECT day, ${dimension} AS series, sum(session_count) AS sessions,
-			sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${window}${repo}
+		sql: ({
+			window,
+			repo,
+			dimension,
+		}) => `SELECT day, ${dimension} AS series, uniqExactMerge(sessions_state) AS sessions,
+			sum(spend) AS spend_usd, sum(incomplete_parts) AS incomplete_costs FROM ui_spend WHERE ${window}${repo}
 			GROUP BY day, series ORDER BY series, day DESC`,
 	},
 	models: {
@@ -165,8 +175,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		chart: { x: "day", y: ["escaped_bugs"] },
 		sources: ["ui_bugs"],
 		description: "Bugs found in the window after their culprit merged.",
-		sql: ({ window, repo, days }) => `SELECT toDate(found_at) AS day, count() AS escaped_bugs FROM ui_bugs
-			WHERE ${window}${repo} GROUP BY day ${days}`,
+		sql: ({ window, repo, fill }) => `SELECT toDate(found_at) AS day, count() AS escaped_bugs FROM ui_bugs
+			WHERE ${window}${repo} GROUP BY day ${fill("ui_bugs")}`,
 	},
 	culprits: {
 		title: "Culprit rates",
@@ -198,9 +208,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({
 			window,
 			repo,
-			days,
+			fill,
 		}) => `SELECT day, sum(fix_count) AS fixes, sum(revert_count) AS reverts FROM ui_merges
-			WHERE ${window}${repo} GROUP BY day ${days}`,
+			WHERE ${window}${repo} GROUP BY day ${fill("ui_merges")}`,
 	},
 	bugs: {
 		title: "Culprits and fixes",
@@ -214,10 +224,10 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		description: "Daily landings and drops. Queue wait uses the recorded duration on transitions into testing.",
 		chart: { x: "day", y: ["landed", "dropped"] },
 		sources: ["ui_queue"],
-		sql: ({ window, repo, days }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
+		sql: ({ window, repo, fill }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
 			sumIf(events, state = 'dropped') AS dropped,
 			sumIf(duration_sum, state = 'testing') / nullIf(sumIf(durations, state = 'testing'), 0) AS mean_queue_ms
-			FROM ui_queue WHERE ${window}${repo} GROUP BY day ${days}`,
+			FROM ui_queue WHERE ${window}${repo} GROUP BY day ${fill("ui_queue")}`,
 	},
 	drops: {
 		title: "Queue drops",

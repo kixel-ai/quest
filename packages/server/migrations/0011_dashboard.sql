@@ -16,25 +16,31 @@ WHERE (state = 'merged' AND merged_at IS NOT NULL)
 COMMENT 'Landed PRs, merged or closed by the merge queue after landing, with when they landed';
 
 -- Session spend per window, day, and every spend dimension. A session's model and effort spend come from its recorded
--- per-model costs, and any cost they leave unexplained counts under an unknown model; the first part of each session
--- carries its session and lower-bound counts.
+-- per-model costs, and any cost they leave unexplained counts under an unknown model. Each part keeps whether its cost
+-- is a lower bound (the unexplained part takes the session's flag), and a lower-bound part stays even at zero cost.
+-- Sessions are counted as states, so a dimension's bucket counts each session in it once.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_spend
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, repository, day)
 AS SELECT days, toDate(start) AS day, repository, role, harness, tupleElement(part, 1) AS model,
-	tupleElement(part, 2) AS effort, host, countIf(i = 1) AS session_count, sum(tupleElement(part, 3)) AS spend,
-	sumIf(tupleElement(part, 3), attributed) AS attributed_spend, countIf(i = 1 AND NOT complete) AS incomplete_count
+	tupleElement(part, 2) AS effort, host, uniqExactState(toString(harness), session) AS sessions_state,
+	sum(tupleElement(part, 3)) AS spend, sumIf(tupleElement(part, 3), attributed) AS attributed_spend,
+	countIf(i = 1 AND NOT exact) AS incomplete_count, countIf(NOT tupleElement(part, 4)) AS incomplete_parts
 FROM (
-	SELECT start, repository, role, harness, host, complete, notEmpty(pulls) OR notEmpty(ifNull(quest, '')) AS attributed,
+	SELECT harness, session, start, repository, role, host,
+		notEmpty(pulls) OR notEmpty(ifNull(quest, '')) AS attributed,
+		complete AND arrayAll(m -> tupleElement(m, 'complete'), models) AS exact,
 		arrayConcat(
-			arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost')), models),
-			[(NULL, NULL, cost - arraySum(m -> tupleElement(m, 'cost'), models))]
+			arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost'),
+				tupleElement(m, 'complete')), models),
+			[(NULL, NULL, cost - arraySum(m -> tupleElement(m, 'cost'), models), complete)]
 		) AS parts
 	FROM v_sessions
 )
 ARRAY JOIN parts AS part, arrayEnumerate(parts) AS i
 ARRAY JOIN [1, 7, 30] AS days
-WHERE start >= now64(3) - toIntervalDay(days) AND (i = 1 OR abs(tupleElement(part, 3)) > 1e-9)
+WHERE start >= now64(3) - toIntervalDay(days)
+	AND (i = 1 OR abs(tupleElement(part, 3)) > 1e-9 OR NOT tupleElement(part, 4))
 GROUP BY days, day, repository, role, harness, model, effort, host
 COMMENT 'Dashboard: session spend per window, day, repository, role, harness, model, effort, and host';
 
@@ -67,25 +73,29 @@ FROM v_escaped_bugs ARRAY JOIN [1, 7, 30] AS days
 WHERE found_at >= now64(3) - toIntervalDay(days) AND (culprit_merged IS NULL OR found_at >= culprit_merged)
 COMMENT 'Dashboard: escaped bugs per window and culprit repository';
 
--- PRs landed in each window by writer model and the tier of their latest review run, and how many a breakage names
--- as its culprit. Writers are the implementing and iterating sessions; the latest run, not the landed head, gives the
--- tier, since the queue may land a base merge it prepared on top of the reviewed head.
+-- PRs landed in each window by writer model and review tier, and how many a breakage names as its culprit. Writers are
+-- the implementing and iterating sessions. The tier is the landed head's review; a head the queue prepared (a base
+-- merge on top of the approved head, which no review names) takes the PR's latest review instead.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_culprits
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, repository)
 AS WITH writers AS (
 	SELECT DISTINCT repository, number, model FROM v_session_pulls
 	WHERE role IN ('implementing', 'iterating') AND notEmpty(model)
-), tiers AS (
+), heads AS (
+	SELECT repository, number, head, argMax(tier, ingested_at) AS tier FROM review_runs FINAL GROUP BY repository, number, head
+), latest AS (
 	SELECT repository, number, argMax(tier, ingested_at) AS tier FROM review_runs FINAL GROUP BY repository, number
 )
 SELECT days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
 FROM (
-	SELECT l.repository AS repository, l.landed_at AS at, nullIf(w.model, '') AS model, nullIf(t.tier, '') AS risk_tier,
+	SELECT l.repository AS repository, l.landed_at AS at, nullIf(w.model, '') AS model,
+		nullIf(if(h.tier != '', h.tier, r.tier), '') AS risk_tier,
 		(l.repository, l.number) IN (SELECT repository, culprit FROM breakages FINAL) AS culprit
 	FROM v_landed AS l
 	LEFT JOIN writers AS w ON w.repository = l.repository AND w.number = l.number
-	LEFT JOIN tiers AS t ON t.repository = l.repository AND t.number = l.number
+	LEFT JOIN heads AS h ON h.repository = l.repository AND h.number = l.number AND h.head = l.head_sha
+	LEFT JOIN latest AS r ON r.repository = l.repository AND r.number = l.number
 ) ARRAY JOIN [1, 7, 30] AS days
 WHERE at >= now64(3) - toIntervalDay(days)
 GROUP BY days, repository, model, risk_tier
