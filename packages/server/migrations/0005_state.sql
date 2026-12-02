@@ -24,8 +24,6 @@ CREATE TABLE IF NOT EXISTS quest_snapshots (
 	size LowCardinality(Nullable(String)),
 	kind LowCardinality(String) COMMENT 'quest or epic.',
 	state LowCardinality(String) COMMENT 'ready, claimed, waiting, blocked, parked, or scheduled.',
-	scheduled_until Nullable(Date),
-	state_after_schedule LowCardinality(String),
 	requires Array(String),
 	waits Array(String),
 	claimed Bool,
@@ -43,7 +41,6 @@ CREATE TABLE IF NOT EXISTS pulls (
 	title String,
 	state LowCardinality(String) COMMENT 'open, closed, or merged.',
 	draft Bool,
-	head_repository String,
 	head_ref String,
 	head_sha FixedString(40),
 	base LowCardinality(String),
@@ -77,27 +74,3 @@ CREATE TABLE IF NOT EXISTS pull_events (
 PARTITION BY toYYYYMM(at)
 ORDER BY (repository, number, at, delivery)
 COMMENT 'PR lifecycle and review events';
-
--- Serialized observations of upstream quest refs. Preserve the deleted tip for reconciliation of delayed pushes.
-CREATE TABLE IF NOT EXISTS claim_branches (
-	repository LowCardinality(String),
-	head_ref String,
-	head_sha FixedString(40),
-	deleted Bool,
-	version UInt64,
-	delivery String,
-	observed_at DateTime64(3, 'UTC') DEFAULT now64(3)
-) ENGINE = ReplacingMergeTree(version)
-ORDER BY (repository, head_ref)
-COMMENT 'Current upstream quest branch tips and deletion tombstones';
-
--- Only the authenticated queue daemon can publish landing evidence. Its candidate is the tested PR head.
-CREATE TABLE IF NOT EXISTS queue_landings (
-	repository LowCardinality(String),
-	base String,
-	number UInt32,
-	candidate FixedString(40),
-	at DateTime64(3, 'UTC')
-) ENGINE = ReplacingMergeTree(at)
-ORDER BY (repository, base, number, candidate)
-COMMENT 'Trusted queue landings by base repository, PR and tested head';

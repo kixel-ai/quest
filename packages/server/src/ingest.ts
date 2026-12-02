@@ -32,6 +32,7 @@ export interface IngestConfig {
 	/** ClickHouse as a user that may insert. */
 	db: Connection;
 	tokens: IngestToken[];
+	/** The `person@host` whose `landed` queue events count as landing evidence; unset, none do. */
 	queueSender?: string;
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
 	oidc: {
