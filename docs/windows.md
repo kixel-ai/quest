@@ -95,6 +95,17 @@ own native toolchain. A repository requiring Nix or Linux-only checks still need
 its supported environment; installing Quest does not port the repository.
 Parallel spawn depends on the foreground agent's subagent support.
 
+`quest review` and `quest advise` can run Claude Code on native Windows. Quest
+starts its native executable or resolves its npm or pnpm command shim to the
+installed executable or Node script. Base instructions are passed to Claude
+Code in a file, including instructions with percent signs or multiple lines.
+
+Quest passes over Codex on Windows until it can verify the read-only, offline
+sandbox with user configuration disabled. Grok's sandbox supports Linux and
+macOS, and Antigravity requires case-sensitive paths. A review reports an
+outage if the remaining models cannot fill its required seats. The merge
+queue's land daemon still runs on Linux or macOS.
+
 ## Update or remove
 
 For mise, update or remove the repository's Quest entry with the same tool

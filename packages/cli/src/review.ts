@@ -83,9 +83,9 @@ import {
 	unfit,
 	weaker,
 } from "./models";
-import { programEnvironment, requireProgram } from "./program";
+import { directProgram, programEnvironment, requireProgram, signalProcess } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
-import { save } from "./worktree";
+import { save, saveText } from "./worktree";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -1258,7 +1258,10 @@ const claude: Reviewer = {
 	},
 };
 
+/** The same file path on every turn keeps the instructions in Claude's prompt cache. */
 export function claudeFlags(context: Context): string[] {
+	const instructions = join(dirname(context.schemaFile), `instructions-${digest(context.instructions)}.txt`);
+	if (!existsSync(instructions)) saveText(instructions, context.instructions);
 	return [
 		"claude",
 		"-p",
@@ -1279,8 +1282,8 @@ export function claudeFlags(context: Context): string[] {
 		...(context.readable === undefined ? [] : ["--add-dir", context.readable]),
 		"--tools",
 		context.tools ?? "Read,Grep,Glob,Bash,Agent",
-		"--append-system-prompt",
-		context.instructions,
+		"--append-system-prompt-file",
+		instructions,
 		"--model",
 		context.model,
 		"--effort",
@@ -1496,9 +1499,10 @@ const AGY_MIN = [1, 5, 18] as const;
 /** Refuse an agy older than {@link AGY_MIN}, whose file tool reads any path given as a `file://` URI past every rule. */
 function agyVersion(dir: string, env: NodeJS.ProcessEnv): void {
 	// Bounded, since this blocks every seat's status check while it runs.
-	const printed = spawnSync(installed("agy", env), ["--version"], {
+	const command = reviewerCommand("agy", ["--version"], env);
+	const printed = spawnSync(command.file, command.args, {
 		cwd: dir,
-		env,
+		env: command.env,
 		encoding: "utf8",
 		timeout: 60_000,
 	});
@@ -2151,6 +2155,16 @@ function installed(harness: string, env: NodeJS.ProcessEnv): string {
 	}
 }
 
+/** Resolve the reviewer and the environment for all its invocations, including status checks. */
+function reviewerCommand(harness: string, args: string[], env: NodeJS.ProcessEnv) {
+	const program = installed(harness, env);
+	try {
+		return directProgram(program, args, programEnvironment(env));
+	} catch (error) {
+		throw new ReviewerUnavailableError(harness as AskHarness, "not supported", (error as Error).message);
+	}
+}
+
 /**
  * Run one turn in `cwd`, forwarding termination signals so the reviewer never
  * outlives the command. The CLI is found on PATH's absolute directories, never
@@ -2170,9 +2184,9 @@ function run(
 			reject(signal.reason);
 			return;
 		}
-		let program: string;
+		let command: ReturnType<typeof reviewerCommand>;
 		try {
-			program = installed(argv[0]!, env);
+			command = reviewerCommand(argv[0]!, argv.slice(1), env);
 		} catch (error) {
 			reject(error);
 			return;
@@ -2186,28 +2200,45 @@ function run(
 					? new ReviewerUnavailableError(
 							argv[0] as AskHarness,
 							"not supported",
-							`${argv[0]}'s command line is longer than this system takes; set XDG_RUNTIME_DIR, or TMPDIR, to a directory with fewer entries beside it`,
+							`${argv[0]}'s command line is longer than this system takes` +
+								(argv[0] === "grok"
+									? "; set XDG_RUNTIME_DIR, or TMPDIR, to a directory with fewer entries beside it"
+									: ""),
 						)
 					: error;
 		let child: ChildProcessWithoutNullStreams;
 		try {
-			child = spawn(program, argv.slice(1), {
+			child = spawn(command.file, command.args, {
 				cwd,
-				env: programEnvironment(env),
+				env: command.env,
 				stdio: ["pipe", "pipe", "pipe"],
+				windowsHide: true,
 			});
 		} catch (error) {
 			reject(failed(error as NodeJS.ErrnoException));
 			return;
 		}
+		const windows = process.platform === "win32";
+		let terminated = false;
+		const forward = (name: NodeJS.Signals) => {
+			if (!windows) child.kill(name);
+			else if (child.pid !== undefined && child.exitCode === null && !terminated) {
+				try {
+					signalProcess(child.pid, name, env);
+					terminated = true;
+				} catch (error) {
+					reject(error);
+				}
+			}
+		};
 		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-		const handlers = signals.map((name) => [name, () => child.kill(name)] as const);
+		const handlers = signals.map((name) => [name, () => forward(name)] as const);
 		for (const [name, handler] of handlers) process.on(name, handler);
 		// An abort stops the CLI, killing it after a grace period, and the turn fails once it has exited.
 		let killing: ReturnType<typeof setTimeout> | undefined;
 		const abort = () => {
-			child.kill("SIGTERM");
-			killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
+			forward("SIGTERM");
+			if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
 		};
 		signal?.addEventListener("abort", abort, { once: true });
 		const done = () => {
@@ -2287,6 +2318,14 @@ async function prepare(
 	userEnv: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
 ): Promise<Cli> {
+	// Ignoring the user config also skips its Windows sandbox selection. An explicit elevated backend needs
+	// device setup, and the native runner could not start even a read-only command in verification.
+	if (process.platform === "win32" && harness === "codex")
+		throw new ReviewerUnavailableError(
+			harness,
+			"not supported",
+			"quest cannot verify the Codex read-only, offline sandbox on native Windows",
+		);
 	const reviewer = CLIS[harness];
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
@@ -2971,10 +3010,12 @@ export function parseBase(root: string, base: string): { remote: string; branch:
 async function remoteGit(root: string, args: string[], signal?: AbortSignal): Promise<string> {
 	// A cancellable call runs in its own process group and stops the whole group, since Git leaves its transport,
 	// such as ssh, running when only Git is killed. Without a signal it stays in ours, so an interrupt reaches it.
+	const windows = process.platform === "win32";
 	const child = spawn("git", ["-C", root, ...args], {
 		env: { ...discoveryEnv(), GIT_TERMINAL_PROMPT: "0" },
 		stdio: ["ignore", "pipe", "pipe"],
-		detached: signal !== undefined,
+		detached: !windows && signal !== undefined,
+		windowsHide: true,
 	});
 	let stdout = "";
 	let stderr = "";
@@ -2993,9 +3034,18 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
 	};
 	// As `run` stops a CLI: SIGTERM, then SIGKILL after a grace period, for a transport that ignores the first.
 	let killing: ReturnType<typeof setTimeout> | undefined;
+	let stopError: unknown;
 	const stop = () => {
-		signalGroup("SIGTERM");
-		killing = setTimeout(() => signalGroup("SIGKILL"), ABORT_GRACE_MS);
+		if (windows) {
+			try {
+				if (child.pid !== undefined && child.exitCode === null) signalProcess(child.pid, "SIGTERM");
+			} catch (error) {
+				stopError = error;
+			}
+		} else {
+			signalGroup("SIGTERM");
+			killing = setTimeout(() => signalGroup("SIGKILL"), ABORT_GRACE_MS);
+		}
 	};
 	signal?.addEventListener("abort", stop, { once: true });
 	if (signal?.aborted) stop();
@@ -3005,6 +3055,7 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
 			child.once("close", done);
 		});
 		// An interrupt stops a stalled remote, which reads as the interrupt, not as Git failing.
+		if (stopError !== undefined) throw stopError;
 		if (signal?.aborted) throw signal.reason;
 		if (code !== 0) throw new Error(`git ${args[0]} failed${stderr.trim() ? `: ${stderr.trim()}` : ""}`);
 		return stdout.trim();
@@ -3649,9 +3700,6 @@ export function overridden(risk: Risk, override: Override | undefined): Risk {
  * The level is the head's size moved by its risk, and never lower than the branch's earlier runs reviewed at.
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
-	// Native Windows installs the reviewer CLIs as batch shims, which `run` cannot start without a shell.
-	if (process.platform === "win32")
-		throw new ReviewInputError("quest review does not support native Windows yet; use WSL");
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
 
 	if (git(root, ["status", "--porcelain"]) !== "") {
