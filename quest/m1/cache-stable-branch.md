@@ -16,7 +16,7 @@ Current code (after [kixel-ai/quest#1180](https://github.com/kixel-ai/quest/pull
 
 Implementation notes:
 - Allow `claims.ref === "refs/heads/stable"` alongside `refs/heads/main` and tags in `packages/cache/src/nix.ts` (under the same `claims.protected && EVENTS.has(claims.event)` and public/private visibility rules) and update the 403 error message to name `main`, `stable`, and tags.
-- Replace `"refs/heads/release"` with `"refs/heads/stable"` in `packages/cache/src/tasks.ts` (`BRANCHES`) and update any CLI cache-push ref/bucket helper (`packages/cli/src/cache-push.ts`) that checks branch names for Nix publish eligibility.
+- Replace `"refs/heads/release"` with `"refs/heads/stable"` in `packages/cache/src/tasks.ts` (`BRANCHES`), update the stale doc comment at `packages/cli/src/cache-push.ts:299` (which currently says only a protected `main` run is accepted; the function itself picks buckets by tag vs `public-ci` and has no branch check), and update `packages/cache/README.md` to document the `stable` policy.
 - Check `packages/cache/src/mbx.ts` (`write`) as well: if `stable` builds push to mbx or if mbx stays `main`-only, keep the rule explicit and documented.
 
 Tests: workerd tests in `packages/cache/test/cache.test.ts` verifying a protected `refs/heads/stable` push is accepted for both public and private repos (routed to the matching bucket), an unprotected `refs/heads/stable` push is refused with 403, and `refs/heads/release` and arbitrary feature branches are refused.
