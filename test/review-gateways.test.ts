@@ -197,28 +197,31 @@ fakes("a carried Codex provider whose key variable is unset passes its seat on b
 /** The checkout a unit test's provider is read for. */
 const CHECKOUT = tempDir();
 
-/** The provider `config` selects, read from a fresh CODEX_HOME. */
-function providerOf(config: string) {
+/** The Codex route `config` selects, read from a fresh CODEX_HOME. */
+function routeOf(config: string) {
 	const home = tempDir();
 	write(home, "config.toml", config);
-	return codexRoute({ CODEX_HOME: home, PATH: process.env.PATH }, CHECKOUT)?.provider;
+	return codexRoute({ CODEX_HOME: home, PATH: process.env.PATH }, CHECKOUT);
 }
 
 test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
 	expect(codexRoute({ CODEX_HOME: tempDir() }, CHECKOUT)).toBeUndefined();
-	expect(providerOf('model = "gpt-user"\n')).toBeUndefined();
+	expect(routeOf('model = "gpt-user"\n')).toBeUndefined();
+	expect(routeOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"'))).toBeUndefined();
+	expect(routeOf(BASE_URL_CONFIG + 'model_provider = "ollama"\n')).toBeUndefined();
 	expect(
-		providerOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"')),
+		routeOf(
+			`profile = "work"\nmodel_provider = "openai"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "lmstudio"\n`,
+		),
 	).toBeUndefined();
-	expect(providerOf('model_provider = "ollama"\n')).toBeUndefined();
 });
 
 test("a Codex profile's provider wins, and one that sends the stored login keeps its check", () => {
-	const provider = providerOf(
+	const provider = routeOf(
 		`profile = "work"\nmodel_provider = "openai"\n[profiles.work]\nmodel_provider = "azure"\n` +
 			`[model_providers.azure]\nname = "Azure"\nbase_url = "https://example.invalid/openai"\n` +
 			`env_key = "AZURE_OPENAI_API_KEY"\nquery_params = { api-version = "2025-04-01-preview" }\nrequires_openai_auth = true\n`,
-	);
+	)?.provider;
 	expect(provider?.flags.slice(0, 2)).toEqual(["-c", 'model_provider="azure"']);
 	expect(provider?.key).toBe("AZURE_OPENAI_API_KEY");
 	expect(provider?.credentials).toEqual(["AZURE_OPENAI_API_KEY"]);
@@ -271,7 +274,7 @@ test.each([
 ])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {
 	let error: unknown;
 	try {
-		providerOf(config);
+		routeOf(config);
 	} catch (thrown) {
 		error = thrown;
 	}

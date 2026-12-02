@@ -1541,8 +1541,16 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 	if (selected !== undefined && typeof selected !== "string") throw unsupported("model_provider is not a string");
 	const table = selected === undefined ? undefined : record(config.model_providers)?.[selected];
 	if (selected === undefined || table === undefined) {
-		const url = active?.openai_base_url ?? config.openai_base_url;
-		return url === undefined ? undefined : { gateway: codexGateway(env, url, file) };
+		// openai_base_url configures only the OpenAI provider.
+		if (selected !== undefined && selected !== "openai") return undefined;
+		const value = active?.openai_base_url ?? config.openai_base_url;
+		if (value === undefined) return undefined;
+		if (typeof value !== "string") throw unsupported("openai_base_url is not a string");
+		const url = URL.parse(value);
+		if (url === null || !["http:", "https:"].includes(url.protocol))
+			throw unsupported("openai_base_url is not an HTTP(S) URL");
+		if (url.username || url.password) throw unsupported("openai_base_url holds a credential");
+		return { gateway: codexGateway(env, value, file) };
 	}
 	// The provider table travels in arguments, so only fields without literal credentials pass.
 	const fields = record(table);
@@ -1616,13 +1624,8 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 }
 
 /** Codex sends its stored ChatGPT login to the gateway unless a gateway credential replaces it. */
-function codexGateway(env: NodeJS.ProcessEnv, value: unknown, file?: string): CodexGateway {
+function codexGateway(env: NodeJS.ProcessEnv, url: string, file?: string): CodexGateway {
 	const name = file === undefined ? "OPENAI_BASE_URL" : `openai_base_url in ${file}`;
-	const unsupported = (why: string) => new ReviewerUnavailableError("codex", "not supported", `${name} ${why}`);
-	if (typeof value !== "string") throw unsupported("is not a string");
-	const url = URL.parse(value);
-	if (url === null || !["http:", "https:"].includes(url.protocol)) throw unsupported("is not an HTTP(S) URL");
-	if (url.username || url.password) throw unsupported("holds a credential");
 	if (!set(env.CODEX_API_KEY) && !set(env.CODEX_ACCESS_TOKEN))
 		throw new ReviewerUnavailableError(
 			"codex",
@@ -1631,7 +1634,7 @@ function codexGateway(env: NodeJS.ProcessEnv, value: unknown, file?: string): Co
 				"set CODEX_API_KEY (any value, for a gateway that needs none) or CODEX_ACCESS_TOKEN for the gateway, " +
 				(file === undefined ? "or unset OPENAI_BASE_URL" : `or remove openai_base_url from ${file}`),
 		);
-	return { name, url: value };
+	return { name, url };
 }
 
 /** The empty tree in `root`'s object format, whose attributes are none. */
@@ -2609,8 +2612,8 @@ async function prepare(
 }
 
 /**
- * The environment `quest review` runs `harness`'s CLI in, for a caller that runs it with the same login. It holds a
- * carried provider's variables but not the flags that select it.
+ * The environment `quest review` runs `harness`'s CLI in. A caller launching Codex must also pass the flags for
+ * any resolved gateway or custom provider, since its credentials are scoped to that route.
  */
 export async function reviewerEnvironment(
 	harness: AskHarness,
