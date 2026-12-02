@@ -29,3 +29,8 @@ Keep the frontend minimal and read-only, querying ClickHouse curated views (`v_*
 
 Tests: HTTP/UI integration tests against seeded ClickHouse views verify every UI route enforces `Cf-Access-Jwt-Assertion`, returns 200 with accurate aggregates, renders empty/partial states cleanly, and keeps query latency well under 100ms.
 
+## Waiting
+
+- Maintainer: The live ClickHouse dashboards exceed the 50 ms populated-page target on a local seeded server. May the UI read periodically refreshed aggregates that show their observation time?
+  - Refresh timestamped aggregates in ClickHouse (Recommended) - filter the prepared data at read time and disclose its age, including after a failed refresh.
+  - Keep every read current - update the affected summaries on ingestion and account for replacement records, cross-repository fixes and clock-based windows.
