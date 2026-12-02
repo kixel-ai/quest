@@ -60,15 +60,15 @@ default. The next version is greater than every
 `vX.Y.Z` tag: a minor bump (a major one from 1.0) when a commit subject in the
 range has `!` before its colon, a patch bump otherwise.
 
-A run compiles `quest` with Bun for macOS, Linux, and Windows (arm64 and x64),
-each binary embedding its version, and runs the lifecycle and archive install
-checks on each binary's native runner. Only then does it upload the
+A run compiles `quest` with Bun for Apple Silicon macOS and for Linux and Windows
+(arm64 and x64). It embeds the release version in each binary and runs the
+lifecycle and archive install checks on each binary's native runner. Only then does it upload the
 macOS/Linux tarballs, Windows ZIPs, `SHA256SUMS`, and `quest-installer.sh` to
 a draft release and publish it, which creates the tag. A run that fails or is
 cancelled needs no recovery: the next one sees the same unreleased range and
 replaces the draft. After publishing, it checks that mise and the installer
-install the release on every platform; a failure there ships its fix as the
-next release.
+install the release on every supported platform. A failure there ships its fix
+as the next release.
 
 `package.json` carries no version. A release binary reports its tag in
 `quest --version`, a flake build its commit, and a checkout run from source

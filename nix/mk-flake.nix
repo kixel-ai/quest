@@ -11,7 +11,7 @@
   self,
   # The repository's nixpkgs input.
   nixpkgs,
-  # The pinned nixpkgs no longer evaluates on x86_64-darwin; Intel Macs use the release binary.
+  # The pinned nixpkgs supports only Apple Silicon on macOS.
   systems ? [
     "x86_64-linux"
     "aarch64-linux"

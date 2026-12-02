@@ -1189,7 +1189,7 @@ fakes(
 		expect(call!.argv).toContain("dontAsk");
 		const schema = JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!);
 		expect(schema.required).toEqual(["tier", "reason"]);
-		const instructions = call!.argv[call!.argv.indexOf("--append-system-prompt") + 1]!;
+		const instructions = call!.instructions;
 		expect(instructions).toContain("You set a pull request's risk tier from its change alone");
 		expect(instructions).not.toContain("BASE-ROOT rule");
 		// The prompt holds the base's risk file and the whole diff, by its merge base.

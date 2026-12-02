@@ -12,7 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
@@ -118,7 +118,9 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CL
 // The directory --add-dir lets it read, as it stood.
 const extra = argv.includes("--add-dir") ? argv[argv.indexOf("--add-dir") + 1] : undefined;
 const readable = extra && Object.fromEntries(fs.readdirSync(extra).map((name) => [name, fs.readFileSync(require("node:path").join(extra, name), "utf8")]));
-logged({ argv, stdin, env, cwd: process.cwd(), readable });
+const promptFile = argv[argv.indexOf("--append-system-prompt-file") + 1];
+const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileSync(promptFile, "utf8") : undefined;
+logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions });
 // FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
 const only = process.env.FAKE_FAILS?.split(",");
@@ -423,6 +425,8 @@ export interface Call {
 	stdin: string;
 	env: Record<string, string>;
 	cwd: string;
+	/** The instructions Claude read from its prompt file. */
+	instructions?: string;
 	/** The files of the directory a Claude Code turn was let read beside the checkout, as they stood. */
 	readable?: Record<string, string> | undefined;
 	/** The files of an Antigravity turn's directory, beside and in its working directory, as it ran. */
@@ -463,19 +467,23 @@ const TOOLS = (
  * A clone whose origin's main holds instructions and review rules, checked out
  * on a branch that edits its own AGENTS.md and a file in `src/`.
  */
-export function setup(host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE"): Setup {
+export function setup(
+	host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE",
+	instructions = "BASE-ROOT rule\n",
+): Setup {
 	const dir = tempDir();
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
-	for (const [name, body] of Object.entries(FAKES)) {
-		writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`);
-		chmodSync(join(bin, name), 0o755);
-	}
+	if (process.platform !== "win32")
+		for (const [name, body] of Object.entries(FAKES)) {
+			writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`);
+			chmodSync(join(bin, name), 0o755);
+		}
 	const origin = join(dir, "origin.git");
 	execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
 	const repo = join(dir, "repo");
 	execFileSync("git", ["init", "-q", "-b", "main", repo]);
-	write(repo, "AGENTS.md", "BASE-ROOT rule\n");
+	write(repo, "AGENTS.md", instructions);
 	write(repo, "src/AGENTS.md", "BASE-SRC rule\n");
 	write(repo, "docs/AGENTS.md", "BASE-DOCS rule\n");
 	write(repo, "REVIEW.md", "BASE-REVIEW rule\n");
@@ -492,7 +500,7 @@ export function setup(host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECOD
 
 	const log = join(dir, "calls");
 	mkdirSync(log);
-	stubEnv("PATH", `${bin}:${process.env.PATH}`);
+	stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 	stubEnv("FAKE_LOG", log);
 	// The session's own profile would change the logged-out errors.
 	const unset = [

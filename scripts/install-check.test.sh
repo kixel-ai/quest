@@ -158,8 +158,12 @@ export INSTALL_TEST_ARCH=aarch64
 check shell aarch64-unknown-linux-gnu
 export INSTALL_TEST_OS=Darwin INSTALL_TEST_ARCH=arm64
 check shell aarch64-apple-darwin
-export INSTALL_TEST_ARCH=x86_64
-check shell x86_64-apple-darwin
+
+# Intel macOS is refused before either install method is invoked.
+log_lines=$(wc -l <"$work/log")
+INSTALL_TEST_ARCH=x86_64 reject shell x86_64-apple-darwin
+grep -qF 'Unsupported runner platform' "$work/output"
+(($(wc -l <"$work/log") == log_lines))
 
 # A binary for the wrong architecture fails, even where Rosetta would run it.
 export INSTALL_TEST_ARCH=arm64 INSTALL_TEST_INSTALLED_ARCH=x86_64
@@ -173,6 +177,6 @@ grep -qF 'is not built for' "$work/output"
 unset INSTALL_TEST_INSTALLED_ARCH
 check mise x86_64-unknown-linux-gnu
 export INSTALL_TEST_OS=Windows
-reject shell x86_64-apple-darwin
+reject shell aarch64-apple-darwin
 
 echo 'release install check: regression tests passed'

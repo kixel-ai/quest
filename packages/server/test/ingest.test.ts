@@ -1,0 +1,544 @@
+import { createHash } from "node:crypto";
+
+import { afterAll, beforeAll, expect, test } from "bun:test";
+
+import { INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+
+import { ingestTokens, tokenDigests } from "../src/auth";
+import { type Connection, rows } from "../src/clickhouse";
+import { ACTIONS_HOST } from "../src/ingest";
+import { owners, routes } from "../src/main";
+import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
+import { ISSUER, verifier } from "../src/oidc";
+import { startClickHouse, type TestServer } from "./clickhouse";
+
+const TOKEN = "laptop-token";
+const QUEUE_TOKEN = "land-token";
+const QUERY_TOKEN = "query-token";
+// A static token shaped like a JWT is still a static token.
+const DOTTED_TOKEN = "aa.bb.cc";
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+
+const NOW = Date.parse("2030-03-04T12:30:00Z");
+const iso = (ms: number) => new Date(ms).toISOString();
+const sha = (n: number) => String(n).padStart(40, "0");
+
+let clickhouse: TestServer;
+let db: Connection;
+let server: ReturnType<typeof Bun.serve>;
+let origin: string;
+let key: CryptoKeyPair;
+let jwksReads = 0;
+
+beforeAll(async () => {
+	clickhouse = await startClickHouse();
+	db = { ...clickhouse.admin, database: DATABASE };
+	await migrate(clickhouse.admin, "reader-secret");
+	key = (await crypto.subtle.generateKey(
+		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+		true,
+		["sign", "verify"],
+	)) as CryptoKeyPair;
+	const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
+	// GitHub's keys, served without the network.
+	const github = (async (url: string | URL | Request) => {
+		expect(String(url)).toBe(`${ISSUER}/.well-known/jwks`);
+		jwksReads++;
+		return Response.json({ keys: [{ ...jwk, kid: "k1" }] });
+	}) as typeof fetch;
+	server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: routes({
+			query: {
+				readonly: {
+					url: clickhouse.admin.url,
+					user: READONLY_USER,
+					password: "reader-secret",
+					database: DATABASE,
+				},
+				tokens: tokenDigests(digest(QUERY_TOKEN)),
+			},
+			ingest: {
+				db,
+				tokens: ingestTokens(
+					`kixelated@laptop=${digest(TOKEN)}, kixelated@land=${digest(QUEUE_TOKEN)}, kixelated@dotted=${digest(DOTTED_TOKEN)}`,
+				),
+				oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },
+				now: () => NOW,
+			},
+		}),
+	});
+	origin = server.url.origin;
+});
+
+afterAll(async () => {
+	await server?.stop(true);
+	await clickhouse?.stop();
+});
+
+const post = (path: string, body: unknown, token: string | null = TOKEN) =>
+	fetch(`${origin}${path}`, {
+		method: "POST",
+		headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+		body: typeof body === "string" ? body : JSON.stringify(body),
+	});
+
+/** Post `body` twice, as a retry would, expecting both to land. */
+async function postTwice(path: string, body: unknown, token = TOKEN): Promise<unknown> {
+	const first = await post(path, body, token);
+	expect(first.status).toBe(200);
+	const second = await post(path, body, token);
+	expect(second.status).toBe(200);
+	return second.json();
+}
+
+const select = <T = Record<string, unknown>>(sql: string) => rows<T>(db, sql);
+
+const record = (fields: Record<string, unknown> = {}) => ({
+	harness: "claude",
+	session: "s1",
+	parent: null,
+	repository: "kixel-ai/quest",
+	branch: "quest/m0/a",
+	quest: "quest/m0/a.md",
+	pulls: [7],
+	role: "implementing",
+	models: [
+		{
+			model: "claude-opus-5-5",
+			effort: "high",
+			input: 10,
+			cacheWrite: 20,
+			cacheRead: 30,
+			output: 40,
+			cost: 1.25,
+			complete: true,
+		},
+		{
+			model: "claude-haiku-5-5",
+			effort: null,
+			input: 1,
+			cacheWrite: 2,
+			cacheRead: 3,
+			output: 4,
+			cost: 0.25,
+			complete: false,
+		},
+	],
+	cost: 1.5,
+	complete: false,
+	start: iso(NOW - 3_600_000),
+	end: iso(NOW - 60_000),
+	waits: [{ kind: "pull", start: iso(NOW - 600_000), end: iso(NOW - 300_000), until: "checks:passed" }],
+	gated: null,
+	shell: null,
+	split: null,
+	routing: {
+		size: "L",
+		picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+		arm: "A",
+		cohort: "m-writer-effort",
+		passed: [],
+	},
+	...fields,
+});
+
+test("records land as sessions and breakages under the token's host, and a retry replaces them", async () => {
+	const incident = {
+		repository: "kixel-ai/quest",
+		culprit: null,
+		fix: null,
+		incident: "https://alerts.example/1",
+		found: "canary",
+		at: iso(NOW - 120_000),
+	};
+	expect(await postTwice(INGEST.records.path, { records: [record()], breakages: [incident] })).toEqual({
+		rows: { sessions: 1, breakages: 1 },
+	});
+	const [session] = await select("SELECT * EXCEPT (ingested_at, raw), raw FROM sessions FINAL");
+	expect(await select("SELECT count() AS n FROM sessions FINAL")).toEqual([{ n: 1 }]);
+	expect(session).toMatchObject({
+		harness: "claude",
+		session: "s1",
+		repository: "kixel-ai/quest",
+		pulls: [7],
+		size: "L",
+		model: "claude-opus-5-5",
+		effort: "high",
+		arm: "A",
+		cohort: "m-writer-effort",
+		input_tokens: 11,
+		cache_write_tokens: 22,
+		cache_read_tokens: 33,
+		output_tokens: 44,
+		cost: 1.5,
+		complete: false,
+		host: "laptop",
+		start: "2030-03-04 11:30:00.000",
+		waits: [
+			{ kind: "pull", start: "2030-03-04 12:20:00.000", end: "2030-03-04 12:25:00.000", until: "checks:passed" },
+		],
+	});
+	expect(JSON.parse(session!.raw as string)).toEqual(record());
+	expect(
+		await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM breakages FINAL"),
+	).toEqual([
+		{
+			repository: "kixel-ai/quest",
+			culprit: 0,
+			fix_repository: "",
+			fix: 0,
+			incident: "https://alerts.example/1",
+			found: "canary",
+		},
+	]);
+	// An unrouted session leaves its routing columns null.
+	await postTwice(INGEST.records.path, { records: [record({ session: "s2", routing: null })], breakages: [] });
+	expect(await select("SELECT size, model, arm FROM sessions FINAL WHERE session = 's2'")).toEqual([
+		{ size: null, model: null, arm: null },
+	]);
+});
+
+test("reviews land as runs, rounds, findings, notes, and outcomes", async () => {
+	const finding = (title: string, severity = "high") => ({
+		path: "src/a.ts",
+		start: 3,
+		end: 5,
+		severity,
+		title,
+		body: "why",
+	});
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 7,
+		head: sha(7),
+		base: { ref: "main", sha: sha(1) },
+		risk: { tier: "medium", reason: "touches the CLI", classified: "low", classifier: null, riskFile: "none" },
+		outcome: "findings open",
+		rounds: [
+			{
+				harness: "codex",
+				model: "gpt-5",
+				effort: "high",
+				seat: "pick",
+				session: "r1",
+				round: 2,
+				score: 6,
+				rationale: "one bug",
+				findings: [finding("a bug"), finding("another")],
+				notes: [finding("a nit", "low")],
+			},
+		],
+		level: "M",
+	};
+	const outcome = {
+		repository: "kixel-ai/quest",
+		number: 7,
+		harness: "codex",
+		session: "r1",
+		round: 2,
+		finding: 1,
+		outcome: "fixed",
+		reason: "fixed in the next head",
+	};
+	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome] })).toEqual({
+		rows: { review_runs: 1, review_rounds: 1, review_findings: 3, finding_outcomes: 1 },
+	});
+	expect(await select("SELECT run, tier, classified, level, risk_file, host FROM review_runs FINAL")).toEqual([
+		{ run: "codex:r1:2", tier: "medium", classified: "low", level: "M", risk_file: "none", host: "laptop" },
+	]);
+	expect(await select("SELECT run, findings, notes, score FROM review_rounds FINAL")).toEqual([
+		{ run: "codex:r1:2", findings: 2, notes: 1, score: 6 },
+	]);
+	expect(
+		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
+	).toEqual([
+		{ note: false, finding: 1, title: "a bug", line_start: 3 },
+		{ note: false, finding: 2, title: "another", line_start: 3 },
+		{ note: true, finding: 1, title: "a nit", line_start: 3 },
+	]);
+	expect(await select("SELECT finding, outcome FROM finding_outcomes FINAL")).toEqual([
+		{ finding: 1, outcome: "fixed" },
+	]);
+});
+
+test("decisions, quota, heartbeats, and queue events land", async () => {
+	const decision = {
+		repository: "kixel-ai/quest",
+		number: 7,
+		session: "s1",
+		index: 1,
+		at: iso(NOW - 60_000),
+		title: "split the PR",
+		actor: {
+			role: "implementing",
+			harness: "claude",
+			model: "claude-opus-5-5",
+			effort: "high",
+			arm: null,
+			cohort: null,
+		},
+		category: "scope",
+		surfaced: true,
+		recommended: "split",
+		picked: "split",
+		answer: "agreed",
+		load: { prompts: 2, waiting: 1, answerMs: 5000 },
+		rulesVersion: "v1",
+	};
+	expect(await postTwice(INGEST.decisions.path, { decisions: [decision] })).toEqual({ rows: { decisions: 1 } });
+	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
+		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
+	]);
+
+	const at = NOW / 1000 - 60;
+	const quota = {
+		host: "what-the-host-says",
+		at,
+		samples: [{ resource: "core", limit: 5000, used: 10, reset: at + 600 }],
+		requests: 42,
+	};
+	expect(await postTwice(INGEST.quota.path, quota)).toEqual({ rows: { quota_samples: 1, quota_requests: 1 } });
+	expect(await select("SELECT person, host, resource, at, used FROM quota_samples FINAL")).toEqual([
+		{ person: "kixelated", host: "laptop", resource: "core", at: "2030-03-04 12:29:00", used: 10 },
+	]);
+	// The count is the clock hour before the sample's.
+	expect(await select("SELECT host, hour, requests, partial FROM quota_requests FINAL")).toEqual([
+		{ host: "laptop", hour: "2030-03-04 11:00:00", requests: 42, partial: false },
+	]);
+
+	const ended = [{ repository: "kixel-ai/quest", harness: "claude", session: "s1" }];
+	expect(await postTwice(INGEST.heartbeats.path, { ended })).toEqual({ rows: { heartbeats: 1 } });
+	expect(await select("SELECT host, at, ended FROM heartbeats FINAL")).toEqual([
+		{
+			host: "laptop",
+			at: "2030-03-04 12:30:00.000",
+			ended: [{ repository: "kixel-ai/quest", harness: "claude", session: "s1" }],
+		},
+	]);
+
+	const event = {
+		repository: "kixel-ai/quest",
+		base: "main",
+		number: 7,
+		candidate: sha(7),
+		state: "dropped",
+		at: iso(NOW - 1000),
+		durationMs: 90_000,
+		reason: "checks failed",
+	};
+	expect(await postTwice(INGEST.queue.path, { events: [event] }, QUEUE_TOKEN)).toEqual({ rows: { queue_events: 1 } });
+	expect(await select("SELECT state, duration_ms, reason, host FROM queue_events FINAL")).toEqual([
+		{ state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
+	]);
+});
+
+const ciRun = (fields: Record<string, unknown> = {}) => ({
+	repository: "kixel-ai/quest",
+	runId: 123456789,
+	attempt: 2,
+	workflow: "release",
+	event: "push",
+	branch: "main",
+	commit: sha(9),
+	number: null,
+	status: "failure",
+	startedAt: iso(NOW - 600_000),
+	endedAt: iso(NOW - 60_000),
+	...fields,
+});
+
+const ciPost = (run = ciRun()) => ({
+	run,
+	tests: [
+		{
+			task: "test",
+			crate: "",
+			suite: "send",
+			test: "retries",
+			status: "flaky",
+			durationMs: 1200,
+			message: "timed out once",
+		},
+		{ task: "test", crate: "moq", suite: "s", test: "t", status: "passed", durationMs: null, message: "" },
+	],
+	benchmarks: [{ benchmark: "parse", measure: "latency", unit: "ns", value: 12.5, lower: 11, upper: null }],
+});
+
+/** A GitHub Actions token for `claims`, signed with the test's key unless `sign` says otherwise. */
+async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.privateKey, kid = "k1"): Promise<string> {
+	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+	const signed = `${encode({ alg: "RS256", kid })}.${encode({
+		iss: ISSUER,
+		aud: OIDC_AUDIENCE,
+		exp: NOW / 1000 + 300,
+		nbf: NOW / 1000 - 10,
+		repository: "Kixel-AI/Quest",
+		repository_owner: "Kixel-AI",
+		run_id: "123456789",
+		run_attempt: "2",
+		event_name: "push",
+		ref: "refs/heads/main",
+		sha: sha(9),
+		...claims,
+	})}`;
+	const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer, new TextEncoder().encode(signed));
+	return `${signed}.${Buffer.from(signature).toString("base64url")}`;
+}
+
+test("a CI post lands with an ingest token or its own job's OIDC token", async () => {
+	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ runId: 1 })))).toEqual({
+		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+	});
+	expect(await postTwice(INGEST.ci.path, ciPost(), await jwt({}))).toEqual({
+		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+	});
+	expect(await select("SELECT run_id, attempt, status, host FROM ci_runs FINAL ORDER BY run_id")).toEqual([
+		{ run_id: 1, attempt: 2, status: "failure", host: "laptop" },
+		{ run_id: 123456789, attempt: 2, status: "failure", host: ACTIONS_HOST },
+	]);
+	expect(
+		await select(
+			"SELECT crate, test, status, duration_ms FROM junit_results FINAL WHERE run_id = 123456789 ORDER BY test",
+		),
+	).toEqual([
+		{ crate: "", test: "retries", status: "flaky", duration_ms: 1200 },
+		{ crate: "moq", test: "t", status: "passed", duration_ms: null },
+	]);
+	expect(
+		await select("SELECT benchmark, value, lower, upper, at FROM benchmarks FINAL WHERE run_id = 123456789"),
+	).toEqual([{ benchmark: "parse", value: 12.5, lower: 11, upper: null, at: "2030-03-04 12:20:00.000" }]);
+	// GitHub's keys were read once and cached.
+	expect(jwksReads).toBe(1);
+});
+
+test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci, and must verify", async () => {
+	const refused = async (token: string, status: number, path: string = INGEST.ci.path, body: unknown = ciPost()) => {
+		const response = await post(path, body, token);
+		expect(response.status).toBe(status);
+		return ((await response.json()) as { error: string }).error;
+	};
+	expect(await refused(await jwt({ run_id: "5" }), 403)).toMatch(/not the posted run/);
+	expect(await refused(await jwt({ run_attempt: "1" }), 403)).toMatch(/not the posted run/);
+	expect(await refused(await jwt({ repository: "kixel-ai/other" }), 403)).toMatch(/not the posted run/);
+	// Nor may it relabel its own run as another branch, commit, or event.
+	expect(await refused(await jwt({ ref: "refs/heads/feature" }), 403)).toMatch(/not the posted run/);
+	expect(await refused(await jwt({ ref: "refs/pull/7/merge", event_name: "pull_request" }), 403)).toMatch(
+		/not the posted run/,
+	);
+	expect(await refused(await jwt({ sha: sha(8) }), 403)).toMatch(/not the posted run/);
+	expect(await refused(await jwt({ event_name: "workflow_dispatch" }), 403)).toMatch(/not the posted run/);
+	expect(await refused(await jwt({ repository: "evil/quest", repository_owner: "evil" }), 403)).toMatch(/evil/);
+	expect(await refused(await jwt({}), 401, INGEST.records.path, { records: [], breakages: [] })).toMatch(
+		/not an ingest token/,
+	);
+	expect(await refused(await jwt({ exp: NOW / 1000 - 120 }), 401)).toMatch(/expired/);
+	expect(await refused(await jwt({ nbf: NOW / 1000 + 120 }), 401)).toMatch(/not valid yet/);
+	expect(await refused(await jwt({ aud: "elsewhere" }), 401)).toMatch(/audience/);
+	expect(await refused(await jwt({ iss: "https://example.com" }), 401)).toMatch(/not issued/);
+	expect(await refused(await jwt({ run_id: 5 }), 401)).toMatch(/lacks/);
+	const other = (await crypto.subtle.generateKey(
+		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+		true,
+		["sign", "verify"],
+	)) as CryptoKeyPair;
+	expect(await refused(await jwt({}, other.privateKey), 401)).toMatch(/signature/);
+	const token = await jwt({});
+	const [head, body, signature] = token.split(".");
+	const forged = Buffer.from(
+		JSON.stringify({ ...JSON.parse(Buffer.from(body!, "base64url").toString()), run_id: "1" }),
+	);
+	expect(await refused(`${head}.${forged.toString("base64url")}.${signature}`, 401)).toMatch(/signature/);
+	const none = Buffer.from(JSON.stringify({ alg: "none", kid: "k1" })).toString("base64url");
+	expect(await refused(`${none}.${body}.${signature}`, 401)).toMatch(/RS256/);
+	// An unknown key id is not a refetch per request.
+	const unknown = Buffer.from(JSON.stringify({ alg: "RS256", kid: "k2" })).toString("base64url");
+	expect(await refused(`${unknown}.${body}.${signature}`, 502)).toMatch(/retry later/);
+	expect(jwksReads).toBe(1);
+});
+
+test("refuses missing or wrong tokens, other methods, malformed or oversized bodies, and values no column holds", async () => {
+	const status = async (path: string, body: unknown, token: string | null = TOKEN) =>
+		(await post(path, body, token)).status;
+	expect(await status(INGEST.records.path, { records: [], breakages: [] }, null)).toBe(401);
+	expect(await status(INGEST.records.path, { records: [], breakages: [] }, "wrong")).toBe(401);
+	expect(await status(INGEST.records.path, { records: [], breakages: [] }, QUERY_TOKEN)).toBe(401);
+	expect(await status(INGEST.records.path, { records: [], breakages: [] }, DOTTED_TOKEN)).toBe(200);
+	expect(await status(INGEST.ci.path, ciPost(ciRun({ runId: 3 })), DOTTED_TOKEN)).toBe(200);
+	expect(
+		(await fetch(`${origin}${INGEST.records.path}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status,
+	).toBe(405);
+	expect(await status("/ingest/elsewhere", {})).toBe(404);
+	expect(await status(INGEST.records.path, "{")).toBe(400);
+	expect(await status(INGEST.records.path, { records: [record({ role: "napping" })], breakages: [] })).toBe(400);
+	expect(await status(INGEST.quota.path, "x".repeat(INGEST.quota.limit + 1))).toBe(413);
+	// Each parser takes these, but no column could hold them.
+	expect(await status(INGEST.records.path, { records: [record({ pulls: [2 ** 32] })], breakages: [] })).toBe(400);
+	const fractional = record({ models: [{ ...record().models[0], input: 1.5 }] });
+	expect(await status(INGEST.records.path, { records: [fractional], breakages: [] })).toBe(400);
+	expect(
+		await status(INGEST.records.path, {
+			records: [record({ start: "2400-01-01T00:00:00Z", end: "2400-01-01T00:00:01Z" })],
+			breakages: [],
+		}),
+	).toBe(400);
+	expect(await status(INGEST.ci.path, ciPost(ciRun({ attempt: 0 })))).toBe(400);
+	expect(
+		await status(INGEST.ci.path, {
+			...ciPost(),
+			tests: [{ ...ciPost().tests[0], message: "x".repeat(16 * 1024 + 1) }],
+		}),
+	).toBe(400);
+});
+
+test("ingest token lists name each holder by GitHub login and host", () => {
+	const hex = digest("a");
+	expect(ingestTokens(` alice@laptop=${hex} ,bob@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
+		{ person: "alice", host: "laptop" },
+		{ person: "bob", host: "ci-1.lan" },
+	]);
+	expect(() => ingestTokens("")).toThrow(/no ingest tokens/);
+	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/person@host/);
+	expect(() => ingestTokens(`alice@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
+	// A holder may hold its old and new token while one replaces the other.
+	expect(ingestTokens(`alice@laptop=${hex},alice@laptop=${digest("b")}`)).toHaveLength(2);
+	expect(() => ingestTokens(`alice@laptop=${hex},bob@ci=${hex}`)).toThrow(/digest/);
+	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
+	expect(() => owners("not/an-owner")).toThrow(/owner/);
+});
+
+test("the verifier keeps GitHub's cached keys through a failed read and reads again for a new key", async () => {
+	const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
+	let now = NOW;
+	let down = false;
+	let reads = 0;
+	let kids = ["k1"];
+	const verify = verifier({
+		now: () => now,
+		fetch: (async () => {
+			reads++;
+			if (down) throw new Error("connection refused");
+			return Response.json({ keys: kids.map((kid) => ({ ...jwk, kid })) });
+		}) as unknown as typeof fetch,
+	});
+	const at = (ms: number) => ({ exp: (ms + 300_000) / 1000, nbf: ms / 1000 - 10 });
+	expect((await verify(await jwt({}))).runId).toBe(123456789);
+	// Past the keys' hour with GitHub down, the cached key still verifies, and the next read waits a minute.
+	now += 60 * 60 * 1000;
+	down = true;
+	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
+	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
+	expect(reads).toBe(2);
+	// A key GitHub rotated in is read once the minute passes, and refused only once a read lacks it.
+	down = false;
+	kids = ["k1", "k2"];
+	now += 60 * 1000;
+	const rekeyed = (kid: string) => jwt(at(now), key.privateKey, kid);
+	expect((await verify(await rekeyed("k2"))).runId).toBe(123456789);
+	expect(reads).toBe(3);
+	now += 60 * 1000;
+	await expect(verify(await rekeyed("k3"))).rejects.toThrow(/not signed by a key/);
+	await expect(verify(await rekeyed("k4"))).rejects.toThrow(/until GitHub's keys are read again/);
+	expect(reads).toBe(4);
+});

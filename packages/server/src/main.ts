@@ -1,17 +1,23 @@
-// The kixel.quest visibility server: migrates ClickHouse on start, then serves `/api/query`.
+// The kixel.quest visibility server: migrates ClickHouse on start, then serves `/ingest/*` and `/api/query`.
 //
 // Environment:
 // - CLICKHOUSE_URL: ClickHouse's HTTP interface (default http://127.0.0.1:8123)
-// - CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: a user with DDL and access-management rights (default user `default`)
+// - CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: a user with DDL, insert, and access-management rights (default user `default`)
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
 // - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` accepts
+// - QUEST_INGEST_TOKEN_SHA256: comma-separated `person@host=<hex SHA-256>` entries naming each ingest token's holder
+// - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
+//   unset, `/ingest/ci` takes ingest tokens alone
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
-import { QUERY_PATH } from "@kixel-ai/quest-core/core";
+import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
+import { ingestTokens, tokenDigests } from "./auth";
 import { type Connection } from "./clickhouse";
+import { type IngestConfig, handleIngest, isIngest } from "./ingest";
 import { DATABASE, READONLY_USER, migrate } from "./migrate";
-import { type QueryConfig, handleQuery, tokenDigests } from "./query";
+import { verifier } from "./oidc";
+import { type QueryConfig, handleQuery } from "./query";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -19,13 +25,31 @@ const required = (name: string): string => {
 	return value;
 };
 
+/** What the server's routes need. */
+export interface Config {
+	query: QueryConfig;
+	ingest: IngestConfig;
+}
+
 /** The server's routes. */
-export function routes(query: QueryConfig): (request: Request) => Promise<Response> {
+export function routes(config: Config): (request: Request) => Promise<Response> {
 	return async (request) => {
 		const path = new URL(request.url).pathname;
-		if (path === QUERY_PATH) return handleQuery(request, query);
+		if (path === QUERY_PATH) return handleQuery(request, config.query);
+		if (isIngest(path)) return handleIngest(request, path, config.ingest);
 		return new Response("not found\n", { status: 404 });
 	};
+}
+
+/** Parse a comma-separated list of GitHub owners, lowercased. */
+export function owners(list: string): string[] {
+	const names = list
+		.split(",")
+		.map((name) => name.trim().toLowerCase())
+		.filter((name) => name !== "");
+	for (const name of names)
+		if (!/^[a-z0-9](?:[a-z0-9-]{0,38})$/.test(name)) throw new Error(`${name} is not a GitHub owner`);
+	return names;
 }
 
 if (import.meta.main) {
@@ -36,7 +60,9 @@ if (import.meta.main) {
 		password: process.env.CLICKHOUSE_PASSWORD ?? "",
 	};
 	const readonlyPassword = required("CLICKHOUSE_RO_PASSWORD");
-	const tokens = tokenDigests(required("QUEST_QUERY_TOKEN_SHA256"));
+	const queryTokens = tokenDigests(required("QUEST_QUERY_TOKEN_SHA256"));
+	const tokens = ingestTokens(required("QUEST_INGEST_TOKEN_SHA256"));
+	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
 	const { applied } = await migrate(admin, readonlyPassword);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
 	const server = Bun.serve({
@@ -44,9 +70,19 @@ if (import.meta.main) {
 		port: Number(process.env.PORT || 8080),
 		// A query's response waits for its end (up to query.ts's 20 s budget), past Bun's 10 s idle default.
 		idleTimeout: 30,
+		// Each handler bounds its own body; this only stops Bun buffering more than the largest takes.
+		maxRequestBodySize: Math.max(...Object.values(INGEST).map((e) => e.limit)),
 		fetch: routes({
-			readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },
-			tokens,
+			query: {
+				readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },
+				tokens: queryTokens,
+			},
+			ingest: {
+				db: { ...admin, database: DATABASE },
+				tokens,
+				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
+				now: Date.now,
+			},
 		}),
 	});
 	console.log(`listening on ${server.url}`);

@@ -10,7 +10,8 @@ import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { insert } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
-import { tokenDigests } from "../src/query";
+import { handleQuery } from "../src/query";
+import { ingestTokens, tokenDigests } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { session } from "./seed";
 
@@ -33,8 +34,17 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		port: 0,
 		fetch: routes({
-			readonly: { url: clickhouse.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE },
-			tokens: tokenDigests(`${digest("other")},${digest(TOKEN)}`),
+			query: {
+				readonly: { url: clickhouse.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE },
+				tokens: tokenDigests(`${digest("other")},${digest(TOKEN)}`),
+			},
+			// An ingest token is not a query token.
+			ingest: {
+				db: { ...clickhouse.admin, database: DATABASE },
+				tokens: ingestTokens(`kixelated@workstation=${digest("ingest-token")}`),
+				oidc: null,
+				now: Date.now,
+			},
 		}),
 	});
 	origin = server.url.origin;
@@ -68,6 +78,7 @@ test("answers a token holder's query in each format", async () => {
 test("refuses a missing or wrong token, other methods, unknown formats, and empty or oversized SQL", async () => {
 	expect((await post(SQL, { token: null })).status).toBe(401);
 	expect((await post(SQL, { token: "wrong" })).status).toBe(401);
+	expect((await post(SQL, { token: "ingest-token" })).status).toBe(401);
 	expect((await fetch(`${origin}/api/query`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status).toBe(405);
 	expect((await post(SQL, { format: "csv" })).status).toBe(400);
 	expect((await post("  ")).status).toBe(400);
@@ -82,16 +93,16 @@ test("answers a query ClickHouse refuses with 400 and its reason, and an unreach
 	const write = await post("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
 	expect(write.status).toBe(400);
 	expect(await write.text()).toMatch(/READONLY|ACCESS_DENIED/);
-	const down = routes({
-		readonly: { url: "http://127.0.0.1:1", user: READONLY_USER, password: PASSWORD, database: DATABASE },
-		tokens: tokenDigests(digest(TOKEN)),
-	});
-	const response = await down(
+	const response = await handleQuery(
 		new Request("http://server/api/query", {
 			method: "POST",
 			headers: { Authorization: `Bearer ${TOKEN}` },
 			body: "SELECT 1",
 		}),
+		{
+			readonly: { url: "http://127.0.0.1:1", user: READONLY_USER, password: PASSWORD, database: DATABASE },
+			tokens: tokenDigests(digest(TOKEN)),
+		},
 	);
 	expect(response.status).toBe(502);
 });

@@ -29,6 +29,3 @@ Keep the frontend minimal and read-only, querying ClickHouse curated views (`v_*
 
 Tests: HTTP/UI integration tests against seeded ClickHouse views verify every UI route enforces `Cf-Access-Jwt-Assertion`, returns 200 with accurate aggregates, renders empty/partial states cleanly, and keeps query latency well under 100ms.
 
-## Required
-
-- [Push-first ingest server](/quest/m0/visibility/ingest.md) - Bun/Hono server hosting the UI
