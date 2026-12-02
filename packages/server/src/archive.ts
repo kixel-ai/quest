@@ -138,14 +138,14 @@ const bytes = (text: string) => encoder.encode(text).length;
 
 /**
  * At least the bytes the Worker charged to store a report's tests under `key` (packages/web/src/junit.ts's `stored`):
- * a row for each that did not pass, with its name, and the passes' hashes, 65,536 to a row.
+ * a row for each report that did not pass, before merging repeats, with its name, and the merged passes' hashes,
+ * 65,536 to a row.
  */
-export function storedTests(results: CiTest[], key: string): number {
+export function storedTests(results: CiTest[], failures: CiTest[], key: string): number {
 	const row = bytes(key) + ROW;
-	const failing = results.filter((t) => t.status === "failed" || t.status === "flaky");
 	const passed = results.filter((t) => t.status === "passed").length;
-	const names = failing.reduce((n, t) => n + bytes(t.suite === "" ? t.test : `${t.suite}::${t.test}`), 0);
-	return failing.length * row + names + Math.max(1, Math.ceil(passed / 65_536)) * row + passed * 16;
+	const names = failures.reduce((n, t) => n + bytes(t.suite === "" ? t.test : `${t.suite}::${t.test}`), 0);
+	return failures.length * row + names + Math.max(1, Math.ceil(passed / 65_536)) * row + passed * 16;
 }
 
 /** The longest benchmark, and measure or unit, name the Worker took, in characters. */
@@ -237,12 +237,14 @@ const name = (value: string): string => {
 
 /**
  * Each test of a JUnit report, by its class (or its suite's name where it names none) and its name, a test reported
- * twice merged to its worst status. Fails on XML that is not well formed, a DTD, or a test with no name.
+ * twice merged to its worst status, and each report that failed or flaked before merging, which the Worker charged
+ * one by one. Fails on XML that is not well formed, a DTD, or a test with no name.
  */
-export function tests(text: string, task: string, crate: string): CiTest[] {
+export function tests(text: string, task: string, crate: string): { tests: CiTest[]; failures: CiTest[] } {
 	const parser = new SaxesParser();
 	const suites: string[] = [];
 	const found = new Map<string, CiTest>();
+	const failures: CiTest[] = [];
 	let test: (CiTest & { failed: boolean; flaky: boolean; skipped: boolean }) | null = null;
 	let depth = 0;
 	const fail = (why: string): never => {
@@ -289,6 +291,7 @@ export function tests(text: string, task: string, crate: string): CiTest[] {
 		const { failed, flaky, skipped, ...result } = test;
 		test = null;
 		result.status = failed ? "failed" : flaky ? "flaky" : skipped ? "skipped" : "passed";
+		if (failed || flaky) failures.push(result);
 		const key = JSON.stringify([result.suite, result.test]);
 		const had = found.get(key);
 		if (had === undefined || RANK[result.status] > RANK[had.status]) found.set(key, result);
@@ -299,5 +302,5 @@ export function tests(text: string, task: string, crate: string): CiTest[] {
 		if (error instanceof Unreadable) throw error;
 		fail(error instanceof Error ? error.message : String(error));
 	}
-	return [...found.values()];
+	return { tests: [...found.values()], failures };
 }

@@ -8,8 +8,8 @@
 // Posts are parsed by the same core parsers and mapped by the same src/rows.ts functions as `/ingest/*`, after
 // upgrading the few fields earlier senders wrote differently; breakages merge by the Worker's rules first. A
 // repository's log is replayed whole, in order, so a PR reopened since leaves no row, and a run GitHub later lost is
-// deleted from an earlier import. Every row's `ingested_at` is its entry's version, in log order (see `clock`), so
-// re-running the import replaces each row with itself, and any live post since outranks it.
+// deleted from an earlier import. Every row's `ingested_at` is its entry's version, in log order (see `clock`), moved
+// back a century (`HISTORY`), so re-running the import replaces each row with itself and every live post outranks it.
 //
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
 // holds (quest trees, a closed PR's review threads and scores, and the D1 tables a session record already carries).
@@ -172,10 +172,22 @@ function literal(repository: string): string {
 	return `'${repository}'`;
 }
 
-/** Rows stamped with their entry's version. */
+/**
+ * How far back an imported row's `ingested_at` is set from its version, so every live row, versioned by when the server
+ * took it, outranks every imported one, whatever the two clocks said during an overlap.
+ */
+const HISTORY = Date.UTC(2100, 0, 1) - Date.UTC(2000, 0, 1);
+
+/** Every imported row's `ingested_at` is before this, and no live row's is: what a delete of imported rows bounds by. */
+export const IMPORTED = `ingested_at < '2000-01-01 00:00:00'`;
+
+/** Rows stamped with their entry's version, moved back by {@link HISTORY}. */
 const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 	Object.fromEntries(
-		Object.entries(mapped).map(([table, list]) => [table, list.map((row) => ({ ...row, ingested_at: iso(at) }))]),
+		Object.entries(mapped).map(([table, list]) => [
+			table,
+			list.map((row) => ({ ...row, ingested_at: iso(at - HISTORY) })),
+		]),
 	);
 
 /** Repository names by GitHub ID, as entries' contexts name them, each the latest, since a repository may move. */
@@ -283,13 +295,28 @@ class Breakages {
 		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender, version });
 	}
 
+	#queued: (() => [BreakageRecord, number, boolean, number])[] = [];
+
+	/**
+	 * Merge a breakage once the whole posts log is read, in the order queued: a seeded one names its repository by ID
+	 * alone, which a later post may be the first to name.
+	 */
+	queue(next: () => [BreakageRecord, number, boolean, number]) {
+		this.#queued.push(next);
+	}
+
+	/** Merge everything queued. */
+	settle() {
+		for (const next of this.#queued.splice(0)) this.add(...next());
+	}
+
 	/** Conditions matching the superseded copies, to delete from an earlier import. */
 	removals(): string[] {
 		return [...this.#superseded]
 			.filter(([key]) => !this.#kept.has(key))
 			.map(
 				([, b]) =>
-					`repository = ${literal(b.repository)} AND incident = '' AND fix = ${b.fix ?? 0} AND culprit = ${b.culprit?.number ?? 0}`,
+					`repository = ${literal(b.repository)} AND incident = '' AND fix = ${b.fix ?? 0} AND culprit = ${b.culprit?.number ?? 0} AND ${IMPORTED}`,
 			);
 	}
 
@@ -332,8 +359,10 @@ function postRows(
 ): rows.Rows {
 	const context = (entry.context ?? {}) as PostContext;
 	const maintains = (b: BreakageRecord) => {
+		// A post from before the Worker recorded what its sender maintains replaced any breakage, as the Worker let it.
+		if (context.maintains === undefined) return true;
 		const id = context.repositories?.[b.repository];
-		return id !== undefined && (context.maintains ?? []).includes(id);
+		return id !== undefined && context.maintains.includes(id);
 	};
 	const sender: Sender = { person: String(context.sender ?? ""), host: context.host ?? BACKFILL_HOST };
 	const body = () => JSON.parse(entry.body as string) as Record<string, unknown>;
@@ -344,7 +373,8 @@ function postRows(
 				...value,
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
-			for (const b of upload.breakages) breakages.add(b, context.sender ?? INDEX_SENDER, maintains(b), version);
+			for (const b of upload.breakages)
+				breakages.queue(() => [b, context.sender ?? INDEX_SENDER, maintains(b), version]);
 			return rows.records({ records: upload.records, breakages: [] }, sender);
 		}
 		case "reviews":
@@ -374,7 +404,12 @@ function postRows(
 			}
 			if (table === "breakages") {
 				for (const r of list)
-					breakages.add(parseBreakage(seededBreakage(r, names)), r.sender as number, false, version);
+					breakages.queue(() => [
+						parseBreakage(seededBreakage(r, names)),
+						r.sender as number,
+						false,
+						version,
+					]);
 				return {};
 			}
 			if (COVERED.has(table)) {
@@ -637,8 +672,8 @@ function readResults(
 						points.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
 				}
 				if (junit !== null) {
-					const read = archive.tests(junit, report.task, report.crate);
-					charge(archive.storedTests(read, key));
+					const { tests: read, failures } = archive.tests(junit, report.task, report.crate);
+					charge(archive.storedTests(read, failures, key));
 					// A test two jobs both ran keeps its worst status, as a test a job ran twice does.
 					if (attempt.own)
 						for (const test of read) {
@@ -936,11 +971,11 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 				gone.attempt === null ? "" : ` AND attempt = ${gone.attempt}`,
 				left.length === 0 ? "" : ` AND attempt NOT IN (${left.join(", ")})`,
 			].join("");
-		// Only an import's run rows: a live post's is the job's own report of its run. Results have no sender column, and
-		// those of a run GitHub lost are gone wherever they came from, as the Worker forgot them.
-		const tables: [string, string][] = [["ci_runs", `${where(kept(state.runs))} AND host = '${BACKFILL_HOST}'`]];
+		// Only an import's rows: a live post's is the job's own report of its run.
+		const tables: [string, string][] = [["ci_runs", `${where(kept(state.runs))} AND ${IMPORTED}`]];
 		if (gone.results)
-			for (const table of ["junit_results", "benchmarks"]) tables.push([table, where(kept(state.results))]);
+			for (const table of ["junit_results", "benchmarks"])
+				tables.push([table, `${where(kept(state.results))} AND ${IMPORTED}`]);
 		for (const [table, condition] of tables) {
 			bump(report.removed, table);
 			await sink.remove(table, condition);
@@ -953,8 +988,6 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 	const report: Report = { rows: {}, skipped: {}, removed: {} };
 	const names: Names = new Map();
 	const breakages = new Breakages();
-	// Seeded breakages name their repository by ID alone, which the entries after them name.
-	const deferred: [string, Entry, number][] = [];
 	const post = async (key: string, entry: Entry, version: number) => {
 		try {
 			await write(sink, report, stamped(version, postRows(entry, names, report.skipped, breakages, version)));
@@ -968,15 +1001,9 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 		const version = posts(entry.at);
 		for (const [name, id] of Object.entries((entry.context as PostContext | null)?.repositories ?? {}))
 			learn(names, id, name, entry.at);
-		if (entry.kind === "rows" && (entry.context as { table: string }).table === "breakages")
-			deferred.push([key, entry, version]);
-		else if (deferred.length > 0 && entry.kind !== "rows") {
-			// The seeds end before the first post, whose breakages merge into theirs.
-			for (const [k, e, v] of deferred.splice(0)) await post(k, e, v);
-			await post(key, entry, version);
-		} else await post(key, entry, version);
+		await post(key, entry, version);
 	}
-	for (const [key, entry, version] of deferred) await post(key, entry, version);
+	breakages.settle();
 	await write(sink, report, breakages.rows());
 	for (const condition of breakages.removals()) {
 		bump(report.removed, "breakages");

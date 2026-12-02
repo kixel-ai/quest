@@ -597,9 +597,9 @@ test("archives read as the Worker read them", () => {
 		'{"units": {"m": "u"}, "samples": [{"metrics": {"b": {"x": {"value": 5}}}}]}',
 	])
 		expect(() => archive.benchmarks(bad, sha(1))).toThrow(archive.Unreadable);
-	expect(archive.tests('<testsuite name="s"><testcase name="t" time="1.25"/></testsuite>', "task", "")).toEqual([
-		{ task: "task", crate: "", suite: "s", test: "t", status: "passed", durationMs: 1250, message: "" },
-	]);
+	expect(archive.tests('<testsuite name="s"><testcase name="t" time="1.25"/></testsuite>', "task", "").tests).toEqual(
+		[{ task: "task", crate: "", suite: "s", test: "t", status: "passed", durationMs: 1250, message: "" }],
+	);
 	for (const bad of ["<report/>", "<testsuite><testcase/></testsuite>", "<!DOCTYPE x><testsuite/>", "<testsuite>"])
 		expect(() => archive.tests(bad, "task", "")).toThrow(archive.Unreadable);
 });
@@ -767,10 +767,68 @@ test("a later import deletes a breakage copy an incident superseded, and spares 
 });
 
 test("a report's stored test bytes follow the Worker's charge", () => {
-	const test = (name: string, status: "passed" | "failed" | "flaky" | "skipped") =>
-		({ task: "t", crate: "", suite: "s", test: name, status, durationMs: null, message: "" }) as const;
-	// Two failing rows of 64 + 1 bytes each, with their 4-byte names; one passes row; one 16-byte hash.
-	expect(
-		archive.storedTests([test("a", "failed"), test("b", "flaky"), test("c", "passed"), test("d", "skipped")], "k"),
-	).toBe(2 * 65 + 8 + 65 + 16);
+	// A test that failed twice is charged twice; the merged pass once.
+	const { tests, failures } = archive.tests(
+		`<testsuite name="s">
+		<testcase name="a"><failure/></testcase><testcase name="a"><failure/></testcase>
+		<testcase name="b"><flakyFailure/></testcase><testcase name="c"/><testcase name="d"><skipped/></testcase>
+		</testsuite>`,
+		"t",
+		"",
+	);
+	expect(failures.length).toBe(3);
+	// Three failing rows of 64 + 1 bytes each, with their 4-byte names; one passes row; one 16-byte hash.
+	expect(archive.storedTests(tests, failures, "k")).toBe(3 * 65 + 12 + 65 + 16);
+});
+
+test("live rows outrank imported ones, the index closes a host's incident, and seeds take names from later posts", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (entry: Entry) =>
+		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	const OTHER = 42;
+	// A seeded breakage of a repository that only a later post names.
+	objects.set("log/posts/0000000000000000-breakages-00000000.json", {
+		kind: "rows",
+		at: T0,
+		context: { table: "breakages" },
+		body: [
+			{
+				repository_id: OTHER,
+				culprit: null,
+				fix: null,
+				incident: "inc-3",
+				found: "canary",
+				culprit_record: null,
+				at: T0,
+				sender: 1,
+			},
+		],
+	});
+	// The Worker's own `## Caused by` read closes it, from a context that records no `maintains`.
+	append({
+		kind: "records",
+		at: T0 + 10,
+		context: { sender: 0, repositories: { "kixel-ai/other": OTHER } },
+		body: JSON.stringify({
+			records: [record("s7", { routing: null })],
+			breakages: [
+				{ repository: "kixel-ai/other", culprit, fix: 11, incident: "inc-3", found: null, at: iso(T0 + 10) },
+			],
+		}),
+	});
+	const sink = clickhouseSink(db);
+	// The live post of the same session, which the server took before this import ran.
+	await sink.insert("sessions", [
+		{ ...(await import("./seed")).session({ session: "s7", cost: 7, host: "laptop" }) },
+	]);
+	await sink.flush();
+	await backfill(memory(objects), sink);
+	await sink.flush();
+	expect(await select("SELECT cost, host FROM sessions FINAL")).toEqual([{ cost: 7, host: "laptop" }]);
+	expect(await select("SELECT repository, incident, fix, found FROM breakages FINAL")).toEqual([
+		{ repository: "kixel-ai/other", incident: "inc-3", fix: 11, found: "canary" },
+	]);
+	expect(await select("SELECT min(ingested_at) < '2000-01-01' AS old FROM breakages")).toEqual([{ old: 1 }]);
 });
