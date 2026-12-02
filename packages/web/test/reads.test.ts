@@ -1248,6 +1248,8 @@ test("a newer ordered session replaces its sender's open findings in that seat, 
 	await postReviews(otherHost, [fresh]);
 	// A delayed upload of an older session finds the seat already held, so its own findings are replaced.
 	await postReviews(token, [{ ...first, rounds: [{ ...pick, session: "late", findings: [finding] }], order: 120 }]);
+	// A repeat of the oldest round under a later status keeps its first order, so it replaces nothing newer.
+	await postReviews(token, [{ ...first, rounds: [pick], order: 300 }]);
 	// A stale carry-forward response cannot erase a known fix.
 	await postReviews(token, [], [{ ...fixed, outcome: "superseded", reason: "An older checkout carried it." }]);
 	const replaced = "A newer review session replaced this seat's round.";

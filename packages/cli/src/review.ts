@@ -2754,7 +2754,8 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 			severity: finding.severity as Finding["severity"],
 			title: finding.title,
 			body: finding.body,
-			...(typeof carries === "number" && { carries }),
+			// A note holds nothing, so it carries nothing either; the earlier finding it repeats was refuted.
+			...(typeof carries === "number" && finding.severity !== "low" && { carries }),
 		};
 	});
 	const answers = earlier === 0 && fields!.earlier === undefined ? [] : fields!.earlier;
@@ -2788,11 +2789,11 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 		.sort((a, b) => a - b);
 	const carried = found
 		.filter((finding) => finding.carries !== undefined)
-		.map((finding) => (finding.severity === "low" ? 0 : finding.carries!))
+		.map((finding) => finding.carries!)
 		.sort((a, b) => a - b);
 	if (carried.length !== open.length || carried.some((n, i) => n !== open[i])) {
 		throw new Error(
-			`the reviewer's reply keeps earlier finding(s) ${open.join(", ") || "none"} open but its findings above low carry ${carried.filter((n) => n > 0).join(", ") || "none"}`,
+			`the reviewer's reply keeps earlier finding(s) ${open.join(", ") || "none"} open but its findings above low carry ${carried.join(", ") || "none"}`,
 		);
 	}
 	return {
@@ -4026,7 +4027,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		const { report: kept, ...unsent } = saved.unsent;
 		const { unsent: _, ...rest } = saved;
 		const dropped = () => {
-			const pending = mergeOutcomes(rest.pending ?? [], unsent.upload.outcomes);
+			// A carry's supersession goes only with the round that replaces it, so dropping that round leaves the copy held.
+			const held = rest.sessions.flatMap((session) => session.held ?? []).filter((copy) => copy !== null);
+			const kept = unsent.upload.outcomes.filter(
+				(each) => each.outcome !== "superseded" || !held.some((copy) => sameFinding(copy, each)),
+			);
+			const pending = mergeOutcomes(rest.pending ?? [], kept);
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
@@ -4339,6 +4345,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
 		// holds them too.
 		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
+		let stored: PostedOn | undefined;
 		const copies = (round: Round) => {
 			const session = sessions.find((each) => each.last === round)!;
 			return round.findings.map((_, i) => copyOf(session, i));
@@ -4353,7 +4360,15 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 						round: round.round,
 						finding: i + 1,
 					};
-					return copy === null || sameFinding(copy, own) ? [deferral(own)] : [deferral(own), deferral(copy)];
+					if (copy === null || sameFinding(copy, own)) return [deferral(own)];
+					// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
+					// round this acceptance stores.
+					return copy.session === own.session && copy.round === own.round
+						? [deferral(own), deferral(copy)]
+						: [
+								deferral(own),
+								{ ...copy, outcome: "superseded" as const, reason: "The accepted round carries it." },
+							];
 				}),
 			);
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
@@ -4378,11 +4393,26 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			accepted: options.accept,
 			...(contributor && { body: contributor.body }),
 			outcomes,
+			posted: (at) => {
+				stored = at;
+			},
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
-			// round was posted, on the PR it was posted on, which may be the one attested if it was served then.
+			// round was posted, on the PR it was posted on, which may be the one attested if it was served then. A posted
+			// one stores its rounds, whose findings then stand for themselves.
 			remember: (unposted, left) =>
-				save(statePath, state(sessions, tallies, risk, kept, unposted ? unsent() : left)),
+				save(
+					statePath,
+					state(
+						stored === undefined
+							? sessions
+							: sessions.map((each) => (last.includes(each.last) ? storedOn(each, stored!) : each)),
+						tallies,
+						risk,
+						kept,
+						unposted ? unsent() : left,
+					),
+				),
 		};
 	}
 

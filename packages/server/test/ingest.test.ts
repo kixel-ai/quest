@@ -244,13 +244,20 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	};
 	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
 	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome, superseded] })).toEqual({
-		rows: { review_runs: 1, review_rounds: 1, review_findings: 4, finding_outcomes: 1, finding_supersessions: 1 },
+		rows: {
+			review_runs: 1,
+			review_rounds: 1,
+			review_findings: 4,
+			review_round_orders: 0,
+			finding_outcomes: 1,
+			finding_supersessions: 1,
+		},
 	});
 	expect(await select("SELECT run, tier, classified, level, risk_file, host FROM review_runs FINAL")).toEqual([
 		{ run: "codex:r1:2", tier: "medium", classified: "low", level: "M", risk_file: "none", host: "laptop" },
 	]);
-	expect(await select("SELECT run, findings, notes, score, person, review_order FROM review_rounds FINAL")).toEqual([
-		{ run: "codex:r1:2", findings: 3, notes: 1, score: 6, person: "kixelated", review_order: null },
+	expect(await select("SELECT run, findings, notes, score FROM review_rounds FINAL")).toEqual([
+		{ run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
@@ -293,6 +300,11 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
 	});
 	await postTwice(INGEST.reviews.path, { runs: [seated("unordered", undefined, ["open"])], outcomes: [] });
+	// An acceptance repeating the older round later keeps its first order.
+	await postTwice(INGEST.reviews.path, {
+		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
+		outcomes: [],
+	});
 	expect(await effective(8)).toEqual([
 		{ session: "newer", round: 1, finding: 1, outcome: "" },
 		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
@@ -300,9 +312,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		{ session: "unordered", round: 1, finding: 1, outcome: "" },
 	]);
 	const [newer] = await select<Record<string, unknown>>(
-		"SELECT * EXCEPT ingested_at FROM review_rounds FINAL WHERE number = 8 AND session = 'newer'",
+		"SELECT * EXCEPT ingested_at FROM review_round_orders FINAL WHERE number = 8 AND session = 'newer'",
 	);
-	await insert(db, "review_rounds", [{ ...newer, session: "someone", review_order: 300, person: "someone" }]);
+	await insert(db, "review_round_orders", [{ ...newer, session: "someone", review_order: 400, person: "someone" }]);
 	expect((await effective(8))[0]).toEqual({ session: "newer", round: 1, finding: 1, outcome: "" });
 });
 

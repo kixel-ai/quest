@@ -210,6 +210,29 @@ fakes("a saved run whose PR was replaced is dropped, keeping its outcomes", asyn
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
+fakes("a dropped saved run that carried a finding keeps its posted copy held, not superseded", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "try");
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	refusing([busy(429), busy(429), new Response('{"error":"Not served."}', { status: 404 })]);
+	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(1);
+	expect(unsent(s.repo)).toMatchObject({ upload: { outcomes: [{ round: 1, finding: 1, outcome: "superseded" }] } });
+	// Refused for good, the round that carried the finding is dropped unstored, so its posted copy stays held for the
+	// round that settles it rather than superseded.
+	const dropped = await quest("--root", s.repo, "review");
+	expect(dropped.stderr).toContain("is dropped, keeping its outcomes");
+	const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+		pending?: unknown[];
+		sessions: { held?: unknown[] }[];
+	};
+	expect(saved.pending).toBeUndefined();
+	expect(saved.sessions[0]!.held).toEqual([expect.objectContaining({ number: 7, round: 1, finding: 1 })]);
+});
+
 fakes("a saved run is never sent over a newer review's status on its head", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);

@@ -196,10 +196,10 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 		),
 		...each(outcomes, (part) =>
 			env.DB.prepare(
-				// An explicit verdict outranks a supersession, whichever the log holds first.
+				// A supersession settles only an open finding, so an explicit verdict outranks it whichever the log holds first.
 				`UPDATE ${shadow}review_findings AS f SET outcome = ${v(3)}, reason = ${v(4)} FROM json_each(?1) j
 				WHERE f.repository_id = ${v(0)} AND f.number = ${v(1)} AND f.id = ${v(2)} AND f.origin = '${POST}'
-				AND NOT (${v(3)} = 'superseded' AND f.outcome NOT IN ('uncertain', 'superseded'))`,
+				AND NOT (${v(3)} = 'superseded' AND f.outcome != 'uncertain')`,
 			).bind(part),
 		),
 	];

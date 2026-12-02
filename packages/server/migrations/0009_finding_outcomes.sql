@@ -2,11 +2,22 @@
 -- verdict (fixed, refuted, deferred) outranks a supersession whichever arrives, replays, or merges first, and a finding
 -- with neither is superseded when a post says so or the same person's newer ordered session holds its seat on the PR.
 
--- The Worker's posts name their person by GitHub user ID, a direct ingest token by login, so a session on either side
--- of the cutover replaces none on the other; only explicit outcomes settle those.
-ALTER TABLE review_rounds ADD COLUMN IF NOT EXISTS person String DEFAULT '' COMMENT 'Who posted the round: a GitHub user ID from the Worker, else the ingest token''s login.';
-
-ALTER TABLE review_rounds ADD COLUMN IF NOT EXISTS review_order Nullable(UInt64) COMMENT 'The id of the quest review status its run set before posting, which orders one person''s rounds in a seat; null where the run set none.';
+-- Each order a run gave one of its rounds, with who posted it. A round keeps its first (lowest) order, so an acceptance or
+-- replay repeating it later never moves it. The Worker's posts name their person by GitHub user ID, a direct ingest
+-- token by login, so a session on either side of the cutover replaces none on the other; explicit outcomes settle those.
+CREATE TABLE IF NOT EXISTS review_round_orders (
+	repository LowCardinality(String),
+	number UInt32,
+	harness LowCardinality(String),
+	session String,
+	round UInt16,
+	seat LowCardinality(String),
+	person String,
+	review_order UInt64 COMMENT 'The id of the quest review status the run set before posting.',
+	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
+) ENGINE = ReplacingMergeTree(ingested_at)
+ORDER BY (repository, number, harness, session, round, person, review_order)
+COMMENT 'Forge-issued orders of posted review rounds; v_finding_outcomes reads each round''s first';
 
 -- What replaced a posted finding: a later round carried it, a new session dropped it, or the Worker found a newer
 -- session in its seat. Kept apart from finding_outcomes, whose verdicts it never replaces however rows merge.
@@ -28,22 +39,22 @@ COMMENT 'Superseded posted findings, keyed like review_findings; v_finding_outco
 CREATE OR REPLACE VIEW v_finding_outcomes AS
 WITH
 	rounds AS (
-		SELECT repository, number, harness, session, round, seat, person, review_order
-		FROM review_rounds FINAL
+		SELECT repository, number, harness, session, round, person, any(seat) AS seat, min(review_order) AS review_order
+		FROM review_round_orders FINAL
+		GROUP BY repository, number, harness, session, round, person
 	),
 	seats AS (
-		SELECT repository, number, seat, person, groupArray((harness, session, assumeNotNull(review_order))) AS ordered
+		SELECT repository, number, seat, person, groupArray((harness, session, review_order)) AS ordered
 		FROM rounds
-		WHERE person != '' AND review_order IS NOT NULL
 		GROUP BY repository, number, seat, person
 	)
 SELECT f.repository AS repository, f.number AS number, f.harness AS harness, f.session AS session, f.round AS round,
 	f.finding AS finding, f.severity AS severity,
 	multiIf(
 		o.outcome NOT IN ('', 'superseded'), o.outcome,
-		p.reason != '' OR (r.review_order IS NOT NULL AND arrayExists(
-			x -> x.3 > assumeNotNull(r.review_order) AND (x.1 != f.harness OR x.2 != f.session), s.ordered
-		)), 'superseded',
+		p.reason != '' OR arrayExists(
+			x -> x.3 > r.review_order AND (x.1 != f.harness OR x.2 != f.session), s.ordered
+		), 'superseded',
 		''
 	) AS outcome,
 	multiIf(o.outcome NOT IN ('', 'superseded'), o.reason, p.reason != '', p.reason, NULL) AS reason

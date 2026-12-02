@@ -140,6 +140,7 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 		review_runs: [],
 		review_rounds: [],
 		review_findings: [],
+		review_round_orders: [],
 		finding_outcomes: [],
 		finding_supersessions: [],
 	};
@@ -193,9 +194,14 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				rationale: round.rationale,
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
-				person: sender.person,
-				review_order: r.order ?? null,
 			});
+			if (r.order !== undefined)
+				rows.review_round_orders!.push({
+					...key,
+					seat: round.seat,
+					person: sender.person,
+					review_order: r.order,
+				});
 			for (const [note, list] of [
 				[false, round.findings],
 				[true, notes],

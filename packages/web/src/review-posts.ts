@@ -299,23 +299,33 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
 	if (run !== null) {
 		const repositoryId = ids.get(run.repository);
 		if (repositoryId === undefined) throw new Error(`the review's repository ${run.repository} was not resolved`);
+		// A round keeps the order of the first run that posted it, so an acceptance, a repeat, or a replay of it later
+		// never moves it.
+		const first = (alias: string) => `(
+				SELECT min(CAST(r.run ->> '$.order' AS INTEGER)) FROM review_records r, json_each(r.run, '$.rounds') x
+				WHERE r.repository_id = ?2 AND r.number = ?3 AND r.sender = ?4 AND r.run ->> '$.order' IS NOT NULL
+				AND x.value ->> '$.harness' = ${alias}.harness AND x.value ->> '$.session' = ${alias}.session
+				AND x.value ->> '$.round' = ${alias}.round
+			)`;
 		// The sender's ordered rounds on the PR beside each seat this run fills, from another session. A retry repeats
 		// its round's identity and order, so it replaces nothing it did not replace the first time.
-		const beside = `WITH posting AS (
-				SELECT j.value ->> '$[0]' AS seat, j.value ->> '$[1]' AS harness, j.value ->> '$[2]' AS session
+		const beside = `WITH given AS (
+				SELECT j.value ->> '$[0]' AS seat, j.value ->> '$[1]' AS harness, j.value ->> '$[2]' AS session,
+					j.value ->> '$[3]' AS round
 				FROM json_each(?1) j
+			), posting AS (
+				SELECT g.seat, g.harness, g.session, min(?6, coalesce(${first("g")}, ?6)) AS ord FROM given g
 			), mine AS (
-				SELECT o.id, o.harness, o.session, o.round, o.seat, CAST(d.run ->> '$.order' AS INTEGER) AS ord
+				SELECT o.id, o.harness, o.session, o.round, o.seat, ${first("o")} AS ord
 				FROM review_rounds o
 				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
 				WHERE o.repository_id = ?2 AND o.number = ?3 AND o.origin = '${POST}' AND d.sender = ?4
-				AND d.run ->> '$.order' IS NOT NULL
 			), other AS (
-				SELECT m.*, p.seat AS filled FROM mine m JOIN posting p
-				ON m.seat = p.seat AND NOT (m.harness = p.harness AND m.session = p.session)
+				SELECT m.*, p.seat AS filled, p.ord AS posted FROM mine m JOIN posting p
+				ON m.ord IS NOT NULL AND m.seat = p.seat AND NOT (m.harness = p.harness AND m.session = p.session)
 			)`;
 		const params = [
-			JSON.stringify(run.rounds.map((round) => [round.seat, round.harness, round.session])),
+			JSON.stringify(run.rounds.map((round) => [round.seat, round.harness, round.session, round.round])),
 			repositoryId,
 			run.number,
 			sender,
@@ -329,13 +339,13 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
 				SELECT ?5 AS repository, f.number, o.harness, o.session, o.round,
 					CAST(substr(f.id, length(o.id) + 2) AS INTEGER) AS finding
 				FROM other o JOIN review_findings f ON f.repository_id = ?2 AND f.number = ?3 AND f.round_id = o.id
-				WHERE o.ord < ?6 AND f.origin = '${POST}' AND f.outcome = 'uncertain' AND f.severity != 'low'`,
+				WHERE o.ord < o.posted AND f.origin = '${POST}' AND f.outcome = 'uncertain' AND f.severity != 'low'`,
 				params,
 			},
 			{
 				// The seats a newer session already holds, as after a delayed upload, whose rounds here it replaced.
 				sql: `${beside}
-				SELECT DISTINCT filled AS seat FROM other WHERE ord > ?6`,
+				SELECT DISTINCT filled AS seat FROM other WHERE ord > posted`,
 				params,
 			},
 		);
@@ -436,8 +446,8 @@ async function unordered(
 			if (target === undefined) throw new Error(`the review's repository ${run.repository} was not resolved`);
 			const api = await installationClient(env, target.installationId, now);
 			let status: { id?: unknown; context?: unknown; creator?: { id?: unknown } | null } | undefined;
-			// GitHub keeps at most 1,000 statuses of one context on a commit, newest first.
-			for (let page = 1; status === undefined && page <= 10; page++) {
+			// Newest first, across every context, until the list ends; the review budget bounds the reads.
+			for (let page = 1; status === undefined; page++) {
 				const list = await api.get<{ id?: unknown; context?: unknown; creator?: { id?: unknown } | null }[]>(
 					`/repositories/${target.id}/commits/${run.head}/statuses?per_page=100&page=${page}`,
 				);
