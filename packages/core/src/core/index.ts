@@ -14,6 +14,8 @@ export {
 	type Heading,
 	type Link,
 	type Position,
+	dateOf,
+	markdown,
 	branchQuest,
 	children,
 	entries,
@@ -40,7 +42,7 @@ export {
 } from "./doc";
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackProblems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
-export { REVIEW_MARK, reviewSection } from "./review";
+export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
 	ALWAYS_HIGH,
 	addsPlans,
@@ -387,3 +389,4 @@ export {
 	type QueueUpload,
 	parseQueue,
 } from "./queue";
+export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

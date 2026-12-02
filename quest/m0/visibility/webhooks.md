@@ -27,3 +27,18 @@ Tests: HMAC verification refuses a bad or missing signature in constant time; a 
 ## Closes
 
 - [#1216](https://github.com/kixel-ai/quest/issues/1216)
+
+## Waiting
+
+- Maintainer: How should the server read the quest files at a pushed SHA?
+  - Shallow sparse Git fetch (Recommended) - the draft fetches only the selected tree's blobs and spends no REST quota on their contents.
+  - Archive download - a single HTTP transfer includes the entire repository.
+  - GraphQL tree/blob query - keeps Git off the server but must handle nested trees and query limits.
+- Maintainer: How should an operator seed a repository before webhook cutover?
+  - Host-local `quest sync-tree <repository>` (Recommended) - the draft uses the server's App and ClickHouse credentials without exposing an admin endpoint.
+  - Authenticated admin endpoint - permits remote seeding and requires an admin credential and access policy.
+- Maintainer: Which evidence may release an upstream claim when the queue lands a PR that GitHub marks closed unmerged?
+  - Trust landed events only from the designated queue sender (Recommended) - the draft binds its authenticated person/host identity and matches base repository, base, PR number and tested head before releasing the exact branch.
+  - Publish separate signed queue landing records - adds another producer and verification contract.
+- Host configuration: provision the existing App credentials and queue identity from the secrets manager, deploy the server with the legacy Worker forwarding URL and the webhook Access Bypass, then verify a signed delivery reaches both stores.
+- Maintainer (action): seed each installation repository before switching the existing App URL to `/webhooks/github`, enable the delete event, retain the Worker's credentials, and verify delivery history and branch deletion after cutover.

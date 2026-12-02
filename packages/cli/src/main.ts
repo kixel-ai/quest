@@ -1876,6 +1876,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("sync-tree <repository>")
+		.description(
+			"Seed ClickHouse with a repository's quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its GitHub App and ClickHouse environment.",
+		)
+		.action(async (repository: string) => {
+			const { syncTree } = await import("../../server/src/sync-tree");
+			await syncTree(repository);
+		});
+
+	program
 		.command("query")
 		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
 		.description(

@@ -1,0 +1,256 @@
+import { createHash, createHmac } from "node:crypto";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { type Connection, rows } from "../src/clickhouse";
+import { DATABASE, migrate } from "../src/migrate";
+import { redeliver } from "../src/redelivery";
+import { refEvents } from "../src/refs";
+import { writeTree } from "../src/tree";
+import { routes } from "../src/main";
+import { ingestTokens } from "../src/auth";
+import { startClickHouse, type TestServer } from "./clickhouse";
+import { sha } from "./seed";
+
+let server: TestServer;
+let worker: ReturnType<typeof Bun.serve>;
+let db: Connection;
+let api: ReturnType<typeof Bun.serve>;
+let status = 204;
+const calls: { headers: Headers; bytes: Buffer }[] = [];
+beforeAll(async () => {
+	server = await startClickHouse();
+	db = { ...server.admin, database: DATABASE };
+	await migrate(server.admin, "reader");
+	worker = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		async fetch(r) {
+			calls.push({ headers: r.headers, bytes: Buffer.from(await r.arrayBuffer()) });
+			return new Response(null, { status });
+		},
+	});
+	const tokens = ingestTokens(
+		["worker", "queue"].map((host) => `owner@${host}=${createHash("sha256").update(host).digest("hex")}`).join(","),
+	);
+	api = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: routes({
+			query: { readonly: db, tokens: [] },
+			ingest: { db, tokens, oidc: null, now: Date.now, queueSender: "owner@queue" },
+			webhook: {
+				db,
+				secret: "secret",
+				worker: worker.url.href,
+				onRef: async () => {
+					throw new Error("unexpected ref request");
+				},
+			},
+		}),
+	});
+});
+afterAll(async () => {
+	await api?.stop(true);
+	await worker?.stop(true);
+	await server?.stop();
+});
+
+function deliver(
+	event: string,
+	bytes: Buffer,
+	id: string,
+	signature: string | null = createHmac("sha256", "secret").update(bytes).digest("hex"),
+) {
+	return fetch(new URL("/webhooks/github", api.url), {
+		method: "POST",
+		body: new Uint8Array(bytes),
+		headers: {
+			"x-github-delivery": id,
+			"x-github-event": event,
+			...(signature !== null && { "x-hub-signature-256": "sha256=" + signature }),
+		},
+	});
+}
+
+test("only authenticated bytes reach the Worker, including ignored event types; a failed forward fails the delivery", async () => {
+	const bytes = Buffer.from([255, 0, 65]);
+	for (const invalid of [null, "0".repeat(64)])
+		expect((await deliver("installation", bytes, "i", invalid)).status).toBe(401);
+	expect(calls).toHaveLength(0);
+	expect((await deliver("installation", bytes, "i")).status).toBe(204);
+	expect(calls[0]?.bytes).toEqual(bytes);
+	expect(calls[0]?.headers.get("x-github-delivery")).toBe("i");
+	status = 503;
+	try {
+		expect((await deliver("workflow_run", bytes, "w")).status).toBe(502);
+	} finally {
+		status = 204;
+	}
+});
+
+const repo = "org/base";
+const old = "2026-01-01T00:00:00Z";
+const newer = "2026-01-02T00:00:00Z";
+const fix = {
+	number: 9,
+	title: "fix",
+	state: "open",
+	draft: true,
+	head: { ref: "quest/m0/a", sha: sha(1), repo: { full_name: repo } },
+	base: { ref: "main" },
+	user: { login: "actor" },
+	body: "## Models\n- Size: M\n\n## Waiting\n- Maintainer (action): check\n\n## Caused by\n- other/project#3 - wrong (found by check; severity high; replaces https://github.com/other/project/pull/4)",
+	created_at: old,
+	updated_at: old,
+	merged_at: null,
+	closed_at: null,
+};
+const event = (pr: object, action: string, review?: object) =>
+	Buffer.from(
+		JSON.stringify({
+			action,
+			pull_request: pr,
+			review,
+			repository: { full_name: repo },
+			sender: { login: "actor" },
+		}),
+	);
+test("PR and review deliveries deduplicate, older payloads lose and a merged cross-repository fix records both repositories", async () => {
+	const merged = { ...fix, state: "closed", merged_at: newer, closed_at: newer, updated_at: newer };
+	for (const [kind, data, id] of [
+		["pull_request", event(merged, "closed"), "merge"],
+		["pull_request", event(merged, "closed"), "merge"],
+		["pull_request_review", event(fix, "submitted", { state: "APPROVED", submitted_at: old }), "review"],
+	] as const)
+		expect((await deliver(kind, data, id)).status).toBe(204);
+	expect(await rows(db, "SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL")).toEqual([
+		{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 1 },
+	]);
+	expect(await rows(db, "SELECT delivery,review_state FROM pull_events FINAL ORDER BY delivery")).toEqual([
+		{ delivery: "merge", review_state: "" },
+		{ delivery: "review", review_state: "approved" },
+	]);
+	expect(
+		await rows(
+			db,
+			"SELECT repository,culprit,fix_repository,fix,severity,replaces_repository,replaces FROM breakages FINAL",
+		),
+	).toEqual([
+		{
+			repository: "other/project",
+			culprit: 3,
+			fix_repository: repo,
+			fix: 9,
+			severity: "high",
+			replaces_repository: "other/project",
+			replaces: 4,
+		},
+	]);
+});
+
+test("a frozen tree reflects PR and ref transitions, trusted queue landings and expired inherited schedules", async () => {
+	const repository = "org/live";
+	const files = new Map([
+		["quest/m0/a.md", "# [M] A"],
+		["quest/m0/b.md", "# [S] B"],
+		["quest/m0/c.md", "# [S] C\n## Scheduled\n- 2000-01-01"],
+		["quest/m0/epic/README.md", "# Epic\n## Scheduled\n- 2000-01-02\n## Required\n- [B](/quest/m0/b.md)"],
+		["quest/m0/epic/d.md", "# [S] D"],
+	]);
+	await writeTree(db, repository, sha(7), "1999-12-31T00:00:00Z", files, new Map());
+	const observed = () =>
+		rows(db, "SELECT path,state,claim_url FROM v_quests WHERE repository='org/live' ORDER BY path");
+	const counts = () =>
+		rows(db, "SELECT ready,claimed,blocked,scheduled FROM v_milestones WHERE repository='org/live'");
+	expect(await counts()).toEqual([{ ready: 3, claimed: 0, blocked: 1, scheduled: 0 }]);
+	const before = await rows(db, "SELECT * FROM v_burndown WHERE repository='org/live'");
+	let lookups = 0;
+	let snapshots = 0;
+	const refs = refEvents(
+		db,
+		async () => {
+			lookups++;
+			return null;
+		},
+		async () => {
+			snapshots++;
+		},
+	);
+	const payload = {
+		repository: { full_name: repository, default_branch: "main", pushed_at: 1234567890 },
+		installation: { id: 1 },
+		before: sha(0),
+		after: sha(1),
+	};
+	for (const name of ["a", "b"])
+		await refs("push", { ...payload, ref: "refs/heads/quest/m0/" + name }, "create" + name);
+	const pr = { ...fix, head: { ...fix.head, repo: { full_name: repository } } };
+	const post = (p: object, action: string) =>
+		deliver(
+			"pull_request",
+			Buffer.from(
+				JSON.stringify({
+					action,
+					pull_request: p,
+					repository: { full_name: repository },
+					sender: { login: "actor" },
+				}),
+			),
+			action,
+		);
+	await post(pr, "opened");
+	expect((await observed())[0]?.claim_url).toBe("https://github.com/org/live/pull/9");
+	const closed = { ...pr, state: "closed", closed_at: newer, updated_at: newer };
+	await post(closed, "closed");
+	expect((await observed())[0]?.claim_url).toBe("quest/m0/a");
+	const land = (host: string) =>
+		fetch(new URL("/ingest/queue", api.url), {
+			method: "POST",
+			headers: { Authorization: "Bearer " + host },
+			body: JSON.stringify({
+				events: [
+					{
+						repository,
+						base: "main",
+						number: 9,
+						candidate: sha(1),
+						state: "landed",
+						at: newer,
+						reason: null,
+						durationMs: null,
+					},
+				],
+			}),
+		});
+	expect((await land("worker")).status).toBe(200);
+	expect((await observed())[0]?.claim_url).toBe("quest/m0/a");
+	expect((await land("queue")).status).toBe(200);
+	expect((await observed()).slice(0, 2).map((r) => r.state)).toEqual(["ready", "claimed"]);
+	await refs("delete", { ...payload, ref_type: "branch", ref: "quest/m0/b" }, "delete");
+	await refs("push", { ...payload, ref: "refs/heads/quest/m0/b" }, "delayed");
+	expect(lookups).toBe(2);
+	expect(await counts()).toEqual([{ ready: 3, claimed: 0, blocked: 1, scheduled: 0 }]);
+	expect(await rows(db, "SELECT * FROM v_burndown WHERE repository='org/live'")).toEqual(before);
+	const main = { ...payload, ref: "refs/heads/main" };
+	await refs("push", { ...main, commits: [{ modified: ["README.md"] }] }, "other");
+	await refs("push", { ...main, commits: [{ removed: ["quest/m0/a.md"] }] }, "touch");
+	await refs("push", { ...main, commits: Array(20).fill({ modified: [] }) }, "truncated");
+	expect(snapshots).toBe(2);
+});
+
+test("recovery groups all pages by GUID and retries only outstanding failures", async () => {
+	const calls: string[] = [];
+	const attempt = (guid: string, id: number, status: string) => ({ guid, id, status, delivered_at: old });
+	await redeliver(async (path, method) => {
+		calls.push(method + " " + path);
+		if (method === "POST") return new Response(null, { status: 202 });
+		if (path === "page2") return Response.json([attempt("recovered", 2, "Failed"), attempt("broken", 1, "Failed")]);
+		return Response.json([attempt("recovered", 5, "OK"), attempt("broken", 4, "Failed")], {
+			headers: { Link: '<page2>; rel="next"' },
+		});
+	}, 0);
+	expect(calls).toEqual([
+		"GET /app/hook/deliveries?per_page=100",
+		"GET page2",
+		"POST /app/hook/deliveries/4/attempts",
+	]);
+});

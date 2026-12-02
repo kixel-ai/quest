@@ -1,4 +1,4 @@
-// The kixel.quest visibility server: migrates ClickHouse on start, then serves `/ingest/*` and `/api/query`.
+// The kixel.quest visibility server: migrates ClickHouse on start, then serves queries, ingest posts and GitHub webhooks.
 //
 // Environment:
 // - CLICKHOUSE_URL: ClickHouse's HTTP interface (default http://127.0.0.1:8123)
@@ -8,10 +8,18 @@
 // - QUEST_INGEST_TOKEN_SHA256: comma-separated `person@host=<hex SHA-256>` entries naming each ingest token's holder
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
 //   unset, `/ingest/ci` takes ingest tokens alone
+// - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
+// - GITHUB_WEBHOOK_FORWARD_URL: the legacy Worker's /github/webhook URL
+// - QUEST_QUEUE_SENDER: the person@host whose queue events can confirm a PR landed
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
+import { github } from "./github";
+import { recovery } from "./redelivery";
+import { refEvents } from "./refs";
+import { snapshot } from "./sync-tree";
+import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./webhook";
 import { ingestTokens, tokenDigests } from "./auth";
 import { type Connection } from "./clickhouse";
 import { type IngestConfig, handleIngest, isIngest } from "./ingest";
@@ -28,6 +36,7 @@ const required = (name: string): string => {
 /** What the server's routes need. */
 export interface Config {
 	query: QueryConfig;
+	webhook?: Webhook;
 	ingest: IngestConfig;
 }
 
@@ -35,6 +44,7 @@ export interface Config {
 export function routes(config: Config): (request: Request) => Promise<Response> {
 	return async (request) => {
 		const path = new URL(request.url).pathname;
+		if (path === "/webhooks/github" && config.webhook) return handleWebhook(request, config.webhook);
 		if (path === QUERY_PATH) return handleQuery(request, config.query);
 		if (isIngest(path)) return handleIngest(request, path, config.ingest);
 		return new Response("not found\n", { status: 404 });
@@ -63,6 +73,16 @@ if (import.meta.main) {
 	const queryTokens = tokenDigests(required("QUEST_QUERY_TOKEN_SHA256"));
 	const tokens = ingestTokens(required("QUEST_INGEST_TOKEN_SHA256"));
 	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
+	const gh = await github(Number(required("GITHUB_APP_ID")), required("GITHUB_APP_PRIVATE_KEY"));
+	const db = { ...admin, database: DATABASE };
+	const webhook: Webhook = {
+		secret: required("GITHUB_WEBHOOK_SECRET"),
+		worker: required("GITHUB_WEBHOOK_FORWARD_URL"),
+		db,
+		onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
+			snapshot(db, repository, sha, at, await gh.token(id)),
+		),
+	};
 	const { applied } = await migrate(admin, readonlyPassword);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
 	const server = Bun.serve({
@@ -71,19 +91,22 @@ if (import.meta.main) {
 		// A query's response waits for its end (up to query.ts's 20 s budget), past Bun's 10 s idle default.
 		idleTimeout: 30,
 		// Each handler bounds its own body; this only stops Bun buffering more than the largest takes.
-		maxRequestBodySize: Math.max(...Object.values(INGEST).map((e) => e.limit)),
+		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		fetch: routes({
+			webhook,
 			query: {
 				readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },
 				tokens: queryTokens,
 			},
 			ingest: {
-				db: { ...admin, database: DATABASE },
+				db,
+				queueSender: required("QUEST_QUEUE_SENDER"),
 				tokens,
 				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
 				now: Date.now,
 			},
 		}),
 	});
+	recovery(gh.app);
 	console.log(`listening on ${server.url}`);
 }

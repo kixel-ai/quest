@@ -1,8 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
-import { isHoldLabel, type Signal, type Status } from "@kixel-ai/quest-core/core";
+import { isHoldLabel, refused, type Signal, type Status } from "@kixel-ai/quest-core/core";
 import { GitHubReader, landedComment, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { Access } from "./access";
-import { refused } from "./caused";
 import * as fanout from "./fanout";
 import { type Api, GitHubError, GitHubGraphQLError } from "./github";
 import { Lists } from "./lists";

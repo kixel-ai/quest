@@ -1,7 +1,7 @@
 import type { Role } from "@kixel-ai/quest-core/core";
+import { breakagesOf, type Fix } from "@kixel-ai/quest-core/core";
 import { Access, ELIGIBLE, holds } from "./access";
 import { ACCESS_AGE, current, type ReviewCheck, Unknown } from "./auth";
-import { breakagesOf, type Fix } from "./caused";
 import { chunks } from "./chunks";
 import { sha256 } from "./crypto";
 import * as decisionRecords from "./decision-records";

@@ -1,46 +1,6 @@
 import { entries, parse, REVIEW_MARK, reviewSection, rooted } from "@kixel-ai/quest-core/core";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
-import { gfmTable } from "micromark-extension-gfm-table";
 
-// A PR body's `## Review` record, which `quest review` wrote before it posted each run to Kixel Quest. It counts for
-// nothing: a card's and the queue's review comes from posted rounds alone (`counted` in `src/rounds.ts`), and this reads the body only for
-// the reviewers it names, which a merge card and a closed PR's row show until the backfill gives them rows.
-
-/** Markdown's tree as GitHub renders a PR body, which parses tables and strikethrough, and no other GFM syntax. */
-export const markdown = (text: string) =>
-	fromMarkdown(text, {
-		extensions: [gfmStrikethrough(), gfmTable()],
-		mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown()],
-	});
-
-/**
- * Where the body of the first level-2 section titled `title` runs: from after its heading's line to the next level-1
- * or level-2 heading's line, or the end. Only top-level headings count, as Markdown parses them, so an example inside
- * a code fence, a list, or a quote is text. Null without one.
- */
-export function section(text: string, title: string): { start: number; end: number } | null {
-	const lineStart = (offset: number) => text.lastIndexOf("\n", offset - 1) + 1;
-	let start: number | undefined;
-	for (const node of markdown(text).children) {
-		if (node.type !== "heading" || node.depth > 2) continue;
-		// Parsed from text, so every node has its offsets.
-		const from = node.position?.start.offset ?? 0;
-		if (start !== undefined) return { start, end: lineStart(from) };
-		const to = node.position?.end.offset ?? text.length;
-		if (
-			node.depth === 2 &&
-			text
-				.slice(lineStart(from), to)
-				.replace(/^##[ \t]+/, "")
-				.trimEnd() === title
-		)
-			start = text[to] === "\r" ? to + 1 : to;
-	}
-	return start === undefined ? null : { start, end: text.length };
-}
+export { markdown, section } from "@kixel-ai/quest-core/core";
 
 /** The quests a body's `## Follow-ups` links in its own repository, each once, in order. */
 export function linked(body: string): string[] {

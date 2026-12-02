@@ -3120,6 +3120,8 @@ store reads them from GitHub itself.
 
 ### Querying telemetry
 
+On the visibility server, run `quest sync-tree <owner/repo>` once per repository before webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest tree, open PRs, and upstream claim refs.
+
 `quest query "<SQL>"` runs one read-only SQL statement on the visibility
 server's ClickHouse, at the origin `QUEST_INGEST_URL` names (required; it has
 no default), with the read-only token in `QUEST_QUERY_TOKEN`, and prints the result
