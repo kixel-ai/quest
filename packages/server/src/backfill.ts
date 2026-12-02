@@ -68,7 +68,12 @@ export interface Sink {
 }
 
 /** The bucket over R2's S3 API. */
-export function s3Source(options: { endpoint: string; accessKeyId: string; secretAccessKey: string; bucket: string }): Source {
+export function s3Source(options: {
+	endpoint: string;
+	accessKeyId: string;
+	secretAccessKey: string;
+	bucket: string;
+}): Source {
 	const client = new Bun.S3Client({ ...options, region: "auto" });
 	return {
 		async *keys(prefix) {
@@ -159,14 +164,14 @@ const named = (names: Names, id: number): string => {
 };
 
 /** A record from before records carried their routing, which it now names as null. */
-const upgradeRecord = (record: Record<string, unknown>) => ("routing" in record ? record : { ...record, routing: null });
+const upgradeRecord = (record: Record<string, unknown>) =>
+	"routing" in record ? record : { ...record, routing: null };
 
 /** A decision without the fields no sender fills any longer, which earlier ones sent empty. */
 function upgradeDecision(decision: Record<string, unknown>): Record<string, unknown> {
 	const { outcome, disputes, ...rest } = decision;
 	if (outcome !== undefined && outcome !== null) throw new Error("a decision carries a legacy outcome");
-	if (disputes !== undefined && !(Array.isArray(disputes) && disputes.length === 0))
-		return { ...rest, disputes };
+	if (disputes !== undefined && !(Array.isArray(disputes) && disputes.length === 0)) return { ...rest, disputes };
 	return rest;
 }
 
@@ -202,14 +207,19 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>): 
 	switch (entry.kind) {
 		case "records": {
 			const value = body();
-			const upload = parseUpload({ ...value, records: (value.records as Record<string, unknown>[]).map(upgradeRecord) });
+			const upload = parseUpload({
+				...value,
+				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
+			});
 			return rows.records(upload, sender);
 		}
 		case "reviews":
 			return rows.reviews(parseReviews(body()), sender);
 		case "decision-records": {
 			const value = body();
-			return rows.decisions(parseDecisions({ decisions: (value.decisions as Record<string, unknown>[]).map(upgradeDecision) }));
+			return rows.decisions(
+				parseDecisions({ decisions: (value.decisions as Record<string, unknown>[]).map(upgradeDecision) }),
+			);
 		}
 		case "heartbeat":
 			return rows.heartbeat(parseHeartbeat(body()), sender, entry.at);
@@ -225,7 +235,10 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>): 
 				return rows.records({ records, breakages: [] }, sender);
 			}
 			if (table === "breakages")
-				return rows.records({ records: [], breakages: list.map((r) => parseBreakage(seededBreakage(r, names))) }, sender);
+				return rows.records(
+					{ records: [], breakages: list.map((r) => parseBreakage(seededBreakage(r, names))) },
+					sender,
+				);
 			if (COVERED.has(table)) {
 				bump(skipped, `posts seed ${table} (in its session record)`, list.length);
 				return {};
@@ -379,7 +392,11 @@ interface Replayed {
 const attemptKey = (runId: number, attempt: number) => `${runId}:${attempt}`;
 
 /** The repository a run's results are posted under, as `/ingest/ci` maps them, less the run row itself. */
-function resultRows(repository: string, attempt: string, { branch, commit, at, tests, benchmarks }: Results): rows.Rows {
+function resultRows(
+	repository: string,
+	attempt: string,
+	{ branch, commit, at, tests, benchmarks }: Results,
+): rows.Rows {
 	const [runId, number] = attempt.split(":").map(Number) as [number, number];
 	const parsed = parseCi({
 		tests,
@@ -448,7 +465,8 @@ function readResults(
 						for (const test of read) {
 							const key = JSON.stringify([test.task, test.crate, test.suite, test.test]);
 							const had = tests.get(key);
-							if (had === undefined || archive.RANK[test.status] > archive.RANK[had.status]) tests.set(key, test);
+							if (had === undefined || archive.RANK[test.status] > archive.RANK[had.status])
+								tests.set(key, test);
 						}
 				}
 				if (report.metrics !== null)
@@ -528,12 +546,16 @@ function replay(state: Replayed, entry: Entry, names: Names, id: number, skipped
 			const matches = (key: string) =>
 				gone.attempt === null ? key.startsWith(`${gone.id}:`) : key === attemptKey(gone.id, gone.attempt);
 			for (const key of [...state.runs.keys()]) if (matches(key)) state.runs.delete(key);
-			if (forgetsResults) for (const key of [...state.results.keys()]) if (matches(key)) state.results.delete(key);
+			if (forgetsResults)
+				for (const key of [...state.results.keys()]) if (matches(key)) state.results.delete(key);
 			return;
 		}
 		case "metrics": {
 			const { attempt } = entry.context as { attempt: MetricsAttempt };
-			const { artifacts, unreadable } = entry.body as { artifacts: { name: string; zip: string }[]; unreadable: string | null };
+			const { artifacts, unreadable } = entry.body as {
+				artifacts: { name: string; zip: string }[];
+				unreadable: string | null;
+			};
 			const key = attemptKey(attempt.id, attempt.attempt);
 			const results = readResults(artifacts, unreadable, attempt);
 			if (results instanceof archive.Unreadable) {
@@ -746,7 +768,8 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 		const entry = await entryAt(source, key);
 		for (const [name, id] of Object.entries((entry.context as PostContext | null)?.repositories ?? {}))
 			learn(names, id, name, entry.at);
-		if (entry.kind === "rows" && (entry.context as { table: string }).table === "breakages") deferred.push([key, entry]);
+		if (entry.kind === "rows" && (entry.context as { table: string }).table === "breakages")
+			deferred.push([key, entry]);
 		else await post(key, entry);
 	}
 	for (const [key, entry] of deferred) await post(key, entry);
