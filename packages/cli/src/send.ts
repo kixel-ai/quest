@@ -1,9 +1,21 @@
-// Sending each session's record to Kixel Quest, for each repository it serves. The stop hook only queues the session;
+// Sending each session's record to Kixel Quest, for each repository it serves. The lifecycle hooks only queue it;
 // one sender per user, run by its service manager, rebuilds each queued session's record, with its sub-agents', and
 // posts them, keeping what failed for the next pass, and queues a sent session again once a PR opens on a branch its
 // record could not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -69,7 +81,7 @@ import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
 
-/** One session the stop hook queued. */
+/** One queued session. */
 export interface Pending {
 	harness: string;
 	session: string;
@@ -139,7 +151,7 @@ function transcriptStart(path: string): number | null {
 }
 
 /**
- * A session to queue: a stop hook's input, as Claude Code and Codex send it, which names its transcript, or a session
+ * A session to queue: lifecycle hook input from Claude Code or Codex, which names its transcript, or a session
  * `quest review` started, which knows its own first instant, epoch ms, the PR, branch, and role it reviewed in, and,
  * for a seat, what it was routed for.
  */
@@ -158,15 +170,16 @@ export interface Queued {
 /**
  * Queue the session's record for Kixel Quest, in a checkout that uses Quest. A user holding no token for it
  * queues nothing and is told once. A sender's last failure, if the person has not seen it, is said too.
+ * Quiet hooks leave these notices for the next hook whose output is visible.
  */
-export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Queued {
+export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { quiet = false } = {}): Queued {
 	const notices: string[] = [];
-	const failure = unseenFailure(env);
+	const failure = quiet ? null : unseenFailure(env);
 	if (failure) notices.push(failure);
 	const root = questRoot(stopped.cwd);
 	if (root === null) return { notices, queued: false };
 	const said = (key: string, notice: string) => {
-		const text = once(env, key, notice);
+		const text = quiet ? null : once(env, key, notice);
 		if (text) notices.push(text);
 		return { notices, queued: false };
 	};
@@ -223,7 +236,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		try {
 			saveRouting(env, stopped.harness, stopped.session, stopped.routing);
 		} catch (error) {
-			notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
+			if (!quiet) notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
 		}
 	const dir = enqueue(env, {
 		harness: stopped.harness,
@@ -238,27 +251,34 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		...(reviewed && { reviewed }),
 		...(untracked && { untracked }),
 	});
-	const sender = senderRuns(env);
-	if (!sender.runs)
-		// Said once per outage: the PID of the sender that stopped names it, or none for a host that never ran one.
-		said(
-			`down:${sender.pid}`,
-			`quest: no session record sender runs on this host, so this session's record waits in ${dir} with any others; start it with \`quest records install\`.`,
-		);
+	if (!quiet) {
+		const sender = senderRuns(env);
+		if (!sender.runs)
+			// Said once per outage: the PID of the sender that stopped names it, or none for a host that never ran one.
+			said(
+				`down:${sender.pid}`,
+				`quest: no session record sender runs on this host, so this session's record waits in ${dir} with any others; start it with \`quest records install\`.`,
+			);
+	}
 	return { notices, queued: true };
 }
 
 /**
- * Write `pending` to the queue, returning the queue's directory. Each stop gets a file of its own, never rewritten, so
+ * Write `pending` to the queue, returning the queue's directory. Each hook writes a new file of its own, so
  * a sender removes only the stops it read. Written whole, then renamed, so the sender never reads half a file.
  */
 function enqueue(env: NodeJS.ProcessEnv, pending: Pending): string {
 	const dir = join(stateDirectory(env), "pending");
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const path = join(dir, `${pending.queued}.json`);
+	writePending(join(dir, `${pending.queued}.json`), pending);
+	return dir;
+}
+
+type PendingFile = Pending & { retriedRead?: boolean };
+
+function writePending(path: string, pending: PendingFile): void {
 	writeFileSync(`${path}.new`, JSON.stringify(pending));
 	renameSync(`${path}.new`, path);
-	return dir;
 }
 
 /** The sender's last failure when the person has not seen it yet, marking it seen. */
@@ -540,7 +560,7 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 const groupId = (p: Pending) =>
 	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
 
-type QueuedStop = { path: string; pending: Pending };
+type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
 
 // Each record goes to the Kixel Quest its hook queued it for.
 function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
@@ -549,10 +569,11 @@ function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
 	for (const name of readdirSync(path)) {
 		if (!name.endsWith(".json")) continue;
 		const file = join(path, name);
-		const pending = JSON.parse(readFileSync(file, "utf8")) as Pending;
+		const { retriedRead = false, ...pending } = JSON.parse(readFileSync(file, "utf8")) as PendingFile;
+		const stop = { path: file, pending, retriedRead };
 		const stops = byUrl.get(pending.url);
-		if (stops) stops.push({ path: file, pending });
-		else byUrl.set(pending.url, [{ path: file, pending }]);
+		if (stops) stops.push(stop);
+		else byUrl.set(pending.url, [stop]);
 	}
 	return byUrl;
 }
@@ -794,7 +815,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				readStarted(deps.env, harness, session),
 			);
 			const known = owners(exported, started);
-			// A sub-agent stops without the stop hook naming it, so each queued session brings its own, routed as its
+			// Each queued session brings its sub-agents, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
 			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
 			// must be this group's.
@@ -834,6 +855,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				}
 			}
 			if (emit.size === 0) continue;
+			const incomplete = incompleteTrees(emit, byId);
 			const records = sessionRecords({
 				repository: key(repository),
 				sessions: [...kept, ...untracked],
@@ -926,7 +948,23 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
 			writeCursor(deps.env, id, read);
-			for (const q of group) settle(q);
+			const exhausted = new Set<Session>();
+			for (const q of group) {
+				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
+				const unread = stop && incomplete.get(stop);
+				if (unread) {
+					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
+					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
+					if (!q.retriedRead) {
+						writePending(q.path, { ...q.pending, read: from, retriedRead: true });
+						continue;
+					}
+					exhausted.add(unread);
+				}
+				settle(q);
+			}
+			for (const { harness, id } of exhausted)
+				notes.push(`${harness} session ${id} was sent with unreadable transcript data after a retry`);
 			sent.push({
 				endpoint,
 				repository: key(repository),
@@ -937,6 +975,40 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		} catch (error) {
 			failed(id, origin, error);
 		}
+	}
+}
+
+/** Map each affected session to an incomplete transcript it brings into the upload. */
+function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Session, Session> {
+	const incomplete = new Map<Session, Session>();
+	for (const session of emit) {
+		if (incomplete.has(session)) continue;
+		if (session.skippedLines === 0 && (session.complete || !session.files.some(unfinished))) continue;
+		for (
+			let s: Session | undefined = session;
+			s && emit.has(s) && !incomplete.has(s);
+			s = s.parent === null ? undefined : byId.get(`${s.harness}\0${s.parent}`)
+		)
+			incomplete.set(s, session);
+	}
+	return incomplete;
+}
+
+/** token-max omits an unterminated last line from skippedLines. */
+function unfinished(path: string): boolean {
+	try {
+		const fd = openSync(path, "r");
+		try {
+			const { size } = fstatSync(fd);
+			if (size === 0) return false;
+			const last = Buffer.alloc(1);
+			return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+		} finally {
+			closeSync(fd);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
 	}
 }
 
@@ -1125,7 +1197,7 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 		try {
 			const answers = sessionAnswers(session, name);
 			if (!answers?.length) continue;
-			// A sub-agent stops without the hook, so its parent's stop names its rules.
+			// A parent's queued stop names the rules for children without their own queue entries.
 			const stop =
 				queued.get(`${session.harness}\0${session.id}`) ?? queued.get(`${session.harness}\0${session.parent}`);
 			sessions.push({ session, record, answers, rulesVersion: stop?.rules ?? "unknown" });

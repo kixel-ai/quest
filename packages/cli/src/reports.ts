@@ -7,24 +7,33 @@ const NAME_LIMIT = 64;
 /** The longest benchmark name Kixel Quest takes, in characters, as Bencher allows. */
 const BENCHMARK_LIMIT = 1024;
 
+/** Direct children of a testcase that mark it failed, as in the web reader. */
+const FAILED = new Set(["failure", "error", "rerunFailure", "rerunError"]);
+
 /** Why Kixel Quest would refuse `bytes` as a report named `name`, `junit.xml` or `metrics.json`, or null. */
 export function reportProblem(name: "junit.xml" | "metrics.json", bytes: Uint8Array): string | null {
-	let text: string;
-	try {
-		text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
-	} catch {
-		return "it is not UTF-8";
-	}
-	return name === "junit.xml" ? junitProblem(text) : metricsProblem(text);
+	if (name === "junit.xml") return junitReport(bytes).problem;
+	const text = decode(bytes);
+	return text === null ? "it is not UTF-8" : metricsProblem(text);
 }
 
-/**
- * Why a JUnit file is refused: XML that is not well formed, a DTD, a root other than `testsuites` or `testsuite`, or a
- * `testcase` outside a `testsuite`, inside another, or with no name.
- */
-function junitProblem(text: string): string | null {
+/** Decode a report, rejecting bytes that are not UTF-8. */
+function decode(bytes: Uint8Array): string | null {
+	try {
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+	} catch {
+		return null;
+	}
+}
+
+/** The failing testcase names in valid JUnit XML, or why the report is refused. */
+export function junitReport(bytes: Uint8Array): { problem: null; failedTests: string[] } | { problem: string } {
+	const text = decode(bytes);
+	if (text === null) return { problem: "it is not UTF-8" };
 	const parser = new SaxesParser();
 	const stack: string[] = [];
+	const failedTests: string[] = [];
+	let testcase: { name: string; failed: boolean } | null = null;
 	let problem: string | null = null;
 	const fail = (why: string) => {
 		problem ??= why;
@@ -37,18 +46,26 @@ function junitProblem(text: string): string | null {
 			if (tag.name !== "testsuites" && tag.name !== "testsuite")
 				fail(`its root is ${tag.name}, not testsuites or testsuite`);
 		} else if (tag.name === "testcase") {
-			if (stack.indexOf("testcase") < stack.length - 1 || !stack.includes("testsuite"))
-				fail("a testcase is outside a testsuite");
-			if ((tag.attributes.name ?? "") === "") fail("a testcase has no name");
+			if (testcase !== null || !stack.includes("testsuite")) fail("a testcase is outside a testsuite");
+			const name = tag.attributes.name ?? "";
+			if (name === "") fail("a testcase has no name");
+			testcase = { name, failed: false };
+		} else if (testcase !== null && parent === "testcase" && FAILED.has(tag.name)) {
+			testcase.failed = true;
 		}
 	});
-	parser.on("closetag", () => stack.pop());
+	parser.on("closetag", (tag) => {
+		stack.pop();
+		if (tag.name !== "testcase") return;
+		if (testcase?.failed) failedTests.push(testcase.name);
+		testcase = null;
+	});
 	try {
 		parser.write(text).close();
 	} catch (error) {
 		fail((error as Error).message);
 	}
-	return problem;
+	return problem === null ? { problem, failedTests } : { problem };
 }
 
 /**

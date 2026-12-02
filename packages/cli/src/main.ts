@@ -326,12 +326,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after passed, so independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
 				"Without --all, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +
-				"task runs when a changed path matches one of its paths or inputs, or any path when it declares no " +
-				"paths, and none of its exclude patterns; a change to quest.toml, or to a path [repo] invalidate_all " +
-				"matches, runs every task of the tier. The tiers are pr, gate, nightly, release-gate, and release: a " +
-				"run of one of the first four also runs the tiers before it, and a release run only release tasks. " +
-				"--only runs the named tasks whatever their tier or the change. A picked task also runs every task it " +
-				"runs after.\n\n" +
+				"task is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
+				"paths, and none of its exclude patterns. The same path can affect tasks through an after chain if each " +
+				"task is eligible for the tier and platform and allows the path through its exclusions. A change to " +
+				"quest.toml or a path [repo] invalidate_all matches selects every task of the tier. The tiers are pr, " +
+				"gate, nightly, release-gate, and release. A run of one of the first four includes the tiers before it. " +
+				"A release run selects release tasks. --only selects the named tasks whatever their tier or the change. " +
+				"A selected task also runs every task it runs after.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
@@ -348,7 +349,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Kixel Quest's reader: UTF-8 JUnit XML whose root is testsuites or testsuite, with no DTD and a named " +
 				"testcase only inside a testsuite, and metrics of units and a non-empty list of samples in the " +
 				"Bencher Metric Format. A malformed report is named, left out of --report, and fails the run, while " +
-				"its task passes uncached, so the tasks after it run. A failed task skips the tasks after it, and " +
+				"its task passes uncached, so the tasks after it run. A terminal JUnit failure fails the task even " +
+				"if it exits 0, names the failed tests, and keeps the report. A cached pass with a terminal JUnit " +
+				"failure is a miss. A failed task skips the tasks after it, and " +
 				"with --fail-fast also stops every running task. Exits 1 when a task fails or a report is " +
 				"malformed.\n\n" +
 				"A task with cargo = true runs once per crate of the Cargo workspace at the repository root, which " +
@@ -473,14 +476,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks, holding no storage key and no signing key.\n\n" +
 				"It runs in a GitHub Actions job with permissions: id-token: write, and authenticates each request with " +
 				"the job's OIDC token for the audience kixel.quest, failing before it builds anything without one. " +
-				"Kixel Quest picks the cache from the token: a public repository's protected main run writes the CI " +
-				"cache, which expires a path 30 days after its last push, and its protected v* tag run, or a tag run " +
+				"Kixel Quest picks the cache from the token: a public repository's protected main or stable run writes " +
+				"the CI cache, which expires a path 30 days after its last push, and its protected v* tag run, or a tag run " +
 				"its rulesets let only admins, maintainers, or Apps create or move, the release cache, which keeps every path; a private repository's run writes only the private cache. Kixel Quest " +
 				"refuses any other run, and quest reports its reason.\n\n" +
 				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
 				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
 				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
-				"after the paths it references. A public main run then names every path it reused, and Kixel Quest " +
+				"after the paths it references. A public CI cache push then names every path it reused, and Kixel Quest " +
 				"keeps each one the CI cache holds another 30 days; a path the cache no longer holds fails the push. " +
 				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
@@ -1085,7 +1088,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks (GitHub's review decision is review_required or changes_requested), it only arms auto-merge, which waits " +
 				"for it, and refuses where nothing would wait, since an admin's token merges or enqueues past the requirement. It refuses a head on which quest check " +
 				"--no-stubs --base <base> --branch <head branch> finds anything, read from git objects fetched from the base repository, " +
-				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses while an unanswered finding on the head from an online reviewer " +
+				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests. It also refuses while an unanswered finding on the head from an online reviewer " +
 				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
@@ -1983,12 +1986,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("sender")
 		.summary("Run the user's record sender until stopped, as its service does")
 		.description(
-			"Send each session record the stop hook queued, with the records of its sub-agents on this host, to " +
+			"Send each session record queued by Stop, SubagentStop, or SessionEnd, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
 				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
 				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. Each pass runs token-max at most once per destination. A record is built as quest usage ` +
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
-				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A repository Kixel " +
+				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A successful " +
+				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
@@ -2250,12 +2254,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The reviewer reaches its model as the user's own CLI " +
 				"does: Claude Code keeps ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, and its cloud providers' " +
 				"CLAUDE_CODE_USE_* switches and settings, and Codex keeps CODEX_CA_CERTIFICATE and sends its requests to " +
-				"OPENAI_BASE_URL, if set, as its openai_base_url setting. Otherwise a custom model_provider that Codex's " +
-				"config.toml (in CODEX_HOME, else ~/.codex) selects, from its active profile if any, is carried into every " +
+				"the gateway set by OPENAI_BASE_URL. Without it, quest reads Codex's config.toml (in CODEX_HOME, else ~/.codex), " +
+				"using active profile settings over top-level settings. A selected custom model_provider is carried into every " +
 				"turn, with the variables its env_key and env_http_headers name, though the rest of that config stays " +
 				"ignored; Codex runs its auth command itself, from the config's directory and in the review's stripped " +
-				"environment, and its login check is " +
-				"skipped unless the provider sets requires_openai_auth. Since the provider travels in Codex's arguments, a " +
+				"environment, and its login check is skipped unless the provider sets requires_openai_auth. For Codex's " +
+				"default OpenAI provider, quest carries the config's openai_base_url as it does OPENAI_BASE_URL. " +
+				"The config setting requires an HTTP(S) URL without userinfo. Since the provider travels in Codex's arguments, a " +
 				"field that may hold a literal credential, such as experimental_bearer_token, http_headers, or a query " +
 				"parameter other than api-version, is an error, as are an auth command, directory, or argument in the " +
 				"checkout under review and an unset env_key. It uses the CLI's own " +
@@ -2265,8 +2270,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(ANTHROPIC_AWS_API_KEY, ANTHROPIC_FOUNDRY_API_KEY, ANTHROPIC_FOUNDRY_AUTH_TOKEN) only while one is set. " +
 				"Claude Code never sends its stored login to a gateway: with ANTHROPIC_BASE_URL set and no cloud provider, it needs " +
 				"ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or an Authorization header in ANTHROPIC_CUSTOM_HEADERS, else it cannot run. " +
-				"Nor does Codex: with OPENAI_BASE_URL set, it needs CODEX_API_KEY or CODEX_ACCESS_TOKEN, and skips its login check, " +
-				"which never asks the gateway. " +
+				"Codex needs CODEX_API_KEY or CODEX_ACCESS_TOKEN with a gateway set by OPENAI_BASE_URL or openai_base_url. " +
+				"It skips its login check, which never asks the gateway. " +
 				"Under CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST, as in a T3 Code session, quest review drops every Claude Code gateway, provider, and " +
 				"credential in the environment, since the host set them, and reviews on the stored login. A logged-out error names the profile it checked, " +
 				"CLAUDE_CONFIG_DIR or CODEX_HOME, or the default when unset, and any gateway or provider.\n\n" +
@@ -3095,11 +3100,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Otherwise Claude Code's and Codex's Stop " +
-				"queue the session's record for Kixel Quest, for quest records " +
-				"sender to send; a user holding no token for it, or a host whose sender " +
-				"does not run says so once as a system message, as does a sender's failure. Exits 1 on malformed input or an event it " +
-				"does not handle.",
+				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
+				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
+				"report a missing token, stopped sender, or sender failure once as a system message. " +
+				"Exits 1 on malformed input or an event it does not handle.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
 		.action((options: { codex?: boolean }) => {

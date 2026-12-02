@@ -1,5 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -283,6 +293,115 @@ const CULPRIT = {
 };
 
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
+
+test.each([
+	{ skippedLines: 1, tail: "{broken\n", problem: "a skipped line" },
+	{ skippedLines: 0, tail: '{"type":"assistant"', problem: "an unfinished last line" },
+])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, tail }) => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const parent = session("s1", "quest/m0/a");
+	const file = transcript();
+	const prefix = readFileSync(file, "utf8");
+	appendFileSync(file, tail);
+	const child = session("child", "quest/m0/a", {
+		parent: "s1",
+		cwd: root,
+		files: [file],
+		complete: false,
+		skippedLines,
+	});
+	const first = sender(env, 200, [parent, child]);
+	const before = pending(env);
+	await sendPass(first.deps);
+	expect(parseUpload(first.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(
+		1,
+	);
+	expect(pending(env)).toEqual(before);
+
+	writeFileSync(file, `${prefix}{"type":"assistant"}\n`);
+	const full = { ...child, complete: true, skippedLines: 0, models: [{ ...child.models[0]!, input: 8 }] };
+	const next = sender(env, 200, [parent, full]);
+	await sendPass(next.deps);
+	expect(parseUpload(next.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(8);
+	expect(pending(env)).toEqual([]);
+});
+
+test("the sender settles a fully read session and a transcript-free advisor with unknown pricing", async () => {
+	const env = home();
+	const root = checkout();
+	const stop = stopped(root);
+	queue(stop, env);
+	const read = session("s1", "quest/m0/a", { cost: 0, complete: false, files: [stop.transcript] });
+	read.models = [{ ...read.models[0]!, model: "unknown-model", cost: 0, complete: false }];
+	const { start, end } = read;
+	queue(
+		{
+			harness: "agy",
+			session: "advisor",
+			cwd: root,
+			start,
+			pull: "https://github.com/acme/proj/pull/7",
+			branch: "quest/m0/a",
+			role: "advising",
+			untracked: { model: "unknown-model", effort: "high", end, input: 9, output: 2, cached: 0 },
+		},
+		env,
+	);
+	const { deps, uploads, clock } = sender(env, 200, [read]);
+	// A complete line may have arrived while the scan ran. Its mtime cannot tell us whether
+	// token-max reported a partial read or simply could not price the model.
+	deps.sessions = () => {
+		appendFileSync(stop.transcript, '{"type":"summary"}\n');
+		const changed = new Date(clock.now + 1);
+		utimesSync(stop.transcript, changed, changed);
+		return [read];
+	};
+	await sendPass(deps);
+	expect(
+		parseUpload(uploads[0]!.body).records.map(({ session, complete, models }) => ({
+			session,
+			complete,
+			input: models[0]?.input,
+		})),
+	).toEqual([
+		{ session: "s1", complete: false, input: 1 },
+		{ session: "advisor", complete: false, input: 9 },
+	]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a permanently skipped line gets one retry without holding back other stops", async () => {
+	const env = home();
+	const root = checkout();
+	const stop = stopped(root);
+	queue(stop, env);
+	const [broken] = pending(env);
+	queue({ ...stop, session: "good" }, env);
+	appendFileSync(stop.transcript, "{broken\n");
+	const sessions = [
+		session("s1", "quest/m0/a"),
+		session("child", "quest/m0/a", {
+			parent: "s1",
+			cwd: root,
+			complete: false,
+			skippedLines: 1,
+			files: [stop.transcript],
+		}),
+		session("good", "quest/m0/a"),
+	];
+	const first = sender(env, 200, sessions);
+	await sendPass(first.deps);
+	expect(pending(env)).toEqual([broken!]);
+	const next = sender(env, 200, sessions);
+	await sendPass(next.deps);
+	expect(parseUpload(next.uploads[0]!.body).records.map((row) => row.session)).toEqual(["s1", "child"]);
+	expect(pending(env)).toEqual([]);
+	expect(readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "failure"), "utf8")).toContain(
+		"claude session child was sent with unreadable transcript data after a retry",
+	);
+});
 
 test("the sender posts each queued session with its sub-agents, from its transcript's start", async () => {
 	const env = home();
@@ -935,7 +1054,7 @@ test("an origin that a URL rewrite points at GitHub is read as configured", () =
 	expect(queue(stopped(root), env).queued).toBe(true);
 });
 
-test("Claude Code's and Codex's Stop queue the session", () => {
+test("Claude Code and Codex queue the session when a turn, subagent, or session ends", () => {
 	const env = home();
 	const cwd = checkout();
 	const deps = { env };
@@ -943,9 +1062,27 @@ test("Claude Code's and Codex's Stop queue the session", () => {
 	expect(hook({ ...base, background_tasks: [] }, deps)).toBe("");
 	expect(hook({ ...base, session_id: "x1", turn_id: "t1" }, deps)).toBe("");
 	expect(pending(env)).toHaveLength(2);
-	// A sub-agent goes with its parent, so its stop queues nothing.
-	expect(hook({ ...base, hook_event_name: "SubagentStop", background_tasks: [] }, deps)).toBe("");
-	expect(pending(env)).toHaveLength(2);
+	// Claude sweeps the parent. Codex's child belongs with its own transcript.
+	const subagent = {
+		...base,
+		hook_event_name: "SubagentStop",
+		agent_id: "child",
+		agent_transcript_path: transcript(),
+	};
+	expect(hook({ ...subagent, background_tasks: [] }, deps)).toBe("");
+	expect(hook({ ...subagent, session_id: "child", turn_id: "t1", transcript_path: null }, { env, codex: true })).toBe(
+		"",
+	);
+	const end = { ...base, hook_event_name: "SessionEnd", reason: "other" };
+	expect(hook(end, deps)).toBe("");
+	expect(hook({ ...end, session_id: "x1" }, { env, codex: true })).toBe("");
+	const queued = pending(env).map((name) => {
+		const { harness, session } = JSON.parse(
+			readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending", name), "utf8"),
+		) as Pending;
+		return `${harness}:${session}`;
+	});
+	expect(queued.sort()).toEqual(["claude:c1", "claude:c1", "claude:c1", "codex:child", "codex:x1", "codex:x1"]);
 	// What it cannot queue, it says instead of failing the hook.
 	writeFileSync(tokensPath(env), "{");
 	expect(JSON.parse(hook({ ...base, background_tasks: [] }, deps)).systemMessage).toContain(
@@ -954,6 +1091,25 @@ test("Claude Code's and Codex's Stop queue the session", () => {
 	expect(() => hook({ hook_event_name: "Stop", cwd, turn_id: "t1" }, deps)).toThrow("session_id");
 	// An ephemeral Codex session keeps no transcript, so its stop queues nothing.
 	expect(hook({ ...base, session_id: "e1", transcript_path: null, turn_id: "t1" }, deps)).toBe("");
+	expect(hook({ ...subagent, agent_transcript_path: "" }, { env, codex: true })).toBe("");
+	expect(pending(env)).toHaveLength(6);
+});
+
+test.each([false, true])("SessionEnd leaves sender notices for the next visible stop (Codex: %s)", (codex) => {
+	const env = home();
+	const cwd = checkout();
+	const deps = { env, codex };
+	const base = { cwd, session_id: "s1", transcript_path: transcript() };
+	writeFileSync(senderPid(env), "");
+	writeFailure(env, "sender failed");
+	expect(hook({ ...base, hook_event_name: "SessionEnd" }, deps)).toBe("");
+	expect(pending(env)).toHaveLength(1);
+	const stop = { ...base, hook_event_name: "Stop", background_tasks: [] };
+	const { systemMessage } = JSON.parse(hook(stop, deps));
+	expect(systemMessage).toContain("sender failed");
+	expect(systemMessage).toContain("no session record sender runs on this host");
+	// Both notices have now been seen.
+	expect(hook(stop, deps)).toBe("");
 });
 
 test("the sender retries on the next records pass, keeping the minute tick", async () => {

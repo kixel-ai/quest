@@ -423,6 +423,11 @@ checkout is detached, so pass the PR's head branch, as this repository's
 The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.
 
+`quest check` also allows each GitHub issue under `## Closes` in only one quest.
+For split work, use the epic's README or the final quest and cite the issue
+under `## Related` elsewhere. `quest merge` refuses a PR body with closing
+keywords for an issue whose quest would survive the merge, including a move.
+
 `quest check` also compares the repository's skill stubs with the skills its
 binary carries, and reports a missing, outdated, or retired one, and reports
 each audit its binary ships that no quest names and `## Skipped audits` does
@@ -1698,12 +1703,16 @@ quest run --tier gate --query --os linux --os macos   # a runner's matrix
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
 `origin/` and `[repo] merge`. A task runs when a changed path matches one of
 its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
-and none of its `exclude` patterns. A change to `quest.toml` itself, or to a
-path `invalidate_all` matches, runs every task of the tier. `--all` skips the
-diff. A run of `pr`, `gate`, `nightly`, or `release-gate` also runs the tiers
-before it, so the gate repeats the PR's checks and a nightly on macOS runs the
-Linux gate's tests there; a `release` run runs only `release` tasks, which
-publish.
+and none of its `exclude` patterns. A changed path can also select tasks that
+depend on an affected task through `after`, as long as it survives the
+exclusions of each task along the chain in the selected tier and platform.
+With `paths = []`, `inputs` and affected producers can still select a task.
+`--only` selects the named tasks and their prerequisites. A change to
+`quest.toml` itself, or to a path `invalidate_all` matches, runs every task of
+the tier. `--all` skips the diff. A run of `pr`, `gate`, `nightly`, or
+`release-gate` also runs the tiers before it, so the gate repeats the PR's
+checks and a nightly on macOS runs the Linux gate's tests there. A `release`
+run selects release tasks and their prerequisites.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
@@ -1737,6 +1746,10 @@ a `metrics.json` of `units`, each measure's unit, and a non-empty list of
 each with an optional full `commit` ID. A malformed report is named, left out
 of `--report`, and fails the run once its tasks finish, while its task still
 passes, so the tasks after it run; that pass is not cached.
+
+A terminal JUnit failure or error fails the task even if it exits 0. The run
+names the failed testcases and keeps the valid report under `--report`.
+Failures from retries that eventually passed do not fail the task.
 
 `quest run` executes only the host operating system's tasks. `--query`
 accepts any supported operating system and prints the picked tasks without
@@ -1777,7 +1790,8 @@ A task that sets `cache` takes a pass recorded on this host for the same
 inputs instead of running, and records each pass it runs. Its summary line
 reads `cached (hit) <task>` or `ran <task> (<seconds>)`, and the closing
 count says how many passes were cached. A hit writes the reports it recorded
-to the task's `junit` and `metrics` paths and under `--report`.
+to the task's `junit` and `metrics` paths and under `--report`. A pass with a
+terminal JUnit failure or error is a cache miss.
 
 `cache` is on by default for a Nix task, with four exceptions:
 
@@ -1832,9 +1846,11 @@ The digest a pass is recorded under covers:
 - the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
-- each Cargo configuration file above the repository and in the Cargo home
-  the task's `environment` or captured environment names; one that exists but
-  cannot be read leaves the task uncached
+- the name and text of each Cargo configuration file, keyed by its origin at
+  the repository root, its distance above the root, or its place in Cargo
+  home. Relative paths and opaque compiler flags can tie the key to the
+  checkout and config directory.
+  Unreadable configs and configs that include other files leave the task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -1912,9 +1928,9 @@ jobs:
 
 Kixel Quest picks the cache from the token, and refuses every other run:
 
-- a public repository's protected `main` run writes the CI cache, which drops a
-  path 30 days after its last push, so each push also keeps every path it
-  reused another 30 days, and fails if the cache no longer holds one;
+- a public repository's protected `main` or `stable` run writes the CI cache,
+  which drops a path 30 days after its last push, so each push also keeps every
+  path it reused another 30 days, and fails if the cache no longer holds one;
 - its protected tag run writes the release cache, which keeps every path,
   uploading each one the release lacks even when the CI cache holds it, for a
   `v*` tag or another tag whose rulesets let only admins, maintainers, or Apps
@@ -2231,14 +2247,16 @@ findings are open. Exclusions that leave a level fewer models than it has seats 
 Claude Code keeps `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and its
 cloud providers' `CLAUDE_CODE_USE_*` switches and settings, so a gateway such
 as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps
-`CODEX_CA_CERTIFICATE` and sends its requests to `OPENAI_BASE_URL`, if set, as
-its `openai_base_url` setting. Otherwise a custom `model_provider` that Codex's
-`config.toml` (in `CODEX_HOME`, else `~/.codex`) selects, from its active
-profile if any, is carried into every turn, with the variables its `env_key`
-and `env_http_headers` name, though the rest of that config stays ignored;
-Codex runs its auth command itself, from the config's directory and in the
-review's stripped environment, and
-its login check is skipped unless the provider sets `requires_openai_auth`.
+`CODEX_CA_CERTIFICATE` and sends its requests to the gateway set by
+`OPENAI_BASE_URL`. Without it, Quest reads Codex's `config.toml` (in
+`CODEX_HOME`, else `~/.codex`), using active profile settings over top-level
+settings. A selected custom `model_provider` is carried into every turn with
+the variables its `env_key` and `env_http_headers` name. Codex runs its auth
+command from the config's directory in the review's stripped environment.
+Codex skips its login check unless the provider sets `requires_openai_auth`.
+For Codex's default OpenAI provider, Quest carries the config's
+`openai_base_url` as it does `OPENAI_BASE_URL`. The config setting requires
+an HTTP(S) URL without userinfo.
 Since the provider travels in Codex's arguments, a field that may hold a
 literal credential, such as `experimental_bearer_token`, `http_headers`, or a
 query parameter other than `api-version`, is an error, as are an auth command,
@@ -2251,9 +2269,9 @@ a gateway or provider is set. A provider's own keys (`ANTHROPIC_AWS_API_KEY`,
 gateway or provider is set. Claude Code never sends its stored login to a
 gateway: with `ANTHROPIC_BASE_URL` set and no cloud provider, it needs
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or an `Authorization` header in
-`ANTHROPIC_CUSTOM_HEADERS`, else it cannot run. Nor does Codex: with
-`OPENAI_BASE_URL` set, it needs `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN`, and
-skips its login check, which never asks the gateway. Under
+`ANTHROPIC_CUSTOM_HEADERS`, else it cannot run. Codex needs `CODEX_API_KEY`
+or `CODEX_ACCESS_TOKEN` with a gateway set by `OPENAI_BASE_URL` or
+`openai_base_url`. It skips its login check, which never asks the gateway. Under
 `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`, as in a T3 Code session, `quest review` drops every
 Claude Code gateway, provider, and credential in the environment, since the
 host set them, and reviews on the stored login.
@@ -2460,8 +2478,8 @@ otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
-and Codex, sent to `OPENAI_BASE_URL`, gives up on the gateway's 429 after its
-own retries, which also counts as the limit there.
+and Codex counts a persistent 429 as the limit for gateways set by
+`OPENAI_BASE_URL` or `openai_base_url`.
 `/quest-review` runs the rounds and marks the PR ready.
 
 ### Risk tiers
@@ -2961,8 +2979,8 @@ Records go to [Kixel Quest](https://kixel.quest), the same one the
 from its checkout's `origin` (the repository its PRs open on, for a fork), and
 the token is sent only to the URL the user's own file pairs it with. The URL is
 `https://kixel.quest`, or HTTPS (HTTP to `localhost`) `QUEST_KIXEL_URL` for
-another Kixel Quest, such as one running locally, as the stop hook's environment names it.
-A host not signed in to it sends nothing, and the hook says once, as a system message, to run `quest login`.
+another Kixel Quest, such as one running locally, as the hook's environment names it.
+A host not signed in to it sends nothing, and the next Stop or SubagentStop says once, as a system message, to run `quest login`.
 The hook queues each record with that URL, and the sender sends it there with that URL's token whatever
 its own environment names, so one queue can serve several Kixel Quests; it drops a record only when the
 host signed out of that Kixel Quest or it refused the token.
@@ -3002,8 +3020,10 @@ The installed sender reads its own environment, not the hooks', so give its
 service both variables too; records queued for a destination the sender does
 not post to wait, and the next stop says so once.
 
-The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
-and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
+`quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
+Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
+`SubagentStop` queues the parent in Claude Code so the sender also reads its
+children. In Codex it queues the child. One
 sender per user, `quest records sender`, sends the queue at startup and every
 15 minutes at low priority. Each pass scans transcripts at most once per
 destination, from the earliest eligible session start for that destination.
@@ -3074,11 +3094,15 @@ instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a PR opened since on a sent session's
 branch is seen, and posts `{"records": [...], "breakages": []}` with
 `Authorization: Bearer <token>`, one upload per repository, each
-queued session with its sub-agents, which stop without the hook naming them.
+queued session with its sub-agents.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
-Each upload is checked with `parseUpload` before it is posted. A 2xx drops the
-sessions from the queue, unless the hook queued one again meanwhile. A 401 or
+Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
+stops it sent. If token-max skipped lines or the sender finds an unfinished last
+line in a session or its sub-agents, it keeps the stop for one more pass so the
+next upload can replace the partial record. A fully read transcript with unknown
+model pricing clears on the first successful upload. Hooks that fire during a
+pass leave their own entries for the next pass. A 401 or
 403 drops them and sends Kixel Quest nothing more until `quest login` signs in
 again; a token a new sign-in replaced during the pass keeps them queued.
 Any other failure keeps them queued, and the next stop says so once. A failing
@@ -3097,7 +3121,7 @@ or was typed instead; and the minutes the person took. It names the PR the sessi
 answered (the session's one PR where it ran detached, none on a branch heading no PR yet), and that PR's open
 `## Waiting` items and the writer's A/B arm and cohort from its `Implementer:` line as its body stood then, read from
 GitHub's record of the body's edits, with the prompts the session had asked on that PR. Its `rulesVersion` is the
-version of the `quest` whose stop hook queued the session, `unknown` for a stop queued before quest recorded it.
+version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
 These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
 rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
 the category, and the recommended and picked labels are left empty. A pass reads GitHub's body history only for
@@ -3673,8 +3697,8 @@ A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are
 short, never by another agent's long turn or wait. Claude Code lists a command
-only while it runs, so the refusal ends with the command. Codex runs no such hook. Once the turn can end,
-Claude Code's and Codex's `Stop` hooks queue the session's
+only while it runs, so the refusal ends with the command. When a turn,
+subagent, or session ends, Claude Code's and Codex's hooks queue the session's
 [record](#session-records). For that record, the `PreToolUse` hook and a
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
