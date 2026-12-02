@@ -487,6 +487,8 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		session({ repository, session: "1", pulls: [1], cost: 1, model, size: "S", effort: "low" }),
 		session({ repository, session: "2", pulls: [2], cost: 3, model, size: "S", effort: "low" }),
 		session({ repository, session: "3", pulls: [3], cost: 2, model, size: "S", effort: "low" }),
+		// Not reviewed yet: neither a round nor a zero in the per-PR means.
+		session({ repository, session: "4", pulls: [4], cost: 2, model, size: "S", effort: "low" }),
 	]);
 	await insert(db, "pulls", [
 		pull({ repository, number: 1, state: "merged", merged_at: iso(now - 20 * DAY) }),
@@ -500,10 +502,18 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		round({ repository, number: 1, session: "b", round: 1, findings: 5, seat: "shadow" }),
 		round({ repository, number: 2, session: "c", round: 1, findings: 0 }),
 	]);
+	// Pull 3's low-risk run passed with no rounds, which counts as none.
+	await insert(
+		db,
+		"review_runs",
+		[1, 2, 3].map((number) => reviewRun({ repository, number, head: sha(number) })),
+	);
 	await insert(db, "breakages", [
 		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 10, at: iso(now - 18 * DAY) }),
 		// Found after its 7-day window: not an escape the rate counts.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),
+		// Found before it merged, by a fix opened while it was still open: no escape either.
+		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 12, at: iso(now - 21 * DAY) }),
 	]);
 	expect(
 		await read(
@@ -514,10 +524,10 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 			size: "S",
 			role: "implementing",
 			effort: "low",
-			sessions: 3,
-			cost: 6,
+			sessions: 4,
+			cost: 8,
 			cost_per_session: 2,
-			pulls: 3,
+			pulls: 4,
 			rounds_per_pull: 1,
 			first_round_findings_per_pull: 2 / 3,
 			merged_7d: 2,
