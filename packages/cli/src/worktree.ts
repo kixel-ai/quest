@@ -85,8 +85,13 @@ function gitAsync(root: string, args: string[]): Promise<unknown> {
 }
 /** Write `value` as JSON, user-only, replacing `path` atomically. */
 export function save(path: string, value: unknown): void {
+	saveText(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Write text, user-only, replacing `path` atomically. */
+export function saveText(path: string, text: string): void {
 	const temporary = `${path}.${randomUUID()}.tmp`;
-	writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+	writeFileSync(temporary, text, { mode: 0o600 });
 	renameSync(temporary, path);
 }
 function code(error: unknown): string | undefined {

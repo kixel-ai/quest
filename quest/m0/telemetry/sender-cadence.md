@@ -20,5 +20,4 @@ The cause: the `Stop` hook queues a record at every turn end, so the queue is ne
 
 ## Related
 
-- [Host rollups](/quest/m0/host-metrics/host-rollups.md) - its `sender` workload group keeps this cost visible
 - [kixel-ai/quest#1100](https://github.com/kixel-ai/quest/pull/1100) - also edits `send.ts`

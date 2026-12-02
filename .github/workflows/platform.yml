@@ -13,7 +13,7 @@ name: Platform
 #       uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
 #       permissions:
 #         contents: read
-#         id-token: write # optional, for task-cache writes on protected pushes and schedules
+#         # id-token: write # enable only in a job for protected pushes and schedules
 #       with:
 #         tier: nightly
 #         no-cache: false # opt in when this repository uses the Kixel Quest task cache
@@ -162,9 +162,14 @@ jobs:
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
           NO_CACHE: ${{ inputs.no-cache }}
+          CACHE_WRITE: >-
+            ${{ !inputs.no-cache && matrix.os == 'macos' && github.ref_protected &&
+                (github.event_name == 'push' || github.event_name == 'schedule') &&
+                (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/release') }}
         run: |
           args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
           if [[ "$NO_CACHE" == true || "$OS" == windows ]]; then args+=(--no-cache); fi
+          if [[ "$CACHE_WRITE" != true ]]; then unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; fi
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest run "${args[@]}"
       # Kixel Quest reads each task's and crate's reports below the root. quest run

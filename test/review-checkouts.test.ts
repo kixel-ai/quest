@@ -436,8 +436,8 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 		expect(at("--settings")).toBe('{"crossSessionInbound":"refuse"}');
 		expect(at("--model")).toBe("opus");
 		expect(at("--effort")).toBe("low");
-		expect(at("--append-system-prompt")).toContain("BASE-ROOT rule");
-		expect(at("--append-system-prompt")).not.toContain("HEAD-ROOT rule");
+		expect(call.instructions).toContain("BASE-ROOT rule");
+		expect(call.instructions).not.toContain("HEAD-ROOT rule");
 		expect(call.env.CODEX_THREAD_ID).toBeUndefined();
 		expect(call.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe("1h");
 	}

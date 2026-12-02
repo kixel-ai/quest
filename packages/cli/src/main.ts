@@ -138,6 +138,7 @@ import { logWait, pullWaitKind, readWaits } from "./waits";
 import { readCalls } from "./calls";
 import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, reportIncident, runSender } from "./send";
 import { runQuota } from "./quota";
+import { ledgerSlots, nixStoreBytes, runHostMetrics } from "./host-metrics";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { saveRouting } from "./routing";
 import { installSender, recordSender, uninstallSender } from "./service";
@@ -2011,6 +2012,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
+				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN naming an ingest server and this host's " +
+				"token for it, it samples the host every minute (on Linux from /proc and /sys alone, starting no process: " +
+				"CPU, cgroup v2 workload groups, memory, swap, OOM kills, pressure stalls, disk and network bytes, and " +
+				"running gates and agents), and after each UTC clock hour posts that hour's rollup with the hardware spec " +
+				"and the host-runs/ and cache-savings/ entries logged since to its /ingest/host-metrics, keeping uploads " +
+				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
+				"changes. With host metrics off it samples nothing and removes what it queued. " +
 				"Exactly one sender runs per user, " +
 				"as the service quest records install sets up; start no other.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token.",
 		)
@@ -2044,6 +2052,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							now: Date.now,
 							host: hostname(),
 							interval: SEND_INTERVAL,
+						},
+						log,
+					),
+					runHostMetrics(
+						{
+							env: process.env,
+							fetch: globalThis.fetch,
+							sleep,
+							now: Date.now,
+							host: hostname(),
+							platform: process.platform,
+							root: "/",
+							slots: ledgerSlots(),
+							nixStoreBytes: () => nixStoreBytes(),
 						},
 						log,
 					),
@@ -2992,7 +3014,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"keeps preferences as they are unless given flags. Host metrics are host-wide, and disabling them " +
 				"clears queued metrics and logs. With host metrics on, the record sender scrapes the Prometheus " +
 				"/metrics of each local cache that config.json's telemetry.cacheMetrics names, mbx (an mbx cache " +
-				"server) and nix (harmonia), hourly into cache-savings/; none is probed unless named. Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
+				"server) and nix (harmonia), hourly into cache-savings/; none is probed unless named. Its host sampler " +
+				"attributes cgroups Quest creates and standard systemd units to workload groups, and telemetry.cgroupGroups " +
+				'may map land, ci, agents, or nix to cgroup path prefixes, such as {"ci": ["/ci.slice"]}. ' +
+				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +

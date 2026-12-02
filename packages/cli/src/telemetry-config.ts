@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { CONFIGURED_GROUPS, type CgroupPrefixes } from "@kixel-ai/quest-core/core";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
 import { declineTranscripts, kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
@@ -11,7 +12,7 @@ interface Config {
 	telemetry?: {
 		hostMetrics?: boolean;
 		cacheMetrics?: { mbx?: string; nix?: string };
-		cgroupGroups?: Record<string, string[]>;
+		cgroupGroups?: CgroupPrefixes;
 	};
 }
 
@@ -37,11 +38,16 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	if (
 		cgroupGroups !== undefined &&
 		(!isObject(cgroupGroups) ||
-			!Object.values(cgroupGroups).every(
-				(group) => Array.isArray(group) && group.every((p) => typeof p === "string"),
+			!Object.entries(cgroupGroups).every(
+				([group, prefixes]) =>
+					(CONFIGURED_GROUPS as readonly string[]).includes(group) &&
+					Array.isArray(prefixes) &&
+					prefixes.every((prefix) => typeof prefix === "string" && /^\/[^\0]/.test(prefix)),
 			))
 	)
-		throw new Error(`${path}: telemetry.cgroupGroups must map group names to arrays of strings`);
+		throw new Error(
+			`${path}: telemetry.cgroupGroups must map ${CONFIGURED_GROUPS.join(", ")} to arrays of cgroup path prefixes starting with /`,
+		);
 	return config as Config;
 }
 
@@ -62,6 +68,11 @@ export function cacheMetricsEndpoints(env: NodeJS.ProcessEnv = process.env): { m
 		endpoints[source] = url;
 	}
 	return endpoints;
+}
+
+/** The cgroup path prefixes `config.json` attributes to each configurable workload group; none unless configured. */
+export function cgroupPrefixes(env: NodeJS.ProcessEnv = process.env): CgroupPrefixes {
+	return readConfig(env).telemetry?.cgroupGroups ?? {};
 }
 
 function consentVersion(env: NodeJS.ProcessEnv): string | undefined {

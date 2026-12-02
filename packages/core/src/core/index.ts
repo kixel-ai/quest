@@ -279,6 +279,40 @@ export {
 	parseQuota,
 } from "./quota";
 export {
+	CONFIGURED_GROUPS,
+	type CacheSavingsSummary,
+	type CacheScrapeDelta,
+	type CgroupPrefixes,
+	type CommandMetrics,
+	type ConfiguredGroup,
+	GATE_CONTEXTS,
+	type GateContext,
+	type GroupUsage,
+	HOST_HARNESSES,
+	HOST_METRICS_AGE,
+	HOST_METRICS_LIMITS,
+	type HostAdmitWait,
+	type HostGateRun,
+	type HostLogEntry,
+	type HostMetricsUpload,
+	type HostPressure,
+	type HostRollup,
+	type HostSpec,
+	type NixSubstitutions,
+	SAVING_OUTCOMES,
+	type SavingOutcome,
+	type UnitSaving,
+	WAIT_REASONS,
+	type WaitReason,
+	WORKLOAD_GROUPS,
+	type WorkloadGroup,
+	classifyCgroup,
+	emptyHostMetrics,
+	freshHostMetrics,
+	parseHostLogEntry,
+	parseHostMetrics,
+} from "./host-metrics";
+export {
 	type Answer,
 	type Check,
 	type Claim,
@@ -329,3 +363,28 @@ export {
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
+export { INGEST, type IngestKind, OIDC_AUDIENCE } from "./ingest";
+export {
+	CI_BENCHMARK_LIMIT,
+	CI_MESSAGE_LIMIT,
+	CI_NAME_LIMIT,
+	CI_STATUSES,
+	CI_TEST_LIMIT,
+	type CiBenchmark,
+	type CiRun,
+	type CiStatus,
+	type CiTest,
+	type CiUpload,
+	TEST_STATUSES,
+	type TestStatus,
+	parseCi,
+} from "./ci";
+export {
+	QUEUE_EVENT_LIMIT,
+	QUEUE_REASON_LIMIT,
+	QUEUE_STATES,
+	type QueueEvent,
+	type QueueState,
+	type QueueUpload,
+	parseQueue,
+} from "./queue";

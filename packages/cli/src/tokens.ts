@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { SERVER_URL } from "./query";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { acquire, unlock, waiting } from "./worktree";
 
@@ -44,6 +45,34 @@ export function kixelUrl(env: NodeJS.ProcessEnv): string {
 	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
 		throw new Error(`${KIXEL_QUEST_URL}: ${named} is not an origin, such as ${KIXEL_QUEST}`);
 	return url.origin;
+}
+
+/** The variable naming the visibility server, which ingest posts and `quest query` share. */
+export const INGEST_URL = SERVER_URL;
+/** The variable holding this host's static ingest bearer token. */
+export const INGEST_TOKEN = "QUEST_INGEST_TOKEN";
+
+/**
+ * The ingest server `env` names, as its origin, with this host's static bearer token for it, or null without a token,
+ * as on a host that only queries. A token without a URL, a clear-text URL to another host, or a URL with a path throws.
+ */
+export function ingestTarget(env: NodeJS.ProcessEnv): { url: string; token: string } | null {
+	const named = env[INGEST_URL]?.trim() ?? "";
+	const token = env[INGEST_TOKEN]?.trim() ?? "";
+	if (token === "") return null;
+	if (named === "") throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
+	let url: URL;
+	try {
+		url = new URL(named);
+	} catch {
+		throw new Error(`${INGEST_URL}: ${named} is not a URL`);
+	}
+	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+		throw new Error(`${INGEST_URL}: ${named} is not an HTTPS URL`);
+	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
+		throw new Error(`${INGEST_URL}: ${named} is not an origin`);
+	return { url: url.origin, token };
 }
 
 /** The token this host signed in to `url` with, or null. */

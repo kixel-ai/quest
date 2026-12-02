@@ -1273,6 +1273,23 @@ describe("merge --land of a high head", () => {
 		expect(pull.writes).toEqual([]);
 	});
 
+	test.each(["passed", "passed with no local reviewer", "findings accepted"])(
+		"holds a head rated high by an unrecorded review (%s)",
+		async (outcome) => {
+			const pull = new FakePull();
+			pull.risk = null;
+			pull.files = ["src/a.ts"];
+			review(pull, HEAD, "high");
+			pull.statuses[HEAD] = {
+				...pull.statuses[HEAD]!,
+				state: "FAILURE",
+				description: `Risk high, risk file none: ${outcome}, unrecorded`,
+			};
+			expect(await refused(land_(pull))).toContain(`since the quest review status on ${HEAD} rates it high`);
+			expect(pull.writes).toEqual([]);
+		},
+	);
+
 	test("refuses an unreviewed head whose change touches a path the base's RISK.md holds high, on either side of a rename", async () => {
 		const pull = new FakePull();
 		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";

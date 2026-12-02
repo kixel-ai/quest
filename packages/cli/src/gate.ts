@@ -38,9 +38,9 @@ import {
 	signalGroup,
 } from "./interrupt";
 import { stubbed } from "./job";
-import { type CommandMetrics, commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
+import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
-import { argvName } from "@kixel-ai/quest-core/core";
+import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, cgroupUsage, measuredRun, questScope, scopeGroup, startTime, systemdScopes } from "./supervise";
@@ -115,7 +115,7 @@ export interface Limits {
 	memory: number;
 }
 
-export type Waiting = "load" | "memory" | "queue";
+export type Waiting = WaitReason;
 
 /**
  * Admissions that only fit the host's raw load and memory, not its headroom,
@@ -705,6 +705,12 @@ function snapshot(host: Host) {
 	const running = admissions.filter((admission) => live.includes(admission));
 	const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
 	return { queued, running, recent };
+}
+
+/** How many admitted commands the gate's ledger holds running, and how many callers wait queued. */
+export function gateSlots(host: Host): { running: number; queued: number } {
+	const { running, queued } = snapshot(host);
+	return { running: running.length, queued };
 }
 
 /**
