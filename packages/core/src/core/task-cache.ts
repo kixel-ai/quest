@@ -124,8 +124,16 @@ function scope(value: Record<string, unknown>): TaskScope {
 }
 
 /** A name that is part of a storage key: short, and matching `pattern`, so no key escapes its prefix. */
+const fits = (value: unknown, pattern: RegExp): value is string =>
+	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value);
+
+/** Whether the unit's names fit the remote cache's storage key. */
+export function taskNamesFit({ task, crate }: Pick<TaskUnit, "task" | "crate">): boolean {
+	return fits(task, TASK) && (crate === null || fits(crate, CRATE));
+}
+
 const named = (value: unknown, pattern: RegExp, field: string): string =>
-	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
+	fits(value, pattern) ? value : wire.fail(field);
 
 const crateOf = (value: unknown, field: string): string | null => (value === null ? null : named(value, CRATE, field));
 

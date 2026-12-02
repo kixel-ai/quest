@@ -25,6 +25,10 @@ on:
         description: The quest.toml tier to run, nightly or release-gate.
         required: true
         type: string
+      no-cache:
+        description: Bypass the task-result caches for this run.
+        default: false
+        type: boolean
       os:
         description: A JSON list of the operating systems to run, macos and windows.
         default: '["macos", "windows"]'
@@ -70,8 +74,8 @@ on:
       MBX_SECRET_ACCESS_KEY:
         required: false
 
-permissions:
-  contents: read
+# Inherit the caller's permissions so protected push/schedule callers can grant id-token: write.
+# Callers need only contents: read for their GITHUB_TOKEN.
 
 jobs:
   platform:
@@ -146,7 +150,6 @@ jobs:
           # GITHUB_PATH takes a Windows path there, not Git Bash's.
           if [ "$RUNNER_OS" = Windows ]; then dist=$(cygpath -w "$dist"); fi
           echo "$dist" >> "$GITHUB_PATH"
-      # A hosted runner never sees a pass again, so recording one only costs the digests.
       - name: Run the tasks
         id: run
         working-directory: repo
@@ -154,8 +157,10 @@ jobs:
           OS: ${{ matrix.os }}
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
+          NO_CACHE: ${{ inputs.no-cache }}
         run: |
-          args=(--tier "$TIER" --os "$OS" --no-cache --report "$RUNNER_TEMP/quest-report")
+          args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
+          if [[ "$NO_CACHE" == true || "$OS" == windows ]]; then args+=(--no-cache); fi
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest run "${args[@]}"
       # Kixel Quest reads each task's and crate's reports below the root. quest run
