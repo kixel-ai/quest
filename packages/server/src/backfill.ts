@@ -450,7 +450,7 @@ interface GitHubPull {
 	draft?: boolean;
 	body: string | null;
 	user: { login: string } | null;
-	head: { ref: string; sha: string };
+	head: { ref: string; sha: string; repo?: { full_name: string } | null };
 	base: { ref: string };
 	created_at: string;
 	updated_at: string;
@@ -480,6 +480,7 @@ function closedPull(p: GitHubPull): Record<string, unknown> {
 		title: p.title,
 		state: p.merged_at === null ? "closed" : "merged",
 		draft: p.draft ?? false,
+		head_repository: p.head.repo?.full_name.toLowerCase() ?? "",
 		head_ref: p.head.ref,
 		head_sha: p.head.sha,
 		base: p.base.ref,

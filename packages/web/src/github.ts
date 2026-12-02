@@ -90,6 +90,7 @@ export const EVENTS = [
 	"pull_request_review",
 	"pull_request_review_comment",
 	"push",
+	"delete",
 	// A repository going private, which hides it from signed-out pages at once. An App created before this event was
 	// added subscribes to it once in its settings; until a sweep sees it has, no repository shows as public.
 	"repository",

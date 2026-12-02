@@ -54,6 +54,7 @@ export function snapshot(
 			size: "M",
 			kind: "quest",
 			state: "ready",
+			state_after_schedule: quest.state === "claimed" ? "ready" : (quest.state ?? "ready"),
 			requires: [],
 			waits: [],
 			claimed: false,
