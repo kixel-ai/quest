@@ -226,5 +226,7 @@ test("import triages adversarially into Plan or Close with no unlabeled Leave op
 	expect(body).toMatch(/into `Plan` or `Close`/);
 	expect(body).not.toContain("Leave open");
 	expect(body).toMatch(/never leave a triaged issue open without the `quest` label/);
+	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
+	expect(body).toMatch(/explicit approval to close it/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
 });
