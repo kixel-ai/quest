@@ -1246,7 +1246,7 @@ export class FakeGitHub {
 				);
 				return c.json({ data: { repository } });
 			}
-			// Quest's duplicate check lists every open PR's changed files, then reads the quests they add at each head.
+			// Quest lists every open PR's changed files.
 			if (query.includes("files(first: 100)")) {
 				const nodes = [...r.pulls.values()]
 					.filter((p) => p.state === "open")

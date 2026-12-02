@@ -284,7 +284,6 @@ export {
 	type ClaimSource,
 	type Comment,
 	type ClaimSources,
-	type Duplicate,
 	type Forge,
 	type ForgeCall,
 	type ForgeCalls,

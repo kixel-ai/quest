@@ -708,7 +708,8 @@ describe("bumpPass", () => {
 	});
 });
 
-describe("bumpPass with a gate", () => {
+// The gate runs through `launch`, which, like the land fixer, needs Unix process groups, and the watcher needs Nix.
+describe.skipIf(process.platform === "win32")("bumpPass with a gate", () => {
 	/** Land `files` on the target's `main`, each written executable. */
 	function landFiles(target: World, files: Record<string, string>): void {
 		const work = tempDir();
