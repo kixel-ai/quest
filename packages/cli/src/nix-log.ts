@@ -1,11 +1,7 @@
 // Nix's `--log-format internal-json` stderr, read back into the text Nix would have printed and a tally of what it
 // substituted from where, for opted-in cache-savings logs.
 
-/** What Nix substituted and built during a run, by substituter: a public cache's host name, else `peer`. */
-export interface NixSubstitutions {
-	substituters: Record<string, { paths: number; downloadBytes: number }>;
-	builds: number;
-}
+import type { NixSubstitutions } from "@kixel-ai/quest-core/core";
 
 /** The arguments that make Nix log what {@link nixLog} reads. */
 export const NIX_JSON_LOG = ["--log-format", "internal-json"];

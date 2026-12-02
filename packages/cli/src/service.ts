@@ -98,10 +98,18 @@ const execWord = (text: string) => systemdWord(text).replace(/\$/g, "$$$$");
 
 /**
  * What the sender reads beyond PATH, kept from the installer's environment, since the service manager's may lack
- * them: where the hooks queue and the tokens live, where token-max finds transcripts, and gh's login. Secrets such
+ * them: where the hooks queue, the tokens, and the caches live, where token-max finds transcripts, and gh's login. Secrets such
  * as GH_TOKEN are never written into the definition.
  */
-const KEPT = ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GH_CONFIG_DIR"];
+const KEPT = [
+	"XDG_CONFIG_HOME",
+	"XDG_STATE_HOME",
+	"XDG_DATA_HOME",
+	"XDG_CACHE_HOME",
+	"CLAUDE_CONFIG_DIR",
+	"CODEX_HOME",
+	"GH_CONFIG_DIR",
+];
 
 /**
  * The service definition running `quest records sender` with the installer's PATH, so it finds token-max, gh, and the
