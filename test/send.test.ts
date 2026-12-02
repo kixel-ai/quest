@@ -2256,3 +2256,32 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	expect(await heartbeat(deps)).toEqual([]);
 	expect(beats).toHaveLength(sent);
 });
+
+test("ingest posts records and opted-in decisions with the static token while transcripts stay local", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	for (const enabled of [undefined, true, false]) {
+		if (enabled !== undefined) await setupTelemetry({ decisions: enabled }, { env, say: () => {} });
+		queue(stopped(root), env);
+		const { deps, asked, transcripts } = sender(env, 200, [
+			session("s1", "quest/m0/a", { files: [askedTranscript()] }),
+		]);
+		const worker = deps.fetch;
+		const posted: string[] = [];
+		deps.fetch = (async (input, init) => {
+			if (String(input) === URL_ + "/forge") return worker(input, init);
+			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
+			expect(init?.method).toBe("POST");
+			posted.push(new URL(String(input)).pathname);
+			return Response.json({ rows: {} });
+		}) as typeof fetch;
+		const [sent] = await sendPass(deps);
+		expect(sent?.decisions).toBe(enabled ? 1 : 0);
+		expect(posted).toEqual(enabled ? ["/ingest/records", "/ingest/decisions"] : ["/ingest/records"]);
+		expect(asked).toEqual(["Bearer secret"]);
+		expect(transcripts).toEqual([]);
+	}
+});

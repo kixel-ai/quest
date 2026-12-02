@@ -19,3 +19,9 @@ CLI updates (`packages/cli`, strictly additive until cutover so daily releases n
 - Update `land*.ts` (`quest land` daemon) to emit candidate queued/testing/landed/dropped events (`QueueUpload`) to `/ingest/queue` best-effort when `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` are configured, never blocking merges if the visibility server is down.
 
 Tests: additive CLI routing (posting to `/ingest/*` with the bearer token when configured, leaving legacy `login.json` posting intact when `QUEST_INGEST_URL` is unset), `decisions` opt-in gating in `config.json`, and `quest land` event emission that never blocks a merge on a failed post; an end-to-end test posts through the real `packages/server` against ClickHouse.
+
+## Waiting
+
+- Maintainer: Which repositories should automatic record and review uploads include when a host sets its ingest token? The Worker’s `/forge` lists the repositories its GitHub App serves for the signed-in user. The ingest server authenticates the host but provides no equivalent list.
+  - Keep the Worker eligibility check through cutover (Recommended) - preserves the existing repository boundary. A host needs its Worker login as well as the ingest token for these two paths.
+  - Treat the configured host token as approval for every Quest repository the host works on - allows ingest-only hosts and includes sessions and reviews for repositories outside the App installation.

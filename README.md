@@ -3572,6 +3572,10 @@ Setup asks on a terminal about two default-off preferences. Use `--reconfigure`
 to answer again. Without a terminal, setup leaves unanswered preferences unset.
 Flags work with or without a terminal.
 
+- `--decisions` and `--no-decisions` set host-wide consent for decision records
+  sent to the visibility server. These uploads default off. With
+  `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` configured, the sender keeps
+  transcripts local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
   and their local logs, including cache savings, even with the sender stopped.

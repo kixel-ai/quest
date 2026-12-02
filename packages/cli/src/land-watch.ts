@@ -1,3 +1,4 @@
+import { queueReporter, type QueueReporter } from "./land-events";
 // The merge queue watcher: notice each PR GitHub's merge queue drops unmerged, record why, and say so on it,
 // or, on a base without GitHub's merge queue, run the watcher's own serial queue (`land-queue.ts`).
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -186,7 +187,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				id number url title headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
-				mergeQueueEntry { id }
+				mergeQueueEntry { id state }
 				autoMergeRequest { enabledAt commitBody }
 				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
@@ -818,6 +819,7 @@ export async function watchPass(
 	options: Pick<WatchOptions, "base" | "state">,
 	deps: GitHubDependencies,
 	fix?: FixContext,
+	observe?: (pulls: ObjectValue[], github: GitHub) => void,
 ): Promise<string[]> {
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
@@ -853,6 +855,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
+	observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>();
 	for (const pull of pulls) {
@@ -897,6 +900,35 @@ export async function watchPass(
 	if (fix)
 		output.push(...(await advanceFixes(name, { ref, sha: sha! }, options.state, fix, deps, { kind: "github" })));
 	return output;
+}
+
+/** Compare GitHub queue snapshots, resolving a disappeared candidate before calling it landed. */
+function observeQueue(report: QueueReporter, warn: (line: string) => void) {
+	const active = new Map<number, { id: string; head: string }>();
+	return (pulls: ObjectValue[], github: GitHub) => {
+		const current = new Set<number>();
+		for (const pull of pulls) {
+			if (!pull.mergeQueueEntry) continue;
+			const number = Number(pull.number);
+			const head = string(pull.headRefOid);
+			current.add(number);
+			const previous = active.get(number);
+			if (previous && previous.head !== head) report(number, previous.head, "dropped", "Head changed");
+			active.set(number, { id: string(pull.id), head });
+			const state = object(pull.mergeQueueEntry).state;
+			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
+		}
+		for (const [number, { id, head }] of active) {
+			if (current.has(number)) continue;
+			active.delete(number);
+			void readPull(github, id)
+				.then((pull) => {
+					if (active.has(number)) return;
+					report(number, head, pull.state === "MERGED" && pull.headRefOid === head ? "landed" : "dropped");
+				})
+				.catch((error: unknown) => warn(`quest land: reading queue outcome failed: ${String(error)}`));
+		}
+	};
 }
 
 /** The repository's default branch. */
@@ -1026,7 +1058,10 @@ export async function watch(
 					read,
 				}
 			: undefined;
+		const report = queueReporter(`${repository.owner}/${repository.repo}`, base, process.env, { ...now, warn });
+		const observe = report && observeQueue(report, warn);
 		const queue: OwnQueue = {
+			report,
 			root: trusted,
 			state: options.state,
 			method: options.method,
@@ -1081,7 +1116,7 @@ export async function watch(
 				again = pass.again;
 			} else {
 				for (const line of await leaveOwnQueue(repository, base, queue, ownDeps, fixing)) warn(line);
-				for (const line of await watchPass(repository, { ...options, base }, deps, fix)) warn(line);
+				for (const line of await watchPass(repository, { ...options, base }, deps, fix, observe)) warn(line);
 			}
 			if (bump) {
 				// Before the first release there is nothing to bump to.

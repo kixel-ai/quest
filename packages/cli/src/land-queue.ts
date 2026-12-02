@@ -69,6 +69,7 @@ export const queueBranch = (base: string, number: number) => `${queuePrefix(base
 
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
 export interface OwnQueue {
+	report?: import("./land-events").QueueReporter;
 	root: string;
 	state: string;
 	method: LandMethod;
@@ -206,6 +207,15 @@ class Queue {
 			...(view.url ? { url: view.url } : {}),
 		};
 		save(shownPath(this.queue.state), this.shown);
+		const state =
+			view.status === "queued"
+				? "queued"
+				: view.status === "in_progress"
+					? "testing"
+					: view.conclusion === "success"
+						? "landed"
+						: "dropped";
+		this.queue.report?.(number, head, state, state === "dropped" ? view.summary : undefined);
 	}
 
 	/** Complete the queue check of each PR that left the queue without an outcome, and forget completed ones. */

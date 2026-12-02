@@ -716,3 +716,21 @@ fakes("a contributor's PR body edited during a saved run's resend wait keeps the
 	expect(writes.posts).toHaveLength(0);
 	expect(unsent(s.repo)).toBeDefined();
 });
+
+fakes("review retries a temporary ingest refusal using only the host token for the post", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	const worker = globalThis.fetch;
+	const attempts: string[] = [];
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+		attempts.push(new Headers(init?.headers).get("authorization") ?? "");
+		return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
+	expect(writes.posts).toHaveLength(0);
+});

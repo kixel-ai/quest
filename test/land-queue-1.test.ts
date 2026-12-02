@@ -1,3 +1,4 @@
+import { queueReporter } from "../packages/cli/src/land-events";
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -299,7 +300,22 @@ test("a fixed head carries the heads its pick's rounds replaced", () => {
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
-		const { forge, pass } = setup();
+		const { forge, queue, pass } = setup();
+		const events: string[] = [];
+		const warnings: string[] = [];
+		queue.report = queueReporter(
+			"upstream/project",
+			"main",
+			{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+			{
+				now: Date.now,
+				warn: (line) => warnings.push(line),
+				fetch: (async (_input, init) => {
+					events.push(JSON.parse(String(init?.body)).events[0].state);
+					throw new Error("offline");
+				}) as typeof fetch,
+			},
+		);
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const two = forge.pull("Two", { "two.txt": "2\n" });
 		const base = forge.main();
@@ -330,6 +346,8 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 2, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
 		expect(two.merged).toBe(true);
+		expect(events).toEqual(["testing", "queued", "landed", "testing", "landed"]);
+		expect(warnings.length).toBe(events.length);
 		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
 	});
 

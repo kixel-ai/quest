@@ -75,6 +75,23 @@ export function ingestTarget(env: NodeJS.ProcessEnv): { url: string; token: stri
 	return { url: url.origin, token };
 }
 
+/** The telemetry endpoint prefix also keys local queues to the credential's intended destination. */
+export function telemetryUrl(env: NodeJS.ProcessEnv): string {
+	const target = ingestTarget(env);
+	return target ? target.url + "/ingest" : kixelUrl(env);
+}
+
+/** How to replace a refused telemetry credential for this destination. */
+export const telemetryRecovery = (url: string) =>
+	url.endsWith("/ingest") ? "QUEST_INGEST_TOKEN changes" : "`quest login` signs in again";
+
+/** Resolve the token for a queued destination only in its original posting mode. */
+export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {
+	const target = ingestTarget(env);
+	if (target) return url === target.url + "/ingest" ? target.token : null;
+	return url.endsWith("/ingest") ? null : tokenFor(url, env);
+}
+
 /** The token this host signed in to `url` with, or null. */
 export function tokenFor(url: string, env: NodeJS.ProcessEnv = process.env): string | null {
 	return loginFor(url, env)?.token ?? null;

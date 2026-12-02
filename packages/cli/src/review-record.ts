@@ -21,7 +21,7 @@ import { git } from "./git";
 import { contains } from "./land";
 import { requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest } from "./forge";
-import { kixelUrl, requireToken, tokenFor } from "./tokens";
+import { ingestTarget, kixelUrl, requireToken, tokenFor } from "./tokens";
 import {
 	type Contributor,
 	type PostedOn,
@@ -645,7 +645,14 @@ export async function recordRounds(
 		waited = true;
 		return moved ?? ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
 	};
-	const sending = await sendReviews(url, token, deps, upload, superseded);
+	const ingest = ingestTarget(deps.env);
+	const sending = await sendReviews(
+		ingest ? ingest.url + "/ingest" : url,
+		ingest?.token ?? token,
+		deps,
+		upload,
+		superseded,
+	);
 	if (sending !== null && "superseded" in sending) throw new Error(`${sending.superseded}, so the run is not sent`);
 	if (sending !== null) {
 		const { queued, until } = sending;
@@ -697,7 +704,8 @@ export async function resendRun(
 	{ url: string; status?: Unattested | Superseded } | { queued: string; until?: number } | { refused: string }
 > {
 	const url = kixelUrl(deps.env);
-	const token = requireToken(url, deps.env);
+	const ingest = ingestTarget(deps.env);
+	const token = ingest?.token ?? requireToken(url, deps.env);
 	// The PR's base now, which a retarget may have changed since the run.
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
@@ -720,7 +728,7 @@ export async function resendRun(
 	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
-		sent = await sendReviews(url, token, deps, unsent.upload, superseded);
+		sent = await sendReviews(ingest ? ingest.url + "/ingest" : url, token, deps, unsent.upload, superseded);
 	} catch (error) {
 		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either.
 		if (error instanceof PostFailure && error.status !== null && error.status < 500 && error.status !== 401)
@@ -979,7 +987,7 @@ async function postReviews(
 	throw new PostFailure(
 		`${endpoint} answered HTTP ${response.status}: ${why}${wait === null ? "" : `; try again in ${Math.ceil(wait / 1000)} seconds`}`,
 		response.status,
-		response.status === 429 || response.status === 503,
+		response.status === 429 || response.status === 503 || (url.endsWith("/ingest") && response.status === 502),
 		wait,
 	);
 }
