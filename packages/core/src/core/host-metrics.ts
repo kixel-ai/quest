@@ -144,6 +144,11 @@ export interface HostRollup {
 		rxDrops: number;
 		txDrops: number;
 	} | null;
+	/**
+	 * The most admission slots any sample saw held: agents the agent admission ledger counts against memory (admitted
+	 * within its five-minute window and, if held, still running, so not every long-running agent), gated commands
+	 * running, and callers queued for the gate.
+	 */
 	slots: { activeAgentsMax: number; activeGatesMax: number; queuedGatesMax: number };
 }
 

@@ -2052,7 +2052,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							host: hostname(),
 							platform: process.platform,
 							root: "/",
-							slots: ledgerSlots,
+							slots: ledgerSlots(),
 							nixStoreBytes: () => nixStoreBytes(),
 						},
 						log,

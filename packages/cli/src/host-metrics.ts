@@ -40,7 +40,7 @@ import { cacheSavingsDirectory } from "./cache-savings";
 import { claimDirectory, fileHost, gateSlots } from "./gate";
 import { stateDirectory } from "./send";
 import { cgroupPrefixes, hostMetricsConsent } from "./telemetry-config";
-import { ingestTarget } from "./tokens";
+import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 import { logDays, logDirectory } from "./waits";
 
 /** How often the host is sampled. */
@@ -137,6 +137,8 @@ export interface Sample {
 	diskTotal: number | null;
 	interfaces: Record<string, Interface> | null;
 	cgroups: Record<string, CgroupReading> | null;
+	/** The configured cgroup prefixes `cgroups` was classified by, so a change of them is not read as new cgroups. */
+	prefixes?: string;
 	slots: Slots;
 }
 
@@ -290,12 +292,13 @@ function heldMemory(read: (file: string) => string | undefined): number | null {
 /**
  * The cgroups that start a workload group, walking the cgroup v2 tree under `root` by directory listings alone and
  * reading counters only where a group starts; null without cgroup v2. The root has no `memory.current`, so it reads
- * `rootMemory`, the host's memory in use (total less available).
+ * `host.memBytes`, the host's memory in use (total less available), and on a kernel whose root lacks `cpu.stat`,
+ * `host.cpuUs`, the host's busy CPU from `/proc/stat`.
  */
 export function readCgroups(
 	root: string,
 	prefixes: CgroupPrefixes,
-	rootMemory: number,
+	host: { memBytes: number; cpuUs: number },
 ): Record<string, CgroupReading> | null {
 	const mount = join(root, "sys", "fs", "cgroup");
 	if (readText(join(mount, "cgroup.controllers")) === undefined) return null;
@@ -307,15 +310,16 @@ export function readCgroups(
 		let start = parent;
 		if (own !== null && own !== inherited) {
 			const read = (file: string) => readText(join(dir, file))?.trim();
-			const cpuUs = fields(read("cpu.stat")).get("usage_usec") ?? null;
+			const usage = fields(read("cpu.stat")).get("usage_usec");
 			// A cgroup removed since its listing has no counters left, and its use rolls into its parent's.
-			if (cpuUs === null && path !== "/") return;
+			if (usage === undefined && path !== "/") return;
+			const cpuUs = usage ?? host.cpuUs;
 			const io = ioStat(read("io.stat"));
 			found[path] = {
 				group: own,
 				parent,
 				cpuUs,
-				memBytes: path === "/" ? rootMemory : heldMemory(read),
+				memBytes: path === "/" ? host.memBytes : heldMemory(read),
 				ioRead: io?.read ?? null,
 				ioWrite: io?.write ?? null,
 				psi: path === "/" ? null : pressures((resource) => read(`${resource}.pressure`)),
@@ -430,6 +434,7 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 		interfaces[name] = { overlay, rx: n[0]!, tx: n[8]!, rxDrops: n[3]!, txDrops: n[11]! };
 	}
 	const loadText = proc("loadavg");
+	const prefixes = cgroupPrefixes(deps.env);
 	return {
 		at,
 		boot,
@@ -451,7 +456,11 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 		diskFree: space?.free ?? null,
 		diskTotal: space?.total ?? null,
 		interfaces,
-		cgroups: readCgroups(deps.root, cgroupPrefixes(deps.env), memTotal - memAvail),
+		cgroups: readCgroups(deps.root, prefixes, {
+			memBytes: memTotal - memAvail,
+			cpuUs: (user! + nice! + system! + (irq ?? 0) + (softirq ?? 0)) * 1000,
+		}),
+		prefixes: JSON.stringify(prefixes),
 		slots,
 	};
 }
@@ -639,7 +648,8 @@ export function accumulate(bucket: Bucket, prev: Sample | null, cur: Sample): vo
 			network.txDrops += delta(before.txDrops, link.txDrops) ?? 0;
 		}
 	}
-	if (cur.cgroups !== null && prev.cgroups !== null) {
+	// Under changed prefixes a cgroup that starts a group anew has no baseline, so its lifetime use is not one interval's.
+	if (cur.cgroups !== null && prev.cgroups !== null && cur.prefixes === prev.prefixes) {
 		bucket.groups ??= {};
 		for (const [group, totals] of Object.entries(groupDeltas(prev.cgroups, cur.cgroups)) as [
 			WorkloadGroup,
@@ -987,8 +997,19 @@ export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<st
 		return [];
 	}
 	const target = ingestTarget(env);
-	if (target === null || existsSync(refusedPath(env, target.url, target.token))) return [];
+	if (target === null) {
+		const marker = join(metricsDirectory(env), "untargeted");
+		if (existsSync(marker)) return [];
+		mkdirSync(metricsDirectory(env), { recursive: true, mode: 0o700 });
+		writeFileSync(marker, "");
+		return [
+			`host metrics are on, but ${INGEST_URL} and ${INGEST_TOKEN} name no ingest server in the sender's environment, so the host is not sampled`,
+		];
+	}
+	rmSync(join(metricsDirectory(env), "untargeted"), { force: true });
+	if (existsSync(refusedPath(env, target.url, target.token))) return [];
 	const now = deps.now();
+	const lines: string[] = [];
 	const state: SamplerState = readJson<SamplerState>(statePath(env)) ?? {
 		prev: null,
 		bucket: null,
@@ -1001,6 +1022,13 @@ export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<st
 	const sample = readSample(deps, now);
 	const prefixes = cgroupPrefixes(env);
 	let upload: HostMetricsUpload | undefined;
+	if (state.bucket !== null && state.bucket.start > hourOf(now)) {
+		lines.push(
+			`the clock stepped back before ${new Date(state.bucket.start).toISOString()}, so that hour's samples were dropped`,
+		);
+		state.bucket = null;
+		state.prev = null;
+	}
 	if (state.bucket !== null && state.bucket.start !== hourOf(now)) {
 		const finished = rollup(state.bucket, prefixes);
 		const lists: Lists = { gateRuns: [], admitWaits: [], cacheSavings: [], cacheScrapes: [] };
@@ -1021,7 +1049,16 @@ export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<st
 			},
 			now,
 		);
-		parseHostMetrics(upload, now);
+		try {
+			parseHostMetrics(upload, now);
+		} catch (error) {
+			// Only the rollup is built here; the drained entries were each checked as they were read.
+			lines.push(
+				`dropped the rollup of ${new Date(state.bucket.start).toISOString()}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			upload = { ...upload, rollups: [] };
+			parseHostMetrics(upload, now);
+		}
 		state.bucket = null;
 	}
 	state.bucket ??= emptyBucket(hourOf(now), caches);
@@ -1037,14 +1074,18 @@ export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<st
 		}
 		writeAtomic(statePath(env), JSON.stringify(state));
 	});
-	return drainQueue(deps, target);
+	return [...lines, ...(await drainQueue(deps, target))];
 }
 
-/** The admission ledgers' running agents and gates on this host. */
-export function ledgerSlots(): Slots {
+/** A reader of the admission ledgers' agents and gates on this host, resolving their directory once. */
+export function ledgerSlots(): () => Slots {
 	const gate = claimDirectory();
-	const { running, queued } = gateSlots(fileHost(gate));
-	return { agents: pendingAgents(fileHost(agentsDirectory(gate))).length, gates: running, queued };
+	const gates = fileHost(gate);
+	const agents = fileHost(agentsDirectory(gate));
+	return () => {
+		const { running, queued } = gateSlots(gates);
+		return { agents: pendingAgents(agents).length, gates: running, queued };
+	};
 }
 
 /** Run `hostMetricsPass` every `SAMPLE_INTERVAL` until stopped; a failed pass is logged and the next one tries again. */

@@ -129,7 +129,7 @@ function writeHost(root: string, host: Host) {
 	write(join(mount, "cgroup.controllers"), "cpu memory io\n");
 	for (const [path, group] of Object.entries(host.groups)) {
 		const dir = path === "/" ? mount : join(mount, path);
-		write(join(dir, "cpu.stat"), `usage_usec ${group.cpu}\nuser_usec 0\n`);
+		if (group.cpu >= 0) write(join(dir, "cpu.stat"), `usage_usec ${group.cpu}\nuser_usec 0\n`);
 		if (group.mem !== undefined) {
 			write(join(dir, "memory.current"), `${group.mem + 7}\n`);
 			write(join(dir, "memory.stat"), "anon 1\ninactive_file 7\n");
@@ -299,6 +299,37 @@ test("a configured prefix starts its own group and an unconfigured optional grou
 	expect(groups.other!.cpuMs).toBe(8000);
 	expect(groups.agents).toBeUndefined();
 	expect(groups.land).toBeUndefined();
+});
+
+test("a root without cpu.stat attributes the host's busy CPU from /proc/stat", () => {
+	const first = base();
+	const second = base();
+	first.groups["/"]!.cpu = -1;
+	second.groups["/"]!.cpu = -1;
+	second.user += 600;
+	second.system += 100;
+	second.groups["/ci.slice"]!.cpu += 2_000_000;
+	// 7 s busy from /proc/stat; ci.slice is unconfigured, so it stays in other too.
+	expect(rollHosts([first, second]).cpu.groups!.other!.cpuMs).toBe(7000);
+});
+
+test("changing the configured prefixes adds no cgroup deltas for that interval", () => {
+	const root = tempDir();
+	const config = tempDir();
+	const env = { XDG_CONFIG_HOME: config, XDG_CACHE_HOME: tempDir() };
+	const second = base();
+	second.groups["/"]!.cpu += 10_000_000;
+	writeHost(root, base());
+	const bucket = emptyBucket(T0);
+	const a = readSample(linuxDeps(root, env), T0);
+	accumulate(bucket, null, a);
+	write(join(config, "quest", "config.json"), JSON.stringify({ telemetry: { cgroupGroups: { ci: ["/ci.slice"] } } }));
+	writeHost(root, second);
+	accumulate(bucket, a, readSample(linuxDeps(root, env), T0 + 60_000));
+	const groups = rollup(bucket, { ci: ["/ci.slice"] })!.cpu.groups!;
+	// Without the guard, ci.slice's lifetime 3 s would land in this one minute.
+	expect(groups.ci!.cpuMs).toBe(0);
+	expect(groups.other!.cpuMs).toBe(0);
 });
 
 test("an interval spanning a reboot or a long gap adds no counters, and a counter that went back adds none", () => {
@@ -624,12 +655,13 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	expect(existsSync(metricsDirectory(host.env))).toBe(false);
 	expect(host.posted).toHaveLength(1);
 
-	// Opted in without an ingest server, it samples nothing either.
+	// Opted in without an ingest server, it samples nothing either, and says why once.
 	const bare = optedIn();
 	delete bare.env.QUEST_INGEST_URL;
 	delete bare.env.QUEST_INGEST_TOKEN;
-	await hostMetricsPass(bare.deps);
-	expect(existsSync(metricsDirectory(bare.env))).toBe(false);
+	expect((await hostMetricsPass(bare.deps))[0]).toContain("name no ingest server");
+	expect(await hostMetricsPass(bare.deps)).toEqual([]);
+	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
 	bare.env.QUEST_INGEST_URL = "https://ingest.example";
 	expect(hostMetricsPass(bare.deps)).rejects.toThrow("set together");
 });
@@ -676,4 +708,17 @@ test("the uploader backs off on 404 and 503, honours Retry-After, expires week-o
 	expect(lines.some((line) => line.includes("older than a week"))).toBe(true);
 	expect(stale.queue()).toEqual([]);
 	expect(stale.posted).toHaveLength(1);
+});
+
+test("a clock stepped back before the open hour drops it instead of failing every pass", async () => {
+	const host = optedIn();
+	host.clock.now = T0 + 2 * HOUR + 5_000;
+	await hostMetricsPass(host.deps);
+	host.clock.now = T0 + 10 * 60_000;
+	const lines = await hostMetricsPass(host.deps);
+	expect(lines[0]).toContain("clock stepped back");
+	host.clock.now = T0 + HOUR + 5_000;
+	await hostMetricsPass(host.deps);
+	expect(host.posted).toHaveLength(1);
+	expect(host.posted[0]!.body.rollups.map((r) => r.start)).toEqual([iso(T0)]);
 });
