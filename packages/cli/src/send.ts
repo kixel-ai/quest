@@ -908,11 +908,10 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				clearBackoff(deps.env, id);
 				continue;
 			}
-			// Sessions whose records were refused for good are dropped: no decisions, and no resend once a PR opens.
+			// A later PR on any branch resends the tree, even if this pass refused its parent's record.
 			const dropped = new Set([...records].flatMap(([s, record]) => (refused?.records.has(record) ? [s] : [])));
-			for (const s of dropped) emit.delete(s);
-			const droppedIds = new Set([...dropped].map((s) => s.id));
-			const stored = decisions.filter((decision) => !droppedIds.has(decision.session));
+			const droppedIds = new Set([...dropped].map((s) => `${s.harness}\0${s.id}`));
+			const stored = decisions.filter((d) => !droppedIds.has(`${d.actor.harness}\0${d.session}`));
 			// After the records, since Kixel Quest stores a transcript only for a session whose record it holds.
 			if (!ingest)
 				notes.push(

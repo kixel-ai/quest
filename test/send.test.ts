@@ -2572,7 +2572,7 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	};
 	const sessions = [
 		session("s1", "quest/m0/a", { files: [askedTranscript()] }),
-		session("s2", "quest/m0/a", { files: [askedTranscript()] }),
+		session("s2", "fix/sub", { parent: "s1", files: [askedTranscript()] }),
 	];
 	// One session's post, sized first, sets a limit that fits one record and not two.
 	const probe = await ingestEnv();
@@ -2590,7 +2590,6 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	const env = await ingestEnv();
 	const root = checkout();
 	queue(stopped(root), env);
-	queue({ ...stopped(root), session: "s2" }, env);
 	const { deps } = sender(env, 200, sessions);
 	const worker = deps.fetch;
 	const posted: string[] = [];
@@ -2608,7 +2607,7 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	}) as typeof fetch;
 	const records = INGEST.records as { limit: number };
 	const limit = records.limit;
-	records.limit = one + 8;
+	records.limit = one + 128;
 	let sent: Awaited<ReturnType<typeof sendPass>>;
 	try {
 		sent = await sendPass(deps);
@@ -2617,6 +2616,7 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	}
 	expect(posted.sort()).toEqual(["s1", "s2"]);
 	expect(decided).toEqual(["s2"]);
+	expect(remembered(env)).toEqual(["s1"]);
 	expect(sent).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
 	expect(pending(env)).toEqual([]);
 	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([
