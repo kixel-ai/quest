@@ -136,10 +136,10 @@ test("the quest binary prints a query's result and reads SQL from stdin", async 
 	const bin = join(root, "packages", "cli", "src", "bin.ts");
 	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
 	// Spawned asynchronously: this process serves the requests the child makes.
-	const run = async (args: string[], input = "") => {
+	const run = async (args: string[], input = "", childEnv = env) => {
 		const child = Bun.spawn(
 			[process.execPath, `--config=${join(root, "bunfig.toml")}`, "--no-env-file", bin, "query", ...args],
-			{ cwd: tmpdir(), env, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" },
+			{ cwd: tmpdir(), env: childEnv, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" },
 		);
 		const [stdout, stderr, status] = await Promise.all([
 			new Response(child.stdout).text(),
@@ -155,4 +155,7 @@ test("the quest binary prints a query's result and reads SQL from stdin", async 
 	const refused = await run(["SELECT nope"]);
 	expect(refused.status).toBe(1);
 	expect(refused.stderr).toContain("UNKNOWN_IDENTIFIER");
+	const unset = await run([SQL], "", { ...env, QUEST_INGEST_URL: "" });
+	expect(unset.status).toBe(1);
+	expect(unset.stderr).toContain("QUEST_INGEST_URL is not set");
 });

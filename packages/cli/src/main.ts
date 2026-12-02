@@ -157,7 +157,7 @@ import { version } from "./version";
 import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
-import { DEFAULT_SERVER, QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
+import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -1845,7 +1845,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("query")
 		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
 		.description(
-			`Run one read-only SQL statement on the visibility server (${DEFAULT_SERVER}, or the origin ${SERVER_URL} names) ` +
+			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names (required) ` +
 				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_milestones, ` +
 				"v_burndown, v_open_prs, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, v_session_pulls) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +

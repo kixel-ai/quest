@@ -6,8 +6,6 @@ import { QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-core/
 export const SERVER_URL = "QUEST_INGEST_URL";
 /** The variable holding the read-only query token. */
 export const QUERY_TOKEN = "QUEST_QUERY_TOKEN";
-/** The server `quest query` reads when SERVER_URL is unset. */
-export const DEFAULT_SERVER = "https://kixel.quest";
 
 const TIMEOUT = 30_000;
 
@@ -32,9 +30,13 @@ export interface QueryDependencies {
 	fetch: typeof fetch;
 }
 
-/** The visibility server's origin, failing on one that would send the token in clear. */
+/**
+ * The visibility server's origin, failing when unset or on one that would send the token in clear. There is no
+ * default: until the server is cut over, kixel.quest serves no /api/query.
+ */
 export function serverUrl(env: NodeJS.ProcessEnv): string {
-	const named = env[SERVER_URL] || DEFAULT_SERVER;
+	const named = env[SERVER_URL];
+	if (!named) throw new Error(`${SERVER_URL} is not set; it names the visibility server's origin`);
 	let url: URL;
 	try {
 		url = new URL(named);
@@ -45,7 +47,7 @@ export function serverUrl(env: NodeJS.ProcessEnv): string {
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
 		throw new Error(`${SERVER_URL}: ${named} is not an HTTPS URL`);
 	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
-		throw new Error(`${SERVER_URL}: ${named} is not an origin, such as ${DEFAULT_SERVER}`);
+		throw new Error(`${SERVER_URL}: ${named} is not an origin, such as https://kixel.quest`);
 	return url.origin;
 }
 
