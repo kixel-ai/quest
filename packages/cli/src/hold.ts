@@ -8,6 +8,7 @@ import {
 	formatFinding,
 	handedBack,
 	heldToken,
+	issueReferences,
 	latestHold,
 	type Hold,
 	type Method,
@@ -170,6 +171,20 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	open(snapshot);
 	current(snapshot);
 	unheld(snapshot, undefined, deps.now());
+	const slug = `${pr.owner}/${pr.repo}`;
+	const closing = issueReferences(snapshot.body, slug, true);
+	const sameClosingInput = (fresh: Snapshot) => {
+		const nowClosing = fresh.body === snapshot.body ? closing : issueReferences(fresh.body, slug, true);
+		if (
+			closing.size !== nowClosing.size ||
+			[...nowClosing].some((issue) => !closing.has(issue)) ||
+			(closing.size > 0 && fresh.baseSha !== snapshot.baseSha)
+		) {
+			throw new Refusal(
+				`${snapshot.url} changed the issue closing keywords or moved the base during quest check. Land it again`,
+			);
+		}
+	};
 	// The policy below is decided for the base read above; reread before landing, since a retarget decides nothing.
 	const unchanged = async () => {
 		const fresh = await labels.read();
@@ -179,6 +194,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		if (fresh.base !== snapshot.base) {
 			throw new Refusal(`${snapshot.url} was retargeted from ${snapshot.base} to ${fresh.base}; land it again`);
 		}
+		sameClosingInput(fresh);
 		// An approval dismissed or a change requested since the first read decides how it may land.
 		return { ...snapshot, unapproved: fresh.unapproved };
 	};
@@ -194,6 +210,8 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		branch: snapshot.branch,
 		sha,
 		token: deps.token,
+		repository: slug,
+		closing,
 	});
 	if (findings.length > 0)
 		throw new Refusal(
@@ -284,6 +302,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			(await requirements(labels.github, pr, fresh.base)).checks.some((check) => check.name === LAND_CHECK)
 		)
 			throw error;
+		sameClosingInput(fresh);
 		await unsignaled(labels.github, pr, snapshot.url, sha);
 		await submit("mergePullRequest");
 	}

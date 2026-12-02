@@ -503,6 +503,44 @@ test.if(posix)("quest run runs a fixture repository's quest.toml end to end", as
 	expect(readFileSync(join(report, "test", "junit.xml"), "utf8")).toBe("<testsuites/>\n");
 });
 
+test.if(posix)("a scoped quest run fails when a producer changes the input a downstream check reads", () => {
+	const dir = repository({
+		".gitignore": "out/\n",
+		"src/value": "original\n",
+		"test/expected": "original\n",
+		"quest.toml": [
+			task("build", "mkdir -p out; cp src/value out/value", 'paths = ["src/"]'),
+			task("bundle", "cp out/value out/bundle", 'paths = ["bundle/"]\nafter = ["build"]'),
+			task("verify", "cmp out/bundle test/expected", 'paths = ["test/"]\nafter = ["bundle"]'),
+			task("sibling", "echo sibling", 'paths = ["other/"]\nafter = ["build"]'),
+		].join(""),
+	});
+	const bin = realQuest();
+	const scoped = () =>
+		spawnSync(join(bin, "quest"), ["--root", dir, "run", "--tier", "gate", "--base", "HEAD"], {
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" },
+		});
+
+	write(dir, { "src/value": "changed\n" });
+	const producer = scoped();
+	expect(producer.status, producer.stderr).toBe(1);
+	expect(readFileSync(join(dir, "out", "bundle"), "utf8")).toBe("changed\n");
+	expect(producer.stderr).toContain("verify failed");
+
+	write(dir, { "src/value": "original\n", "README.md": "unrelated\n" });
+	const unrelated = scoped();
+	expect(unrelated.status, unrelated.stderr).toBe(0);
+	expect(unrelated.stderr).not.toContain(" started");
+
+	rmSync(join(dir, "README.md"));
+	write(dir, { "test/expected": "changed\n" });
+	const consumer = scoped();
+	expect(consumer.status, consumer.stderr).toBe(1);
+	const started = consumer.stderr.split("\n").filter((line) => line.endsWith(" started"));
+	expect(started).toEqual(["quest: build started", "quest: bundle started", "quest: verify started"]);
+});
+
 /** The public key of Kixel Quest's cache. */
 const KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
 
@@ -935,6 +973,103 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("Cargo config cache keys travel across checkouts and distinguish precedence", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tasks.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
+		".cargo/config.toml": '[build]\nrustflags = ["-D", "warnings"]\n',
+	});
+	const parent = tempDir();
+	const otherParent = join(tempDir(), "nested");
+	mkdirSync(otherParent);
+	const first = join(parent, "repo");
+	const second = join(otherParent, "repo");
+	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
+	const firstHome = tempDir();
+	const secondHome = tempDir();
+	for (const root of [parent, otherParent]) write(root, { ".cargo/config": "[net]\nretry = 2\n" });
+	for (const home of [firstHome, secondHome]) write(home, { config: "[net]\nretry = 3\n" });
+
+	const cache = tempDir();
+	const go = (checkout: string, home: string) =>
+		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
+	expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
+	expect((await go(second, secondHome)).stderr).toContain("quest: cached (hit) test\n");
+	// The same texts in different origins reverse the precedence of their settings.
+	write(otherParent, { ".cargo/config": "[net]\nretry = 3\n" });
+	write(secondHome, { config: "[net]\nretry = 2\n" });
+	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
+	// The same ancestor config a level further away has different provenance.
+	execFileSync("git", ["clone", "-q", dir, join(second, "nested")]);
+	rmSync(join(second, ".cargo"), { recursive: true });
+	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
+	write(secondHome, { config: "[net]\nretry = 4\n" });
+	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
+	// Cargo versions disagree on whether to load the same ancestor config again via a symlinked home.
+	const ancestorCargo = join(otherParent, ".cargo");
+	const alias = join(tempDir(), "home");
+	symlinkSync(ancestorCargo, alias);
+	write(secondHome, { config: "[net]\nretry = 3\n" });
+	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
+	expect(ran(await go(join(second, "nested"), ancestorCargo))).toEqual(["test | tested"]);
+	expect(ran(await go(join(second, "nested"), alias))).toEqual(["test | tested"]);
+	expect((await go(join(second, "nested"), alias)).stderr).toContain("quest: cached (hit) test\n");
+});
+
+test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the config location", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tasks.test]\ntier = "pr"\nrun = "echo tested"\npass = ["CARGO_HOME"]\n',
+		".cargo/config.toml": '[target.x86_64-unknown-linux-gnu]\nlinker = "../toolchain/cc"\n',
+	});
+	const firstParent = tempDir();
+	const secondParent = tempDir();
+	const first = join(firstParent, "repo");
+	const second = join(secondParent, "repo");
+	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
+	const firstHome = tempDir();
+	const secondHome = tempDir();
+	const cache = tempDir();
+	const go = (checkout: string, home: string) =>
+		runIn(checkout, { all: true, cache: true }, { XDG_CACHE_HOME: cache, CARGO_HOME: home });
+	expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
+	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
+	for (const checkout of [first, second]) rmSync(join(checkout, ".cargo/config.toml"));
+	for (const [firstConfig, secondConfig, name, text] of [
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-C", "link-arg=-Tmemory.x"]\n'],
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["--cfg", "@flags"]\n'],
+		[
+			first,
+			second,
+			".cargo/config.toml",
+			'[alias]\ndocs = ["rustdoc", "--lib", "--", "--html-in-header", "header.html"]\n',
+		],
+		[first, second, ".cargo/config.toml", '[alias]\ndocs = "rustdoc --lib -- --html-in-header header.html"\n'],
+		[firstParent, secondParent, ".cargo/config.toml", '[source.local]\ndirectory = "vendor"\n'],
+		[firstHome, secondHome, "config.toml", '[env]\nSDK = { value = "sdk", relative = true }\n'],
+	] as const) {
+		write(firstConfig, { [name]: text });
+		write(secondConfig, { [name]: text });
+		expect(ran(await go(first, firstHome))).toEqual(["test | tested"]);
+		expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
+		expect((await go(first, firstHome)).stderr).toContain("quest: cached (hit) test\n");
+		rmSync(join(firstConfig, name));
+		rmSync(join(secondConfig, name));
+	}
+});
+
+test.if(posix)("a Cargo config that includes other files leaves the task uncached", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tasks.test]\ntier = "pr"\nrun = "echo tested"\n',
+		".cargo/config.toml": 'include = ["../outside.toml"]\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const out = await runIn(dir, { all: true, cache: true }, env);
+	expect(out.stderr).toContain("includes other files");
+	expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual(["test | tested"]);
+});
+
 test.if(posix)("a crate that may build a path crate cargo metadata lists nowhere is never cached", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
@@ -996,6 +1131,77 @@ test.if(posix)(
 		expect(existsSync(join(report, "bad"))).toBe(false);
 	},
 );
+
+test.if(posix)(
+	"terminal JUnit failures fail an exit-zero task without caching it or running its consumer",
+	async () => {
+		const failed = ["failure", "error", "rerunFailure", "rerunError"];
+		const xml = `<testsuite>${failed.map((tag) => `<testcase name="case-${tag}"><${tag}/></testcase>`).join("")}</testsuite>`;
+		const retry =
+			'<testsuite><testcase name="retried"><flakyFailure/><flakyError/></testcase>' +
+			'<testcase name="skipped"><skipped/></testcase>' +
+			'<testcase name="nested"><system-out><failure/></system-out></testcase></testsuite>';
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": [
+				`[tasks.broken]\ntier = "pr"\nrun = '''echo ran; mkdir -p out; echo '${xml}' > out/broken.xml'''\njunit = "out/broken.xml"\ncache = true\n`,
+				task("consumer", "echo consumed", 'after = ["broken"]\nos = ["linux", "macos"]'),
+				task("retried", `mkdir -p out; echo '${retry}' > out/retried.xml`, 'junit = "out/retried.xml"'),
+				task(
+					"nonzero",
+					"mkdir -p out; echo '<testsuite/>' > out/nonzero.xml; exit 7",
+					'junit = "out/nonzero.xml"',
+				),
+			].join(""),
+			".gitignore": "out/\n",
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const report = join(tempDir(), "report");
+		const options = { all: true, cache: true };
+		const out = await runIn(dir, { ...options, report }, env);
+		expect(out.code, out.stderr).toBe(1);
+		const verdict = out.stderr.split("\n").find((line) => line.startsWith("quest: broken failed"));
+		for (const tag of failed) expect(verdict).toContain(`case-${tag}`);
+		expect(out.stderr).toContain("quest: consumer skipped, since broken did not pass");
+		expect(out.stderr).toContain("quest: retried passed");
+		expect(out.stderr).toContain("quest: nonzero failed in 0.0s: exit 7");
+		expect(readFileSync(join(report, "broken", "junit.xml"), "utf8")).toBe(`${xml}\n`);
+		expect(readFileSync(join(report, "nonzero", "junit.xml"), "utf8")).toBe("<testsuite/>\n");
+		expect(cachedPasses(env)).toEqual([]);
+		const repeat = await runIn(dir, options, env);
+		expect(repeat.code, repeat.stderr).toBe(1);
+		expect(repeat.stdout).toContain("| ran\n");
+		expect(repeat.stderr).toContain("quest: consumer skipped, since broken did not pass");
+	},
+);
+
+test.if(posix)("a cached pass with a terminal JUnit failure is a miss", async () => {
+	const green = "<testsuite/>\n";
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = '''echo ran; mkdir -p out; echo '<testsuite/>' > out/test.xml'''\njunit = "out/test.xml"\n`,
+		".gitignore": "out/\n",
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (report?: string) => runIn(dir, { all: true, cache: true, report }, env);
+	expect((await go()).stdout).toBe("test | ran\n");
+	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
+	const cache = join(env.XDG_CACHE_HOME, "quest", "tasks");
+	const entries = readdirSync(cache);
+	expect(entries).toHaveLength(1);
+	const path = join(cache, entries[0]!);
+	const pass = JSON.parse(readFileSync(path, "utf8"));
+	const failed = '<testsuite><testcase name="broken"><failure/></testcase></testsuite>';
+	pass.reports[0].base64 = Buffer.from(failed).toString("base64");
+	writeFileSync(path, JSON.stringify(pass));
+
+	const report = join(tempDir(), "report");
+	const rerun = await go(report);
+	expect(rerun.code, rerun.stderr).toBe(0);
+	expect(rerun.stdout).toBe("test | ran\n");
+	expect(readFileSync(join(report, "test", "junit.xml"), "utf8")).toBe(green);
+	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
+});
 
 test.if(posix)("an opted-in run attributes its task through its own gate even with an older Quest on PATH", () => {
 	const dir = repository({ "quest.toml": task("lint-app", "echo done") });

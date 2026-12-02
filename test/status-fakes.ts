@@ -332,5 +332,5 @@ export function setup(
  */
 export function reviewStatus(state: string, description: string, sha: string, login = "maintainer", kind = "User") {
 	const targetUrl = reviewTarget({ owner: "example", repo: "project" }, MERGE_BASE, sha);
-	return { state, description, targetUrl, creator: { __typename: kind, login } };
+	return { id: `SC_${sha.slice(0, 8)}`, state, description, targetUrl, creator: { __typename: kind, login } };
 }

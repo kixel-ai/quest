@@ -137,7 +137,7 @@ export async function storePass(env: Env, found: Bucket, sent: TaskUpload): Prom
 }
 
 /** The protected branches whose reviewed runs may record passes. */
-const BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/release"]);
+const BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/stable"]);
 const EVENTS = new Set(["push", "schedule"]);
 
 function trusted(claims: oidc.Claims): boolean {
@@ -171,7 +171,7 @@ function admit(
 		if ((write || signed === "private") && !trusted(claims)) {
 			return json(
 				{
-					error: "Only a protected main, nightly, or release push or schedule may write or read private passes with OIDC.",
+					error: "Only a protected main, nightly, or stable push or schedule may write or read private passes with OIDC.",
 				},
 				403,
 			);

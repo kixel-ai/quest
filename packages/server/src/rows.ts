@@ -196,11 +196,12 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				notes: u16(notes.length, "a round's notes"),
 			});
 			// An acceptance runs no reviewer, so its order would move a round it only repeats.
-			if (r.order !== undefined && r.outcome !== "findings accepted")
+			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
+			if (r.order !== undefined && r.outcome !== "findings accepted" && sender.githubId !== null)
 				rows.review_round_orders!.push({
 					...key,
 					seat: round.seat,
-					person: sender.person,
+					github_id: sender.githubId,
 					review_order: r.order,
 				});
 			for (const [note, list] of [

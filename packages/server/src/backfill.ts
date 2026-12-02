@@ -337,7 +337,10 @@ class Breakages {
 	/** The merged rows, all stamped with `version`. */
 	rows(version: number): rows.Rows {
 		const breakages = [...this.#kept.values()].map(({ b }) => b);
-		return stamped(version, rows.records({ records: [], breakages }, { person: "", host: BACKFILL_HOST }));
+		return stamped(
+			version,
+			rows.records({ records: [], breakages }, { person: "", githubId: null, host: BACKFILL_HOST }),
+		);
 	}
 }
 
@@ -374,7 +377,8 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, b
 		const id = context.repositories?.[b.repository];
 		return id === undefined ? b : { ...b, repository: named(names, id) };
 	};
-	const sender: Sender = { person: String(context.sender ?? ""), host: context.host ?? BACKFILL_HOST };
+	// The Worker names a sender by GitHub user ID alone; its login is not kept with the post.
+	const sender: Sender = { person: "", githubId: context.sender ?? null, host: context.host ?? BACKFILL_HOST };
 	const body = () => JSON.parse(entry.body as string) as Record<string, unknown>;
 	switch (entry.kind) {
 		case "records": {
@@ -450,7 +454,7 @@ interface GitHubPull {
 	draft?: boolean;
 	body: string | null;
 	user: { login: string } | null;
-	head: { ref: string; sha: string };
+	head: { ref: string; sha: string; repo?: { full_name: string } | null };
 	base: { ref: string };
 	created_at: string;
 	updated_at: string;
@@ -480,6 +484,7 @@ function closedPull(p: GitHubPull): Record<string, unknown> {
 		title: p.title,
 		state: p.merged_at === null ? "closed" : "merged",
 		draft: p.draft ?? false,
+		head_repository: p.head.repo?.full_name.toLowerCase() ?? "",
 		head_ref: p.head.ref,
 		head_sha: p.head.sha,
 		base: p.base.ref,

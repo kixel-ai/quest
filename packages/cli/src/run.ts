@@ -33,12 +33,13 @@ import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs"
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, questExecutable, requireProgram } from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
-import { reportProblem } from "./reports";
+import { junitReport, reportProblem } from "./reports";
 import {
 	type CargoCrate,
 	type CargoWorkspace,
 	DIRTY,
 	type TreeFile,
+	cargoConfigs,
 	cargoWorkspace,
 	devShell,
 	digest,
@@ -420,37 +421,6 @@ const CARRIED_VARIABLES = [
 const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
 
 /**
- * Each Cargo configuration file that Cargo reads from the repository's root, with its text: one in the root's
- * `.cargo`, which may be ignored and so missing from the tree's files, and in each directory above it, then the Cargo
- * home's, which `HOME` and `CARGO_HOME` name; or the path of one that exists but
- * cannot be read, which no digest can name.
- */
-function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] | { unreadable: string } {
-	const dirs: string[] = [];
-	for (let dir = top; ; dir = dirname(dir)) {
-		dirs.push(join(dir, ".cargo"));
-		if (dirname(dir) === dir) break;
-	}
-	// Cargo, run from the repository's root, resolves a relative home from there.
-	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
-	if (home !== null) dirs.push(home);
-	const found: [string, string][] = [];
-	for (const dir of dirs)
-		for (const name of ["config", "config.toml"]) {
-			const path = join(dir, name);
-			let text: string;
-			try {
-				text = readFileSync(path, "utf8");
-			} catch (error) {
-				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-				return { unreadable: path };
-			}
-			found.push([path, text]);
-		}
-	return found;
-}
-
-/**
  * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
  * name; Windows ignores case.
  */
@@ -733,14 +703,13 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				...task.environment,
 			};
 			const cargoConfig = cargoConfigs(top, { HOME: effective.HOME, CARGO_HOME: effective.CARGO_HOME });
-			if ("unreadable" in cargoConfig)
-				return { uncached: `it cannot read the Cargo configuration ${cargoConfig.unreadable}` };
+			if ("uncached" in cargoConfig) return cargoConfig;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
 			const key = digest({
 				// Raised whenever the digest's material changes meaning, so no earlier pass matches.
-				version: 4,
+				version: 5,
 				system: `${process.arch}-${process.platform}`,
 				shell: shell!.derivation,
 				run: task.run,
@@ -775,7 +744,13 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				continue;
 			}
 			const hit = await cache.get(key.digest);
-			if (hit !== undefined) hits.set(unit, hit);
+			if (hit === undefined) continue;
+			const junit = hit.reports.find((each) => each.name === "junit.xml");
+			if (junit !== undefined) {
+				const checked = junitReport(Buffer.from(junit.base64, "base64"));
+				if (checked.problem !== null || checked.failedTests.length > 0) continue;
+			}
+			hits.set(unit, hit);
 		}
 	}
 	// A unit is keyed when its digest names a pass: a cached one's, or one a keyed unit's digest covers through
@@ -1016,8 +991,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 					if (status === null && problems.length === 0) {
 						finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
 						// A pass counts for the inputs the digest named only while nothing changed them as the task ran,
-						// such as an edit saved meanwhile. One with a malformed report is never recorded, since a hit
-						// replays its reports unchecked.
+						// such as an edit saved meanwhile. Record only passes with valid reports.
 						const record = cache !== null && task.cache && unit.digest !== null && malformed.length === 0;
 						// Caught here, since a throw from this handler would end the run while other tasks still run.
 						let changed: string | null = null;
@@ -1177,7 +1151,7 @@ function declared(task: ManifestTask): { path: string; name: "junit.xml" | "metr
 
 /** What `collect` found wrong with a task's reports. */
 interface Collected {
-	/** What fails the task: a passing task must write every report it declares. */
+	/** What fails an exit-zero task: missing reports or failed testcases in its JUnit report. */
 	problems: string[];
 	/** Each report Kixel Quest would refuse, and why, which is left out of `--report`'s directory and fails the run. */
 	refused: string[];
@@ -1189,21 +1163,26 @@ interface Collected {
 function collect(
 	top: string,
 	outputs: { path: string; name: "junit.xml" | "metrics.json" }[],
-	passed: boolean,
+	exitZero: boolean,
 	destination: string | null,
 ): Collected {
 	const collected: Collected = { problems: [], refused: [], valid: [] };
 	for (const { path, name } of outputs) {
 		const file = join(top, path);
 		if (!existsSync(file)) {
-			if (passed) collected.problems.push(`it did not write ${path}`);
+			if (exitZero) collected.problems.push(`it did not write ${path}`);
 			continue;
 		}
 		const bytes = readFileSync(file);
-		const problem = reportProblem(name, bytes);
+		const junit = exitZero && name === "junit.xml" ? junitReport(bytes) : null;
+		const problem = junit === null ? reportProblem(name, bytes) : junit.problem;
 		if (problem !== null) {
 			collected.refused.push(`${path} is malformed: ${problem}`);
 			continue;
+		}
+		if (junit?.problem === null && junit.failedTests.length > 0) {
+			const names = junit.failedTests.map((test) => JSON.stringify(test)).join(", ");
+			collected.problems.push(`${path} records failed testcases: ${names}`);
 		}
 		collected.valid.push({ name, bytes });
 		if (destination !== null) {

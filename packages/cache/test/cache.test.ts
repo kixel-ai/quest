@@ -236,6 +236,34 @@ test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both 
 	expect(copied).toEqual([`/nix-public-ci/${NAR}`, `/nix-public-ci/${NARINFO}`]);
 });
 
+test.each([
+	["public", "public-ci", "private"],
+	["private", "private", "public-ci"],
+])("protected stable pushes from %s repositories use the matching Nix bucket", async (visibility, cache, other) => {
+	const url = `${NIX}/push/upload`;
+	const oidc = await token({ ref: "refs/heads/stable", repository_visibility: visibility });
+	expect((await post(url, { cache: other, nars: [NAR] }, oidc)).status).toBe(403);
+	const response = await post(url, { cache, nars: [NAR] }, oidc);
+	expect(response.status).toBe(200);
+	const { uploads } = await response.json<{ uploads: Record<string, { url: string }> }>();
+	const signed = uploads[NAR];
+	if (signed === undefined) throw new Error("Nix returned no signed upload");
+	expect(new URL(signed.url).pathname).toBe(`/nix-${cache}/${NAR}`);
+});
+
+test("Nix refuses unprotected stable, untrusted events on stable, and other branches", async () => {
+	const url = `${NIX}/push/upload`;
+	const upload = { cache: "public-ci", nars: [NAR] };
+	for (const claims of [
+		{ ref: "refs/heads/stable", ref_protected: "false" },
+		{ ref: "refs/heads/stable", event_name: "pull_request_target" },
+		{ ref: "refs/heads/release" },
+		{ ref: "refs/heads/feature" },
+	]) {
+		expect((await post(url, upload, await token(claims))).status).toBe(403);
+	}
+});
+
 test("non-v Nix tags use the personal account's configured installation and require tag protection", async () => {
 	const oidc = await token({
 		repository: "kixelated/open",
@@ -260,9 +288,12 @@ test("mbx returns scoped read or write keys for public GitHub jobs under the all
 	expect(await read.json()).toMatchObject({ bucket: "mbx-public", mode: "read-only" });
 	const write = await post(url, {}, await token({ event_name: "schedule" }));
 	expect(await write.json()).toMatchObject({ bucket: "mbx-public", mode: "read-write" });
+	const stable = await post(url, {}, await token({ ref: "refs/heads/stable" }));
+	expect(await stable.json()).toMatchObject({ bucket: "mbx-public", mode: "read-only" });
 	expect(minting).toMatchObject([
 		{ capabilities: ["listBuckets", "listFiles", "readFiles"], validDurationInSeconds: 21600 },
 		{ capabilities: ["listBuckets", "listFiles", "readFiles", "writeFiles"], validDurationInSeconds: 21600 },
+		{ capabilities: ["listBuckets", "listFiles", "readFiles"], validDurationInSeconds: 21600 },
 	]);
 });
 
@@ -314,6 +345,22 @@ test("task uploads require the runner or a protected OIDC job and use name-based
 		(await post(lookup, query, await token({ repository_visibility: "private", event_name: "pull_request" })))
 			.status,
 	).toBe(403);
+});
+
+test("protected stable jobs replace legacy release jobs for private task passes", async () => {
+	const upload = `${SITE}/tasks/upload`;
+	const lookup = `${SITE}/tasks/lookup`;
+	const privatePass = { ...pass, visibility: "private" };
+	for (const claims of [{ ref: "refs/heads/release" }, { ref: "refs/heads/stable", ref_protected: "false" }]) {
+		const oidc = await token({ repository_visibility: "private", ...claims });
+		expect((await post(upload, privatePass, oidc)).status).toBe(403);
+		expect((await post(lookup, query, oidc)).status).toBe(403);
+	}
+	const stable = await token({ repository_visibility: "private", ref: "refs/heads/stable" });
+	expect(await (await post(upload, privatePass, stable)).json()).toEqual({ stored: true });
+	expect(await (await post(lookup, query, stable)).json()).toMatchObject({
+		results: [{ url: expect.stringContaining(`/tasks-private/${taskKey}`) }],
+	});
 });
 
 test("the three cache surfaces are isolated by hostname", async () => {

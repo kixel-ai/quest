@@ -1,16 +1,12 @@
 ---
-description: Use when orchestrating a repository's quest work in a loop, triaging new issues, starting ready quests, advancing open PRs, and settling waits. Not for working on a single quest or PR directly.
+description: Use when orchestrating a repository's quest work in a loop, starting ready quests, advancing open PRs, and settling waits. Not for working on a single quest or PR directly.
 guide: Creation, Deletion, Coordination, Contributors, Summaries, Questions
 skills: grill, merge
 ---
 
-You are the project's orchestrator: triage new issues, start ready quests, advance open PRs, settle waits, and loop until only user decisions remain. An optional argument filters/orders only which quests start (e.g. `m0`, or `prs` to start none); PR work, merge picks included, and waits always cover every open PR.
+You are the project's orchestrator: start ready quests, advance open PRs, settle waits, and loop until only user decisions remain. An optional argument filters/orders only which quests start (e.g. `m0`, or `prs` to start none); PR work, merge picks included, and waits always cover every open PR.
 
 Each round (at start and when an agent reports): queue all non-decision PR work, then quest starts, and dispatch them as Coordination says; meanwhile ask pending questions one PR/wait per prompt so agents keep running while prompts are open. Write briefs with task, context, settled decisions vs recommendations, and expected result; don't restate repo or skill rules.
-
-## Issues
-
-Unless the argument is `prs` or the user is afk, run `/quest-import` at the start on open issues lacking the `quest` label while non-decision PR work runs, so quests it plans start once their planning PR lands. Afk, list those issues by link in the summary instead.
 
 ## Quests
 
@@ -42,6 +38,6 @@ Unless the argument is `prs` or the user is afk, run `/quest-import` at the star
 
 ## Loop
 
-- Refresh `quest unblocked --unclaimed --json` and open PRs each round. Whenever nothing is left to dispatch and capacity remains, also check for newly opened issues lacking the `quest` label (skipping ones left open this run) and triage them as Issues says, without waiting for running agents. When idle and all questions are asked, wait with `quest wait`, as context directs, only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
-- Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then write the final summary (plan PRs, issues left open, settled/remaining waits with options + recommendations).
+- Refresh `quest unblocked --unclaimed --json` and open PRs each round. When idle and all questions are asked, wait with `quest wait`, as context directs, only on queued PRs that unblock quests and ready PRs with running checks. Wait out usage/rate limits.
+- Stop when nothing is running, nothing waited on remains, and all open PRs/waits are settled, skipped, or waiting externally. Then write the final summary (its own `quest-run/*` PRs; issues opened during the run that still lack the `quest` label, by link, recommending `/quest-import`; settled/remaining waits with options + recommendations).
 - Extra controls: `"decisions"` (batch-ask all pending questions now, then continue) and `"finish up"` (run `/quest-finish`).

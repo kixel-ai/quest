@@ -1,8 +1,8 @@
 // The shared Nix binary cache at nix.kixel.quest, served from three private Backblaze B2 buckets, whose egress to
 // Cloudflare is free:
 //
-//   nix-public-release   public closures from release tags and main, kept forever
-//   nix-public-ci        public closures from main, which a lifecycle rule hides 30 days after their last upload
+//   nix-public-release   public release closures, kept forever
+//   nix-public-ci        public CI closures, which a lifecycle rule hides 30 days after their last upload
 //   nix-private          private repositories' closures, kept forever
 //
 //   /nix-cache-info               the public cache: both public buckets, for anyone
@@ -18,8 +18,8 @@
 // `POST /push/narinfo` has the Worker sign each path's metadata with the cache's key and store it, so no job ever
 // holds a B2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
 // closure uploads nothing. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
-// copying each object onto itself, which B2 stores as a new upload. A public repository's `main` or tag run writes the
-// public buckets; a private repository's writes only nix-private.
+// copying each object onto itself, which B2 stores as a new upload. Public repositories write the public buckets,
+// and private or internal repositories write nix-private.
 
 import type { AwsClient } from "aws4fetch";
 import { amzDate, client, discard, ENDPOINT, each } from "./b2";
@@ -76,7 +76,7 @@ const PUSH_LIMIT = 1024 * 1024;
 /** The most store path hashes one refresh or missing query names: each costs up to three B2 requests, six at a time. */
 const HASH_LIMIT = 1000;
 
-/** The events whose `main` or tag runs may write: never `pull_request_target` or `workflow_run`, which act on a PR. */
+/** Events that may write. `pull_request_target` and `workflow_run` can act on a PR. */
 const EVENTS = new Set(["push", "schedule", "workflow_dispatch", "release"]);
 
 /** The read-only key of `cache`'s bucket. A missing secret is a deploy error, which `secrets.required` catches. */
@@ -327,9 +327,7 @@ interface Pusher {
 }
 
 /**
- * Checks a push's OIDC token, then hands its JSON body to `handle`: a protected `main` or release tag run of a
- * repository the Worker admits, started by a trusted event, writes the public caches if the repository is public,
- * else nix-private. A release tag is a `v*` one, or another its repository's tag rulesets restrict creating and moving.
+ * Verifies the push's OIDC token and passes its JSON body and allowed buckets to `handle`.
  */
 async function push(
 	request: Request,
@@ -350,11 +348,11 @@ async function push(
 	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
 	const release = /^refs\/tags\/v[^/]*$/.test(claims.ref);
 	const tag = !release && claims.ref.startsWith("refs/tags/");
-	const ref = claims.ref === "refs/heads/main" || release || tag;
+	const ref = claims.ref === "refs/heads/main" || claims.ref === "refs/heads/stable" || release || tag;
 	if (!ref || !claims.protected || !EVENTS.has(claims.event)) {
 		return json(
 			{
-				error: `Only a protected main or tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.`,
+				error: `Only a protected main, stable, or tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.`,
 			},
 			403,
 		);

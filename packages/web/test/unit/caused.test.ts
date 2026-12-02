@@ -1,5 +1,5 @@
+import { breakagesOf, causedBy, refused } from "@kixel-ai/quest-core/core";
 import { expect, test } from "vitest";
-import { breakagesOf, causedBy, refused } from "../../src/caused";
 
 const body = (...lines: string[]) => `Fix.\n\n## Caused by\n\n${lines.join("\n")}\n\n## Validation\n\nRan.\n`;
 

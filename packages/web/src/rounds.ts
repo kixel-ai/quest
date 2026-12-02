@@ -284,6 +284,23 @@ export async function postedRuns(db: Db, repositoryId: number, numbers: number[]
 }
 
 /**
+ * `status` of PR `number` in repository `repositoryId`, whose index `db` is, saying whether a writer's push-verified
+ * posted run names its unrecorded `quest review` status, so `quest status` tells a run awaiting its post from one
+ * awaiting only its success. Only such a post records a review, and anyone who reads the PR can name the status.
+ */
+export async function storedStatus(db: Db, repositoryId: number, number: number, status: Status): Promise<Status> {
+	if (status.unrecorded === null) return status;
+	const found = await db
+		.prepare(
+			`SELECT 1 AS found FROM review_records WHERE repository_id = ?1 AND number = ?2 AND writer = 1
+			AND push_verified = 1 AND run ->> '$.status' = ?3 LIMIT 1`,
+		)
+		.bind(repositoryId, number, status.unrecorded.status)
+		.first<number>("found");
+	return { ...status, unrecorded: { ...status.unrecorded, stored: found !== null } };
+}
+
+/**
  * The most characters of runs and outcomes one page of {@link postedPage} holds, past its first PR, which it
  * holds whatever its size, since a page never splits a PR: about one post's worth, as a post holds at most a megabyte.
  */

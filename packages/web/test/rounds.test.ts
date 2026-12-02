@@ -4,7 +4,16 @@ import { GitHubReader, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { expect, test } from "vitest";
 import * as fanout from "../src/fanout";
 import { localReviews } from "../src/review";
-import { besidePosted, counted, defects, match, onGitHub, type ShownRound, withPosted } from "../src/rounds";
+import {
+	besidePosted,
+	counted,
+	defects,
+	match,
+	onGitHub,
+	type ShownRound,
+	storedStatus,
+	withPosted,
+} from "../src/rounds";
 import cases from "./base-merges.json";
 import { FakeGitHub } from "./fake-github";
 
@@ -42,6 +51,49 @@ test("the imported review parser keeps a run's risk file and refuses a harness t
 	expect(parseReviews({ runs: [run()], outcomes: [] }).runs[0]?.risk.riskFile).toBeNull();
 	// `roundId` joins harness, session, and number with colons.
 	expect(() => parseReviews({ runs: [run({ rounds: [round({ harness: "a:b" })] })], outcomes: [] })).toThrow(/colon/);
+});
+
+test("an unrecorded status reads as stored only once a posted run names it", async () => {
+	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+	const db = fanout.index(env, 3);
+	const record = (id: string, number: number, status: string | null, writer = 1, verified = 1) =>
+		db
+			.prepare(
+				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
+				sender, writer, push_verified, at, run) VALUES (3, ?, ?, ?, 'main', ?, 'medium', 'r', 'medium', 'passed', 1, ?, ?, 1, ?)`,
+			)
+			.bind(
+				number,
+				id,
+				A,
+				B,
+				writer,
+				verified,
+				JSON.stringify({ repository: "moq-dev/example", rounds: [], ...(status && { status }) }),
+			);
+	const status = (unrecorded: Status["unrecorded"]) => ({ unrecorded }) as Status;
+	const waiting = { oid: A, outcome: "passed", status: "SC_one", stored: null } as const;
+	// Unrecorded statuses aside, the answer is untouched.
+	expect(await storedStatus(db, 3, 1, status(null))).toEqual(status(null));
+	expect((await storedStatus(db, 3, 1, status(waiting))).unrecorded?.stored).toBe(false);
+	// A run naming another status, one on another PR, one naming none, and a post by anyone but a push-verified writer,
+	// since anyone who reads the PR can name its status, store nothing for it.
+	await db.batch([
+		record("1:1:000000", 1, "SC_two"),
+		record("1:1:000001", 2, "SC_one"),
+		record("1:1:000002", 1, null),
+		record("1:1:000003", 1, "SC_one", 0, 0),
+		record("1:1:000004", 1, "SC_one", 1, 0),
+	]);
+	expect((await storedStatus(db, 3, 1, status(waiting))).unrecorded?.stored).toBe(false);
+	await record("2:1:000000", 1, "SC_one").run();
+	expect((await storedStatus(db, 3, 1, status(waiting))).unrecorded).toEqual({ ...waiting, stored: true });
+});
+
+test("the imported review parser keeps a run's unrecorded status ID", () => {
+	expect(parseReviews({ runs: [run({ status: "SC_one" })], outcomes: [] }).runs[0]?.status).toBe("SC_one");
+	expect(parseReviews({ runs: [run()], outcomes: [] }).runs[0]).not.toHaveProperty("status");
+	expect(() => parseReviews({ runs: [run({ status: "" })], outcomes: [] })).toThrow();
 });
 
 test("two seats' findings on the same lines naming the same defect count once as found by both", () => {

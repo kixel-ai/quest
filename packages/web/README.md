@@ -91,7 +91,7 @@ node ../../node_modules/wrangler/bin/wrangler.js secret put ALERT_WEBHOOK
 
 ## Nix cache
 
-The routes below document the legacy Worker through cutover. See the [Cache Worker](../cache/README.md) for static token admission and the stateless task API.
+The routes below document the legacy Worker through cutover. See the [Cache Worker](../cache/README.md) for branch admission, static tokens, and the stateless task API.
 
 The same Worker serves a Nix binary cache at `nix.kixel.quest` ([`src/nix.ts`](src/nix.ts)) from three private Backblaze B2 buckets in `us-east-005`, whose egress to Cloudflare is free: `nix-public-release` and `nix-public-ci` (which a lifecycle rule hides 30 days after an object's last upload, and a refresh uploads it again) serve anyone at `https://nix.kixel.quest`, signed by `nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=`, and `nix-private` serves `https://nix.kixel.quest/private`, signed by `nix.kixel.quest-private-2:3vrSRUMXpRqYJ6AzA0CSsA+MyD2973dFccRrc0+h378=`, to a `quest login` token whose holder can read a private repository here. Nix sends that token, the one `quest login` keeps in `~/.config/quest/login.json` for https://kixel.quest, from its `netrc-file` (`machine nix.kixel.quest login quest password <token>`). The private cache answers public paths too, so a private repository's machine lists only it, trusting both keys. A public request never reads `nix-private`. Each Cloudflare data center keeps the public narinfos (5 minutes) and NARs (up to 512 MB, a year) it serves in its Cache API, so a closure many hosts substitute is read from B2 about once per data center. The private cache never reads or writes it, and its answers say `private, no-store`.
 

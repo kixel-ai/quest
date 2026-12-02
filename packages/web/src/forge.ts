@@ -1,12 +1,8 @@
-import {
-	addsPlans,
-	branchQuest,
-	type ChangedFile,
-	changedPaths,
-	recordedRisk,
-	SIZES,
-	type Size,
-} from "@kixel-ai/quest-core/core";
+import { recordedSize } from "@kixel-ai/quest-core/core";
+
+export { recordedSize };
+
+import { addsPlans, branchQuest, type ChangedFile, changedPaths, recordedRisk } from "@kixel-ai/quest-core/core";
 import { brief } from "./cards";
 import { type Api, GitHubError } from "./github";
 import { failedOnItsOwn, unfinished } from "./jobs";
@@ -210,20 +206,6 @@ export function stream(repositoryId: number, db: Db): raw.Stream {
 const FORGE = "forge";
 
 const path = (repo: Target) => `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
-
-/** The size a PR body's `## Models` section records, as `Size: M`, or null when it records no size Quest knows. */
-export function recordedSize(body: string): Size | null {
-	const heading = /^## Models[ \t]*\r?$/m.exec(body);
-	if (!heading) return null;
-	const rest = body.slice(heading.index + heading[0].length);
-	for (const line of rest.slice(0, /^## /m.exec(rest)?.index ?? rest.length).split(/\r?\n/)) {
-		const item = line.replace(/^\s*[-*]\s+/, "").trim();
-		if (!item.startsWith("Size:")) continue;
-		const size = item.slice("Size:".length).trim();
-		if ((SIZES as readonly string[]).includes(size)) return size as Size;
-	}
-	return null;
-}
 
 /** What a PR body says it reverts: PRs as GitHub's revert button names them, and commits as `git revert` does. */
 export function reverted(body: string, repo: Target): { pulls: number[]; commits: string[] } {

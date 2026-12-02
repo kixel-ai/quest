@@ -62,7 +62,7 @@ beforeAll(async () => {
 			ingest: {
 				db,
 				tokens: ingestTokens(
-					`kixelated@laptop=${digest(TOKEN)}, kixelated@land=${digest(QUEUE_TOKEN)}, kixelated@dotted=${digest(DOTTED_TOKEN)}`,
+					`kixelated:1@laptop=${digest(TOKEN)}, kixelated:1@land=${digest(QUEUE_TOKEN)}, kixelated:1@dotted=${digest(DOTTED_TOKEN)}`,
 				),
 				oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },
 				now: () => NOW,
@@ -318,13 +318,11 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	const [newer] = await select<Record<string, unknown>>(
 		"SELECT * EXCEPT ingested_at FROM review_round_orders FINAL WHERE number = 8 AND session = 'newer'",
 	);
-	await insert(db, "review_round_orders", [{ ...newer, session: "someone", review_order: 400, person: "someone" }]);
+	await insert(db, "review_round_orders", [{ ...newer, session: "someone", review_order: 400, github_id: 2 }]);
 	expect((await effective(8))[0]).toEqual({ session: "newer", round: 1, finding: 1, outcome: "" });
-	// The same round replayed later under another identity at the same order, as a Worker backfill beside direct ingest,
-	// reads once and keeps its original poster, so the older round it replaced stays superseded.
-	await insert(db, "review_round_orders", [
-		{ ...newer, review_order: 200, person: "12345", ingested_at: "2099-01-01 00:00:00.000" },
-	]);
+	// The same round replayed through a Worker backfill names the same GitHub user, at the backfill's century-old
+	// version, so it reads once and the older round it replaced stays superseded.
+	await insert(db, "review_round_orders", [{ ...newer, ingested_at: "1930-01-01 00:00:00.000" }]);
 	expect(await effective(8)).toEqual([
 		{ session: "newer", round: 1, finding: 1, outcome: "" },
 		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
@@ -562,18 +560,21 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 	).toBe(400);
 });
 
-test("ingest token lists name each holder by GitHub login and host", () => {
+test("ingest token lists name each holder by GitHub login, user ID, and host", () => {
 	const hex = digest("a");
-	expect(ingestTokens(` alice@laptop=${hex} ,bob@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
-		{ person: "alice", host: "laptop" },
-		{ person: "bob", host: "ci-1.lan" },
+	expect(ingestTokens(` alice:7@laptop=${hex} ,bob:8@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
+		{ person: "alice", githubId: 7, host: "laptop" },
+		{ person: "bob", githubId: 8, host: "ci-1.lan" },
 	]);
 	expect(() => ingestTokens("")).toThrow(/no ingest tokens/);
-	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/person@host/);
-	expect(() => ingestTokens(`alice@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
+	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/login:githubId@host/);
+	// The user ID is required, since it is what names the holder beside the Worker's posts.
+	expect(() => ingestTokens(`alice@laptop=${hex}`)).toThrow(/login:githubId@host/);
+	expect(() => ingestTokens(`alice:0@laptop=${hex}`)).toThrow(/login:githubId@host/);
+	expect(() => ingestTokens(`alice:7@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
 	// A holder may hold its old and new token while one replaces the other.
-	expect(ingestTokens(`alice@laptop=${hex},alice@laptop=${digest("b")}`)).toHaveLength(2);
-	expect(() => ingestTokens(`alice@laptop=${hex},bob@ci=${hex}`)).toThrow(/digest/);
+	expect(ingestTokens(`alice:7@laptop=${hex},alice:7@laptop=${digest("b")}`)).toHaveLength(2);
+	expect(() => ingestTokens(`alice:7@laptop=${hex},bob:8@ci=${hex}`)).toThrow(/digest/);
 	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
 	expect(() => owners("not/an-owner")).toThrow(/owner/);
 });
