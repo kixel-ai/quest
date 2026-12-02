@@ -1067,7 +1067,7 @@ describe("the review record", () => {
 				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
 			).toMatchObject({
 				record: "review-record -",
-				unrecorded: `review-unrecorded ${A} unknown passed: awaiting its record or its success status; rerun quest review on the reviewing host`,
+				unrecorded: `review-unrecorded ${A} unknown passed, awaiting its record or its success status; rerun quest review --base <remote>/<base> in the checkout that reviewed it`,
 				warnings: [],
 			});
 		}
@@ -1081,7 +1081,7 @@ describe("the review record", () => {
 		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
 		expect(await read({ statuses: { [A]: status } })).toMatchObject({
 			record: "review-record -",
-			unrecorded: `review-unrecorded ${A} unknown findings accepted: awaiting its record or its success status; rerun quest review --accept on the reviewing host`,
+			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
 			warnings: [],
 		});
 		const found = await read({ statuses: { [A]: status } });
@@ -1095,10 +1095,10 @@ describe("the review record", () => {
 		const answered = (stored: boolean) =>
 			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
 		expect(answered(false)).toContain(
-			`review-unrecorded ${A} awaiting-record findings accepted: awaiting its record on the reviewing host; rerun quest review --accept there`,
+			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
 		);
 		expect(answered(true)).toContain(
-			`review-unrecorded ${A} recorded findings accepted: recorded, success status not set; rerun quest review`,
+			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
 		);
 	});
 

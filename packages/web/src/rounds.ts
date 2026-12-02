@@ -282,14 +282,16 @@ export async function postedRuns(db: Db, repositoryId: number, numbers: number[]
 }
 
 /**
- * `status` of PR `number` in repository `repositoryId`, whose index `db` is, saying whether a posted run names its
- * unrecorded `quest review` status, so `quest status` tells a run awaiting its post from one awaiting only its success.
+ * `status` of PR `number` in repository `repositoryId`, whose index `db` is, saying whether a writer's push-verified
+ * posted run names its unrecorded `quest review` status, so `quest status` tells a run awaiting its post from one
+ * awaiting only its success. Only such a post records a review, and anyone who reads the PR can name the status.
  */
 export async function storedStatus(db: Db, repositoryId: number, number: number, status: Status): Promise<Status> {
 	if (status.unrecorded === null) return status;
 	const found = await db
 		.prepare(
-			"SELECT 1 AS found FROM review_records WHERE repository_id = ?1 AND number = ?2 AND run ->> '$.status' = ?3 LIMIT 1",
+			`SELECT 1 AS found FROM review_records WHERE repository_id = ?1 AND number = ?2 AND writer = 1
+			AND push_verified = 1 AND run ->> '$.status' = ?3 LIMIT 1`,
 		)
 		.bind(repositoryId, number, status.unrecorded.status)
 		.first<number>("found");

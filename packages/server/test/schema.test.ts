@@ -163,6 +163,7 @@ test("v_quests holds exactly each repository's latest snapshot, a retried batch 
 		snapshot("state/b", 3, now - 2 * DAY, [{ path: "quest/m0/c.md" }]),
 		snapshot("state/b", 4, now - DAY, []),
 	]);
+	await insert(db, "pulls", [pull({ repository: "state/a", quest: "quest/m0/a.md" })]);
 	// The ingest retried the latest batch.
 	await snapshots([latest]);
 	expect(
@@ -236,6 +237,7 @@ test("v_milestones counts current quests by state and size and its 7-day burn; v
 			{ path: "quest/m1/5.md", milestone: "m1", size: "L" },
 		]),
 	]);
+	await insert(db, "pulls", [pull({ repository, quest: "quest/m0/1.md" })]);
 	expect(
 		await read(
 			`SELECT milestone, quests, ready, claimed, waiting, s, m, l, quests_7d_ago, burned_7d FROM v_milestones WHERE repository = '${repository}' ORDER BY milestone`,

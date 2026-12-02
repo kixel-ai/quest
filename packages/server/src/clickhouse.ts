@@ -48,8 +48,12 @@ export async function exec(connection: Connection, sql: string, params: Record<s
 }
 
 /** Run a query, parsing its `JSONEachRow` output. */
-export async function rows<T = Record<string, unknown>>(connection: Connection, sql: string): Promise<T[]> {
-	const body = await exec(connection, sql, { default_format: "JSONEachRow" });
+export async function rows<T = Record<string, unknown>>(
+	connection: Connection,
+	sql: string,
+	params: Record<string, string> = {},
+): Promise<T[]> {
+	const body = await exec(connection, sql, { default_format: "JSONEachRow", ...params });
 	return body
 		.split("\n")
 		.filter((line) => line !== "")

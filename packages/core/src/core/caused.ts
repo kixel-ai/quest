@@ -1,6 +1,6 @@
-import { SEVERITIES, type Severity } from "@kixel-ai/quest-core/core";
+import { SEVERITIES, type Severity } from "./reviews";
 import { section } from "./review";
-import { type BreakageRecord, FINDERS, type Finder } from "./schema";
+import { type BreakageRecord, FINDERS, type Finder } from "./breakage";
 
 // A PR body's `## Caused by` lines, as the guide writes them:
 // `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; severity

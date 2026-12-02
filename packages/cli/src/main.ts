@@ -984,8 +984,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub, as with QUEST_FORGE=github), " +
 				"and stale, with a warning, once the PR is open and RISK.md at the base's tip is not the file the status names; " +
 				"review-unrecorded gives the counted quest review status whose run passed but whose Kixel Quest post is not yet stored, so it stays failing: its commit, " +
-				"awaiting-record (rerun quest review on the reviewing host, or quest review --accept for an acceptance), recorded (stored, but the success status was refused; rerun quest review), " +
-				"or unknown when read from GitHub, then the outcome and the fix, or - when none; risk gives the review's risk " +
+				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
+				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (--accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
+				"or - when none; risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
 				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
@@ -1882,11 +1883,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("sync-tree <repository>")
+		.description(
+			"Seed ClickHouse with a repository's quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its GitHub App and ClickHouse environment.",
+		)
+		.action((repository: string) => {
+			settle(
+				import("../../server/src/sync-tree").then(({ syncTree }) => syncTree(repository)),
+				() => {},
+			);
+		});
+
+	program
 		.command("query")
 		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
 		.description(
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names (required) ` +
-				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_milestones, ` +
+				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, v_session_pulls) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
 				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
@@ -1989,12 +2002,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("sender")
 		.summary("Run the user's record sender until stopped, as its service does")
 		.description(
-			"Send each session record the stop hook queued, with the records of its sub-agents on this host, to " +
+			"Send each session record queued by Stop, SubagentStop, or SessionEnd, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
 				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
 				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. Each pass runs token-max at most once per destination. A record is built as quest usage ` +
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
-				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A repository Kixel " +
+				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A successful " +
+				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
@@ -2256,12 +2270,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The reviewer reaches its model as the user's own CLI " +
 				"does: Claude Code keeps ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, and its cloud providers' " +
 				"CLAUDE_CODE_USE_* switches and settings, and Codex keeps CODEX_CA_CERTIFICATE and sends its requests to " +
-				"OPENAI_BASE_URL, if set, as its openai_base_url setting. Otherwise a custom model_provider that Codex's " +
-				"config.toml (in CODEX_HOME, else ~/.codex) selects, from its active profile if any, is carried into every " +
+				"the gateway set by OPENAI_BASE_URL. Without it, quest reads Codex's config.toml (in CODEX_HOME, else ~/.codex), " +
+				"using active profile settings over top-level settings. A selected custom model_provider is carried into every " +
 				"turn, with the variables its env_key and env_http_headers name, though the rest of that config stays " +
 				"ignored; Codex runs its auth command itself, from the config's directory and in the review's stripped " +
-				"environment, and its login check is " +
-				"skipped unless the provider sets requires_openai_auth. Since the provider travels in Codex's arguments, a " +
+				"environment, and its login check is skipped unless the provider sets requires_openai_auth. For Codex's " +
+				"default OpenAI provider, quest carries the config's openai_base_url as it does OPENAI_BASE_URL. " +
+				"The config setting requires an HTTP(S) URL without userinfo. Since the provider travels in Codex's arguments, a " +
 				"field that may hold a literal credential, such as experimental_bearer_token, http_headers, or a query " +
 				"parameter other than api-version, is an error, as are an auth command, directory, or argument in the " +
 				"checkout under review and an unset env_key. It uses the CLI's own " +
@@ -2271,8 +2286,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(ANTHROPIC_AWS_API_KEY, ANTHROPIC_FOUNDRY_API_KEY, ANTHROPIC_FOUNDRY_AUTH_TOKEN) only while one is set. " +
 				"Claude Code never sends its stored login to a gateway: with ANTHROPIC_BASE_URL set and no cloud provider, it needs " +
 				"ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or an Authorization header in ANTHROPIC_CUSTOM_HEADERS, else it cannot run. " +
-				"Nor does Codex: with OPENAI_BASE_URL set, it needs CODEX_API_KEY or CODEX_ACCESS_TOKEN, and skips its login check, " +
-				"which never asks the gateway. " +
+				"Codex needs CODEX_API_KEY or CODEX_ACCESS_TOKEN with a gateway set by OPENAI_BASE_URL or openai_base_url. " +
+				"It skips its login check, which never asks the gateway. " +
 				"Under CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST, as in a T3 Code session, quest review drops every Claude Code gateway, provider, and " +
 				"credential in the environment, since the host set them, and reviews on the stored login. A logged-out error names the profile it checked, " +
 				"CLAUDE_CONFIG_DIR or CODEX_HOME, or the default when unset, and any gateway or provider.\n\n" +
@@ -3098,11 +3113,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Otherwise Claude Code's and Codex's Stop " +
-				"queue the session's record for Kixel Quest, for quest records " +
-				"sender to send; a user holding no token for it, or a host whose sender " +
-				"does not run says so once as a system message, as does a sender's failure. Exits 1 on malformed input or an event it " +
-				"does not handle.",
+				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
+				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
+				"report a missing token, stopped sender, or sender failure once as a system message. " +
+				"Exits 1 on malformed input or an event it does not handle.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
 		.action((options: { codex?: boolean }) => {

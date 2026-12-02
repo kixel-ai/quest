@@ -62,6 +62,9 @@ export interface HookEntry {
 /** When a session starts, resumes, or clears, and after compaction, which summarizes earlier output away; a fork already holds the rules. */
 const SESSION = "startup|resume|clear|compact";
 
+// Claude Code caps SessionEnd at 60 seconds, and defaults each hook to 1.5 seconds.
+const SESSION_END_TIMEOUT = 60;
+
 /**
  * The entries `quest setup` installs for Claude Code. SessionStart prints the
  * rules; SubagentStart gives each subagent the same rules, since it starts
@@ -70,7 +73,7 @@ const SESSION = "startup|resume|clear|compact";
  * PostToolUse events also sample each shell call's CPU (see calls.ts). Stop and
  * SubagentStop refuse to end a turn while a gate the agent started still runs
  * in the background, and so do agent turns and waits, except in an attended
- * session's Stop; once a session's turn ends, Stop queues its record to send.
+ * session's Stop. Stop, SubagentStop and SessionEnd queue records to send.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
@@ -80,6 +83,7 @@ export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "PostToolUseFailure", matcher: "Bash" },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
+	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },
 ];
 
 /**
@@ -103,6 +107,8 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 	},
 	{ event: "PostToolUse", matcher: "Bash", command: CODEX_HOOK_COMMAND },
 	{ event: "Stop", command: CODEX_HOOK_COMMAND },
+	{ event: "SubagentStop", command: CODEX_HOOK_COMMAND },
+	{ event: "SessionEnd", command: CODEX_HOOK_COMMAND },
 ];
 
 /**
@@ -132,12 +138,11 @@ export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
 /**
  * The entries `quest setup --worktrees` adds, handing Claude Code's worktrees,
  * and the subagent and session lifecycles that hold them, to `quest worktree`.
- * Claude Code gives SessionEnd hooks at most a minute, which its timeout asks for.
  */
 export const WORKTREE_HOOKS: readonly HookEntry[] = HOOK_EVENTS.map((event) => ({
 	event,
 	command: WORKTREE_COMMAND,
-	...(event === "SessionEnd" ? { settings: { timeout: 60 } } : {}),
+	...(event === "SessionEnd" ? { settings: { timeout: SESSION_END_TIMEOUT } } : {}),
 }));
 
 /**
@@ -323,8 +328,10 @@ interface HookInput {
 	turn_id?: string;
 	/** The tool call a PreToolUse or PostToolUse event is about. */
 	tool_use_id?: string;
-	/** Claude Code: the sub-agent whose call it is. */
+	/** The subagent whose call it is. */
 	agent_id?: string;
+	/** SubagentStop: the child's own transcript, when the harness keeps one. */
+	agent_transcript_path?: string | null;
 	/** SessionStart source: startup, resume, clear, or compact. */
 	source?: string;
 	/** What the tool returned; Claude Code's Bash names the background task it moved the command to. */
@@ -489,13 +496,14 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			logCall({ kind: "end", ...caller(value), call: callId(value), task, ...sample(deps, value) }, deps.env);
 			return "";
 		}
+		case "SessionEnd":
+			return stopped(value, deps.codex ? "codex" : "claude", deps);
 		case "Stop":
 		case "SubagentStop": {
-			// Codex's Stop input lists no background commands, so it only queues the record.
+			// Codex's stop hooks list no background commands, so they only queue the record.
 			if (
-				event === "Stop" &&
-				typeof value.turn_id === "string" &&
-				!Array.isArray((value as StopInput).background_tasks)
+				deps.codex ||
+				(typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))
 			)
 				return stopped(value, "codex", deps);
 			if (!Array.isArray((value as StopInput).background_tasks))
@@ -517,7 +525,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			// A subagent's or headless session's background commands end with it; an attended session wakes when they end.
 			const waits = event === "SubagentStop" || !attended(deps.env);
 			const tasks = runningTasks(value as StopInput, waits);
-			if (tasks.length === 0) return event === "Stop" ? stopped(value, "claude", deps) : "";
+			if (tasks.length === 0) return stopped(value, "claude", deps);
 			const named = tasks.map((command) => `- ${command}`).join("\n");
 			return JSON.stringify({
 				decision: "block",
@@ -669,21 +677,27 @@ function sample(deps: HookDependencies, value: Partial<HookInput>): Sample {
 }
 
 /**
- * Queue the record of the session whose turn ended for the user's sender. A Claude Code sub-agent is sent with its
- * parent. Says what the person has not seen yet: why nothing is sent, that no sender runs, or a sender's failure.
+ * Queue the session's record for the user's sender. Claude Code's SubagentStop queues the parent so its children
+ * are read in the same pass. Stop hooks can report a failure or explain why nothing is sent.
  */
 function stopped(value: Partial<HookInput>, harness: string, deps: HookDependencies): string {
+	// Codex 0.172 sends the parent's transcript path paired with the child's session ID.
+	const child = harness === "codex" && value.hook_event_name === "SubagentStop";
+	const session = child ? value.agent_id : value.session_id;
+	const transcript = child ? value.agent_transcript_path : value.transcript_path;
 	// An ephemeral session, as `codex exec --ephemeral` runs, keeps no transcript, so it has no record to queue.
-	if (value.transcript_path === null) return "";
-	if (typeof value.session_id !== "string" || typeof value.transcript_path !== "string")
-		throw new Error(`expected a Stop hook's JSON input with session_id and transcript_path`);
+	if (transcript === null || (child && transcript === "")) return "";
+	if (typeof session !== "string" || typeof transcript !== "string")
+		throw new Error(
+			`expected a ${value.hook_event_name} hook's JSON input with ${child ? "agent_id and agent_transcript_path" : "session_id and transcript_path"}`,
+		);
+	// Neither harness displays SessionEnd's systemMessage.
+	const quiet = value.hook_event_name === "SessionEnd";
 	let notices: string[];
 	try {
-		notices = queue(
-			{ harness, session: value.session_id, transcript: value.transcript_path, cwd: value.cwd! },
-			deps.env,
-		).notices;
+		notices = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet }).notices;
 	} catch (error) {
+		if (quiet) throw error;
 		notices = [
 			`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
 		];
