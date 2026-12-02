@@ -1,4 +1,4 @@
-// Sending each session's record to Kixel Quest, for each repository it serves. The stop hook only queues the session;
+// Sending each session's record to Kixel Quest, for each repository it serves. The lifecycle hooks only queue it;
 // one sender per user, run by its service manager, rebuilds each queued session's record, with its sub-agents', and
 // posts them, keeping what failed for the next pass, and queues a sent session again once a PR opens on a branch its
 // record could not name a PR for. A record replaces its earlier copy, so a resend never doubles.
@@ -79,7 +79,7 @@ import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
 
-/** One session the stop hook queued. */
+/** One queued session. */
 export interface Pending {
 	harness: string;
 	session: string;
@@ -149,7 +149,7 @@ function transcriptStart(path: string): number | null {
 }
 
 /**
- * A session to queue: a stop hook's input, as Claude Code and Codex send it, which names its transcript, or a session
+ * A session to queue: lifecycle hook input from Claude Code or Codex, which names its transcript, or a session
  * `quest review` started, which knows its own first instant, epoch ms, the PR, branch, and role it reviewed in, and,
  * for a seat, what it was routed for.
  */
@@ -168,15 +168,16 @@ export interface Queued {
 /**
  * Queue the session's record for Kixel Quest, in a checkout that uses Quest. A user holding no token for it
  * queues nothing and is told once. A sender's last failure, if the person has not seen it, is said too.
+ * Quiet hooks leave these notices for the next hook whose output is visible.
  */
-export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Queued {
+export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { quiet = false } = {}): Queued {
 	const notices: string[] = [];
-	const failure = unseenFailure(env);
+	const failure = quiet ? null : unseenFailure(env);
 	if (failure) notices.push(failure);
 	const root = questRoot(stopped.cwd);
 	if (root === null) return { notices, queued: false };
 	const said = (key: string, notice: string) => {
-		const text = once(env, key, notice);
+		const text = quiet ? null : once(env, key, notice);
 		if (text) notices.push(text);
 		return { notices, queued: false };
 	};
@@ -221,7 +222,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		try {
 			saveRouting(env, stopped.harness, stopped.session, stopped.routing);
 		} catch (error) {
-			notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
+			if (!quiet) notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
 		}
 	const dir = enqueue(env, {
 		harness: stopped.harness,
@@ -236,13 +237,15 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		...(reviewed && { reviewed }),
 		...(untracked && { untracked }),
 	});
-	const sender = senderRuns(env);
-	if (!sender.runs)
-		// Said once per outage: the PID of the sender that stopped names it, or none for a host that never ran one.
-		said(
-			`down:${sender.pid}`,
-			`quest: no session record sender runs on this host, so this session's record waits in ${dir} with any others; start it with \`quest records install\`.`,
-		);
+	if (!quiet) {
+		const sender = senderRuns(env);
+		if (!sender.runs)
+			// Said once per outage: the PID of the sender that stopped names it, or none for a host that never ran one.
+			said(
+				`down:${sender.pid}`,
+				`quest: no session record sender runs on this host, so this session's record waits in ${dir} with any others; start it with \`quest records install\`.`,
+			);
+	}
 	return { notices, queued: true };
 }
 
@@ -689,7 +692,6 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out: Pass): Promise<void> {
 	const { url, token, client, groups, since, failed, refuseAll } = ready;
 	const { sent, notes } = out;
-	const scanStarted = deps.now();
 	let sessions: Session[] | null;
 	try {
 		sessions = deps.sessions(new Date(since));
@@ -806,7 +808,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				}
 			}
 			if (emit.size === 0) continue;
-			const incomplete = incompleteTrees(emit, byId, scanStarted);
+			const incomplete = incompleteTrees(emit, byId);
 			const records = sessionRecords({
 				repository: key(repository),
 				sessions: [...kept, ...untracked],
@@ -881,21 +883,23 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
 			writeCursor(deps.env, id, read);
-			const exhausted = new Set<string>();
+			const exhausted = new Set<Session>();
 			for (const q of group) {
 				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
-				if (stop && incomplete.has(stop)) {
+				const unread = stop && incomplete.get(stop);
+				if (unread) {
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
 					if (!q.retriedRead) {
 						writePending(q.path, { ...q.pending, read: from, retriedRead: true });
 						continue;
 					}
-					exhausted.add(`${q.pending.harness} session ${q.pending.session}`);
+					exhausted.add(unread);
 				}
 				settle(q);
 			}
-			for (const name of exhausted) notes.push(`${name} was sent with unreadable transcript data after a retry`);
+			for (const { harness, id } of exhausted)
+				notes.push(`${harness} session ${id} was sent with unreadable transcript data after a retry`);
 			sent.push({
 				endpoint,
 				repository: key(repository),
@@ -909,36 +913,31 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 	}
 }
 
-/** Roots must stay queued when they are how the sender found an incomplete descendant. */
-function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>, scanStarted: number): Set<Session> {
-	const incomplete = new Set<Session>();
+/** Map each affected session to an incomplete transcript it brings into the upload. */
+function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Session, Session> {
+	const incomplete = new Map<Session, Session>();
 	for (const session of emit) {
 		if (incomplete.has(session)) continue;
-		if (
-			session.skippedLines === 0 &&
-			(session.complete || !session.files.some((path) => unfinished(path, scanStarted)))
-		)
-			continue;
+		if (session.skippedLines === 0 && (session.complete || !session.files.some(unfinished))) continue;
 		for (
 			let s: Session | undefined = session;
 			s && emit.has(s) && !incomplete.has(s);
 			s = s.parent === null ? undefined : byId.get(`${s.harness}\0${s.parent}`)
 		)
-			incomplete.add(s);
+			incomplete.set(s, session);
 	}
 	return incomplete;
 }
 
-/** token-max omits an unterminated last line from skippedLines. It may have finished writing during the scan. */
-function unfinished(path: string, scanStarted: number): boolean {
+/** token-max omits an unterminated last line from skippedLines. */
+function unfinished(path: string): boolean {
 	try {
 		const fd = openSync(path, "r");
 		try {
-			const { size, mtimeMs } = fstatSync(fd);
-			if (mtimeMs >= scanStarted) return true;
+			const { size } = fstatSync(fd);
 			if (size === 0) return false;
 			const last = Buffer.alloc(1);
-			return readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== 10;
+			return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
 		} finally {
 			closeSync(fd);
 		}

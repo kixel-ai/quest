@@ -3094,10 +3094,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
 				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
-				"queue the session's record for Kixel Quest, for quest records " +
-				"sender to send; a user holding no token for it, or a host whose sender " +
-				"does not run says so once as a system message, as does a sender's failure. Exits 1 on malformed input or an event it " +
-				"does not handle.",
+				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
+				"report a missing token, stopped sender, or sender failure once as a system message. " +
+				"Exits 1 on malformed input or an event it does not handle.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
 		.action((options: { codex?: boolean }) => {

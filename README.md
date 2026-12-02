@@ -2961,8 +2961,8 @@ Records go to [Kixel Quest](https://kixel.quest), the same one the
 from its checkout's `origin` (the repository its PRs open on, for a fork), and
 the token is sent only to the URL the user's own file pairs it with. The URL is
 `https://kixel.quest`, or HTTPS (HTTP to `localhost`) `QUEST_KIXEL_URL` for
-another Kixel Quest, such as one running locally, as the stop hook's environment names it.
-A host not signed in to it sends nothing, and the hook says once, as a system message, to run `quest login`.
+another Kixel Quest, such as one running locally, as the hook's environment names it.
+A host not signed in to it sends nothing, and the next Stop or SubagentStop says once, as a system message, to run `quest login`.
 The hook queues each record with that URL, and the sender sends it there with that URL's token whatever
 its own environment names, so one queue can serve several Kixel Quests; it drops a record only when the
 host signed out of that Kixel Quest or it refused the token.
@@ -3065,8 +3065,8 @@ queued session with its sub-agents.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or read an unfinished transcript in a
-session or its sub-agents, the sender keeps the stop for one more pass so the
+stops it sent. If token-max skipped lines or the sender finds an unfinished last
+line in a session or its sub-agents, it keeps the stop for one more pass so the
 next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or
@@ -3088,7 +3088,7 @@ or was typed instead; and the minutes the person took. It names the PR the sessi
 answered (the session's one PR where it ran detached, none on a branch heading no PR yet), and that PR's open
 `## Waiting` items and the writer's A/B arm and cohort from its `Implementer:` line as its body stood then, read from
 GitHub's record of the body's edits, with the prompts the session had asked on that PR. Its `rulesVersion` is the
-version of the `quest` whose stop hook queued the session, `unknown` for a stop queued before quest recorded it.
+version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
 These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
 rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
 the category, and the recommended and picked labels are left empty. A pass reads GitHub's body history only for

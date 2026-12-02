@@ -54,8 +54,9 @@ test("setup creates the settings file with the timeout and every hook, then chan
 	]);
 	const settings = read(path);
 	expect(settings.env).toEqual(CLAUDE_ENV);
-	for (const { event, matcher } of CLAUDE_HOOKS)
-		expect(settings.hooks[event]).toEqual([{ ...(matcher ? { matcher } : {}), hooks: [ours] }]);
+	for (const { event, matcher, settings: extra } of CLAUDE_HOOKS)
+		expect(settings.hooks[event]).toEqual([{ ...(matcher ? { matcher } : {}), hooks: [{ ...ours, ...extra }] }]);
+	expect(settings.hooks.SessionEnd).toEqual([{ hooks: [{ ...ours, timeout: 60 }] }]);
 	const written = readFileSync(path, "utf8");
 	expect(written.endsWith("}\n")).toBe(true);
 	expect(setup(claude(path))).toEqual([]);
@@ -193,7 +194,10 @@ test("setup installs the worktree hooks on request, keeps them on rerun, and rep
 	setup(claude(path));
 	const settings = read(path);
 	expect(settings.hooks.WorktreeCreate).toEqual([{ hooks: [worktree] }]);
-	expect(settings.hooks.SessionEnd).toEqual([{ hooks: [ours] }, { hooks: [{ ...worktree, timeout: 60 }] }]);
+	expect(settings.hooks.SessionEnd).toEqual([
+		{ hooks: [{ ...ours, timeout: 60 }] },
+		{ hooks: [{ ...worktree, timeout: 60 }] },
+	]);
 	expect(settings.hooks.SessionStart).toEqual([
 		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
 		{ hooks: [worktree] },

@@ -62,6 +62,9 @@ export interface HookEntry {
 /** When a session starts, resumes, or clears, and after compaction, which summarizes earlier output away; a fork already holds the rules. */
 const SESSION = "startup|resume|clear|compact";
 
+// Claude Code caps SessionEnd at 60 seconds, and defaults each hook to 1.5 seconds.
+const SESSION_END_TIMEOUT = 60;
+
 /**
  * The entries `quest setup` installs for Claude Code. SessionStart prints the
  * rules; SubagentStart gives each subagent the same rules, since it starts
@@ -80,7 +83,7 @@ export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "PostToolUseFailure", matcher: "Bash" },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
-	{ event: "SessionEnd" },
+	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },
 ];
 
 /**
@@ -135,12 +138,11 @@ export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
 /**
  * The entries `quest setup --worktrees` adds, handing Claude Code's worktrees,
  * and the subagent and session lifecycles that hold them, to `quest worktree`.
- * Claude Code gives SessionEnd hooks at most a minute, which its timeout asks for.
  */
 export const WORKTREE_HOOKS: readonly HookEntry[] = HOOK_EVENTS.map((event) => ({
 	event,
 	command: WORKTREE_COMMAND,
-	...(event === "SessionEnd" ? { settings: { timeout: 60 } } : {}),
+	...(event === "SessionEnd" ? { settings: { timeout: SESSION_END_TIMEOUT } } : {}),
 }));
 
 /**
@@ -676,7 +678,7 @@ function sample(deps: HookDependencies, value: Partial<HookInput>): Sample {
 
 /**
  * Queue the session's record for the user's sender. Claude Code's SubagentStop queues the parent so its children
- * are read in the same pass. Says why nothing is sent, that no sender runs, or a sender's failure.
+ * are read in the same pass. Stop hooks can report a failure or explain why nothing is sent.
  */
 function stopped(value: Partial<HookInput>, harness: string, deps: HookDependencies): string {
 	// Codex 0.172 sends the parent's transcript path paired with the child's session ID.
@@ -684,15 +686,18 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	const session = child ? value.agent_id : value.session_id;
 	const transcript = child ? value.agent_transcript_path : value.transcript_path;
 	// An ephemeral session, as `codex exec --ephemeral` runs, keeps no transcript, so it has no record to queue.
-	if (transcript === null) return "";
+	if (transcript === null || (child && transcript === "")) return "";
 	if (typeof session !== "string" || typeof transcript !== "string")
 		throw new Error(
 			`expected a ${value.hook_event_name} hook's JSON input with ${child ? "agent_id and agent_transcript_path" : "session_id and transcript_path"}`,
 		);
+	// Neither harness displays SessionEnd's systemMessage.
+	const quiet = value.hook_event_name === "SessionEnd";
 	let notices: string[];
 	try {
-		notices = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env).notices;
+		notices = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet }).notices;
 	} catch (error) {
+		if (quiet) throw error;
 		notices = [
 			`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
 		];
