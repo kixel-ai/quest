@@ -22,9 +22,14 @@ import { committedSources, hasQuests } from "./tree";
  * quest document beyond moving existing ones.
  * Not a quest branch is no finding, and no such quest at the merge base skips
  * only the first check. With `head`, `root` is the repository's top level, as
- * in a bare repository.
+ * in a bare repository. `stubs: false`, as `--no-stubs` passes, accepts the stub
+ * of an audit this binary does not ship, since the head may ship it.
  */
-export function landed(root: string, base: string, options: { branch?: string; head?: string } = {}): Finding[] {
+export function landed(
+	root: string,
+	base: string,
+	options: { branch?: string; head?: string; stubs?: boolean } = {},
+): Finding[] {
 	const name = options.branch ?? currentBranch(root);
 	if (!name.startsWith("quest/")) return [];
 	const commit = forkPoint(root, base, options.head ?? "HEAD");
@@ -34,7 +39,7 @@ export function landed(root: string, base: string, options: { branch?: string; h
 	const relative = options.head === undefined ? "./" : "";
 	const heads = options.head === undefined ? [] : [options.head];
 	const path = questAt(root, commit, name, relative);
-	const findings = added(root, base, commit, heads, relative).map((file): Finding => ({
+	const findings = added(root, base, commit, heads, relative, options.stubs ?? true).map((file): Finding => ({
 		path: file,
 		line: null,
 		message:
@@ -59,28 +64,39 @@ export function landed(root: string, base: string, options: { branch?: string; h
 
 /**
  * The quest documents `heads` (none: the working tree) adds since `commit` that `base` lacks, less
- * what moves an existing quest rather than adding one: each add pairs with a deleted quest of the
- * same name (a README by its directory's name), whatever its content, as `quest mv` or a recurring
- * quest's rm-and-recreate in the next milestone does; a shipped audit's stub, as `quest init` plants
- * one; and a README in a directory new since `commit` holding one of those.
+ * what moves an existing quest rather than adding one: each add Git pairs with a deleted quest as a
+ * rename, as `quest mv` to a new name does, or else with a deleted quest of the same name (a README
+ * by its directory's name), whatever its content, as `quest mv` or a recurring quest's rm-and-recreate
+ * in the next milestone does; an audit's stub, as `quest init` plants one, of an audit this binary
+ * ships unless `stubs` is false; and a README in a directory new since `commit` holding one of those.
  */
-function added(root: string, base: string, commit: string, heads: string[], relative: string): string[] {
-	const list = (filter: string) => {
+function added(
+	root: string,
+	base: string,
+	commit: string,
+	heads: string[],
+	relative: string,
+	stubs: boolean,
+): string[] {
+	const diff = (args: string[]) => {
 		// `--relative` names paths from the root, as the pathspec is, rather than the top level.
 		const scope = heads.length ? [] : ["--relative"];
-		const args = [
+		return lines(root, [
 			"diff",
-			"--no-renames",
-			`--diff-filter=${filter}`,
-			"--name-only",
+			...args,
 			"--no-ext-diff",
 			"-z",
 			...scope,
-		];
-		return lines(root, [...args, commit, ...heads, "--", `${relative}quest/`]).filter(
+			commit,
+			...heads,
+			"--",
+			`${relative}quest/`,
+		]);
+	};
+	const list = (filter: string) =>
+		diff(["--no-renames", `--diff-filter=${filter}`, "--name-only"]).filter(
 			(file) => file.startsWith("quest/") && isQuest(file),
 		);
-	};
 	const at = (ref: string, path: string) => git(root, ["cat-file", "-e", `${ref}:${relative}${path}`]).status === 0;
 	const adds = list("A");
 	if (!heads.length)
@@ -98,12 +114,25 @@ function added(root: string, base: string, commit: string, heads: string[], rela
 	};
 	const deleted = new Map<string, number>();
 	for (const file of list("D")) deleted.set(name(file), (deleted.get(name(file)) ?? 0) + 1);
-	const allowed = new Set<string>();
-	for (const file of quests) {
-		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+	const take = (file: string) => {
 		const left = deleted.get(name(file)) ?? 0;
 		if (left > 0) deleted.set(name(file), left - 1);
-		if (left > 0 || AUDITS.some((known) => known.name === audit)) allowed.add(file);
+		return left > 0;
+	};
+	// Each rename's status, source, and destination; paired first, so a rename's source never pairs by name too.
+	const renames = diff(["--find-renames", "--diff-filter=R", "--name-status"]);
+	const renamed = new Map<string, string>();
+	for (let index = 0; index + 2 < renames.length; index += 3) renamed.set(renames[index + 2]!, renames[index + 1]!);
+	const allowed = new Set<string>();
+	for (const file of quests) {
+		const from = renamed.get(file);
+		if (from !== undefined && from.startsWith("quest/") && isQuest(from) && take(from)) allowed.add(file);
+	}
+	for (const file of quests) {
+		if (allowed.has(file)) continue;
+		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+		const stub = audit !== undefined && (!stubs || AUDITS.some((known) => known.name === audit));
+		if (take(file) || stub) allowed.add(file);
 	}
 	const anchors = [...allowed];
 	for (const file of quests) {
@@ -188,7 +217,7 @@ export function landingCheck(root: string): LandingCheck {
 			let accurate: Finding[];
 			try {
 				fork = forkPoint(dir, base, tip);
-				accurate = landed(dir, base, { branch: head.branch, head: tip });
+				accurate = landed(dir, base, { branch: head.branch, head: tip, stubs: false });
 			} catch (error) {
 				throw new Error(tidy(error instanceof Error ? error.message : String(error)), { cause: error });
 			}

@@ -208,7 +208,7 @@ export async function pullRequestStatus(
 			required.has(login({ __typename: "Bot", login: due.reviewer })!),
 		);
 	}
-	return { ...status, holds: ownership.holds, starterHold: ownership.starter };
+	return { ...status, holds: ownership.holds, starterHold: ownership.starter, duplicates: [] };
 }
 
 /** The blob of the risk file at the tip of a PR node's base, or null where it has none. */
@@ -483,6 +483,7 @@ function summarize(
 		signals: [],
 		holds: [],
 		starterHold: null,
+		duplicates: [],
 	};
 }
 
