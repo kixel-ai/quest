@@ -112,6 +112,11 @@ export interface ReviewRun {
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
 	escalation?: PostedEscalation;
+	/**
+	 * The id GitHub gave the `quest review` status the run set on its head before posting, which orders one person's
+	 * rounds in a seat across hosts; absent where the run set none, so nothing infers what it replaced.
+	 */
+	order?: number;
 }
 
 /** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
@@ -275,6 +280,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"disputes",
 			"rulesVersion",
 			"escalation",
+			"order",
 		],
 		"a run",
 	);
@@ -298,6 +304,7 @@ function reviewRun(value: unknown): ReviewRun {
 	}
 	if (value.rulesVersion !== undefined) run.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.escalation !== undefined) run.escalation = postedEscalation(value.escalation);
+	if (value.order !== undefined) run.order = ordinal(value.order, "a run's order");
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
 	if ((run.outcome === "passed with no local reviewer") !== (gating.length === 0))
 		fail("a run passes with no local reviewer exactly when no gating seat ran");

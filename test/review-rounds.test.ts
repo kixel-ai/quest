@@ -199,6 +199,8 @@ fakes(
 							...run(),
 							head,
 							outcome: "findings open",
+							// The id GitHub gave the failing status the run set first.
+							order: 1,
 							rounds: [
 								{
 									...seat,
@@ -249,7 +251,7 @@ fakes(
 				findings: [{ path: "src/lib.ts", start: null, end: null, severity: "high", title: "Still off" }],
 			};
 			expect(writes.posts[1]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings open", rounds: [secondRound] }],
+				runs: [{ ...run(), head: kept, outcome: "findings open", order: 2, rounds: [secondRound] }],
 				outcomes: [
 					{
 						repository: "acme/widget",
@@ -310,7 +312,7 @@ fakes(
 			});
 			// The accepted round is posted again as the run's, its finding left to later work for the maintainer's reason.
 			expect(writes.posts[2]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings accepted", rounds: [secondRound] }],
+				runs: [{ ...run(), head: kept, outcome: "findings accepted", order: 3, rounds: [secondRound] }],
 				outcomes: [
 					{
 						repository: "acme/widget",

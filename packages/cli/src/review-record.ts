@@ -629,7 +629,14 @@ export async function recordRounds(
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
 	const upload = {
-		runs: [reviewRun(reviewed, { ...at, base: pull.base, mergeBase })],
+		runs: [
+			reviewRun(reviewed, {
+				...at,
+				base: pull.base,
+				mergeBase,
+				...("id" in failed && { order: failed.id }),
+			}),
+		],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
@@ -826,10 +833,13 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 	return "passed";
 }
 
-/** A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`. */
+/**
+ * A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`, ordered
+ * by the id of the status it set before posting, where it set one.
+ */
 export function reviewRun(
 	reviewed: Reviewed,
-	pull: { repository: string; number: number; base: string; mergeBase: string },
+	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
 ): ReviewRun {
 	const { risk } = reviewed;
 	const by = risk.classified.by;
@@ -866,6 +876,7 @@ export function reviewRun(
 				title: finding.title,
 			})),
 		})),
+		...(pull.order !== undefined && { order: pull.order }),
 	};
 }
 

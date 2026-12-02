@@ -1,4 +1,5 @@
-import { type FindingOutcome, parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/core";
+import { type FindingOutcome, parseReviews, type ReviewRun, type ReviewUpload } from "@kixel-ai/quest-core/core";
+import { REVIEW_CONTEXT } from "@kixel-ai/quest-core/github/review-trust";
 import { Access } from "./access";
 import { ACCESS_AGE, ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
 import type { Api } from "./github";
@@ -85,6 +86,17 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			retryAfter: error instanceof Refused ? error.retryAfter : ACCESS_RETRY / 1000,
 		};
 	}
+	try {
+		const refused = await unordered(env, sender, upload.runs, found, now);
+		if (refused !== null) return { status: 400, error: refused };
+	} catch (error) {
+		console.warn("Cannot confirm a review run's status order:", error);
+		return {
+			status: 503,
+			error: "GitHub could not confirm the review run's status. Try again shortly.",
+			retryAfter: error instanceof Refused ? error.retryAfter : ACCESS_RETRY / 1000,
+		};
+	}
 	const context: Context = {
 		sender,
 		repositories: Object.fromEntries(ids),
@@ -106,10 +118,15 @@ export async function store(env: Env, authorization: string | undefined, body: s
 			};
 		if (checked.refusal !== null)
 			return { status: 400, error: `The database would refuse its rows: ${checked.refusal}` };
-		const [theirs, mine, replaced = []] = checked.results as unknown as [Found[], StoredFinding[], FindingKey[]?];
+		const [theirs, mine, replaced = [], newer = []] = checked.results as unknown as [
+			Found[],
+			StoredFinding[],
+			FindingKey[]?,
+			{ seat: string }[]?,
+		];
 		const conflict = conflicts(upload, ids, theirs, mine);
 		if (conflict !== "") return { status: 409, error: conflict };
-		const outcomes = reconciled(upload, ids, mine, replaced);
+		const outcomes = reconciled(upload, ids, mine, replaced, newer);
 		const stored =
 			outcomes === upload.outcomes
 				? entry
@@ -248,14 +265,15 @@ const outcomeKey = (o: FindingKey, ids: Map<string, number>) =>
 
 /**
  * The queries each repository the upload names answers before it is appended: the rounds it sends that another
- * person posted, the findings its outcomes settle, and any open findings in the sender's session it replaces.
+ * person posted, the findings its outcomes settle, and, for an ordered run, the open findings of the sender's older
+ * sessions in its seats and the seats a newer session of theirs already holds.
  */
 function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): Query[] {
 	const rounds = upload.runs.flatMap((run) =>
 		run.rounds.map((r) => [ids.get(run.repository), run.number, roundId(r.harness, r.session, r.round)]),
 	);
 	const settled = upload.outcomes.map((o) => [ids.get(o.repository), o.number, findingId(outcomeRound(o), o.finding)]);
-	const queries = [
+	const queries: Query[] = [
 		{
 			sql: `SELECT o.repository_id, o.number, o.id FROM review_rounds o
 				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
@@ -274,45 +292,53 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
 			params: [JSON.stringify(settled), sender],
 		},
 	];
-	// An ordinary review posts one run with one round per seat. A backfill can post multiple, and an acceptance runs
-	// no reviewer. Neither starts a new session.
-	const [run] = upload.runs;
-	if (
-		upload.runs.length === 1 &&
-		run !== undefined &&
-		run.outcome !== "findings accepted" &&
-		run.rounds.length > 0 &&
-		new Set(run.rounds.map((round) => round.seat)).size === run.rounds.length
-	) {
+	// An ordinary review posts one run with one round per seat, ordered by the status its run set before posting. A
+	// backfill can post multiple runs, and an acceptance runs no reviewer, so neither starts a new session; nor does a
+	// run with no order, which only its explicit outcomes settle.
+	const run = ordered(upload);
+	if (run !== null) {
 		const repositoryId = ids.get(run.repository);
 		if (repositoryId === undefined) throw new Error(`the review's repository ${run.repository} was not resolved`);
-		queries.push({
-			sql: `WITH replaced AS (
-				SELECT o.id, o.harness, o.session, o.round,
-					row_number() OVER (PARTITION BY o.seat ORDER BY o.at DESC, o.round DESC, o.id DESC) AS newest
+		// The sender's ordered rounds on the PR beside each seat this run fills, from another session. A retry repeats
+		// its round's identity and order, so it replaces nothing it did not replace the first time.
+		const beside = `WITH posting AS (
+				SELECT j.value ->> '$[0]' AS seat, j.value ->> '$[1]' AS harness, j.value ->> '$[2]' AS session
+				FROM json_each(?1) j
+			), mine AS (
+				SELECT o.id, o.harness, o.session, o.round, o.seat, CAST(d.run ->> '$.order' AS INTEGER) AS ord
 				FROM review_rounds o
 				JOIN review_records d ON d.repository_id = o.repository_id AND d.number = o.number AND d.id = o.record
-				JOIN json_each(?1) j ON o.seat = j.value ->> '$[0]'
 				WHERE o.repository_id = ?2 AND o.number = ?3 AND o.origin = '${POST}' AND d.sender = ?4
-				AND NOT EXISTS (
-					SELECT 1 FROM review_rounds seen
-					JOIN review_records r ON r.repository_id = seen.repository_id AND r.number = seen.number AND r.id = seen.record
-					WHERE seen.repository_id = ?2 AND seen.number = ?3 AND seen.origin = '${POST}' AND r.sender = ?4
-					AND seen.seat = o.seat AND seen.harness = j.value ->> '$[1]' AND seen.session = j.value ->> '$[2]'
-				)
-			)
-			SELECT ?5 AS repository, f.number, o.harness, o.session, o.round,
-				CAST(substr(f.id, length(o.id) + 2) AS INTEGER) AS finding
-			FROM replaced o JOIN review_findings f ON f.repository_id = ?2 AND f.number = ?3 AND f.round_id = o.id
-			WHERE o.newest = 1 AND f.origin = '${POST}' AND f.outcome = 'uncertain' AND f.severity != 'low'`,
-			params: [
-				JSON.stringify(run.rounds.map((round) => [round.seat, round.harness, round.session])),
-				repositoryId,
-				run.number,
-				sender,
-				run.repository,
-			],
-		});
+				AND d.run ->> '$.order' IS NOT NULL
+			), other AS (
+				SELECT m.*, p.seat AS filled FROM mine m JOIN posting p
+				ON m.seat = p.seat AND NOT (m.harness = p.harness AND m.session = p.session)
+			)`;
+		const params = [
+			JSON.stringify(run.rounds.map((round) => [round.seat, round.harness, round.session])),
+			repositoryId,
+			run.number,
+			sender,
+			run.repository,
+			run.order,
+		];
+		queries.push(
+			{
+				// The open findings of older sessions in a seat this run fills, which it replaces.
+				sql: `${beside}
+				SELECT ?5 AS repository, f.number, o.harness, o.session, o.round,
+					CAST(substr(f.id, length(o.id) + 2) AS INTEGER) AS finding
+				FROM other o JOIN review_findings f ON f.repository_id = ?2 AND f.number = ?3 AND f.round_id = o.id
+				WHERE o.ord < ?6 AND f.origin = '${POST}' AND f.outcome = 'uncertain' AND f.severity != 'low'`,
+				params,
+			},
+			{
+				// The seats a newer session already holds, as after a delayed upload, whose rounds here it replaced.
+				sql: `${beside}
+				SELECT DISTINCT filled AS seat FROM other WHERE ord > ?6`,
+				params,
+			},
+		);
 	}
 	return queries;
 }
@@ -340,23 +366,87 @@ function conflicts(upload: ReviewUpload, ids: Map<string, number>, theirs: Found
 	return "";
 }
 
-/** Keeps explicit outcomes and settles what a new session replaces, against the same log position as the append. */
+/**
+ * Keeps explicit outcomes and settles what a newer session replaces, against the same log position as the append: the
+ * open findings of the older sessions `replaced` lists, and this run's own findings in each seat a newer one holds.
+ */
 function reconciled(
 	upload: ReviewUpload,
 	ids: Map<string, number>,
 	mine: StoredFinding[],
 	replaced: FindingKey[],
+	newer: { seat: string }[],
 ): FindingOutcome[] {
 	const settled = new Set(mine.filter((f) => f.outcome !== "uncertain").map(foundKey));
 	const explicit = new Set(upload.outcomes.map((o) => outcomeKey(o, ids)));
 	const outcomes = upload.outcomes.filter((o) => o.outcome !== "superseded" || !settled.has(outcomeKey(o, ids)));
-	for (const finding of replaced) {
+	const supersede = (finding: FindingKey, reason: string) => {
 		const key = outcomeKey(finding, ids);
-		if (explicit.has(key)) continue;
+		if (explicit.has(key)) return;
 		explicit.add(key);
-		outcomes.push({ ...finding, outcome: "superseded", reason: "A new review session replaced this seat's round." });
-	}
+		outcomes.push({ ...finding, outcome: "superseded", reason });
+	};
+	for (const finding of replaced) supersede(finding, "A newer review session replaced this seat's round.");
+	const held = new Set(newer.map(({ seat }) => seat));
+	const run = ordered(upload);
+	if (run !== null)
+		for (const round of run.rounds.filter((each) => held.has(each.seat)))
+			round.findings.forEach((finding, i) => {
+				if (finding.severity === "low") return;
+				const { harness, session } = round;
+				supersede(
+					{ repository: run.repository, number: run.number, harness, session, round: round.round, finding: i + 1 },
+					"A newer review session already holds this seat.",
+				);
+			});
 	return outcomes.length === upload.outcomes.length && outcomes.every((o, i) => o === upload.outcomes[i])
 		? upload.outcomes
 		: outcomes;
+}
+
+/** The upload's one run that may replace another session's round: ordered, reviewed, and one round per seat. */
+function ordered(upload: ReviewUpload): (ReviewRun & { order: number }) | null {
+	const [run] = upload.runs;
+	return upload.runs.length === 1 &&
+		run !== undefined &&
+		run.order !== undefined &&
+		run.outcome !== "findings accepted" &&
+		run.rounds.length > 0 &&
+		new Set(run.rounds.map((round) => round.seat)).size === run.rounds.length
+		? (run as ReviewRun & { order: number })
+		: null;
+}
+
+/**
+ * Why a run's order is not the id of a `quest review` status the sender set on its head, or null when each is, as
+ * GitHub lists the head's statuses. Throws where GitHub cannot say.
+ */
+async function unordered(
+	env: Env,
+	sender: number,
+	runs: ReviewRun[],
+	found: RepositoryAccess[],
+	now: number,
+): Promise<string | null> {
+	const asked = runs.filter((run) => run.order !== undefined);
+	if (asked.length === 0) return null;
+	return charged(env, { asker: sender, review: true }, async () => {
+		for (const run of asked) {
+			const target = found.find((row) => row.name === run.repository);
+			if (target === undefined) throw new Error(`the review's repository ${run.repository} was not resolved`);
+			const api = await installationClient(env, target.installationId, now);
+			let status: { id?: unknown; context?: unknown; creator?: { id?: unknown } | null } | undefined;
+			// GitHub keeps at most 1,000 statuses of one context on a commit, newest first.
+			for (let page = 1; status === undefined && page <= 10; page++) {
+				const list = await api.get<{ id?: unknown; context?: unknown; creator?: { id?: unknown } | null }[]>(
+					`/repositories/${target.id}/commits/${run.head}/statuses?per_page=100&page=${page}`,
+				);
+				status = list.find((each) => each.id === run.order);
+				if (list.length < 100) break;
+			}
+			if (status?.context !== REVIEW_CONTEXT || status.creator?.id !== sender)
+				return `Status ${run.order} is not a ${REVIEW_CONTEXT} status the sender set on ${run.repository}@${run.head}.`;
+		}
+		return null;
+	});
 }

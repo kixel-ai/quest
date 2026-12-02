@@ -1218,30 +1218,75 @@ test("a carried copy and its fix both read as settled beside a truly open findin
 	expect(value.pulls).toEqual([{ number: 1, runs: [first, second, third], outcomes: [carried, fixed, stillOpen] }]);
 });
 
-test("a fresh review session replaces its sender's open findings on that PR and seat", async () => {
+test("a newer ordered session replaces its sender's open findings in that seat, whatever arrives first", async () => {
 	const token = await issue(ALICE, "fedora", NOW);
 	const otherHost = await issue(ALICE, "other-host", NOW);
 	const bob = await issue(BOB, "other-reviewer", NOW);
 	const finding = { path: "a", start: 1, end: 1, severity: "medium", title: "Off by one" };
 	const first = reviewRun(1, [finding, { ...finding, title: "Already fixed" }]);
+	github.orders.set(first.head, [
+		{ id: 300, creator: ALICE },
+		{ id: 250, creator: ALICE },
+		{ id: 200, creator: ALICE },
+		{ id: 150, creator: BOB },
+		{ id: 120, creator: ALICE },
+		{ id: 100, creator: ALICE },
+	]);
 	const pick = first.rounds[0];
 	const second = { ...pick, session: "second", seat: "second", findings: [finding] };
-	const bobPick = { ...pick, session: "bob", findings: [finding] };
 	const key = { repository: first.repository, number: 1, harness: pick.harness, session: pick.session, round: 1 };
 	const fixed = { ...key, finding: 2, outcome: "fixed", reason: "Fixed before the reset." };
-	await postReviews(token, [{ ...first, rounds: [pick, second] }, reviewRun(2, [finding])]);
+	await postReviews(token, [{ ...first, rounds: [pick, second], order: 100 }, reviewRun(2, [finding])]);
 	await postReviews(token, [], [fixed]);
-	await postReviews(bob, [{ ...first, rounds: [bobPick] }]);
-	const fresh = { ...first, rounds: [{ ...pick, session: "fresh", findings: [finding] }] };
+	// Another person's session replaces none of Alice's.
+	await postReviews(bob, [{ ...first, rounds: [{ ...pick, session: "bob", findings: [finding] }], order: 150 }]);
+	// A run with no order replaces nothing, so only its explicit outcomes settle anything.
+	await postReviews(otherHost, [{ ...first, rounds: [{ ...pick, session: "unordered", findings: [finding] }] }]);
+	const fresh = { ...first, rounds: [{ ...pick, session: "fresh", findings: [finding] }], order: 200 };
 	await postReviews(otherHost, [fresh]);
+	// A retry repeats the round's identity and order, so it replaces nothing more.
 	await postReviews(otherHost, [fresh]);
+	// A delayed upload of an older session finds the seat already held, so its own findings are replaced.
+	await postReviews(token, [{ ...first, rounds: [{ ...pick, session: "late", findings: [finding] }], order: 120 }]);
 	// A stale carry-forward response cannot erase a known fix.
 	await postReviews(token, [], [{ ...fixed, outcome: "superseded", reason: "An older checkout carried it." }]);
+	const replaced = "A newer review session replaced this seat's round.";
+	const held = "A newer review session already holds this seat.";
 	const { value } = await answer(token, "reviews", { repository: WINDOW, numbers: [1, 2], cursor: null });
 	expect(value.pulls.map(({ outcomes }) => outcomes)).toEqual([
-		[{ ...key, finding: 1, outcome: "superseded", reason: "A new review session replaced this seat's round." }, fixed],
+		[
+			{ ...key, session: "late", finding: 1, outcome: "superseded", reason: held },
+			{ ...key, finding: 1, outcome: "superseded", reason: replaced },
+			fixed,
+		],
 		[],
 	]);
+	// The fresh session's later round of another session in its seat replaces it in turn; an explicit fix outranks that
+	// supersession whichever the log holds first.
+	const freshFix = { ...key, session: "fresh", finding: 1, outcome: "fixed", reason: "Fixed later." };
+	await postReviews(otherHost, [{ ...first, rounds: [{ ...pick, session: "newest", findings: [] }], order: 250 }]);
+	await postReviews(otherHost, [], [freshFix]);
+	const after = await answer(token, "reviews", { repository: WINDOW, numbers: [1], cursor: null });
+	expect(after.value.pulls[0].outcomes).toContainEqual(freshFix);
+});
+
+test("a review run's order must be a quest review status its sender set on the head", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = reviewRun(1);
+	github.orders.set(run.head, [
+		{ id: 7, creator: BOB },
+		{ id: 8, creator: ALICE, context: "ci" },
+	]);
+	for (const order of [7, 8, 9]) {
+		vi.setSystemTime(Date.now() + 1);
+		const res = await SELF.fetch(`${ORIGIN}/reviews`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ runs: [{ ...run, order }], outcomes: [] }),
+		});
+		expect(res.status).toBe(400);
+		expect(await res.json()).toMatchObject({ error: expect.stringContaining(`Status ${order} is not`) });
+	}
 });
 
 test("a reviews read is refused when malformed, unauthenticated, or of a repository its person cannot read", async () => {

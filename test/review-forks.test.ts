@@ -789,6 +789,60 @@ for (const disposition of ["fixed", "open"] as const)
 		}
 	});
 
+fakes("a carry on a fork's unposted PR holds the posted copy until an upstream round settles it", async () => {
+	const s = setup();
+	const upstream: FakePull[] = [{ number: 7, body: "" }];
+	const own: FakePull[] = [];
+	const writes = onGitHub(s.repo, upstream, true, own);
+	const responses = join(s.repo, ".tmp", "responses.md");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		expect(writes.posts).toHaveLength(1);
+		// On the fork's own PR, which Kixel Quest does not serve, the reviewer carries the finding into an unposted round.
+		upstream.length = 0;
+		own.push({ number: 5, body: "" });
+		write(s.repo, "src/lib.ts", "export const x = 3;\n");
+		git(s.repo, "commit", "-qam", "try");
+		stubEnv("FAKE_DISPOSITION", "open");
+		const carried = await quest("--root", s.repo, "review", "--responses", responses);
+		expect(carried.code, carried.stderr).toBe(0);
+		expect(writes.posts).toHaveLength(1);
+		// Nothing replaced the posted copy, so no supersession waits for it.
+		const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+			pending?: unknown[];
+			sessions: { held?: unknown[] }[];
+		};
+		expect(saved.pending).toBeUndefined();
+		expect(saved.sessions[0]!.held).toEqual([
+			expect.objectContaining({ repository: "upstream/widget", number: 7, round: 1, finding: 1 }),
+		]);
+		// Back upstream, the round that fixes the carried finding credits the only posted copy.
+		own.length = 0;
+		upstream.push({ number: 7, body: "" });
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		stubEnv("FAKE_DISPOSITION", "fixed");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const fixed = await quest("--root", s.repo, "review", "--responses", responses);
+		expect(fixed.code, fixed.stderr).toBe(0);
+		expect(writes.posts).toHaveLength(2);
+		expect(writes.posts[1]!.outcomes).toEqual([
+			expect.objectContaining({
+				repository: "upstream/widget",
+				number: 7,
+				round: 1,
+				finding: 1,
+				outcome: "fixed",
+			}),
+		]);
+	} finally {
+		unstubAllGlobals();
+		unstubAllEnvs();
+	}
+});
+
 fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferrals for that PR", async () => {
 	const s = setup();
 	const own: FakePull[] = [{ number: 5, body: "" }];

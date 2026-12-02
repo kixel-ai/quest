@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { type Connection, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
@@ -244,13 +244,13 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	};
 	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
 	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome, superseded] })).toEqual({
-		rows: { review_runs: 1, review_rounds: 1, review_findings: 4, finding_outcomes: 2 },
+		rows: { review_runs: 1, review_rounds: 1, review_findings: 4, finding_outcomes: 1, finding_supersessions: 1 },
 	});
 	expect(await select("SELECT run, tier, classified, level, risk_file, host FROM review_runs FINAL")).toEqual([
 		{ run: "codex:r1:2", tier: "medium", classified: "low", level: "M", risk_file: "none", host: "laptop" },
 	]);
-	expect(await select("SELECT run, findings, notes, score FROM review_rounds FINAL")).toEqual([
-		{ run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
+	expect(await select("SELECT run, findings, notes, score, person, review_order FROM review_rounds FINAL")).toEqual([
+		{ run: "codex:r1:2", findings: 3, notes: 1, score: 6, person: "kixelated", review_order: null },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
@@ -260,16 +260,50 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		{ note: false, finding: 3, title: "still open", line_start: 3 },
 		{ note: true, finding: 1, title: "a nit", line_start: 3 },
 	]);
-	expect(await select("SELECT finding, outcome FROM finding_outcomes FINAL ORDER BY finding")).toEqual([
-		{ finding: 1, outcome: "fixed" },
-		{ finding: 2, outcome: "superseded" },
+	// A late supersession of the fixed finding, as a replay may send, never replaces its verdict.
+	await postTwice(INGEST.reviews.path, {
+		runs: [],
+		outcomes: [{ ...outcome, outcome: "superseded", reason: "An older checkout carried it." }],
+	});
+	await exec(db, "OPTIMIZE TABLE finding_supersessions FINAL");
+	const effective = (number: number) =>
+		select(`SELECT session, round, finding, outcome FROM v_finding_outcomes WHERE number = ${number}
+			ORDER BY session, round, finding`);
+	expect(await effective(7)).toEqual([
+		{ session: "r1", round: 2, finding: 1, outcome: "fixed" },
+		{ session: "r1", round: 2, finding: 2, outcome: "superseded" },
+		{ session: "r1", round: 2, finding: 3, outcome: "" },
 	]);
 	expect(
-		await select(`SELECT countIf(o.outcome = 'fixed') AS fixed, countIf(o.outcome IN ('fixed', 'refuted')) AS judged,
-			countIf(o.outcome = '') AS open
-			FROM review_findings AS f FINAL LEFT JOIN finding_outcomes AS o FINAL
-			USING (repository, number, harness, session, round, finding) WHERE NOT f.note`),
+		await select(`SELECT countIf(outcome = 'fixed') AS fixed, countIf(outcome IN ('fixed', 'refuted')) AS judged,
+			countIf(outcome = '') AS open FROM v_finding_outcomes WHERE number = 7`),
 	).toEqual([{ fixed: 1, judged: 1, open: 1 }]);
+
+	// One person's newer ordered session in a seat replaces their older one's open findings, whichever arrives first;
+	// another person's, or a round with no order, replaces nothing.
+	const seated = (session: string, order: number | undefined, titles: string[]) => ({
+		...run,
+		number: 8,
+		...(order !== undefined && { order }),
+		rounds: [{ ...run.rounds[0], session, round: 1, findings: titles.map((title) => finding(title)), notes: [] }],
+	});
+	await postTwice(INGEST.reviews.path, { runs: [seated("newer", 200, ["kept"])], outcomes: [] });
+	await postTwice(INGEST.reviews.path, {
+		runs: [seated("older", 100, ["replaced", "fixed"])],
+		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
+	});
+	await postTwice(INGEST.reviews.path, { runs: [seated("unordered", undefined, ["open"])], outcomes: [] });
+	expect(await effective(8)).toEqual([
+		{ session: "newer", round: 1, finding: 1, outcome: "" },
+		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
+		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
+		{ session: "unordered", round: 1, finding: 1, outcome: "" },
+	]);
+	const [newer] = await select<Record<string, unknown>>(
+		"SELECT * EXCEPT ingested_at FROM review_rounds FINAL WHERE number = 8 AND session = 'newer'",
+	);
+	await insert(db, "review_rounds", [{ ...newer, session: "someone", review_order: 300, person: "someone" }]);
+	expect((await effective(8))[0]).toEqual({ session: "newer", round: 1, finding: 1, outcome: "" });
 });
 
 test("decisions, quota, heartbeats, and queue events land", async () => {
