@@ -982,8 +982,8 @@ export interface Context {
 	schemaFile: string;
 	/** The environment the reviewer's CLI runs in. */
 	env: NodeJS.ProcessEnv;
-	/** The provider from the user's config that each turn carries, if any. */
-	provider?: Provider;
+	/** The gateway or provider that each Codex turn carries, if any. */
+	codexRoute?: CodexRoute;
 	/**
 	 * The tools Claude may call, comma-separated; a reviewer's by default. Empty asks a question about data alone,
 	 * which Codex answers with its tools off.
@@ -998,7 +998,7 @@ export interface Context {
 }
 
 /** A custom model provider the user's CLI config selects, carried into a CLI that skips that config. */
-export interface Provider {
+interface Provider {
 	/** How messages name it, with the config that selects it. */
 	name: string;
 	/** The flags that define and select it. */
@@ -1010,6 +1010,15 @@ export interface Provider {
 	/** Whether it sends the CLI's stored login, which the login check then speaks for. */
 	login: boolean;
 }
+
+/** A gateway URL passed as Codex's `openai_base_url`, and the name of the setting it came from. */
+interface CodexGateway {
+	url: string;
+	name: string;
+}
+
+/** Codex uses either its OpenAI provider with a gateway URL or a custom provider. */
+type CodexRoute = { gateway: CodexGateway; provider?: never } | { provider: Provider; gateway?: never };
 
 interface Turn {
 	argv: string[];
@@ -1086,21 +1095,15 @@ interface Reviewer {
 	 */
 	connection: string[];
 	/** The variables in `env` that send the CLI's requests to a gateway or another provider. */
-	routes(env: NodeJS.ProcessEnv): string[];
+	routes?(env: NodeJS.ProcessEnv): string[];
 	/**
-	 * The custom provider the user's own config makes the CLI's default, for a CLI that skips that config, which every
-	 * turn then carries. A route in `env` wins, so this is asked only without one.
+	 * Codex's route from the environment or user config, which its turns carry past `--ignore-user-config`.
 	 */
-	provider?(env: NodeJS.ProcessEnv, root: string): Provider | undefined;
+	codexRoute?(env: NodeJS.ProcessEnv, root: string): CodexRoute | undefined;
 	/** Whether the host session manages the CLI's provider, so the routes and credentials in `env` are the host's. */
 	managed?(env: NodeJS.ProcessEnv): boolean;
 	/** The error for a gateway in `env` with no credential of its own, to which the CLI would send its stored login. */
 	bareGateway?(env: NodeJS.ProcessEnv): string | undefined;
-	/**
-	 * Whether the status check says nothing about a run through a route, which then skips it: the route's
-	 * credential, which `bareGateway` requires, replaces the stored login, and a turn reports its rejection.
-	 */
-	routeUnchecked?: boolean;
 	/** Matches the CLI's error for a login or credential the API rejected: expired, revoked, or invalid. */
 	unauthorized: RegExp;
 	/** The CLI's own review, given `prompt`'s scope, rules, and responses. */
@@ -1339,21 +1342,9 @@ const codex: Reviewer = {
 	// CODEX_ACCESS_TOKEN is an agent identity token, which both read.
 	credentials: ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
 	routeCredentials: [],
-	// A gateway that intercepts TLS needs its CA. OPENAI_BASE_URL is never stripped, and reaches Codex as
-	// `openai_base_url`.
+	// A gateway that intercepts TLS needs its CA.
 	connection: ["CODEX_CA_CERTIFICATE"],
-	routes: (env) => (env.OPENAI_BASE_URL ? ["OPENAI_BASE_URL"] : []),
-	provider: codexProvider,
-	// `codex login status` ignores CODEX_API_KEY and checks CODEX_ACCESS_TOKEN with OpenAI, never the gateway.
-	routeUnchecked: true,
-	// Codex sends its stored ChatGPT login, with its account ID, to `openai_base_url` unless CODEX_API_KEY or
-	// CODEX_ACCESS_TOKEN replaces it.
-	bareGateway: (env) =>
-		env.OPENAI_BASE_URL && !set(env.CODEX_API_KEY) && !set(env.CODEX_ACCESS_TOKEN)
-			? "codex would send its stored login to the gateway OPENAI_BASE_URL names, which has no credential; " +
-				"set CODEX_API_KEY (any value, for a gateway that needs none) or CODEX_ACCESS_TOKEN for the gateway, " +
-				"or unset OPENAI_BASE_URL"
-			: undefined,
+	codexRoute,
 	unauthorized: LOGINS.codex.unauthorized,
 	// Custom instructions replace `--base`, so the prompt names the range. Review mode ignores
 	// `--output-schema`, so the schema waits for the next turn.
@@ -1460,11 +1451,11 @@ export function codexFlags(context: Context): string[] {
 		context.model,
 		"-c",
 		`model_reasoning_effort=${JSON.stringify(context.effort)}`,
-		// Codex itself no longer reads OPENAI_BASE_URL, so the gateway is passed as its setting.
-		...(context.env.OPENAI_BASE_URL
-			? ["-c", `openai_base_url=${JSON.stringify(context.env.OPENAI_BASE_URL)}`]
+		// Codex ignores the user's config here and no longer reads OPENAI_BASE_URL itself.
+		...(context.codexRoute?.gateway
+			? ["-c", `openai_base_url=${JSON.stringify(context.codexRoute.gateway.url)}`]
 			: []),
-		...(context.provider?.flags ?? []),
+		...(context.codexRoute?.provider?.flags ?? []),
 	];
 }
 
@@ -1518,15 +1509,9 @@ function inside(path: string, root: string): boolean {
 	return from === "" || (!from.startsWith("..") && !isAbsolute(from));
 }
 
-/**
- * The custom provider that the Codex config in `env`'s CODEX_HOME, else `~/.codex`, selects with `model_provider`,
- * from its active profile if it names one, for a review of the checkout at `root`. Its table is copied whole, so Codex
- * runs the provider's own auth command or reads its own key variable, and quest never reads the credential. Only
- * fields that hold no literal credential pass, since the table travels in Codex's arguments, and the auth command
- * runs nothing from the checkout under review, since it runs outside the sandbox. A built-in provider, which a config
- * cannot redefine, has no table and stays the default `--ignore-user-config` leaves.
- */
-export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | undefined {
+/** The gateway or custom provider Codex will use for a review of `root`, resolved before any turn. */
+export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | undefined {
+	if (env.OPENAI_BASE_URL) return { gateway: codexGateway(env, env.OPENAI_BASE_URL) };
 	const home = env.HOME || homedir();
 	const file = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
 	let source: string;
@@ -1540,7 +1525,7 @@ export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | 
 		new ReviewerUnavailableError(
 			"codex",
 			"not supported",
-			`quest review cannot carry ${file}'s model provider: ${why}`,
+			`quest review cannot carry routing from ${file}: ${why}`,
 		);
 	let config: Record<string, unknown>;
 	try {
@@ -1551,13 +1536,15 @@ export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | 
 		throw unsupported(`it is not valid TOML${at}`);
 	}
 	const profile = config.profile;
-	const selected =
-		(typeof profile === "string" ? record(record(config.profiles)?.[profile])?.model_provider : undefined) ??
-		config.model_provider;
-	if (selected === undefined) return undefined;
-	if (typeof selected !== "string") throw unsupported("model_provider is not a string");
-	const table = record(config.model_providers)?.[selected];
-	if (table === undefined) return undefined;
+	const active = typeof profile === "string" ? record(record(config.profiles)?.[profile]) : undefined;
+	const selected = active?.model_provider ?? config.model_provider;
+	if (selected !== undefined && typeof selected !== "string") throw unsupported("model_provider is not a string");
+	const table = selected === undefined ? undefined : record(config.model_providers)?.[selected];
+	if (selected === undefined || table === undefined) {
+		const url = active?.openai_base_url ?? config.openai_base_url;
+		return url === undefined ? undefined : { gateway: codexGateway(env, url, file) };
+	}
+	// The provider table travels in arguments, so only fields without literal credentials pass.
 	const fields = record(table);
 	const at = `model_providers.${selected}`;
 	if (fields === undefined || Array.isArray(table)) throw unsupported(`${at} is not a table`);
@@ -1618,12 +1605,33 @@ export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | 
 		throw unsupported(`${at} holds a value, such as a date, that no inline table keeps`);
 	const headers = record(fields.env_http_headers) ?? {};
 	return {
-		name: `model provider "${selected}" in ${file}`,
-		flags: ["-c", `model_provider=${JSON.stringify(selected)}`, "-c", `model_providers.${selected}=${inline}`],
-		...(typeof fields.env_key === "string" && { key: fields.env_key }),
-		credentials: [fields.env_key, ...Object.values(headers)].filter((name) => typeof name === "string"),
-		login: fields.requires_openai_auth === true,
+		provider: {
+			name: `model provider "${selected}" in ${file}`,
+			flags: ["-c", `model_provider=${JSON.stringify(selected)}`, "-c", `model_providers.${selected}=${inline}`],
+			...(typeof fields.env_key === "string" && { key: fields.env_key }),
+			credentials: [fields.env_key, ...Object.values(headers)].filter((name) => typeof name === "string"),
+			login: fields.requires_openai_auth === true,
+		},
 	};
+}
+
+/** Codex sends its stored ChatGPT login to the gateway unless a gateway credential replaces it. */
+function codexGateway(env: NodeJS.ProcessEnv, value: unknown, file?: string): CodexGateway {
+	const name = file === undefined ? "OPENAI_BASE_URL" : `openai_base_url in ${file}`;
+	const unsupported = (why: string) => new ReviewerUnavailableError("codex", "not supported", `${name} ${why}`);
+	if (typeof value !== "string") throw unsupported("is not a string");
+	const url = URL.parse(value);
+	if (url === null || !["http:", "https:"].includes(url.protocol)) throw unsupported("is not an HTTP(S) URL");
+	if (url.username || url.password) throw unsupported("holds a credential");
+	if (!set(env.CODEX_API_KEY) && !set(env.CODEX_ACCESS_TOKEN))
+		throw new ReviewerUnavailableError(
+			"codex",
+			"gateway without credential",
+			`codex would send its stored login to the gateway ${name} names, which has no credential; ` +
+				"set CODEX_API_KEY (any value, for a gateway that needs none) or CODEX_ACCESS_TOKEN for the gateway, " +
+				(file === undefined ? "or unset OPENAI_BASE_URL" : `or remove openai_base_url from ${file}`),
+		);
+	return { name, url: value };
 }
 
 /** The empty tree in `root`'s object format, whose attributes are none. */
@@ -2007,7 +2015,6 @@ const agy: Reviewer = {
 	credentials: [],
 	routeCredentials: [],
 	connection: [],
-	routes: () => [],
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
 	review: (context, _session, prompt) => agyTurn(context, prompt, []),
@@ -2219,7 +2226,6 @@ const grok: Reviewer = {
 	credentials: [],
 	routeCredentials: [],
 	connection: [],
-	routes: () => [],
 	// Such as "Not signed in. To authenticate without a browser, ..." or "Your session has expired. Run `grok login` to
 	// sign in again."
 	unauthorized:
@@ -2461,8 +2467,8 @@ interface Cli {
 	env: NodeJS.ProcessEnv;
 	/** Thrown when a turn fails on authentication, as a logged-out status check fails. */
 	unauthorized: string;
-	/** The provider from the user's config that each turn carries, if any. */
-	provider?: Provider;
+	/** The gateway or provider that each Codex turn carries, if any. */
+	codexRoute?: CodexRoute;
 	/** Stops the review's CLI turns. */
 	signal?: AbortSignal;
 	/** The session a failed or cancelled turn had already opened, which spent tokens before it ended. */
@@ -2495,10 +2501,9 @@ const pick = (env: NodeJS.ProcessEnv, names: string[]) =>
  * shell's API key never overrides a stored subscription login, so a review is
  * billed as the user's own CLI sessions are. A gateway with no credential of
  * its own would receive the stored login, so it is refused before the CLI runs.
- * A route's status check runs unless `routeUnchecked` says it never sees the
- * gateway, which then judges the credential on the first turn. Without a route,
- * a custom provider the user's config selects is carried with the variables its
- * credential comes from; one that never sends the stored login skips the check too.
+ * For Codex, a gateway judges the credential on the first turn because the
+ * status check never asks it. A custom provider carries its own credential
+ * variables and skips the status check when it never sends the stored login.
  */
 async function prepare(
 	harness: AskHarness,
@@ -2520,8 +2525,9 @@ async function prepare(
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
 	const bare = reviewer.bareGateway?.(env);
 	if (bare) throw new ReviewerUnavailableError(harness, "gateway without credential", bare);
-	const routes = reviewer.routes(env);
-	const provider = routes.length > 0 ? undefined : reviewer.provider?.(env, cwd);
+	const codexRoute = reviewer.codexRoute?.(env, cwd);
+	const { gateway, provider } = codexRoute ?? {};
+	const routes = gateway ? [gateway.name] : (reviewer.routes?.(env) ?? []);
 	if (provider?.key !== undefined && !set(env[provider.key]))
 		throw new ReviewerUnavailableError(
 			harness,
@@ -2570,7 +2576,7 @@ async function prepare(
 	);
 	const withCredentials = { ...connected, ...pick(env, credentials) };
 	const rejected = `${harness} rejected ${names(credentials)}${through}; replace it, or run \`${reviewer.login}\``;
-	const carried = provider && { provider };
+	const carried = codexRoute && { codexRoute };
 	if (provider && !provider.login)
 		return {
 			harness,
@@ -2581,7 +2587,8 @@ async function prepare(
 			...carried,
 		};
 	if (routes.length > 0) {
-		if (!reviewer.routeUnchecked && !(await loggedIn(withCredentials)))
+		// Codex's status check ignores CODEX_API_KEY and checks CODEX_ACCESS_TOKEN with OpenAI.
+		if (!gateway && !(await loggedIn(withCredentials)))
 			throw new ReviewerUnavailableError(harness, "logged out", loggedOut);
 		return {
 			harness,
@@ -2589,6 +2596,7 @@ async function prepare(
 			env: withCredentials,
 			unauthorized: credentials.length > 0 ? rejected : loggedOut,
 			signal,
+			...carried,
 		};
 	}
 	if (await loggedIn(connected)) {
@@ -2666,7 +2674,7 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	// A host that cannot confine the CLI is that, whatever else the turn reported.
 	if (reply.unconfined) return new ReviewerUnavailableError(cli.harness, "not supported", reply.unconfined);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
-	if (cli.harness === "codex" && cli.env.OPENAI_BASE_URL && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
+	if (cli.codexRoute?.gateway && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewLimitError(cli.harness, null, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
@@ -3813,7 +3821,7 @@ export async function ask<T, E extends Asked = Model>(
 				...(question.readable !== undefined && { readable: question.readable }),
 				...(question.head !== undefined && { head: question.head }),
 				...(question.ranges !== undefined && { ranges: question.ranges }),
-				...(cli.provider && { provider: cli.provider }),
+				...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 				env: cli.env,
 			};
 			reply = await turn(
@@ -4801,7 +4809,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		schema: replySchema,
 		schemaFile,
 		env: cli.env,
-		...(cli.provider && { provider: cli.provider }),
+		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
 	};
 

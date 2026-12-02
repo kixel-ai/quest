@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { ReviewerUnavailableError, codexProvider, review, sessionFile } from "../packages/cli/src/review";
+import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { CLAUDE_LOGGED_OUT, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -27,6 +27,85 @@ fakes.each([
 		expect(call.argv[0]).toBe("exec");
 		expect(call.env[name]).toBe(value);
 	}
+});
+
+const CONFIG_GATEWAY = "http://127.0.0.1:8317/v1";
+const BASE_URL_CONFIG = `openai_base_url = "${CONFIG_GATEWAY}"\n`;
+
+fakes.each([
+	["top-level", BASE_URL_CONFIG, "CODEX_API_KEY", CONFIG_GATEWAY],
+	[
+		"profile",
+		`profile = "work"\n${BASE_URL_CONFIG}[profiles.work]\nopenai_base_url = "https://profile.invalid/v1"\n`,
+		"CODEX_ACCESS_TOKEN",
+		"https://profile.invalid/v1",
+	],
+	[
+		"profile inheriting the top level",
+		`profile = "work"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "openai"\n`,
+		"CODEX_API_KEY",
+		CONFIG_GATEWAY,
+	],
+])("Codex carries a %s gateway to review and resume", async (_, config, credential, url) => {
+	const s = setup();
+	await classified(s);
+	const home = join(dirname(s.repo), "codex-home");
+	write(home, "config.toml", config);
+	stubEnv("CODEX_HOME", home);
+	stubEnv(credential, "gateway-credential");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
+	for (const call of calls) {
+		expect(call.argv).toContain("--ignore-user-config");
+		expect(call.argv.join(" ")).toContain(`-c openai_base_url=${JSON.stringify(url)}`);
+		expect(call.env[credential]).toBe("gateway-credential");
+	}
+});
+
+fakes("OPENAI_BASE_URL takes precedence over the URL in Codex's config", async () => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
+	stubEnv("OPENAI_BASE_URL", "https://env.invalid/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	for (const call of s.calls()) {
+		expect(call.argv.join(" ")).toContain('-c openai_base_url="https://env.invalid/v1"');
+		expect(call.argv.join(" ")).not.toContain(CONFIG_GATEWAY);
+	}
+});
+
+fakes.each([
+	[BASE_URL_CONFIG, "which has no credential"],
+	['openai_base_url = "https://user:sk-1@gateway.invalid/v1"\n', "holds a credential"],
+	['profile = "work"\n[profiles.work]\nopenai_base_url = false\n', "is not a string"],
+	['openai_base_url = "sk-1"\n', "is not an HTTP(S) URL"],
+	['openai_base_url = "sk-1\n', "is not valid TOML"],
+])("Codex refuses an unsafe or invalid config gateway before spawning", async (config, message) => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", config);
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("openai_base_url");
+	expect(result.stderr).toContain(message);
+	expect(result.stderr).not.toContain("sk-1");
+	expect(s.calls()).toEqual([]);
+});
+
+fakes("a configured Codex gateway's persistent 429 is the pool's usage limit", async () => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	stubEnv("FAKE_LIMITED", "retried");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("codex hit its usage limit; resets unknown");
 });
 
 /** A Codex config whose default is a gateway that runs its own auth command, beside settings the review ignores. */
@@ -59,7 +138,7 @@ fakes(
 	async () => {
 		const s = setup();
 		await classified(s);
-		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+		write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG + GATEWAY_CONFIG);
 		// The stored login would fail its check, and the provider's header variable passes though Codex's are stripped.
 		stubEnv("FAKE_LOGGED_OUT", "1");
 		stubEnv("CODEX_GATEWAY_ORG", "org");
@@ -73,6 +152,7 @@ fakes(
 		for (const call of turns) {
 			const flags = call.argv.join("\n");
 			expect(flags).toContain(gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"));
+			expect(flags).not.toContain("openai_base_url=");
 			// The rest of the user's config stays ignored.
 			expect(flags).not.toContain("gpt-user");
 			expect(flags).not.toContain("on-request");
@@ -121,11 +201,11 @@ const CHECKOUT = tempDir();
 function providerOf(config: string) {
 	const home = tempDir();
 	write(home, "config.toml", config);
-	return codexProvider({ CODEX_HOME: home, PATH: process.env.PATH }, CHECKOUT);
+	return codexRoute({ CODEX_HOME: home, PATH: process.env.PATH }, CHECKOUT)?.provider;
 }
 
 test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
-	expect(codexProvider({ CODEX_HOME: tempDir() }, CHECKOUT)).toBeUndefined();
+	expect(codexRoute({ CODEX_HOME: tempDir() }, CHECKOUT)).toBeUndefined();
 	expect(providerOf('model = "gpt-user"\n')).toBeUndefined();
 	expect(
 		providerOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"')),
@@ -148,7 +228,7 @@ test("a Codex profile's provider wins, and one that sends the stored login keeps
 test("a carried auth command runs where the user's own Codex runs it, the config's directory", () => {
 	const home = tempDir();
 	write(home, "config.toml", table('auth = { command = "./token.sh", args = ["key"], cwd = "keys" }'));
-	expect(codexProvider({ CODEX_HOME: home }, CHECKOUT)?.flags[3]).toBe(
+	expect(codexRoute({ CODEX_HOME: home }, CHECKOUT)?.provider?.flags[3]).toBe(
 		`model_providers.x={name="X",auth={command="./token.sh",args=["key"],cwd="${home}/keys"}}`,
 	);
 	// Codex expands a leading `~` from HOME, not the config's directory.
@@ -158,7 +238,7 @@ test("a carried auth command runs where the user's own Codex runs it, the config
 		["~", user],
 	]) {
 		write(home, "config.toml", table(`auth = { command = "cat", cwd = "${cwd}" }`));
-		expect(codexProvider({ CODEX_HOME: home, HOME: user, PATH: process.env.PATH }, CHECKOUT)?.flags[3]).toBe(
+		expect(codexRoute({ CODEX_HOME: home, HOME: user, PATH: process.env.PATH }, CHECKOUT)?.provider?.flags[3]).toBe(
 			`model_providers.x={name="X",auth={command="cat",cwd="${expanded}"}}`,
 		);
 	}
