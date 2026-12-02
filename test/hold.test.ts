@@ -754,6 +754,56 @@ describe("merge --land", () => {
 		expect(pull.writes).toEqual([]);
 	});
 
+	test("passes the PR body's issue closures to the landing check and refuses its findings", async () => {
+		const pull = new FakePull();
+		pull.body = [
+			"CLoSeS: #7, resolving the first issue.",
+			"Fixed other/project#8 and resolves https://github.com/example/project/issues/9/.",
+			"Closes [this issue][tracked].",
+			"",
+			"[tracked]: https://github.com/example/project/issues/10",
+			"",
+			"`Fixes #11`",
+			"",
+			"<!-- Resolves #12 -->",
+			"",
+			"~~~",
+			"Fixes #13",
+			"~~~",
+		].join("\n");
+		const check = async ({ closing }: { closing: ReadonlySet<string> }) => {
+			expect(closing).toEqual(
+				new Set(["example/project#7", "other/project#8", "example/project#9", "example/project#10"]),
+			);
+			return [{ path: "quest/m0/one.md", line: null, message: "the issue's quest survives" }];
+		};
+		expect(await refused(land(PR, { sha: HEAD, check }, pull.deps()))).toContain("the issue's quest survives");
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("recognizes a formatted closing keyword with no plain keyword in the body", async () => {
+		const pull = new FakePull();
+		pull.body = "**Closes** #7";
+		const check = async ({ closing }: { closing: ReadonlySet<string> }) => {
+			expect(closing).toEqual(new Set(["example/project#7"]));
+			return [];
+		};
+		await land(PR, { sha: HEAD, check }, pull.deps());
+	});
+
+	test.each(["keywords", "base"])("refuses changed closing inputs before queueing: %s", async (change) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		const check = async () => {
+			if (change === "keywords") pull.body = "Closes #7";
+			else pull.base = FORK;
+			return [];
+		};
+		if (change === "base") pull.body = "Closes #7";
+		expect(await refused(land(PR, { sha: HEAD, check }, pull.deps()))).toContain("Land it again");
+		expect(pull.writes).toEqual([]);
+	});
+
 	test("refuses a merged PR or a draft its starter still holds", async () => {
 		const pull = new FakePull();
 		pull.draft = true;

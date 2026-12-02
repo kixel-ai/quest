@@ -423,6 +423,11 @@ checkout is detached, so pass the PR's head branch, as this repository's
 The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.
 
+`quest check` also allows each GitHub issue under `## Closes` in only one quest.
+For split work, use the epic's README or the final quest and cite the issue
+under `## Related` elsewhere. `quest merge` refuses a PR body with closing
+keywords for an issue whose quest would survive the merge, including a move.
+
 `quest check` also compares the repository's skill stubs with the skills its
 binary carries, and reports a missing, outdated, or retired one, and reports
 each audit its binary ships that no quest names and `## Skipped audits` does
@@ -1700,12 +1705,16 @@ quest run --tier gate --query --os linux --os macos   # a runner's matrix
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
 `origin/` and `[repo] merge`. A task runs when a changed path matches one of
 its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
-and none of its `exclude` patterns. A change to `quest.toml` itself, or to a
-path `invalidate_all` matches, runs every task of the tier. `--all` skips the
-diff. A run of `pr`, `gate`, `nightly`, or `release-gate` also runs the tiers
-before it, so the gate repeats the PR's checks and a nightly on macOS runs the
-Linux gate's tests there; a `release` run runs only `release` tasks, which
-publish.
+and none of its `exclude` patterns. A changed path can also select tasks that
+depend on an affected task through `after`, as long as it survives the
+exclusions of each task along the chain in the selected tier and platform.
+With `paths = []`, `inputs` and affected producers can still select a task.
+`--only` selects the named tasks and their prerequisites. A change to
+`quest.toml` itself, or to a path `invalidate_all` matches, runs every task of
+the tier. `--all` skips the diff. A run of `pr`, `gate`, `nightly`, or
+`release-gate` also runs the tiers before it, so the gate repeats the PR's
+checks and a nightly on macOS runs the Linux gate's tests there. A `release`
+run selects release tasks and their prerequisites.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
@@ -1739,6 +1748,10 @@ a `metrics.json` of `units`, each measure's unit, and a non-empty list of
 each with an optional full `commit` ID. A malformed report is named, left out
 of `--report`, and fails the run once its tasks finish, while its task still
 passes, so the tasks after it run; that pass is not cached.
+
+A terminal JUnit failure or error fails the task even if it exits 0. The run
+names the failed testcases and keeps the valid report under `--report`.
+Failures from retries that eventually passed do not fail the task.
 
 `quest run` executes only the host operating system's tasks. `--query`
 accepts any supported operating system and prints the picked tasks without
@@ -1779,7 +1792,8 @@ A task that sets `cache` takes a pass recorded on this host for the same
 inputs instead of running, and records each pass it runs. Its summary line
 reads `cached (hit) <task>` or `ran <task> (<seconds>)`, and the closing
 count says how many passes were cached. A hit writes the reports it recorded
-to the task's `junit` and `metrics` paths and under `--report`.
+to the task's `junit` and `metrics` paths and under `--report`. A pass with a
+terminal JUnit failure or error is a cache miss.
 
 `cache` is on by default for a Nix task, with four exceptions:
 
@@ -1834,9 +1848,11 @@ The digest a pass is recorded under covers:
 - the derivation of the shell `nix develop` enters, from `nix path-info --derivation`, which pins every tool
 - the task's `run`, `environment`, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
-- each Cargo configuration file above the repository and in the Cargo home
-  the task's `environment` or captured environment names; one that exists but
-  cannot be read leaves the task uncached
+- the name and text of each Cargo configuration file, keyed by its origin at
+  the repository root, its distance above the root, or its place in Cargo
+  home. Relative paths and opaque compiler flags can tie the key to the
+  checkout and config directory.
+  Unreadable configs and configs that include other files leave the task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
@@ -1914,9 +1930,9 @@ jobs:
 
 Kixel Quest picks the cache from the token, and refuses every other run:
 
-- a public repository's protected `main` run writes the CI cache, which drops a
-  path 30 days after its last push, so each push also keeps every path it
-  reused another 30 days, and fails if the cache no longer holds one;
+- a public repository's protected `main` or `stable` run writes the CI cache,
+  which drops a path 30 days after its last push, so each push also keeps every
+  path it reused another 30 days, and fails if the cache no longer holds one;
 - its protected tag run writes the release cache, which keeps every path,
   uploading each one the release lacks even when the CI cache holds it, for a
   `v*` tag or another tag whose rulesets let only admins, maintainers, or Apps

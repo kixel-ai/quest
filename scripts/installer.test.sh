@@ -32,12 +32,13 @@ for target in "${targets[@]}"; do
     chmod +x "$work/build/$target/quest"
     tar -czf "$work/release/quest-$target.tar.gz" -C "$work/build/$target" quest
 done
-(cd "$work/release" && sha256sum quest-*.tar.gz >SHA256SUMS)
+bash "$script_dir/installer-release.sh" kixel-ai/quest v0.2.0 >"$work/release/quest-installer.sh"
+(cd "$work/release" && sha256sum quest-*.tar.gz quest-installer.sh >SHA256SUMS)
 
 export QUEST_DOWNLOAD_URL="file://$work/release"
 export QUEST_INSTALL_DIR="$work/install"
 install() {
-    sh "$script_dir/installer.sh" >"$work/output" 2>&1
+    sh "$work/release/quest-installer.sh" >"$work/output" 2>&1
 }
 reject() {
     if install; then
@@ -74,25 +75,26 @@ printf '#!/bin/sh\nexit 3\n' >"$work/build/broken/quest"
 chmod +x "$work/build/broken/quest"
 cp "$work/release/quest-aarch64-apple-darwin.tar.gz" "$work/good.tar.gz"
 tar -czf "$work/release/quest-aarch64-apple-darwin.tar.gz" -C "$work/build/broken" quest
-(cd "$work/release" && sha256sum quest-*.tar.gz >SHA256SUMS)
+(cd "$work/release" && sha256sum quest-*.tar.gz quest-installer.sh >SHA256SUMS)
 INSTALL_TEST_OS=Darwin INSTALL_TEST_ARCH=arm64 reject
 grep -qF 'the aarch64-apple-darwin binary does not run on this machine' "$work/output"
 [[ $("$QUEST_INSTALL_DIR/quest") == "quest 0.1.0 x86_64-unknown-linux-gnu" ]]
 mv "$work/good.tar.gz" "$work/release/quest-aarch64-apple-darwin.tar.gz"
-(cd "$work/release" && sha256sum quest-*.tar.gz >SHA256SUMS)
+(cd "$work/release" && sha256sum quest-*.tar.gz quest-installer.sh >SHA256SUMS)
 
 # Unsupported platforms, bad checksums, and missing files install nothing.
 rm -rf "$QUEST_INSTALL_DIR"
 INSTALL_TEST_OS=FreeBSD reject
 INSTALL_TEST_OS=Windows_NT reject
-cp "$work/release/quest-aarch64-apple-darwin.tar.gz" "$work/release/quest-x86_64-unknown-linux-gnu.tar.gz"
-reject
-grep -qF 'checksum mismatch for quest-x86_64-unknown-linux-gnu.tar.gz' "$work/output"
 cp "$work/release/SHA256SUMS" "$work/sums.all"
 grep -v ' quest-aarch64-unknown-linux-gnu.tar.gz$' "$work/sums.all" >"$work/release/SHA256SUMS"
 INSTALL_TEST_ARCH=aarch64 reject
 grep -qF 'checksum mismatch for quest-aarch64-unknown-linux-gnu.tar.gz' "$work/output"
+[[ ! -e $QUEST_INSTALL_DIR/quest ]]
 mv "$work/sums.all" "$work/release/SHA256SUMS"
+cp "$work/release/quest-aarch64-apple-darwin.tar.gz" "$work/release/quest-x86_64-unknown-linux-gnu.tar.gz"
+reject
+grep -qF 'checksum mismatch for quest-x86_64-unknown-linux-gnu.tar.gz' "$work/output"
 rm "$work/release/quest-x86_64-unknown-linux-gnu.tar.gz"
 reject
 rm "$work/release/SHA256SUMS"
@@ -101,7 +103,10 @@ INSTALL_TEST_ARCH=aarch64 reject
 
 # The template refuses to run, and a published installer downloads its own tag.
 unset QUEST_DOWNLOAD_URL
-reject
+if sh "$script_dir/installer.sh" >"$work/output" 2>&1; then
+    echo 'Expected the unreleased installer template to fail' >&2
+    exit 1
+fi
 grep -qF 'unreleased template' "$work/output"
 cat >"$work/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
