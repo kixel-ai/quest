@@ -4,12 +4,14 @@ The Worker serves the Nix binary cache at `nix.kixel.quest`, mbx credentials at 
 
 The route at `nix.kixel.quest/*` takes precedence over the legacy Worker's custom domain during cutover. Keep the hostname proxied in Cloudflare DNS when retiring that custom domain. Nix responses carry `X-Cache-Worker-Version` for rollout checks.
 
+The site's `deploy` workflow releases `packages/web`. The cache rollout has its own release and uses `X-Cache-Worker-Version` to verify the uploaded version.
+
 ## Credentials
 
-- `GITHUB_OWNER_IDS` pairs each lowercase organization name with its GitHub account ID. A GitHub Actions token needs audience `kixel.quest` and signed repository and owner claims matching that map.
+- `GITHUB_OWNER_IDS` pairs each lowercase repository owner with its GitHub account ID. A GitHub Actions token needs audience `kixel.quest` and signed repository and owner claims matching that map.
 - `ORG_READ_TOKEN_SHA256` is a JSON object mapping allowed organizations to arrays of SHA-256 digests in hex. Use base64url tokens generated from 32 random bytes, hash each token as sent without a newline, and store only its digest in the Worker. Multiple digests let an organization rotate its token. Use the same digest under multiple organizations to grant access to each of them.
 - `TASKS_RUNNER_TOKEN_SHA256` is the SHA-256 hex digest of a separate token held by the merge queue's outer runner. The runner supplies the visibility it verified on every task request.
-- `GITHUB_INSTALLATION_IDS` names each allowed organization's installation of `GITHUB_APP_ID`. Set `GITHUB_APP_PRIVATE_KEY` to the App's RSA PEM. For non-`v*` release tags, the Worker mints an installation token scoped to the signed repository, with the Administration permission GitHub requires to read a ruleset's bypass actors.
+- `GITHUB_INSTALLATION_IDS` names each allowed owner's installation of `GITHUB_APP_ID`. Set `GITHUB_APP_PRIVATE_KEY` to the App's RSA PEM. For non-`v*` release tags, the Worker mints an installation token scoped to the signed repository, with the Administration permission GitHub requires to read a ruleset's bypass actors.
 - `wrangler.jsonc` lists the required bucket-scoped B2 keys and two Nix signing keys. The existing `MBX_B2_KEY_ID` and `MBX_B2_KEY` authorize minting six-hour B2 credentials scoped to `mbx-public`.
 
 ## Nix and mbx

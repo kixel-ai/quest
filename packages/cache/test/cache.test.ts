@@ -12,7 +12,7 @@ const B2_API = "https://api005.backblazeb2.com/b2api/v4";
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const KID = "oidc-test";
 const OWNER_ID = env.GITHUB_OWNER_IDS["moq-dev"];
-const INSTALLATION = env.GITHUB_INSTALLATION_IDS["moq-dev"];
+const INSTALLATION = env.GITHUB_INSTALLATION_IDS.kixelated;
 
 const scope = { repository: "moq-dev/open", os: "linux", arch: "x86_64" };
 const unit = { task: "check", crate: null, digest: "a".repeat(64) };
@@ -155,14 +155,14 @@ beforeEach(() => {
 			}
 			expect(request.headers.get("Authorization")).toBe("Bearer ruleset-token");
 			const rule = { id: 1, target: "tag", enforcement: "active" };
-			if (url.pathname.toLowerCase() === "/repos/moq-dev/open/rulesets") {
+			if (url.pathname === "/repos/kixelated/open/rulesets") {
 				expect(url.searchParams.get("includes_parents")).toBe("true");
 				return Response.json([rule]);
 			}
-			if (url.pathname.toLowerCase() === "/repos/moq-dev/open/rulesets/1") {
+			if (url.pathname === "/repos/kixelated/open/rulesets/1") {
 				return Response.json({
 					...rule,
-					conditions: { ref_name: { include: ["refs/tags/moq-*"] } },
+					conditions: { ref_name: { include: ["refs/tags/release-*"] } },
 					bypass_actors: [],
 					rules: tagRules.map((type) => ({ type })),
 				});
@@ -236,8 +236,12 @@ test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both 
 	expect(copied).toEqual([`/nix-public-ci/${NAR}`, `/nix-public-ci/${NARINFO}`]);
 });
 
-test("non-v Nix tags consult the configured installation and fail if protection is loosened", async () => {
-	const oidc = await token({ ref: "refs/tags/moq-relay-v1" });
+test("non-v Nix tags use the personal account's configured installation and require tag protection", async () => {
+	const oidc = await token({
+		repository: "kixelated/open",
+		repository_owner_id: String(env.GITHUB_OWNER_IDS.kixelated),
+		ref: "refs/tags/release-v1",
+	});
 	const url = `${NIX}/push/upload`;
 	const upload = { cache: "public-release", nars: [NAR] };
 	expect((await post(url, upload, oidc)).status).toBe(200);

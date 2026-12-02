@@ -99,7 +99,7 @@ export async function identify(
 	if (token.includes(".")) return job(env, authorization, now);
 	const orgs = await orgsFor(env, token);
 	if (orgs.size !== 0) return { kind: "reader", orgs };
-	if (matches(await digest(token), env.TASKS_RUNNER_TOKEN_SHA256, "TASKS_RUNNER_TOKEN_SHA256")) {
+	if (matches(await digest(token), env.TASKS_RUNNER_TOKEN_SHA256.trim(), "TASKS_RUNNER_TOKEN_SHA256")) {
 		return { kind: "runner" };
 	}
 	return json({ error: "This cache token is not recognized." }, 401);

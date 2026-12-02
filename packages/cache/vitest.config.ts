@@ -24,7 +24,7 @@ export default defineConfig({
 						"moq-dev": [hash("moq-reader")],
 						"kixel-ai": [hash("kixel-reader")],
 					}),
-					TASKS_RUNNER_TOKEN_SHA256: hash("runner"),
+					TASKS_RUNNER_TOKEN_SHA256: `${hash("runner")}\n`,
 					MBX_B2_KEY_ID: "MBX",
 					MBX_B2_KEY: "test-mbx-key",
 					NIX_SIGNING_KEY_PUBLIC:
