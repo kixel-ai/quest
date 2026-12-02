@@ -171,6 +171,8 @@ export interface Status {
 	signals: Signal[];
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
+	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
+	duplicates: [];
 }
 
 /** A comment on a PR, or in one of its review threads. */
@@ -584,6 +586,9 @@ function maybe<T>(parse: Parse<T>, ...fallback: [] | [unknown]): Parse<T | undef
 	optional.set(parsed, fallback);
 	return parsed;
 }
+/** `Status.duplicates`: any list, read as empty, and empty where a server or cached row leaves it out. */
+const noDuplicates: Parse<[]> = (value, at) => (Array.isArray(value) ? [] : fail(at, "a list"));
+optional.set(noDuplicates, [[]]);
 /** A JSON object of names to values, as a map. */
 const mapOf =
 	(key: Parse<string>, entry: Parse<string>): Parse<Map<string, string>> =>
@@ -684,6 +689,7 @@ const statusFields = shape<Status>({
 		}),
 	),
 	starterHold: nullable(shape<StarterHold>({ lastActive: time, age: string, url: string })),
+	duplicates: noDuplicates,
 });
 
 /**

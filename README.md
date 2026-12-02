@@ -400,11 +400,13 @@ with `<ref>`. When the branch is a quest's path without `.md` (an epic's is
 delete or edit it. A branch under `quest/` also may not add a quest document
 (committed, staged, or untracked): file new work as a GitHub issue, and plan
 quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
-each added quest pairs with a deleted one of the same file name (a README by
-its directory's name), whatever its content, as `quest mv` or rolling a
-recurring quest over to the next milestone does. A shipped audit's stub, as
-`quest init` plants it, a README in a new directory holding either, and a quest
-the base already has pass too. Any other branch passes. The branch defaults to the current one;
+each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
+to a new name does, or else with a deleted one of the same file name (a README
+by its directory's name), whatever its content, as `quest mv` or rolling a
+recurring quest over to the next milestone does. A shipped audit's stub, named for the audit its `## Audit` names, as
+`quest init` plants it (with `--no-stubs`, any audit's, since the PR may ship
+the audit), a README in a new directory holding either, and a quest the base
+already has pass too. Any other branch passes. The branch defaults to the current one;
 `--branch <name>` names the PR's head branch instead:
 
 ```sh
@@ -694,7 +696,7 @@ requirement names one, its app, as GitHub and `quest land` do, and leaves out
 same facts as one object with the fields `url`, `state`, `draft`, `head`,
 `mergeable`, `mergeState`, `reviewDecision`, `autoMerge`, `mergeQueue`,
 `landingStopped`, `checks` (`state`, `passed`, `failing`, `pending`), `reviews`, `checkpoints` (`reviewer`, `round`, `url`), `reactions`,
-`threads`, `signals` (`kind`, `url`, `author`, `text`), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), and `starterHold` (`lastActive`, `age`, `url`, or null). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
+`threads`, `signals` (`kind`, `url`, `author`, `text`), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
 as in `quest wait`. Any PR state exits 0, invalid arguments exit 2, and other
 failures exit 1.
 

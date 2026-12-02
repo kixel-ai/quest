@@ -746,6 +746,22 @@ describe("wire", () => {
 		);
 	});
 
+	test("a status always carries the empty duplicates list quest v0.32.1 and older require", () => {
+		// A row the Worker cached before it dropped the field, and one it cached with duplicates, both read as empty.
+		const older = statusBefore868();
+		expect(parseForgeAnswer("status", older).value.duplicates).toEqual([]);
+		const other = {
+			path: "quest/m0/a.md",
+			url: "https://github.com/example/project/pull/8",
+			other: "quest/m0/a.md",
+		};
+		const listed = { ...older, value: { ...older.value, duplicates: [other] } };
+		expect(parseForgeAnswer("status", listed).value.duplicates).toEqual([]);
+		expect(() => parseForgeAnswer("status", { ...older, value: { ...older.value, duplicates: null } })).toThrow(
+			"answer.value.duplicates: expected a list",
+		);
+	});
+
 	test("an answer from a server newer than the client drops the fields it does not know, at any depth", () => {
 		const older = statusBefore868();
 		const current = {
