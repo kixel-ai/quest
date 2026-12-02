@@ -598,13 +598,11 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	// Keep queues pinned to their destination across cutover and rollback.
 	const current = telemetryUrl(deps.env);
 	if (url !== current && (url.endsWith("/ingest") || current.endsWith("/ingest"))) {
-		// As when the hooks' environment sets the ingest variables but the installed sender's does not.
-		const waiting = once(
-			deps.env,
-			`elsewhere:${url}:${current}`,
-			`${queued.length} session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
+		// As when the hooks' environment sets the ingest variables but the installed sender's does not. Said every pass, so
+		// the notice stays while they wait; the stop hook says each notice once.
+		notes.push(
+			`session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
 		);
-		if (waiting !== null) notes.push(waiting);
 		return null;
 	}
 	const token = telemetryToken(url, deps.env);

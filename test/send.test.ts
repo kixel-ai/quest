@@ -2322,11 +2322,14 @@ test("records queued for another destination wait, and the sender says so once",
 	// The hooks post to ingest, but the sender's own environment names no ingest server.
 	expect(queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).queued).toBe(true);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const said = () => queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).notices;
 	await sendPass(deps);
-	await sendPass(deps);
-	expect(uploads).toEqual([]);
-	expect(pending(env)).toHaveLength(1);
-	expect(queue(stopped(root), env).notices).toEqual([
-		expect.stringContaining(`1 session records queued for ${URL_}/ingest wait, since this sender posts to ${URL_}`),
+	expect(said()).toEqual([
+		expect.stringContaining(`session records queued for ${URL_}/ingest wait, since this sender posts to ${URL_}`),
 	]);
+	// A later pass keeps the notice while they wait, which the stop hook does not repeat.
+	await sendPass(deps);
+	expect(said()).toEqual([]);
+	expect(uploads).toEqual([]);
+	expect(pending(env).length).toBeGreaterThan(0);
 });

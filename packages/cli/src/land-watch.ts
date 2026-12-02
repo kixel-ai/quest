@@ -187,7 +187,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				id number url title headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
-				mergeQueueEntry { id state }
+				mergeQueueEntry { id state enqueuedAt }
 				autoMergeRequest { enabledAt commitBody }
 				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
@@ -907,7 +907,7 @@ export async function watchPass(
  * drops its candidate first, so one requeued between two polls still reports its drop and reason.
  */
 export function observeQueue(report: QueueReporter, warn: (line: string) => void) {
-	const active = new Map<number, { id: string; head: string }>();
+	const active = new Map<number, { id: string; head: string; enqueued: number }>();
 	const removed = new Map<number, Set<string>>();
 	return (pulls: ObjectValue[], github: GitHub) => {
 		const current = new Set<number>();
@@ -919,21 +919,25 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 			removed.set(number, seen);
 			const removals = pull.removals ? object(pull.removals).nodes : undefined;
 			for (const event of Array.isArray(removals) ? removals : []) {
-				const { id, reason } = object(event);
+				const { id, reason, createdAt } = object(event);
 				if (typeof id !== "string" || seen.has(id)) continue;
 				seen.add(id);
 				const previous = active.get(number);
-				if (!previous) continue;
+				// GitHub can show a removal late, so only one since the observed entry was enqueued drops its head; a
+				// merge leaves the queue as a landing, which the entry's disappearance resolves.
+				if (!previous || typeof reason !== "string" || reason.toLowerCase() === "merged") continue;
+				if (typeof createdAt !== "string" || Date.parse(createdAt) < previous.enqueued) continue;
 				active.delete(number);
-				report(number, previous.head, "dropped", typeof reason === "string" ? reason : undefined);
+				report(number, previous.head, "dropped", reason);
 			}
 			if (!pull.mergeQueueEntry) continue;
 			const head = string(pull.headRefOid);
 			current.add(number);
 			const previous = active.get(number);
 			if (previous && previous.head !== head) report(number, previous.head, "dropped", "Head changed");
-			active.set(number, { id: string(pull.id), head });
-			const state = object(pull.mergeQueueEntry).state;
+			const entry = object(pull.mergeQueueEntry);
+			active.set(number, { id: string(pull.id), head, enqueued: Date.parse(string(entry.enqueuedAt)) });
+			const state = entry.state;
 			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
 		}
 		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
