@@ -149,6 +149,8 @@ test("Codex's hooks file gets its hooks and their settings, but no timeout", () 
 	expect(settings.hooks.SessionStart).toEqual([
 		{ matcher: CODEX_HOOKS[0]!.matcher, hooks: [{ ...codexOurs, additionalContextLimit: CONTEXT_LIMIT }] },
 	]);
+	for (const event of ["Stop", "SubagentStop", "SessionEnd"])
+		expect(settings.hooks[event]).toEqual([{ hooks: [codexOurs] }]);
 	expect(setup(codex)).toEqual([]);
 	// A changed handler setting is an earlier version's entry, replaced.
 	expect(setup({ ...codex, hooks: [{ event: "SessionStart", settings: { additionalContextLimit: 1 } }] })).toEqual([
@@ -191,7 +193,7 @@ test("setup installs the worktree hooks on request, keeps them on rerun, and rep
 	setup(claude(path));
 	const settings = read(path);
 	expect(settings.hooks.WorktreeCreate).toEqual([{ hooks: [worktree] }]);
-	expect(settings.hooks.SessionEnd).toEqual([{ hooks: [{ ...worktree, timeout: 60 }] }]);
+	expect(settings.hooks.SessionEnd).toEqual([{ hooks: [ours] }, { hooks: [{ ...worktree, timeout: 60 }] }]);
 	expect(settings.hooks.SessionStart).toEqual([
 		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
 		{ hooks: [worktree] },

@@ -2987,8 +2987,9 @@ the sender cannot read, so the sender asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
-The `Stop` hook [`quest setup`](#configure-your-agent) installs for Claude Code
-and Codex only queues the session under `$XDG_STATE_HOME/quest/records`. One
+`quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
+Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
+`SubagentStop` queues the parent so the sender also reads its children. One
 sender per user, `quest records sender`, sends the queue at startup and every
 15 minutes at low priority. Each pass scans transcripts at most once per
 destination, from the earliest eligible session start for that destination.
@@ -3059,11 +3060,15 @@ instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a PR opened since on a sent session's
 branch is seen, and posts `{"records": [...], "breakages": []}` with
 `Authorization: Bearer <token>`, one upload per repository, each
-queued session with its sub-agents, which stop without the hook naming them.
+queued session with its sub-agents.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
-Each upload is checked with `parseUpload` before it is posted. A 2xx drops the
-sessions from the queue, unless the hook queued one again meanwhile. A 401 or
+Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
+stops it sent. If token-max skipped lines or read an unfinished transcript in a
+session or its sub-agents, the sender keeps the stop for one more pass so the
+next upload can replace the partial record. A fully read transcript with unknown
+model pricing clears on the first successful upload. Hooks that fire during a
+pass leave their own entries for the next pass. A 401 or
 403 drops them and sends Kixel Quest nothing more until `quest login` signs in
 again; a token a new sign-in replaced during the pass keeps them queued.
 Any other failure keeps them queued, and the next stop says so once. A failing
@@ -3654,8 +3659,8 @@ A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held only by gates, which are
 short, never by another agent's long turn or wait. Claude Code lists a command
-only while it runs, so the refusal ends with the command. Codex runs no such hook. Once the turn can end,
-Claude Code's and Codex's `Stop` hooks queue the session's
+only while it runs, so the refusal ends with the command. When a turn,
+subagent, or session ends, Claude Code's and Codex's hooks queue the session's
 [record](#session-records). For that record, the `PreToolUse` hook and a
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and

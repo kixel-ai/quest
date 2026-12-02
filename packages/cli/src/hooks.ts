@@ -70,7 +70,7 @@ const SESSION = "startup|resume|clear|compact";
  * PostToolUse events also sample each shell call's CPU (see calls.ts). Stop and
  * SubagentStop refuse to end a turn while a gate the agent started still runs
  * in the background, and so do agent turns and waits, except in an attended
- * session's Stop; once a session's turn ends, Stop queues its record to send.
+ * session's Stop. Stop, SubagentStop and SessionEnd queue records to send.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
@@ -80,6 +80,7 @@ export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "PostToolUseFailure", matcher: "Bash" },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
+	{ event: "SessionEnd" },
 ];
 
 /**
@@ -103,6 +104,8 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 	},
 	{ event: "PostToolUse", matcher: "Bash", command: CODEX_HOOK_COMMAND },
 	{ event: "Stop", command: CODEX_HOOK_COMMAND },
+	{ event: "SubagentStop", command: CODEX_HOOK_COMMAND },
+	{ event: "SessionEnd", command: CODEX_HOOK_COMMAND },
 ];
 
 /**
@@ -489,13 +492,14 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			logCall({ kind: "end", ...caller(value), call: callId(value), task, ...sample(deps, value) }, deps.env);
 			return "";
 		}
+		case "SessionEnd":
+			return stopped(value, deps.codex ? "codex" : "claude", deps);
 		case "Stop":
 		case "SubagentStop": {
-			// Codex's Stop input lists no background commands, so it only queues the record.
+			// Codex's stop hooks list no background commands, so they only queue the record.
 			if (
-				event === "Stop" &&
-				typeof value.turn_id === "string" &&
-				!Array.isArray((value as StopInput).background_tasks)
+				deps.codex ||
+				(typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))
 			)
 				return stopped(value, "codex", deps);
 			if (!Array.isArray((value as StopInput).background_tasks))
@@ -517,7 +521,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			// A subagent's or headless session's background commands end with it; an attended session wakes when they end.
 			const waits = event === "SubagentStop" || !attended(deps.env);
 			const tasks = runningTasks(value as StopInput, waits);
-			if (tasks.length === 0) return event === "Stop" ? stopped(value, "claude", deps) : "";
+			if (tasks.length === 0) return stopped(value, "claude", deps);
 			const named = tasks.map((command) => `- ${command}`).join("\n");
 			return JSON.stringify({
 				decision: "block",
@@ -669,14 +673,14 @@ function sample(deps: HookDependencies, value: Partial<HookInput>): Sample {
 }
 
 /**
- * Queue the record of the session whose turn ended for the user's sender. A Claude Code sub-agent is sent with its
- * parent. Says what the person has not seen yet: why nothing is sent, that no sender runs, or a sender's failure.
+ * Queue the session's record for the user's sender. A SubagentStop names the parent session, so the sender sweeps
+ * its children from the parent's start. Says why nothing is sent, that no sender runs, or a sender's failure.
  */
 function stopped(value: Partial<HookInput>, harness: string, deps: HookDependencies): string {
 	// An ephemeral session, as `codex exec --ephemeral` runs, keeps no transcript, so it has no record to queue.
 	if (value.transcript_path === null) return "";
 	if (typeof value.session_id !== "string" || typeof value.transcript_path !== "string")
-		throw new Error(`expected a Stop hook's JSON input with session_id and transcript_path`);
+		throw new Error(`expected a ${value.hook_event_name} hook's JSON input with session_id and transcript_path`);
 	let notices: string[];
 	try {
 		notices = queue(

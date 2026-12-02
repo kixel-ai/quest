@@ -3,7 +3,19 @@
 // posts them, keeping what failed for the next pass, and queues a sent session again once a PR opens on a branch its
 // record could not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -235,16 +247,21 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 }
 
 /**
- * Write `pending` to the queue, returning the queue's directory. Each stop gets a file of its own, never rewritten, so
+ * Write `pending` to the queue, returning the queue's directory. Each hook writes a new file of its own, so
  * a sender removes only the stops it read. Written whole, then renamed, so the sender never reads half a file.
  */
 function enqueue(env: NodeJS.ProcessEnv, pending: Pending): string {
 	const dir = join(stateDirectory(env), "pending");
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const path = join(dir, `${pending.queued}.json`);
+	writePending(join(dir, `${pending.queued}.json`), pending);
+	return dir;
+}
+
+type PendingFile = Pending & { retriedRead?: boolean };
+
+function writePending(path: string, pending: PendingFile): void {
 	writeFileSync(`${path}.new`, JSON.stringify(pending));
 	renameSync(`${path}.new`, path);
-	return dir;
 }
 
 /** The sender's last failure when the person has not seen it yet, marking it seen. */
@@ -522,7 +539,7 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 const groupId = (p: Pending) =>
 	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
 
-type QueuedStop = { path: string; pending: Pending };
+type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
 
 // Each record goes to the Kixel Quest its hook queued it for.
 function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
@@ -531,10 +548,11 @@ function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
 	for (const name of readdirSync(path)) {
 		if (!name.endsWith(".json")) continue;
 		const file = join(path, name);
-		const pending = JSON.parse(readFileSync(file, "utf8")) as Pending;
+		const { retriedRead = false, ...pending } = JSON.parse(readFileSync(file, "utf8")) as PendingFile;
+		const stop = { path: file, pending, retriedRead };
 		const stops = byUrl.get(pending.url);
-		if (stops) stops.push({ path: file, pending });
-		else byUrl.set(pending.url, [{ path: file, pending }]);
+		if (stops) stops.push(stop);
+		else byUrl.set(pending.url, [stop]);
 	}
 	return byUrl;
 }
@@ -671,6 +689,7 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out: Pass): Promise<void> {
 	const { url, token, client, groups, since, failed, refuseAll } = ready;
 	const { sent, notes } = out;
+	const scanStarted = deps.now();
 	let sessions: Session[] | null;
 	try {
 		sessions = deps.sessions(new Date(since));
@@ -747,7 +766,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				readStarted(deps.env, harness, session),
 			);
 			const known = owners(exported, started);
-			// A sub-agent stops without the stop hook naming it, so each queued session brings its own, routed as its
+			// Each queued session brings its sub-agents, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
 			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
 			// must be this group's.
@@ -787,6 +806,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				}
 			}
 			if (emit.size === 0) continue;
+			const incomplete = incompleteTrees(emit, byId, scanStarted);
 			const records = sessionRecords({
 				repository: key(repository),
 				sessions: [...kept, ...untracked],
@@ -861,7 +881,22 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
 			writeCursor(deps.env, id, read);
-			for (const q of group) settle(q);
+			const exhausted = new Set<string>();
+			for (const q of group) {
+				const name = `${q.pending.harness}\0${q.pending.session}`;
+				const stop = byId.get(name);
+				if (stop && incomplete.has(stop)) {
+					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
+					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
+					if (!q.retriedRead) {
+						writePending(q.path, { ...q.pending, read: from, retriedRead: true });
+						continue;
+					}
+					exhausted.add(`${q.pending.harness} session ${q.pending.session}`);
+				}
+				settle(q);
+			}
+			for (const name of exhausted) notes.push(`${name} was sent with unreadable transcript data after a retry`);
 			sent.push({
 				endpoint,
 				repository: key(repository),
@@ -872,6 +907,45 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		} catch (error) {
 			failed(id, origin, error);
 		}
+	}
+}
+
+/** Roots must stay queued when they are how the sender found an incomplete descendant. */
+function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>, scanStarted: number): Set<Session> {
+	const incomplete = new Set<Session>();
+	for (const session of emit) {
+		if (incomplete.has(session)) continue;
+		if (
+			session.skippedLines === 0 &&
+			(session.complete || !session.files.some((path) => unfinished(path, scanStarted)))
+		)
+			continue;
+		for (
+			let s: Session | undefined = session;
+			s && emit.has(s) && !incomplete.has(s);
+			s = s.parent === null ? undefined : byId.get(`${s.harness}\0${s.parent}`)
+		)
+			incomplete.add(s);
+	}
+	return incomplete;
+}
+
+/** token-max omits an unterminated last line from skippedLines. It may have finished writing during the scan. */
+function unfinished(path: string, scanStarted: number): boolean {
+	try {
+		const fd = openSync(path, "r");
+		try {
+			const { size, mtimeMs } = fstatSync(fd);
+			if (mtimeMs >= scanStarted) return true;
+			if (size === 0) return false;
+			const last = Buffer.alloc(1);
+			return readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== 10;
+		} finally {
+			closeSync(fd);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
 	}
 }
 
