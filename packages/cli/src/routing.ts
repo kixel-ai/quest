@@ -155,15 +155,17 @@ export function readRemoteStarts(
 	sessions: { harness: string; id: string }[],
 ): (harness: string, session: string) => Started | null {
 	const files = [...new Set(sessions.map(({ harness, id }) => stateFile(harness, id)))];
-	// One frame even for an absent file. Base64 keeps file bytes, including bad JSON, out of the framing.
-	const command = `sh -c 'dir=\${XDG_STATE_HOME:-$HOME/.local/state}/quest/started
+	const header = "quest-starts";
+	// A single command line lets non-POSIX login shells pass the script to sh. Base64 keeps file bytes out of the framing.
+	const command = `sh -c 'dir=\${XDG_STATE_HOME:-$HOME/.local/state}/quest/started;
+printf "${header}\\000" || exit 1;
 while IFS= read -r name; do
-  file="$dir/$name"
+  file="$dir/$name";
   if [ -e "$file" ]; then
-    [ -f "$file" ] && base64 < "$file" || exit 1
-  fi
-  printf "\\000" || exit 1
-done'`;
+    [ -f "$file" ] && base64 < "$file" || exit 1;
+  fi;
+  printf "\\000" || exit 1;
+done'`.replaceAll("\n", " ");
 	const result = spawnSync(
 		"ssh",
 		[
@@ -192,8 +194,17 @@ done'`;
 	);
 	const failure = `Cannot read session starts on SSH host ${JSON.stringify(host)}`;
 	if (result.error) throw new Error(`${failure}: ${result.error.message}`, { cause: result.error });
-	if (result.status !== 0) throw new Error(`${failure}: ssh exited ${result.signal ?? result.status}`);
-	const frames = result.stdout.split("\0", files.length + 2);
+	if (result.status !== 0) {
+		const stderr = result.stderr.trim().slice(0, 1000);
+		throw new Error(
+			`${failure}: ssh exited ${result.signal ?? result.status}${stderr ? `: ${JSON.stringify(stderr)}` : ""}`,
+		);
+	}
+	// A login shell may print to stdout before it starts the command.
+	const marker = `${header}\0`;
+	const at = result.stdout.indexOf(marker);
+	if (at === -1) throw new Error(`${failure}: missing response header`);
+	const frames = result.stdout.slice(at + marker.length).split("\0", files.length + 2);
 	if (frames.pop() !== "" || frames.length !== files.length) throw new Error(`${failure}: incomplete response`);
 	const starts = new Map<string, Started>();
 	for (const [index, bytes] of frames.entries()) {

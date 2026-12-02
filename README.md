@@ -2827,10 +2827,14 @@ typed instead, and the median time to answer. Of the PRs they were answered on b
 `--ssh HOST`, repeatable, also reads that SSH destination's sessions through
 token-max and reads the corresponding start records on that host. Those records
 can identify a session's repository and branch after its checkout is deleted.
+The SSH command uses `sh` and `base64` on the destination and reads
+`$XDG_STATE_HOME/quest/started` (`~/.local/state/quest/started` by default).
+If the hooks use a custom `XDG_STATE_HOME`, supply it to non-interactive SSH too.
 A host that fails fails the report, naming it; drop it from
 `--ssh` to report without it. A session found on several hosts, such as a
 history copied between them, counts once at its costliest copy, and the report
-says how many copies it folded from which hosts. A session with a request
+says how many copies it folded from which hosts. If that copy has no saved
+start, it uses the start its other copies agree on. A session with a request
 token-max could not price, or a transcript line it could not read or that was
 unfinished, is listed under `Lower bounds` with its unreadable lines, and every
 cost it reaches reads `or more`. The land fixer's container keeps no session log, so

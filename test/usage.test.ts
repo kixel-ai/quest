@@ -1308,6 +1308,9 @@ describe("usage", () => {
 			const recovered = "88888888-8888-8888-8888-888888888888";
 			const fallback = "99999999-9999-9999-9999-999999999999";
 			const before = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+			const copied = "12121212-1212-1212-1212-121212121212";
+			const neighbor = "13131313-1313-1313-1313-131313131313";
+			const copiedCheckout = removed();
 			const { root, deps, sessions } = setup({
 				sessions: [
 					exported(recovered, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null }),
@@ -1319,6 +1322,9 @@ describe("usage", () => {
 					}),
 					exported(fallback, "claude-opus-5-5", "high", 3, { host: "box", cwd: removed() }),
 					exported(before, "claude-opus-5-5", "high", 4, { host: "box", cwd: removed(), repositories: null }),
+					exported(copied, "claude-opus-5-5", "high", 5, { cwd: copiedCheckout, repositories: null }),
+					exported(copied, "claude-opus-5-5", "high", 5, { host: "box", cwd: removed(), repositories: null }),
+					exported(neighbor, "claude-opus-5-5", "high", 6, { cwd: copiedCheckout, repositories: null }),
 				],
 			});
 			const remote = join(tempDir(), "remote state");
@@ -1326,6 +1332,12 @@ describe("usage", () => {
 			const transcript = join(remote, "session.jsonl");
 			const branch = "quest/m0/a";
 			saveStarted({ XDG_STATE_HOME: remote }, "claude", recovered, {
+				origin: "acme/proj",
+				repositories: ["acme/proj"],
+				branch,
+				transcript,
+			});
+			saveStarted({ XDG_STATE_HOME: remote }, "claude", copied, {
 				origin: "acme/proj",
 				repositories: ["acme/proj"],
 				branch,
@@ -1345,6 +1357,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ "$2" = box ] || exit 1
 shift 2
 export XDG_STATE_HOME="$TEST_REMOTE_STATE"
+printf "login banner\\n"
 exec sh -c "$*"
 `,
 				{ mode: 0o755 },
@@ -1366,6 +1379,8 @@ exec sh -c "$*"
 					recovered,
 					fallback,
 				]);
+				expect(report.pulls[0]!.sessions.find((s) => s.session === copied)?.host).toBeNull();
+				expect(report.pulls[0]!.sessions.some((s) => s.session === neighbor)).toBe(false);
 			} finally {
 				unstubAllEnvs();
 			}

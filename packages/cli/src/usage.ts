@@ -348,37 +348,53 @@ export interface UsageDependencies extends ClaimDependencies {
 	started?(sessions: Session[], ssh: string[]): StartedOf;
 }
 
-/** Where a session started, as the hook kept it on `host`, defaulting to this host. */
-export type StartedOf = (harness: string, session: string, host?: string | null) => Started | null;
+type SessionStart = Started & { copied?: true };
 
-/** Where `session` started on the host that exported it. */
-const startOf = (session: Session, started: StartedOf | undefined): Started | null =>
+/** Where a session started, looked up for the given host, defaulting to this host. */
+export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
+
+/** Where `session` started, when one of its exporting hosts kept it. */
+const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
 	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
 
 /**
- * The start `read` gives each session on its host, read once, with each repository named as `current` says it
- * is now, as {@link currentNames} names token-max's.
+ * Each session's start on its own host, or the start its copies agree on when that host kept none.
+ * The starts are read once, with each repository named as {@link currentNames} names token-max's.
  */
 export async function currentStarts(
 	current: (name: string) => Promise<string>,
 	sessions: Session[],
 	read: StartedOf,
 ): Promise<StartedOf> {
-	const id = (harness: string, session: string, host: string | null) => JSON.stringify([host, harness, session]);
-	const starts = new Map<string, Started | null>();
+	const id = (harness: string, session: string) => JSON.stringify([harness, session]);
+	const starts = new Map<string, Map<string | null, Started | null>>();
 	for (const session of sessions) {
 		if (session.id === null) continue;
-		const key = id(session.harness, session.id, session.host);
-		if (starts.has(key)) continue;
+		const key = id(session.harness, session.id);
+		const copies = starts.get(key) ?? new Map<string | null, Started | null>();
+		if (copies.has(session.host)) continue;
+		starts.set(key, copies);
 		const start = read(session.harness, session.id, session.host);
 		if (start === null) {
-			starts.set(key, null);
+			copies.set(session.host, null);
 			continue;
 		}
 		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
-		starts.set(key, { ...start, origin: start.origin === null ? null : await current(start.origin), repositories });
+		const origin = start.origin === null ? null : await current(start.origin);
+		copies.set(session.host, { ...start, origin, repositories });
 	}
-	return (harness, session, host = null) => starts.get(id(harness, session, host)) ?? null;
+	const where = ({ origin, repositories, branch }: Started) =>
+		JSON.stringify([origin, [...repositories].sort(), branch]);
+	return (harness, session, host = null) => {
+		const copies = starts.get(id(harness, session));
+		if (copies === undefined) return null;
+		const own = copies.get(host);
+		if (own !== null || copies.size === 1) return own ?? null;
+		const [other, ...rest] = [...copies.values()].filter((start) => start !== null);
+		if (other === undefined) return null;
+		const recorded = where(other);
+		return rest.every((start) => where(start) === recorded) ? { ...other, copied: true } : null;
+	};
 }
 
 /**
@@ -414,7 +430,8 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	const resolved = session.repositories?.length ? session.repositories : null;
 	if (session.recorded && resolved) return resolved;
 	const start = startOf(session, started);
-	if (start === null) return resolved;
+	// A copied transcript can name a folder on another host that has nothing to do with this one.
+	if (start === null || start.copied) return resolved;
 	return start.origin === null ? null : [start.origin];
 };
 
