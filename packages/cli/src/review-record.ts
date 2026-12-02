@@ -634,7 +634,8 @@ export async function recordRounds(
 				...at,
 				base: pull.base,
 				mergeBase,
-				...("id" in failed && { order: failed.id }),
+				// An acceptance runs no reviewer, so it starts no session that could replace another.
+				...("id" in failed && reviewed.accepted === undefined && { order: failed.id }),
 			}),
 		],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),

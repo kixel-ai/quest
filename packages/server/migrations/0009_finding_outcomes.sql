@@ -2,8 +2,8 @@
 -- verdict (fixed, refuted, deferred) outranks a supersession whichever arrives, replays, or merges first, and a finding
 -- with neither is superseded when a post says so or the same person's newer ordered session holds its seat on the PR.
 
--- Each order a run gave one of its rounds, with who posted it. A round keeps its first (lowest) order, so an acceptance or
--- replay repeating it later never moves it. The Worker's posts name their person by GitHub user ID, a direct ingest
+-- Each order a reviewing run gave one of its rounds, with who posted it; an acceptance gives none. A round keeps its
+-- first (lowest) order, so a repeat or replay of it later never moves it. The Worker's posts name their person by GitHub user ID, a direct ingest
 -- token by login, so a session on either side of the cutover replaces none on the other; explicit outcomes settle those.
 CREATE TABLE IF NOT EXISTS review_round_orders (
 	repository LowCardinality(String),
@@ -38,13 +38,16 @@ COMMENT 'Superseded posted findings, keyed like review_findings; v_finding_outco
 -- supersession names it or the same person's newer ordered session holds its seat on the PR.
 CREATE OR REPLACE VIEW v_finding_outcomes AS
 WITH
+	-- One owner per round, the person who posted its first order, so a round replayed under both the Worker's GitHub ID
+	-- and an ingest login still reads as one finding.
 	rounds AS (
-		SELECT repository, number, harness, session, round, person, any(seat) AS seat, min(review_order) AS review_order
-		FROM review_round_orders FINAL
-		GROUP BY repository, number, harness, session, round, person
+		SELECT repository, number, harness, session, round, argMin(o.person, o.review_order) AS person,
+			argMin(o.seat, o.review_order) AS seat, min(o.review_order) AS first_order
+		FROM review_round_orders AS o FINAL
+		GROUP BY repository, number, harness, session, round
 	),
 	seats AS (
-		SELECT repository, number, seat, person, groupArray((harness, session, review_order)) AS ordered
+		SELECT repository, number, seat, person, groupArray((harness, session, first_order)) AS ordered
 		FROM rounds
 		GROUP BY repository, number, seat, person
 	)
@@ -53,7 +56,7 @@ SELECT f.repository AS repository, f.number AS number, f.harness AS harness, f.s
 	multiIf(
 		o.outcome NOT IN ('', 'superseded'), o.outcome,
 		p.reason != '' OR arrayExists(
-			x -> x.3 > r.review_order AND (x.1 != f.harness OR x.2 != f.session), s.ordered
+			x -> x.3 > r.first_order AND (x.1 != f.harness OR x.2 != f.session), s.ordered
 		), 'superseded',
 		''
 	) AS outcome,

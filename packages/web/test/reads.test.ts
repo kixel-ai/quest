@@ -1266,10 +1266,20 @@ test("a newer ordered session replaces its sender's open findings in that seat, 
 	// The fresh session's later round of another session in its seat replaces it in turn; an explicit fix outranks that
 	// supersession whichever the log holds first.
 	const freshFix = { ...key, session: "fresh", finding: 1, outcome: "fixed", reason: "Fixed later." };
-	await postReviews(otherHost, [{ ...first, rounds: [{ ...pick, session: "newest", findings: [] }], order: 250 }]);
+	// An acceptance gives an unordered round no order, so it never holds the seat against a newer session.
+	const unordered = { ...first, rounds: [{ ...pick, session: "unordered", findings: [finding] }] };
+	await postReviews(
+		otherHost,
+		[{ ...unordered, outcome: "findings accepted", order: 300 }],
+		[{ ...key, session: "unordered", finding: 1, outcome: "deferred", reason: "Accepted." }],
+	);
+	await postReviews(otherHost, [
+		{ ...first, rounds: [{ ...pick, session: "newest", findings: [finding] }], order: 250 },
+	]);
 	await postReviews(otherHost, [], [freshFix]);
 	const after = await answer(token, "reviews", { repository: WINDOW, numbers: [1], cursor: null });
 	expect(after.value.pulls[0].outcomes).toContainEqual(freshFix);
+	expect(after.value.pulls[0].outcomes).not.toContainEqual(expect.objectContaining({ session: "newest" }));
 });
 
 test("a review run's order must be a quest review status its sender set on the head", async () => {

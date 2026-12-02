@@ -300,7 +300,11 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
 	});
 	await postTwice(INGEST.reviews.path, { runs: [seated("unordered", undefined, ["open"])], outcomes: [] });
-	// An acceptance repeating the older round later keeps its first order.
+	// An acceptance gives no order, so neither the older round repeated later nor an unordered one accepted moves.
+	await postTwice(INGEST.reviews.path, {
+		runs: [{ ...seated("unordered", 400, ["open"]), outcome: "findings accepted" }],
+		outcomes: [],
+	});
 	await postTwice(INGEST.reviews.path, {
 		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
 		outcomes: [],
@@ -316,6 +320,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	);
 	await insert(db, "review_round_orders", [{ ...newer, session: "someone", review_order: 400, person: "someone" }]);
 	expect((await effective(8))[0]).toEqual({ session: "newer", round: 1, finding: 1, outcome: "" });
+	// The same round replayed under another identity, as a Worker backfill beside direct ingest, reads once.
+	await insert(db, "review_round_orders", [{ ...newer, review_order: 200, person: "12345" }]);
+	expect(await effective(8)).toHaveLength(4);
 });
 
 test("decisions, quota, heartbeats, and queue events land", async () => {

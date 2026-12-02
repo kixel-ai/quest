@@ -789,7 +789,7 @@ for (const disposition of ["fixed", "open"] as const)
 		}
 	});
 
-for (const settle of ["fix", "accept"] as const)
+for (const settle of ["fix", "accept", "accept, then a newer status"] as const)
 	fakes(`a carry on a fork's unposted PR holds the posted copy until an upstream ${settle} settles it`, async () => {
 		const s = setup();
 		const upstream: FakePull[] = [{ number: 7, body: "" }];
@@ -823,9 +823,21 @@ for (const settle of ["fix", "accept"] as const)
 			// the carried round, deferring its copy and superseding the one it carries.
 			own.length = 0;
 			upstream.push({ number: 7, body: "" });
-			if (settle === "accept") {
+			if (settle !== "fix") {
+				// A newer review's status set right after the post leaves the acceptance unattested, though it is stored.
+				if (settle !== "accept") {
+					const fetch = globalThis.fetch;
+					stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+						const answer = await fetch(input, init);
+						if (new URL(input).pathname === "/reviews")
+							writes.statuses.push({ ...writes.statuses.at(-1)! });
+						return answer;
+					});
+				}
 				const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
-				expect(accepted.code, accepted.stderr).toBe(0);
+				expect(accepted.code, accepted.stderr).toBe(settle === "accept" ? 0 : 1);
+				if (settle !== "accept")
+					expect(accepted.stdout).toContain("status superseded: a newer quest review status");
 				expect(writes.posts).toHaveLength(2);
 				expect(writes.posts[1]!.outcomes).toEqual([
 					expect.objectContaining({ number: 7, finding: 1, outcome: "deferred", reason: "Fine." }),

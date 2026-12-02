@@ -195,7 +195,8 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
 			});
-			if (r.order !== undefined)
+			// An acceptance runs no reviewer, so its order would move a round it only repeats.
+			if (r.order !== undefined && r.outcome !== "findings accepted")
 				rows.review_round_orders!.push({
 					...key,
 					seat: round.seat,

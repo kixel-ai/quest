@@ -1,6 +1,6 @@
 // `quest review` sends a post Kixel Quest refuses for now once more, then saves the run for the next one to send.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -221,6 +221,13 @@ fakes("a dropped saved run that carried a finding keeps its posted copy held, no
 	refusing([busy(429), busy(429), new Response('{"error":"Not served."}', { status: 404 })]);
 	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(1);
 	expect(unsent(s.repo)).toMatchObject({ upload: { outcomes: [{ round: 1, finding: 1, outcome: "superseded" }] } });
+	// A post that left the carry's supersession for a repository it could not serve kept it pending too.
+	const file = sessionFile(join(s.repo, ".git"), "feature");
+	const state = JSON.parse(readFileSync(file, "utf8")) as {
+		pending?: unknown[];
+		unsent: { upload: { outcomes: unknown[] } };
+	};
+	writeFileSync(file, JSON.stringify({ ...state, pending: state.unsent.upload.outcomes }));
 	// Refused for good, the round that carried the finding is dropped unstored, so its posted copy stays held for the
 	// round that settles it rather than superseded.
 	const dropped = await quest("--root", s.repo, "review");

@@ -4025,14 +4025,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	let report: Report | undefined;
 	if (saved?.unsent !== undefined && deps.resend !== undefined) {
 		const { report: kept, ...unsent } = saved.unsent;
-		const { unsent: _, ...rest } = saved;
+		const { unsent: _, pending: left, ...rest } = saved;
 		const dropped = () => {
 			// A carry's supersession goes only with the round that replaces it, so dropping that round leaves the copy held.
 			const held = rest.sessions.flatMap((session) => session.held ?? []).filter((copy) => copy !== null);
-			const kept = unsent.upload.outcomes.filter(
-				(each) => each.outcome !== "superseded" || !held.some((copy) => sameFinding(copy, each)),
-			);
-			const pending = mergeOutcomes(rest.pending ?? [], kept);
+			const free = (each: FindingOutcome) =>
+				each.outcome !== "superseded" || !held.some((copy) => sameFinding(copy, each));
+			const pending = mergeOutcomes((left ?? []).filter(free), unsent.upload.outcomes.filter(free));
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
@@ -4092,6 +4091,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				// Its rounds are posted now, so this run's round settles their findings on the PR.
 				saved = {
 					...rest,
+					...(left !== undefined && { pending: left }),
 					sessions: rest.sessions.map((session) =>
 						ofRun(session) ? storedOn(session, unsent.pull) : session,
 					),
@@ -4346,6 +4346,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		// holds them too.
 		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
 		let stored: PostedOn | undefined;
+		const storedSessions = () =>
+			stored === undefined
+				? sessions
+				: sessions.map((each) => (last.includes(each.last) ? storedOn(each, stored!) : each));
 		const copies = (round: Round) => {
 			const session = sessions.find((each) => each.last === round)!;
 			return round.findings.map((_, i) => copyOf(session, i));
@@ -4393,26 +4397,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			accepted: options.accept,
 			...(contributor && { body: contributor.body }),
 			outcomes,
-			posted: (at) => {
+			// The post stores the accepted rounds whether or not GitHub then attests them, so their findings stand for
+			// themselves from here; only the acceptance's history waits for the attestation.
+			posted: (at, left) => {
 				stored = at;
+				save(statePath, state(storedSessions(), tallies, risk, past, left));
 			},
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
 			// round was posted, on the PR it was posted on, which may be the one attested if it was served then. A posted
 			// one stores its rounds, whose findings then stand for themselves.
 			remember: (unposted, left) =>
-				save(
-					statePath,
-					state(
-						stored === undefined
-							? sessions
-							: sessions.map((each) => (last.includes(each.last) ? storedOn(each, stored!) : each)),
-						tallies,
-						risk,
-						kept,
-						unposted ? unsent() : left,
-					),
-				),
+				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left)),
 		};
 	}
 

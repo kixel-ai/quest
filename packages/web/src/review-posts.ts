@@ -304,6 +304,7 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
 		const first = (alias: string) => `(
 				SELECT min(CAST(r.run ->> '$.order' AS INTEGER)) FROM review_records r, json_each(r.run, '$.rounds') x
 				WHERE r.repository_id = ?2 AND r.number = ?3 AND r.sender = ?4 AND r.run ->> '$.order' IS NOT NULL
+				AND r.outcome != 'findings accepted'
 				AND x.value ->> '$.harness' = ${alias}.harness AND x.value ->> '$.session' = ${alias}.session
 				AND x.value ->> '$.round' = ${alias}.round
 			)`;

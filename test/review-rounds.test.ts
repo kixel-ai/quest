@@ -312,7 +312,7 @@ fakes(
 			});
 			// The accepted round is posted again as the run's, its finding left to later work for the maintainer's reason.
 			expect(writes.posts[2]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings accepted", order: 3, rounds: [secondRound] }],
+				runs: [{ ...run(), head: kept, outcome: "findings accepted", rounds: [secondRound] }],
 				outcomes: [
 					{
 						repository: "acme/widget",
