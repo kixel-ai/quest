@@ -751,3 +751,28 @@ fakes("a run saved for Kixel Quest is not resent to an ingest server configured 
 	expect(writes.posts).toHaveLength(0);
 	expect(unsent(s.repo)).toBeDefined();
 });
+
+fakes("a PR opened during the round in a repository Kixel Quest does not serve posts nothing to ingest", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [];
+	const writes = onGitHub(s.repo, pulls);
+	writes.served = [];
+	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	const lists: number[] = [];
+	writes.listing = (count) => {
+		lists.push(count);
+		if (lists.length === 2) pulls.push({ number: 7, body: "" });
+	};
+	const worker = globalThis.fetch;
+	const ingested: string[] = [];
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).origin !== "https://visibility.example") return worker(input, init);
+		ingested.push(String(input));
+		return Response.json({ rows: {} });
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(1);
+	expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
+	expect(ingested).toEqual([]);
+});

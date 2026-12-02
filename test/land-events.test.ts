@@ -43,6 +43,38 @@ test("a GitHub queue drop requeued between two polls still reports the drop and 
 	expect(events).toEqual(["testing aaa -", "dropped aaa FAILED_CHECKS", "testing aaa -"]);
 });
 
+test("an older candidate's late outcome keeps the newer candidate's queue timing", () => {
+	const events: (string | number | null)[][] = [];
+	let now = 0;
+	const report = queueReporter(
+		"acme/proj",
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => now,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const [event] = JSON.parse(String(init?.body)).events;
+				events.push([event.state, event.candidate, event.durationMs]);
+				return Response.json({ rows: {} });
+			}) as typeof fetch,
+		},
+	)!;
+	report(1, "aaa", "testing");
+	now = 10;
+	report(1, "bbb", "testing");
+	now = 20;
+	report(1, "aaa", "dropped");
+	now = 30;
+	report(1, "bbb", "landed");
+	expect(events).toEqual([
+		["testing", "aaa", null],
+		["testing", "bbb", null],
+		["dropped", "aaa", null],
+		["landed", "bbb", 20],
+	]);
+});
+
 test("a misconfigured ingest server leaves the queue running without reporting", () => {
 	const warnings: string[] = [];
 	const deps = { now: () => 0, warn: (line: string) => warnings.push(line), fetch };

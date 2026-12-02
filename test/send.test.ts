@@ -2492,7 +2492,7 @@ test("records queued for another destination wait, and the sender says so once",
 	expect(pending(env).length).toBeGreaterThan(0);
 });
 
-test("ingest record posts fill up to the size limit exactly, and leave out only a record over it alone", async () => {
+test("ingest record posts fill up to the size limit exactly, leave out only a record over it alone, and drop only a refused post", async () => {
 	const env = home();
 	env.QUEST_INGEST_URL = URL_;
 	env.QUEST_INGEST_TOKEN = "static";
@@ -2529,4 +2529,28 @@ test("ingest record posts fill up to the size limit exactly, and leave out only 
 	expect((await post(two, exact(two) - 1)).oversized).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(one)]);
 	expect((await post(one, exact(one) - 1)).oversized).toBe(1);
+
+	// A post refused for good drops only its own records: the ones after it still post. A failure a retry may fix stops
+	// them, and is the answer, so the whole group is retried.
+	const three = {
+		...two,
+		records: [...two.records, { ...one.records[0]!, session: one.records[0]!.session!.replace("s1", "s3") }],
+	};
+	const answers = (statuses: number[]) => {
+		const sent: number[] = [];
+		const fetch = (async () => {
+			const status = statuses[sent.length]!;
+			sent.push(status);
+			return new Response("{}", { status });
+		}) as unknown as typeof globalThis.fetch;
+		return { sent, fetch };
+	};
+	const refused = answers([200, 400, 200]);
+	const settled = await postIngest(refused.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(refused.sent).toEqual([200, 400, 200]);
+	expect(settled.response.status).toBe(400);
+	const failing = answers([400, 503, 200]);
+	const retried = await postIngest(failing.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(failing.sent).toEqual([400, 503]);
+	expect(retried.response.status).toBe(503);
 });

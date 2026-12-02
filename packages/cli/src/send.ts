@@ -1106,7 +1106,8 @@ export async function reportIncident(
 
 /**
  * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits;
- * returns the first refused answer, else the last. A resent post replaces its sessions' rows, so a retry is safe.
+ * returns the first failure a retry may fix, else the first refused for good, else the last answer. A resent post
+ * replaces its sessions' rows, so a retry is safe.
  */
 export async function postIngest(
 	fetch: typeof globalThis.fetch,
@@ -1134,13 +1135,25 @@ export async function postIngest(
 		size += (posts.at(-1)!.length > 0 ? 1 : 0) + bytes;
 		posts.at(-1)!.push(record);
 	}
-	let response!: Response;
-	for (const [index, records] of posts.entries()) {
-		response = await post(fetch, endpoint, token, { ...upload, records });
-		if (!response.ok || index === posts.length - 1) break;
-		await response.body?.cancel();
+	// A post refused for good drops its own records alone, so the rest still post; any other failure stops them all for
+	// a retry of the whole group.
+	let refused: Response | undefined;
+	let stored: Response | undefined;
+	for (const records of posts) {
+		await stored?.body?.cancel();
+		stored = undefined;
+		const response = await post(fetch, endpoint, token, { ...upload, records });
+		if (response.status === 400 || response.status === 413) {
+			if (refused === undefined) refused = response;
+			else await response.body?.cancel();
+		} else if (!response.ok) {
+			await refused?.body?.cancel();
+			return { response, oversized };
+		} else stored = response;
 	}
-	return { response, oversized };
+	if (refused === undefined) return { response: stored!, oversized };
+	await stored?.body?.cancel();
+	return { response: refused, oversized };
 }
 
 /** POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. */

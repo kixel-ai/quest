@@ -35,8 +35,9 @@ export function queueReporter(
 			durationMs: last?.candidate === candidate ? Math.max(0, now - last.since) : null,
 			reason: reason?.slice(0, QUEUE_REASON_LIMIT) ?? null,
 		};
-		if (state === "landed" || state === "dropped") active.delete(number);
-		else active.set(number, { candidate, state, since: now });
+		// An older candidate's outcome, resolved late, leaves a newer candidate's timing alone.
+		if (state !== "landed" && state !== "dropped") active.set(number, { candidate, state, since: now });
+		else if (last?.candidate === candidate) active.delete(number);
 		void (async () => {
 			const response = await deps.fetch(url + INGEST.queue.path, {
 				method: "POST",
