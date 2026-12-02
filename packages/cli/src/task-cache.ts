@@ -29,22 +29,43 @@ const CARGO_PATH_KEYS = new Set([
 	"target-dir",
 ]);
 
+function portableCompilerFlags(value: unknown): boolean {
+	const args = typeof value === "string" ? value.trim().split(/\s+/).filter(Boolean) : value;
+	if (!Array.isArray(args)) return false;
+	// Only lint and cfg options have operands we know cannot name files. Other flags can pass bare paths to
+	// rustc, rustdoc, or the linker, even when neither the flag nor its operand contains a path separator.
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index];
+		if (typeof arg !== "string") return false;
+		const flag = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints)(?=$|=))(.*)$/.exec(arg);
+		if (flag === null) return false;
+		if (flag[1] === "") {
+			const operand = args[++index];
+			if (typeof operand !== "string" || /^[-@]/.test(operand)) return false;
+		}
+	}
+	return true;
+}
+
 function absoluteCargoPath(value: string): boolean {
 	// A rooted path with no drive on Windows still depends on the current drive.
 	return isAbsolute(value) && (process.platform !== "win32" || /^(?:[a-z]:|[\\/]{2})/i.test(value));
 }
 
 function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
+	if (key === "rustflags" || key === "rustdocflags") return !portableCompilerFlags(value);
+	if (
+		(key === "rustc-flags" || key === "rustc-cdylib-link-arg") &&
+		(typeof value === "string" || Array.isArray(value))
+	)
+		return value.length > 0;
 	if (typeof value === "string") {
 		if (CARGO_PATH_KEYS.has(key) || (key === "target" && value.endsWith(".json"))) {
 			return !absoluteCargoPath(value);
 		}
 		if (/^(?:sparse\+)?(?:https?|ssh|git):\/\/\S+$/.test(value)) return false;
 		if (absoluteCargoPath(value) && !/\s/.test(value)) return false;
-		// Flags can carry paths too, including a bare directory after a search-path flag.
-		return /[\\/]|^(?:sparse\+)?file:|(?:^|\s)(?:-L|--sysroot|--remap-path-prefix|--html-(?:in-header|before-content|after-content))/.test(
-			value,
-		);
+		return /[\\/]|^(?:sparse\+)?file:/.test(value);
 	}
 	if (Array.isArray(value)) return value.some((item) => cargoConfigUsesRelativePaths(item, key));
 	if (value !== null && typeof value === "object")
@@ -68,7 +89,7 @@ export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[]
 	if (home !== null) dirs.push(["home", home]);
 
 	const found: CargoConfig[] = [];
-	const ancestorDirs = new Set<string>();
+	const ancestorDirs = new Map<string, string>();
 	for (const [origin, dir] of dirs) {
 		for (const name of ["config", "config.toml"]) {
 			const path = join(dir, name);
@@ -89,12 +110,14 @@ export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[]
 			}
 			if (config.include !== undefined)
 				return { uncached: `the Cargo configuration ${path} includes other files` };
-			// Cargo skips its home if it already searched that directory, including through a symlink.
-			if (origin === "home" && ancestorDirs.has(canonical)) continue;
-			ancestorDirs.add(canonical);
+			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
+			let provenance = origin;
+			if (origin !== "home") ancestorDirs.set(dir, canonical);
+			else if (ancestorDirs.has(dir)) provenance = "home:ancestor";
+			else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
 			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
 			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
-			found.push([`${origin}:${name}`, text, location]);
+			found.push([`${provenance}:${name}`, text, location]);
 		}
 	}
 	return found;

@@ -1834,7 +1834,8 @@ The digest a pass is recorded under covers:
 - the caller's keyed variables above
 - the name and text of each Cargo configuration file, keyed by its origin at
   the repository root, its distance above the root, or its place in Cargo
-  home. Relative paths can tie the key to the checkout and config directory.
+  home. Relative paths and opaque compiler flags can tie the key to the
+  checkout and config directory.
   Unreadable configs and configs that include other files leave the task uncached.
 - the digests of the tasks it runs after, since it may read what they wrote
 - the Git ids of the files it reads: its `paths` and `inputs`, or every file

@@ -967,11 +967,14 @@ test.if(posix)("Cargo config cache keys travel across checkouts and distinguish 
 	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
 	write(secondHome, { config: "[net]\nretry = 4\n" });
 	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
-	// Cargo skips its home when it already searched it as an ancestor, even through a symlink.
+	// Cargo versions disagree on whether to load the same ancestor config again via a symlinked home.
 	const ancestorCargo = join(otherParent, ".cargo");
 	const alias = join(tempDir(), "home");
 	symlinkSync(ancestorCargo, alias);
+	write(secondHome, { config: "[net]\nretry = 3\n" });
+	expect(ran(await go(join(second, "nested"), secondHome))).toEqual(["test | tested"]);
 	expect(ran(await go(join(second, "nested"), ancestorCargo))).toEqual(["test | tested"]);
+	expect(ran(await go(join(second, "nested"), alias))).toEqual(["test | tested"]);
 	expect((await go(join(second, "nested"), alias)).stderr).toContain("quest: cached (hit) test\n");
 });
 
@@ -995,6 +998,8 @@ test.if(posix)("relative Cargo paths can tie a cache pass to the checkout or the
 	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
 	for (const checkout of [first, second]) rmSync(join(checkout, ".cargo/config.toml"));
 	for (const [firstConfig, secondConfig, name, text] of [
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["-C", "link-arg=-Tmemory.x"]\n'],
+		[first, second, ".cargo/config.toml", '[build]\nrustflags = ["--cfg", "@flags"]\n'],
 		[firstParent, secondParent, ".cargo/config.toml", '[source.local]\ndirectory = "vendor"\n'],
 		[firstHome, secondHome, "config.toml", '[env]\nSDK = { value = "sdk", relative = true }\n'],
 	] as const) {
