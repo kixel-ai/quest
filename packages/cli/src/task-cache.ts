@@ -65,7 +65,10 @@ function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
 		}
 		if (/^(?:sparse\+)?(?:https?|ssh|git):\/\/\S+$/.test(value)) return false;
 		if (absoluteCargoPath(value) && !/\s/.test(value)) return false;
-		return /[\\/]|^(?:sparse\+)?file:/.test(value);
+		// Cargo aliases can pass path-taking flags even when the operand is a bare filename.
+		return /[\\/]|^(?:sparse\+)?file:|(?:^|\s)(?:-L|--sysroot|--remap-path-prefix|--html-(?:in-header|before-content|after-content))/.test(
+			value,
+		);
 	}
 	if (Array.isArray(value)) return value.some((item) => cargoConfigUsesRelativePaths(item, key));
 	if (value !== null && typeof value === "object")
