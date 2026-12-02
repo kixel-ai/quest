@@ -64,11 +64,12 @@ fakes("a finding carried forward then fixed has an outcome on both posted rounds
 	}
 });
 
-fakes("--new posts a replacement session in the same seat and drops its old open tally", async () => {
+fakes("--new supersedes both posted seats even when only the pick runs again", async () => {
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	try {
-		const first = await quest("--root", repo, "review", "--harness", "codex");
+		const first = await quest("--root", repo, "review", "--size", "M");
 		expect(first.code, first.stderr).toBe(0);
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const fresh = await quest("--root", repo, "review", "--new", "--harness", "claude", "--json");
@@ -77,11 +78,24 @@ fakes("--new posts a replacement session in the same seat and drops its old open
 			[
 				{
 					number: 7,
-					rounds: [{ harness: "codex", seat: "pick", round: 1, findings: [{ title: FINDING.title }] }],
+					rounds: [
+						{ harness: "codex", seat: "pick", round: 1, findings: [{ title: FINDING.title }] },
+						{ harness: "claude", seat: "second", round: 1, findings: [{ title: FINDING.title }] },
+					],
 				},
 			],
 			[{ number: 7, rounds: [{ harness: "claude", seat: "pick", round: 1, findings: [] }] }],
 		]);
+		expect(posts[1]!.runs[0]!.rounds).toHaveLength(1);
+		expect(posts[1]!.outcomes).toMatchObject(
+			posts[0]!.runs[0]!.rounds.map(({ harness, session, round }) => ({
+				harness,
+				session,
+				round,
+				finding: 1,
+				outcome: "superseded",
+			})),
+		);
 		expect(JSON.parse(fresh.stdout).tallies).toContainEqual(
 			expect.objectContaining({ reviewer: "codex", findings: { high: 0, medium: 0, low: 0 }, fixed: 0 }),
 		);

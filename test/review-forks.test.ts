@@ -730,9 +730,8 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 	}
 });
 
-fakes(
-	"an acceptance on a fork's unposted PR keeps the deferrals of findings posted upstream for a later post",
-	async () => {
+for (const disposition of ["fixed", "open"] as const)
+	fakes(`after an unposted acceptance, an upstream ${disposition} response keeps the right outcome`, async () => {
 		const s = setup();
 		const upstream: FakePull[] = [{ number: 7, body: "" }];
 		const own: FakePull[] = [];
@@ -765,24 +764,30 @@ fakes(
 					reason: "Fine.",
 				}),
 			]);
-			// Back on the upstream PR, a round that fixes the finding sends its newer outcome alone.
+			// Back upstream, a fix replaces the deferral and a carry preserves it.
 			own.length = 0;
 			upstream.push({ number: 7, body: "" });
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
-			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+			stubEnv("FAKE_DISPOSITION", disposition);
+			if (disposition === "fixed")
+				stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
 			const next = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 			expect(next.code, next.stderr).toBe(0);
 			expect(writes.posts).toHaveLength(2);
 			expect(writes.posts[1]!.outcomes).toMatchObject([
-				{ repository: "upstream/widget", number: 7, finding: 1, outcome: "fixed" },
+				{
+					repository: "upstream/widget",
+					number: 7,
+					finding: 1,
+					outcome: disposition === "fixed" ? "fixed" : "deferred",
+				},
 			]);
 		} finally {
 			unstubAllGlobals();
 		}
-	},
-);
+	});
 
 fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferrals for that PR", async () => {
 	const s = setup();

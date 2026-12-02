@@ -2399,9 +2399,11 @@ with its harness, model, effort, seat (`pick` for the first, then `second` and
 `third` on levels with more seats), session, round number, score and rationale, and findings,
 each with its file, line, severity, and title. Notes are not posted. Beside the
 run go the outcomes of the findings an earlier posted round raised that this
-one fixed or refuted, each with its reason, named by that round's session and
-number and the finding's place in it, and sent to the PR that round was posted
-on, even after a replacement PR took the branch. A round whose post failed, or that an older
+one fixed, refuted, carried forward, or dropped with `--new`. A carried or
+dropped finding is marked `superseded`. Each outcome includes its reason,
+names the earlier round's session and number and the finding's place in it,
+and goes to the PR that held the finding, even after a replacement PR took
+the branch. A round whose post failed, or that an older
 `quest` recorded in the PR body, was never stored, so the next run sends no
 outcome for its findings; the outcomes a failed post carried are kept for
 the branch, and its next post sends them, after `--new` too. Kixel Quest counts a run toward merging only when its poster

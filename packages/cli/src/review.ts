@@ -820,6 +820,16 @@ const sameFinding = (a: FindingOutcome, b: FindingOutcome) =>
 	a.round === b.round &&
 	a.finding === b.finding;
 
+/** Keep the latest outcome for each finding, giving an explicit verdict priority over supersession. */
+function mergeOutcomes(pending: FindingOutcome[], newer: FindingOutcome[]): FindingOutcome[] {
+	const chosen = newer.filter(
+		(each) =>
+			each.outcome !== "superseded" ||
+			!pending.some((left) => left.outcome !== "superseded" && sameFinding(each, left)),
+	);
+	return [...pending.filter((left) => !chosen.some((each) => sameFinding(each, left))), ...chosen];
+}
+
 /** Whether `head` continues the head `floor` last reviewed, while the base does not yet hold that, as it does once the PR landed. */
 const continued = (root: string, floor: State["floor"], head: string, baseSha: string): boolean =>
 	descends(root, floor.head, head) && !descends(root, floor.head, baseSha);
@@ -3967,12 +3977,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		const { report: kept, ...unsent } = saved.unsent;
 		const { unsent: _, ...rest } = saved;
 		const dropped = () => {
-			const pending = [
-				...(rest.pending ?? []).filter(
-					(left) => !unsent.upload.outcomes.some((each) => sameFinding(each, left)),
-				),
-				...unsent.upload.outcomes,
-			];
+			const pending = mergeOutcomes(rest.pending ?? [], unsent.upload.outcomes);
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
@@ -4209,7 +4214,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const override = options.override === undefined ? prior?.override : { ...options.override, from: before.tier };
 	const base = { ref: baseRef, sha: baseSha };
 	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
-	const tallies = options.fresh ? dropped(prior) : (prior?.tallies ?? []);
+	const reset = options.fresh ? dropped(prior) : undefined;
+	const tallies = reset?.tallies ?? prior?.tallies ?? [];
 	// `--new` drops the sessions, never what the branch already settled.
 	const past = prior?.history ?? [];
 	const { usage: _, riskFile: __, ...value } = classified.value;
@@ -4300,7 +4306,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				);
 			});
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
-			return [...carried.filter((left) => !deferred.some((each) => sameFinding(each, left))), ...deferred];
+			return mergeOutcomes(carried, deferred);
 		};
 		const unsent = () => {
 			const deferred = last.flatMap((round) => {
@@ -4317,7 +4323,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 							reason: options.accept!,
 						}));
 			});
-			return [...carried.filter((left) => !deferred.some((each) => sameFinding(each, left))), ...deferred];
+			return mergeOutcomes(carried, deferred);
 		};
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
@@ -4399,9 +4405,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		done.map((each) => each.round),
 	);
 	const settled = done.flatMap((each, i) => settledOutcomes(seats[i]!, each.round));
-	// A finding this run settles again, as one an unposted acceptance deferred and a round since fixed, takes the newer
-	// outcome alone, since a post settles each finding once.
-	const outcomes = [...carried.filter((left) => !settled.some((each) => sameFinding(each, left))), ...settled];
+	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled);
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
 		save(
@@ -4620,16 +4624,30 @@ function savedState(path: string, fresh: boolean | undefined): State | undefined
 }
 
 /**
- * The saved tallies without the findings `--new` drops unsettled, so a finding no session can settle stays
- * open nowhere, and one the new session reports again counts once.
+ * Remove the findings `--new` drops from the tallies and settle their posted copies, including any seats the
+ * new run does not fill.
  */
-function dropped(saved: State | undefined): Tally[] {
+function dropped(saved: State | undefined): { tallies: Tally[]; outcomes: FindingOutcome[] } {
 	const tallies = (saved?.tallies ?? []).map((tally) => ({ ...tally, findings: { ...tally.findings } }));
-	for (const session of (saved?.sessions ?? []).filter(runs)) {
-		const tally = tallies.find((each) => sameSeat(each, session))!;
-		for (const finding of session.rounds.at(-1)!.findings) tally.findings[finding.severity]--;
+	const outcomes: FindingOutcome[] = [];
+	for (const session of saved?.sessions ?? []) {
+		const { posted, last } = session;
+		const tally = tallies.find((each) => sameSeat(each, session));
+		for (const [index, finding] of session.rounds.at(-1)!.findings.entries()) {
+			if (tally !== undefined) tally.findings[finding.severity]--;
+			if (posted !== undefined)
+				outcomes.push({
+					...posted,
+					harness: last.reviewer,
+					session: last.session,
+					round: last.round,
+					finding: index + 1,
+					outcome: "superseded",
+					reason: "A new review session dropped this finding.",
+				});
+		}
 	}
-	return tallies;
+	return { tallies, outcomes };
 }
 
 /**
