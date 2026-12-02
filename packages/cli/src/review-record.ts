@@ -558,8 +558,6 @@ export async function recordRounds(
 ): Promise<Recorded> {
 	// Checked first, so a host that cannot post sets no status for a run it never records.
 	const url = kixelUrl(deps.env);
-	const ingest = ingestTarget(deps.env);
-	const destination = ingest ? ingest.url + "/ingest" : url;
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
 	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : tokenFor(url, deps.env);
 	if ("skipped" in pull) return pull;
@@ -615,6 +613,9 @@ export async function recordRounds(
 		const post = { post: { skipped: unposted } };
 		return status === null ? { ...on, ...post } : { ...on, status, ...post };
 	}
+	// Resolved only for a run that posts, so a status-only one needs no ingest configuration.
+	const ingest = ingestTarget(deps.env);
+	const destination = ingest ? ingest.url + "/ingest" : url;
 	const failed = await attestId("failure");
 	const status = unattested(failed);
 	// An acceptance no status records has not happened, so nothing posts it.

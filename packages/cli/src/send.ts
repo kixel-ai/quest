@@ -864,9 +864,13 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
-			const response = ingest
+			const { response, oversized } = ingest
 				? await postIngest(deps.fetch, endpoint, token, upload)
-				: await post(deps.fetch, endpoint, token, upload);
+				: { response: await post(deps.fetch, endpoint, token, upload), oversized: 0 };
+			if (oversized > 0)
+				notes.push(
+					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized}`,
+				);
 			if (response.status === 401 || response.status === 403) {
 				refuseAll(response.status, key(repository), upload.records.length);
 				break;
@@ -1037,14 +1041,21 @@ async function postIngest(
 	endpoint: string,
 	token: string,
 	upload: RecordUpload,
-): Promise<Response> {
+): Promise<{ response: Response; oversized: number }> {
+	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
 	const posts: SessionRecord[][] = [[]];
-	let size = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
+	let size = empty;
+	let oversized = 0;
 	for (const record of upload.records) {
 		const bytes = Buffer.byteLength(JSON.stringify(record)) + 1;
+		// One the server would refuse on its own is left out rather than holding back the rest.
+		if (empty + bytes > INGEST.records.limit) {
+			oversized++;
+			continue;
+		}
 		if (posts.at(-1)!.length > 0 && size + bytes > INGEST.records.limit) {
 			posts.push([]);
-			size = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
+			size = empty;
 		}
 		posts.at(-1)!.push(record);
 		size += bytes;
@@ -1052,10 +1063,10 @@ async function postIngest(
 	let response!: Response;
 	for (const [index, records] of posts.entries()) {
 		response = await post(fetch, endpoint, token, { ...upload, records });
-		if (!response.ok || index === posts.length - 1) return response;
+		if (!response.ok || index === posts.length - 1) break;
 		await response.body?.cancel();
 	}
-	return response;
+	return { response, oversized };
 }
 
 /** POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. */
