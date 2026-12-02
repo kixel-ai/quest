@@ -2,16 +2,103 @@
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readlinkSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { parse } from "smol-toml";
+import { type TomlTable, parse } from "smol-toml";
 
 import { type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
+
+// Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
+const CARGO_PATH_KEYS = new Set([
+	"build-dir",
+	"cainfo",
+	"dep-info-basedir",
+	"directory",
+	"local-registry",
+	"lockfile-path",
+	"path",
+	"paths",
+	"proxy-cainfo",
+	"root",
+	"rustc-link-search",
+	"target-dir",
+]);
+
+function absoluteCargoPath(value: string): boolean {
+	// A rooted path with no drive on Windows still depends on the current drive.
+	return isAbsolute(value) && (process.platform !== "win32" || /^(?:[a-z]:|[\\/]{2})/i.test(value));
+}
+
+function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
+	if (typeof value === "string") {
+		if (CARGO_PATH_KEYS.has(key) || (key === "target" && value.endsWith(".json"))) {
+			return !absoluteCargoPath(value);
+		}
+		if (/^(?:sparse\+)?(?:https?|ssh|git):\/\/\S+$/.test(value)) return false;
+		if (absoluteCargoPath(value) && !/\s/.test(value)) return false;
+		// Flags can carry paths too, including a bare directory after a search-path flag.
+		return /[\\/]|^(?:sparse\+)?file:|(?:^|\s)(?:-L|--sysroot|--remap-path-prefix|--html-(?:in-header|before-content|after-content))/.test(
+			value,
+		);
+	}
+	if (Array.isArray(value)) return value.some((item) => cargoConfigUsesRelativePaths(item, key));
+	if (value !== null && typeof value === "object")
+		return Object.entries(value).some(
+			([name, item]) => (name === "relative" && item === true) || cargoConfigUsesRelativePaths(item, name),
+		);
+	return false;
+}
+
+type CargoConfig = [provenance: string, text: string, location: string[] | null];
+
+/** Cargo config text in discovery order with stable provenance, or why it cannot name a cache input. */
+export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[] | { uncached: string } {
+	const dirs: [string, string][] = [];
+	for (let dir = top, depth = 0; ; dir = dirname(dir), depth++) {
+		dirs.push([depth === 0 ? "repo" : `parent:${depth}`, join(dir, ".cargo")]);
+		if (dirname(dir) === dir) break;
+	}
+	// Cargo resolves a relative home from the directory it runs in.
+	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
+	if (home !== null) dirs.push(["home", home]);
+
+	const found: CargoConfig[] = [];
+	const ancestorDirs = new Set<string>();
+	for (const [origin, dir] of dirs) {
+		for (const name of ["config", "config.toml"]) {
+			const path = join(dir, name);
+			let text: string;
+			try {
+				text = readFileSync(path, "utf8");
+			} catch (error) {
+				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+				return { uncached: `it cannot read the Cargo configuration ${path}` };
+			}
+			let config: TomlTable;
+			let canonical: string;
+			try {
+				config = parse(text);
+				canonical = realpathSync(dir);
+			} catch {
+				return { uncached: `it cannot fingerprint the Cargo configuration ${path}` };
+			}
+			if (config.include !== undefined)
+				return { uncached: `the Cargo configuration ${path} includes other files` };
+			// Cargo skips its home if it already searched that directory, including through a symlink.
+			if (origin === "home" && ancestorDirs.has(canonical)) continue;
+			ancestorDirs.add(canonical);
+			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
+			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
+			found.push([`${origin}:${name}`, text, location]);
+		}
+	}
+	return found;
+}
 
 /** A file of the working tree as Git would store it. */
 export interface TreeFile {

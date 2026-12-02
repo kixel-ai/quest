@@ -39,6 +39,7 @@ import {
 	type CargoWorkspace,
 	DIRTY,
 	type TreeFile,
+	cargoConfigs,
 	cargoWorkspace,
 	devShell,
 	digest,
@@ -420,37 +421,6 @@ const CARRIED_VARIABLES = [
 const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
 
 /**
- * Each Cargo configuration file that Cargo reads from the repository's root, with its text: one in the root's
- * `.cargo`, which may be ignored and so missing from the tree's files, and in each directory above it, then the Cargo
- * home's, which `HOME` and `CARGO_HOME` name; or the path of one that exists but
- * cannot be read, which no digest can name.
- */
-function cargoConfigs(top: string, env: NodeJS.ProcessEnv): [string, string][] | { unreadable: string } {
-	const dirs: string[] = [];
-	for (let dir = top; ; dir = dirname(dir)) {
-		dirs.push(join(dir, ".cargo"));
-		if (dirname(dir) === dir) break;
-	}
-	// Cargo, run from the repository's root, resolves a relative home from there.
-	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
-	if (home !== null) dirs.push(home);
-	const found: [string, string][] = [];
-	for (const dir of dirs)
-		for (const name of ["config", "config.toml"]) {
-			const path = join(dir, name);
-			let text: string;
-			try {
-				text = readFileSync(path, "utf8");
-			} catch (error) {
-				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-				return { unreadable: path };
-			}
-			found.push([path, text]);
-		}
-	return found;
-}
-
-/**
  * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
  * name; Windows ignores case.
  */
@@ -733,14 +703,13 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				...task.environment,
 			};
 			const cargoConfig = cargoConfigs(top, { HOME: effective.HOME, CARGO_HOME: effective.CARGO_HOME });
-			if ("unreadable" in cargoConfig)
-				return { uncached: `it cannot read the Cargo configuration ${cargoConfig.unreadable}` };
+			if ("uncached" in cargoConfig) return cargoConfig;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
 			const key = digest({
 				// Raised whenever the digest's material changes meaning, so no earlier pass matches.
-				version: 4,
+				version: 5,
 				system: `${process.arch}-${process.platform}`,
 				shell: shell!.derivation,
 				run: task.run,
