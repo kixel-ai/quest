@@ -22,7 +22,11 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
+import { parse as parseToml } from "smol-toml";
 
 import {
 	LEVELS,
@@ -979,6 +983,8 @@ export interface Context {
 	schemaFile: string;
 	/** The environment the reviewer's CLI runs in. */
 	env: NodeJS.ProcessEnv;
+	/** The provider from the user's config that each turn carries, if any. */
+	provider?: Provider;
 	/**
 	 * The tools Claude may call, comma-separated; a reviewer's by default. Empty asks a question about data alone,
 	 * which Codex answers with its tools off.
@@ -990,6 +996,18 @@ export interface Context {
 	head?: string;
 	/** Each `git diff` range the prompt names, as it names it, which a CLI with no shell is handed as a file. */
 	ranges?: string[];
+}
+
+/** A custom model provider the user's CLI config selects, carried into a CLI that skips that config. */
+export interface Provider {
+	/** How messages name it, with the config that selects it. */
+	name: string;
+	/** The flags that define and select it. */
+	flags: string[];
+	/** Variables it reads a key or header from, which pass though the review strips them otherwise. */
+	credentials: string[];
+	/** Whether it sends the CLI's stored login, which the login check then speaks for. */
+	login: boolean;
 }
 
 interface Turn {
@@ -1068,6 +1086,11 @@ interface Reviewer {
 	connection: string[];
 	/** The variables in `env` that send the CLI's requests to a gateway or another provider. */
 	routes(env: NodeJS.ProcessEnv): string[];
+	/**
+	 * The custom provider the user's own config makes the CLI's default, for a CLI that skips that config, which every
+	 * turn then carries. A route in `env` wins, so this is asked only without one.
+	 */
+	provider?(env: NodeJS.ProcessEnv): Provider | undefined;
 	/** Whether the host session manages the CLI's provider, so the routes and credentials in `env` are the host's. */
 	managed?(env: NodeJS.ProcessEnv): boolean;
 	/** The error for a gateway in `env` with no credential of its own, to which the CLI would send its stored login. */
@@ -1297,7 +1320,7 @@ const claudeEnv = () => ({ CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" });
 /**
  * Codex runs in its read-only sandbox and never asks for approval, ignoring
  * execpolicy rules that could allow a command past it. It skips the user's
- * config, keeping its login: that config's project trust would load the
+ * config, keeping its login and its custom default provider: that config's project trust would load the
  * checkout's `.codex/config.toml`, whose MCP servers run outside the sandbox
  * before the review starts, even in a worktree of a trusted clone. Codex
  * intends the flag to skip that trust (openai/codex#49333). A zero project-doc
@@ -1319,6 +1342,7 @@ const codex: Reviewer = {
 	// `openai_base_url`.
 	connection: ["CODEX_CA_CERTIFICATE"],
 	routes: (env) => (env.OPENAI_BASE_URL ? ["OPENAI_BASE_URL"] : []),
+	provider: codexProvider,
 	// `codex login status` ignores CODEX_API_KEY and checks CODEX_ACCESS_TOKEN with OpenAI, never the gateway.
 	routeUnchecked: true,
 	// Codex sends its stored ChatGPT login, with its account ID, to `openai_base_url` unless CODEX_API_KEY or
@@ -1439,7 +1463,79 @@ export function codexFlags(context: Context): string[] {
 		...(context.env.OPENAI_BASE_URL
 			? ["-c", `openai_base_url=${JSON.stringify(context.env.OPENAI_BASE_URL)}`]
 			: []),
+		...(context.provider?.flags ?? []),
 	];
+}
+
+/** A key Codex's `-c` path takes as one segment, since it splits the path on dots. */
+const BARE_KEY = /^[A-Za-z0-9_-]+$/;
+
+/** `value` as a TOML inline value, which a caller checks by parsing it back. */
+function inlineToml(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(inlineToml).join(",")}]`;
+	// A parsed table has no prototype; a date has Date's, so it falls through.
+	if (typeof value === "object" && value !== null && [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
+		const entries = Object.entries(value).map(
+			([key, item]) => `${BARE_KEY.test(key) ? key : JSON.stringify(key)}=${inlineToml(item)}`,
+		);
+		return `{${entries.join(",")}}`;
+	}
+	// A JSON string is a TOML basic string; a date, or a float that prints as an integer, fails the parse back.
+	return typeof value === "string" ? JSON.stringify(value) : String(value);
+}
+
+/**
+ * The custom provider that the Codex config in `env`'s CODEX_HOME, else `~/.codex`, selects with `model_provider`,
+ * from its active profile if it names one. Its table is copied whole, so Codex runs the provider's own auth command
+ * or reads its own key variable, and quest never reads the credential. A built-in provider, which a config cannot
+ * redefine, has no table and stays the default `--ignore-user-config` leaves.
+ */
+export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
+	const file = join(env.CODEX_HOME || join(env.HOME || homedir(), ".codex"), "config.toml");
+	let source: string;
+	try {
+		source = readFileSync(file, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	const unsupported = (why: string) =>
+		new ReviewerUnavailableError("codex", "not supported", `quest review cannot carry ${file}'s model provider: ${why}`);
+	let config: Record<string, unknown>;
+	try {
+		config = parseToml(source);
+	} catch (error) {
+		throw unsupported((error as Error).message);
+	}
+	const profile = config.profile;
+	const selected =
+		(typeof profile === "string" ? record(record(config.profiles)?.[profile])?.model_provider : undefined) ??
+		config.model_provider;
+	if (selected === undefined) return undefined;
+	if (typeof selected !== "string") throw unsupported("model_provider is not a string");
+	const table = record(config.model_providers)?.[selected];
+	if (table === undefined) return undefined;
+	const fields = record(table);
+	if (fields === undefined || Array.isArray(table))
+		throw unsupported(`model_providers.${selected} is not a table`);
+	if (!BARE_KEY.test(selected))
+		throw unsupported(`its id ${JSON.stringify(selected)} is not only letters, digits, '_', and '-'`);
+	const inline = inlineToml(table);
+	let back: unknown;
+	try {
+		back = record(parseToml(`provider = ${inline}`))?.provider;
+	} catch {
+		back = undefined;
+	}
+	if (!isDeepStrictEqual(back, table))
+		throw unsupported(`model_providers.${selected} holds a value, such as a date, that no inline table keeps`);
+	const headers = record(fields.env_http_headers) ?? {};
+	return {
+		name: `model provider "${selected}" in ${file}`,
+		flags: ["-c", `model_provider=${JSON.stringify(selected)}`, "-c", `model_providers.${selected}=${inline}`],
+		credentials: [fields.env_key, ...Object.values(headers)].filter((name) => typeof name === "string"),
+		login: fields.requires_openai_auth === true,
+	};
 }
 
 /** The empty tree in `root`'s object format, whose attributes are none. */
@@ -2277,6 +2373,8 @@ interface Cli {
 	env: NodeJS.ProcessEnv;
 	/** Thrown when a turn fails on authentication, as a logged-out status check fails. */
 	unauthorized: string;
+	/** The provider from the user's config that each turn carries, if any. */
+	provider?: Provider;
 	/** Stops the review's CLI turns. */
 	signal?: AbortSignal;
 	/** The session a failed or cancelled turn had already opened, which spent tokens before it ended. */
@@ -2310,7 +2408,9 @@ const pick = (env: NodeJS.ProcessEnv, names: string[]) =>
  * billed as the user's own CLI sessions are. A gateway with no credential of
  * its own would receive the stored login, so it is refused before the CLI runs.
  * A route's status check runs unless `routeUnchecked` says it never sees the
- * gateway, which then judges the credential on the first turn.
+ * gateway, which then judges the credential on the first turn. Without a route,
+ * a custom provider the user's config selects is carried with the variables its
+ * credential comes from; one that never sends the stored login skips the check too.
  */
 async function prepare(
 	harness: AskHarness,
@@ -2332,9 +2432,14 @@ async function prepare(
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
 	const bare = reviewer.bareGateway?.(env);
 	if (bare) throw new ReviewerUnavailableError(harness, "gateway without credential", bare);
-	const connected = { ...strippedEnvironment(env), ...pick(env, reviewer.connection) };
 	const routes = reviewer.routes(env);
-	const through = routes.length > 0 ? ` through ${names(routes)}` : "";
+	const provider = routes.length > 0 ? undefined : reviewer.provider?.(env);
+	const connected = {
+		...strippedEnvironment(env),
+		...pick(env, reviewer.connection),
+		...pick(env, provider?.credentials ?? []),
+	};
+	const through = routes.length > 0 ? ` through ${names(routes)}` : provider ? ` through ${provider.name}` : "";
 	const host = managed ? ", ignoring the host-managed provider's route" : "";
 	const loggedOut = `${harness} is not logged in${profile(reviewer, env)}${through}${host}; run \`${reviewer.login}\``;
 	const loggedIn = async (env: NodeJS.ProcessEnv) => {
@@ -2371,6 +2476,16 @@ async function prepare(
 	);
 	const withCredentials = { ...connected, ...pick(env, credentials) };
 	const rejected = `${harness} rejected ${names(credentials)}${through}; replace it, or run \`${reviewer.login}\``;
+	const carried = provider && { provider };
+	if (provider && !provider.login)
+		return {
+			harness,
+			reviewer,
+			env: connected,
+			unauthorized: `${harness} was refused by ${provider.name}; fix that provider's credential`,
+			signal,
+			...carried,
+		};
 	if (routes.length > 0) {
 		if (!reviewer.routeUnchecked && !(await loggedIn(withCredentials)))
 			throw new ReviewerUnavailableError(harness, "logged out", loggedOut);
@@ -2385,10 +2500,10 @@ async function prepare(
 	if (await loggedIn(connected)) {
 		const ignored =
 			credentials.length > 0 ? `; quest review strips ${names(credentials)} while a stored login exists` : "";
-		return { harness, reviewer, env: connected, unauthorized: `${loggedOut}${ignored}`, signal };
+		return { harness, reviewer, env: connected, unauthorized: `${loggedOut}${ignored}`, signal, ...carried };
 	}
 	if (credentials.length === 0) throw new ReviewerUnavailableError(harness, "logged out", loggedOut);
-	return { harness, reviewer, env: withCredentials, unauthorized: rejected, signal };
+	return { harness, reviewer, env: withCredentials, unauthorized: rejected, signal, ...carried };
 }
 
 /** The environment `quest review` runs `harness`'s CLI in, for a caller that runs it with the same login. */
@@ -2401,9 +2516,10 @@ export async function reviewerEnvironment(
 }
 
 /**
- * Codex's failure once it gave up retrying a 429. From the provider that may be
- * a brief throttle, but a gateway such as CLIProxyAPI has already retried every
- * credential it pools, so there it is the pool's usage limit.
+ * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
+ * brief throttle, but a gateway such as CLIProxyAPI, at OPENAI_BASE_URL or as a
+ * custom provider, has already retried every credential it pools, so there it is
+ * the pool's usage limit.
  */
 export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
 
@@ -2454,7 +2570,7 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	// A host that cannot confine the CLI is that, whatever else the turn reported.
 	if (reply.unconfined) return new ReviewerUnavailableError(cli.harness, "not supported", reply.unconfined);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
-	if (cli.harness === "codex" && cli.env.OPENAI_BASE_URL && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
+	if (cli.harness === "codex" && (cli.env.OPENAI_BASE_URL || cli.provider) && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewLimitError(cli.harness, null, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
@@ -3601,6 +3717,7 @@ export async function ask<T, E extends Asked = Model>(
 				...(question.readable !== undefined && { readable: question.readable }),
 				...(question.head !== undefined && { head: question.head }),
 				...(question.ranges !== undefined && { ranges: question.ranges }),
+				...(cli.provider && { provider: cli.provider }),
 				env: cli.env,
 			};
 			reply = await turn(
@@ -4588,6 +4705,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		schema: replySchema,
 		schemaFile,
 		env: cli.env,
+		...(cli.provider && { provider: cli.provider }),
 		readable,
 	};
 

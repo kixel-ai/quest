@@ -2226,7 +2226,13 @@ Claude Code keeps `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and its
 cloud providers' `CLAUDE_CODE_USE_*` switches and settings, so a gateway such
 as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps
 `CODEX_CA_CERTIFICATE` and sends its requests to `OPENAI_BASE_URL`, if set, as
-its `openai_base_url` setting. It uses the CLI's own stored login; the credential the
+its `openai_base_url` setting. Otherwise a custom `model_provider` that Codex's
+`config.toml` (in `CODEX_HOME`, else `~/.codex`) selects, from its active
+profile if any, is carried into every turn whole, with the variables its
+`env_key` and `env_http_headers` name, though the rest of that config stays
+ignored; Codex runs its auth command itself, and its login check is skipped
+unless the provider sets `requires_openai_auth`. A provider table quest cannot
+carry is an error. It uses the CLI's own stored login; the credential the
 CLI reads from the environment (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
 `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code, `CODEX_API_KEY` or
 `CODEX_ACCESS_TOKEN` for Codex) passes only when the CLI has no stored login or
@@ -2444,7 +2450,7 @@ otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
-and Codex, sent to `OPENAI_BASE_URL`, gives up on the gateway's 429 after its
+and Codex, sent to `OPENAI_BASE_URL` or a custom provider, gives up on the gateway's 429 after its
 own retries, which also counts as the limit there.
 `/quest-review` runs the rounds and marks the PR ready.
 

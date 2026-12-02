@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, expect } from "bun:test";
+import { dirname, join } from "node:path";
+import { afterEach, expect, test } from "bun:test";
 
-import { review, sessionFile } from "../packages/cli/src/review";
+import { codexProvider, review, sessionFile } from "../packages/cli/src/review";
+import { tempDir } from "./fixture";
 import { CLAUDE_LOGGED_OUT, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -26,6 +27,104 @@ fakes.each([
 		expect(call.argv[0]).toBe("exec");
 		expect(call.env[name]).toBe(value);
 	}
+});
+
+/** A Codex config whose default is a gateway that runs its own auth command, beside settings the review ignores. */
+const GATEWAY_CONFIG = `model = "gpt-user"
+model_provider = "gateway"
+approval_policy = "on-request"
+
+[model_providers.gateway]
+name = "Gateway"
+base_url = "http://127.0.0.1:8317/v1"
+wire_api = "responses"
+env_http_headers = { "X-Gateway-Org" = "CODEX_GATEWAY_ORG" }
+
+[model_providers.gateway.auth]
+command = "cat"
+args = ["/run/gateway/client-key"]
+`;
+
+const GATEWAY_FLAGS = [
+	"-c",
+	'model_provider="gateway"',
+	"-c",
+	'model_providers.gateway={name="Gateway",base_url="http://127.0.0.1:8317/v1",wire_api="responses",' +
+		'env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"]}}',
+];
+
+fakes("Codex carries the custom provider its own config selects, skipping the stored login it never sends", async () => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	// The stored login would fail its check, and the provider's header variable passes though Codex's are stripped.
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_GATEWAY_ORG", "org");
+	stubEnv("CODEX_API_KEY", "stray-key");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	expect(calls.map((call) => call.argv[0])).not.toContain("login");
+	const turns = calls.filter((call) => call.argv[0] === "exec");
+	expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
+	for (const call of turns) {
+		const flags = call.argv.join("\n");
+		expect(flags).toContain(GATEWAY_FLAGS.join("\n"));
+		// The rest of the user's config stays ignored.
+		expect(flags).not.toContain("gpt-user");
+		expect(flags).not.toContain("on-request");
+		expect(call.env.CODEX_GATEWAY_ORG).toBe("org");
+		expect(call.env.CODEX_API_KEY).toBeUndefined();
+	}
+
+	// OPENAI_BASE_URL still wins over the configured provider.
+	const t = setup();
+	await classified(t);
+	write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	const routed = await quest("--root", t.repo, "review", "--harness", "codex");
+	expect(routed.code, routed.stderr).toBe(0);
+	const routedTurns = t.calls().filter((call) => call.argv[0] === "exec");
+	expect(routedTurns.length).toBeGreaterThan(0);
+	for (const call of routedTurns) {
+		expect(call.argv.join(" ")).toContain('-c openai_base_url="http://127.0.0.1:4000/v1"');
+		expect(call.argv.join(" ")).not.toContain("model_provider");
+	}
+});
+
+/** The provider `config` selects, read from a fresh CODEX_HOME. */
+function providerOf(config: string) {
+	const home = tempDir();
+	write(home, "config.toml", config);
+	return codexProvider({ CODEX_HOME: home });
+}
+
+test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
+	expect(codexProvider({ CODEX_HOME: tempDir() })).toBeUndefined();
+	expect(providerOf('model = "gpt-user"\n')).toBeUndefined();
+	expect(providerOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"'))).toBeUndefined();
+	expect(providerOf('model_provider = "ollama"\n')).toBeUndefined();
+});
+
+test("a Codex profile's provider wins, and one that sends the stored login keeps its check", () => {
+	const provider = providerOf(
+		`profile = "work"\nmodel_provider = "openai"\n[profiles.work]\nmodel_provider = "azure"\n` +
+			`[model_providers.azure]\nname = "Azure"\nbase_url = "https://example.invalid/openai"\n` +
+			`env_key = "AZURE_OPENAI_API_KEY"\nquery_params = { api-version = "2025-04-01-preview" }\nrequires_openai_auth = true\n`,
+	);
+	expect(provider?.flags.slice(0, 2)).toEqual(["-c", 'model_provider="azure"']);
+	expect(provider?.credentials).toEqual(["AZURE_OPENAI_API_KEY"]);
+	expect(provider?.login).toBe(true);
+});
+
+test.each([
+	["a date", 'model_provider = "x"\n[model_providers.x]\nname = "X"\nsince = 2026-01-01\n', "a date"],
+	["a dotted id", 'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n', "not only letters"],
+	["a non-table", 'model_provider = "x"\nmodel_providers = { x = "X" }\n', "is not a table"],
+	["invalid TOML", 'model_provider = "x\n', "cannot carry"],
+])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {
+	expect(() => providerOf(config)).toThrow(message);
 });
 
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
