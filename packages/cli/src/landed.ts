@@ -10,7 +10,7 @@ import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Finding, MANIFEST_FILE, branchQuest, check, isQuest, parse } from "@kixel-ai/quest-core/core";
+import { AUDITS, type Finding, MANIFEST_FILE, branchQuest, check, isQuest, parse } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 import { type RootFile, manifestProblems } from "./run";
 import { committedSources, hasQuests } from "./tree";
@@ -19,7 +19,7 @@ import { committedSources, hasQuests } from "./tree";
  * Findings when `branch` (default: the current branch) is a quest's branch and
  * `head` (default: the working tree, untracked files included) neither deletes
  * nor modifies that quest relative to its merge base with `base`, or adds any
- * quest document, except where it rolls its quest over to another milestone.
+ * quest document beyond moving existing ones.
  * Not a quest branch is no finding, and no such quest at the merge base skips
  * only the first check. With `head`, `root` is the repository's top level, as
  * in a bare repository.
@@ -34,7 +34,7 @@ export function landed(root: string, base: string, options: { branch?: string; h
 	const relative = options.head === undefined ? "./" : "";
 	const heads = options.head === undefined ? [] : [options.head];
 	const path = questAt(root, commit, name, relative);
-	const findings = added(root, commit, heads, relative, path).map((file): Finding => ({
+	const findings = added(root, base, commit, heads, relative).map((file): Finding => ({
 		path: file,
 		line: null,
 		message:
@@ -58,11 +58,13 @@ export function landed(root: string, base: string, options: { branch?: string; h
 }
 
 /**
- * The quest documents `heads` (none: the working tree) adds since `commit`, less a rollover of the
- * claimed quest `path`: deleting `quest/<milestone>/<rest>.md` may add `quest/<other>/<rest>.md`,
- * and that milestone's README when it is new too, as `quest mv` or the audit's rm-and-recreate does.
+ * The quest documents `heads` (none: the working tree) adds since `commit` that `base` lacks, less
+ * what moves an existing quest rather than adding one: each add pairs with a deleted quest of the
+ * same name (a README by its directory's name), whatever its content, as `quest mv` or a recurring
+ * quest's rm-and-recreate in the next milestone does; a shipped audit's stub, as `quest init` plants
+ * one; and a README in a directory new since `commit` holding one of those.
  */
-function added(root: string, commit: string, heads: string[], relative: string, path: string | null): string[] {
+function added(root: string, base: string, commit: string, heads: string[], relative: string): string[] {
 	const list = (filter: string) => {
 		// `--relative` names paths from the root, as the pathspec is, rather than the top level.
 		const scope = heads.length ? [] : ["--relative"];
@@ -75,23 +77,40 @@ function added(root: string, commit: string, heads: string[], relative: string, 
 			"-z",
 			...scope,
 		];
-		return lines(root, [...args, commit, ...heads, "--", `${relative}quest/`]);
+		return lines(root, [...args, commit, ...heads, "--", `${relative}quest/`]).filter(
+			(file) => file.startsWith("quest/") && isQuest(file),
+		);
 	};
+	const at = (ref: string, path: string) => git(root, ["cat-file", "-e", `${ref}:${relative}${path}`]).status === 0;
 	const adds = list("A");
 	if (!heads.length)
-		adds.push(...lines(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", `${relative}quest/`]));
-	const quests = adds.filter((file) => file.startsWith("quest/") && isQuest(file));
-	if (path === null || !quests.length || !list("D").includes(path)) return quests;
-	const [, milestone, rest] = /^quest\/([^/]+)\/(.+)$/.exec(path) ?? [];
-	if (rest === undefined) return quests;
-	const moved = quests.filter((file) => {
-		const [, other, tail] = /^quest\/([^/]+)\/(.+)$/.exec(file) ?? [];
-		return other !== milestone && tail === rest;
-	});
-	const allowed = new Set(moved);
-	for (const file of moved) {
-		const readme = `quest/${file.split("/")[1]}/README.md`;
-		if (git(root, ["cat-file", "-e", `${commit}:${relative}${readme}`]).status !== 0) allowed.add(readme);
+		adds.push(
+			...lines(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", `${relative}quest/`]).filter(
+				(file) => file.startsWith("quest/") && isQuest(file),
+			),
+		);
+	// The base already has a quest a head carries without merging it, such as a squash-landed plan it was stacked on.
+	const quests = adds.filter((file) => !at(base, file));
+	if (!quests.length) return [];
+	const name = (file: string) => {
+		const parts = file.split("/");
+		return parts.at(-1) === "README.md" ? parts.slice(-2).join("/") : parts.at(-1)!;
+	};
+	const deleted = new Map<string, number>();
+	for (const file of list("D")) deleted.set(name(file), (deleted.get(name(file)) ?? 0) + 1);
+	const allowed = new Set<string>();
+	for (const file of quests) {
+		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+		const left = deleted.get(name(file)) ?? 0;
+		if (left > 0) deleted.set(name(file), left - 1);
+		if (left > 0 || AUDITS.some((known) => known.name === audit)) allowed.add(file);
+	}
+	const anchors = [...allowed];
+	for (const file of quests) {
+		if (allowed.has(file) || !file.endsWith("/README.md")) continue;
+		const dir = file.slice(0, -"README.md".length);
+		if (!at(commit, dir.slice(0, -1)) && anchors.some((anchor) => anchor !== file && anchor.startsWith(dir)))
+			allowed.add(file);
 	}
 	return quests.filter((file) => !allowed.has(file));
 }

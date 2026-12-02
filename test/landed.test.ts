@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { landingCheck } from "../packages/cli/src/landed";
-import { Tree, initRepository, tempDir } from "./fixture";
+import { TWO, Tree, initRepository, tempDir } from "./fixture";
 
 const FINDING = "neither deletes nor edits its quest since main";
 
@@ -138,17 +138,50 @@ describe("new quests on a quest branch", () => {
 		expect(adds(tree)).toEqual([]);
 	});
 
-	test("allows rolling the claimed quest over to another milestone, with its new README", () => {
+	test("allows rolling the claimed quest over to another milestone, with the READMEs it needs", () => {
 		const tree = repo("quest/m0/epic/one");
 		// As the audit does: rm and recreate with a rewritten body, unlike the original.
 		tree.remove("quest/m0/epic/one.md");
 		tree.write("quest/m1/epic/one.md", "# [S] One again\n\n## Goal\n\nNext round.\n");
 		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/epic/README.md", "# Epic\n\n## Goal\n\nNot the rollover's.\n");
+		tree.write("quest/m1/epic/README.md", "# Epic\n\n## Goal\n\nLater.\n");
 		tree.write("quest/m1/extra.md", NEW);
-		expect(adds(tree).sort()).toEqual(["quest/m1/epic/README.md", "quest/m1/extra.md"]);
+		expect(adds(tree)).toEqual(["quest/m1/extra.md"]);
 		commit(tree, "roll over");
-		expect(adds(tree).sort()).toEqual(["quest/m1/epic/README.md", "quest/m1/extra.md"]);
+		expect(adds(tree)).toEqual(["quest/m1/extra.md"]);
+		// One deletion moves one quest, not several copies.
+		tree.remove("quest/m1/extra.md").write("quest/m2/epic/one.md", NEW);
+		expect(adds(tree)).toEqual(["quest/m2/epic/one.md"]);
+	});
+
+	test("allows moving another quest, as a tree audit does", () => {
+		const tree = repo("quest/m0/epic/one");
+		tree.append("quest/m0/epic/one.md", "\nMore.\n");
+		tree.remove("quest/m0/epic/two.md").write("quest/m0/two.md", TWO);
+		expect(adds(tree)).toEqual([]);
+	});
+
+	test("allows a shipped audit's stub, as quest init plants one, but no unknown audit", () => {
+		const tree = repo("quest/m0/epic/one");
+		tree.append("quest/m0/epic/one.md", "\nMore.\n");
+		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
+		tree.write("quest/m1/audit-deps.md", NEW).write("quest/m1/audit-nope.md", NEW);
+		expect(adds(tree)).toEqual(["quest/m1/audit-nope.md"]);
+	});
+
+	test("skips a quest the base already has, as from a squash-landed plan the branch was stacked on", () => {
+		const tree = Tree.committed();
+		git(tree, "switch", "--quiet", "-c", "quest-plan/three");
+		tree.write("quest/m0/epic/three.md", NEW);
+		commit(tree, "plan three");
+		git(tree, "switch", "--quiet", "-c", "quest/m0/epic/one");
+		tree.append("quest/m0/epic/one.md", "\nMore.\n");
+		commit(tree, "work");
+		git(tree, "switch", "--quiet", "main");
+		git(tree, "merge", "--quiet", "--squash", "quest-plan/three");
+		commit(tree, "squash-land the plan");
+		git(tree, "switch", "--quiet", "quest/m0/epic/one");
+		expect(adds(tree)).toEqual([]);
 	});
 
 	test("refuses a milestone README unrelated to the rollover, and a rollover that keeps the original", () => {

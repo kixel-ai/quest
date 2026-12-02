@@ -393,10 +393,12 @@ with `<ref>`. When the branch is a quest's path without `.md` (an epic's is
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
 delete or edit it. A branch under `quest/` also may not add a quest document
 (committed, staged, or untracked): file new work as a GitHub issue, and plan
-quests on `quest-plan/*` or `quest-import/*`. The one exception is rolling the
-claimed quest over to another milestone: deleting `quest/<milestone>/<rest>.md`
-may add `quest/<other>/<rest>.md`, plus `quest/<other>/README.md` when that
-milestone is new. Any other branch passes. The branch defaults to the current one;
+quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
+each added quest pairs with a deleted one of the same file name (a README by
+its directory's name), whatever its content, as `quest mv` or rolling a
+recurring quest over to the next milestone does. A shipped audit's stub, as
+`quest init` plants it, a README in a new directory holding either, and a quest
+the base already has pass too. Any other branch passes. The branch defaults to the current one;
 `--branch <name>` names the PR's head branch instead:
 
 ```sh
