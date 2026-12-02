@@ -1584,10 +1584,10 @@ export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | 
 		if (key !== undefined) throw unsupported(`${at}.auth.${key} is no field quest carries`);
 		// In config.toml a relative auth path resolves against the config's directory, but in a `-c` override against
 		// Codex's working directory, the checkout, so the directory is pinned to where the user's own sessions run it,
-		// expanding a leading `~/` from HOME as Codex does.
+		// expanding a leading `~` from HOME as Codex does.
 		// The command runs outside the sandbox, so nothing it runs or reads may come from the change under review.
 		const config = dirname(file);
-		const cwd = typeof auth.cwd === "string" ? resolve(config, auth.cwd.replace(/^~(?=\/)/, home)) : config;
+		const cwd = typeof auth.cwd === "string" ? resolve(config, auth.cwd.replace(/^~(?=\/|$)/, home)) : config;
 		carried.auth = { ...auth, cwd };
 		const { command } = auth;
 		let program: string | undefined;

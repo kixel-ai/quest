@@ -151,12 +151,17 @@ test("a carried auth command runs where the user's own Codex runs it, the config
 	expect(codexProvider({ CODEX_HOME: home }, CHECKOUT)?.flags[3]).toBe(
 		`model_providers.x={name="X",auth={command="./token.sh",args=["key"],cwd="${home}/keys"}}`,
 	);
-	// Codex expands a leading `~/` from HOME, not the config's directory.
+	// Codex expands a leading `~` from HOME, not the config's directory.
 	const user = tempDir();
-	write(home, "config.toml", table('auth = { command = "cat", cwd = "~/keys" }'));
-	expect(codexProvider({ CODEX_HOME: home, HOME: user, PATH: process.env.PATH }, CHECKOUT)?.flags[3]).toBe(
-		`model_providers.x={name="X",auth={command="cat",cwd="${user}/keys"}}`,
-	);
+	for (const [cwd, expanded] of [
+		["~/keys", `${user}/keys`],
+		["~", user],
+	]) {
+		write(home, "config.toml", table(`auth = { command = "cat", cwd = "${cwd}" }`));
+		expect(codexProvider({ CODEX_HOME: home, HOME: user, PATH: process.env.PATH }, CHECKOUT)?.flags[3]).toBe(
+			`model_providers.x={name="X",auth={command="cat",cwd="${expanded}"}}`,
+		);
+	}
 });
 
 const table = (body: string) => `model_provider = "x"\n[model_providers.x]\nname = "X"\n${body}\n`;
