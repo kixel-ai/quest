@@ -14,6 +14,8 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md):
 - ✅ Merge queue (`quest land` daemon on the CI host) emits queue/merge events to `POST /ingest/queue`.
 - ✅ Keep session transcripts local on hosts (no `/transcripts` upload endpoint).
 
+Builds on what the schema quest landed in `packages/server`: plain `Bun.serve` routes (`src/main.ts`) migrating ClickHouse on start and serving `/api/query`, the tables and `v_*` views in `migrations/` (add new numbered migrations rather than editing applied ones), and `src/clickhouse.ts`'s `insert`. Map each parsed record onto its table's columns (per-table comments, or `quest query --schema`): a session's routing onto `size`/`model`/`effort`/`arm`/`cohort` and the whole record into `raw`, a review run's `run` as its first round's `harness:session:round` (empty for no rounds), and a breakage's `fix_repository` (the fix's own repository, which may differ from the culprit's `repository`), with `0`/`''` standing for an absent culprit, fix, or incident. Add Hono only if routing outgrows the `routes()` switch.
+
 Server endpoints (`packages/server`, reusing parsers in `packages/core`; all `/webhooks/github`, `/ingest/*`, and `/api/query` paths run under a Cloudflare Access Bypass policy and enforce their own HMAC-SHA256, OIDC, or constant-time static bearer auth):
 - `POST /ingest/records` (sessions, routing, breakages, friction)
 - `POST /ingest/reviews` (review runs, rounds, findings, outcomes)
@@ -35,7 +37,3 @@ CLI updates (`packages/cli`, strictly additive until cutover so daily releases n
 - Update `land*.ts` (`quest land` daemon) to emit queue/merge events to `/ingest/queue` best-effort when `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` are configured (never blocking merges if the visibility server is down).
 
 Tests: integration tests against ClickHouse verify every ingest endpoint, idempotency on retried posts, constant-time bearer + OIDC verification, payload-only PR webhook parsing (0 outbound GitHub calls), single-operation `main`-only `quest/` tree fetch, startup/hourly failed-delivery redelivery, `decisions` opt-in gating in `config.json`, additive CLI routing (leaving legacy `login.json` posting intact when `QUEST_INGEST_URL` is unset), and `quest land` event emission.
-
-## Required
-
-- [ClickHouse schema and views](/quest/m0/visibility/schema.md) - target tables and views written by ingest

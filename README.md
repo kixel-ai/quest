@@ -3069,6 +3069,30 @@ culprit with a line for each. `--found` is one of `check`, `reviewer`, `queue`,
 an ISO 8601 date and time with a `Z` or offset, by default now. Reverts and red default-branch runs are not reported here: the
 store reads them from GitHub itself.
 
+### Querying telemetry
+
+`quest query "<SQL>"` runs one read-only SQL statement on the visibility
+server's ClickHouse, at the origin `QUEST_INGEST_URL` names (required; it has
+no default), with the read-only token in `QUEST_QUERY_TOKEN`, and prints the result
+as TSV with a header row, JSON lines (`--format json`), or a Markdown table
+(`--format markdown`). Pass `-` to read the SQL from stdin. `quest query
+--schema` prints every table and view with its columns and descriptions, views
+first.
+
+```sh
+$ quest query "SELECT number, title, total_cost FROM v_pr_cost WHERE repository = 'kixel-ai/quest' ORDER BY total_cost DESC LIMIT 5"
+$ quest query --schema --format markdown
+```
+
+The curated views join and deduplicate the raw tables: `v_quests` (each
+repository's latest quest tree), `v_milestones` and `v_burndown`, `v_open_prs`,
+`v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
+`v_model_cells` (cost, review rounds, first-round findings, and 7-day
+escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
+`v_host_health`, `v_sessions`, and `v_session_pulls`. A query may read the raw
+tables too, which read deduplicated as well. Queries run as a read-only
+ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
+
 ### Typed messages
 
 `quest messages` prints the messages a person typed to agents on this host
