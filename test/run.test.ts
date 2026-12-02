@@ -1010,7 +1010,7 @@ test.if(posix)(
 			"flake.nix": "{}",
 			"quest.toml": [
 				`[tasks.broken]\ntier = "pr"\nrun = '''echo ran; mkdir -p out; echo '${xml}' > out/broken.xml'''\njunit = "out/broken.xml"\ncache = true\n`,
-				task("consumer", "echo consumed", 'after = ["broken"]'),
+				task("consumer", "echo consumed", 'after = ["broken"]\nos = ["linux", "macos"]'),
 				task("retried", `mkdir -p out; echo '${retry}' > out/retried.xml`, 'junit = "out/retried.xml"'),
 				task(
 					"nonzero",
