@@ -25,7 +25,7 @@ MOCK
 chmod +x "$work/bin/"*
 
 # A release whose binary for each target prints that target.
-targets=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin)
+targets=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin)
 for target in "${targets[@]}"; do
     mkdir -p "$work/build/$target"
     printf '#!/bin/sh\necho "quest 0.1.0 %s"\n' "$target" >"$work/build/$target/quest"
@@ -60,7 +60,6 @@ grep -qF "Add $QUEST_INSTALL_DIR to PATH" "$work/output"
 INSTALL_TEST_ARCH=aarch64 expect aarch64-unknown-linux-gnu
 INSTALL_TEST_ARCH=arm64 expect aarch64-unknown-linux-gnu
 INSTALL_TEST_OS=Darwin INSTALL_TEST_ARCH=arm64 expect aarch64-apple-darwin
-INSTALL_TEST_OS=Darwin expect x86_64-apple-darwin
 # A shell under Rosetta still gets the Apple silicon binary.
 INSTALL_TEST_OS=Darwin INSTALL_TEST_ROSETTA=1 expect aarch64-apple-darwin
 PATH="$QUEST_INSTALL_DIR:$PATH" expect x86_64-unknown-linux-gnu
@@ -116,14 +115,20 @@ export INSTALL_TEST_LOG="$work/curl.log"
 # A release's installer downloads from the repository that published it, a fork's included.
 for repository in kixel-ai/quest steelhead99x/quest; do
     : >"$INSTALL_TEST_LOG"
-    bash "$script_dir/installer-release.sh" "$repository" v0.1.0 >"$work/quest-installer.sh"
+    bash "$script_dir/installer-release.sh" "$repository" v0.2.0 v0.1.0 >"$work/quest-installer.sh"
+    if INSTALL_TEST_OS=Darwin sh "$work/quest-installer.sh" >"$work/output" 2>&1; then
+        echo 'Expected the installer to refuse Intel Macs' >&2
+        exit 1
+    fi
+    grep -qF "Intel Macs are unsupported in Quest v0.2.0. The last release for Intel Macs was v0.1.0: https://github.com/$repository/releases/tag/v0.1.0" "$work/output"
+    [[ ! -s $INSTALL_TEST_LOG && ! -e $QUEST_INSTALL_DIR ]]
     if sh "$work/quest-installer.sh" >"$work/output" 2>&1; then
         echo 'Expected the failed download to stop the installer' >&2
         exit 1
     fi
-    [[ $(cat "$INSTALL_TEST_LOG") == "https://github.com/$repository/releases/download/v0.1.0/quest-x86_64-unknown-linux-gnu.tar.gz" ]]
+    [[ $(cat "$INSTALL_TEST_LOG") == "https://github.com/$repository/releases/download/v0.2.0/quest-x86_64-unknown-linux-gnu.tar.gz" ]]
 done
-for bad in "kixel-ai/quest;rm v0.1.0" "kixel-ai/quest v0.1.0;x" "kixel-ai v0.1.0"; do
+for bad in "kixel-ai/quest;rm v0.1.0" "kixel-ai/quest v0.1.0;x" "kixel-ai v0.1.0" "kixel-ai/quest v0.2.0 v0.1.0;x"; do
     # shellcheck disable=SC2086
     if bash "$script_dir/installer-release.sh" $bad >/dev/null 2>&1; then
         printf 'Expected installer-release.sh to refuse %s\n' "$bad" >&2

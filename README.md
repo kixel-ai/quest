@@ -85,6 +85,8 @@ bun link
 With Nix, `nix run github:kixel-ai/quest -- --help` builds and runs it instead.
 Native Windows needs no WSL for Quest: see [installation and removal](docs/windows.md).
 Releases from v0.3.0 on ship Windows ZIPs; v0.1.0 is macOS/Linux-only.
+Current macOS releases require Apple Silicon. Earlier [releases](https://github.com/kixel-ai/quest/releases)
+retain their Intel macOS (`x86_64-apple-darwin`) archives.
 
 The [CSV export example](examples/export/quest/README.md) is a small, working
 quest tree. From this checkout:

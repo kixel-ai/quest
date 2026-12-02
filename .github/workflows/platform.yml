@@ -34,7 +34,7 @@ on:
         default: ""
         type: string
       macos-runner:
-        description: An Apple Silicon runner, since the pinned nixpkgs no longer evaluates on Intel macOS.
+        description: An Apple Silicon runner.
         default: macos-15
         type: string
       windows-runner:

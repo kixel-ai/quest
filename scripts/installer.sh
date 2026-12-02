@@ -2,7 +2,7 @@
 # Install the Quest release binary for this machine.
 #
 # The Release workflow publishes this as quest-installer.sh with its repository
-# and tag filled in by scripts/installer-release.sh. The binary goes to
+# and tags filled in by scripts/installer-release.sh. The binary goes to
 # QUEST_INSTALL_DIR (default ~/.local/bin); no shell configuration is edited.
 # QUEST_DOWNLOAD_URL replaces the release's download URL, for a mirror or a
 # local copy.
@@ -10,6 +10,7 @@ set -eu
 
 repository='@REPOSITORY@'
 tag='@TAG@'
+last_intel_tag='@LAST_INTEL_TAG@'
 
 # Everything runs from main, so a truncated download runs nothing.
 main() {
@@ -25,8 +26,6 @@ main() {
     esac
     base=${QUEST_DOWNLOAD_URL:-$default_url}
     [ -n "$base" ] || fail 'this is the unreleased template; run quest-installer.sh from a release'
-    dir=${QUEST_INSTALL_DIR:-${HOME:?}/.local/bin}
-
     os=$(uname -s)
     arch=$(uname -m)
     # A shell under Rosetta reports x86_64 on Apple silicon; install the native build.
@@ -36,11 +35,19 @@ main() {
     case "$os/$arch" in
         Linux/x86_64) target=x86_64-unknown-linux-gnu ;;
         Linux/aarch64 | Linux/arm64) target=aarch64-unknown-linux-gnu ;;
-        Darwin/x86_64) target=x86_64-apple-darwin ;;
+        Darwin/x86_64)
+            message='Intel Macs are unsupported'
+            case $tag in v*) message="$message in Quest $tag" ;; esac
+            case $last_intel_tag in
+                v*) message="$message. The last release for Intel Macs was $last_intel_tag: https://github.com/$repository/releases/tag/$last_intel_tag" ;;
+            esac
+            fail "$message"
+            ;;
         Darwin/arm64) target=aarch64-apple-darwin ;;
         *) fail "no release binary for $os/$arch" ;;
     esac
     archive=quest-$target.tar.gz
+    dir=${QUEST_INSTALL_DIR:-${HOME:?}/.local/bin}
 
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT

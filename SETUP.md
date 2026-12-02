@@ -14,7 +14,8 @@ line in its root instructions.
 Pin the latest [release](https://github.com/kixel-ai/quest/releases) tag.
 A day's merges that change what Quest ships become one release, cut daily, so a
 release tag is at most about a day behind `main`; prefer it to pinning a commit.
-Releases ship binaries for macOS, Linux, and native Windows on arm64 and x64.
+Releases ship binaries for Apple Silicon macOS and for Linux and native Windows
+on arm64 and x64. Intel Macs are unsupported.
 Never pin v0.1.0: it has no Windows archives and no `quest worktree hook`
 command, which `quest init`'s Claude Code hooks call. Every later release has
 both.
@@ -26,8 +27,6 @@ Use the tool manager the repository already has:
 - **nix flake** (`flake.nix`): add the input
   `quest.url = "github:kixel-ai/quest/<tag-or-sha>"`, put
   `quest.packages.${system}.default` in the dev shell, and update `flake.lock`.
-  The flake doesn't build for Intel Macs (`x86_64-darwin`); use mise there, or
-  the shell installer as described below.
 - **Neither:** ask the user before installing anything globally. With consent,
   run the release's shell installer,
   `curl -LsSf https://github.com/kixel-ai/quest/releases/download/<tag>/quest-installer.sh | sh`,
