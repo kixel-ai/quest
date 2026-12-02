@@ -11,8 +11,18 @@ import { SaxesParser } from "saxes";
 /** An artifact the Worker could not read as metrics, so it stored none of its attempt's results. */
 export class Unreadable extends Error {}
 
-/** The files of a zip archive as `actions/upload-artifact` writes one, by path; refuses ZIP64 and encryption. */
-export function unzip(zip: Uint8Array): Map<string, Uint8Array> {
+/** The most bytes one run attempt's report files may inflate to together, as the Worker allowed. */
+export const FILES = 8 << 20;
+
+/** A zip archive's files, listed from its central directory without inflating any. */
+export interface Archive {
+	names: string[];
+	/** The file at `name`, inflated, its declared size taken from `budget` first; refused past it. */
+	read(name: string, budget: { left: number }): Uint8Array;
+}
+
+/** A zip archive as `actions/upload-artifact` writes one, sizes in its central directory; refuses ZIP64 and encryption. */
+export function unzip(zip: Uint8Array): Archive {
 	const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
 	const fail = (why: string): never => {
 		throw new Unreadable(`not a zip archive: ${why}`);
@@ -28,7 +38,7 @@ export function unzip(zip: Uint8Array): Map<string, Uint8Array> {
 	if (end < 0) fail("no end of central directory");
 	const count = u16(end + 10);
 	let at = u32(end + 16);
-	const files = new Map<string, Uint8Array>();
+	const files = new Map<string, { method: number; compressed: number; size: number; local: number }>();
 	const decoder = new TextDecoder("utf-8", { fatal: true });
 	for (let i = 0; i < count; i++) {
 		if (u32(at) !== 0x02014b50) fail("a bad central directory entry");
@@ -46,38 +56,52 @@ export function unzip(zip: Uint8Array): Map<string, Uint8Array> {
 		at += 46 + nameLength + extra + comment;
 		if (name.endsWith("/")) continue;
 		if (files.has(name)) fail(`${name} twice`);
-		if (u32(local) !== 0x04034b50) fail(`${name} has no local header`);
-		const start = local + 30 + u16(local + 26) + u16(local + 28);
-		const data = zip.subarray(start, start + compressed);
-		if (data.length !== compressed) fail(`${name} is truncated`);
-		let out: Uint8Array;
-		try {
-			out = method === 0 ? data : method === 8 ? inflateRawSync(data) : fail(`${name} uses method ${method}`);
-		} catch (error) {
-			if (error instanceof Unreadable) throw error;
-			return fail(`${name} does not inflate`);
-		}
-		if (out.length !== size) fail(`${name} inflates to ${out.length} bytes, not ${size}`);
-		files.set(name, out);
+		files.set(name, { method, compressed, size, local });
 	}
-	return files;
+	return {
+		names: [...files.keys()],
+		read(name, budget) {
+			const file = files.get(name) ?? fail(`no ${name}`);
+			if (file.size > budget.left)
+				throw new Unreadable(`its reports inflate past the ${FILES} bytes an attempt may`);
+			budget.left -= file.size;
+			if (u32(file.local) !== 0x04034b50) fail(`${name} has no local header`);
+			const start = file.local + 30 + u16(file.local + 26) + u16(file.local + 28);
+			const data = zip.subarray(start, start + file.compressed);
+			if (data.length !== file.compressed) fail(`${name} is truncated`);
+			let out: Uint8Array;
+			try {
+				out =
+					file.method === 0
+						? data
+						: file.method === 8
+							? inflateRawSync(data, { maxOutputLength: Math.max(1, file.size) })
+							: fail(`${name} uses method ${file.method}`);
+			} catch (error) {
+				if (error instanceof Unreadable) throw error;
+				return fail(`${name} does not inflate to its declared size`);
+			}
+			if (out.length !== file.size) fail(`${name} inflates to ${out.length} bytes, not ${file.size}`);
+			return out;
+		},
+	};
 }
 
-/** One report directory of an archive: its task and crate, and its files. */
+/** One report directory of an archive: its task and crate, and its files' paths. */
 export interface Report {
 	task: string;
 	crate: string;
-	metrics: Uint8Array | null;
-	junit: Uint8Array | null;
+	metrics: string | null;
+	junit: string | null;
 }
 
 /**
- * The reports in an archive's files, by directory: `<task>/` and `<task>/<crate>/` name theirs, and one at the root
+ * The reports among an archive's paths, by directory: `<task>/` and `<task>/<crate>/` name theirs, and one at the root
  * takes `root` as its task. Refuses a report deeper than two directories.
  */
-export function reports(files: Map<string, Uint8Array>, root: string): Report[] {
+export function reports(names: string[], root: string): Report[] {
 	const found = new Map<string, Report>();
-	for (const [name, bytes] of files) {
+	for (const name of names) {
 		const parts = name.split("/");
 		const file = parts.pop();
 		if (file !== "metrics.json" && file !== "junit.xml") continue;
@@ -85,7 +109,7 @@ export function reports(files: Map<string, Uint8Array>, root: string): Report[] 
 			throw new Unreadable(`${name} is not a report path`);
 		const dir = parts.join("/");
 		const report = found.get(dir) ?? { task: parts[0] ?? root, crate: parts[1] ?? "", metrics: null, junit: null };
-		report[file === "junit.xml" ? "junit" : "metrics"] = bytes;
+		report[file === "junit.xml" ? "junit" : "metrics"] = name;
 		found.set(dir, report);
 	}
 	return [...found.values()];

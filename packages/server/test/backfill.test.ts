@@ -556,7 +556,7 @@ test("an unknown entry fails the whole import, naming its key", async () => {
 	const objects = new Map<string, Entry>([
 		["log/posts/0001795900000001.json", { kind: "mystery", at: T0, context: null, body: "{}" }],
 	]);
-	await expect(backfill(memory(objects), { insert: async () => {} })).rejects.toThrow(
+	await expect(backfill(memory(objects), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
 		"log/posts/0001795900000001.json: the posts log holds an unknown kind mystery",
 	);
 	// A decision with a real legacy outcome is not silently dropped.
@@ -571,16 +571,20 @@ test("an unknown entry fails the whole import, naming its key", async () => {
 			},
 		],
 	]);
-	await expect(backfill(memory(kept), { insert: async () => {} })).rejects.toThrow("a legacy outcome");
+	await expect(backfill(memory(kept), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
+		"a legacy outcome",
+	);
 });
 
 test("archives read as the Worker read them", () => {
 	const files = archive.unzip(zip({ "a/b/junit.xml": junit, "metrics.json": metricsJson(sha(2)) }));
-	expect(archive.reports(files, "root").map(({ task, crate }) => ({ task, crate }))).toEqual([
+	expect(archive.reports(files.names, "root").map(({ task, crate }) => ({ task, crate }))).toEqual([
 		{ task: "a", crate: "b" },
 		{ task: "root", crate: "" },
 	]);
-	expect(() => archive.reports(archive.unzip(zip({ "a/b/c/junit.xml": junit })), "root")).toThrow(archive.Unreadable);
+	expect(() => archive.reports(archive.unzip(zip({ "a/b/c/junit.xml": junit })).names, "root")).toThrow(
+		archive.Unreadable,
+	);
 	expect(() => archive.unzip(new Uint8Array([1, 2, 3]))).toThrow(archive.Unreadable);
 	expect(archive.benchmarks(metricsJson(sha(2)), sha(1)).map((p) => [p.benchmark, p.value])).toEqual([
 		["bench::a", 100],
@@ -604,4 +608,102 @@ test("a PR body's size is its `## Models` entry", () => {
 	expect(modelsSize("## Models\n\n- Size: L\n- Implementer: x")).toBe("L");
 	expect(modelsSize("## Models\n\n- Size: huge\n")).toBeNull();
 	expect(modelsSize("## Summary\n\nSize: L\n\n## Models\n\n- Implementer: x\n")).toBeNull();
+});
+
+test("replay follows the Worker's log order, merges, links, and takes back lost runs on a later import", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (log: string, entry: Entry) =>
+		objects.set(`log/${log}/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	const context = { sender: 1, repositories: { "kixel-ai/quest": QUEST } };
+	const post = (at: number, body: unknown) =>
+		append("posts", { kind: "records", at, context, body: JSON.stringify(body) });
+	const breakage = (fields: Record<string, unknown>) => ({
+		repository: "kixel-ai/quest",
+		culprit,
+		fix: 9,
+		incident: null,
+		found: "check",
+		at: iso(T0),
+		...fields,
+	});
+	// The Worker's clock went back: the later append wins though its time is earlier.
+	post(T0 + 10_000, { records: [record("s9", { routing: null })], breakages: [breakage({})] });
+	post(T0 + 5_000, {
+		records: [record("s9", { routing: null, cost: 2, models: [{ ...record("s9").models[0], cost: 2 }] })],
+		// A fix closing an incident drops its copy naming none.
+		breakages: [breakage({ incident: "inc-1", found: null, at: iso(T0 + 1000) })],
+	});
+	// A later report of the incident keeps when it was first found, and fills in its finder.
+	post(T0 + 20_000, {
+		records: [],
+		breakages: [breakage({ incident: "inc-1", found: "person", at: iso(T0 + 9000) })],
+	});
+	append("posts", { kind: "unsent", at: T0, context: null, body: null });
+	const repo = (kind: string, body: unknown, ctx: unknown = null) =>
+		append(`repository/${RIND}`, { kind, at: T0 + stamp * 1000, context: ctx, body });
+	repo("run", { run: run(30, 1), jobs: [] }, { linked: [], defaultBranch: "main" });
+	// GitHub dropped the closed PR's link on a later read.
+	repo("run", { run: run(31, 1), jobs: [] }, { linked: [4], defaultBranch: "main" });
+	repo("run", { run: run(31, 1), jobs: [] }, { linked: [], defaultBranch: "main" });
+	repo("unsent", null);
+	// More benchmark points than one CI post takes.
+	const many = Object.fromEntries(Array.from({ length: 10_001 }, (_, i) => [`b${i}`, { m: { value: i } }]));
+	repo(
+		"metrics",
+		{
+			artifacts: [
+				{
+					id: 1,
+					name: "kixel-metrics",
+					zip: base64(
+						zip({ "metrics.json": JSON.stringify({ units: { m: "u" }, samples: [{ metrics: many }] }) }),
+					),
+				},
+			],
+			unreadable: null,
+		},
+		{
+			attempt: {
+				id: 30,
+				attempt: 1,
+				workflow: { id: 1, name: "CI" },
+				branch: "main",
+				sha: sha(30),
+				at: T0,
+				own: true,
+			},
+			defaultBranch: "main",
+			tests: 0,
+		},
+	);
+	const run1 = clickhouseSink(db);
+	const first = await backfill(memory(objects), run1);
+	await run1.flush();
+	expect(first.skipped).toEqual({ "posts unsent": 1, "repository unsent": 1 });
+	expect(await select("SELECT cost FROM sessions FINAL")).toEqual([{ cost: 2 }]);
+	expect(await select("SELECT fix, incident, found, at FROM breakages FINAL ORDER BY incident")).toEqual([
+		{ fix: 9, incident: "inc-1", found: "person", at: "2026-11-20 00:00:01.000" },
+	]);
+	expect(await select("SELECT run_id, number FROM ci_runs FINAL ORDER BY run_id")).toEqual([
+		{ run_id: 30, number: null },
+		{ run_id: 31, number: 4 },
+	]);
+	expect(await select("SELECT count() AS n FROM benchmarks FINAL")).toEqual([{ n: 10_001 }]);
+
+	// GitHub loses the run after the first import: the second takes it and its results back.
+	repo("run-gone", { id: 30, attempt: null }, { metrics: true });
+	const run2 = clickhouseSink(db);
+	const second = await backfill(memory(objects), run2);
+	await run2.flush();
+	expect(second.removed).toEqual({ ci_runs: 1, junit_results: 1, benchmarks: 1 });
+	expect(await select("SELECT run_id FROM ci_runs FINAL")).toEqual([{ run_id: 31 }]);
+	expect(await select("SELECT count() AS n FROM benchmarks FINAL")).toEqual([{ n: 0 }]);
+});
+
+test("an attempt whose reports inflate past the Worker's budget keeps no results", () => {
+	const big = "x".repeat(archive.FILES + 1);
+	const files = archive.unzip(zip({ "junit.xml": big }));
+	expect(() => files.read("junit.xml", { left: archive.FILES })).toThrow(archive.Unreadable);
 });

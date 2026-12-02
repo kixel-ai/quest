@@ -6,8 +6,9 @@
 // artifacts). Each log begins with `rows` entries copying the D1 rows from before it began.
 //
 // Posts are parsed by the same core parsers and mapped by the same src/rows.ts functions as `/ingest/*`, after
-// upgrading the few fields earlier senders wrote differently. A repository's log is replayed whole, in order, so a run
-// GitHub later lost or a PR reopened since leaves no row. Every row's `ingested_at` is when R2 took its entry, so
+// upgrading the few fields earlier senders wrote differently; breakages merge by the Worker's rules first. A
+// repository's log is replayed whole, in order, so a PR reopened since leaves no row, and a run GitHub later lost is
+// deleted from an earlier import. Every row's `ingested_at` is its entry's version, in log order (see `clock`), so
 // re-running the import replaces each row with itself, and any live post since outranks it.
 //
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
@@ -18,13 +19,17 @@
 //   unless `--dir` reads a local copy of it, as `aws s3 sync s3://<bucket>/log/ <mirror>/log/` writes one
 // - CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: ClickHouse as a user that may insert, its schema migrated
 // `--dry-run` parses and maps everything without ClickHouse. Either way it prints the rows by table and what it skipped,
-// and a real run then prints the totals to check against the Worker's pages before cutover.
+// and a real run then prints the database's totals. Check parity on a throwaway database holding the import alone,
+// since production's totals count live rows too.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import {
 	type CiBenchmark,
+	type BreakageRecord,
+	CI_BENCHMARK_LIMIT,
+	CI_TEST_LIMIT,
 	type CiTest,
 	branchQuest,
 	parseCi,
@@ -39,7 +44,7 @@ import {
 
 import * as archive from "./archive";
 import type { Sender } from "./auth";
-import { type Connection, insert, rows as query } from "./clickhouse";
+import { type Connection, exec, insert, rows as query } from "./clickhouse";
 import { DATABASE } from "./migrate";
 import * as rows from "./rows";
 
@@ -65,6 +70,8 @@ export interface Source {
 /** Where rows go. */
 export interface Sink {
 	insert(table: string, values: Record<string, unknown>[]): Promise<void>;
+	/** Delete the rows of `table` matching `where`, a SQL condition, after every insert before it. */
+	remove(table: string, where: string): Promise<void>;
 }
 
 /** The bucket over R2's S3 API. */
@@ -123,6 +130,10 @@ export function clickhouseSink(db: Connection, batch = 5000): Sink & { flush(): 
 			pending.set(table, list);
 			if (list.length >= batch) await flush(table);
 		},
+		async remove(table, where) {
+			await flush(table);
+			await exec(db, `DELETE FROM ${table} WHERE ${where}`);
+		},
 		async flush() {
 			for (const table of [...pending.keys()]) await flush(table);
 		},
@@ -135,6 +146,8 @@ export interface Report {
 	rows: Record<string, number>;
 	/** Entries passed over, by why. */
 	skipped: Record<string, number>;
+	/** Deletes of rows a later entry took back, such as a run GitHub lost, by table. */
+	removed: Record<string, number>;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -143,7 +156,17 @@ const bump = (counts: Record<string, number>, key: string, by = 1) => {
 	counts[key] = (counts[key] ?? 0) + by;
 };
 
-/** An entry's rows stamped with when R2 took it, so a re-run replaces each with itself. */
+/**
+ * A log's row versions: when R2 took each entry, raised past the entry before it where the Worker's clock went back, so
+ * rows replace each other in the log's order, as the Worker's replay did, a re-run replaces each with itself, and a
+ * live post, sent after the log, outranks them.
+ */
+function clock(): (at: number) => number {
+	let last = 0;
+	return (at) => (last = Math.max(at, last + 1));
+}
+
+/** Rows stamped with their entry's version. */
 const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 	Object.fromEntries(
 		Object.entries(mapped).map(([table, list]) => [table, list.map((row) => ({ ...row, ingested_at: iso(at) }))]),
@@ -179,6 +202,84 @@ interface PostContext {
 	sender?: number;
 	host?: string;
 	repositories?: Record<string, number>;
+	/** The repositories among them whose breakages the sender may replace when another sent them. */
+	maintains?: number[];
+}
+
+/** The sender of the breakages the Worker read from merged fixes' `## Caused by` lines itself. */
+const INDEX_SENDER = 0;
+
+/** One breakage as the Worker kept it: the record, who sent it, and the version that last changed it. */
+interface Kept {
+	b: BreakageRecord;
+	sender: number;
+	version: number;
+}
+
+/**
+ * Breakages merged by the Worker's rules (packages/web/src/records.ts's breakage upsert), since a later report of one
+ * updates rather than replaces it: an incident keeps when it was first found and what earlier reports said that a later
+ * one leaves out, a fix closing an incident drops its copy naming none, the Worker's own `## Caused by` read keeps its
+ * copy over a host's, and only its sender, the Worker, or a maintainer replaces one.
+ */
+class Breakages {
+	#kept = new Map<string, Kept>();
+
+	static key = (b: BreakageRecord) =>
+		JSON.stringify(
+			b.incident === null ? [b.repository, b.culprit?.number ?? null, b.fix] : [b.repository, b.incident],
+		);
+
+	add(b: BreakageRecord, sender: number, maintains: boolean, version: number) {
+		if (b.incident !== null && b.fix !== null) this.#kept.delete(Breakages.key({ ...b, incident: null }));
+		if (b.incident === null)
+			for (const { b: was } of this.#kept.values())
+				if (
+					was.repository === b.repository &&
+					was.incident !== null &&
+					was.culprit?.number === b.culprit?.number &&
+					was.fix === b.fix
+				)
+					return;
+		const key = Breakages.key(b);
+		const had = this.#kept.get(key);
+		if (had === undefined) {
+			this.#kept.set(key, { b, sender, version });
+			return;
+		}
+		if (!(had.sender === sender || had.sender === INDEX_SENDER || maintains)) return;
+		const was = had.b;
+		const keep = had.sender === INDEX_SENDER && sender !== INDEX_SENDER;
+		const named = was.incident !== null;
+		const pick = <T>(next: T | null | undefined, old: T | null | undefined) =>
+			keep ? old : named ? (next ?? old) : next;
+		let culprit = keep ? was.culprit : (b.culprit ?? was.culprit);
+		// The Worker's own read of the same culprit keeps the culprit record a host sent.
+		if (b.culprit === null || (keep && was.culprit?.number !== b.culprit.number)) culprit = was.culprit;
+		else if (sender === INDEX_SENDER && was.culprit?.number === b.culprit.number) culprit = was.culprit;
+		const merged: BreakageRecord = {
+			repository: b.repository,
+			culprit,
+			fix: keep ? was.fix : (b.fix ?? was.fix),
+			incident: b.incident,
+			found: pick(b.found, was.found) ?? null,
+			at: named ? (Date.parse(was.at) <= Date.parse(b.at) ? was.at : b.at) : keep ? was.at : b.at,
+			reviewer: (keep ? was.reviewer : !named || b.found !== null ? b.reviewer : was.reviewer) ?? null,
+			severity: pick(b.severity, was.severity) ?? null,
+			replaces: pick(b.replaces, was.replaces) ?? null,
+		};
+		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender, version });
+	}
+
+	rows(): rows.Rows {
+		const out: Record<string, unknown>[] = [];
+		for (const { b, version } of this.#kept.values())
+			out.push(
+				...stamped(version, rows.records({ records: [], breakages: [b] }, { person: "", host: BACKFILL_HOST }))
+					.breakages!,
+			);
+		return { breakages: out };
+	}
 }
 
 /** A D1 breakage row from before the log, as the record its sender posted. */
@@ -200,8 +301,18 @@ function seededBreakage(row: Record<string, unknown>, names: Names): unknown {
 const COVERED = new Set(["session_models", "session_times", "session_pulls", "session_owners"]);
 
 /** The rows of one posts entry. */
-function postRows(entry: Entry, names: Names, skipped: Record<string, number>): rows.Rows {
+function postRows(
+	entry: Entry,
+	names: Names,
+	skipped: Record<string, number>,
+	breakages: Breakages,
+	version: number,
+): rows.Rows {
 	const context = (entry.context ?? {}) as PostContext;
+	const maintains = (b: BreakageRecord) => {
+		const id = context.repositories?.[b.repository];
+		return id !== undefined && (context.maintains ?? []).includes(id);
+	};
 	const sender: Sender = { person: String(context.sender ?? ""), host: context.host ?? BACKFILL_HOST };
 	const body = () => JSON.parse(entry.body as string) as Record<string, unknown>;
 	switch (entry.kind) {
@@ -211,7 +322,8 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>): 
 				...value,
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
-			return rows.records(upload, sender);
+			for (const b of upload.breakages) breakages.add(b, context.sender ?? INDEX_SENDER, maintains(b), version);
+			return rows.records({ records: upload.records, breakages: [] }, sender);
 		}
 		case "reviews":
 			return rows.reviews(parseReviews(body()), sender);
@@ -223,6 +335,10 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>): 
 		}
 		case "heartbeat":
 			return rows.heartbeat(parseHeartbeat(body()), sender, entry.at);
+		// A key the Worker reserved for a put that failed, which its replay skips.
+		case "unsent":
+			bump(skipped, "posts unsent");
+			return {};
 		case "rows": {
 			const { table } = entry.context as { table: string };
 			const list = entry.body as Record<string, unknown>[];
@@ -234,11 +350,11 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>): 
 				});
 				return rows.records({ records, breakages: [] }, sender);
 			}
-			if (table === "breakages")
-				return rows.records(
-					{ records: [], breakages: list.map((r) => parseBreakage(seededBreakage(r, names))) },
-					sender,
-				);
+			if (table === "breakages") {
+				for (const r of list)
+					breakages.add(parseBreakage(seededBreakage(r, names)), r.sender as number, false, version);
+				return {};
+			}
 			if (COVERED.has(table)) {
 				bump(skipped, `posts seed ${table} (in its session record)`, list.length);
 				return {};
@@ -368,7 +484,6 @@ interface Attempt {
 	status: "success" | "failure" | "cancelled" | "skipped";
 	startedAt: number;
 	endedAt: number;
-	pulls: number[];
 }
 
 /** A run attempt's results from its metrics artifacts, before mapping. */
@@ -385,9 +500,17 @@ interface Replayed {
 	pulls: Map<number, { at: number; row: Record<string, unknown> }>;
 	runs: Map<string, { at: number; attempt: Attempt }>;
 	results: Map<string, { at: number; results: Results }>;
-	/** Runs' PRs from the seeded `run_pulls`, by run ID. */
-	runPulls: Map<number, number[]>;
+	/** Each run's PRs, by run ID, from every read of it and the seeded `run_pulls`: GitHub may drop a closed PR's link. */
+	links: Map<number, Set<number>>;
+	/** Runs or attempts GitHub answered it no longer has, and whether their results go too. */
+	gone: { id: number; attempt: number | null; results: boolean }[];
 }
+
+const link = (state: Replayed, runId: number, pulls: Iterable<number>) => {
+	const set = state.links.get(runId) ?? new Set();
+	for (const n of pulls) set.add(n);
+	state.links.set(runId, set);
+};
 
 const attemptKey = (runId: number, attempt: number) => `${runId}:${attempt}`;
 
@@ -398,25 +521,37 @@ function resultRows(
 	{ branch, commit, at, tests, benchmarks }: Results,
 ): rows.Rows {
 	const [runId, number] = attempt.split(":").map(Number) as [number, number];
-	const parsed = parseCi({
-		tests,
-		benchmarks,
-		run: {
-			repository,
-			runId,
-			attempt: number,
-			workflow: "metrics",
-			event: "push",
-			branch,
-			commit,
-			number: null,
-			status: "success",
-			startedAt: iso(at),
-			endedAt: iso(at),
-		},
-	});
-	const mapped = rows.ci(parsed, BACKFILL_HOST);
-	return { junit_results: mapped.junit_results!, benchmarks: mapped.benchmarks! };
+	const out: rows.Rows = { junit_results: [], benchmarks: [] };
+	// A post's limits bound one request, not an archived attempt, so its results are checked a post's worth at a time.
+	for (
+		let t = 0, b = 0;
+		t === 0 || t < tests.length || b < benchmarks.length;
+		t += CI_TEST_LIMIT, b += CI_BENCHMARK_LIMIT
+	) {
+		const mapped = rows.ci(
+			parseCi({
+				tests: tests.slice(t, t + CI_TEST_LIMIT),
+				benchmarks: benchmarks.slice(b, b + CI_BENCHMARK_LIMIT),
+				run: {
+					repository,
+					runId,
+					attempt: number,
+					workflow: "metrics",
+					event: "push",
+					branch,
+					commit,
+					number: null,
+					status: "success",
+					startedAt: iso(at),
+					endedAt: iso(at),
+				},
+			}),
+			BACKFILL_HOST,
+		);
+		out.junit_results!.push(...mapped.junit_results!);
+		out.benchmarks!.push(...mapped.benchmarks!);
+	}
+	return out;
 }
 
 /** What a metrics entry says of its attempt. */
@@ -445,12 +580,14 @@ function readResults(
 	const utf8 = new TextDecoder("utf-8", { fatal: true });
 	try {
 		if (attempt.branch === null) throw new archive.Unreadable("its run names no branch");
+		const budget = { left: archive.FILES };
 		for (const artifact of artifacts) {
-			const files = archive.unzip(Buffer.from(artifact.zip, "base64"));
+			const zip = archive.unzip(Buffer.from(artifact.zip, "base64"));
 			const root = artifact.name.replace(/^kixel-metrics-?/, "") || "kixel-metrics";
-			const found = archive.reports(files, root);
+			const found = archive.reports(zip.names, root);
 			if (found.length === 0) throw new archive.Unreadable(`${artifact.name} holds no metrics.json or junit.xml`);
-			const text = (bytes: Uint8Array) => {
+			const text = (name: string) => {
+				const bytes = zip.read(name, budget);
 				try {
 					return utf8.decode(bytes);
 				} catch {
@@ -496,8 +633,7 @@ function seededEnd(row: Record<string, unknown>): number {
 }
 
 /** Apply one repository entry to the replayed state. */
-function replay(state: Replayed, entry: Entry, names: Names, id: number, skipped: Record<string, number>) {
-	const { at } = entry;
+function replay(state: Replayed, entry: Entry, at: number, names: Names, id: number, skipped: Record<string, number>) {
 	if (entry.kind !== "rows") settleSeeds(state, id, skipped);
 	switch (entry.kind) {
 		case "closed-pull": {
@@ -516,6 +652,7 @@ function replay(state: Replayed, entry: Entry, names: Names, id: number, skipped
 			const { run } = entry.body as { run: GitHubRun };
 			const { linked } = entry.context as { linked: number[] };
 			if (run.repository !== undefined) learn(names, id, run.repository.full_name, at);
+			link(state, run.id, linked);
 			const key = attemptKey(run.id, run.run_attempt);
 			const status = run.status === "completed" ? ciStatus(run.conclusion) : null;
 			if (status === null) {
@@ -535,7 +672,6 @@ function replay(state: Replayed, entry: Entry, names: Names, id: number, skipped
 					status,
 					startedAt,
 					endedAt: Math.max(startedAt, Date.parse(run.updated_at)),
-					pulls: linked,
 				},
 			});
 			return;
@@ -548,6 +684,8 @@ function replay(state: Replayed, entry: Entry, names: Names, id: number, skipped
 			for (const key of [...state.runs.keys()]) if (matches(key)) state.runs.delete(key);
 			if (forgetsResults)
 				for (const key of [...state.results.keys()]) if (matches(key)) state.results.delete(key);
+			// An earlier import may hold it, so its rows are deleted once replay ends, unless a later read revives it.
+			state.gone.push({ ...gone, results: forgetsResults });
 			return;
 		}
 		case "metrics": {
@@ -566,9 +704,10 @@ function replay(state: Replayed, entry: Entry, names: Names, id: number, skipped
 			return;
 		}
 		case "rows": {
-			replaySeed(state, entry, names, id, skipped);
+			replaySeed(state, entry, at, names, id, skipped);
 			return;
 		}
+		case "unsent":
 		case "hosted-closed-pull":
 		case "pull-scores":
 		case "quests":
@@ -589,12 +728,18 @@ interface Seeds {
 
 const seedsOf = new WeakMap<Replayed, Seeds>();
 
-function replaySeed(state: Replayed, entry: Entry, names: Names, id: number, skipped: Record<string, number>) {
+function replaySeed(
+	state: Replayed,
+	entry: Entry,
+	at: number,
+	names: Names,
+	id: number,
+	skipped: Record<string, number>,
+) {
 	const { table } = entry.context as { table: string };
 	const list = entry.body as Record<string, unknown>[];
 	const seeds: Seeds = seedsOf.get(state) ?? { series: new Map(), runs: new Map(), points: [] };
 	seedsOf.set(state, seeds);
-	const { at } = entry;
 	switch (table) {
 		case "closed_pulls":
 			for (const r of list) {
@@ -644,17 +789,12 @@ function replaySeed(state: Replayed, entry: Entry, names: Names, id: number, ski
 						status,
 						startedAt: r.started_at as number,
 						endedAt: seededEnd(r),
-						pulls: [],
 					},
 				});
 			}
 			return;
 		case "run_pulls":
-			for (const r of list) {
-				const pulls = state.runPulls.get(r.id as number) ?? [];
-				pulls.push(r.number as number);
-				state.runPulls.set(r.id as number, pulls);
-			}
+			for (const r of list) link(state, r.id as number, [r.number as number]);
 			return;
 		case "metric_series":
 			for (const r of list)
@@ -726,7 +866,7 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 	for (const { at, row } of state.pulls.values())
 		await write(sink, report, stamped(at, { pulls: [{ repository, ...row }] }));
 	for (const { at, attempt: a } of state.runs.values()) {
-		const pulls = a.pulls.length > 0 ? a.pulls : (state.runPulls.get(a.runId) ?? []);
+		const pulls = [...(state.links.get(a.runId) ?? [])].sort((x, y) => x - y);
 		const upload = parseCi({
 			run: {
 				repository,
@@ -736,7 +876,7 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 				event: a.event,
 				branch: a.branch,
 				commit: a.commit,
-				// A run that tested several PRs at once names the first.
+				// A run that tested several PRs at once names the lowest.
 				number: pulls[0] ?? null,
 				status: a.status,
 				startedAt: iso(a.startedAt),
@@ -749,37 +889,62 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 	}
 	for (const [key, { at, results }] of state.results)
 		await write(sink, report, stamped(at, resultRows(repository, key, results)));
+	for (const gone of state.gone) {
+		const kept = (map: Map<string, unknown>) =>
+			[...map.keys()].filter((k) => k.startsWith(`${gone.id}:`)).map((k) => Number(k.split(":")[1]));
+		const where = (left: number[]) =>
+			[
+				`repository = '${repository}' AND run_id = ${gone.id}`,
+				gone.attempt === null ? "" : ` AND attempt = ${gone.attempt}`,
+				left.length === 0 ? "" : ` AND attempt NOT IN (${left.join(", ")})`,
+			].join("");
+		const tables: [string, string][] = [["ci_runs", where(kept(state.runs))]];
+		if (gone.results)
+			for (const table of ["junit_results", "benchmarks"]) tables.push([table, where(kept(state.results))]);
+		for (const [table, condition] of tables) {
+			bump(report.removed, table);
+			await sink.remove(table, condition);
+		}
+	}
 }
 
 /** Import every log under `log/` from `source` into `sink`. */
 export async function backfill(source: Source, sink: Sink): Promise<Report> {
-	const report: Report = { rows: {}, skipped: {} };
+	const report: Report = { rows: {}, skipped: {}, removed: {} };
 	const names: Names = new Map();
+	const breakages = new Breakages();
 	// Seeded breakages name their repository by ID alone, which the entries after them name.
-	const deferred: [string, Entry][] = [];
-	const post = async (key: string, entry: Entry) => {
+	const deferred: [string, Entry, number][] = [];
+	const post = async (key: string, entry: Entry, version: number) => {
 		try {
-			await write(sink, report, stamped(entry.at, postRows(entry, names, report.skipped)));
+			await write(sink, report, stamped(version, postRows(entry, names, report.skipped, breakages, version)));
 		} catch (error) {
 			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 		}
 	};
+	const posts = clock();
 	for await (const key of source.keys("log/posts/")) {
 		const entry = await entryAt(source, key);
+		const version = posts(entry.at);
 		for (const [name, id] of Object.entries((entry.context as PostContext | null)?.repositories ?? {}))
 			learn(names, id, name, entry.at);
 		if (entry.kind === "rows" && (entry.context as { table: string }).table === "breakages")
-			deferred.push([key, entry]);
-		else await post(key, entry);
+			deferred.push([key, entry, version]);
+		else if (deferred.length > 0 && entry.kind !== "rows") {
+			// The seeds end before the first post, whose breakages merge into theirs.
+			for (const [k, e, v] of deferred.splice(0)) await post(k, e, v);
+			await post(key, entry, version);
+		} else await post(key, entry, version);
 	}
-	for (const [key, entry] of deferred) await post(key, entry);
+	for (const [key, entry, version] of deferred) await post(key, entry, version);
+	await write(sink, report, breakages.rows());
 	// Each repository's keys are contiguous, as they share its prefix.
-	let current = null as { id: number; state: Replayed } | null;
+	let current = null as { id: number; state: Replayed; clock: (at: number) => number } | null;
 	const finish = async () => {
 		if (current === null) return;
 		const { id, state } = current;
 		settleSeeds(state, id, report.skipped);
-		if (state.pulls.size + state.runs.size + state.results.size > 0)
+		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
 			await writeRepository(sink, report, state, named(names, id));
 	};
 	for await (const key of source.keys("log/repository/")) {
@@ -792,10 +957,15 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 		}
 		if (current?.id !== id) {
 			await finish();
-			current = { id, state: { pulls: new Map(), runs: new Map(), results: new Map(), runPulls: new Map() } };
+			current = {
+				id,
+				state: { pulls: new Map(), runs: new Map(), results: new Map(), links: new Map(), gone: [] },
+				clock: clock(),
+			};
 		}
 		try {
-			replay(current.state, await entryAt(source, key), names, id, report.skipped);
+			const entry = await entryAt(source, key);
+			replay(current.state, entry, current.clock(entry.at), names, id, report.skipped);
 		} catch (error) {
 			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 		}
@@ -864,7 +1034,7 @@ if (import.meta.main) {
 		database: DATABASE,
 	};
 	const sink = dry ? null : clickhouseSink(db);
-	const report = await backfill(source, sink ?? { insert: async () => {} });
+	const report = await backfill(source, sink ?? { insert: async () => {}, remove: async () => {} });
 	await sink?.flush();
 	console.log(JSON.stringify(report, null, "\t"));
 	if (sink !== null) console.log(JSON.stringify(await totals(db), null, "\t"));
