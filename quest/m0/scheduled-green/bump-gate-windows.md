@@ -2,7 +2,7 @@
 
 ## Goal
 
-The Windows nightly's suite no longer runs `bumpPass with a gate` in `test/land-bump.test.ts`, whose background gate cannot run on Windows, so its two failures leave the Windows nightly. Linux CI and local runs on Linux and macOS still run every test in that block (macOS CI runs only `test/gate.test.ts`). A failure the arm64 leg shows once it reaches the suite, outside this block, gets its own quest in this epic.
+The Windows nightly's suite no longer runs `bumpPass with a gate` in `test/land-bump.test.ts`, whose background gate cannot run on Windows, so its two failures leave the Windows nightly. Linux CI and local runs on Linux and macOS still run every test in that block (macOS CI runs only `test/gate.test.ts`). The one failure outside this block, `test/hooks.test.ts:327`, is in scope too (the Plan's `hooks.test.ts` line).
 
 ## Plan
 
@@ -20,5 +20,6 @@ Caused by [#1059](https://github.com/kixel-ai/quest/pull/1059), which added the 
 Cause: the gate runs through `launch` in `packages/cli/src/land-fixer.ts`, a detached `sh` wrapper that writes the exit status to `job.json.exit` and takes launcher errors on fd 3. Both failing tests depend on a non-zero exit or that fd-3 channel, while the block's passing tests exit 0. The other suites built on `launch` already skip Windows because it needs Unix process groups and identities (`test/land-fixer.test.ts:66`, `test/land-watch.test.ts:1316`). `quest land watch --bump`, the only caller, refuses to start without `nix` on PATH (`packages/cli/src/land-bump.ts`), and Nix does not run on Windows, so no user can reach this path there.
 
 - Wrap `describe("bumpPass with a gate", ...)` in `describe.skipIf(process.platform === "win32")`, with a comment like its siblings': the bump watcher, like the land fixer, needs Unix process groups and Nix. Skipping it does not hide a flake: it keeps tests off a platform that cannot run the code they cover (rejected: porting `launch` to Windows, a platform nothing runs the watcher on).
-- Confirm on one dispatched `windows.yml` run that these are the only failures before skipping them. If an assertion fails for a reason that also applies to Unix, such as a lost exit status, fix that in `launch` instead.
+- Confirm on one dispatched `windows.yml` run that these and `hooks.test.ts:327` are the only failures before skipping them. If an assertion fails for a reason that also applies to Unix, such as a lost exit status, fix that in `launch` instead.
+- Also fix `test/hooks.test.ts:327`, `a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays`, which `arm64 / windows` showed once it reached the suite (run https://github.com/kixel-ai/quest/actions/runs/46770549833; its `x64 / windows` fails it too): the expected `{ branch: null, origin: "acme/proj", repositories: ["acme/proj"] }` came back `null`. Reproduce it on Windows and fix the root cause, skipping it only if it needs Unix.
 - Verify with a dispatched `windows.yml` run on the branch, after [kixel-ai/quest#1170](https://github.com/kixel-ai/quest/pull/1170) lands so arm64 runs the suite too, and with `just test` locally.
