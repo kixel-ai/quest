@@ -62,7 +62,7 @@ alias ci := gate
 # Check code, repository tooling, the quest tree, and affected Worker suites.
 [positional-arguments]
 check *args:
-    @just _run '^(format|tsc|quest-check|actionlint|shellcheck|web-|test-web-)' "$@"
+    @just _run '^(format|tsc|quest-check|actionlint|shellcheck|web-|cache-|test-web-|test-cache)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]

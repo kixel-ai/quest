@@ -1,3 +1,4 @@
+import { json, parseJson } from "../../cache/src/response";
 // The task result cache: the passes `quest run` recorded, so a run on any host skips a task or crate whose inputs a
 // trusted run already passed. Two private Backblaze B2 buckets hold them, one per visibility, and nothing ever reads
 // across: a public repository's passes live only in `tasks-public`, a private one's only in `tasks-private`.
@@ -17,33 +18,15 @@
 //   - A `quest login` token reads any repository its holder can read, and never writes.
 //   - Anyone may read a public repository's passes without a credential.
 
-import {
-	parseTaskLookup,
-	parseTaskUpload,
-	type TaskHit,
-	type TaskLookup,
-	type TaskScope,
-	type TaskUnit,
-	type TaskVisibility,
-} from "@kixel-ai/quest-core/core";
-import type { AwsClient } from "aws4fetch";
+import { parseTaskLookup, parseTaskUpload, type TaskLookup, type TaskVisibility } from "@kixel-ai/quest-core/core";
+import { fetchPasses, storePass } from "../../cache/src/tasks";
+
+export { LOOKUP_LIMIT } from "../../cache/src/tasks";
+
 import { Access, holds } from "./access";
 import { Unknown } from "./auth";
-import { amzDate, client, discard, ENDPOINT, each } from "./b2";
 import * as oidc from "./oidc";
 import * as records from "./records";
-
-/** The bucket each visibility's passes live in. */
-const BUCKET: Record<TaskVisibility, string> = { public: "tasks-public", private: "tasks-private" };
-
-/** The largest lookup body: `TASK_LOOKUP_LIMIT` units of a few hundred bytes each. */
-export const LOOKUP_LIMIT = 256 * 1024;
-
-/** How long a hit's presigned download stays valid, in seconds: the caller fetches it right away. */
-const DOWNLOAD_AGE = 15 * 60;
-
-/** The B2 user metadata a stored pass carries its `seconds` in, so a lookup answers without reading the pass. */
-const SECONDS = "x-amz-meta-seconds";
 
 /** The protected branches whose runs record passes: only reviewed code lands there. */
 const BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/release"]);
@@ -53,30 +36,6 @@ const BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/r
  * revision to test, that no review covered, and `pull_request_target` and `workflow_run` act on a PR's behalf.
  */
 const EVENTS = new Set(["push", "schedule"]);
-
-/** The read-only key of `visibility`'s bucket. A missing secret is a deploy error, which `secrets.required` catches. */
-function reader(env: Env, visibility: TaskVisibility): AwsClient {
-	return visibility === "public"
-		? client(env.TASKS_B2_PUBLIC_READ_KEY_ID, env.TASKS_B2_PUBLIC_READ_KEY)
-		: client(env.TASKS_B2_PRIVATE_READ_KEY_ID, env.TASKS_B2_PRIVATE_READ_KEY);
-}
-
-/** The read+write key of `visibility`'s bucket. */
-function writer(env: Env, visibility: TaskVisibility): AwsClient {
-	return visibility === "public"
-		? client(env.TASKS_B2_PUBLIC_WRITE_KEY_ID, env.TASKS_B2_PUBLIC_WRITE_KEY)
-		: client(env.TASKS_B2_PRIVATE_WRITE_KEY_ID, env.TASKS_B2_PRIVATE_WRITE_KEY);
-}
-
-/** Where one unit's pass lives in its repository's bucket. Every part matches a pattern core checks, so none escapes. */
-const objectUrl = (visibility: TaskVisibility, repository: number, scope: TaskScope, unit: TaskUnit) =>
-	`${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${unit.crate ?? "-"}/${unit.digest}.json`;
-
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
-	new Response(JSON.stringify(body), {
-		status,
-		headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers },
-	});
 
 /** `token`'s SHA-256 in hex, as `sha256sum` prints it. */
 async function hexSha256(token: string): Promise<string> {
@@ -191,50 +150,6 @@ async function admit(env: Env, who: Caller, name: string, write: boolean): Promi
 	return reads === null ? unknown() : found;
 }
 
-/** A request body parsed as JSON by `parse`, else the refusal. */
-function body<T>(text: string, parse: (value: unknown) => T): T | Response {
-	let value: unknown;
-	try {
-		value = JSON.parse(text);
-	} catch {
-		return json({ error: "Not JSON." }, 400);
-	}
-	try {
-		return parse(value);
-	} catch (err) {
-		return json({ error: (err as Error).message }, 400);
-	}
-}
-
-/** B2 could not answer now; the caller retries rather than run everything. */
-class Unavailable extends Error {}
-
-/** A B2 answer other than the ones each call expects: a refused key is a deploy error, else B2 is unavailable. */
-function failed(visibility: TaskVisibility, status: number, what: string): Error {
-	const message = `${BUCKET[visibility]} answered ${status} to ${what}`;
-	return status === 429 || status >= 500 ? new Unavailable(message) : new Error(message);
-}
-
-/** `b2`'s answer to `init` at `url`; a request B2 never answered, such as over a reset connection, is an outage. */
-async function send(visibility: TaskVisibility, b2: AwsClient, url: string, init: RequestInit): Promise<Response> {
-	try {
-		return await b2.fetch(url, init);
-	} catch (err) {
-		throw new Unavailable(`${BUCKET[visibility]} did not answer ${init.method}: ${(err as Error).message}`);
-	}
-}
-
-/** Runs `work`, answering a B2 outage as a 503 to retry. */
-async function storage(work: () => Promise<Response>): Promise<Response> {
-	try {
-		return await work();
-	} catch (err) {
-		if (!(err instanceof Unavailable)) throw err;
-		console.error("task cache storage unavailable", err);
-		return json({ error: "Storage is unavailable; send the same request again shortly." }, 503, { "Retry-After": "5" });
-	}
-}
-
 /** `POST /tasks/lookup`: each unit's hit, in the order asked, or null. */
 export async function lookup(
 	env: Env,
@@ -244,38 +159,11 @@ export async function lookup(
 ): Promise<Response> {
 	const who = await caller(env, authorization, now);
 	if (who instanceof Response) return who;
-	const asked: TaskLookup | Response = body(text, parseTaskLookup);
+	const asked: TaskLookup | Response = parseJson(text, legacyLookup);
 	if (asked instanceof Response) return asked;
 	const found = await admit(env, who, asked.repository, false);
 	if (found instanceof Response) return found;
-	const b2 = reader(env, found.visibility);
-	const datetime = amzDate(now);
-	return storage(async () => {
-		const results = await each(asked.units, async (unit): Promise<TaskHit | null> => {
-			const url = objectUrl(found.visibility, found.id, asked, unit);
-			const res = await send(found.visibility, b2, url, { method: "HEAD" });
-			await discard(res);
-			if (res.status === 404) return null;
-			if (res.status !== 200) throw failed(found.visibility, res.status, `HEAD ${unit.task}/${unit.digest}`);
-			// Only this Worker writes the bucket, always with the metadata, so an object without it is corrupt: a miss,
-			// which the next trusted run's upload replaces.
-			const header = res.headers.get(SECONDS);
-			const seconds = header === null || header === "" ? Number.NaN : Number(header);
-			if (!Number.isFinite(seconds) || seconds < 0) {
-				console.error("task cache object without its seconds", url);
-				return null;
-			}
-			// Pinned to the version this answered for, so the pass a later upload replaces it with never pairs with these
-			// seconds. B2 versions every object.
-			const version = res.headers.get("x-amz-version-id");
-			if (version === null) throw new Error(`${BUCKET[found.visibility]} named no version for ${url}`);
-			const signed = new URL(url);
-			signed.searchParams.set("versionId", version);
-			signed.searchParams.set("X-Amz-Expires", String(DOWNLOAD_AGE));
-			return { seconds, url: (await b2.sign(signed, { method: "GET", aws: { signQuery: true, datetime } })).url };
-		});
-		return json({ results });
-	});
+	return fetchPasses(env, { prefix: String(found.id), visibility: found.visibility }, asked, now);
 }
 
 /** `POST /tasks/upload`: records one pass, replacing any recorded under the same key. */
@@ -287,7 +175,7 @@ export async function upload(
 ): Promise<Response> {
 	const who = await caller(env, authorization, now);
 	if (who instanceof Response) return who;
-	const sent = body(text, parseTaskUpload);
+	const sent = parseJson(text, legacyUpload);
 	if (sent instanceof Response) return sent;
 	const found = await admit(env, who, sent.repository, true);
 	if (found instanceof Response) return found;
@@ -299,21 +187,23 @@ export async function upload(
 			409,
 		);
 	}
-	const { result } = sent;
-	const unit = { task: result.task, crate: result.crate, digest: sent.digest };
-	return storage(async () => {
-		const res = await send(
-			found.visibility,
-			writer(env, found.visibility),
-			objectUrl(found.visibility, found.id, sent, unit),
-			{
-				method: "PUT",
-				headers: { "Content-Type": "application/json", [SECONDS]: String(result.seconds) },
-				body: JSON.stringify(result),
-			},
-		);
-		await discard(res);
-		if (res.status !== 200) throw failed(found.visibility, res.status, `PUT ${unit.task}/${unit.digest}`);
-		return json({ stored: true });
-	});
+	return storePass(env, { prefix: String(found.id), visibility: found.visibility }, sent);
+}
+
+/** The legacy route binds an upload to the repository ID its index knows. */
+function legacyUpload(value: unknown) {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		throw new Error("malformed task cache request: not an object");
+	const { repositoryId, ...upload } = value as Record<string, unknown>;
+	if (typeof repositoryId !== "number" || !Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
+		throw new Error("malformed task cache request: repositoryId");
+	}
+	return { ...parseTaskUpload(upload), repositoryId };
+}
+
+function legacyLookup(value: unknown): TaskLookup {
+	const asked = parseTaskLookup(value);
+	if (asked.visibility !== undefined)
+		throw new Error("malformed task cache request: the lookup has an unknown field visibility");
+	return asked;
 }

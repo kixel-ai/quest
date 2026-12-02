@@ -84,6 +84,8 @@ export interface TaskScope {
 
 /** `POST /tasks/lookup`'s body. */
 export interface TaskLookup extends TaskScope {
+	/** Required by the queue runner and for a static token's private read. OIDC supplies its signed visibility. */
+	visibility?: TaskVisibility;
 	units: TaskUnit[];
 }
 
@@ -102,11 +104,9 @@ export interface TaskLookupAnswer {
 }
 
 /**
- * `POST /tasks/upload`'s body: one pass of a unit, with the repository's GitHub id and visibility as the recording run
- * saw them, so a pass never lands in another repository's or visibility's bucket after a rename or a publish.
+ * `POST /tasks/upload`'s body: one pass of a unit, with the repository's visibility as the recording run saw it.
  */
 export interface TaskUpload extends TaskScope {
-	repositoryId: number;
 	visibility: TaskVisibility;
 	digest: string;
 	result: TaskResult;
@@ -115,9 +115,20 @@ export interface TaskUpload extends TaskScope {
 const wire = parser("task cache request");
 
 function scope(value: Record<string, unknown>): TaskScope {
-	const { oneOf, repository } = wire;
+	const { fail, oneOf, repository } = wire;
+	const name = repository(value.repository, "repository");
+	const [owner = "", repo = ""] = name.split("/");
+	if (
+		owner.length > 39 ||
+		!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(owner) ||
+		repo === "." ||
+		repo === ".." ||
+		repo.length > 100
+	) {
+		fail("repository is not a GitHub owner/repo");
+	}
 	return {
-		repository: repository(value.repository, "repository"),
+		repository: name,
 		os: oneOf(value.os, TASK_OSES, "os"),
 		arch: oneOf(value.arch, TASK_ARCHES, "arch"),
 	};
@@ -133,7 +144,7 @@ const crateOf = (value: unknown, field: string): string | null => (value === nul
 export function parseTaskLookup(value: unknown): TaskLookup {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "os", "arch", "units"], "the lookup");
+	exact(value, ["repository", "os", "arch", "units", "visibility"], "the lookup");
 	if (!Array.isArray(value.units) || value.units.length === 0 || value.units.length > TASK_LOOKUP_LIMIT)
 		fail(`units is not a list of 1 to ${TASK_LOOKUP_LIMIT} units`);
 	const units = (value.units as unknown[]).map((unit): TaskUnit => {
@@ -145,7 +156,13 @@ export function parseTaskLookup(value: unknown): TaskLookup {
 			digest: named(unit.digest, DIGEST, "a unit's digest"),
 		};
 	});
-	return { ...scope(value), units };
+	return {
+		...scope(value),
+		units,
+		...(value.visibility === undefined
+			? {}
+			: { visibility: wire.oneOf(value.visibility, TASK_VISIBILITIES, "visibility") }),
+	};
 }
 
 /** A recorded pass, or an error naming the field it malforms. Its names are checked as keys only on the wire. */
@@ -192,13 +209,12 @@ function parseResources(value: unknown): TaskResources {
 export function parseTaskUpload(value: unknown): TaskUpload {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "repositoryId", "os", "arch", "visibility", "digest", "result"], "the upload");
+	exact(value, ["repository", "os", "arch", "visibility", "digest", "result"], "the upload");
 	const result = parseTaskResult(value.result);
 	named(result.task, TASK, "the result's task");
 	crateOf(result.crate, "the result's crate");
 	return {
 		...scope(value),
-		repositoryId: wire.pull(value.repositoryId, "repositoryId"),
 		visibility: wire.oneOf(value.visibility, TASK_VISIBILITIES, "visibility"),
 		digest: named(value.digest, DIGEST, "digest"),
 		result,

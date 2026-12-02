@@ -1,0 +1,320 @@
+import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { parseTaskLookupAnswer, parseTaskPass } from "@kixel-ai/quest-core/core";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { base64url } from "../src/crypto";
+import worker from "../src/index";
+import { AUDIENCE, ISSUER } from "../src/oidc";
+
+const SITE = "https://kixel.quest";
+const NIX = "https://nix.kixel.quest";
+const B2 = "https://s3.us-east-005.backblazeb2.com";
+const B2_API = "https://api005.backblazeb2.com/b2api/v4";
+const NOW = Date.parse("2030-03-04T12:00:00Z");
+const KID = "oidc-test";
+const OWNER_ID = env.GITHUB_OWNER_IDS["moq-dev"];
+const INSTALLATION = env.GITHUB_INSTALLATION_IDS["moq-dev"];
+
+const scope = { repository: "moq-dev/open", os: "linux", arch: "x86_64" };
+const unit = { task: "check", crate: null, digest: "a".repeat(64) };
+const result = { task: unit.task, crate: unit.crate, seconds: 12, reports: [] };
+const taskKey = `${scope.repository}/linux/x86_64/check/-/${unit.digest}.json`;
+const query = { ...scope, units: [unit] };
+const pass = { ...scope, visibility: "public", digest: unit.digest, result };
+const STORE_PATH = "/nix/store/0c2fk2lmqz4c3gmy3zwy1fzb2gqvczhf-hello-2.12";
+const HASH = STORE_PATH.slice(11, 43);
+const NARINFO = `${HASH}.narinfo`;
+const FILE = "0z8435id4avn01wc5c8dk4bc5z5fb0sm262lwipycy8bqsd3h7lv";
+const NAR = `nar/${FILE}.nar.zst`;
+const NAR_BODY = "nar-bytes";
+const CHECKSUM = "mx44msYLeeZv5FQYUTVYrvzCFpkNscJ4AHYr0mIZBH0=";
+const narinfo = `StorePath: ${STORE_PATH}\nURL: ${NAR}\nCompression: zstd\nFileHash: sha256:${FILE}\nFileSize: ${NAR_BODY.length}\nNarHash: sha256:1${"2".repeat(51)}\nNarSize: 120\nReferences: \n`;
+
+const buckets: Record<string, string> = {
+	"tasks-public": "TASKS_B2_PUBLIC",
+	"tasks-private": "TASKS_B2_PRIVATE",
+	"nix-public-release": "NIX_B2_PUBLIC_RELEASE",
+	"nix-public-ci": "NIX_B2_PUBLIC_CI",
+	"nix-private": "NIX_B2_PRIVATE",
+};
+
+let keys: CryptoKeyPair;
+let outbound: string[];
+let copied: string[];
+let objects: Map<string, { body: string; seconds?: string }>;
+let tagRules: string[];
+let minting: Record<string, unknown>[];
+
+async function token(claims: Record<string, unknown> = {}): Promise<string> {
+	const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
+	const signed = `${encode({ alg: "RS256", kid: KID })}.${encode({
+		iss: ISSUER,
+		aud: AUDIENCE,
+		exp: NOW / 1000 + 300,
+		repository: "MOQ-Dev/Open",
+		repository_id: "321",
+		repository_owner_id: String(OWNER_ID),
+		repository_visibility: "public",
+		ref: "refs/heads/main",
+		ref_protected: "true",
+		event_name: "push",
+		...claims,
+	})}`;
+	const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(signed));
+	return `${signed}.${base64url(new Uint8Array(signature))}`;
+}
+
+async function route(url: string, init?: RequestInit): Promise<Response> {
+	const ctx = createExecutionContext();
+	const request = new Request(url, init) as Request<unknown, IncomingRequestCfProperties>;
+	const response = await worker.fetch(request, env, ctx);
+	await waitOnExecutionContext(ctx);
+	return response;
+}
+
+function post(url: string, body: unknown, credential?: string): Promise<Response> {
+	const text = JSON.stringify(body);
+	const headers = new Headers({ "Content-Type": "application/json", "Content-Length": String(text.length) });
+	if (credential !== undefined) headers.set("Authorization", `Bearer ${credential}`);
+	return route(url, { method: "POST", body: text, headers });
+}
+
+async function storage(request: Request, url: URL): Promise<Response> {
+	const [, bucket = ""] = url.pathname.split("/");
+	const id = buckets[bucket];
+	const authorization = request.headers.get("Authorization") ?? "";
+	const credential = url.searchParams.get("X-Amz-Credential") ?? /Credential=([^,]+)/.exec(authorization)?.[1];
+	if (id === undefined || !credential?.startsWith(`${id}_`)) return new Response(null, { status: 403 });
+	if (request.method === "PUT") {
+		expect(credential).toContain("_WRITE/");
+		const source = request.headers.get("x-amz-copy-source");
+		if (source !== null) {
+			expect(source).toBe(url.pathname);
+			expect(objects.has(source)).toBe(true);
+			copied.push(source);
+			return new Response("<CopyObjectResult><ETag>etag</ETag></CopyObjectResult>");
+		}
+		if (url.pathname.endsWith("/" + NAR)) {
+			expect(url.searchParams.get("X-Amz-SignedHeaders")).toContain("x-amz-checksum-sha256");
+			expect(request.headers.get("x-amz-checksum-sha256")).toBe(CHECKSUM);
+		}
+		objects.set(url.pathname, {
+			body: await request.text(),
+			seconds: request.headers.get("x-amz-meta-seconds") ?? undefined,
+		});
+		return new Response(null);
+	}
+	const found = objects.get(url.pathname);
+	if (found === undefined) return new Response(null, { status: 404 });
+	return new Response(request.method === "HEAD" ? null : found.body, {
+		headers: {
+			"Content-Length": String(found.body.length),
+			ETag: '"etag"',
+			"Last-Modified": new Date(NOW).toUTCString(),
+			"x-amz-checksum-sha256": CHECKSUM,
+			"x-amz-version-id": "version",
+			...(found.seconds === undefined ? {} : { "x-amz-meta-seconds": found.seconds }),
+		},
+	});
+}
+
+beforeAll(async () => {
+	keys = (await crypto.subtle.generateKey(
+		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
+		true,
+		["sign", "verify"],
+	)) as CryptoKeyPair;
+});
+
+beforeEach(() => {
+	outbound = [];
+	copied = [];
+	objects = new Map();
+	tagRules = ["creation", "update"];
+	minting = [];
+	vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+	vi.spyOn(caches, "default", "get").mockReturnValue({
+		match: async () => undefined,
+		put: async () => {},
+	} as unknown as Cache);
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		const request = new Request(input, init);
+		const url = new URL(request.url);
+		outbound.push(`${request.method} ${url.origin}${url.pathname}`);
+		if (request.url === `${ISSUER}/.well-known/jwks`) {
+			return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", keys.publicKey)), kid: KID }] });
+		}
+		if (url.origin === B2) return storage(request, url);
+		if (url.origin === "https://api.github.com") {
+			if (url.pathname === `/app/installations/${INSTALLATION}/access_tokens`) {
+				expect(request.headers.get("Authorization")?.split(".")).toHaveLength(3);
+				expect(await request.json()).toEqual({
+					repository_ids: [321],
+					permissions: { administration: "write" },
+				});
+				return Response.json({ token: "ruleset-token", expires_at: new Date(NOW + 3600_000).toISOString() });
+			}
+			expect(request.headers.get("Authorization")).toBe("Bearer ruleset-token");
+			const rule = { id: 1, target: "tag", enforcement: "active" };
+			if (url.pathname.toLowerCase() === "/repos/moq-dev/open/rulesets") {
+				expect(url.searchParams.get("includes_parents")).toBe("true");
+				return Response.json([rule]);
+			}
+			if (url.pathname.toLowerCase() === "/repos/moq-dev/open/rulesets/1") {
+				return Response.json({
+					...rule,
+					conditions: { ref_name: { include: ["refs/tags/moq-*"] } },
+					bypass_actors: [],
+					rules: tagRules.map((type) => ({ type })),
+				});
+			}
+		}
+		if (request.url === "https://api.backblazeb2.com/b2api/v4/b2_authorize_account") {
+			expect(request.headers.get("Authorization")).toBe(`Basic ${btoa("MBX:test-mbx-key")}`);
+			return Response.json({
+				accountId: "account",
+				authorizationToken: "session",
+				apiInfo: { storageApi: { apiUrl: "https://api005.backblazeb2.com" } },
+			});
+		}
+		if (request.url === `${B2_API}/b2_create_key`) {
+			expect(request.headers.get("Authorization")).toBe("session");
+			minting.push(await request.json());
+			return Response.json({
+				applicationKeyId: "id",
+				applicationKey: "secret",
+				expirationTimestamp: NOW + 21600_000,
+			});
+		}
+		throw new Error(`Unexpected outbound request to ${url.origin}${url.pathname}`);
+	});
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+});
+
+test("Nix private objects require a static credential and are never served publicly", async () => {
+	objects.set(`/nix-private/${NARINFO}`, { body: "private narinfo" });
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	expect((await route(`${NIX}/${NARINFO}`)).status).toBe(404);
+	expect(outbound.some((url) => url.includes("/nix-private/"))).toBe(false);
+	expect((await route(`${NIX}/private/${NARINFO}`)).status).toBe(401);
+	expect((await route(`${NIX}/private/${NARINFO}`, { headers: { Authorization: "Bearer runner" } })).status).toBe(
+		401,
+	);
+	const res = await route(`${NIX}/private/${NARINFO}`, {
+		headers: { Authorization: `Basic ${btoa("quest:moq-reader")}` },
+	});
+	expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+	expect(res.headers.get("X-Cache-Worker-Version")).toBe(env.VERSION.id);
+	expect(await res.text()).toBe("private narinfo");
+	expect(new TextDecoder().decode(await (await route(`${NIX}/${NAR}`)).arrayBuffer())).toBe(NAR_BODY);
+	expect(outbound.every((url) => url.includes(B2))).toBe(true);
+});
+
+test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both objects", async () => {
+	const upload = { cache: "public-ci", nars: [NAR] };
+	const push = `${NIX}/push`;
+	expect((await post(`${push}/upload`, upload, await token({ repository_owner_id: "999" }))).status).toBe(403);
+	expect((await post(`${push}/upload`, upload, await token({ ref_protected: "false" }))).status).toBe(403);
+	expect((await post(`${push}/upload`, upload, await token({ repository_visibility: "private" }))).status).toBe(403);
+	const answer = await post(`${push}/upload`, upload, await token());
+	expect(answer.status).toBe(200);
+	const { uploads } = await answer.json<{
+		uploads: Record<string, { url: string; headers: Record<string, string> }>;
+	}>();
+	const signed = uploads[NAR];
+	if (signed === undefined) throw new Error("Nix returned no signed upload");
+	expect(new URL(signed.url).pathname).toBe(`/nix-public-ci/${NAR}`);
+	expect((await fetch(signed.url, { method: "PUT", headers: signed.headers, body: NAR_BODY })).status).toBe(200);
+	expect((await post(`${push}/narinfo`, { cache: upload.cache, narinfos: [narinfo] }, await token())).status).toBe(
+		200,
+	);
+	expect(objects.get(`/nix-public-ci/${NARINFO}`)?.body).toContain("Sig: nix.test-1:");
+	expect((await post(`${push}/refresh`, { hashes: [HASH] }, await token())).status).toBe(200);
+	expect(copied).toEqual([`/nix-public-ci/${NAR}`, `/nix-public-ci/${NARINFO}`]);
+});
+
+test("non-v Nix tags consult the configured installation and fail if protection is loosened", async () => {
+	const oidc = await token({ ref: "refs/tags/moq-relay-v1" });
+	const url = `${NIX}/push/upload`;
+	const upload = { cache: "public-release", nars: [NAR] };
+	expect((await post(url, upload, oidc)).status).toBe(200);
+	expect(outbound).toContain(`POST https://api.github.com/app/installations/${INSTALLATION}/access_tokens`);
+	tagRules = ["deletion"];
+	expect((await post(url, upload, oidc)).status).toBe(403);
+	expect(outbound.filter((url) => url.endsWith("/rulesets/1"))).toHaveLength(2);
+});
+
+test("mbx returns scoped read or write keys for public GitHub jobs under the allowed owner ID", async () => {
+	const url = `${SITE}/mbx/credentials`;
+	expect((await post(url, {}, await token({ repository_owner_id: "999" }))).status).toBe(403);
+	expect((await post(url, {}, await token({ repository_visibility: "internal" }))).status).toBe(403);
+	const read = await post(url, {}, await token({ event_name: "pull_request" }));
+	expect(read.headers.get("Cache-Control")).toBe("no-store");
+	expect(await read.json()).toMatchObject({ bucket: "mbx-public", mode: "read-only" });
+	const write = await post(url, {}, await token({ event_name: "schedule" }));
+	expect(await write.json()).toMatchObject({ bucket: "mbx-public", mode: "read-write" });
+	expect(minting).toMatchObject([
+		{ capabilities: ["listBuckets", "listFiles", "readFiles"], validDurationInSeconds: 21600 },
+		{ capabilities: ["listBuckets", "listFiles", "readFiles", "writeFiles"], validDurationInSeconds: 21600 },
+	]);
+});
+
+test("task lookup respects visibility and scopes static reads to the token's organizations", async () => {
+	const lookup = `${SITE}/tasks/lookup`;
+	objects.set(`/tasks-private/${taskKey}`, { body: JSON.stringify(result), seconds: "12" });
+	expect(await (await post(lookup, query)).json()).toEqual({ results: [null] });
+	expect(outbound).toEqual([`HEAD ${B2}/tasks-public/${taskKey}`]);
+	const privateQuery = { ...query, visibility: "private" };
+	for (const reader of [undefined, "kixel-reader"])
+		expect((await post(lookup, privateQuery, reader)).status).toBe(404);
+	expect((await post(lookup, privateQuery, "runner")).status).toBe(200);
+	const response = await post(lookup, privateQuery, "moq-reader");
+	expect(response.status).toBe(200);
+	const {
+		results: [hit],
+	} = parseTaskLookupAnswer(await response.json(), [unit]);
+	if (hit == null) throw new Error("Private task lookup missed");
+	const signed = new URL(hit.url);
+	expect(signed.pathname).toBe(`/tasks-private/${taskKey}`);
+	expect(signed.searchParams.get("versionId")).toBe("version");
+	expect(parseTaskPass(await (await fetch(signed)).json(), unit)).toEqual(result);
+	expect((await post(lookup, query, "runner")).status).toBe(400);
+	expect((await post(lookup, { ...query, repository: "third-party/open" }, "runner")).status).toBe(404);
+	expect((await post(lookup, { ...query, repository: "moq-dev/.." }, "moq-reader")).status).toBe(400);
+	objects.set(`/tasks-public/${taskKey}`, { body: JSON.stringify(result), seconds: "12" });
+	expect(await (await post(lookup, query, "kixel-reader")).json()).toMatchObject({ results: [{ seconds: 12 }] });
+});
+
+test("task uploads require the runner or a protected OIDC job and use name-based storage", async () => {
+	const upload = `${SITE}/tasks/upload`;
+	const lookup = `${SITE}/tasks/lookup`;
+	const publicJob = await token();
+	expect((await post(upload, pass, "moq-reader")).status).toBe(403);
+	expect((await post(upload, pass)).status).toBe(401);
+	expect((await post(upload, pass, await token({ event_name: "pull_request_target" }))).status).toBe(403);
+	expect((await post(upload, { ...pass, repository: "moq-dev/different" }, publicJob)).status).toBe(403);
+	expect((await post(upload, { ...pass, visibility: "private" }, publicJob)).status).toBe(409);
+	expect((await post(upload, { ...pass, repositoryId: 321 }, "runner")).status).toBe(400);
+	expect(outbound.some((url) => url.startsWith("PUT "))).toBe(false);
+	expect(await (await post(upload, pass, publicJob)).json()).toEqual({ stored: true });
+	expect(objects.get(`/tasks-public/${taskKey}`)?.body).toBe(JSON.stringify(result));
+	expect((await post(upload, { ...pass, visibility: "private" }, "runner")).status).toBe(200);
+	const privateJob = await token({ repository_visibility: "private", ref: "refs/heads/nightly" });
+	expect(await (await post(lookup, query, privateJob)).json()).toMatchObject({
+		results: [{ url: expect.stringContaining("/tasks-private/") }],
+	});
+	expect(
+		(await post(lookup, query, await token({ repository_visibility: "private", event_name: "pull_request" })))
+			.status,
+	).toBe(403);
+});
+
+test("the three cache surfaces are isolated by hostname", async () => {
+	expect((await route(`${SITE}/nix-cache-info`)).status).toBe(404);
+	expect((await post(`${NIX}/mbx/credentials`, {})).status).toBe(404);
+	expect((await post("https://unrelated.test/tasks/lookup", query)).status).toBe(404);
+	expect(outbound).toEqual([]);
+});

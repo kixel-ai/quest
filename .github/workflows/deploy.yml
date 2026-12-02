@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "packages/web/**"
+      - "packages/cache/src/**"
       - "packages/core/**"
       - "bun.lock"
       - "flake.lock"

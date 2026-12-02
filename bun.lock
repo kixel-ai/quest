@@ -21,6 +21,19 @@
         "typescript": "7.0.2",
       },
     },
+    "packages/cache": {
+      "name": "@kixel-ai/quest-cache",
+      "dependencies": {
+        "@kixel-ai/quest-core": "workspace:*",
+        "aws4fetch": "1.0.20",
+        "hono": "^4.13.18",
+      },
+      "devDependencies": {
+        "@cloudflare/vitest-plugin": "1.10.0",
+        "vitest": "^5.1.0",
+        "wrangler": "4.169.0",
+      },
+    },
     "packages/cli": {
       "name": "@kixel-ai/quest-cli",
       "dependencies": {
@@ -236,6 +249,8 @@
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.6.0", "", {}, "sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw=="],
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
+
+    "@kixel-ai/quest-cache": ["@kixel-ai/quest-cache@workspace:packages/cache"],
 
     "@kixel-ai/quest-cli": ["@kixel-ai/quest-cli@workspace:packages/cli"],
 
