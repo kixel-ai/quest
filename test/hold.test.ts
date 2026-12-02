@@ -781,6 +781,16 @@ describe("merge --land", () => {
 		expect(pull.writes).toEqual([]);
 	});
 
+	test("recognizes a formatted closing keyword with no plain keyword in the body", async () => {
+		const pull = new FakePull();
+		pull.body = "**Closes** #7";
+		const check = async ({ closing }: { closing: ReadonlySet<string> }) => {
+			expect(closing).toEqual(new Set(["example/project#7"]));
+			return [];
+		};
+		await land(PR, { sha: HEAD, check }, pull.deps());
+	});
+
 	test.each(["keywords", "base"])("refuses changed closing inputs before queueing: %s", async (change) => {
 		const pull = new FakePull();
 		pull.queue = true;

@@ -8,7 +8,7 @@ Be adversarial: before planning anything, decide whether each change is worth ma
 
 Triage open issues lacking the `quest` label (public reports and agent-filed follow-ups alike) in one batch first: recommend `Plan`, `Close`, or `Leave open` for each, verifying its claims against the code, grouping related issues, and favoring `Close` for narrow, duplicate, or stale ones. State the case against each `Plan` recommendation. Once the user answers the batch, close those picked `Close`. Run `/quest-plan` only on the keepers (on `quest-import/<slug>` or `quest-plan/<slug>`), confirming goals and material design decisions. Add the `quest` label once the planning PR opens.
 
-Link each issue under `## Closes` on the quest that finishes it. For split work, use the epic README or the final quest in the `Required` chain and put the link under `## Related` on the others. Carry `## Closes` along on moves. Only the PR deleting the owner uses closing keywords.
+Mention issues without closing keywords in the planning PR.
 
 Post one comment per issue with the outcome:
 - Tracked by a quest: once the planning PR enters the queue/merges, link the quest and PR and invite contributors to run `/quest-start <branch>`.

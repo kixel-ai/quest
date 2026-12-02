@@ -382,6 +382,21 @@ describe("quest merge's landing check", () => {
 				{ path: owner, line: expect.any(Number), message: expect.stringContaining(issue) },
 			]);
 		});
+
+		test("checks issue ownership despite an unrelated merge conflict", async () => {
+			const tree = tracked();
+			tree.append(sibling, "\n## Plan\n\nTopic work.\n").write("src.ts", "topic\n");
+			commit(tree, "topic changes");
+			git(tree, "switch", "--quiet", "main");
+			tree.append(owner, "\n## Plan\n\nBase work.\n").write("src.ts", "base\n");
+			commit(tree, "conflicting base changes");
+
+			expect(() => git(tree, "merge-tree", "--write-tree", "main", branch)).toThrow();
+			expect(await closing(tree, ["another/project#7"])).toEqual([]);
+			expect(await closing(tree)).toEqual([
+				{ path: owner, line: expect.any(Number), message: expect.stringContaining(issue) },
+			]);
+		});
 	});
 
 	test("finds a head that leaves its quest untouched, against the fetched base", async () => {

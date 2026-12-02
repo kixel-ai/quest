@@ -25,6 +25,7 @@ import {
 	parse,
 } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
+import { conflicted } from "./land-apply";
 import { type RootFile, manifestProblems } from "./run";
 import { type CommittedSource, committedSources, hasQuests } from "./tree";
 
@@ -258,7 +259,7 @@ export function landingCheck(root: string): LandingCheck {
 				fork = forkPoint(dir, base, tip);
 				accurate = landed(dir, base, { branch: head.branch, head: tip, stubs: false });
 				if (head.closing.size > 0) {
-					const candidate = landingTree(dir, base, tip, fork, run);
+					const candidate = landingTree(dir, base, tip, fork);
 					accurate.push(...closingFindings(dir, base, candidate, head));
 				}
 			} catch (error) {
@@ -301,7 +302,7 @@ export function landingCheck(root: string): LandingCheck {
 }
 
 /** The quest files the PR would leave on the fetched base. */
-function landingTree(dir: string, base: string, tip: string, fork: string, run: (args: string[]) => string): string {
+function landingTree(dir: string, base: string, tip: string, fork: string): string {
 	const unchanged = (ref: string) => {
 		if (ref === fork) return true;
 		const diff = git(dir, ["diff", "--quiet", "--no-ext-diff", "--no-renames", fork, ref, "--", "quest/"]);
@@ -310,20 +311,8 @@ function landingTree(dir: string, base: string, tip: string, fork: string, run: 
 	};
 	if (unchanged(tip)) return base;
 	if (unchanged(base)) return tip;
-	// A PR's attributes must not select a locally configured merge driver.
-	const empty = run(["mktree"]);
-	return run([
-		`--attr-source=${empty}`,
-		"-c",
-		"merge.default=text",
-		"-c",
-		"merge.renormalize=false",
-		"merge-tree",
-		"--write-tree",
-		"--no-messages",
-		base,
-		tip,
-	]);
+	// The queue can resolve conflicts. Inspect the candidate tree Git writes before resolution.
+	return conflicted(dir, base, tip);
 }
 
 type QuestSource = { doc: Doc; source: CommittedSource };

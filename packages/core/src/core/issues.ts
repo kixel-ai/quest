@@ -20,7 +20,6 @@ export function issueOwners(doc: Doc): { issue: string; line: number }[] {
 /** Issue references in Markdown, optionally limited to GitHub closing keywords. */
 export function issueReferences(text: string, repository: string, closing = false): Set<string> {
 	const found = new Set<string>();
-	if (closing && !new RegExp(KEYWORD, "i").test(text)) return found;
 	const tree = markdown(text);
 	const definitions = collectDefinitions(tree, text);
 	const visible = (node: Nodes): string => {
