@@ -43,7 +43,7 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 
 const ATTESTED =
 	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
-	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (passed|passed with no local reviewer|findings accepted|findings open)$/;
+	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (?:(passed(?: with no local reviewer)?|findings accepted)(, unrecorded)?|findings open)$/;
 
 /** Repository permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
@@ -102,7 +102,7 @@ export interface Counted {
 	oid: string;
 	/** `current` on the head, `diff-identical` on another commit with the head's diff, `stale` on one with another diff, `unknown` when GitHub cannot compare them. */
 	state: ReviewRecord["state"];
-	/** Whether the status is a success: a failed round on the head's diff outweighs an earlier pass of it. */
+	/** Whether the status attests a recorded success: a newer round on the head's diff outweighs an earlier pass. */
 	passed: boolean;
 	attested: Attested;
 }
@@ -204,7 +204,12 @@ export async function countedReview(
 		}
 		const state = doubted ? "unknown" : each.oid === head ? "current" : "diff-identical";
 		return {
-			counted: { oid: each.oid, state, passed: each.status.state === "SUCCESS", attested: bound },
+			counted: {
+				oid: each.oid,
+				state,
+				passed: each.status.state === "SUCCESS" && !bound.unrecorded,
+				attested: bound,
+			},
 			skipped,
 			unread,
 		};
@@ -214,7 +219,7 @@ export async function countedReview(
 			if (each.status.state !== "SUCCESS") continue;
 			const bound = await boundStatus(github, pr, each.oid, each.status, !merged);
 			if (typeof bound === "string") skipped.push(bound);
-			else
+			else if (!bound.unrecorded)
 				return {
 					counted: { oid: each.oid, state: known ? "stale" : "unknown", passed: true, attested: bound },
 					skipped,
@@ -325,11 +330,12 @@ async function pathHigh(
 	return hit === undefined ? null : `it changes ${hit.path}, which is always high: ${hit.rule.reason}`;
 }
 
-/** What a `quest review` status attests: the head's risk, and the run's outcome. */
+/** What a `quest review` status attests: the head's risk, the run's outcome, and whether its record is still unconfirmed. */
 export interface Attested {
 	tier: Tier;
 	riskFile: string;
 	outcome: Outcome;
+	unrecorded: boolean;
 }
 
 /**
@@ -407,6 +413,7 @@ async function boundStatus(
 	return {
 		tier: attested[1] as Tier,
 		riskFile: attested[2] ?? riskFileId(null),
-		outcome: attested[3] as Outcome,
+		outcome: (attested[3] ?? "findings open") as Outcome,
+		unrecorded: attested[4] !== undefined,
 	};
 }
