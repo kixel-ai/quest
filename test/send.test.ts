@@ -17,6 +17,7 @@ import { expect, test } from "bun:test";
 
 import {
 	type Heartbeat,
+	INGEST,
 	type RecordUpload,
 	REFERENCE_LINE,
 	type Routing,
@@ -2548,9 +2549,77 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	const refused = answers([200, 400, 200]);
 	const settled = await postIngest(refused.fetch, URL_ + "/ingest/records", "static", three, exact(one));
 	expect(refused.sent).toEqual([200, 400, 200]);
-	expect(settled.response.status).toBe(400);
+	expect(settled.response?.status).toBe(200);
+	expect([...settled.refused!.records]).toEqual([three.records[1]!]);
 	const failing = answers([400, 503, 200]);
 	const retried = await postIngest(failing.fetch, URL_ + "/ingest/records", "static", three, exact(one));
 	expect(failing.sent).toEqual([400, 503]);
-	expect(retried.response.status).toBe(503);
+	expect(retried.response?.status).toBe(503);
+	// With every post refused, nothing was stored.
+	const all = await postIngest(answers([413, 400, 400]).fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(all.response).toBeNull();
+	expect(all.refused?.records.size).toBe(3);
+});
+
+test("a refused ingest post drops only its own sessions, and the stored ones still send their decisions", async () => {
+	const ingestEnv = async () => {
+		const env = home();
+		env.QUEST_INGEST_URL = URL_;
+		env.QUEST_INGEST_TOKEN = "static";
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		await setupTelemetry({ decisions: true }, { env, say: () => {} });
+		return env;
+	};
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [askedTranscript()] }),
+		session("s2", "quest/m0/a", { files: [askedTranscript()] }),
+	];
+	// One session's post, sized first, sets a limit that fits one record and not two.
+	const probe = await ingestEnv();
+	queue(stopped(checkout()), probe);
+	const sized = sender(probe, 200, [sessions[0]!]);
+	let one = 0;
+	const probeWorker = sized.deps.fetch;
+	sized.deps.fetch = (async (input, init) => {
+		if (String(input).endsWith("/ingest/records")) one = Buffer.byteLength(String(init?.body));
+		return String(input) === URL_ + "/forge" ? probeWorker(input, init) : Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(sized.deps);
+	expect(one).toBeGreaterThan(0);
+
+	const env = await ingestEnv();
+	const root = checkout();
+	queue(stopped(root), env);
+	queue({ ...stopped(root), session: "s2" }, env);
+	const { deps } = sender(env, 200, sessions);
+	const worker = deps.fetch;
+	const posted: string[] = [];
+	const decided: string[] = [];
+	deps.fetch = (async (input, init) => {
+		if (String(input) === URL_ + "/forge") return worker(input, init);
+		const body = JSON.parse(String(init?.body));
+		if (String(input).endsWith("/decisions")) {
+			decided.push(...new Set<string>(body.decisions.map((d: { session: string }) => d.session)));
+			return Response.json({ rows: {} });
+		}
+		const sessions = body.records.map((r: { session: string }) => r.session);
+		posted.push(...sessions);
+		return sessions.includes("s1") ? new Response("bad record", { status: 400 }) : Response.json({ rows: {} });
+	}) as typeof fetch;
+	const records = INGEST.records as { limit: number };
+	const limit = records.limit;
+	records.limit = one + 8;
+	let sent: Awaited<ReturnType<typeof sendPass>>;
+	try {
+		sent = await sendPass(deps);
+	} finally {
+		records.limit = limit;
+	}
+	expect(posted.sort()).toEqual(["s1", "s2"]);
+	expect(decided).toEqual(["s2"]);
+	expect(sent).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
+	expect(pending(env)).toEqual([]);
+	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([
+		expect.stringContaining(`${URL_}/ingest/records refused 1 session records (400); dropped: bad record`),
+	]);
 });

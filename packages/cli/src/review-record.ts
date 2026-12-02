@@ -616,6 +616,13 @@ export async function recordRounds(
 	// Resolved only for a run that posts, so a status-only one needs no ingest configuration.
 	const ingest = ingestTarget(deps.env);
 	const destination = ingest ? ingest.url + "/ingest" : url;
+	const kixel = new KixelQuest(url, token, deps);
+	// Ingest checks no repository itself, and the round's preflight checked only a PR it already had, so one opened
+	// during the round is checked here, before any status names the run.
+	if (ingest && !pull.fork && reviewed.pull === undefined && !(await kixel.serves({ owner, repo })))
+		throw new Error(
+			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
+		);
 	const failed = await attestId("failure");
 	const status = unattested(failed);
 	// An acceptance no status records has not happened, so nothing posts it.
@@ -623,13 +630,6 @@ export async function recordRounds(
 	// Kixel Quest refuses a whole upload naming a repository it does not serve, so an outcome kept for a PR there, as a
 	// fork's no longer served, is left out rather than failing this post and every later one, and kept for a post once
 	// that repository is served again.
-	const kixel = new KixelQuest(url, token, deps);
-	// Ingest checks no repository itself, and the round's preflight checked only a PR it already had, so one opened
-	// during the round is checked here.
-	if (ingest && !pull.fork && reviewed.pull === undefined && !(await kixel.serves({ owner, repo })))
-		throw new Error(
-			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
-		);
 	const outcomes = reviewed.outcomes(at);
 	const unserved = new Set<string>();
 	for (const other of new Set(outcomes.map((each) => each.repository))) {

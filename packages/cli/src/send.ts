@@ -886,27 +886,33 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
-			const { response, oversized } = ingest
+			const { response, oversized, refused } = ingest
 				? await postIngest(deps.fetch, endpoint, token, upload)
-				: { response: await post(deps.fetch, endpoint, token, upload), oversized: 0 };
+				: { response: await post(deps.fetch, endpoint, token, upload), oversized: 0, refused: undefined };
 			if (oversized > 0)
 				notes.push(
 					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized}`,
 				);
-			if (response.status === 401 || response.status === 403) {
+			if (response !== null && (response.status === 401 || response.status === 403)) {
 				refuseAll(response.status, key(repository), upload.records.length);
 				break;
 			}
-			if (ingest && [400, 413].includes(response.status)) {
+			if (response !== null && !response.ok)
+				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+			if (refused)
+				notes.push(
+					`${endpoint} refused ${refused.records.size} session records (${refused.status}); dropped: ${refused.reason}`,
+				);
+			if (response === null) {
 				for (const q of group) settle(q);
 				clearBackoff(deps.env, id);
-				notes.push(
-					`${endpoint} refused the records (${response.status}); dropped: ${(await response.text()).slice(0, 500)}`,
-				);
 				continue;
 			}
-			if (!response.ok)
-				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+			// Sessions whose records were refused for good are dropped: no decisions, and no resend once a PR opens.
+			const dropped = new Set([...records].flatMap(([s, record]) => (refused?.records.has(record) ? [s] : [])));
+			for (const s of dropped) emit.delete(s);
+			const droppedIds = new Set([...dropped].map((s) => s.id));
+			const stored = decisions.filter((decision) => !droppedIds.has(decision.session));
 			// After the records, since Kixel Quest stores a transcript only for a session whose record it holds.
 			if (!ingest)
 				notes.push(
@@ -923,13 +929,13 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				);
 			// Consent may be withdrawn, here or at the origin, after the decisions were built, so each post rechecks it.
 			let posted = 0;
-			if (decisions.length > 0) {
+			if (stored.length > 0) {
 				const sentDecisions = await sendDecisions(
 					deps,
 					`${url}/decisions`,
 					token,
 					key(repository),
-					decisions,
+					stored,
 					consent,
 				);
 				if (sentDecisions.refusedToken) refuse(deps.env, url, token);
@@ -951,7 +957,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const exhausted = new Set<Session>();
 			for (const q of group) {
 				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
-				const unread = stop && incomplete.get(stop);
+				const unread = stop && !dropped.has(stop) && incomplete.get(stop);
 				if (unread) {
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
@@ -968,7 +974,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			sent.push({
 				endpoint,
 				repository: key(repository),
-				records: upload.records.length,
+				records: upload.records.length - (refused?.records.size ?? 0),
 				decisions: posted,
 				refused: false,
 			});
@@ -1104,10 +1110,17 @@ export async function reportIncident(
 	return breakage;
 }
 
+/** The records of ingest posts refused for good, with the first refusal's status and reason. */
+export interface IngestRefusal {
+	records: Set<SessionRecord>;
+	status: number;
+	reason: string;
+}
+
 /**
  * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits;
- * returns the first failure a retry may fix, else the first refused for good, else the last answer. A resent post
- * replaces its sessions' rows, so a retry is safe.
+ * returns the first failure a retry may fix, else the last stored answer, or null when every post was refused for good,
+ * with the records of each refused post. A resent post replaces its sessions' rows, so a retry is safe.
  */
 export async function postIngest(
 	fetch: typeof globalThis.fetch,
@@ -1115,7 +1128,7 @@ export async function postIngest(
 	token: string,
 	upload: RecordUpload,
 	limit: number = INGEST.records.limit,
-): Promise<{ response: Response; oversized: number }> {
+): Promise<{ response: Response | null; oversized: number; refused?: IngestRefusal }> {
 	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
 	const posts: SessionRecord[][] = [[]];
 	let size = empty;
@@ -1137,23 +1150,21 @@ export async function postIngest(
 	}
 	// A post refused for good drops its own records alone, so the rest still post; any other failure stops them all for
 	// a retry of the whole group.
-	let refused: Response | undefined;
-	let stored: Response | undefined;
+	let refused: IngestRefusal | undefined;
+	let stored: Response | null = null;
 	for (const records of posts) {
-		await stored?.body?.cancel();
-		stored = undefined;
 		const response = await post(fetch, endpoint, token, { ...upload, records });
 		if (response.status === 400 || response.status === 413) {
-			if (refused === undefined) refused = response;
-			else await response.body?.cancel();
-		} else if (!response.ok) {
-			await refused?.body?.cancel();
-			return { response, oversized };
-		} else stored = response;
+			const reason = (await response.text()).slice(0, 500);
+			refused ??= { records: new Set(), status: response.status, reason };
+			for (const record of records) refused.records.add(record);
+			continue;
+		}
+		await stored?.body?.cancel();
+		if (!response.ok) return { response, oversized, ...(refused && { refused }) };
+		stored = response;
 	}
-	if (refused === undefined) return { response: stored!, oversized };
-	await stored?.body?.cancel();
-	return { response: refused, oversized };
+	return { response: stored, oversized, ...(refused && { refused }) };
 }
 
 /** POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. */
