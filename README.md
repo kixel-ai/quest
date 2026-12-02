@@ -423,6 +423,11 @@ checkout is detached, so pass the PR's head branch, as this repository's
 The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.
 
+`quest check` also allows each GitHub issue under `## Closes` in only one quest.
+For split work, use the epic's README or the final quest and cite the issue
+under `## Related` elsewhere. `quest merge` refuses a PR body with closing
+keywords for an issue whose quest would survive the merge, including a move.
+
 `quest check` also compares the repository's skill stubs with the skills its
 binary carries, and reports a missing, outdated, or retired one, and reports
 each audit its binary ships that no quest names and `## Skipped audits` does

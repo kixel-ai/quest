@@ -67,6 +67,20 @@ test("the baseline is valid", () => {
 });
 
 describe("links", () => {
+	test("only one quest can close the same issue", () => {
+		const first = "quest/m0/epic/one.md";
+		const second = "quest/m0/epic/two.md";
+		const t = tree()
+			.append(first, "\n## Closes\n\n- [#123](https://github.com/Acme/Project/issues/123)\n")
+			.append(
+				second,
+				"\n## Closes\n\n- [Track delivery][issue]\n\n[issue]: https://github.com/acme/project/issues/123/#details\n",
+			);
+		t.rejects("acme/project#123");
+		t.rejects(first);
+		t.write(second, t.read(second).replace("## Closes", "## Related")).accepts();
+	});
+
 	test("a dangling absolute link", () => {
 		tree()
 			.append(
