@@ -101,7 +101,7 @@ Agent's choices, for the implementer to revisit. Each run:
   as runtime: a nightly-only or platform lane, or a test the gate skipped.
   Tag races separately; a race is runtime only when the diff does not show
   it. Each runtime class's follow-up issue goes to the repository that
-  owns that gate (user, 2026-11-11, [routing evidence](https://github.com/kixel-ai/quest/blob/main/quest/m0/routing-evidence/README.md);
+  owns that gate (user, 2026-11-11, [routing evidence](https://github.com/kixel-ai/quest/blob/main/quest/m1/routing-evidence/README.md);
   filed as issues since 2026-12-01, maintainer, `/quest-plan`).
 - Record an escape only as its fix's `## Caused by` line: add no eval
   case and keep no eval set or baseline (maintainer, 2026-11-23,
@@ -270,7 +270,7 @@ class from sub-agents' hand labels, so approximate):
 
 ## Related
 
-- [Routing evidence](https://github.com/kixel-ai/quest/blob/main/quest/m0/routing-evidence/README.md) - the escape
+- [Routing evidence](https://github.com/kixel-ai/quest/blob/main/quest/m1/routing-evidence/README.md) - the escape
   baseline and the runtime-escape split
 - [Model check](https://github.com/kixel-ai/quest/blob/main/quest/m1/model-check.md) - tallies the same PR records by
   model and effort
