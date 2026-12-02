@@ -1527,7 +1527,8 @@ function inside(path: string, root: string): boolean {
  * cannot redefine, has no table and stays the default `--ignore-user-config` leaves.
  */
 export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | undefined {
-	const file = join(env.CODEX_HOME || join(env.HOME || homedir(), ".codex"), "config.toml");
+	const home = env.HOME || homedir();
+	const file = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
 	let source: string;
 	try {
 		source = readFileSync(file, "utf8");
@@ -1582,10 +1583,11 @@ export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | 
 		const key = extra(Object.keys(auth), AUTH_FIELDS);
 		if (key !== undefined) throw unsupported(`${at}.auth.${key} is no field quest carries`);
 		// In config.toml a relative auth path resolves against the config's directory, but in a `-c` override against
-		// Codex's working directory, the checkout, so the directory is pinned to where the user's own sessions run it.
+		// Codex's working directory, the checkout, so the directory is pinned to where the user's own sessions run it,
+		// expanding a leading `~/` from HOME as Codex does.
 		// The command runs outside the sandbox, so nothing it runs or reads may come from the change under review.
 		const config = dirname(file);
-		const cwd = typeof auth.cwd === "string" ? resolve(config, auth.cwd) : config;
+		const cwd = typeof auth.cwd === "string" ? resolve(config, auth.cwd.replace(/^~(?=\/)/, home)) : config;
 		carried.auth = { ...auth, cwd };
 		const { command } = auth;
 		let program: string | undefined;
