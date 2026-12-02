@@ -180,8 +180,7 @@ export async function pullRequestStatus(
 		// GitHub cannot tell whether Kixel Quest stored its post; Kixel Quest's answer says.
 		if (unrecorded && outcome !== "findings open")
 			status.unrecorded = { oid: counted.oid, outcome, status: string(counted.status.id), stored: null };
-		else
-			deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
+		else deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
 	}
 	if (counted?.passed) {
 		// The tier set how much review the head got, so a review classified against a risk file the base no longer has

@@ -742,11 +742,14 @@ describe("wire", () => {
 		// A server before the unrecorded status sends none; one that does keeps whether its post is stored.
 		expect(read.unrecorded).toBeNull();
 		const waiting = { oid: "a".repeat(40), outcome: "passed", status: "SC_one", stored: false };
-		expect(parseForgeAnswer("status", { ...older, value: { ...attested, unrecorded: waiting } }).value.unrecorded).toEqual(
-			waiting,
-		);
+		expect(
+			parseForgeAnswer("status", { ...older, value: { ...attested, unrecorded: waiting } }).value.unrecorded,
+		).toEqual(waiting);
 		expect(() =>
-			parseForgeAnswer("status", { ...older, value: { ...attested, unrecorded: { ...waiting, outcome: "findings open" } } }),
+			parseForgeAnswer("status", {
+				...older,
+				value: { ...attested, unrecorded: { ...waiting, outcome: "findings open" } },
+			}),
 		).toThrow("answer.value.unrecorded.outcome");
 		// A field that has no default is still required.
 		const { head: __, ...headless } = attested.reviewRecord;
