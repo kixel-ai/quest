@@ -243,6 +243,7 @@ function queueTarget(repo: Repo, pull: Pull) {
 		number: pull.number,
 		url: `https://github.com/${repo.owner}/${repo.name}/pull/${pull.number}`,
 		title: pull.title,
+		body: pull.body ?? "",
 		isDraft: !!pull.draft,
 		headRefName: pull.branch,
 		headRefOid: headOf(repo, pull),

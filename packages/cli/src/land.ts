@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { isQuest, remove, type Repository } from "@kixel-ai/quest-core/core";
+import { isQuest, refused as causedByRefusal, remove, type Repository } from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pin, pinned } from "@kixel-ai/quest-core/github/land";
 import { programEnvironment } from "./program";
 import {
@@ -156,7 +156,7 @@ const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified
 		queue:pullRequests(states: OPEN, baseRefName: $base, first: 100, after: $after) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
-				id number url title isDraft headRefOid headRefName reviewDecision
+				id number url title body isDraft headRefOid headRefName reviewDecision
 				headRepository { nameWithOwner }
 				maintainerCanModify
 				autoMergeRequest { enabledAt commitBody }
@@ -450,6 +450,13 @@ export async function resolveQueue(
 				`its head is held by ${describe(held.get(entry.number)!.signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
 			);
 		} else {
+			const body = node.body;
+			if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+			const cause = causedByRefusal(body);
+			if (cause !== null) {
+				eject("caused_by", cause);
+				continue;
+			}
 			// The queue's first page holds the head's checks, unless the head moved from the pin since.
 			const commit = object(object(array(object(node.commits).nodes)[0]).commit);
 			const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;

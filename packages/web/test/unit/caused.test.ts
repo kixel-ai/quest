@@ -66,9 +66,25 @@ test("the finder is the group that ends the line, whole, and an indented second 
 	expect(refused(body("- [a/b#1](u) - x\n\nNot part of it (found by canary)"))).not.toBeNull();
 });
 
-test("a bare reviewer names no reviewer yet passes until the guide asks for one", () => {
-	const [line] = causedBy(body("- [a/b#1](u) - x (found by reviewer)"));
+test("a bare reviewer still parses, but queue validation asks for the reviewer's name", () => {
+	const bare = body("- [a/b#1](u) - x (found by reviewer)");
+	const [line] = causedBy(bare);
 	expect(line).toMatchObject({ found: "reviewer", reviewer: null });
+	expect(refused(bare)).toContain("line 5");
+	expect(refused(bare)).toContain("found by reviewer Pullfrog");
+});
+
+test("a refusal names the lines missing a finder and the lines missing a reviewer", () => {
+	const said = refused(
+		body(
+			"- [a/b#1](u) - x (found by a Reviewer; incident 1)",
+			"- [a/b#2](u) - y (found by robot)",
+			"- [a/b#3](u) - z (found by reviewer)",
+		),
+	);
+	expect(said).toContain("line 6 of its description names a culprit with no finder");
+	expect(said).toContain("lines 5, 7");
+	expect(said).toContain("found by reviewer Pullfrog");
 });
 
 test("a line's severity, replaced fix, and incident are read in any order, a link's parentheses included", () => {
