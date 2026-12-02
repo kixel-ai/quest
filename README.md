@@ -3650,7 +3650,7 @@ losing your plans. The binary carries the skills, your tool manager (mise or nix
 pins its version, and your repository's instructions stay yours. Quest supports
 macOS, Linux, and [native Windows](docs/windows.md).
 
-[The first milestone](quest/m0/) holds the quests that remain.
+[`m0`](quest/m0/) holds what blocks the next release, and [the quest tree](quest/README.md) the rest of the roadmap.
 
 ## Contributing
 

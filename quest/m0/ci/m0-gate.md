@@ -37,7 +37,7 @@ Tests: unit and CLI tests verifying `quest check --release` passes when `main`'s
 
 ## Required
 
-- [m0 holds only release blockers](/quest/m0/m0-blocks-releases.md) - the shipped guide states the rule, and quest's own m0 is cleared of non-blockers, before the gate holds anything
+- [Move quest's claimed m0 epics to m1](/quest/m0/m0-blocks-releases.md) - quest's own m0 is cleared of non-blockers before the gate holds anything
 
 ## Related
 

@@ -126,7 +126,7 @@ Agent's choices, for the implementer to revisit. Each run:
 - Leave model and effort tallies to
   [the model check](https://github.com/kixel-ai/quest/blob/main/quest/m1/model-check.md),
   and to the [routing view](/quest/m0/insight/routing-view.md) once it lands.
-- The run's PR rewrites this quest at this path, or at the same path in the lowest milestone that still holds another open quest: a weekly quest left alone in a milestone would hold it open, and m1 requires m0. It carries the new baseline, what to check first, and a `## Scheduled` date one week after the run's date, checked with `date`. If the last other quest of its milestone lands between runs, move this file with `quest mv` in that PR.
+- The run's PR rewrites this quest at this path, or at the same path in the lowest milestone from `m1` on that still holds another open quest, never `m0`: a weekly quest left alone in a milestone would hold it open, and one in `m0` would hold every release. It carries the new baseline, what to check first, and a `## Scheduled` date one week after the run's date, checked with `date`. If the last other quest of its milestone lands between runs, move this file with `quest mv` in that PR.
 
 Check first next run:
 

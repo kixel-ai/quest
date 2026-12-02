@@ -10,4 +10,4 @@ Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/v
 
 ## Required
 
-- [m1: audits and polish](/quest/m1/README.md) - completes first
+- [m1: visibility, metrics, and CI](/quest/m1/README.md) - completes first
