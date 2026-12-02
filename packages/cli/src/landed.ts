@@ -13,17 +13,20 @@ import { join } from "node:path";
 import {
 	AUDIT,
 	AUDITS,
+	type Doc,
 	type Finding,
 	MANIFEST_FILE,
 	branchQuest,
 	check,
 	entries,
 	isQuest,
+	issueOwners,
+	issueReferences,
 	parse,
 } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 import { type RootFile, manifestProblems } from "./run";
-import { committedSources, hasQuests } from "./tree";
+import { type CommittedSource, committedSources, hasQuests } from "./tree";
 
 /**
  * Findings when `branch` (default: the current branch) is a quest's branch and
@@ -88,6 +91,43 @@ function added(
 	relative: string,
 	stubs: boolean,
 ): string[] {
+	const at = (ref: string, path: string) => git(root, ["cat-file", "-e", `${ref}:${relative}${path}`]).status === 0;
+	// The base already has a quest a head carries without merging it, such as a squash-landed plan it was stacked on.
+	const additions = questAdditions(root, commit, heads, relative, (file) => !at(base, file));
+	const allowed = new Set<string>();
+	const text = (file: string) => {
+		if (!heads.length) return readFileSync(join(root, file), "utf8");
+		const blob = git(root, ["cat-file", "blob", `${heads[0]}:${relative}${file}`]);
+		if (blob.status !== 0) throw new Error(`git cat-file ${heads[0]}:${file}: ${blob.stderr.trim()}`);
+		return blob.stdout;
+	};
+	// A stub is named for the audit its `## Audit` section names, as `quest init` plants it.
+	const stub = (file: string) => {
+		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+		if (audit === undefined || (stubs && !AUDITS.some((known) => known.name === audit))) return false;
+		return entries(parse(file, text(file)), AUDIT).some((entry) => entry.text === audit);
+	};
+	for (const [file, from] of additions) {
+		if (from !== null || stub(file)) allowed.add(file);
+	}
+	const anchors = [...allowed];
+	for (const file of additions.keys()) {
+		if (allowed.has(file) || !file.endsWith("/README.md")) continue;
+		const dir = file.slice(0, -"README.md".length);
+		if (!at(commit, dir.slice(0, -1)) && anchors.some((anchor) => anchor !== file && anchor.startsWith(dir)))
+			allowed.add(file);
+	}
+	return [...additions.keys()].filter((file) => !allowed.has(file));
+}
+
+/** Added quest files and the deletion each replaces, paired by Git rename first, then by filename. */
+function questAdditions(
+	root: string,
+	commit: string,
+	heads: string[],
+	relative: string,
+	include: (file: string) => boolean,
+): Map<string, string | null> {
 	const diff = (args: string[]) => {
 		// `--relative` names paths from the root, as the pathspec is, rather than the top level.
 		const scope = heads.length ? [] : ["--relative"];
@@ -107,7 +147,6 @@ function added(
 		diff(["--no-renames", `--diff-filter=${filter}`, "--name-only"]).filter(
 			(file) => file.startsWith("quest/") && isQuest(file),
 		);
-	const at = (ref: string, path: string) => git(root, ["cat-file", "-e", `${ref}:${relative}${path}`]).status === 0;
 	const adds = list("A");
 	if (!heads.length)
 		adds.push(
@@ -115,53 +154,30 @@ function added(
 				(file) => file.startsWith("quest/") && isQuest(file),
 			),
 		);
-	// The base already has a quest a head carries without merging it, such as a squash-landed plan it was stacked on.
-	const quests = adds.filter((file) => !at(base, file));
-	if (!quests.length) return [];
+	const quests = new Map<string, string | null>(adds.filter(include).map((file) => [file, null]));
+	if (!quests.size) return quests;
 	const name = (file: string) => {
 		const parts = file.split("/");
 		return parts.at(-1) === "README.md" ? parts.slice(-2).join("/") : parts.at(-1)!;
 	};
-	const deleted = new Map<string, number>();
-	for (const file of list("D")) deleted.set(name(file), (deleted.get(name(file)) ?? 0) + 1);
-	const take = (file: string) => {
-		const left = deleted.get(name(file)) ?? 0;
-		if (left > 0) deleted.set(name(file), left - 1);
-		return left > 0;
-	};
+	const deleted = new Set(list("D"));
 	// Each rename's status, source, and destination; paired first, so a rename's source never pairs by name too.
 	const renames = diff(["--find-renames", "--diff-filter=R", "--name-status"]);
-	const renamed = new Map<string, string>();
-	for (let index = 0; index + 2 < renames.length; index += 3) renamed.set(renames[index + 2]!, renames[index + 1]!);
-	const allowed = new Set<string>();
-	for (const file of quests) {
-		const from = renamed.get(file);
-		if (from !== undefined && from.startsWith("quest/") && isQuest(from) && take(from)) allowed.add(file);
+	for (let index = 0; index + 2 < renames.length; index += 3) {
+		const [, from, to] = renames.slice(index, index + 3);
+		if (quests.has(to) && deleted.delete(from)) quests.set(to, from);
 	}
-	const text = (file: string) => {
-		if (!heads.length) return readFileSync(join(root, file), "utf8");
-		const blob = git(root, ["cat-file", "blob", `${heads[0]}:${relative}${file}`]);
-		if (blob.status !== 0) throw new Error(`git cat-file ${heads[0]}:${file}: ${blob.stderr.trim()}`);
-		return blob.stdout;
-	};
-	// A stub is named for the audit its `## Audit` section names, as `quest init` plants it.
-	const stub = (file: string) => {
-		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
-		if (audit === undefined || (stubs && !AUDITS.some((known) => known.name === audit))) return false;
-		return entries(parse(file, text(file)), AUDIT).some((entry) => entry.text === audit);
-	};
-	for (const file of quests) {
-		if (allowed.has(file)) continue;
-		if (take(file) || stub(file)) allowed.add(file);
+	const byName = new Map<string, string[]>();
+	for (const file of deleted) {
+		const key = name(file);
+		const paths = byName.get(key) ?? [];
+		paths.push(file);
+		byName.set(key, paths);
 	}
-	const anchors = [...allowed];
-	for (const file of quests) {
-		if (allowed.has(file) || !file.endsWith("/README.md")) continue;
-		const dir = file.slice(0, -"README.md".length);
-		if (!at(commit, dir.slice(0, -1)) && anchors.some((anchor) => anchor !== file && anchor.startsWith(dir)))
-			allowed.add(file);
+	for (const [file, from] of quests) {
+		if (from === null) quests.set(file, byName.get(name(file))?.pop() ?? null);
 	}
-	return quests.filter((file) => !allowed.has(file));
+	return quests;
 }
 
 /** A git command's NUL-separated output, failing loudly. */
@@ -181,6 +197,9 @@ export interface LandingHead {
 	branch: string;
 	sha: string;
 	token: string;
+	/** The GitHub repository for unqualified issue references and the issues the PR body closes. */
+	repository: string;
+	closing: ReadonlySet<string>;
 }
 
 /** Checks a head before `quest merge` queues it; resolves to its findings, empty when it may land. */
@@ -238,6 +257,10 @@ export function landingCheck(root: string): LandingCheck {
 			try {
 				fork = forkPoint(dir, base, tip);
 				accurate = landed(dir, base, { branch: head.branch, head: tip, stubs: false });
+				if (head.closing.size > 0) {
+					const candidate = landingTree(dir, base, tip, fork, run);
+					accurate.push(...closingFindings(dir, base, candidate, head));
+				}
 			} catch (error) {
 				throw new Error(tidy(error instanceof Error ? error.message : String(error)), { cause: error });
 			}
@@ -275,6 +298,125 @@ export function landingCheck(root: string): LandingCheck {
 			if (!borrowed) rmSync(dir, { recursive: true, force: true });
 		}
 	};
+}
+
+/** The quest files the PR would leave on the fetched base. */
+function landingTree(dir: string, base: string, tip: string, fork: string, run: (args: string[]) => string): string {
+	const unchanged = (ref: string) => {
+		if (ref === fork) return true;
+		const diff = git(dir, ["diff", "--quiet", "--no-ext-diff", "--no-renames", fork, ref, "--", "quest/"]);
+		if (diff.status === 0 || diff.status === 1) return diff.status === 0;
+		throw new Error(`git diff ${fork} ${ref}: ${diff.stderr.trim()}`);
+	};
+	if (unchanged(tip)) return base;
+	if (unchanged(base)) return tip;
+	// A PR's attributes must not select a locally configured merge driver.
+	const empty = run(["mktree"]);
+	return run([
+		`--attr-source=${empty}`,
+		"-c",
+		"merge.default=text",
+		"-c",
+		"merge.renormalize=false",
+		"merge-tree",
+		"--write-tree",
+		"--no-messages",
+		base,
+		tip,
+	]);
+}
+
+type QuestSource = { doc: Doc; source: CommittedSource };
+
+function closingFindings(dir: string, base: string, candidate: string, head: LandingHead): Finding[] {
+	const load = (ref: string) =>
+		new Map<string, QuestSource>(
+			hasQuests(dir, ref)
+				? committedSources(dir, ref, null).sources.map((source) => [
+						source.path,
+						{ doc: parse(source.path, source.text), source },
+					])
+				: [],
+		);
+	const before = load(base);
+	const after = candidate === base ? before : load(candidate);
+	const findings = new Map<string, Finding>();
+	const blocks = (issue: string, path: string, line: number | null) => {
+		if (findings.has(issue)) return;
+		findings.set(issue, {
+			path,
+			line,
+			message: `the PR body closes ${issue}, but this quest survives the merge. Remove the closing keyword until the quest is deleted`,
+		});
+	};
+	for (const [path, { doc }] of after) {
+		for (const { issue, line } of issueOwners(doc)) {
+			if (head.closing.has(issue)) blocks(issue, path, line);
+		}
+	}
+
+	const removed = new Map<QuestSource, string[]>();
+	for (const [path, quest] of before) {
+		const issues = issueOwners(quest.doc)
+			.map(({ issue }) => issue)
+			.filter((issue) => head.closing.has(issue) && !findings.has(issue));
+		if (!issues.length) continue;
+		if (after.has(path)) {
+			for (const issue of issues) blocks(issue, path, null);
+		} else {
+			removed.set(quest, issues);
+		}
+	}
+	if (!removed.size) return [...findings.values()];
+
+	const additions = questAdditions(dir, base, [candidate], "", (file) => after.has(file) && !before.has(file));
+	const moved = new Map<string, string>();
+	const references = new Map<string, string>();
+	const identity = new Map<string, string>();
+	for (const [path, quest] of after) {
+		if (before.has(path)) continue;
+		const from = additions.get(path);
+		if (from != null) {
+			moved.set(from, path);
+			continue;
+		}
+		for (const issue of issueReferences(quest.source.text, head.repository)) {
+			if (head.closing.has(issue)) references.set(issue, path);
+		}
+		for (const key of questIdentity(quest)) identity.set(key, path);
+	}
+	for (const [quest, issues] of removed) {
+		const replacement =
+			moved.get(quest.doc.path) ??
+			questIdentity(quest)
+				.map((key) => identity.get(key))
+				.find(Boolean);
+		for (const issue of issues) {
+			const path = replacement ?? references.get(issue);
+			if (path !== undefined) blocks(issue, path, null);
+		}
+	}
+	return [...findings.values()];
+}
+
+/** A title or goal can survive a rewrite that shares too few lines for Git's rename detection. */
+function questIdentity({ doc, source }: QuestSource): string[] {
+	const normalize = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
+	const title = normalize(doc.title?.text.replace(/^\[(?:XS|S|M|L|XL)\]\s*/, "") ?? "");
+	const goal = doc.headings.findIndex(({ text }) => text === "Goal");
+	const result = title ? [`title:${title}`] : [];
+	if (goal !== -1) {
+		const start = doc.headings[goal].line;
+		const next = doc.headings[goal + 1];
+		const text = normalize(
+			source.text
+				.split(/\r?\n/)
+				.slice(start, next && next.line - 1)
+				.join("\n"),
+		);
+		if (text) result.push(`goal:${text}`);
+	}
+	return result;
 }
 
 /** Whether this process may write the objects of the Git directory `dir`. */

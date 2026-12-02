@@ -85,6 +85,7 @@ export { type Missed, type Moved, type Source, move, promote, relocate, remove }
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
 export { type CheckOptions, type Finding, ROOT, check, formatFinding } from "./rules";
+export { issueOwners, issueReferences } from "./issues";
 export {
 	type Draft,
 	type RankedQuest,

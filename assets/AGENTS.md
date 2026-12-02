@@ -87,8 +87,9 @@ End every quest skill with a sectioned summary (PRs and states, open decisions w
 - Start only ready quests (`quest unblocked --unclaimed`). First verify the quest is still needed and not already done by an open PR (stop and report if duplicated; touching the same files alone is fine).
 - Claim before working with `quest start <quest>` (see `quest start --help` for flags, forks, `--release`, and existing-branch handling). Only claims use the `quest/<path-without-.md>` branch namespace; skill PRs use prefixes like `quest-plan/<slug>`. Never delete/rename conflicting or open-PR branches yourself. Offer to take over stale claims.
 - Complete the quest's Goal in one PR; defer work only for outside waits, maintainer decisions, or out-of-scope follow-up issues. Leave the quest accurate on merge: delete it when finished or rewrite it to what remains (`quest check --base <ref>`).
+- Give each issue one `## Closes` owner, the epic's README or the final quest in the `Required` chain. Use `## Related` on the others. Preserve `## Closes` when moving its owner and use PR closing keywords only when the PR deletes it.
 - Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft); list minor local choices in PR `## Decisions`.
-- Mark complete PRs ready via `/quest-review`, with a change summary, filed follow-up issues, and closing keywords for `Closes` issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
+- Mark complete PRs ready via `/quest-review`, with a change summary and filed follow-up issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
 - On your own fork PR without upstream write access, proceed without a hold token when `quest iterate` omits one, complete every local step (recording completed local reviews with the exact reviewed SHA in `## Validation`), and hand what needs a writer (attestation, `--accept`, clearing signals) upstream as a `## Waiting` item naming the full head SHA and UTC handoff time.
 
 ## Deletion
