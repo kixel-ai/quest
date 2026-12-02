@@ -23,8 +23,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -1486,7 +1485,7 @@ function inlineToml(value: unknown): string {
 		);
 		return `{${entries.join(",")}}`;
 	}
-	// A JSON string is a TOML basic string; a date, or a float that prints as an integer, fails the parse back.
+	// A JSON string is a TOML basic string; a date fails the parse back.
 	return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
 
@@ -1505,10 +1504,12 @@ const PROVIDER_FIELDS = new Set([
 	"stream_idle_timeout_ms",
 	"websocket_connect_timeout_ms",
 	"supports_websockets",
+	"capabilities",
 	"auth",
 ]);
 const AUTH_FIELDS = new Set(["command", "args", "timeout_ms", "refresh_interval_ms", "cwd"]);
 const QUERY_PARAMS = new Set(["api-version"]);
+const CAPABILITIES = new Set(["cyber_access_programs", "external_web_access", "remote_compaction"]);
 
 /** Whether `path` lies in `root`, both resolved through symlinks as far as they exist. */
 function inside(path: string, root: string): boolean {
@@ -1573,27 +1574,45 @@ export function codexProvider(env: NodeJS.ProcessEnv, root: string): Provider | 
 		const url = new URL(fields.base_url);
 		if (url.username || url.password) throw unsupported(`${at}.base_url holds a credential`);
 	}
+	const capability = extra(Object.keys(record(fields.capabilities) ?? {}), CAPABILITIES);
+	if (capability !== undefined) throw unsupported(`${at}.capabilities.${capability} is no field quest carries`);
+	const carried = { ...fields };
 	const auth = record(fields.auth);
 	if (auth !== undefined) {
 		const key = extra(Object.keys(auth), AUTH_FIELDS);
 		if (key !== undefined) throw unsupported(`${at}.auth.${key} is no field quest carries`);
-		// A relative command or directory would resolve in the checkout, whose files the change under review controls.
-		const { command, cwd } = auth;
-		if (typeof command === "string" && /[/\\]/.test(command) && !isAbsolute(command))
-			throw unsupported(`${at}.auth.command is a relative path`);
-		if (typeof cwd === "string" && !isAbsolute(cwd)) throw unsupported(`${at}.auth.cwd is a relative path`);
-		for (const path of [command, cwd])
-			if (typeof path === "string" && isAbsolute(path) && inside(path, root))
-				throw unsupported(`${at}.auth runs from ${path}, inside the checkout under review`);
+		// In config.toml a relative auth path resolves against the config's directory, but in a `-c` override against
+		// Codex's working directory, the checkout, so the directory is pinned to where the user's own sessions run it.
+		// The command runs outside the sandbox, so nothing it runs or reads may come from the change under review.
+		const config = dirname(file);
+		const cwd = typeof auth.cwd === "string" ? resolve(config, auth.cwd) : config;
+		carried.auth = { ...auth, cwd };
+		const { command } = auth;
+		let program: string | undefined;
+		if (typeof command === "string")
+			try {
+				program = /[/\\]/.test(command) ? resolve(cwd, command) : requireProgram(command, env);
+			} catch {
+				throw unsupported(`${at}.auth.command is not on PATH`);
+			}
+		const args = Array.isArray(auth.args) ? auth.args : [];
+		for (const path of [
+			cwd,
+			program,
+			...args.map((arg) => (typeof arg === "string" ? resolve(cwd, arg) : undefined)),
+		])
+			if (path !== undefined && inside(path, root))
+				throw unsupported(`${at}.auth runs or reads ${path}, inside the checkout under review`);
 	}
-	const inline = inlineToml(table);
+	const inline = inlineToml(carried);
 	let back: unknown;
 	try {
 		back = record(parseToml(`provider = ${inline}`))?.provider;
 	} catch {
 		back = undefined;
 	}
-	if (!isDeepStrictEqual(back, table))
+	// Compared as JSON, since a parsed table has no prototype and the carried one does.
+	if (JSON.stringify(back) !== JSON.stringify(carried))
 		throw unsupported(`${at} holds a value, such as a date, that no inline table keeps`);
 	const headers = record(fields.env_http_headers) ?? {};
 	return {

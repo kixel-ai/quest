@@ -2250,11 +2250,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"OPENAI_BASE_URL, if set, as its openai_base_url setting. Otherwise a custom model_provider that Codex's " +
 				"config.toml (in CODEX_HOME, else ~/.codex) selects, from its active profile if any, is carried into every " +
 				"turn, with the variables its env_key and env_http_headers name, though the rest of that config stays " +
-				"ignored; Codex runs its auth command itself, in the review's stripped environment, and its login check is " +
+				"ignored; Codex runs its auth command itself, from the config's directory and in the review's stripped " +
+				"environment, and its login check is " +
 				"skipped unless the provider sets requires_openai_auth. Since the provider travels in Codex's arguments, a " +
 				"field that may hold a literal credential, such as experimental_bearer_token, http_headers, or a query " +
-				"parameter other than api-version, is an error, as are an auth command or directory in the checkout under " +
-				"review and an unset env_key. It uses the CLI's own " +
+				"parameter other than api-version, is an error, as are an auth command, directory, or argument in the " +
+				"checkout under review and an unset env_key. It uses the CLI's own " +
 				"stored login; the credential the CLI reads from the environment (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, " +
 				"or CLAUDE_CODE_OAUTH_TOKEN for Claude Code, CODEX_API_KEY or CODEX_ACCESS_TOKEN for Codex) passes only " +
 				"when the CLI has no stored login or a gateway or provider is set, and a provider's own keys " +

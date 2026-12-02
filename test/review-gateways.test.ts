@@ -45,12 +45,13 @@ command = "cat"
 args = ["/run/gateway/client-key"]
 `;
 
-const GATEWAY_FLAGS = [
+/** The flags carrying `GATEWAY_CONFIG` from the Codex home `home`, where its auth command runs, as in Codex's own sessions. */
+const gatewayFlags = (home: string) => [
 	"-c",
 	'model_provider="gateway"',
 	"-c",
 	'model_providers.gateway={name="Gateway",base_url="http://127.0.0.1:8317/v1",wire_api="responses",' +
-		'env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"]}}',
+		`env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"],cwd="${home}"}}`,
 ];
 
 fakes(
@@ -71,7 +72,7 @@ fakes(
 		expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
 		for (const call of turns) {
 			const flags = call.argv.join("\n");
-			expect(flags).toContain(GATEWAY_FLAGS.join("\n"));
+			expect(flags).toContain(gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"));
 			// The rest of the user's config stays ignored.
 			expect(flags).not.toContain("gpt-user");
 			expect(flags).not.toContain("on-request");
@@ -102,13 +103,15 @@ fakes("a carried Codex provider whose key variable is unset passes its seat on b
 	write(
 		dirname(s.repo),
 		".codex/config.toml",
-		GATEWAY_CONFIG.replace('wire_api = "responses"', 'wire_api = "responses"\nenv_key = "CODEX_GATEWAY_KEY"'),
+		'model_provider = "gateway"\n[model_providers.gateway]\nname = "Gateway"\n' +
+			'base_url = "http://127.0.0.1:8317/v1"\nenv_key = "CODEX_GATEWAY_KEY"\n',
 	);
 	stubEnv("CODEX_GATEWAY_KEY", " ");
-	const result = await quest("--root", s.repo, "review", "--harness", "codex");
-	expect(result.code).toBe(3);
-	expect(result.stderr).toContain(`reads its key from CODEX_GATEWAY_KEY, which is unset`);
-	expect(s.calls()).toEqual([]);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	expect(calls.filter((call) => call.argv[0] === "exec")).toEqual([]);
+	expect(calls.filter((call) => effortOf(call) !== null).length).toBeGreaterThan(0);
 });
 
 /** The checkout a unit test's provider is read for. */
@@ -118,7 +121,7 @@ const CHECKOUT = tempDir();
 function providerOf(config: string) {
 	const home = tempDir();
 	write(home, "config.toml", config);
-	return codexProvider({ CODEX_HOME: home }, CHECKOUT);
+	return codexProvider({ CODEX_HOME: home, PATH: process.env.PATH }, CHECKOUT);
 }
 
 test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
@@ -142,6 +145,14 @@ test("a Codex profile's provider wins, and one that sends the stored login keeps
 	expect(provider?.login).toBe(true);
 });
 
+test("a carried auth command runs where the user's own Codex runs it, the config's directory", () => {
+	const home = tempDir();
+	write(home, "config.toml", table('auth = { command = "./token.sh", args = ["key"], cwd = "keys" }'));
+	expect(codexProvider({ CODEX_HOME: home }, CHECKOUT)?.flags[3]).toBe(
+		`model_providers.x={name="X",auth={command="./token.sh",args=["key"],cwd="${home}/keys"}}`,
+	);
+});
+
 const table = (body: string) => `model_provider = "x"\n[model_providers.x]\nname = "X"\n${body}\n`;
 
 test.each([
@@ -153,8 +164,13 @@ test.each([
 	["a literal header", table('http_headers = { A = "sk-1" }'), "http_headers is no field"],
 	["a key in the query", table('query_params = { api-key = "sk-1" }'), "query_params.api-key may hold"],
 	["a password in the URL", table('base_url = "https://u:sk-1@gw.invalid/v1"'), "base_url holds a credential"],
-	["a relative auth command", table('auth = { command = "./token.sh" }'), "auth.command is a relative path"],
-	["a relative auth directory", table('auth = { command = "cat", cwd = "." }'), "auth.cwd is a relative path"],
+	["an unknown capability", table("capabilities = { secret = true }"), "capabilities.secret is no field"],
+	["a missing auth command", table('auth = { command = "quest-no-such-helper" }'), "auth.command is not on PATH"],
+	[
+		"an auth script in the checkout",
+		table(`auth = { command = "/bin/sh", args = ["${CHECKOUT}/token.sh"] }`),
+		"inside the checkout",
+	],
 	["an auth command in the checkout", table(`auth = { command = "${CHECKOUT}/token.sh" }`), "inside the checkout"],
 	[
 		"an auth directory in the checkout",
