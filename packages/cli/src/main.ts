@@ -561,7 +561,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 			const tree = checkout(root(), warn);
 			const findings = check(tree.docs, tree.exists, { auditNames: options.stubs });
-			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
+			if (options.base !== undefined)
+				findings.push(...landed(root(), options.base, tree.docs, { branch: options.branch }));
 			// A tree nested in another checkout, such as an example, has no stubs, risk file, or quest.toml of its own.
 			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.

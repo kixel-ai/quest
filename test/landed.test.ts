@@ -161,12 +161,14 @@ describe("new quests on a quest branch", () => {
 		expect(adds(tree)).toEqual([]);
 	});
 
-	test("allows a shipped audit's stub, as quest init plants one, but no unknown audit", () => {
+	test("requires an audit entry matching the stub's filename", () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/audit-deps.md", NEW).write("quest/m1/audit-nope.md", NEW);
-		expect(adds(tree)).toEqual(["quest/m1/audit-nope.md"]);
+		tree.write("quest/m1/audit-deps.md", `${NEW}\n## Audit\n\n- deps\n`);
+		tree.write("quest/m1/audit-tree.md", NEW);
+		tree.write("quest/m1/audit-code.md", `${NEW}\n## Audit\n\n- docs\n`);
+		expect(adds(tree).sort()).toEqual(["quest/m1/audit-code.md", "quest/m1/audit-tree.md"]);
 	});
 
 	test("skips a quest the base already has, as from a squash-landed plan the branch was stacked on", () => {
@@ -273,6 +275,26 @@ describe("quest merge's landing check", () => {
 		tree.append("quest/m0/epic/one.md", "\n## Plan\n\nWhat remains.\n");
 		commit(tree, "trim one");
 		expect(await inspect(tree, "quest/m0/epic/one", tree.path)).toEqual([]);
+	});
+
+	test("allows a head to ship a new audit together with its stub", async () => {
+		const branch = "quest/m0/epic/one";
+		const tree = repo(branch);
+		const stub = "quest/m1/audit-foo.md";
+		tree.append("quest/m0/epic/one.md", "\nMore.\n");
+		tree.write("assets/audits/foo.md", "# Foo audit\n");
+		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
+		tree.write(stub, "# [M] Audit foo\n\n## Goal\n\nRun `quest audit foo`.\n\n## Audit\n\n- foo\n");
+		commit(tree, "ship the foo audit");
+
+		expect(tree.run("check", "--base", "main", "--branch", branch, "--no-stubs")).toEqual({
+			code: 0,
+			stdout: "quest: 7 documents ok\n",
+			stderr: "",
+		});
+		expect(tree.run("check", "--base", "main").stderr).toContain("item must be the name of an audit quest ships");
+		tree.write(stub, "# [M] Audit foo\n\n## Goal\n\nAn uncommitted edit removed the audit entry.\n");
+		expect(await inspect(tree, branch)).toEqual([]);
 	});
 
 	test("refuses a quest the head adds, allowing its quest's rollover", async () => {

@@ -10,7 +10,17 @@ import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AUDITS, type Finding, MANIFEST_FILE, branchQuest, check, isQuest, parse } from "@kixel-ai/quest-core/core";
+import {
+	AUDIT,
+	type Doc,
+	type Finding,
+	MANIFEST_FILE,
+	branchQuest,
+	check,
+	entries,
+	isQuest,
+	parse,
+} from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 import { type RootFile, manifestProblems } from "./run";
 import { committedSources, hasQuests } from "./tree";
@@ -19,12 +29,18 @@ import { committedSources, hasQuests } from "./tree";
  * Findings when `branch` (default: the current branch) is a quest's branch and
  * `head` (default: the working tree, untracked files included) neither deletes
  * nor modifies that quest relative to its merge base with `base`, or adds any
- * quest document beyond moving existing ones.
+ * quest document beyond moving existing ones or planting audit stubs. `docs`
+ * holds the parsed documents from that head or working tree.
  * Not a quest branch is no finding, and no such quest at the merge base skips
  * only the first check. With `head`, `root` is the repository's top level, as
  * in a bare repository.
  */
-export function landed(root: string, base: string, options: { branch?: string; head?: string } = {}): Finding[] {
+export function landed(
+	root: string,
+	base: string,
+	docs: readonly Doc[],
+	options: { branch?: string; head?: string } = {},
+): Finding[] {
 	const name = options.branch ?? currentBranch(root);
 	if (!name.startsWith("quest/")) return [];
 	const commit = forkPoint(root, base, options.head ?? "HEAD");
@@ -34,7 +50,7 @@ export function landed(root: string, base: string, options: { branch?: string; h
 	const relative = options.head === undefined ? "./" : "";
 	const heads = options.head === undefined ? [] : [options.head];
 	const path = questAt(root, commit, name, relative);
-	const findings = added(root, base, commit, heads, relative).map((file): Finding => ({
+	const findings = added(root, base, commit, heads, relative, docs).map((file): Finding => ({
 		path: file,
 		line: null,
 		message:
@@ -64,7 +80,14 @@ export function landed(root: string, base: string, options: { branch?: string; h
  * quest's rm-and-recreate in the next milestone does; a shipped audit's stub, as `quest init` plants
  * one; and a README in a directory new since `commit` holding one of those.
  */
-function added(root: string, base: string, commit: string, heads: string[], relative: string): string[] {
+function added(
+	root: string,
+	base: string,
+	commit: string,
+	heads: string[],
+	relative: string,
+	docs: readonly Doc[],
+): string[] {
 	const list = (filter: string) => {
 		// `--relative` names paths from the root, as the pathspec is, rather than the top level.
 		const scope = heads.length ? [] : ["--relative"];
@@ -98,12 +121,21 @@ function added(root: string, base: string, commit: string, heads: string[], rela
 	};
 	const deleted = new Map<string, number>();
 	for (const file of list("D")) deleted.set(name(file), (deleted.get(name(file)) ?? 0) + 1);
+	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
 	const allowed = new Set<string>();
 	for (const file of quests) {
-		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
 		const left = deleted.get(name(file)) ?? 0;
-		if (left > 0) deleted.set(name(file), left - 1);
-		if (left > 0 || AUDITS.some((known) => known.name === audit)) allowed.add(file);
+		if (left > 0) {
+			deleted.set(name(file), left - 1);
+			allowed.add(file);
+			continue;
+		}
+		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+		const doc = byPath.get(file);
+		if (audit === undefined || doc === undefined) continue;
+		// The base binary can check the stub's shape before it knows the new audit's name.
+		const named = entries(doc, AUDIT);
+		if (named.length === 1 && named[0].text === audit) allowed.add(file);
 	}
 	const anchors = [...allowed];
 	for (const file of quests) {
@@ -184,23 +216,28 @@ export function landingCheck(root: string): LandingCheck {
 			});
 			const [based, headed] = [hasQuests(dir, base), hasQuests(dir, tip)];
 			if (!based && !headed) return [];
+			const accurate = (docs: readonly Doc[] = []) => {
+				try {
+					return landed(dir, base, docs, { branch: head.branch, head: tip });
+				} catch (error) {
+					throw new Error(tidy(error instanceof Error ? error.message : String(error)), { cause: error });
+				}
+			};
 			let fork: string;
-			let accurate: Finding[];
 			try {
 				fork = forkPoint(dir, base, tip);
-				accurate = landed(dir, base, { branch: head.branch, head: tip });
 			} catch (error) {
 				throw new Error(tidy(error instanceof Error ? error.message : String(error)), { cause: error });
 			}
 			const forked = fork === base ? based : fork === tip ? headed : hasQuests(dir, fork);
 			// A head that branched before the base adopted quests and adds none leaves them to the merge.
-			if (!headed && !forked) return accurate.map(tidied);
-			let tree: Keyed[];
+			if (!headed && !forked) return accurate().map(tidied);
+			let headTree: ReturnType<typeof treeCheck>;
 			try {
-				tree = treeCheck(dir, tip);
+				headTree = treeCheck(dir, tip);
 			} catch (error) {
 				// An unreadable head hides what else it adds, so it is the head's to fix.
-				return [{ path: "quest", line: null, message: String((error as Error).message) }, ...accurate].map(
+				return [{ path: "quest", line: null, message: String((error as Error).message) }, ...accurate()].map(
 					tidied,
 				);
 			}
@@ -209,19 +246,19 @@ export function landingCheck(root: string): LandingCheck {
 			// carries a base commit it did not merge, such as a squash-landed branch it was stacked on. One
 			// more of the same in the head is.
 			const known = new Map<string, number>();
-			for (const ref of tree.length ? new Set([fork, base]) : []) {
+			for (const ref of headTree.findings.length ? new Set([fork, base]) : []) {
 				const counts = new Map<string, number>();
 				for (const { key } of readable(dir, ref)) counts.set(key, (counts.get(key) ?? 0) + 1);
 				for (const [key, count] of counts) known.set(key, Math.max(known.get(key) ?? 0, count));
 			}
-			const findings = tree
+			const findings = headTree.findings
 				.filter(({ key }) => {
 					const left = known.get(key) ?? 0;
 					known.set(key, left - 1);
 					return left <= 0;
 				})
 				.map(({ finding }) => finding);
-			return [...findings, ...accurate].map(tidied);
+			return [...findings, ...accurate(headTree.docs)].map(tidied);
 		} finally {
 			if (!borrowed) rmSync(dir, { recursive: true, force: true });
 		}
@@ -249,7 +286,7 @@ interface Keyed {
 }
 
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */
-function treeCheck(dir: string, commit: string): Keyed[] {
+function treeCheck(dir: string, commit: string): { docs: Doc[]; findings: Keyed[] } {
 	const { sources, exists } = committedSources(dir, commit, null);
 	const docs = sources.map((source) => parse(source.path, source.text));
 	const files = new Map(
@@ -283,13 +320,13 @@ function treeCheck(dir: string, commit: string): Keyed[] {
 		const text = file.lines.slice((entry?.line ?? line) - 1, entry?.end ?? line).join("\n");
 		return { finding, key: `${finding.path}\0${finding.message}\0${text}` };
 	});
-	return [...quests, ...manifest];
+	return { docs, findings: [...quests, ...manifest] };
 }
 
 /** `treeCheck` on a commit the head is screened against, where an unreadable tree screens nothing. */
 function readable(dir: string, commit: string): Keyed[] {
 	try {
-		return treeCheck(dir, commit);
+		return treeCheck(dir, commit).findings;
 	} catch {
 		return [];
 	}
