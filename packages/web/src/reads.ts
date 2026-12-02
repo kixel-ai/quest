@@ -324,6 +324,10 @@ export async function fromGitHub(env: Env, db: Db, shared: Shared, read: Fallthr
 		// Counted in the Worker's logs, so the reads that fall through most can be indexed next.
 		console.log(`forge ${call} read GitHub for ${named.owner}/${named.repo}`);
 		value = await live(forge, call, request, deadline);
+		if (call === "status") {
+			const { pull } = request as ForgeCalls["status"]["request"];
+			value = { ...value, value: await rounds.storedStatus(db, target.id, pull.number, value.value as Status) };
+		}
 		// A read that went on past a refusal it tolerated, as a 404 it allows, may be wrong, so the whole is refused. What it
 		// reached before stands, as decided when it was reached.
 		if (reading.refused !== null) throw reading.refused;

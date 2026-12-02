@@ -82,6 +82,7 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"review-decision review_required",
 		"review-record -",
 		"risk -",
+		"review-unrecorded -",
 		"auto-merge -",
 		"merge-queue -",
 		"landing-stopped -",
@@ -154,7 +155,7 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		threads: page([]),
 	});
 	const status = await pullRequestStatus(pr, setup([body]).deps);
-	expect(statusLines(status).slice(3, 14)).toEqual([
+	expect(statusLines(status).slice(3, 15)).toEqual([
 		"draft true",
 		`head ${A}`,
 		"mergeable mergeable",
@@ -162,6 +163,7 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		"review-decision -",
 		"review-record -",
 		"risk -",
+		"review-unrecorded -",
 		"auto-merge squash kixelated 2026-10-07T12:00:00Z -",
 		"merge-queue awaiting_checks 2 2026-10-07T12:01:00Z",
 		"landing-stopped -",
@@ -848,7 +850,15 @@ describe("the review record", () => {
 		const status = await pullRequestStatus(pr, fixture.deps);
 		const lines = statusLines(status);
 		const line = (type: string) => lines.find((l) => l.startsWith(`${type} `));
-		return { record: line("review-record"), risk: line("risk"), class: line("class"), warnings, fixture, status };
+		return {
+			record: line("review-record"),
+			risk: line("risk"),
+			class: line("class"),
+			unrecorded: line("review-unrecorded"),
+			warnings,
+			fixture,
+			status,
+		};
 	};
 	const none = (why: string) => [`example/project#1: a quest review status does not count: ${why}`];
 
@@ -1057,9 +1067,8 @@ describe("the review record", () => {
 				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
 			).toMatchObject({
 				record: "review-record -",
-				warnings: [
-					`example/project#1: the newest quest review status on the head's diff, on ${A}, says passed, unrecorded; rerun quest review on the reviewing host`,
-				],
+				unrecorded: `review-unrecorded ${A} unknown passed: awaiting its record or its success status; rerun quest review on the reviewing host`,
+				warnings: [],
 			});
 		}
 		const unrecorded = reviewStatus("SUCCESS", description, B);
@@ -1072,10 +1081,24 @@ describe("the review record", () => {
 		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
 		expect(await read({ statuses: { [A]: status } })).toMatchObject({
 			record: "review-record -",
-			warnings: [
-				`example/project#1: the newest quest review status on the head's diff, on ${A}, says findings accepted, unrecorded; rerun quest review --accept on the reviewing host`,
-			],
+			unrecorded: `review-unrecorded ${A} unknown findings accepted: awaiting its record or its success status; rerun quest review --accept on the reviewing host`,
+			warnings: [],
 		});
+		const found = await read({ statuses: { [A]: status } });
+		expect(found.status.unrecorded).toEqual({
+			oid: A,
+			outcome: "findings accepted",
+			status: `SC_${A.slice(0, 8)}`,
+			stored: null,
+		});
+		// Kixel Quest's answer says whether a post names the status.
+		const answered = (stored: boolean) => statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
+		expect(answered(false)).toContain(
+			`review-unrecorded ${A} awaiting-record findings accepted: awaiting its record on the reviewing host; rerun quest review --accept there`,
+		);
+		expect(answered(true)).toContain(
+			`review-unrecorded ${A} recorded findings accepted: recorded, success status not set; rerun quest review`,
+		);
 	});
 
 	test("reads whether a local reviewer ran from the status", async () => {

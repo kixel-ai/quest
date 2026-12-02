@@ -23,6 +23,7 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 			: status.risk.state === "malformed"
 				? `risk - malformed - ${status.risk.error}`
 				: `risk ${status.risk.tier} ${status.risk.state} ${dash(status.risk.classified)} ${dash(status.risk.reason)}`,
+		unrecordedLine(status.unrecorded),
 		status.autoMerge === null
 			? "auto-merge -"
 			: `auto-merge ${status.autoMerge.method} ${status.autoMerge.enabledBy} ${status.autoMerge.enabledAt} ${dash(status.autoMerge.head)}`,
@@ -58,6 +59,21 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 			: []),
 		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 	];
+}
+
+/** The `review-unrecorded` line: the commit, whether its post is stored, its outcome, and the fix last. */
+function unrecordedLine(unrecorded: Status["unrecorded"]): string {
+	if (unrecorded === null) return "review-unrecorded -";
+	const { oid, outcome, stored } = unrecorded;
+	// An acceptance is never saved for resending, so only rerunning it records it.
+	const rerun = outcome === "findings accepted" ? "quest review --accept" : "quest review";
+	const [state, fix] =
+		stored === true
+			? ["recorded", "recorded, success status not set; rerun quest review"]
+			: stored === false
+				? ["awaiting-record", `awaiting its record on the reviewing host; rerun ${rerun} there`]
+				: ["unknown", `awaiting its record or its success status; rerun ${rerun} on the reviewing host`];
+	return `review-unrecorded ${oid} ${state} ${outcome}: ${fix}`;
 }
 
 /**

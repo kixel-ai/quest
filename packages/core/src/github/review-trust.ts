@@ -62,7 +62,7 @@ const TIERS_QUERY = `query ReviewTiers($owner: String!, $repo: String!, $number:
 		commits(last: 100, before: $before) {
 			pageInfo { hasPreviousPage startCursor }
 			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
-				state description targetUrl createdAt creator { __typename login }
+				id state description targetUrl createdAt creator { __typename login }
 			} } } }
 		}
 	} }
@@ -114,6 +114,8 @@ export interface Counted {
 	/** Whether the status attests a recorded success: a newer round on the head's diff outweighs an earlier pass. */
 	passed: boolean;
 	attested: Attested;
+	/** The status as GitHub returns it. */
+	status: ObjectValue;
 }
 
 /** How {@link countedReview} reads: for the land gate, which fails closed, or for `quest status`, which reports. */
@@ -218,6 +220,7 @@ export async function countedReview(
 				state,
 				passed: each.status.state === "SUCCESS" && !bound.unrecorded,
 				attested: bound,
+				status: each.status,
 			},
 			skipped,
 			unread,
@@ -230,7 +233,13 @@ export async function countedReview(
 			if (typeof bound === "string") skipped.push(bound);
 			else if (!bound.unrecorded)
 				return {
-					counted: { oid: each.oid, state: known ? "stale" : "unknown", passed: true, attested: bound },
+					counted: {
+						oid: each.oid,
+						state: known ? "stale" : "unknown",
+						passed: true,
+						attested: bound,
+						status: each.status,
+					},
 					skipped,
 					unread,
 				};
