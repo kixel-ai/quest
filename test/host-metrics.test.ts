@@ -662,8 +662,21 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	expect((await hostMetricsPass(bare.deps))[0]).toContain("name no ingest server");
 	expect(await hostMetricsPass(bare.deps)).toEqual([]);
 	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
+	// A URL alone serves `quest query`; a token alone is a mistake.
 	bare.env.QUEST_INGEST_URL = "https://ingest.example";
-	expect(hostMetricsPass(bare.deps)).rejects.toThrow("set together");
+	expect(await hostMetricsPass(bare.deps)).toEqual([]);
+	delete bare.env.QUEST_INGEST_URL;
+	bare.env.QUEST_INGEST_TOKEN = "host-token";
+	await expect(hostMetricsPass(bare.deps)).rejects.toThrow("without QUEST_INGEST_URL");
+
+	// A config.json that cannot be read fails the pass and keeps the queue and cursors.
+	const broken = optedIn([() => new Response("down", { status: 503 })]);
+	await hostMetricsPass(broken.deps);
+	broken.clock.now = T0 + HOUR + 5_000;
+	await hostMetricsPass(broken.deps);
+	write(join(broken.env.XDG_CONFIG_HOME!, "quest", "config.json"), "{not json");
+	await expect(hostMetricsPass(broken.deps)).rejects.toThrow("not JSON");
+	expect(broken.queue()).toHaveLength(1);
 });
 
 test("the uploader backs off on 404 and 503, honours Retry-After, expires week-old uploads, and stops on 401", async () => {

@@ -39,7 +39,7 @@ import { agentsDirectory, pendingAgents } from "./admission";
 import { cacheSavingsDirectory } from "./cache-savings";
 import { claimDirectory, fileHost, gateSlots } from "./gate";
 import { stateDirectory } from "./send";
-import { cgroupPrefixes, hostMetricsConsent } from "./telemetry-config";
+import { cgroupPrefixes, hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
 import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 import { logDays, logDirectory } from "./waits";
 
@@ -993,6 +993,9 @@ export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<st
 	const { env } = deps;
 	const consent = hostMetricsConsent(env);
 	if (consent === undefined) {
+		// A config.json that cannot be read throws here instead of reading as an opt-out, which would drop the cursors
+		// and resend every logged entry once fixed. Opting out through setup clears the logs with them.
+		if (hostMetricsEnabled(env)) return [];
 		rmSync(metricsDirectory(env), { recursive: true, force: true });
 		return [];
 	}

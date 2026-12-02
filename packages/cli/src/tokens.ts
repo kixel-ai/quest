@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { SERVER_URL } from "./query";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { acquire, unlock, waiting } from "./worktree";
 
@@ -46,19 +47,20 @@ export function kixelUrl(env: NodeJS.ProcessEnv): string {
 	return url.origin;
 }
 
-/** The variables naming the ingest server and this host's bearer token for it. */
-export const INGEST_URL = "QUEST_INGEST_URL";
+/** The variable naming the visibility server, which ingest posts and `quest query` share. */
+export const INGEST_URL = SERVER_URL;
+/** The variable holding this host's static ingest bearer token. */
 export const INGEST_TOKEN = "QUEST_INGEST_TOKEN";
 
 /**
- * The ingest server `env` names, as its origin, with this host's static bearer token for it, or null when neither
- * variable is set. One without the other, a clear-text URL to another host, or a URL with a path throws.
+ * The ingest server `env` names, as its origin, with this host's static bearer token for it, or null without a token,
+ * as on a host that only queries. A token without a URL, a clear-text URL to another host, or a URL with a path throws.
  */
 export function ingestTarget(env: NodeJS.ProcessEnv): { url: string; token: string } | null {
 	const named = env[INGEST_URL]?.trim() ?? "";
 	const token = env[INGEST_TOKEN]?.trim() ?? "";
-	if (named === "" && token === "") return null;
-	if (named === "" || token === "") throw new Error(`${INGEST_URL} and ${INGEST_TOKEN} must be set together`);
+	if (token === "") return null;
+	if (named === "") throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
 	let url: URL;
 	try {
 		url = new URL(named);
