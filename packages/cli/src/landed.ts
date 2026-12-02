@@ -1,37 +1,49 @@
 // Whether a PR from a quest's branch leaves that quest accurate: it deletes
 // the finished quest or rewrites it to what remains, so either way the diff
-// from the base touches the quest's file. Reading the diff needs git, so it
-// lives here rather than in the core.
+// from the base touches the quest's file. Nor may it add quests: new work
+// found along the way goes to GitHub issues, planned on `quest-plan/*` or
+// `quest-import/*`. Reading the diff needs git, so it lives here rather than
+// in the core.
 
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Finding, MANIFEST_FILE, branchQuest, check, parse } from "@kixel-ai/quest-core/core";
+import { AUDITS, type Finding, MANIFEST_FILE, branchQuest, check, isQuest, parse } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 import { type RootFile, manifestProblems } from "./run";
 import { committedSources, hasQuests } from "./tree";
 
 /**
- * A finding when `branch` (default: the current branch) is a quest's branch
- * and `head` (default: the working tree) neither deletes nor modifies that
- * quest relative to its merge base with `base`. Not a quest branch, or no such
- * quest at the merge base, is no finding. With `head`, `root` is the
- * repository's top level, as in a bare repository.
+ * Findings when `branch` (default: the current branch) is a quest's branch and
+ * `head` (default: the working tree, untracked files included) neither deletes
+ * nor modifies that quest relative to its merge base with `base`, or adds any
+ * quest document beyond moving existing ones.
+ * Not a quest branch is no finding, and no such quest at the merge base skips
+ * only the first check. With `head`, `root` is the repository's top level, as
+ * in a bare repository.
  */
 export function landed(root: string, base: string, options: { branch?: string; head?: string } = {}): Finding[] {
 	const name = options.branch ?? currentBranch(root);
+	if (!name.startsWith("quest/")) return [];
 	const commit = forkPoint(root, base, options.head ?? "HEAD");
 	// Without a head, the pathspec and `<rev>:./path` are relative to the root,
 	// which may sit below the repository's top level; a bare repository has no
 	// work tree to be relative to.
 	const relative = options.head === undefined ? "./" : "";
-	const path = questAt(root, commit, name, relative);
-	if (path === null) return [];
 	const heads = options.head === undefined ? [] : [options.head];
+	const path = questAt(root, commit, name, relative);
+	const findings = added(root, base, commit, heads, relative).map((file): Finding => ({
+		path: file,
+		line: null,
+		message:
+			`branch ${name} adds a quest since ${base}; do the work in this PR or file a GitHub issue for it, ` +
+			"and add quests only on quest-plan/* or quest-import/* branches",
+	}));
+	if (path === null) return findings;
 	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);
-	if (diff.status === 1) return [];
+	if (diff.status === 1) return findings;
 	if (diff.status !== 0) throw new Error(`git diff ${commit} -- ${path}: ${diff.stderr.trim()}`);
 	return [
 		{
@@ -41,7 +53,73 @@ export function landed(root: string, base: string, options: { branch?: string; h
 				`branch ${name} neither deletes nor edits its quest since ${base}; a PR that finishes a quest deletes ` +
 				"it and every link to it, and one that leaves work rewrites it to what remains (`quest guide`, Execution)",
 		},
+		...findings,
 	];
+}
+
+/**
+ * The quest documents `heads` (none: the working tree) adds since `commit` that `base` lacks, less
+ * what moves an existing quest rather than adding one: each add pairs with a deleted quest of the
+ * same name (a README by its directory's name), whatever its content, as `quest mv` or a recurring
+ * quest's rm-and-recreate in the next milestone does; a shipped audit's stub, as `quest init` plants
+ * one; and a README in a directory new since `commit` holding one of those.
+ */
+function added(root: string, base: string, commit: string, heads: string[], relative: string): string[] {
+	const list = (filter: string) => {
+		// `--relative` names paths from the root, as the pathspec is, rather than the top level.
+		const scope = heads.length ? [] : ["--relative"];
+		const args = [
+			"diff",
+			"--no-renames",
+			`--diff-filter=${filter}`,
+			"--name-only",
+			"--no-ext-diff",
+			"-z",
+			...scope,
+		];
+		return lines(root, [...args, commit, ...heads, "--", `${relative}quest/`]).filter(
+			(file) => file.startsWith("quest/") && isQuest(file),
+		);
+	};
+	const at = (ref: string, path: string) => git(root, ["cat-file", "-e", `${ref}:${relative}${path}`]).status === 0;
+	const adds = list("A");
+	if (!heads.length)
+		adds.push(
+			...lines(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", `${relative}quest/`]).filter(
+				(file) => file.startsWith("quest/") && isQuest(file),
+			),
+		);
+	// The base already has a quest a head carries without merging it, such as a squash-landed plan it was stacked on.
+	const quests = adds.filter((file) => !at(base, file));
+	if (!quests.length) return [];
+	const name = (file: string) => {
+		const parts = file.split("/");
+		return parts.at(-1) === "README.md" ? parts.slice(-2).join("/") : parts.at(-1)!;
+	};
+	const deleted = new Map<string, number>();
+	for (const file of list("D")) deleted.set(name(file), (deleted.get(name(file)) ?? 0) + 1);
+	const allowed = new Set<string>();
+	for (const file of quests) {
+		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+		const left = deleted.get(name(file)) ?? 0;
+		if (left > 0) deleted.set(name(file), left - 1);
+		if (left > 0 || AUDITS.some((known) => known.name === audit)) allowed.add(file);
+	}
+	const anchors = [...allowed];
+	for (const file of quests) {
+		if (allowed.has(file) || !file.endsWith("/README.md")) continue;
+		const dir = file.slice(0, -"README.md".length);
+		if (!at(commit, dir.slice(0, -1)) && anchors.some((anchor) => anchor !== file && anchor.startsWith(dir)))
+			allowed.add(file);
+	}
+	return quests.filter((file) => !allowed.has(file));
+}
+
+/** A git command's NUL-separated output, failing loudly. */
+function lines(root: string, args: string[]): string[] {
+	const result = git(root, args);
+	if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.trim()}`);
+	return result.stdout.split("\0").filter(Boolean);
 }
 
 /** The PR head `quest merge` is about to land, and where to fetch it and its base. */
@@ -219,7 +297,7 @@ function readable(dir: string, commit: string): Keyed[] {
 
 /** The quest file `branch` names, if it existed at `commit`. */
 function questAt(root: string, commit: string, branch: string, relative: string): string | null {
-	if (!branch.startsWith("quest/") || branch.endsWith("/")) return null;
+	if (branch.endsWith("/")) return null;
 	const path = branchQuest(branch);
 	return git(root, ["cat-file", "-e", `${commit}:${relative}${path}`]).status === 0 ? path : null;
 }

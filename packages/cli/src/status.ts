@@ -56,7 +56,6 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 					`starter-hold ${status.starterHold.lastActive} ${status.starterHold.url} last active ${status.starterHold.age}`,
 				]
 			: []),
-		...status.duplicates.map((d) => `duplicate ${d.path} ${d.url} ${d.other}`),
 		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 	];
 }
