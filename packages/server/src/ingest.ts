@@ -1,6 +1,7 @@
 // `POST /ingest/*`: hosts, CI, and the `quest land` daemon push their records here, each endpoint parsing its body
 // with the core parser its sender checks against, and inserting the rows it maps to (src/rows.ts). Every table is a
-// ReplacingMergeTree on its natural key, so a retried post replaces its earlier copy.
+// ReplacingMergeTree on its natural key, so a retried post replaces its earlier copy, except a heartbeat, which the
+// server times on receipt, so a retried one is a second beat naming the same ended sessions.
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner.
@@ -57,13 +58,19 @@ const ENDPOINTS: {
 		const upload = parseCi(body);
 		if (poster.kind === "token") return rows.ci(upload, poster.sender.host);
 		const { claims } = poster;
-		// A job posts only its own run attempt, so a token minted in one repository or run cannot write another's.
+		const { run } = upload;
+		// A job posts only its own run attempt, as the token names it, so a token minted in one repository, run, or ref
+		// cannot write another's, nor relabel its own as `main`'s.
+		const branch = claims.ref.startsWith("refs/heads/") ? claims.ref.slice("refs/heads/".length) : claims.ref;
 		if (
-			upload.run.repository !== claims.repository ||
-			upload.run.runId !== claims.runId ||
-			upload.run.attempt !== claims.attempt
+			run.repository !== claims.repository ||
+			run.runId !== claims.runId ||
+			run.attempt !== claims.attempt ||
+			run.commit !== claims.sha ||
+			run.event !== claims.event ||
+			run.branch !== branch
 		)
-			return `the token is for ${claims.repository} run ${claims.runId} attempt ${claims.attempt}, not the posted run`;
+			return `the token is for ${claims.repository} run ${claims.runId} attempt ${claims.attempt} (${claims.event} on ${branch} at ${claims.sha}), not the posted run`;
 		return rows.ci(upload, ACTIONS_HOST);
 	},
 };
@@ -80,27 +87,25 @@ async function authorize(request: Request, kind: IngestKind, config: IngestConfi
 	const unauthorized = (why: string) => refuse(401, why, { "WWW-Authenticate": "Bearer" });
 	const token = bearer(request.headers.get("Authorization"));
 	if (token === null) return unauthorized("an ingest token is required as `Authorization: Bearer <token>`");
-	if (kind === "ci" && config.oidc !== null && isJwt(token)) {
-		let claims: Claims;
-		try {
-			claims = await config.oidc.verify(token);
-		} catch (error) {
-			if (error instanceof Refused) return unauthorized(`the OIDC token is refused: ${error.message}`);
-			console.error("verifying an OIDC token failed", error);
-			return refuse(502, "GitHub's OIDC keys could not be read; retry later", { "Retry-After": "60" });
-		}
-		if (!config.oidc.owners.includes(claims.owner))
-			return refuse(403, `${claims.owner}'s repositories do not post here`);
-		return { kind: "oidc", claims };
-	}
-	if (isJwt(token)) return unauthorized("this endpoint takes an ingest token, not a GitHub Actions OIDC token");
 	const found = match(
 		token,
 		config.tokens.map((t) => t.digest),
 	);
-	return found < 0
-		? unauthorized("not an ingest token issued here")
-		: { kind: "token", sender: config.tokens[found]!.sender };
+	if (found >= 0) return { kind: "token", sender: config.tokens[found]!.sender };
+	if (kind !== "ci" || config.oidc === null || !isJwt(token)) return unauthorized("not an ingest token issued here");
+	let claims: Claims;
+	try {
+		claims = await config.oidc.verify(token);
+	} catch (error) {
+		if (error instanceof Refused) return unauthorized(`the OIDC token is refused: ${error.message}`);
+		console.error("verifying an OIDC token failed", error);
+		return refuse(502, "the OIDC token could not be checked against GitHub's keys; retry later", {
+			"Retry-After": "60",
+		});
+	}
+	if (!config.oidc.owners.includes(claims.owner))
+		return refuse(403, `${claims.owner}'s repositories do not post here`);
+	return { kind: "oidc", claims };
 }
 
 /** Serve one `/ingest/*` request. */

@@ -15,6 +15,8 @@ import { startClickHouse, type TestServer } from "./clickhouse";
 const TOKEN = "laptop-token";
 const QUEUE_TOKEN = "land-token";
 const QUERY_TOKEN = "query-token";
+// A static token shaped like a JWT is still a static token.
+const DOTTED_TOKEN = "aa.bb.cc";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 const NOW = Date.parse("2030-03-04T12:30:00Z");
@@ -59,7 +61,9 @@ beforeAll(async () => {
 			},
 			ingest: {
 				db,
-				tokens: ingestTokens(`kixelated@laptop=${digest(TOKEN)}, kixelated@land=${digest(QUEUE_TOKEN)}`),
+				tokens: ingestTokens(
+					`kixelated@laptop=${digest(TOKEN)}, kixelated@land=${digest(QUEUE_TOKEN)}, kixelated@dotted=${digest(DOTTED_TOKEN)}`,
+				),
 				oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },
 				now: () => NOW,
 			},
@@ -363,9 +367,9 @@ const ciPost = (run = ciRun()) => ({
 });
 
 /** A GitHub Actions token for `claims`, signed with the test's key unless `sign` says otherwise. */
-async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.privateKey): Promise<string> {
+async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.privateKey, kid = "k1"): Promise<string> {
 	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-	const signed = `${encode({ alg: "RS256", kid: "k1" })}.${encode({
+	const signed = `${encode({ alg: "RS256", kid })}.${encode({
 		iss: ISSUER,
 		aud: OIDC_AUDIENCE,
 		exp: NOW / 1000 + 300,
@@ -376,6 +380,7 @@ async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.priv
 		run_attempt: "2",
 		event_name: "push",
 		ref: "refs/heads/main",
+		sha: sha(9),
 		...claims,
 	})}`;
 	const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer, new TextEncoder().encode(signed));
@@ -417,9 +422,16 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	expect(await refused(await jwt({ run_id: "5" }), 403)).toMatch(/not the posted run/);
 	expect(await refused(await jwt({ run_attempt: "1" }), 403)).toMatch(/not the posted run/);
 	expect(await refused(await jwt({ repository: "kixel-ai/other" }), 403)).toMatch(/not the posted run/);
+	// Nor may it relabel its own run as another branch, commit, or event.
+	expect(await refused(await jwt({ ref: "refs/heads/feature" }), 403)).toMatch(/not the posted run/);
+	expect(await refused(await jwt({ ref: "refs/pull/7/merge", event_name: "pull_request" }), 403)).toMatch(
+		/not the posted run/,
+	);
+	expect(await refused(await jwt({ sha: sha(8) }), 403)).toMatch(/not the posted run/);
+	expect(await refused(await jwt({ event_name: "workflow_dispatch" }), 403)).toMatch(/not the posted run/);
 	expect(await refused(await jwt({ repository: "evil/quest", repository_owner: "evil" }), 403)).toMatch(/evil/);
 	expect(await refused(await jwt({}), 401, INGEST.records.path, { records: [], breakages: [] })).toMatch(
-		/takes an ingest token/,
+		/not an ingest token/,
 	);
 	expect(await refused(await jwt({ exp: NOW / 1000 - 120 }), 401)).toMatch(/expired/);
 	expect(await refused(await jwt({ nbf: NOW / 1000 + 120 }), 401)).toMatch(/not valid yet/);
@@ -442,7 +454,7 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	expect(await refused(`${none}.${body}.${signature}`, 401)).toMatch(/RS256/);
 	// An unknown key id is not a refetch per request.
 	const unknown = Buffer.from(JSON.stringify({ alg: "RS256", kid: "k2" })).toString("base64url");
-	expect(await refused(`${unknown}.${body}.${signature}`, 401)).toMatch(/not signed by a key/);
+	expect(await refused(`${unknown}.${body}.${signature}`, 502)).toMatch(/retry later/);
 	expect(jwksReads).toBe(1);
 });
 
@@ -452,6 +464,8 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 	expect(await status(INGEST.records.path, { records: [], breakages: [] }, null)).toBe(401);
 	expect(await status(INGEST.records.path, { records: [], breakages: [] }, "wrong")).toBe(401);
 	expect(await status(INGEST.records.path, { records: [], breakages: [] }, QUERY_TOKEN)).toBe(401);
+	expect(await status(INGEST.records.path, { records: [], breakages: [] }, DOTTED_TOKEN)).toBe(200);
+	expect(await status(INGEST.ci.path, ciPost(ciRun({ runId: 3 })), DOTTED_TOKEN)).toBe(200);
 	expect(
 		(await fetch(`${origin}${INGEST.records.path}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status,
 	).toBe(405);
@@ -478,7 +492,7 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 	).toBe(400);
 });
 
-test("ingest token lists name each holder once, by GitHub login and host", () => {
+test("ingest token lists name each holder by GitHub login and host", () => {
 	const hex = digest("a");
 	expect(ingestTokens(` alice@laptop=${hex} ,bob@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
 		{ person: "alice", host: "laptop" },
@@ -487,8 +501,44 @@ test("ingest token lists name each holder once, by GitHub login and host", () =>
 	expect(() => ingestTokens("")).toThrow(/no ingest tokens/);
 	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/person@host/);
 	expect(() => ingestTokens(`alice@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
-	expect(() => ingestTokens(`alice@laptop=${hex},alice@laptop=${digest("b")}`)).toThrow(/holder/);
+	// A holder may hold its old and new token while one replaces the other.
+	expect(ingestTokens(`alice@laptop=${hex},alice@laptop=${digest("b")}`)).toHaveLength(2);
 	expect(() => ingestTokens(`alice@laptop=${hex},bob@ci=${hex}`)).toThrow(/digest/);
 	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
 	expect(() => owners("not/an-owner")).toThrow(/owner/);
+});
+
+test("the verifier keeps GitHub's cached keys through a failed read and reads again for a new key", async () => {
+	const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
+	let now = NOW;
+	let down = false;
+	let reads = 0;
+	let kids = ["k1"];
+	const verify = verifier({
+		now: () => now,
+		fetch: (async () => {
+			reads++;
+			if (down) throw new Error("connection refused");
+			return Response.json({ keys: kids.map((kid) => ({ ...jwk, kid })) });
+		}) as unknown as typeof fetch,
+	});
+	const at = (ms: number) => ({ exp: (ms + 300_000) / 1000, nbf: ms / 1000 - 10 });
+	expect((await verify(await jwt({}))).runId).toBe(123456789);
+	// Past the keys' hour with GitHub down, the cached key still verifies, and the next read waits a minute.
+	now += 60 * 60 * 1000;
+	down = true;
+	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
+	expect((await verify(await jwt(at(now)))).attempt).toBe(2);
+	expect(reads).toBe(2);
+	// A key GitHub rotated in is read once the minute passes, and refused only once a read lacks it.
+	down = false;
+	kids = ["k1", "k2"];
+	now += 60 * 1000;
+	const rekeyed = (kid: string) => jwt(at(now), key.privateKey, kid);
+	expect((await verify(await rekeyed("k2"))).runId).toBe(123456789);
+	expect(reads).toBe(3);
+	now += 60 * 1000;
+	await expect(verify(await rekeyed("k3"))).rejects.toThrow(/not signed by a key/);
+	await expect(verify(await rekeyed("k4"))).rejects.toThrow(/until GitHub's keys are read again/);
+	expect(reads).toBe(4);
 });

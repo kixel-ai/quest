@@ -36,6 +36,7 @@ test("parseQueue keeps a post exactly and refuses one past its bounds or with an
 	expect(() => parseQueue({ events: [event({ durationMs: 1.5 })] })).toThrow(/duration/);
 	expect(() => parseQueue({ events: [event({ candidate: "abc" })] })).toThrow(/SHA/);
 	expect(() => parseQueue({ events: [{ ...event(), extra: 1 }] })).toThrow(/unknown field extra/);
+	expect(() => parseQueue({ events: [event(), event({ reason: "again" })] })).toThrow(/twice/);
 });
 
 const run = (fields: Record<string, unknown> = {}) => ({
@@ -68,5 +69,11 @@ test("parseCi keeps a post exactly and refuses one past its bounds or out of ord
 	expect(() => parseCi({ ...post, run: run({ endedAt: "2029-12-31T23:59:59Z" }) })).toThrow(/ends before/);
 	expect(() => parseCi({ ...post, run: run({ attempt: 65536 }) })).toThrow(/attempt/);
 	expect(() => parseCi({ ...post, benchmarks: [{ ...benchmark, value: Number.NaN }] })).toThrow(/value/);
-	expect(() => parseCi({ ...post, tests: [{ ...result, suite: "x".repeat(1025) }] })).toThrow(/longer/);
+	expect(() => parseCi({ ...post, tests: [{ ...result, test: "x".repeat(1025) }] })).toThrow(/longer/);
+	expect(() => parseCi({ ...post, tests: [{ ...result, suite: "x".repeat(1025) }] })).toThrow(/suite/);
+	// A report may name no suite, but one test or measure twice would collapse to one row.
+	expect(parseCi({ ...post, tests: [{ ...result, suite: "" }] }).tests[0]!.suite).toBe("");
+	expect(() => parseCi({ ...post, tests: [result, { ...result, status: "passed" }] })).toThrow(/test twice/);
+	expect(parseCi({ ...post, tests: [result, { ...result, crate: "c" }] }).tests).toHaveLength(2);
+	expect(() => parseCi({ ...post, benchmarks: [benchmark, { ...benchmark, value: 1 }] })).toThrow(/twice/);
 });

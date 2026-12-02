@@ -37,7 +37,7 @@ export function tokenDigests(list: string): Buffer[] {
 
 /**
  * Parse a comma-separated list of `person@host=<hex SHA-256>` entries, failing on a malformed or empty list or a
- * repeated holder or digest.
+ * repeated digest. A holder may hold two tokens while one replaces the other.
  */
 export function ingestTokens(list: string): IngestToken[] {
 	const tokens = entries(list).map((entry): IngestToken => {
@@ -50,8 +50,6 @@ export function ingestTokens(list: string): IngestToken[] {
 		};
 	});
 	if (tokens.length === 0) throw new Error("no ingest tokens are configured");
-	const holders = new Set(tokens.map((t) => `${t.sender.person}@${t.sender.host}`));
-	if (holders.size !== tokens.length) throw new Error("an ingest token's holder is configured twice");
 	if (new Set(tokens.map((t) => t.digest.toString("hex"))).size !== tokens.length)
 		throw new Error("an ingest token digest is configured twice");
 	return tokens;

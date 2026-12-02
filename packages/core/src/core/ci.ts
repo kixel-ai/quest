@@ -33,7 +33,9 @@ export interface CiRun {
 	workflow: string;
 	/** The event that started it, such as `push` or `merge_group`. */
 	event: string;
+	/** The ref it ran on, less `refs/heads/` for a branch, as an OIDC token's `ref` names it (`refs/pull/7/merge`). */
 	branch: string;
+	/** The commit it ran on: for a `pull_request` event, GitHub's test merge commit, as the OIDC token's `sha` names it. */
 	commit: string;
 	/** The PR it ran for, or null. */
 	number: number | null;
@@ -49,6 +51,7 @@ export interface CiTest {
 	task: string;
 	/** The Rust crate it is in, or `""`. */
 	crate: string;
+	/** Its JUnit `classname` or `testsuite` name, or `""` where the report names none. */
 	suite: string;
 	test: string;
 	status: TestStatus;
@@ -132,7 +135,7 @@ function test(value: unknown): CiTest {
 	return {
 		task: name(value.task, "a test's task"),
 		crate: bounded(value.crate, "a test's crate", CI_NAME_LIMIT),
-		suite: name(value.suite, "a test's suite"),
+		suite: bounded(value.suite, "a test's suite", CI_NAME_LIMIT),
 		test: name(value.test, "a test's name"),
 		status: oneOf(value.status, TEST_STATUSES, "a test's status"),
 		durationMs: value.durationMs === null ? null : whole(value.durationMs, "a test's duration"),
@@ -163,5 +166,12 @@ export function parseCi(value: unknown): CiUpload {
 	if (value.benchmarks.length > CI_BENCHMARK_LIMIT) fail(`the post holds more than ${CI_BENCHMARK_LIMIT} benchmarks`);
 	const parsed = run(value.run);
 	if (Date.parse(parsed.endedAt) < Date.parse(parsed.startedAt)) fail("the run ends before it starts");
-	return { run: parsed, tests: value.tests.map(test), benchmarks: value.benchmarks.map(benchmark) };
+	const tests = value.tests.map(test);
+	const benchmarks = value.benchmarks.map(benchmark);
+	// Each is one row of a table keyed by it, where a second would silently replace the first.
+	if (new Set(tests.map((t) => JSON.stringify([t.task, t.crate, t.suite, t.test]))).size !== tests.length)
+		fail("the post holds a test twice; merge repeats, keeping the worst status");
+	if (new Set(benchmarks.map((b) => JSON.stringify([b.benchmark, b.measure, b.unit]))).size !== benchmarks.length)
+		fail("the post holds a benchmark measure twice");
+	return { run: parsed, tests, benchmarks };
 }

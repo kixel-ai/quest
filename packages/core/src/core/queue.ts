@@ -64,5 +64,8 @@ export function parseQueue(value: unknown): QueueUpload {
 	exact(value, ["events"], "the post");
 	if (!Array.isArray(value.events)) return fail("the post has no event list");
 	if (value.events.length > QUEUE_EVENT_LIMIT) fail(`the post holds more than ${QUEUE_EVENT_LIMIT} events`);
-	return { events: value.events.map(event) };
+	const events = value.events.map(event);
+	const key = (e: QueueEvent) => JSON.stringify([e.repository, e.base, e.number, e.at, e.candidate, e.state]);
+	if (new Set(events.map(key)).size !== events.length) fail("the post holds an event twice");
+	return { events };
 }

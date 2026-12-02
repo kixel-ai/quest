@@ -28,6 +28,8 @@ export interface Claims {
 	owner: string;
 	runId: number;
 	attempt: number;
+	/** The commit the job ran on: for a `pull_request` event, the test merge commit. */
+	sha: string;
 	/** The event that started the workflow, such as `push`. */
 	event: string;
 	/** The full ref the job ran on, such as `refs/heads/main`. */
@@ -63,33 +65,57 @@ function object(segment: string): Record<string, unknown> {
 export function verifier(options: VerifierOptions = {}): (token: string) => Promise<Claims> {
 	const get = options.fetch ?? fetch;
 	const now = options.now ?? Date.now;
-	let keys: { byId: Map<string, CryptoKey>; at: number } | null = null;
+	let keys = new Map<string, CryptoKey>();
+	let readAt = Number.NEGATIVE_INFINITY;
+	let triedAt = Number.NEGATIVE_INFINITY;
 
-	async function key(kid: string): Promise<CryptoKey | undefined> {
-		const at = now();
-		const stale = keys === null || at - keys.at >= KEYS_AGE || (!keys.byId.has(kid) && at - keys.at >= KEYS_RETRY);
-		if (stale) {
-			const response = await get(JWKS, { signal: AbortSignal.timeout(10_000) });
-			if (!response.ok) throw new Error(`GitHub's OIDC keys answered HTTP ${response.status}`);
-			const body = (await response.json()) as { keys?: { kty?: string; kid?: string; n?: string; e?: string }[] };
-			const byId = new Map<string, CryptoKey>();
-			for (const jwk of body.keys ?? []) {
-				if (jwk.kty !== "RSA" || typeof jwk.kid !== "string") continue;
-				const { kty, n, e } = jwk;
-				byId.set(
-					jwk.kid,
-					await crypto.subtle.importKey(
-						"jwk",
-						{ kty, n, e },
-						{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-						false,
-						["verify"],
-					),
-				);
-			}
-			keys = { byId, at };
+	async function read(): Promise<Map<string, CryptoKey>> {
+		const response = await get(JWKS, { signal: AbortSignal.timeout(10_000) });
+		if (!response.ok) throw new Error(`GitHub's OIDC keys answered HTTP ${response.status}`);
+		const body = (await response.json()) as { keys?: { kty?: string; kid?: string; n?: string; e?: string }[] };
+		const byId = new Map<string, CryptoKey>();
+		for (const jwk of body.keys ?? []) {
+			if (jwk.kty !== "RSA" || typeof jwk.kid !== "string") continue;
+			const { kty, n, e } = jwk;
+			byId.set(
+				jwk.kid,
+				await crypto.subtle.importKey(
+					"jwk",
+					{ kty, n, e },
+					{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+					false,
+					["verify"],
+				),
+			);
 		}
-		return keys?.byId.get(kid);
+		return byId;
+	}
+
+	/**
+	 * GitHub's key `kid`, reading the keys again when they are older than {@link KEYS_AGE} or lack it, at most once a
+	 * {@link KEYS_RETRY}. A failed read keeps the cached keys; a key unknown while a read may not run yet, or after a
+	 * read failed, throws a plain error (retry later) rather than {@link Refused}, since GitHub may have just rotated.
+	 */
+	async function key(kid: string): Promise<CryptoKey> {
+		const at = now();
+		const cached = keys.get(kid);
+		if ((cached === undefined || at - readAt >= KEYS_AGE) && at - triedAt >= KEYS_RETRY) {
+			triedAt = at;
+			try {
+				keys = await read();
+				readAt = at;
+			} catch (error) {
+				if (cached === undefined) throw error;
+				console.error("re-reading GitHub's OIDC keys failed; using the cached ones", error);
+				return cached;
+			}
+			const found = keys.get(kid);
+			if (found === undefined) throw new Refused("not signed by a key GitHub publishes");
+			return found;
+		}
+		if (cached === undefined)
+			throw new Error(`key ${JSON.stringify(kid.slice(0, 64))} is unknown until GitHub's keys are read again`);
+		return cached;
 	}
 
 	return async (token) => {
@@ -100,7 +126,6 @@ export function verifier(options: VerifierOptions = {}): (token: string) => Prom
 		if (header.alg !== "RS256" || typeof header.kid !== "string")
 			throw new Refused("not an RS256 token with a key id");
 		const signer = await key(header.kid);
-		if (signer === undefined) throw new Refused("not signed by a key GitHub publishes");
 		const signed = await crypto.subtle.verify(
 			"RSASSA-PKCS1-v1_5",
 			signer,
@@ -115,7 +140,7 @@ export function verifier(options: VerifierOptions = {}): (token: string) => Prom
 		if (typeof claims.exp !== "number" || claims.exp * 1000 + SKEW <= at) throw new Refused("the token expired");
 		if (typeof claims.nbf === "number" && claims.nbf * 1000 - SKEW > at)
 			throw new Refused("the token is not valid yet");
-		const { repository, repository_owner, run_id, run_attempt, event_name, ref } = claims;
+		const { repository, repository_owner, run_id, run_attempt, event_name, ref, sha } = claims;
 		const id = (value: unknown) => typeof value === "string" && /^[1-9][0-9]{0,14}$/.test(value);
 		if (
 			typeof repository !== "string" ||
@@ -123,14 +148,17 @@ export function verifier(options: VerifierOptions = {}): (token: string) => Prom
 			!id(run_id) ||
 			!id(run_attempt) ||
 			typeof event_name !== "string" ||
-			typeof ref !== "string"
+			typeof ref !== "string" ||
+			typeof sha !== "string" ||
+			!/^[0-9a-f]{40}$/.test(sha)
 		)
-			throw new Refused("the token lacks a repository, run, event, or ref");
+			throw new Refused("the token lacks a repository, run, event, ref, or commit");
 		return {
 			repository: repository.toLowerCase(),
 			owner: repository_owner.toLowerCase(),
 			runId: Number(run_id),
 			attempt: Number(run_attempt),
+			sha,
 			event: event_name,
 			ref,
 		};
