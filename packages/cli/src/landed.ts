@@ -6,11 +6,21 @@
 // in the core.
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AUDITS, type Finding, MANIFEST_FILE, branchQuest, check, isQuest, parse } from "@kixel-ai/quest-core/core";
+import {
+	AUDIT,
+	AUDITS,
+	type Finding,
+	MANIFEST_FILE,
+	branchQuest,
+	check,
+	entries,
+	isQuest,
+	parse,
+} from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 import { type RootFile, manifestProblems } from "./run";
 import { committedSources, hasQuests } from "./tree";
@@ -67,8 +77,8 @@ export function landed(
  * what moves an existing quest rather than adding one: each add Git pairs with a deleted quest as a
  * rename, as `quest mv` to a new name does, or else with a deleted quest of the same name (a README
  * by its directory's name), whatever its content, as `quest mv` or a recurring quest's rm-and-recreate
- * in the next milestone does; an audit's stub, as `quest init` plants one, of an audit this binary
- * ships unless `stubs` is false; and a README in a directory new since `commit` holding one of those.
+ * in the next milestone does; an audit's stub, as `quest init` plants one, whose `## Audit` names the
+ * audit its file is named for, one this binary ships unless `stubs` is false; and a README in a directory new since `commit` holding one of those.
  */
 function added(
 	root: string,
@@ -128,11 +138,21 @@ function added(
 		const from = renamed.get(file);
 		if (from !== undefined && from.startsWith("quest/") && isQuest(from) && take(from)) allowed.add(file);
 	}
+	const text = (file: string) => {
+		if (!heads.length) return readFileSync(join(root, file), "utf8");
+		const blob = git(root, ["cat-file", "blob", `${heads[0]}:${relative}${file}`]);
+		if (blob.status !== 0) throw new Error(`git cat-file ${heads[0]}:${file}: ${blob.stderr.trim()}`);
+		return blob.stdout;
+	};
+	// A stub is named for the audit its `## Audit` section names, as `quest init` plants it.
+	const stub = (file: string) => {
+		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+		if (audit === undefined || (stubs && !AUDITS.some((known) => known.name === audit))) return false;
+		return entries(parse(file, text(file)), AUDIT).some((entry) => entry.text === audit);
+	};
 	for (const file of quests) {
 		if (allowed.has(file)) continue;
-		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
-		const stub = audit !== undefined && (!stubs || AUDITS.some((known) => known.name === audit));
-		if (take(file) || stub) allowed.add(file);
+		if (take(file) || stub(file)) allowed.add(file);
 	}
 	const anchors = [...allowed];
 	for (const file of quests) {

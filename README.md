@@ -403,7 +403,7 @@ quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
 each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
 to a new name does, or else with a deleted one of the same file name (a README
 by its directory's name), whatever its content, as `quest mv` or rolling a
-recurring quest over to the next milestone does. A shipped audit's stub, as
+recurring quest over to the next milestone does. A shipped audit's stub, named for the audit its `## Audit` names, as
 `quest init` plants it (with `--no-stubs`, any audit's, since the PR may ship
 the audit), a README in a new directory holding either, and a quest the base
 already has pass too. Any other branch passes. The branch defaults to the current one;

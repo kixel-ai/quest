@@ -161,20 +161,24 @@ describe("new quests on a quest branch", () => {
 		expect(adds(tree)).toEqual([]);
 	});
 
+	/** A stub of `audit`, as `quest init` plants one. */
+	const stub = (audit: string) => `# [M] Audit ${audit}\n\n## Audit\n\n- ${audit}\n`;
+
 	test("allows a shipped audit's stub, as quest init plants one, but no unknown audit", () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/audit-deps.md", NEW).write("quest/m1/audit-nope.md", NEW);
+		tree.write("quest/m1/audit-deps.md", stub("deps")).write("quest/m1/audit-nope.md", stub("nope"));
 		expect(adds(tree)).toEqual(["quest/m1/audit-nope.md"]);
 	});
 
-	test("with --no-stubs, allows any audit's stub, since the PR may ship the audit", () => {
+	test("with --no-stubs, allows any audit's stub, since the PR may ship the audit, but no quest merely named like one", () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
-		tree.write("quest/m1/audit-nope.md", NEW);
-		expect(adds(tree, "--no-stubs")).toEqual([]);
+		tree.write("quest/m1/audit-nope.md", stub("nope"));
+		tree.write("quest/m1/audit-ci-weekly.md", NEW).write("quest/m1/audit-other.md", stub("deps"));
+		expect(adds(tree, "--no-stubs").sort()).toEqual(["quest/m1/audit-ci-weekly.md", "quest/m1/audit-other.md"]);
 	});
 
 	test("allows renaming another quest, as quest mv to a new file name does", () => {
@@ -312,9 +316,11 @@ describe("quest merge's landing check", () => {
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.write("quest/m1/README.md", "# Next\n\n## Goal\n\nLater.\n");
 		tree.write("quest/m1/audit-nope.md", "# [M] Audit nope\n\n## Audit\n\n- nope\n");
+		tree.write("quest/m1/audit-ci-weekly.md", "# [S] Not a stub\n\n## Goal\n\nNew.\n");
 		commit(tree, "ship an audit");
 		const findings = await inspect(tree, "quest/m0/epic/one");
-		expect(findings.filter((finding) => finding.message.includes("adds a quest"))).toEqual([]);
+		const adds = findings.filter((finding) => finding.message.includes("adds a quest"));
+		expect(adds.map((finding) => finding.path)).toEqual(["quest/m1/audit-ci-weekly.md"]);
 	});
 
 	test("reads the committed head, not a working tree", async () => {
