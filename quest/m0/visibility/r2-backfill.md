@@ -18,4 +18,5 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 
 ## Waiting
 
+- Maintainer (action): store the S3 keys of the read-only R2 API token scoped to `kixel-quest-raw` (token "kixel-quest-raw read (r2-backfill)", minted 2026-12-01) in Bitwarden Secrets Manager as `kixel-quest-raw-r2-access-key-id` and `kixel-quest-raw-r2-secret-access-key`. Agents can't do it, because their `bws` machine account is read-only. Verify with `bws secret list | jq -r '.[].key' | grep kixel-quest-raw`.
 - Host configuration: deploy production ClickHouse and the visibility server, per the [visibility epic](/quest/m0/visibility/README.md)'s Waiting item, so the backfill has a production target.
