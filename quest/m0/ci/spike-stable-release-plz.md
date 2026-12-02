@@ -36,7 +36,7 @@ Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above, 
 ## Required
 
 - [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - provides the warm hosted nightly and remote task-cache hits that `main -> stable` reuses
-- [Gate promotions to stable on zero unresolved test skips](/quest/m0/ci/zero-skip-gate.md) - enforces zero unresolved `quest/m0/flaky/` skips on `main -> stable` promotions
+- [Hold every PR into stable while main's quest/m0/ holds a quest](/quest/m0/ci/m0-gate.md) - the `quest check --release` step rind's `stable` queue runs; rind moves its non-blocking m0 quests out before its first promotion
 
 ## Related
 
