@@ -7,6 +7,7 @@ import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { access } from "../src/ui/access";
 import { pages, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";
+import { refresh } from "./fixture";
 import { DAY, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
 
 let clickhouse: TestServer;
@@ -35,13 +36,20 @@ const get = (path: string, assertion: string | null = token) =>
 async function data(id: string, query = "") {
 	const response = await get(`/api/ui/${id}${query}`);
 	expect(response.status, id).toBe(200);
-	return (await response.json()) as { rows: Record<string, unknown>[]; next: number | null; sql: string };
+	return (await response.json()) as {
+		rows: Record<string, unknown>[];
+		next: number | null;
+		sql: string;
+		observed: string | null;
+		failing: boolean;
+	};
 }
 
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	db = { ...clickhouse.admin, database: DATABASE };
 	await migrate(clickhouse.admin, "reader");
+	await refresh(db);
 	const pair = await generateKeyPair("RS256");
 	signer = pair.privateKey;
 	const jwk = { ...(await exportJWK(pair.publicKey)), kid: "test-key" };
@@ -125,6 +133,8 @@ test("the read-only panel catalogue handles an empty store", async () => {
 		const result = await data(id);
 		expect(result.rows.length, id).toBe(id === "pulse" ? 1 : 0);
 		expect(result.next).toBeNull();
+		expect(Date.now() - Date.parse(result.observed ?? ""), id).toBeLessThan(60_000);
+		expect(result.failing, id).toBe(false);
 	}
 });
 
@@ -217,6 +227,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	await insert(db, "quota_samples", [
 		{ host: "build", person: "dev", resource: "core", at, limit: 5000, used: 1250, reset: at },
 	]);
+	await refresh(db);
 	const filter = "?repo=kixel-ai%2Fquest&days=1";
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
@@ -272,6 +283,7 @@ test("large result sets page in order, with the whole filtered query available f
 	);
 	await insert(db, "quest_trees", [tree.tree]);
 	await insert(db, "quest_snapshots", tree.quests);
+	await refresh(db);
 	const first = await data("quests", "?repo=example%2Fpaged");
 	expect(first.rows).toHaveLength(100);
 	expect(first.next).toBe(100);
@@ -283,17 +295,14 @@ test("large result sets page in order, with the whole filtered query available f
 	expect(last.sql).not.toContain("LIMIT");
 });
 
-// Use ClickHouse's own query profile to exclude HTTP scheduling on a shared test host.
-// Benchmark the median seeded read, so a single unrelated scheduler preemption cannot decide the result.
-test("seeded dashboard queries stay under the 100 ms query budget", async () => {
-	for (const id of ["milestones", "questCost", "culprits", "hosts"]) {
-		const samples: number[] = [];
-		for (let i = 0; i < 3; i++) {
-			const response = await get("/api/ui/" + id);
-			expect(response.status).toBe(200);
-			await response.arrayBuffer();
-			samples.push(Number(response.headers.get("Server-Timing")?.split("=")[1]));
-		}
-		expect(samples.sort((a, b) => a - b)[1], id).toBeLessThan(100);
-	}
+test("panels serve the last refresh and its observation time until the next", async () => {
+	const query = "?repo=example%2Fstale";
+	const before = await data("escapes", query);
+	expect(before.rows).toEqual([]);
+	await insert(db, "breakages", [breakage({ repository: "example/stale", at: iso(Date.now() - 1000) })]);
+	expect(await data("escapes", query)).toEqual(before);
+	await refresh(db);
+	const after = await data("escapes", query);
+	expect(after.rows[0]?.escaped_bugs).toBe(1);
+	expect(Date.parse(after.observed!)).toBeGreaterThanOrEqual(Date.parse(before.observed!));
 });

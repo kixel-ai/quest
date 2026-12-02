@@ -1,0 +1,67 @@
+// Measure each dashboard page against the populated fixture: `bun packages/server/test/pages.ts [scale] [runs]`.
+//
+// A page is populated once its HTML, its assets, and every panel's data have arrived, in the order a browser fetches
+// them: the HTML, then its deferred assets in parallel, then every panel in parallel. Prints each page's median and
+// slowest load and each panel's median ClickHouse time.
+
+import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
+import { routes } from "../src/main";
+import { pages } from "../src/ui/panels";
+import { startClickHouse } from "./clickhouse";
+import { populate, refresh } from "./fixture";
+
+const scale = Number(process.argv[2] ?? "1");
+const runs = Number(process.argv[3] ?? "15");
+const clickhouse = await startClickHouse();
+try {
+	const db = { ...clickhouse.admin, database: DATABASE };
+	await migrate(clickhouse.admin, "reader");
+	const started = performance.now();
+	await populate(db, scale);
+	const populated = performance.now();
+	await refresh(db);
+	console.log(
+		`populated in ${Math.round(populated - started)} ms, refreshed every aggregate in ${Math.round(performance.now() - populated)} ms`,
+	);
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: routes({
+			access: async () => true,
+			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
+			ingest: { db, tokens: [], oidc: null, now: Date.now },
+		}),
+	});
+	const get = async (path: string) => {
+		const response = await fetch(new URL(path, server.url));
+		if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+		await response.arrayBuffer();
+		return response;
+	};
+	const median = (list: number[]) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)]!;
+	const clickhouseMs = new Map<string, number[]>();
+	for (const [path, page] of Object.entries(pages)) {
+		const loads: number[] = [];
+		// One unmeasured load warms connections and caches, as a reader's second visit would.
+		for (let run = -1; run < runs; run++) {
+			const start = performance.now();
+			await get(path);
+			await Promise.all(["/ui/uplot.css", "/ui/dashboard.css", "/ui/uplot.js", "/ui/dashboard.js"].map(get));
+			await Promise.all(
+				page.panels.map(async (id) => {
+					const response = await get(`/api/ui/${id}`);
+					const timing = Number(response.headers.get("Server-Timing")?.split("dur=")[1]);
+					if (run >= 0) clickhouseMs.set(id, [...(clickhouseMs.get(id) ?? []), timing]);
+				}),
+			);
+			if (run >= 0) loads.push(performance.now() - start);
+		}
+		console.log(
+			`${path.padEnd(9)} median ${median(loads).toFixed(1)} ms, slowest ${Math.max(...loads).toFixed(1)} ms; ` +
+				page.panels.map((id) => `${id} ${median(clickhouseMs.get(id)!).toFixed(1)}`).join(", "),
+		);
+	}
+	await server.stop(true);
+} finally {
+	await clickhouse.stop();
+}

@@ -68,8 +68,7 @@ h2 {
 }
 p,
 label,
-summary,
-.status {
+summary {
 	color: var(--muted);
 }
 p {
@@ -147,8 +146,12 @@ td {
 	font-size: 2rem;
 }
 .stats span,
-.controls {
+.controls,
+.observed {
 	font-size: 0.85rem;
+}
+.failing {
+	color: light-dark(#9b2c1f, #f3a497);
 }
 progress {
 	accent-color: var(--accent);

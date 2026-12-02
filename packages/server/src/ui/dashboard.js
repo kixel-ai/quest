@@ -122,6 +122,21 @@ function plot(parent, spec, rows) {
 	};
 }
 
+// Panels read aggregates refreshed every minute, so each says when its data was observed.
+const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+function freshness(observed, failing) {
+	const note = element("p");
+	note.className = "observed";
+	if (observed === null) note.textContent = "Not refreshed yet.";
+	else {
+		const time = element("time", clock.format(new Date(observed)));
+		time.dateTime = observed;
+		note.append("Observed ", time, failing ? ". The latest refresh failed." : ".");
+	}
+	if (failing) note.classList.add("failing");
+	return note;
+}
+
 async function load(section, offset = 0, history = []) {
 	const result = section.querySelector(".result");
 	const id = section.dataset.panel;
@@ -137,8 +152,8 @@ async function load(section, offset = 0, history = []) {
 					? "Access expired. Reload to sign in."
 					: "Panel unavailable (HTTP " + response.status + ").",
 			);
-		const { rows, next, sql, chart } = await response.json();
-		result.replaceChildren();
+		const { rows, next, sql, chart, observed, failing } = await response.json();
+		result.replaceChildren(freshness(observed, failing));
 		let dispose;
 		if (!rows.length) result.append(element("p", "No matching records."));
 		else if (id === "pulse") {

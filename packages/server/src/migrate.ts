@@ -42,8 +42,10 @@ export function migrations(directory = DIRECTORY): Migration[] {
 			};
 		})
 		.sort((a, b) => a.version - b.version);
+	// Versions may skip numbers, so concurrent branches can each reserve one; the database check in migrate() still
+	// catches a deleted applied migration.
 	list.forEach((migration, i) => {
-		if (migration.version !== i + 1) throw new Error(`migration ${i + 1} is missing or repeated`);
+		if (migration.version === list[i - 1]?.version) throw new Error(`migration ${migration.version} is repeated`);
 	});
 	return list;
 }

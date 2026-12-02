@@ -127,26 +127,33 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 			return c.text("Invalid dashboard filters.", 400);
 		}
 		try {
-			const response = await send(
-				db,
-				`${sql} LIMIT ${pageSize + 1} OFFSET ${offset}`,
-				{
-					default_format: "JSON",
-					wait_end_of_query: "1",
-				},
-				AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20_000)]),
-			);
-			if (!response.ok) throw new Error(await response.text());
-			const { data, statistics } = (await response.json()) as {
-				data: Record<string, unknown>[];
-				statistics: { elapsed: number };
+			const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20_000)]);
+			const json = async <T>(query: string) => {
+				const response = await send(db, query, { default_format: "JSON", wait_end_of_query: "1" }, signal);
+				if (!response.ok) throw new Error(await response.text());
+				return (await response.json()) as { data: T[]; statistics: { elapsed: number } };
 			};
+			// A source that never refreshed has no observation time, which leaves the panel's unknown too.
+			const views = panel.sources.map((source) => `'${source}'`).join(", ");
+			const [{ data, statistics }, refreshes] = await Promise.all([
+				json<Record<string, unknown>>(`${sql} LIMIT ${pageSize + 1} OFFSET ${offset}`),
+				json<{ sources: number; observed: number | null; failing: number }>(
+					`SELECT toUInt32(count()) AS sources, if(countIf(last_success_time IS NULL) > 0, NULL,
+						toUnixTimestamp(min(last_success_time))) AS observed, max(exception != '') AS failing
+					FROM system.view_refreshes WHERE database = currentDatabase() AND view IN (${views})`,
+				),
+			]);
+			const refresh = refreshes.data[0]!;
+			if (refresh.sources !== panel.sources.length)
+				throw new Error(`only ${refresh.sources} of ${panel.sources.join(", ")} are refreshable views`);
 			c.header("Server-Timing", `clickhouse;dur=${(statistics.elapsed * 1000).toFixed(2)}`);
 			return c.json({
 				rows: data.slice(0, pageSize),
 				next: data.length > pageSize ? offset + pageSize : null,
 				sql,
 				chart: panel.chart,
+				observed: refresh.observed === null ? null : new Date(refresh.observed * 1000).toISOString(),
+				failing: refresh.failing === 1,
 			});
 		} catch (error) {
 			console.error(`Dashboard query ${id} failed`, error);
