@@ -36,6 +36,8 @@ Decided 2026-12-01 (maintainer, `/quest-run`, on #1120):
 - ✅ A tag not named `v*` writes the public Nix caches only if the repository's tag rulesets, read through the App, restrict both creating and updating (moving) it (rejected: admitting GitHub-protected `<name>-v*` tags, since `ref_protected` also covers a rule that only blocks deletion; moq pushing release builds from `main`). #1120 built it in `src/nix.ts` (`tagGuarded`), counting a ruleset only when everyone who may bypass it is an owner, an Admin or Maintain role, or an App other than GitHub Actions, so moq's package-tag releases (`moq-relay-v*`, …, under its "release tags" ruleset) may push once moq switches.
 - ✅ moq's `retire-infra-nix.md` stays in its m3, and this quest waits on it (rejected: raising it to m0).
 
+Decided 2026-12-01 (maintainer, `/quest-run`, on #1167): ✅ park this quest (see `## Parked`) until moq-dev/moq stops reading the old `NIX_SIGNING_KEY`/`NIX_B2_*` secrets and trusts `nix.kixel.quest-2` (rejected: leave it ready, which kept `/quest-run` claiming it with nothing to do).
+
 State as of #257:
 
 - Buckets in `us-east-005`: `nix-public-release` and `nix-private` keep every file, and `nix-public-ci` hides a file 30 days after upload and deletes it a day later. `POST /push/refresh` keeps a reused path by copying its NAR and narinfo onto themselves, which B2 stores as a new upload with a new upload timestamp, the one the lifecycle counts from; the superseded copy counts as hidden from then and is deleted a day later.
@@ -53,3 +55,7 @@ Remaining, in order:
 ## Waiting
 
 - moq-dev/moq: push through the exchange with `quest cache push` (planned in its `quest/m3/ci/retire-infra-nix.md`; the maintainer kept it in m3, so this quest waits on moq's m3 work) and trust `nix.kixel.quest-2` in `flake.nix`, as that quest plans; step 2's move of `the legacy cache hostname` waits on both. Check that moq-dev/moq's `.github/workflows/cache.yml` and `release-nix.yml` no longer read `NIX_SIGNING_KEY` or `NIX_B2_*` and its `flake.nix` lists `nix.kixel.quest-2` in `extra-trusted-public-keys`; it retires `infra/nix` once `the legacy cache hostname` routes here.
+
+## Parked
+
+- until moq-dev/moq pushes through the exchange and trusts `nix.kixel.quest-2` (the moq-dev/moq item under Waiting) - every remaining step waits on it, and an outside-party Waiting item alone leaves the quest ready, so `/quest-run` keeps starting it with nothing to do; delete this once the moq-dev/moq Waiting item clears (both its checks pass).
