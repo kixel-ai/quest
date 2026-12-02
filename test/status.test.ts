@@ -1092,7 +1092,8 @@ describe("the review record", () => {
 			stored: null,
 		});
 		// Kixel Quest's answer says whether a post names the status.
-		const answered = (stored: boolean) => statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
+		const answered = (stored: boolean) =>
+			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
 		expect(answered(false)).toContain(
 			`review-unrecorded ${A} awaiting-record findings accepted: awaiting its record on the reviewing host; rerun quest review --accept there`,
 		);
