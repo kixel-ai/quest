@@ -74,6 +74,9 @@ test("the read-only user can neither write, change its limits, nor reach outside
 	expect(await refused("SELECT 1", { max_result_rows: "0" })).toMatch(/READONLY/);
 	expect(await refused("SELECT * FROM url('http://127.0.0.1:1/', LineAsString)")).toMatch(/ACCESS_DENIED/);
 	expect(await refused("SELECT * FROM file('x', LineAsString)")).toMatch(/ACCESS_DENIED/);
+	// Other users' running statements and accounts stay out of reach.
+	expect(await refused("SELECT query FROM system.processes")).toMatch(/ACCESS_DENIED/);
+	expect(await refused("SELECT name FROM system.users")).toMatch(/ACCESS_DENIED/);
 	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
 	const settings = await read<{ name: string; value: string }>(
 		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final') ORDER BY name",
@@ -224,6 +227,8 @@ test("v_milestones counts current quests by state and size and its 7-day burn; v
 			{ path: "quest/m0/3.md" },
 			{ path: "quest/m0/4.md" },
 			{ path: "quest/m0/epic/README.md", kind: "epic" },
+			// Emptied within the 7 days: still listed, at 0 quests.
+			{ path: "quest/m2/6.md", milestone: "m2" },
 		]),
 		snapshot(repository, 2, now - DAY, [
 			{ path: "quest/m0/1.md", state: "claimed", size: "S" },
@@ -260,6 +265,18 @@ test("v_milestones counts current quests by state and size and its 7-day burn; v
 			quests_7d_ago: null,
 			burned_7d: null,
 		},
+		{
+			milestone: "m2",
+			quests: 0,
+			ready: 0,
+			claimed: 0,
+			waiting: 0,
+			s: 0,
+			m: 0,
+			l: 0,
+			quests_7d_ago: 1,
+			burned_7d: 1,
+		},
 	]);
 	expect(
 		await read(
@@ -269,6 +286,8 @@ test("v_milestones counts current quests by state and size and its 7-day burn; v
 		{ milestone: "m0", quests: 4, delta: 0 },
 		{ milestone: "m0", quests: 2, delta: -2 },
 		{ milestone: "m1", quests: 1, delta: 0 },
+		{ milestone: "m2", quests: 1, delta: 0 },
+		{ milestone: "m2", quests: 0, delta: -1 },
 	]);
 });
 
@@ -339,6 +358,8 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 		// One fix in another repository naming two culprits: half its spend each.
 		breakage({ repository: a, culprit: 1, fix_repository: b, fix: 7 }),
 		breakage({ repository: a, culprit: 3, fix_repository: b, fix: 7 }),
+		// The same fix closing a second incident of culprit 1 is still one fix of two culprits.
+		breakage({ repository: a, culprit: 1, fix_repository: b, fix: 7, incident: "second" }),
 	]);
 	expect(
 		await read(

@@ -42,6 +42,8 @@ if (import.meta.main) {
 	const server = Bun.serve({
 		hostname: process.env.HOST || "127.0.0.1",
 		port: Number(process.env.PORT || 8080),
+		// A query's response waits for its end (up to query.ts's 20 s budget), past Bun's 10 s idle default.
+		idleTimeout: 30,
 		fetch: routes({
 			readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },
 			tokens,

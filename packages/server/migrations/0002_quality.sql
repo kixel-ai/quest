@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS review_runs (
 	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
 ) ENGINE = ReplacingMergeTree(ingested_at)
 ORDER BY (repository, number, head, run)
-COMMENT 'One quest review run per PR head; read v_review_runs';
+COMMENT 'One quest review run per PR head';
 
 -- One reviewing seat's round on a run's head.
 CREATE TABLE IF NOT EXISTS review_rounds (

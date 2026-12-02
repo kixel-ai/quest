@@ -55,11 +55,25 @@ counts AS (
 		ON q.repository = d.repository AND q.commit = d.commit AND q.pushed_at = d.at
 	WHERE q.kind = 'quest'
 	GROUP BY repository, milestone, day
+),
+-- Every day with a push from each milestone's first, so a day it has no quests reads as 0 rather than missing.
+grid AS (
+	SELECT d.repository AS repository, f.milestone AS milestone, d.day AS day
+	FROM daily AS d
+	INNER JOIN (SELECT repository, milestone, min(day) AS since FROM counts GROUP BY repository, milestone) AS f
+		ON f.repository = d.repository
+	WHERE d.day >= f.since
+),
+filled AS (
+	SELECT g.repository AS repository, g.milestone AS milestone, g.day AS day, c.quests AS quests, c.ready AS ready,
+		c.claimed AS claimed
+	FROM grid AS g
+	LEFT JOIN counts AS c ON c.repository = g.repository AND c.milestone = g.milestone AND c.day = g.day
 )
 SELECT repository, milestone, day, quests, ready, claimed,
 	toInt64(quests) - lagInFrame(toInt64(quests), 1, toInt64(quests)) OVER (PARTITION BY repository, milestone ORDER BY day ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS delta
-FROM counts
-COMMENT 'Daily quest counts per milestone (days with a main push), delta vs the previous such day';
+FROM filled
+COMMENT 'Daily quest counts per milestone (days with a main push since its first), delta vs the previous such day';
 
 -- Each milestone's current quests by state and size, and its net burn over the last 7 days.
 CREATE OR REPLACE VIEW v_milestones AS
@@ -85,14 +99,20 @@ now AS (
 	FROM v_quests
 	WHERE kind = 'quest'
 	GROUP BY repository, milestone
+),
+-- Milestones then or now, so one emptied within the 7 days reads as 0 quests with its burn.
+keys AS (
+	SELECT DISTINCT repository, milestone
+	FROM (SELECT repository, milestone FROM now UNION ALL SELECT repository, milestone FROM before)
 )
-SELECT n.repository AS repository, n.milestone AS milestone, n.quests AS quests, n.ready AS ready,
+SELECT k.repository AS repository, k.milestone AS milestone, n.quests AS quests, n.ready AS ready,
 	n.claimed AS claimed, n.waiting AS waiting, n.blocked AS blocked, n.parked AS parked, n.scheduled AS scheduled,
 	n.xs AS xs, n.s AS s, n.m AS m, n.l AS l, n.xl AS xl,
 	if(b.milestone = '', NULL, b.quests) AS quests_7d_ago,
 	if(b.milestone = '', NULL, toInt64(b.quests) - toInt64(n.quests)) AS burned_7d
-FROM now AS n
-LEFT JOIN before AS b ON n.repository = b.repository AND n.milestone = b.milestone
+FROM keys AS k
+LEFT JOIN now AS n ON n.repository = k.repository AND n.milestone = k.milestone
+LEFT JOIN before AS b ON b.repository = k.repository AND b.milestone = k.milestone
 COMMENT 'Current quest counts per milestone by state and size, with net 7-day burn';
 
 -- Open PRs with their age, quest, waits, and the latest review run on their current head.
@@ -126,10 +146,10 @@ WITH spend AS (
 	FROM v_session_pulls
 	GROUP BY repository, number
 ),
+-- Distinct culprit-fix pairs: one fix closing several incidents of a culprit counts once.
 named AS (
 	SELECT repository, culprit, fix_repository, fix, count() OVER (PARTITION BY fix_repository, fix) AS culprits
-	FROM breakages FINAL
-	WHERE fix != 0 AND culprit != 0
+	FROM (SELECT DISTINCT repository, culprit, fix_repository, fix FROM breakages FINAL WHERE fix != 0 AND culprit != 0)
 ),
 fixes AS (
 	SELECT n.repository AS repository, n.culprit AS number, count() AS fixes, sum(s.spent / n.culprits) AS fix_cost
