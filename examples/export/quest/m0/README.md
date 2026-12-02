@@ -2,4 +2,4 @@
 
 ## Goal
 
-Users can download their records as a CSV file from the settings page.
+The next release lets users download their records as a CSV file from the settings page.

@@ -130,7 +130,7 @@ checkpoints and outages to count by hand:
   suites without a cost per task, which stay out. The `max` rows stay out
   too, since `quest agent` and `quest review` refuse `max`.
 
-- Read [routing evidence](/quest/m0/routing-evidence/README.md)'s readout
+- Read [routing evidence](/quest/m1/routing-evidence/README.md)'s readout
   and baseline first: its shadow reviews and writer A/B measure the cells
   that observational tallies cannot separate.
 - Baseline from m0's routing audit
@@ -256,5 +256,5 @@ checkpoints and outages to count by hand:
 
 ## Related
 
-- [Routing evidence](/quest/m0/routing-evidence/README.md) - the experiments
+- [Routing evidence](/quest/m1/routing-evidence/README.md) - the experiments
   and records these tallies read

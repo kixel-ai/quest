@@ -16,7 +16,7 @@ Replace the fixed round-3 `next decide` cap in `quest review` with progress- and
 - Refuse every unattested `quest review --accept` and every round after a maintainer hand-back: **only** `QUEST_USER_ASKED=1` (`USER_ASKED` in `packages/cli/src/rules.ts`) authorizes `--accept` or clears a maintainer hand-back (no `--level` or `Design change:` escape hatches). An agent sets it on the maintainer's own answer to that `--accept` or hand-back decision, a pick of a prompt option included, and `USER_ASKED`'s doc comment widens from force-pushes to cover that answer.
 - Track per-seat score calibration/drift (score distribution per seat alongside 7-day escapes) in `quest usage`.
 
-Non-goals: A/B splitting step-up against immediate handback ([Level-escalation A/B test](/quest/m0/rung-escalation-ab.md)); defining the Neon/Astra/Fable seats on levels `XL`–`XXL` and the ladders' fallthrough and 25% skip ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md)); manual `quest advise` (landed); `afk` and tiered decision surfacing (landed).
+Non-goals: A/B splitting step-up against immediate handback ([Level-escalation A/B test](/quest/m1/rung-escalation-ab.md)); defining the Neon/Astra/Fable seats on levels `XL`–`XXL` and the ladders' fallthrough and 25% skip ([Add Neon, Astra, and Fable to top review rungs](/quest/m0/review-third-seat.md)); manual `quest advise` (landed); `afk` and tiered decision surfacing (landed).
 
 ## Plan
 
@@ -31,7 +31,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + adopting Fable's
 Decided 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder above:
 
 - Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up for a stall, at most `XXL`; `XXS` and `XXL` only ever come from those steps; the ceiling is Astra `xhigh` + Fable `high` + Neon `high` (rejected: the 0–6 `(size + risk)` rung numbering). Wire fields follow [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006): `level`, and `escalation.startingLevel`/`escalatedLevel`.
-- Stalls step up once, then ask? ✅ A stall moves the PR up one level. A stall after that step, or any stall at `XXL`, hands the PR back to the maintainer with `/quest-advice` offered; climbing further waits until the [level-escalation A/B](/quest/m0/rung-escalation-ab.md) shows it pays (rejected: stepping up on every stall until `XXL`).
+- Stalls step up once, then ask? ✅ A stall moves the PR up one level. A stall after that step, or any stall at `XXL`, hands the PR back to the maintainer with `/quest-advice` offered; climbing further waits until the [level-escalation A/B](/quest/m1/rung-escalation-ab.md) shows it pays (rejected: stepping up on every stall until `XXL`).
 - Comparing levels? ✅ Posted `level` and `escalatedLevel` values compare by their index in the level order (`XXS`..`XXL`), skipping absent or null values, so the floor below never compares level names as strings or counts a missing value as the lowest level.
 
 Why: in the 2026-11-25–28 audit, 65 of 210 `next decide` stops were bypassed (37 kept reviewing across session/host resets, 28 ran `--accept` with no pick), and fixed round-3 stops cut off legitimately converging PRs (e.g., `4 → 6 → 8`) while letting stalled/disputed PRs grind or get accepted under `afk`.
@@ -62,4 +62,4 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 
 ## Related
 
-- [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) - A/B tests stepping up `+1` level against immediate maintainer handback on stall
+- [Level-escalation A/B test](/quest/m1/rung-escalation-ab.md) - A/B tests stepping up `+1` level against immediate maintainer handback on stall
