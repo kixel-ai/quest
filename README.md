@@ -1703,12 +1703,16 @@ quest run --tier gate --query --os linux --os macos   # a runner's matrix
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
 `origin/` and `[repo] merge`. A task runs when a changed path matches one of
 its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
-and none of its `exclude` patterns. A change to `quest.toml` itself, or to a
-path `invalidate_all` matches, runs every task of the tier. `--all` skips the
-diff. A run of `pr`, `gate`, `nightly`, or `release-gate` also runs the tiers
-before it, so the gate repeats the PR's checks and a nightly on macOS runs the
-Linux gate's tests there; a `release` run runs only `release` tasks, which
-publish.
+and none of its `exclude` patterns. A changed path can also select tasks that
+depend on an affected task through `after`, as long as it survives the
+exclusions of each task along the chain in the selected tier and platform.
+With `paths = []`, `inputs` and affected producers can still select a task.
+`--only` selects the named tasks and their prerequisites. A change to
+`quest.toml` itself, or to a path `invalidate_all` matches, runs every task of
+the tier. `--all` skips the diff. A run of `pr`, `gate`, `nightly`, or
+`release-gate` also runs the tiers before it, so the gate repeats the PR's
+checks and a nightly on macOS runs the Linux gate's tests there. A `release`
+run selects release tasks and their prerequisites.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets

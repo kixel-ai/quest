@@ -326,12 +326,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after passed, so independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
 				"Without --all, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +
-				"task runs when a changed path matches one of its paths or inputs, or any path when it declares no " +
-				"paths, and none of its exclude patterns; a change to quest.toml, or to a path [repo] invalidate_all " +
-				"matches, runs every task of the tier. The tiers are pr, gate, nightly, release-gate, and release: a " +
-				"run of one of the first four also runs the tiers before it, and a release run only release tasks. " +
-				"--only runs the named tasks whatever their tier or the change. A picked task also runs every task it " +
-				"runs after.\n\n" +
+				"task is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
+				"paths, and none of its exclude patterns. The same path can affect tasks through an after chain if each " +
+				"task is eligible for the tier and platform and allows the path through its exclusions. A change to " +
+				"quest.toml or a path [repo] invalidate_all matches selects every task of the tier. The tiers are pr, " +
+				"gate, nightly, release-gate, and release. A run of one of the first four includes the tiers before it. " +
+				"A release run selects release tasks. --only selects the named tasks whatever their tier or the change. " +
+				"A selected task also runs every task it runs after.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +

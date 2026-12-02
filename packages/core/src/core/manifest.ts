@@ -402,19 +402,34 @@ export interface TaskPick {
 	os: readonly Host[];
 }
 
-/** Whether `task` reads a path in `changed`. */
-function touched(task: ManifestTask, changed: readonly string[]): boolean {
-	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
-	return changed.some(
-		(path) =>
-			(scope === null || scope.some((pattern) => matches(pattern, path))) &&
-			!task.exclude.some((pattern) => matches(pattern, path)),
-	);
+/** Find tasks affected by their own inputs or by changes that reached a producer. */
+function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): ManifestTask[] {
+	const byName = new Map(tasks.map((task) => [task.name, task]));
+	const affected = new Map<string, Set<string>>();
+	const paths = (task: ManifestTask): Set<string> => {
+		const known = affected.get(task.name);
+		if (known !== undefined) return known;
+		const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
+		const excludes = (path: string) => task.exclude.some((pattern) => matches(pattern, path));
+		const files = new Set(
+			changed.filter(
+				(path) => (scope === null || scope.some((pattern) => matches(pattern, path))) && !excludes(path),
+			),
+		);
+		for (const name of task.after) {
+			const producer = byName.get(name);
+			if (producer === undefined) continue;
+			for (const path of paths(producer)) if (!excludes(path)) files.add(path);
+		}
+		affected.set(task.name, files);
+		return files;
+	};
+	return tasks.filter((task) => paths(task).size > 0);
 }
 
 /**
- * The tasks a run picks, and every task they run after, each after those it runs after and otherwise in the
- * manifest's order. A change to the manifest, or to a path `invalidate_all` matches, picks every task of the tier.
+ * Pick tasks affected by a change and their consumers, then add prerequisites and order them before their consumers.
+ * A change to the manifest or an `invalidate_all` path picks every task of the tier.
  * Throws when `only` names a task the manifest lacks or that runs on none of `os`.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
@@ -436,11 +451,10 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 				(path) =>
 					path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
 			);
-		chosen = manifest.tasks.filter(
-			(task) => includes(pick.tier, task.tier) && runsHere(task) && (everything || touched(task, changed)),
-		);
+		const eligible = manifest.tasks.filter((task) => includes(pick.tier, task.tier) && runsHere(task));
+		chosen = everything ? eligible : affectedTasks(eligible, changed);
 	}
-	// Close over `after`, then order: the manifest validated every name and ruled out cycles.
+	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();
 	const add = (task: ManifestTask) => {
 		if (wanted.has(task.name)) return;
