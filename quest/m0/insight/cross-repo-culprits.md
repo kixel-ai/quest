@@ -18,7 +18,7 @@ Tests: a cross-repository `## Caused by` line is recorded once in ClickHouse `br
 
 ## Required
 
-- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - ingests payload-only PR webhooks and `## Caused by` breakages into ClickHouse
+- [Push-first ingest server](/quest/m0/visibility/ingest.md) - ingests payload-only PR webhooks and `## Caused by` breakages into ClickHouse
 
 ## Related
 
