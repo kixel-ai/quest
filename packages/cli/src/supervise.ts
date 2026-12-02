@@ -8,7 +8,7 @@ import { constants, hostname } from "node:os";
 // Cgroup paths are POSIX paths, also in the tests that parse them on Windows.
 import { join } from "node:path/posix";
 import type { Readable, Writable } from "node:stream";
-import type { CommandMetrics } from "./host-runs";
+import type { CommandMetrics } from "@kixel-ai/quest-core/core";
 import { type Cancellation, cancelled, follow, forwards, interrupts, received, requested } from "./interrupt";
 
 /** A process, identified so that a reused PID never looks like its predecessor. */

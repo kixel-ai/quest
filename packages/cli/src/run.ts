@@ -23,10 +23,11 @@ import {
 	type ManifestTask,
 	type TaskResult,
 	type TaskTier,
+	type UnitSaving,
 	parseQuestManifest,
 	pickTasks,
 } from "@kixel-ai/quest-core/core";
-import { type UnitSaving, blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
+import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
 import { git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";

@@ -82,9 +82,7 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 				);
 				continue;
 			}
-			const pending = ledger.admissions.filter(
-				(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || deps.agents.running(entry)),
-			);
+			const pending = pendingAgents(deps.agents, ledger, now);
 			const reason = deps.load
 				? room(deps.limits, deps.gate, pending.length)
 				: memoryRoom(deps.limits, deps.gate, pending.length)
@@ -107,8 +105,16 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 	}
 }
 
+/** The agents `ledger` counts against the host at `now`: admitted within PENDING_MS and, if held, still running. */
+export function pendingAgents(agents: Host, ledger = agents.ledger(), now = agents.now()): Admission[] {
+	return ledger.admissions.filter(
+		(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || agents.running(entry)),
+	);
+}
+
 /** The agents' ledger of this host, beside the gate's. */
-const agentsDirectory = (gate: string) => join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
+export const agentsDirectory = (gate: string) =>
+	join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
 
 /**
  * How agents are admitted on a platform: only Linux bounds them by memory alone. macOS's gate reads

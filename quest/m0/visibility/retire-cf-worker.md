@@ -23,6 +23,6 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 
 ## Required
 
-- [Push-first ingest server](/quest/m0/visibility/ingest.md) - live telemetry and webhooks moved off Cloudflare
+- [CLI ingest](/quest/m0/visibility/ingest.md) - live CLI telemetry and queue events moved off Cloudflare
 - [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - historical data preserved before decommission
 - [Thin visibility web UI](/quest/m0/visibility/ui.md) - dashboards live on `https://kixel.quest`

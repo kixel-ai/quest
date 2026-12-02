@@ -530,7 +530,7 @@ test("a question about data alone runs with no tools on either CLI", () => {
 		model: "m",
 		effort: "low",
 		schema: {},
-		schemaFile: "/s.json",
+		schemaFile: join(tempDir(), "s.json"),
 		root: "/r",
 		ranges: [],
 		env: {},

@@ -3,7 +3,8 @@
 // probed unless the host opted in to host metrics and `config.json` names the endpoint.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ScrapeSavings, cacheSavingsDirectory, logCacheSavings } from "./cache-savings";
+import type { CacheScrapeDelta } from "@kixel-ai/quest-core/core";
+import { cacheSavingsDirectory, logCacheSavings } from "./cache-savings";
 import { cacheMetricsEndpoints, hostMetricsConsent } from "./telemetry-config";
 import { isoTime } from "./host-runs";
 
@@ -166,7 +167,7 @@ export async function scrapeCacheMetrics(
 	const state = readState(env);
 	if (now - state.attempted < SCRAPE_INTERVAL) return [];
 	const failures: string[] = [];
-	const entries: ScrapeSavings[] = [];
+	const entries: CacheScrapeDelta[] = [];
 	const baselines = { ...state.baselines };
 	for (const source of ["mbx", "nix"] as const)
 		if (!endpoints.some(([each]) => each === source)) delete baselines[source];
