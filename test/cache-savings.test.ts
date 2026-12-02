@@ -171,7 +171,9 @@ test("a configured cache logs hourly deltas, starting over on a reset and spanni
 	// The first scrape only sets the baseline.
 	expect(await scrapeCacheMetrics(host.env, hour, host.fetch)).toEqual([]);
 	expect(host.logged()).toEqual([]);
-	expect(statSync(join(host.home, "quest", "cache-savings", "scrape.json")).mode & 0o777).toBe(0o600);
+	// Windows has no POSIX modes: a file reads as 0o666 whatever it was created with.
+	if (process.platform !== "win32")
+		expect(statSync(join(host.home, "quest", "cache-savings", "scrape.json")).mode & 0o777).toBe(0o600);
 	// Within the hour, nothing is probed.
 	host.bodies.set(url, MBX(9, 8));
 	await scrapeCacheMetrics(host.env, hour + 60_000, host.fetch);
