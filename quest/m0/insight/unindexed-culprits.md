@@ -15,4 +15,4 @@ Tests: a fix naming a culprit with no `pulls` row fetches and records that culpr
 
 ## Required
 
-- [Push-first ingest server](/quest/m0/visibility/ingest.md) - parses merged PR `## Caused by` breakages into ClickHouse
+- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - parses merged PR `## Caused by` breakages into ClickHouse

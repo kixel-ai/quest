@@ -1,0 +1,22 @@
+# [M] Payload-only GitHub webhooks, main-push quest-tree snapshots, and failed-delivery redelivery
+
+## Goal
+
+`POST /webhooks/github` in `packages/server` (HMAC-SHA256 verified) keeps ClickHouse's `pulls`, `pull_events`, `breakages`, `quest_trees`, and `quest_snapshots` current from GitHub App webhooks with near-zero GitHub API usage, and brief server or tunnel outages never drop a delivery.
+
+Non-goals: `/forge` GitHub read proxying, periodic 15-minute full-repo reconcile crons, or in-app OAuth sign-in.
+
+## Plan
+
+Split from the [ingest server](/quest/m0/visibility/ingest.md) quest, whose `/ingest/*` endpoints landed in `packages/server` ([kixel-ai/quest#1177](https://github.com/kixel-ai/quest/pull/1177)). Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ payload-only GitHub webhooks for PR lifecycle (0 GitHub API calls) + `push`-triggered `quest/` tree fetch on `main` pushes only; webhook redelivery runs at startup and hourly; `/webhooks/github` runs under a Cloudflare Access Bypass policy and enforces its own HMAC.
+
+Build on `packages/server`: route `/webhooks/github` beside `/ingest/*` in `src/main.ts`, reuse `src/http.ts`'s `bounded` (GitHub caps a payload at 25 MB) and `src/clickhouse.ts`'s `insert`, and map rows by each table's column comments (a `## Caused by` breakage's `fix_repository` is the fix's own repository, which may differ from the culprit's `repository`; `0`/`''` stand for an absent culprit, fix, or incident).
+
+- Verify `X-Hub-Signature-256` against the App's webhook secret in constant time before parsing; refuse unknown events with 204.
+- `pull_request` and `pull_request_review`: upsert directly from the payload into `pull_events` (keyed by `X-GitHub-Delivery`) and `pulls` (versioned by the payload's `updated_at`, so a redelivered older event never wins), reading `quest`, `size`, and `waits` from the head branch and body; on merge, parse `## Caused by` lines (reusing `packages/cli/src/breakage.ts`'s parser, moved to `packages/core` if needed) into `breakages`. 0 GitHub API calls.
+- `push` to the default branch: when a commit touched `quest/` (or on initial seed), fetch the `quest/` directory at the pushed SHA in one operation (a shallow sparse git fetch costing 0 REST quota, or a single tarball or GraphQL tree-blob query, never per-file blob REST calls) and insert a `quest_trees` row plus its `quest_snapshots` batch, deriving each quest's state with `packages/core`'s readers.
+- Downtime recovery: on startup and hourly, list recent App webhook deliveries (`GET /app/hook/deliveries`, one call an hour when healthy) and redeliver failed ones (`POST /app/hook/deliveries/{delivery_id}/attempts`).
+- A one-shot admin command (`quest sync-tree <owner/repo>` or an authenticated admin endpoint) seeds a repository's initial `quest/` tree and open PRs once, with no recurring cron.
+- New server environment: the App's webhook secret, App ID, and private key (for redelivery and tree fetches), each from the secrets manager; plan their deployment in the host-configuration repository.
+
+Tests: HMAC verification refuses a bad or missing signature in constant time; PR and review webhooks upsert `pulls`/`pull_events` with 0 outbound GitHub calls, and a redelivered older event never replaces a newer row; a merged fix's `## Caused by` lines land in `breakages`; a `main` push touching `quest/` fetches the tree in exactly one operation and one not touching it fetches nothing; startup and hourly redelivery retries only failed deliveries.

@@ -1,0 +1,167 @@
+import { parser } from "./parse";
+
+// A CI post, `POST /ingest/ci`: one run attempt's outcome, its JUnit results, and its benchmark points, which the job
+// uploads itself, so the server downloads no artifacts.
+
+/** How a run attempt ended. */
+export const CI_STATUSES = ["success", "failure", "cancelled", "skipped"] as const;
+export type CiStatus = (typeof CI_STATUSES)[number];
+
+/** How a test ended: `flaky` failed, then passed on retry. */
+export const TEST_STATUSES = ["passed", "failed", "flaky", "skipped"] as const;
+export type TestStatus = (typeof TEST_STATUSES)[number];
+
+/** The most tests one post carries. */
+export const CI_TEST_LIMIT = 100_000;
+
+/** The most benchmark points one post carries. */
+export const CI_BENCHMARK_LIMIT = 10_000;
+
+/** The longest failure message a test keeps, in characters; the sender truncates. */
+export const CI_MESSAGE_LIMIT = 16 * 1024;
+
+/** The longest name (workflow, branch, task, suite, test, benchmark, ...) a post keeps, in characters. */
+export const CI_NAME_LIMIT = 1024;
+
+/** One run attempt, as GitHub Actions or the merge queue names it. */
+export interface CiRun {
+	/** The repository as lowercase `owner/repo`. */
+	repository: string;
+	runId: number;
+	/** From 1. */
+	attempt: number;
+	workflow: string;
+	/** The event that started it, such as `push` or `merge_group`. */
+	event: string;
+	branch: string;
+	commit: string;
+	/** The PR it ran for, or null. */
+	number: number | null;
+	status: CiStatus;
+	/** ISO 8601 UTC. */
+	startedAt: string;
+	endedAt: string;
+}
+
+/** One test's result, as its JUnit report gave it. */
+export interface CiTest {
+	/** The `quest.toml` task that ran it. */
+	task: string;
+	/** The Rust crate it is in, or `""`. */
+	crate: string;
+	suite: string;
+	test: string;
+	status: TestStatus;
+	durationMs: number | null;
+	/** Its failure's message, or `""`. */
+	message: string;
+}
+
+/** One benchmark sample, as a Bencher-style series point. */
+export interface CiBenchmark {
+	benchmark: string;
+	measure: string;
+	unit: string;
+	value: number;
+	lower: number | null;
+	upper: number | null;
+}
+
+/** What a job posts once its run attempt ends. */
+export interface CiUpload {
+	run: CiRun;
+	tests: CiTest[];
+	benchmarks: CiBenchmark[];
+}
+
+const { fail, isObject, text, instant, oneOf, exact, pull, repository, sha } = parser("CI post");
+
+const name = (value: unknown, field: string): string => {
+	const found = text(value, field);
+	return found.length <= CI_NAME_LIMIT ? found : fail(`${field} is longer than ${CI_NAME_LIMIT} characters`);
+};
+
+const bounded = (value: unknown, field: string, limit: number): string =>
+	typeof value === "string" && value.length <= limit ? value : fail(field);
+
+const whole = (value: unknown, field: string, max = Number.MAX_SAFE_INTEGER): number =>
+	Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max ? (value as number) : fail(field);
+
+const finite = (value: unknown, field: string): number =>
+	typeof value === "number" && Number.isFinite(value) ? value : fail(field);
+
+function run(value: unknown): CiRun {
+	if (!isObject(value)) return fail("the run");
+	exact(
+		value,
+		[
+			"repository",
+			"runId",
+			"attempt",
+			"workflow",
+			"event",
+			"branch",
+			"commit",
+			"number",
+			"status",
+			"startedAt",
+			"endedAt",
+		],
+		"the run",
+	);
+	const attempt = whole(value.attempt, "the run's attempt", 65535);
+	if (attempt === 0) fail("the run's attempt");
+	return {
+		repository: repository(value.repository, "the run's repository"),
+		runId: whole(value.runId, "the run's ID"),
+		attempt,
+		workflow: name(value.workflow, "the run's workflow"),
+		event: name(value.event, "the run's event"),
+		branch: name(value.branch, "the run's branch"),
+		commit: sha(value.commit, "the run's commit"),
+		number: value.number === null ? null : pull(value.number, "the run's PR"),
+		status: oneOf(value.status, CI_STATUSES, "the run's status"),
+		startedAt: instant(value.startedAt, "the run's start"),
+		endedAt: instant(value.endedAt, "the run's end"),
+	};
+}
+
+function test(value: unknown): CiTest {
+	if (!isObject(value)) return fail("a test");
+	exact(value, ["task", "crate", "suite", "test", "status", "durationMs", "message"], "a test");
+	return {
+		task: name(value.task, "a test's task"),
+		crate: bounded(value.crate, "a test's crate", CI_NAME_LIMIT),
+		suite: name(value.suite, "a test's suite"),
+		test: name(value.test, "a test's name"),
+		status: oneOf(value.status, TEST_STATUSES, "a test's status"),
+		durationMs: value.durationMs === null ? null : whole(value.durationMs, "a test's duration"),
+		message: bounded(value.message, `a test's message of at most ${CI_MESSAGE_LIMIT} characters`, CI_MESSAGE_LIMIT),
+	};
+}
+
+function benchmark(value: unknown): CiBenchmark {
+	if (!isObject(value)) return fail("a benchmark");
+	exact(value, ["benchmark", "measure", "unit", "value", "lower", "upper"], "a benchmark");
+	return {
+		benchmark: name(value.benchmark, "a benchmark's name"),
+		measure: name(value.measure, "a benchmark's measure"),
+		unit: name(value.unit, "a benchmark's unit"),
+		value: finite(value.value, "a benchmark's value"),
+		lower: value.lower === null ? null : finite(value.lower, "a benchmark's lower bound"),
+		upper: value.upper === null ? null : finite(value.upper, "a benchmark's upper bound"),
+	};
+}
+
+/** A CI post's body, failing whole on any malformed field or a list past its limit. */
+export function parseCi(value: unknown): CiUpload {
+	if (!isObject(value)) return fail("not an object");
+	exact(value, ["run", "tests", "benchmarks"], "the post");
+	if (!Array.isArray(value.tests)) return fail("the post has no test list");
+	if (!Array.isArray(value.benchmarks)) return fail("the post has no benchmark list");
+	if (value.tests.length > CI_TEST_LIMIT) fail(`the post holds more than ${CI_TEST_LIMIT} tests`);
+	if (value.benchmarks.length > CI_BENCHMARK_LIMIT) fail(`the post holds more than ${CI_BENCHMARK_LIMIT} benchmarks`);
+	const parsed = run(value.run);
+	if (Date.parse(parsed.endedAt) < Date.parse(parsed.startedAt)) fail("the run ends before it starts");
+	return { run: parsed, tests: value.tests.map(test), benchmarks: value.benchmarks.map(benchmark) };
+}

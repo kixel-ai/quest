@@ -28,4 +28,4 @@ Tests: `parseDecisions` refuses a new post with the dropped fields, and the R2 b
 
 ## Required
 
-- [Push-first ingest server](/quest/m0/visibility/ingest.md) - serves `POST /ingest/decisions` backed by ClickHouse `decisions` keyed by `surfaced`
+- [CLI ingest](/quest/m0/visibility/ingest.md) - sends decisions to `POST /ingest/decisions`, which writes ClickHouse `decisions` keyed by `surfaced`
