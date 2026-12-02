@@ -586,7 +586,7 @@ test("archives read as the Worker read them", () => {
 		archive.Unreadable,
 	);
 	expect(() => archive.unzip(new Uint8Array([1, 2, 3]))).toThrow(archive.Unreadable);
-	expect(archive.benchmarks(metricsJson(sha(2)), sha(1)).map((p) => [p.benchmark, p.value])).toEqual([
+	expect(archive.benchmarks(metricsJson(sha(2)), sha(1)).points.map((p) => [p.benchmark, p.value])).toEqual([
 		["bench::a", 100],
 		["bench::b", 7],
 	]);
@@ -697,7 +697,7 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 	const run2 = clickhouseSink(db);
 	const second = await backfill(memory(objects), run2);
 	await run2.flush();
-	expect(second.removed).toEqual({ ci_runs: 1, junit_results: 1, benchmarks: 1 });
+	expect(second.removed).toEqual({ breakages: 1, ci_runs: 1, junit_results: 1, benchmarks: 1 });
 	expect(await select("SELECT run_id FROM ci_runs FINAL")).toEqual([{ run_id: 31 }]);
 	expect(await select("SELECT count() AS n FROM benchmarks FINAL")).toEqual([{ n: 0 }]);
 });
@@ -706,4 +706,71 @@ test("an attempt whose reports inflate past the Worker's budget keeps no results
 	const big = "x".repeat(archive.FILES + 1);
 	const files = archive.unzip(zip({ "junit.xml": big }));
 	expect(() => files.read("junit.xml", { left: archive.FILES })).toThrow(archive.Unreadable);
+});
+
+test("a later import deletes a breakage copy an incident superseded, and spares a live run row", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (log: string, entry: Entry) =>
+		objects.set(`log/${log}/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	const fix = (incident: string | null) => ({
+		repository: "kixel-ai/quest",
+		culprit,
+		fix: 9,
+		incident,
+		found: "check",
+		at: iso(T0),
+	});
+	const post = (body: unknown) =>
+		append("posts", { kind: "records", at: T0 + stamp, context: { sender: 1 }, body: JSON.stringify(body) });
+	post({ records: [], breakages: [fix(null)] });
+	append(`repository/${RIND}`, {
+		kind: "run",
+		at: T0 + stamp,
+		context: { linked: [], defaultBranch: "main" },
+		body: { run: run(40, 1), jobs: [] },
+	});
+	const once = async () => {
+		const sink = clickhouseSink(db);
+		const report = await backfill(memory(objects), sink);
+		await sink.flush();
+		return report;
+	};
+	await once();
+	expect(await select("SELECT incident FROM breakages FINAL")).toEqual([{ incident: "" }]);
+	// The job's own post of its run, after the first import.
+	const sink = clickhouseSink(db);
+	await sink.insert("ci_runs", [
+		{
+			repository: "kixel-ai/rind",
+			run_id: 41,
+			attempt: 1,
+			workflow: "CI",
+			event: "push",
+			branch: "main",
+			commit: sha(41),
+			number: null,
+			status: "success",
+			started_at: iso(T0),
+			ended_at: iso(T0),
+			host: "github-actions",
+		},
+	]);
+	await sink.flush();
+	post({ records: [], breakages: [fix("inc-2")] });
+	append(`repository/${RIND}`, { kind: "run-gone", at: T0 + stamp, context: null, body: { id: 40, attempt: null } });
+	append(`repository/${RIND}`, { kind: "run-gone", at: T0 + stamp, context: null, body: { id: 41, attempt: null } });
+	expect((await once()).removed).toEqual({ breakages: 1, ci_runs: 2 });
+	expect(await select("SELECT incident FROM breakages FINAL")).toEqual([{ incident: "inc-2" }]);
+	expect(await select("SELECT run_id, host FROM ci_runs FINAL")).toEqual([{ run_id: 41, host: "github-actions" }]);
+});
+
+test("a report's stored test bytes follow the Worker's charge", () => {
+	const test = (name: string, status: "passed" | "failed" | "flaky" | "skipped") =>
+		({ task: "t", crate: "", suite: "s", test: name, status, durationMs: null, message: "" }) as const;
+	// Two failing rows of 64 + 1 bytes each, with their 4-byte names; one passes row; one 16-byte hash.
+	expect(
+		archive.storedTests([test("a", "failed"), test("b", "flaky"), test("c", "passed"), test("d", "skipped")], "k"),
+	).toBe(2 * 65 + 8 + 65 + 16);
 });

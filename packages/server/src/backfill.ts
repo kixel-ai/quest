@@ -166,6 +166,12 @@ function clock(): (at: number) => number {
 	return (at) => (last = Math.max(at, last + 1));
 }
 
+/** A repository name as a SQL string literal; one the forge could not have named is refused. */
+function literal(repository: string): string {
+	if (!/^[a-z\d._-]+\/[a-z\d._-]+$/.test(repository)) throw new Error(`not a repository name: ${repository}`);
+	return `'${repository}'`;
+}
+
 /** Rows stamped with their entry's version. */
 const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 	Object.fromEntries(
@@ -224,6 +230,8 @@ interface Kept {
  */
 class Breakages {
 	#kept = new Map<string, Kept>();
+	/** The copies naming no incident that an incident superseded, which an earlier import may hold. */
+	#superseded = new Map<string, BreakageRecord>();
 
 	static key = (b: BreakageRecord) =>
 		JSON.stringify(
@@ -231,7 +239,11 @@ class Breakages {
 		);
 
 	add(b: BreakageRecord, sender: number, maintains: boolean, version: number) {
-		if (b.incident !== null && b.fix !== null) this.#kept.delete(Breakages.key({ ...b, incident: null }));
+		if (b.incident !== null && b.fix !== null) {
+			const copy = { ...b, incident: null };
+			this.#kept.delete(Breakages.key(copy));
+			this.#superseded.set(Breakages.key(copy), copy);
+		}
 		if (b.incident === null)
 			for (const { b: was } of this.#kept.values())
 				if (
@@ -269,6 +281,16 @@ class Breakages {
 			replaces: pick(b.replaces, was.replaces) ?? null,
 		};
 		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender, version });
+	}
+
+	/** Conditions matching the superseded copies, to delete from an earlier import. */
+	removals(): string[] {
+		return [...this.#superseded]
+			.filter(([key]) => !this.#kept.has(key))
+			.map(
+				([, b]) =>
+					`repository = ${literal(b.repository)} AND incident = '' AND fix = ${b.fix ?? 0} AND culprit = ${b.culprit?.number ?? 0}`,
+			);
 	}
 
 	rows(): rows.Rows {
@@ -581,6 +603,14 @@ function readResults(
 	try {
 		if (attempt.branch === null) throw new archive.Unreadable("its run names no branch");
 		const budget = { left: archive.FILES };
+		let stored = archive.STORED;
+		const charge = (n: number) => {
+			stored -= n;
+			if (stored < 0)
+				throw new archive.Unreadable(
+					`its points and test results take over the ${archive.STORED} bytes an attempt may store`,
+				);
+		};
 		for (const artifact of artifacts) {
 			const zip = archive.unzip(Buffer.from(artifact.zip, "base64"));
 			const root = artifact.name.replace(/^kixel-metrics-?/, "") || "kixel-metrics";
@@ -595,8 +625,20 @@ function readResults(
 				}
 			};
 			for (const report of found) {
-				if (report.junit !== null) {
-					const read = archive.tests(text(report.junit), report.task, report.crate);
+				const key = report.dir === "" ? artifact.name : `${artifact.name}/${report.dir}`;
+				// Read in the Worker's order, metrics first, so the same file passes its budget first.
+				const metrics = report.metrics === null ? null : text(report.metrics);
+				const junit = report.junit === null ? null : text(report.junit);
+				if (metrics !== null) {
+					const { points: read, stored: size } = archive.benchmarks(metrics, attempt.sha);
+					charge(size);
+					// A measure two jobs both report keeps the later artifact's: one series point per attempt.
+					for (const point of read)
+						points.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
+				}
+				if (junit !== null) {
+					const read = archive.tests(junit, report.task, report.crate);
+					charge(archive.storedTests(read, key));
 					// A test two jobs both ran keeps its worst status, as a test a job ran twice does.
 					if (attempt.own)
 						for (const test of read) {
@@ -606,10 +648,6 @@ function readResults(
 								tests.set(key, test);
 						}
 				}
-				if (report.metrics !== null)
-					// A measure two jobs both report keeps the later artifact's: one series point per attempt.
-					for (const point of archive.benchmarks(text(report.metrics), attempt.sha))
-						points.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
 			}
 		}
 		if (unreadable !== null) throw new archive.Unreadable(unreadable);
@@ -894,11 +932,13 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 			[...map.keys()].filter((k) => k.startsWith(`${gone.id}:`)).map((k) => Number(k.split(":")[1]));
 		const where = (left: number[]) =>
 			[
-				`repository = '${repository}' AND run_id = ${gone.id}`,
+				`repository = ${literal(repository)} AND run_id = ${gone.id}`,
 				gone.attempt === null ? "" : ` AND attempt = ${gone.attempt}`,
 				left.length === 0 ? "" : ` AND attempt NOT IN (${left.join(", ")})`,
 			].join("");
-		const tables: [string, string][] = [["ci_runs", where(kept(state.runs))]];
+		// Only an import's run rows: a live post's is the job's own report of its run. Results have no sender column, and
+		// those of a run GitHub lost are gone wherever they came from, as the Worker forgot them.
+		const tables: [string, string][] = [["ci_runs", `${where(kept(state.runs))} AND host = '${BACKFILL_HOST}'`]];
 		if (gone.results)
 			for (const table of ["junit_results", "benchmarks"]) tables.push([table, where(kept(state.results))]);
 		for (const [table, condition] of tables) {
@@ -938,6 +978,10 @@ export async function backfill(source: Source, sink: Sink): Promise<Report> {
 	}
 	for (const [key, entry, version] of deferred) await post(key, entry, version);
 	await write(sink, report, breakages.rows());
+	for (const condition of breakages.removals()) {
+		bump(report.removed, "breakages");
+		await sink.remove("breakages", condition);
+	}
 	// Each repository's keys are contiguous, as they share its prefix.
 	let current = null as { id: number; state: Replayed; clock: (at: number) => number } | null;
 	const finish = async () => {

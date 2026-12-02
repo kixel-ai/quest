@@ -89,6 +89,8 @@ export function unzip(zip: Uint8Array): Archive {
 
 /** One report directory of an archive: its task and crate, and its files' paths. */
 export interface Report {
+	/** Its directory in the archive, empty at the root. */
+	dir: string;
 	task: string;
 	crate: string;
 	metrics: string | null;
@@ -108,7 +110,13 @@ export function reports(names: string[], root: string): Report[] {
 		if (parts.length > 2 || parts.some((p) => p === "" || p === "." || p === ".."))
 			throw new Unreadable(`${name} is not a report path`);
 		const dir = parts.join("/");
-		const report = found.get(dir) ?? { task: parts[0] ?? root, crate: parts[1] ?? "", metrics: null, junit: null };
+		const report = found.get(dir) ?? {
+			dir,
+			task: parts[0] ?? root,
+			crate: parts[1] ?? "",
+			metrics: null,
+			junit: null,
+		};
 		report[file === "junit.xml" ? "junit" : "metrics"] = name;
 		found.set(dir, report);
 	}
@@ -117,6 +125,28 @@ export function reports(names: string[], root: string): Report[] {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The bytes the Worker charged a stored point beyond its names, and a test-result row beyond its artifact's name. */
+const POINT = 80;
+const ROW = 64;
+
+/** The most bytes of points and test results the Worker stored for one run attempt. */
+export const STORED = 12 * (4 << 20);
+
+const encoder = new TextEncoder();
+const bytes = (text: string) => encoder.encode(text).length;
+
+/**
+ * At least the bytes the Worker charged to store a report's tests under `key` (packages/web/src/junit.ts's `stored`):
+ * a row for each that did not pass, with its name, and the passes' hashes, 65,536 to a row.
+ */
+export function storedTests(results: CiTest[], key: string): number {
+	const row = bytes(key) + ROW;
+	const failing = results.filter((t) => t.status === "failed" || t.status === "flaky");
+	const passed = results.filter((t) => t.status === "passed").length;
+	const names = failing.reduce((n, t) => n + bytes(t.suite === "" ? t.test : `${t.suite}::${t.test}`), 0);
+	return failing.length * row + names + Math.max(1, Math.ceil(passed / 65_536)) * row + passed * 16;
+}
 
 /** The longest benchmark, and measure or unit, name the Worker took, in characters. */
 const BENCHMARK_LIMIT = 1024;
@@ -127,7 +157,7 @@ const MEASURE_LIMIT = 64;
  * a file it refused is refused here too. A sample of another commit, such as a paired comparison's base, describes
  * that commit, not the run, and is left out.
  */
-export function benchmarks(text: string, head: string): CiBenchmark[] {
+export function benchmarks(text: string, head: string): { points: CiBenchmark[]; stored: number } {
 	const fail = (why: string): never => {
 		throw new Unreadable(`malformed metrics.json: ${why}`);
 	};
@@ -157,6 +187,7 @@ export function benchmarks(text: string, head: string): CiBenchmark[] {
 	}
 	if (!Array.isArray(samples) || samples.length === 0) return fail("samples is not a non-empty list");
 	const points: CiBenchmark[] = [];
+	let stored = 0;
 	for (const [i, sample] of samples.entries()) {
 		const where = `sample ${i}`;
 		if (!isObject(sample)) return fail(`${where} is not an object`);
@@ -183,11 +214,12 @@ export function benchmarks(text: string, head: string): CiBenchmark[] {
 					metric.upper_value === undefined ? null : finite(metric.upper_value, `${what}'s upper_value`);
 				if ((lower !== null && lower > value) || (upper !== null && upper < value))
 					fail(`${what}'s value is outside its bounds`);
+				stored += bytes(benchmark) + bytes(measure) + bytes(unit) + POINT;
 				if (commit === head) points.push({ benchmark, measure, unit, value, lower, upper });
 			}
 		}
 	}
-	return points;
+	return { points, stored };
 }
 
 /** A child of `testcase` that says it failed, and one that says it failed before a retry passed. */
