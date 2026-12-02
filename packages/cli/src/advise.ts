@@ -330,9 +330,6 @@ export interface Advised {
  */
 export async function advise(options: AdviseOptions, deps: AdviseDependencies): Promise<Advised> {
 	const now = deps.now ?? Date.now;
-	// Native Windows installs the advisor CLIs as batch shims, which `run` cannot start without a shell.
-	if (process.platform === "win32")
-		throw new ReviewInputError("quest advise does not support native Windows yet; use WSL");
 	const question = options.question.trim();
 	const limit = options.limit?.trim() || undefined;
 	if (question === "") throw new ReviewInputError("say what you tried and where you are stuck");
