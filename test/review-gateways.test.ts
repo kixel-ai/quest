@@ -123,6 +123,8 @@ test.each([
 	["a dotted id", 'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n', "not only letters"],
 	["a non-table", 'model_provider = "x"\nmodel_providers = { x = "X" }\n', "is not a table"],
 	["invalid TOML", 'model_provider = "x\n', "cannot carry"],
+	["a literal token", 'model_provider = "x"\n[model_providers.x]\nexperimental_bearer_token = "t"\n', "env_key or auth"],
+	["a literal header", 'model_provider = "x"\n[model_providers.x]\nhttp_headers = { A = "b" }\n', "env_http_headers"],
 ])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {
 	expect(() => providerOf(config)).toThrow(message);
 });

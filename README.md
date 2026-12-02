@@ -2232,7 +2232,8 @@ profile if any, is carried into every turn whole, with the variables its
 `env_key` and `env_http_headers` name, though the rest of that config stays
 ignored; Codex runs its auth command itself, and its login check is skipped
 unless the provider sets `requires_openai_auth`. A provider table quest cannot
-carry is an error. It uses the CLI's own stored login; the credential the
+carry, such as one with a literal `experimental_bearer_token` or `http_headers`,
+which would show in Codex's arguments, is an error. It uses the CLI's own stored login; the credential the
 CLI reads from the environment (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
 `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code, `CODEX_API_KEY` or
 `CODEX_ACCESS_TOKEN` for Codex) passes only when the CLI has no stored login or

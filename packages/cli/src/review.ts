@@ -1487,7 +1487,8 @@ function inlineToml(value: unknown): string {
 /**
  * The custom provider that the Codex config in `env`'s CODEX_HOME, else `~/.codex`, selects with `model_provider`,
  * from its active profile if it names one. Its table is copied whole, so Codex runs the provider's own auth command
- * or reads its own key variable, and quest never reads the credential. A built-in provider, which a config cannot
+ * or reads its own key variable, and quest never reads the credential; a literal one is refused, since the table
+ * travels in Codex's arguments. A built-in provider, which a config cannot
  * redefine, has no table and stays the default `--ignore-user-config` leaves.
  */
 export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
@@ -1520,6 +1521,13 @@ export function codexProvider(env: NodeJS.ProcessEnv): Provider | undefined {
 		throw unsupported(`model_providers.${selected} is not a table`);
 	if (!BARE_KEY.test(selected))
 		throw unsupported(`its id ${JSON.stringify(selected)} is not only letters, digits, '_', and '-'`);
+	// The table travels in Codex's arguments, which other local users can read, so it holds no literal credential.
+	for (const [field, instead] of [
+		["experimental_bearer_token", "env_key or auth"],
+		["http_headers", "env_http_headers"],
+	] as const)
+		if (fields[field] !== undefined)
+			throw unsupported(`model_providers.${selected}.${field} may hold a credential, which quest passes only by ${instead}`);
 	const inline = inlineToml(table);
 	let back: unknown;
 	try {
