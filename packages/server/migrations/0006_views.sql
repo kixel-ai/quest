@@ -172,9 +172,8 @@ LEFT JOIN fixes AS f ON f.repository = k.repository AND f.number = k.number
 LEFT JOIN pulls AS p FINAL ON p.repository = k.repository AND p.number = k.number
 COMMENT 'Per-PR spend by role plus follow-up fix spend (## Caused by), total_cost = cost + fix_cost';
 
--- Cost and quality by (size, role, model, effort): the cell's sessions and spend, and over the PRs they worked on that
--- a review run recorded (a low-risk run with no rounds counts as none; null with none), gating review rounds and
--- first-round findings per PR, and the share of PRs merged over 7 days ago that a breakage
+-- Cost and quality by (size, role, model, effort): the cell's sessions and spend, and over the PRs they worked on,
+-- gating review rounds and first-round findings per PR, and the share of PRs merged over 7 days ago that a breakage
 -- found within 7 days of merge names as its culprit.
 CREATE OR REPLACE VIEW v_model_cells AS
 WITH
@@ -185,16 +184,13 @@ WITH
 		FROM review_rounds FINAL
 		GROUP BY repository, number
 	),
-	reviewed AS (
-		SELECT DISTINCT repository, number FROM review_runs FINAL
-	),
 	mature AS (
 		SELECT repository, number FROM pulls FINAL
 		WHERE state = 'merged' AND merged_at <= now64(3) - INTERVAL 7 DAY
 	),
 	escaped AS (
 		SELECT DISTINCT repository, culprit AS number FROM breakages FINAL
-		WHERE culprit != 0 AND culprit_merged IS NOT NULL AND at >= culprit_merged AND at <= culprit_merged + INTERVAL 7 DAY
+		WHERE culprit != 0 AND culprit_merged IS NOT NULL AND at <= culprit_merged + INTERVAL 7 DAY
 	),
 	cells AS (
 		SELECT size, role, model, effort, count() AS sessions, sum(cost) AS cost
@@ -209,10 +205,7 @@ WITH
 	),
 	per_pull AS (
 		SELECT w.size AS size, w.role AS role, w.model AS model, w.effort AS effort, count() AS pulls,
-			countIf((w.repository, w.number) IN reviewed) AS reviewed_pulls,
-			if(reviewed_pulls = 0, NULL, avgIf(r.rounds, (w.repository, w.number) IN reviewed)) AS rounds_per_pull,
-			if(reviewed_pulls = 0, NULL, avgIf(r.first_round_findings, (w.repository, w.number) IN reviewed))
-				AS first_round_findings_per_pull,
+			avg(r.rounds) AS rounds_per_pull, avg(r.first_round_findings) AS first_round_findings_per_pull,
 			countIf((w.repository, w.number) IN mature) AS merged_7d,
 			countIf((w.repository, w.number) IN mature AND (w.repository, w.number) IN escaped) AS escaped_7d
 		FROM worked AS w

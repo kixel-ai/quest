@@ -517,7 +517,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	]);
 	expect(
 		await read(
-			`SELECT size, role, effort, sessions, cost, cost_per_session, pulls, rounds_per_pull, first_round_findings_per_pull, merged_7d, escaped_7d, escaped_rate_7d FROM v_model_cells WHERE model = '${model}'`,
+			`SELECT size, role, effort, sessions, cost, cost_per_session, pulls, reviewed_pulls, rounds_per_pull, first_round_findings_per_pull, merged_7d, escaped_7d, escaped_rate_7d FROM v_model_cells WHERE model = '${model}'`,
 		),
 	).toEqual([
 		{
@@ -528,6 +528,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 			cost: 8,
 			cost_per_session: 2,
 			pulls: 4,
+			reviewed_pulls: 3,
 			rounds_per_pull: 1,
 			first_round_findings_per_pull: 2 / 3,
 			merged_7d: 2,
