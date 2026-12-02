@@ -1036,29 +1036,31 @@ export async function reportIncident(
  * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits;
  * returns the first refused answer, else the last. A resent post replaces its sessions' rows, so a retry is safe.
  */
-async function postIngest(
+export async function postIngest(
 	fetch: typeof globalThis.fetch,
 	endpoint: string,
 	token: string,
 	upload: RecordUpload,
+	limit: number = INGEST.records.limit,
 ): Promise<{ response: Response; oversized: number }> {
 	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
 	const posts: SessionRecord[][] = [[]];
 	let size = empty;
 	let oversized = 0;
 	for (const record of upload.records) {
-		const bytes = Buffer.byteLength(JSON.stringify(record)) + 1;
+		const bytes = Buffer.byteLength(JSON.stringify(record));
 		// One the server would refuse on its own is left out rather than holding back the rest.
-		if (empty + bytes > INGEST.records.limit) {
+		if (empty + bytes > limit) {
 			oversized++;
 			continue;
 		}
-		if (posts.at(-1)!.length > 0 && size + bytes > INGEST.records.limit) {
+		// A comma separates each record from the one before it in the same post.
+		if (posts.at(-1)!.length > 0 && size + 1 + bytes > limit) {
 			posts.push([]);
 			size = empty;
 		}
+		size += (posts.at(-1)!.length > 0 ? 1 : 0) + bytes;
 		posts.at(-1)!.push(record);
-		size += bytes;
 	}
 	let response!: Response;
 	for (const [index, records] of posts.entries()) {

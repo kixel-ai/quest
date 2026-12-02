@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 
 import {
 	type Heartbeat,
+	type RecordUpload,
 	REFERENCE_LINE,
 	type Routing,
 	parseDecisions,
@@ -21,6 +22,7 @@ import {
 	type SendDependencies,
 	heartbeat,
 	parseInstant,
+	postIngest,
 	queue,
 	reportIncident,
 	runSender,
@@ -2332,4 +2334,43 @@ test("records queued for another destination wait, and the sender says so once",
 	expect(said()).toEqual([]);
 	expect(uploads).toEqual([]);
 	expect(pending(env).length).toBeGreaterThan(0);
+});
+
+test("ingest record posts fill up to the size limit exactly, and leave out only a record over it alone", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	queue(stopped(checkout()), env);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const worker = deps.fetch;
+	let upload: RecordUpload | undefined;
+	deps.fetch = (async (input, init) => {
+		if (String(input) === URL_ + "/forge") return worker(input, init);
+		upload = JSON.parse(String(init?.body));
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(deps);
+	const one = upload!;
+	expect(one.records).toHaveLength(1);
+	// A second session of the same size.
+	const two = {
+		...one,
+		records: [one.records[0]!, { ...one.records[0]!, session: one.records[0]!.session!.replace("s1", "s2") }],
+	};
+	const sizes: number[] = [];
+	const fetch = (async (_input, init) => {
+		sizes.push(Buffer.byteLength(String(init?.body)));
+		return Response.json({ rows: {} });
+	}) as typeof globalThis.fetch;
+	const exact = (body: RecordUpload) => Buffer.byteLength(JSON.stringify(body));
+	const post = (body: RecordUpload, limit: number) =>
+		postIngest(fetch, URL_ + "/ingest/records", "static", body, limit);
+	expect((await post(one, exact(one))).oversized).toBe(0);
+	expect((await post(two, exact(two))).oversized).toBe(0);
+	expect(sizes).toEqual([exact(one), exact(two)]);
+	sizes.length = 0;
+	// One byte less splits the pair, and leaves out a record that alone is over it.
+	expect((await post(two, exact(two) - 1)).oversized).toBe(0);
+	expect(sizes).toEqual([exact(one), exact(one)]);
+	expect((await post(one, exact(one) - 1)).oversized).toBe(1);
 });
