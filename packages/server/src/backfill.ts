@@ -73,6 +73,8 @@ export interface Sink {
 	insert(table: string, values: Record<string, unknown>[]): Promise<void>;
 	/** Delete the rows of `table` matching `where`, a SQL condition, after every insert before it. */
 	remove(table: string, where: string): Promise<void>;
+	/** The latest `ingested_at` of an imported row in `table`, in ms, or null if it holds none. */
+	newest(table: string): Promise<number | null>;
 }
 
 /** The bucket over R2's S3 API. */
@@ -136,6 +138,14 @@ export function clickhouseSink(db: Connection, batch = 5000): Sink & { flush(): 
 		async remove(table, where) {
 			await flush(table);
 			await exec(db, `DELETE FROM ${table} WHERE ${where}`);
+		},
+		async newest(table) {
+			await flush(table);
+			const [row] = await query<{ t: string | null }>(
+				db,
+				`SELECT toUnixTimestamp64Milli(maxOrNull(ingested_at)) AS t FROM ${table} WHERE ${IMPORTED}`,
+			);
+			return row?.t == null ? null : Number(row.t);
 		},
 		async flush() {
 			for (const table of [...pending.keys()]) await flush(table);
@@ -1039,9 +1049,13 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 	// every live row still outranks it, and once it is written the earlier passes' rows go, such as copies an incident
 	// since superseded and rows under a name the repository left.
 	breakages.settle();
-	await write(sink, report, breakages.rows(now));
+	// Above every earlier pass's, even when the clock has stepped back since.
+	const newest = await sink.newest("breakages");
+	const version = Math.max(now, newest === null ? 0 : newest + HISTORY + 1);
+	if (version - HISTORY >= Date.UTC(2000, 0, 1)) throw new Error("imported breakages have run into the live range");
+	await write(sink, report, breakages.rows(version));
 	bump(report.removed, "breakages");
-	await sink.remove("breakages", `ingested_at < fromUnixTimestamp64Milli(toInt64(${now - HISTORY}), 'UTC')`);
+	await sink.remove("breakages", `ingested_at < fromUnixTimestamp64Milli(toInt64(${version - HISTORY}), 'UTC')`);
 	return report;
 }
 
@@ -1105,7 +1119,10 @@ if (import.meta.main) {
 		database: DATABASE,
 	};
 	const sink = dry ? null : clickhouseSink(db);
-	const report = await backfill(source, sink ?? { insert: async () => {}, remove: async () => {} });
+	const report = await backfill(
+		source,
+		sink ?? { insert: async () => {}, remove: async () => {}, newest: async () => null },
+	);
 	await sink?.flush();
 	console.log(JSON.stringify(report, null, "\t"));
 	if (sink !== null) console.log(JSON.stringify(await totals(db), null, "\t"));

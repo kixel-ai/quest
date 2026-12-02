@@ -570,9 +570,9 @@ test("an unknown entry fails the whole import, naming its key", async () => {
 	const objects = new Map<string, Entry>([
 		["log/posts/0001795900000001.json", { kind: "mystery", at: T0, context: null, body: "{}" }],
 	]);
-	await expect(imported(memory(objects), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
-		"log/posts/0001795900000001.json: the posts log holds an unknown kind mystery",
-	);
+	await expect(
+		imported(memory(objects), { insert: async () => {}, remove: async () => {}, newest: async () => null }),
+	).rejects.toThrow("log/posts/0001795900000001.json: the posts log holds an unknown kind mystery");
 	// A decision with a real legacy outcome is not silently dropped.
 	const kept = new Map<string, Entry>([
 		[
@@ -585,9 +585,9 @@ test("an unknown entry fails the whole import, naming its key", async () => {
 			},
 		],
 	]);
-	await expect(imported(memory(kept), { insert: async () => {}, remove: async () => {} })).rejects.toThrow(
-		"a legacy outcome",
-	);
+	await expect(
+		imported(memory(kept), { insert: async () => {}, remove: async () => {}, newest: async () => null }),
+	).rejects.toThrow("a legacy outcome");
 });
 
 test("archives read as the Worker read them", () => {
@@ -1017,7 +1017,7 @@ test("a failed or empty pass keeps the breakages an earlier one imported, and a 
 	objects.delete(`log/repository/${QUEST}/0001795900000009.json`);
 
 	// A missing mirror or an empty posts log is refused rather than read as having no breakages.
-	const noop = { insert: async () => {}, remove: async () => {} };
+	const noop = { insert: async () => {}, remove: async () => {}, newest: async () => null };
 	await expect(imported(dirSource(".tmp/no-such-mirror"), noop)).rejects.toThrow("is missing");
 	await expect(imported(memory(new Map()), noop)).rejects.toThrow("the posts log is empty");
 	expect(await incidents()).toEqual(["it's-1"]);
@@ -1068,5 +1068,29 @@ test("a later pass replaces an earlier one's row at a key the slug's next owner 
 	expect(await select("SELECT repository, found FROM breakages FINAL ORDER BY repository")).toEqual([
 		{ repository: "kixel-ai/old", found: "check" },
 		{ repository: "kixel-ai/quest", found: "canary" },
+	]);
+});
+
+test("a pass after the clock stepped back still replaces the last pass's breakages", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	const post = (n: number, breakage: Record<string, unknown>) =>
+		objects.set(`log/posts/${String(1795900000000 + n).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + n,
+			context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+			body: JSON.stringify({ records: [], breakages: [breakage] }),
+		});
+	const once = async (now: number) => {
+		const sink = clickhouseSink(db);
+		await backfill(memory(objects), sink, now);
+		await sink.flush();
+	};
+	post(1, { repository: "kixel-ai/quest", culprit, fix: 12, incident: null, found: "check", at: iso(T0) });
+	await once(Date.UTC(2026, 11, 2));
+	post(2, { repository: "kixel-ai/quest", culprit, fix: 12, incident: "inc-c", found: "canary", at: iso(T0) });
+	await once(Date.UTC(2026, 11, 1));
+	expect(await select("SELECT incident, found FROM breakages FINAL")).toEqual([
+		{ incident: "inc-c", found: "canary" },
 	]);
 });
