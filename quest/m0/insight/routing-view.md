@@ -42,5 +42,4 @@ Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/v
 
 ## Required
 
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - hosts `/routing` on ClickHouse
 - [Finder](/quest/m0/insight/finder.md) - which seat missed each escape

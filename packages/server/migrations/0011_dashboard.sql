@@ -12,12 +12,12 @@ SELECT repository, number, title, quest, head_sha, body,
 FROM pulls FINAL
 WHERE (state = 'merged' AND merged_at IS NOT NULL)
 	OR (state = 'closed' AND closed_at IS NOT NULL
-		AND (repository, number) IN (SELECT repository, number FROM queue_events FINAL WHERE state = 'landed'))
+		AND (repository, base, number, head_sha) IN (SELECT repository, base, number, candidate FROM queue_landings FINAL))
 COMMENT 'Landed PRs, merged or closed by the merge queue after landing, with when they landed';
 
 -- Session spend per window, day, and every spend dimension. A session's model and effort spend come from its recorded
 -- per-model costs, and any cost they leave unexplained counts under an unknown model. Each part keeps whether its cost
--- is a lower bound (the unexplained part takes the session's flag), and a lower-bound part stays even at zero cost.
+-- is a lower bound. Keep all recorded parts, and an unknown part only for unexplained cost or a model-less session.
 -- Sessions are counted as states, so a dimension's bucket counts each session in it once.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_spend
 REFRESH EVERY 1 MINUTE
@@ -40,7 +40,7 @@ FROM (
 ARRAY JOIN parts AS part, arrayEnumerate(parts) AS i
 ARRAY JOIN [1, 7, 30] AS days
 WHERE start >= now64(3) - toIntervalDay(days)
-	AND (i = 1 OR abs(tupleElement(part, 3)) > 1e-9 OR NOT tupleElement(part, 4))
+	AND (i < length(parts) OR i = 1 OR abs(tupleElement(part, 3)) > 1e-9)
 GROUP BY days, day, repository, role, harness, model, effort, host
 COMMENT 'Dashboard: session spend per window, day, repository, role, harness, model, effort, and host';
 
@@ -74,8 +74,7 @@ WHERE found_at >= now64(3) - toIntervalDay(days) AND (culprit_merged IS NULL OR 
 COMMENT 'Dashboard: escaped bugs per window and culprit repository';
 
 -- PRs landed in each window by writer model and review tier, and how many a breakage names as its culprit. Writers are
--- the implementing and iterating sessions. The tier is the landed head's review; a head the queue prepared (a base
--- merge on top of the approved head, which no review names) takes the PR's latest review instead.
+-- the implementing and iterating sessions. Only a review naming the landed head can establish its tier.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_culprits
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, repository)
@@ -84,18 +83,15 @@ AS WITH writers AS (
 	WHERE role IN ('implementing', 'iterating') AND notEmpty(model)
 ), heads AS (
 	SELECT repository, number, head, argMax(tier, ingested_at) AS tier FROM review_runs FINAL GROUP BY repository, number, head
-), latest AS (
-	SELECT repository, number, argMax(tier, ingested_at) AS tier FROM review_runs FINAL GROUP BY repository, number
 )
 SELECT days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
 FROM (
 	SELECT l.repository AS repository, l.landed_at AS at, nullIf(w.model, '') AS model,
-		nullIf(if(h.tier != '', h.tier, r.tier), '') AS risk_tier,
+		nullIf(h.tier, '') AS risk_tier,
 		(l.repository, l.number) IN (SELECT repository, culprit FROM breakages FINAL) AS culprit
 	FROM v_landed AS l
 	LEFT JOIN writers AS w ON w.repository = l.repository AND w.number = l.number
 	LEFT JOIN heads AS h ON h.repository = l.repository AND h.number = l.number AND h.head = l.head_sha
-	LEFT JOIN latest AS r ON r.repository = l.repository AND r.number = l.number
 ) ARRAY JOIN [1, 7, 30] AS days
 WHERE at >= now64(3) - toIntervalDay(days)
 GROUP BY days, repository, model, risk_tier
@@ -137,34 +133,39 @@ WHERE started_at >= now64(3) - toIntervalDay(days)
 GROUP BY days, repository, task, crate, suite, test
 COMMENT 'Dashboard: non-skipped and flaky executions per window and test';
 
--- Hourly host utilization and waits in each window.
+-- Operations panels keep hourly buckets for short windows and daily buckets for the 30-day window.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_hosts
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, hour)
-AS SELECT days, hour, host, 100 * cpu_utilization AS cpu_pct, 100 * memory_utilization AS memory_pct,
-	gate_queue_ms_per_run, admit_wait_ms / nullIf(admit_waits, 0) AS admit_ms_per_wait
-FROM v_host_health ARRAY JOIN [1, 7, 30] AS days
-WHERE hour >= now() - toIntervalDay(days)
-COMMENT 'Dashboard: hourly host utilization and waits per window';
+AS SELECT days, if(days = 30, toStartOfDay(h.hour), h.hour) AS hour, host,
+	100 * sum(cpu_ms) / nullIf(sum(cores) * 3600000, 0) AS cpu_pct,
+	100 * sum(memory_avg_bytes) / nullIf(sum(memory_bytes), 0) AS memory_pct,
+	sum(gate_queue_ms) / nullIf(sum(gate_runs), 0) AS gate_queue_ms_per_run,
+	sum(admit_wait_ms) / nullIf(sum(admit_waits), 0) AS admit_ms_per_wait
+FROM host_metrics AS h FINAL ARRAY JOIN [1, 7, 30] AS days
+WHERE h.hour >= now() - toIntervalDay(days)
+GROUP BY days, if(days = 30, toStartOfDay(h.hour), h.hour), host
+COMMENT 'Dashboard: host utilization and waits per window and time bucket';
 
--- Hourly cache savings in each window.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_caches
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, hour)
-AS SELECT days, hour, host, cache, hits, misses, saved_ms / 1000 AS saved_seconds
-FROM cache_savings FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE hour >= now() - toIntervalDay(days)
-COMMENT 'Dashboard: hourly cache savings per window';
+AS SELECT days, if(days = 30, toStartOfDay(c.hour), c.hour) AS hour, host, cache,
+	toFloat64(sum(c.hits)) AS hits, toFloat64(sum(c.misses)) AS misses, sum(saved_ms) / 1000 AS saved_seconds
+FROM cache_savings AS c FINAL ARRAY JOIN [1, 7, 30] AS days
+WHERE c.hour >= now() - toIntervalDay(days)
+GROUP BY days, if(days = 30, toStartOfDay(c.hour), c.hour), host, cache
+COMMENT 'Dashboard: cache savings per window and time bucket';
 
--- The lowest GitHub quota share remaining per hour in each window.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_quota
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (days, hour)
-AS SELECT days, toStartOfHour(at) AS hour, host, person, resource, min(100 * (1 - used / nullIf(limit, 0))) AS remaining_pct
+AS SELECT days, if(days = 30, toStartOfDay(at), toStartOfHour(at)) AS hour, host, person, resource,
+	min(100 * (1 - used / nullIf(limit, 0))) AS remaining_pct
 FROM quota_samples FINAL ARRAY JOIN [1, 7, 30] AS days
 WHERE at >= now() - toIntervalDay(days)
 GROUP BY days, hour, host, person, resource
-COMMENT 'Dashboard: lowest remaining GitHub quota share per window, hour, host, person, and resource';
+COMMENT 'Dashboard: lowest remaining GitHub quota share per window, time bucket, host, person, and resource';
 
 -- Each milestone's open quests per day in each window.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_burndown
@@ -188,9 +189,12 @@ COMMENT 'Dashboard: current quests per milestone by state, with 7-day net progre
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_quests
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (repository, milestone, path)
-AS SELECT repository, milestone, path, kind, title, state, size, length(waits) AS waits, claimed, url AS quest_url,
-	claim_url
-FROM v_quests
+AS WITH p -> arrayStringConcat(arrayMap(segment -> encodeURLComponent(segment), splitByChar('/', p)), '/') AS encode_path
+SELECT repository, milestone, path, kind, title, state, size, length(waits) AS waits, claimed,
+	concat('https://github.com/', repository, '/blob/', commit, '/', encode_path(path)) AS quest_url,
+	if(startsWith(q.claim_url, 'quest/'), concat('https://github.com/', repository, '/tree/',
+		encode_path(assumeNotNull(q.claim_url))), q.claim_url) AS claim_url
+FROM v_quests AS q
 COMMENT 'Dashboard: current quests and epics';
 
 -- Current open PRs.

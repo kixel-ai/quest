@@ -62,16 +62,16 @@ test("every populated panel reads only its own aggregates", async () => {
 });
 
 // The quest's query budget, on the HTTP path a page takes: generous enough for a loaded shared host, where the row
-// bound above is the structural check. ClickHouse's own timing excludes HTTP scheduling, and the median of three
-// reads keeps one preemption from deciding the result.
+// bound above is the structural check. Measure through the last response byte, including every metadata and data query.
 test("every populated panel answers well under 100 ms", async () => {
 	for (const id of Object.keys(panels)) {
 		const samples: number[] = [];
 		for (let i = 0; i < 3; i++) {
+			const start = performance.now();
 			const response = await fetch(new URL(`/api/ui/${id}?days=30`, server.url));
 			expect(response.status, id).toBe(200);
 			await response.arrayBuffer();
-			samples.push(Number(response.headers.get("Server-Timing")?.split("dur=")[1]));
+			samples.push(performance.now() - start);
 		}
 		expect(samples.sort((a, b) => a - b)[1], id).toBeLessThan(100);
 	}

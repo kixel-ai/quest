@@ -22,12 +22,12 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 		`INSERT INTO quest_trees (repository, commit, pushed_at, quests)
 		SELECT ${pick(repos, "number")}, leftPad(toString(number), 40, '0'), ${ago(`intDiv(number, 4) * ${day / 4} + 1000`)}, 150
 		FROM numbers(${4 * 4 * days})`,
-		`INSERT INTO quest_snapshots (repository, commit, pushed_at, path, milestone, title, size, kind, state, requires, waits, claimed, claim_url)
+		`INSERT INTO quest_snapshots (repository, commit, pushed_at, path, milestone, title, size, kind, state_after_schedule, scheduled_until, waits)
 		SELECT ${pick(repos, "t")}, leftPad(toString(t), 40, '0'), ${ago(`intDiv(t, 4) * ${day / 4} + 1000`)},
 			concat('quest/m', toString(q % 3), '/q', toString(q), '.md'), concat('m', toString(q % 3)), concat('Quest ', toString(q)),
 			${pick("['XS', 'S', 'M', 'L', 'XL']", "q")}, if(q % 10 = 0, 'epic', 'quest'),
-			${pick("['ready', 'claimed', 'waiting', 'blocked', 'parked', 'scheduled']", "q + t")}, [], if((q + t) % 6 = 2, ['decide'], []),
-			(q + t) % 6 = 1, NULL
+			${pick("['ready', 'ready', 'waiting', 'blocked', 'parked', 'ready']", "q + t")}, if((q + t) % 6 = 5, today() + 1, NULL),
+			if((q + t) % 6 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, 150) AS t, number % 150 AS q FROM numbers(${4 * 4 * days * 150}))
 		WHERE q < 150 - intDiv(t, 16)`,
 		`INSERT INTO sessions (harness, session, repository, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw)

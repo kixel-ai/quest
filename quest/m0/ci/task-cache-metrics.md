@@ -8,15 +8,11 @@
 
 Remainder of the task result cache quest, whose endpoints move into the stateless [cache Worker](/packages/cache/README.md); split off so the endpoints landed whole first.
 
-- Emit lookup/hit counts asynchronously (`waitUntil`) from the stateless [cache Worker](/packages/cache/README.md) into ClickHouse (`POST /ingest/ci` or `cache_events`, never adding D1 tables to the cache Worker), and render per-repo/per-task hit rates and estimated saved seconds on `/ops` in the [visibility web UI](/quest/m0/visibility/ui.md) behind Cloudflare Access.
+- Emit lookup/hit counts asynchronously (`waitUntil`) from the stateless [cache Worker](/packages/cache/README.md) into ClickHouse (`POST /ingest/ci` or `cache_events`, never adding D1 tables to the cache Worker), and render per-repo/per-task hit rates and estimated saved seconds on `/ops` in the [visibility web UI](/packages/server/src/ui/panels.ts) behind Cloudflare Access.
 - Label saved time as an estimate from the producing run; it is wall time, not CPU.
 - Align with [Server views](/quest/m0/host-metrics/server-views.md), which plans opted-in client-side savings (`hit-local` vs `hit-remote`): keep these server-side counts as the remote cache's own view, and leave client-reported savings to that quest.
 
 Tests: lookups with mixed hits and misses emit asynchronously into ClickHouse and roll up per repository, task, and day; `/ops` renders the hit rate and estimated saved seconds and flags a task with many lookups and no hits.
-
-## Required
-
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - renders task-cache hit rates on `/ops`
 
 ## Related
 

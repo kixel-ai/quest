@@ -5,6 +5,7 @@ import { type Connection, exec, insert } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { access } from "../src/ui/access";
+import { dashboard } from "../src/ui/app";
 import { pages, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { refresh } from "./fixture";
@@ -261,7 +262,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("milestones", filter)).rows[0]).toMatchObject({ progress_pct: 50 });
 	expect((await data("burndown", filter)).rows[0]).toMatchObject({ open_quests: 1 });
 	expect((await data("quests", filter + "&state=ready")).rows).toEqual([]);
-	expect((await data("quests", filter + "&milestone=m0&state=waiting")).rows[0]?.quest_url).toContain(quest);
+	expect((await data("quests", filter + "&milestone=m0&state=claimed")).rows[0]?.quest_url).toContain(quest);
 	expect((await data("claims", filter)).rows[0]?.claim_url).toContain("/pull/3");
 	expect((await data("pulls", filter)).rows[0]?.waiting).toBe(1);
 	// Daily count charts fill the window's quiet days with zeros.
@@ -313,7 +314,7 @@ test("a panel returns its whole result up to a bound, with the whole filtered qu
 	await insert(db, "quest_trees", [tree.tree]);
 	await exec(
 		db,
-		`INSERT INTO quest_snapshots (repository, commit, pushed_at, path, milestone, title, size, kind, state, requires,
+		`INSERT INTO quest_snapshots (repository, commit, pushed_at, path, milestone, title, size, kind, state_after_schedule, requires,
 			waits, claimed, claim_url)
 		SELECT '${repository}', '${sha(1)}', fromUnixTimestamp64Milli(toInt64(${now}), 'UTC'),
 			concat('quest/m0/', leftPad(toString(number), 5, '0'), '.md'), 'm0', 'A quest', 'M', 'quest', 'ready', [], [],
@@ -335,13 +336,14 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	const repository = "example/rules";
 	const now = Date.now();
 	const tree = snapshot(repository, 1, now, [
-		{ path: "quest/m0/branch.md", claimed: true },
-		{ path: "quest/m0/pr.md", claimed: true, claim_url: "https://github.com/example/rules/pull/3" },
+		{ path: "quest/m0/branch#1.md" },
+		{ path: "quest/m0/pr.md" },
 		{ path: "quest/m0/parked.md", state: "parked", waits: ["later"] },
 		{ path: "quest/m0/live.md", state: "waiting", waits: ["now"] },
 	]);
 	await insert(db, "quest_trees", [tree.tree]);
 	await insert(db, "quest_snapshots", tree.quests);
+	await insert(db, "claim_branches", [{ repository, head_ref: "quest/m0/branch#1", head_sha: sha(2), version: 1 }]);
 	const at = iso(now - 3_600_000);
 	await insert(db, "pulls", [
 		// Closed by the merge queue after it landed the PR on the base itself.
@@ -361,6 +363,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 			reason: null,
 		},
 	]);
+	await insert(db, "queue_landings", [{ repository, base: "main", number: 1, candidate: sha(1), at }]);
 	// The queue landed PR 1's head as a base merge it prepared, so no review names that head.
 	await insert(db, "review_runs", [reviewRun({ repository, number: 1, head: sha(9), tier: "high" })]);
 	await insert(db, "breakages", [
@@ -393,33 +396,86 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 			cost: 5,
 			models: [part("a", 3, true), part("b", 0, false)],
 		}),
-		session({ session: "other", repository, start: at, cost: 1, models: [part("a", 1, true)] }),
+		session({
+			session: "other",
+			repository,
+			start: at,
+			cost: 1,
+			complete: false,
+			models: [part("a", 1, false), part("free", 0, true)],
+		}),
 	]);
 	await refresh(db);
 	const filter = "?repo=example%2Frules&days=1";
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 6,
-		incomplete_sessions: 1,
+		incomplete_sessions: 2,
 		escaped_bugs: 1,
 		open_waiting_items: 1,
 	});
+	const branch = (await data("quests", filter)).rows.find((row) => String(row.claim_url).includes("/tree/"));
+	expect(branch?.quest_url).toEndWith("/quest/m0/branch%231.md");
 	expect((await data("claims", filter)).rows.map((row) => [row.quest, row.claim_url])).toEqual([
-		["quest/m0/branch.md", "https://github.com/example/rules/tree/quest/m0/branch"],
+		["quest/m0/branch#1.md", "https://github.com/example/rules/tree/quest/m0/branch%231"],
 		["quest/m0/pr.md", "https://github.com/example/rules/pull/3"],
 	]);
 	const models = (await data("breakdown", filter + "&dimension=model")).rows;
 	expect(models.map((row) => [row.series, row.sessions, row.spend_usd, row.incomplete_costs])).toEqual([
-		["a", 2, 4, 0],
+		["a", 2, 4, 1],
 		["b", 1, 0, 1],
+		["free", 1, 0, 0],
 		[null, 1, 2, 0],
 	]);
 	expect((await data("breakdown", filter)).rows).toEqual([
-		expect.objectContaining({ series: repository, sessions: 2, spend_usd: 6, incomplete_costs: 1 }),
+		expect.objectContaining({ series: repository, sessions: 2, spend_usd: 6, incomplete_costs: 2 }),
 	]);
 	expect((await data("culprits", filter)).rows).toEqual([
-		expect.objectContaining({ risk_tier: "high", merged_prs: 1, culprits: 1 }),
+		expect.objectContaining({ risk_tier: null, merged_prs: 1, culprits: 1 }),
 	]);
+});
+
+test("30-day operations panels roll up hourly samples within each UTC day", async () => {
+	const host = "daily-test";
+	const midnight = Date.parse(new Date(Date.now() - DAY).toISOString().slice(0, 10) + "T00:00:00Z");
+	const hours = [iso(midnight + 3_600_000), iso(midnight + 7_200_000)];
+	await insert(
+		db,
+		"host_metrics",
+		hours.map((hour, i) => ({
+			host,
+			hour,
+			cores: 2,
+			cpu_ms: i * 7_200_000,
+			memory_bytes: 100,
+			memory_avg_bytes: i * 80,
+			gate_runs: i ? 3 : 1,
+			gate_queue_ms: i ? 120 : 80,
+			admit_waits: i,
+			admit_wait_ms: i * 50,
+		})),
+	);
+	await insert(
+		db,
+		"cache_savings",
+		hours.map((hour, i) => ({ host, hour, cache: "tasks", hits: i + 1, misses: 1, saved_ms: 500 })),
+	);
+	await insert(
+		db,
+		"quota_samples",
+		hours.map((at, i) => ({ host, at, person: "dev", resource: "core", limit: 100, used: 25 + i * 50, reset: at })),
+	);
+	await refresh(db);
+	for (const [id, expected] of Object.entries({
+		hosts: { cpu_pct: 50, memory_pct: 40, gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 },
+		caches: { hits: 3, misses: 2, saved_seconds: 1 },
+		quota: { remaining_pct: 25 },
+	})) {
+		expect((await data(id, "?days=7")).rows.filter((row) => row.host === host)).toHaveLength(2);
+		expect((await data(id, "?days=30")).rows.filter((row) => row.host === host)).toEqual([
+			expect.objectContaining({ hour: iso(midnight).slice(0, 19).replace("T", " "), ...expected }),
+		]);
+	}
 });
 
 test("panels serve the last refresh and its observation time until the next", async () => {
@@ -433,4 +489,35 @@ test("panels serve the last refresh and its observation time until the next", as
 	const after = await data("escapes", query);
 	expect(found(after)).toBe(1);
 	expect(Date.parse(after.observed!)).toBeGreaterThanOrEqual(Date.parse(before.observed!));
+});
+
+test("a refresh of any pulse source during the read discards the intervening rows", async () => {
+	let rowReads = 0;
+	const upstream = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			if (new URL(request.url).searchParams.get("default_format") === "JSONCompact")
+				return Response.json({
+					meta: [{ name: "merged_prs" }],
+					data: [[++rowReads]],
+					statistics: { elapsed: 0 },
+				});
+			// The oldest source stays at 100 while another refreshes during the first data query.
+			return Response.json({
+				data: panels.pulse.sources.map((_, i) => ({
+					observed: i === 1 && rowReads > 0 ? 200 : 100,
+					failing: 0,
+				})),
+			});
+		},
+	});
+	try {
+		const app = dashboard({ url: upstream.url.href, user: "reader", password: "" }, async () => true);
+		const response = await app.request("/api/ui/pulse");
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ rows: [[2]], observed: new Date(100_000).toISOString() });
+	} finally {
+		await upstream.stop(true);
+	}
 });

@@ -26,7 +26,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 			<head>
 				<meta charset="utf-8" />
 				<meta name="viewport" content="width=device-width, initial-scale=1" />
-				<title>${page.title} · Quest</title>
+				<title>${page.title} Â· Quest</title>
 				<link rel="stylesheet" href="/ui/uplot.css" />
 				<link rel="stylesheet" href="/ui/dashboard.css" />
 				<script defer src="/ui/uplot.js"></script>
@@ -74,7 +74,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 							html`<section data-panel="${id}">
 								<h2>${panels[id].title}</h2>
 								${panels[id].description ? html`<p>${panels[id].description}</p>` : ""}
-								<div class="result" aria-live="polite">Loading…</div>
+								<div class="result" aria-live="polite">Loadingâ€¦</div>
 							</section>`,
 					)}
 				</main>
@@ -136,20 +136,29 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 					statistics: { elapsed: number };
 				};
 			};
-			// Read before the rows, so a refresh landing in between makes the label older than the rows, never newer.
-			// A source that never refreshed has no observation time, which leaves the panel's unknown too.
 			const views = panel.sources.map((source) => `'${source}'`).join(", ");
-			const refresh = (
-				await json<{ sources: number; observed: number | null; failing: number }>(
-					`SELECT toUInt32(count()) AS sources, if(countIf(last_success_time IS NULL) > 0, NULL,
-						toUnixTimestamp(min(last_success_time))) AS observed, max(exception != '') AS failing
-					FROM system.view_refreshes WHERE database = currentDatabase() AND view IN (${views})`,
-				)
-			).data[0]!;
-			if (refresh.sources !== panel.sources.length)
-				throw new Error(`only ${refresh.sources} of ${panel.sources.join(", ")} are refreshable views`);
-			// One query, so the table and chart come from the same refresh of each source.
-			const { meta, data, statistics } = await json<unknown[]>(`${sql} LIMIT ${rowLimit + 1}`, "JSONCompact");
+			const refresh = async () => {
+				const { data } = await json<{ observed: number | null; failing: number }>(
+					`SELECT toUnixTimestamp(last_success_time) AS observed, exception != '' AS failing
+					FROM system.view_refreshes WHERE database = currentDatabase() AND view IN (${views}) ORDER BY view`,
+				);
+				if (data.length !== panel.sources.length)
+					throw new Error(`only ${data.length} of ${panel.sources.join(", ")} are refreshable views`);
+				return data;
+			};
+			// A refresh may swap any one source while the panel is reading. Only use rows bracketed by the
+			// same observation times for every source, even when the oldest observation didn't change.
+			const read = () => json<unknown[]>(`${sql} LIMIT ${rowLimit + 1}`, "JSONCompact");
+			let before = await refresh();
+			let result = await read();
+			let after = await refresh();
+			while (after.some((source, i) => source.observed !== before[i]!.observed)) {
+				before = after;
+				result = await read();
+				after = await refresh();
+			}
+			const { meta, data, statistics } = result;
+			const observed = Math.min(...after.map((source) => source.observed ?? NaN));
 			c.header("Server-Timing", `clickhouse;dur=${(statistics.elapsed * 1000).toFixed(2)}`);
 			return c.json({
 				columns: meta.map((column) => column.name),
@@ -157,8 +166,8 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 				truncated: data.length > rowLimit,
 				sql,
 				chart: panel.chart,
-				observed: refresh.observed === null ? null : new Date(refresh.observed * 1000).toISOString(),
-				failing: refresh.failing === 1,
+				observed: Number.isFinite(observed) ? new Date(observed * 1000).toISOString() : null,
+				failing: after.some((source) => source.failing === 1),
 			});
 		} catch (error) {
 			console.error(`Dashboard query ${id} failed`, error);

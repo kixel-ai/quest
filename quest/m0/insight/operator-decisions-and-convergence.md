@@ -21,5 +21,4 @@ Tests: seeded ClickHouse fixtures verify counterfactual auto-merge simulation, r
 
 ## Required
 
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - hosts `/routing` on ClickHouse
 - [Routing view: quality against cost for every cell](/quest/m0/insight/routing-view.md) - shares the cost, escape, and reviewer cell layer

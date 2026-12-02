@@ -96,8 +96,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({ repo }) => `SELECT repository, title, quest, updated_at, claim_url FROM (
 				SELECT repository, number, title, assumeNotNull(quest) AS quest, toNullable(updated_at) AS updated_at,
 					pr_url AS claim_url FROM ui_open_prs WHERE notEmpty(quest)
-				UNION ALL SELECT repository, 0, title, path, NULL, ifNull(claim_url, concat('https://github.com/', repository,
-					'/tree/', if(endsWith(path, '.md'), substring(path, 1, length(path) - 3), path))) FROM ui_quests
+				UNION ALL SELECT repository, 0, title, path, NULL, claim_url FROM ui_quests
 					WHERE claimed AND (repository, path) NOT IN (SELECT repository, quest FROM ui_open_prs WHERE notEmpty(quest))
 			) WHERE 1${repo} ORDER BY updated_at NULLS FIRST, repository, number, quest`,
 	},
@@ -130,7 +129,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			repo,
 			dimension,
 		}) => `SELECT day, ${dimension} AS series, uniqExactMerge(sessions_state) AS sessions,
-			sum(spend) AS spend_usd, sum(incomplete_parts) AS incomplete_costs FROM ui_spend WHERE ${window}${repo}
+			sum(spend) AS spend_usd, sum(${dimension === "model" || dimension === "effort" ? "incomplete_parts" : "incomplete_count"}) AS incomplete_costs FROM ui_spend WHERE ${window}${repo}
 			GROUP BY day, series ORDER BY series, day DESC`,
 	},
 	models: {
@@ -181,7 +180,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and latest review tier. A PR can have several writers.",
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed head’s review tier. A PR can have several writers.",
 		sources: ["ui_culprits"],
 		sql: ({
 			window,
@@ -256,7 +255,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	},
 	hosts: {
 		title: "Host utilization and waits",
-		description: "Hourly samples across all hosts.",
+		description:
+			"Hourly host utilization and waits. The 30-day window uses daily totals to calculate utilization and mean waits.",
 		chart: { x: "hour", y: ["cpu_pct", "memory_pct"], group: ["host"] },
 		sources: ["ui_hosts"],
 		sql: ({ window }) => `SELECT hour, host, cpu_pct, memory_pct, gate_queue_ms_per_run, admit_ms_per_wait
@@ -264,7 +264,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	},
 	caches: {
 		title: "Cache savings",
-		description: "Hourly hits, misses and estimated time saved across all hosts, including cache-only reports.",
+		description:
+			"Hits, misses and estimated time saved across all hosts, including cache-only reports. Totals are hourly, or daily for 30 days.",
 		chart: { x: "hour", y: ["saved_seconds"], group: ["host", "cache"] },
 		sources: ["ui_caches"],
 		sql: ({ window }) => `SELECT hour, host, cache, hits, misses, saved_seconds FROM ui_caches
@@ -272,7 +273,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	},
 	quota: {
 		title: "GitHub quota headroom",
-		description: "Lowest remaining share sampled per hour, including hosts without a utilization report.",
+		description:
+			"Lowest remaining share sampled per hour, or per day for 30 days, including hosts without a utilization report.",
 		chart: { x: "hour", y: ["remaining_pct"], group: ["host", "person", "resource"] },
 		sources: ["ui_quota"],
 		sql: ({ window }) => `SELECT hour, host, person, resource, remaining_pct FROM ui_quota
