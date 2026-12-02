@@ -407,7 +407,9 @@ async function openPull(
 						? true
 						: async (started) => {
 								const found = await landed(started);
-								return found === null ? undefined : new Response(JSON.stringify(found), { status: 201 });
+								return found === null
+									? undefined
+									: new Response(JSON.stringify(found), { status: 201 });
 							},
 				...(resend && { resend }),
 			});
@@ -636,7 +638,12 @@ export async function recordRounds(
 	}
 	const upload = {
 		// The interim status names the run, so a reader can tell its post is stored while it still says unrecorded.
-		runs: [{ ...reviewRun(reviewed, { ...at, base: pull.base, mergeBase }), ...("id" in failed && { status: failed.node }) }],
+		runs: [
+			{
+				...reviewRun(reviewed, { ...at, base: pull.base, mergeBase }),
+				...("id" in failed && { status: failed.node }),
+			},
+		],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	};
 	const left = outcomes.filter((each) => unserved.has(each.repository));
