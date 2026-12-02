@@ -2989,7 +2989,8 @@ unserved repository costs no GitHub requests, and the next stop says so once.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
-`SubagentStop` queues the parent so the sender also reads its children. One
+`SubagentStop` queues the parent in Claude Code so the sender also reads its
+children. In Codex it queues the child. One
 sender per user, `quest records sender`, sends the queue at startup and every
 15 minutes at low priority. Each pass scans transcripts at most once per
 destination, from the earliest eligible session start for that destination.

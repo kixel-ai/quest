@@ -1046,7 +1046,7 @@ test("Claude Code and Codex queue the session when a turn, subagent, or session 
 	expect(hook({ ...base, background_tasks: [] }, deps)).toBe("");
 	expect(hook({ ...base, session_id: "x1", turn_id: "t1" }, deps)).toBe("");
 	expect(pending(env)).toHaveLength(2);
-	// The parent transcript supplies the start for a sweep of its subagents.
+	// Claude sweeps the parent. Codex's child belongs with its own transcript.
 	const subagent = {
 		...base,
 		hook_event_name: "SubagentStop",
@@ -1054,7 +1054,9 @@ test("Claude Code and Codex queue the session when a turn, subagent, or session 
 		agent_transcript_path: transcript(),
 	};
 	expect(hook({ ...subagent, background_tasks: [] }, deps)).toBe("");
-	expect(hook({ ...subagent, session_id: "x1", turn_id: "t1" }, { env, codex: true })).toBe("");
+	expect(hook({ ...subagent, session_id: "child", turn_id: "t1", transcript_path: null }, { env, codex: true })).toBe(
+		"",
+	);
 	const end = { ...base, hook_event_name: "SessionEnd", reason: "other" };
 	expect(hook(end, deps)).toBe("");
 	expect(hook({ ...end, session_id: "x1" }, { env, codex: true })).toBe("");
@@ -1064,7 +1066,7 @@ test("Claude Code and Codex queue the session when a turn, subagent, or session 
 		) as Pending;
 		return `${harness}:${session}`;
 	});
-	expect(queued.sort()).toEqual(["claude:c1", "claude:c1", "claude:c1", "codex:x1", "codex:x1", "codex:x1"]);
+	expect(queued.sort()).toEqual(["claude:c1", "claude:c1", "claude:c1", "codex:child", "codex:x1", "codex:x1"]);
 	// What it cannot queue, it says instead of failing the hook.
 	writeFileSync(tokensPath(env), "{");
 	expect(JSON.parse(hook({ ...base, background_tasks: [] }, deps)).systemMessage).toContain(

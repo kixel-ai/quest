@@ -326,8 +326,10 @@ interface HookInput {
 	turn_id?: string;
 	/** The tool call a PreToolUse or PostToolUse event is about. */
 	tool_use_id?: string;
-	/** Claude Code: the sub-agent whose call it is. */
+	/** The subagent whose call it is. */
 	agent_id?: string;
+	/** SubagentStop: the child's own transcript, when the harness keeps one. */
+	agent_transcript_path?: string | null;
 	/** SessionStart source: startup, resume, clear, or compact. */
 	source?: string;
 	/** What the tool returned; Claude Code's Bash names the background task it moved the command to. */
@@ -673,20 +675,23 @@ function sample(deps: HookDependencies, value: Partial<HookInput>): Sample {
 }
 
 /**
- * Queue the session's record for the user's sender. A SubagentStop names the parent session, so the sender sweeps
- * its children from the parent's start. Says why nothing is sent, that no sender runs, or a sender's failure.
+ * Queue the session's record for the user's sender. Claude Code's SubagentStop queues the parent so its children
+ * are read in the same pass. Says why nothing is sent, that no sender runs, or a sender's failure.
  */
 function stopped(value: Partial<HookInput>, harness: string, deps: HookDependencies): string {
+	// Codex 0.172 sends the parent's transcript path paired with the child's session ID.
+	const child = harness === "codex" && value.hook_event_name === "SubagentStop";
+	const session = child ? value.agent_id : value.session_id;
+	const transcript = child ? value.agent_transcript_path : value.transcript_path;
 	// An ephemeral session, as `codex exec --ephemeral` runs, keeps no transcript, so it has no record to queue.
-	if (value.transcript_path === null) return "";
-	if (typeof value.session_id !== "string" || typeof value.transcript_path !== "string")
-		throw new Error(`expected a ${value.hook_event_name} hook's JSON input with session_id and transcript_path`);
+	if (transcript === null) return "";
+	if (typeof session !== "string" || typeof transcript !== "string")
+		throw new Error(
+			`expected a ${value.hook_event_name} hook's JSON input with ${child ? "agent_id and agent_transcript_path" : "session_id and transcript_path"}`,
+		);
 	let notices: string[];
 	try {
-		notices = queue(
-			{ harness, session: value.session_id, transcript: value.transcript_path, cwd: value.cwd! },
-			deps.env,
-		).notices;
+		notices = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env).notices;
 	} catch (error) {
 		notices = [
 			`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
