@@ -148,6 +148,9 @@
             # `flock` (the land daemon's repository lock) and `script` (the tests' terminal), which
             # self-hosted NixOS runners don't otherwise provide.
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+          # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
+          # have no /usr/share/zoneinfo.
+          shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           checks = {
             package = quest;
             # The checkout's build checks the tree, since its rules may be newer than the pinned quest's.

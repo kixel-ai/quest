@@ -27,6 +27,9 @@ async function freePort(): Promise<number> {
 
 /** Start a server, resolving once it logs that it accepts connections. */
 export async function startClickHouse(): Promise<TestServer> {
+	// The server, which inherits this environment, resolves the local time zone against TZDIR, falling back to
+	// /usr/share/zoneinfo, which NixOS lacks.
+	if (!process.env.TZDIR) throw new Error("TZDIR is not set (the dev shell sets it to its tzdata)");
 	const dir = mkdtempSync(join(tmpdir(), "quest-clickhouse-"));
 	const port = await freePort();
 	writeFileSync(
