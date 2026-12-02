@@ -143,8 +143,9 @@ test("finish starts no quests and keeps agents running, and run neither imports 
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
+	expect(run).toMatch(/issues lacking the `quest` label by link, recommending `\/quest-import`/);
 	for (const body of [finish.body, run])
-		expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups|`\/quest-import`/);
+		expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups|run `\/quest-import`/);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {
