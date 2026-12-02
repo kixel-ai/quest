@@ -26,12 +26,13 @@ runs:
     # actions/cache archives a path outside the workspace relative to it when both are on one drive, so an entry saved
     # from a C: workspace unpacks bun.exe under D:\Users on a runner whose workspace is on D:, and setup-bun's own cache
     # fails there. Windows ARM runners draw either drive, so the key names it and an entry only restores onto its own.
+    # It names the runner environment too, since a self-hosted runner may keep HOME elsewhere.
     - name: Restore Bun
       id: cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.bun/bin
-        key: bun-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.drive }}-${{ steps.version.outputs.version }}
+        key: bun-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.drive }}-${{ steps.version.outputs.version }}
     - name: Install Bun
       if: steps.cache.outputs.cache-hit != 'true'
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
