@@ -1,6 +1,6 @@
 // `quest usage`: which harness, model, and effort worked on each PR, in which role and at what token cost, and how
 // the work went by the PR's own record. token-max reads and prices the sessions, on this host and any SSH host
-// named; quest ties each to a PR by the branches and repositories token-max exports for it.
+// named; quest ties each to a PR using token-max's export and where the session's host recorded it started.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
@@ -34,7 +34,7 @@ import {
 	WAIT_KINDS,
 } from "@kixel-ai/quest-core/core";
 import { savedAdvice } from "./advise";
-import { type Started, readRouting, readStarted } from "./routing";
+import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
 	type BodyVersion,
@@ -344,40 +344,57 @@ export interface UsageDependencies extends ClaimDependencies {
 	calls(since: number): CallLine[];
 	/** What `quest` routed a session on this host for, as the sender reads it; by default, none. */
 	routing?(harness: string, session: string): Routing | null;
-	/** Where a session on this host started, as the sender reads it; by default, nowhere known. */
-	started?: StartedOf;
+	/** Load the requested hosts' start records for the exported sessions. */
+	started?(sessions: Session[], ssh: string[]): StartedOf;
 }
 
-/** Where a session on this host started, as the session-start hook kept it, or null. */
-export type StartedOf = (harness: string, session: string) => Started | null;
+type SessionStart = Started & { copied?: true };
 
-/** Where `session` started, read only for this host's sessions, whose start this host kept. */
-const startOf = (session: Session, started: StartedOf | undefined): Started | null =>
-	session.host === null && session.id !== null ? (started?.(session.harness, session.id) ?? null) : null;
+/** Where a session started, looked up for the given host, defaulting to this host. */
+export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
+
+/** Where `session` started, when one of its exporting hosts kept it. */
+const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
+	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
 
 /**
- * The start `read` gives each of this host's `sessions`, read once, with each repository named as `current` says it
- * is now, as {@link currentNames} names token-max's.
+ * Each session's start on its own host, or the start its copies agree on when that host kept none.
+ * The starts are read once, with each repository named as {@link currentNames} names token-max's.
  */
 export async function currentStarts(
 	current: (name: string) => Promise<string>,
 	sessions: Session[],
 	read: StartedOf,
 ): Promise<StartedOf> {
-	const id = (harness: string, session: string) => `${harness}\0${session}`;
-	const starts = new Map<string, Started>();
+	const id = (harness: string, session: string) => JSON.stringify([harness, session]);
+	const starts = new Map<string, Map<string | null, Started | null>>();
 	for (const session of sessions) {
-		if (session.host !== null || session.id === null || starts.has(id(session.harness, session.id))) continue;
-		const start = read(session.harness, session.id);
-		if (start === null) continue;
+		if (session.id === null) continue;
+		const key = id(session.harness, session.id);
+		const copies = starts.get(key) ?? new Map<string | null, Started | null>();
+		if (copies.has(session.host)) continue;
+		starts.set(key, copies);
+		const start = read(session.harness, session.id, session.host);
+		if (start === null) {
+			copies.set(session.host, null);
+			continue;
+		}
 		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
-		starts.set(id(session.harness, session.id), {
-			...start,
-			origin: start.origin === null ? null : await current(start.origin),
-			repositories,
-		});
+		const origin = start.origin === null ? null : await current(start.origin);
+		copies.set(session.host, { ...start, origin, repositories });
 	}
-	return (harness, session) => starts.get(id(harness, session)) ?? null;
+	const where = ({ origin, repositories, branch }: Started) =>
+		JSON.stringify([origin, [...repositories].sort(), branch]);
+	return (harness, session, host = null) => {
+		const copies = starts.get(id(harness, session));
+		if (copies === undefined) return null;
+		const own = copies.get(host);
+		if (own !== null || copies.size === 1) return own ?? null;
+		const [other, ...rest] = [...copies.values()].filter((start) => start !== null);
+		if (other === undefined) return null;
+		const recorded = where(other);
+		return rest.every((start) => where(start) === recorded) ? { ...other, copied: true } : null;
+	};
 }
 
 /**
@@ -413,7 +430,8 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	const resolved = session.repositories?.length ? session.repositories : null;
 	if (session.recorded && resolved) return resolved;
 	const start = startOf(session, started);
-	if (start === null) return resolved;
+	// A copied transcript can name a folder on another host that has nothing to do with this one.
+	if (start === null || start.copied) return resolved;
 	return start.origin === null ? null : [start.origin];
 };
 
@@ -1201,7 +1219,7 @@ export interface RecordSources {
 	pins?: Pins;
 	/** What `quest` routed a session on this host for, or null. */
 	routing?: (harness: string, session: string) => Routing | null;
-	/** Where a session on this host started, or null. */
+	/** Where a session started on the host that exported it, or null. */
 	started?: StartedOf;
 }
 
@@ -1894,7 +1912,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
 	const readCulprit = culpritReader(client, repository, all);
-	const read = deps.sessions(new Date(since), options.ssh ?? []);
+	const ssh = options.ssh ?? [];
+	const read = deps.sessions(new Date(since), ssh);
 	const current = currentNamer(client);
 	const exported = read === null ? null : await currentNames(current, read);
 	const { kept, dropped } = fold(exported ?? []);
@@ -1904,7 +1923,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let decisions: DecisionRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
-		const started = deps.started ? await currentStarts(current, exported, deps.started) : undefined;
+		const readStart = deps.started?.(exported, ssh);
+		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
 		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
 		const advised = savedAdvice(top, key(up.github.head), since);
 		const sessions = [...kept, ...advised.sessions];
@@ -2390,6 +2410,22 @@ export function usageDependencies(github: ClaimDependencies): UsageDependencies 
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),
 		routing: (harness, session) => readRouting(process.env, harness, session),
-		started: (harness, session) => readStarted(process.env, harness, session),
+		started: usageStarts,
 	};
+}
+
+function usageStarts(sessions: Session[], ssh: string[]): StartedOf {
+	const requested = new Set(ssh);
+	const byHost = new Map<string, { harness: string; id: string }[]>();
+	for (const { host, harness, id } of sessions) {
+		if (host === null) continue;
+		if (!requested.has(host)) throw new Error(`token-max returned an unrequested SSH host ${JSON.stringify(host)}`);
+		if (id === null) continue;
+		const group = byHost.get(host);
+		if (group === undefined) byHost.set(host, [{ harness, id }]);
+		else group.push({ harness, id });
+	}
+	const remote = new Map([...byHost].map(([host, group]) => [host, readRemoteStarts(host, group)]));
+	return (harness, session, host = null) =>
+		host === null ? readStarted(process.env, harness, session) : (remote.get(host)?.(harness, session) ?? null);
 }

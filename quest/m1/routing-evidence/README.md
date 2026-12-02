@@ -292,8 +292,9 @@ replaced 6.1 11-24, and the review prompt changed 11-25.
   $6.65, L $15.77, XL $31.64.
 - Coverage of merged non-bot PRs since 11-01: size 68%, tier 43%, review
   tally 46%, writer effort known 27%, any session cost 43%. About $12.6k of
-  about $67k of host spend traced to a PR; see
-  [deleted checkouts](/quest/m0/telemetry/usage-deleted-checkouts.md).
+  about $67k of host spend traced to a PR. On the busiest agent host, sessions
+  with deleted checkouts and a recorded branch accounted for 86% of Claude
+  spend, with no resolved repository.
 - Decided 2026-11-28 (maintainer, `/quest-plan` of the audit's follow-ups):
   - Risk tier? ✅ Keep it, and let the
     [second-seat ablation](/quest/m1/second-seat-ablation.md) decide what

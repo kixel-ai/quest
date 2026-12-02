@@ -1816,7 +1816,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"price; its sub-agents are sessions of their own. Each Claude Code or Codex session gets the record quest records " +
 				"sender would send for it. It belongs to the PR whose head branch it last names, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
-				"hook keeps it on this host), else one " +
+				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
 				"this one; a session " +
 				"on no such branch belongs to its parent's PRs unless its own repository is known to be another, else, as a coordinator, to every PR its sub-agents worked on, " +

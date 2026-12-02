@@ -62,7 +62,7 @@ export interface RecordInput {
 	since: number;
 	/** What `quest` routed a session on this host for, or null; by default, none. */
 	routing?: (harness: string, session: string) => Routing | null;
-	/** Where a session on this host started, or null; by default, nowhere known. */
+	/** Where a session started, or null when its start is unknown. */
 	started?: (session: Session) => Started | null;
 }
 
