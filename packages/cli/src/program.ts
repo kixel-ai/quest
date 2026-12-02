@@ -83,8 +83,14 @@ function findProgram(name: string, env: NodeJS.ProcessEnv, extensions: string[])
 }
 
 const NPM_HEADER = "@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n";
-const NPM_NODE =
-	/^IF EXIST "%dp0%\\node\.exe" \(\nSET "_prog=%dp0%\\node\.exe"\n\) ELSE \(\nSET "_prog=node"\n\)\nendLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & set PATHEXT=%PATHEXT:;\.JS;=;% & "%_prog%" +"%dp0%\\([^"%]+)" +%\*$/i;
+const NPM_PATHEXT = String.raw`SET PATHEXT=%PATHEXT:;\.JS;=;%`;
+const NPM_END_LOCAL = String.raw`endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & `;
+const NPM_NODE = new RegExp(
+	String.raw`^IF EXIST "%dp0%\\node\.exe" \(\nSET "_prog=%dp0%\\node\.exe"\n\) ELSE \(\nSET "_prog=node"` +
+		String.raw`(?:\n${NPM_PATHEXT}\n\)\n${NPM_END_LOCAL}|\n\)\n${NPM_END_LOCAL}${NPM_PATHEXT} & )` +
+		String.raw`"%_prog%" +"%dp0%\\([^"%]+)" +%\*$`,
+	"i",
+);
 const NPM_EXE = /^"%dp0%\\([^"%]+)" +%\*$/i;
 const PNPM_NODE_PATH =
 	/^@IF NOT DEFINED NODE_PATH \(\n@SET "NODE_PATH=([^"%]+)"\n\) ELSE \(\n@SET "NODE_PATH=\1;%NODE_PATH%"\n\)\n/i;

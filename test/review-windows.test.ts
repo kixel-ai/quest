@@ -15,8 +15,8 @@ const clean = { score: 10, rationale: "The change is sound.", findings: [] };
 
 afterEach(unstubAllEnvs);
 
-// These are cmd-shim's output for "#!/usr/bin/env node", with the pnpm store's NODE_PATH.
-const npm = String.raw`@ECHO off
+// npm's cmd-shim output for "#!/usr/bin/env node".
+const npm9 = String.raw`@ECHO off
 GOTO start
 :find_dp0
 SET dp0=%~dp0
@@ -31,8 +31,11 @@ IF EXIST "%dp0%\node.exe" (
   SET "_prog=node"
 )
 
-endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%" "%dp0%\review fixture.cjs" %*
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\review fixture.cjs" %*
 `;
+const npm8 = npm9
+	.replace('SET "_prog=node"\n', 'SET "_prog=node"\n  SET PATHEXT=%PATHEXT:;.JS;=;%\n')
+	.replace(" & set PATHEXT=%PATHEXT:;.JS;=;%", "");
 
 const pnpm = String.raw`@SETLOCAL
 @IF NOT DEFINED NODE_PATH (
@@ -48,19 +51,24 @@ const pnpm = String.raw`@SETLOCAL
 )
 `;
 
-for (const install of ["native exe", "npm shim", "pnpm shim"] as const) {
+for (const [install, shim] of [
+	["native exe", null],
+	["npm cmd-shim 8", npm8],
+	["npm cmd-shim 9", npm9],
+	["pnpm shim", pnpm],
+] as const) {
 	windows("review runs Claude through its " + install + " with a long, multiline base prompt", async () => {
 		const s = setup(null, instructions);
 		const script = join(s.bin, "review fixture.cjs");
 		writeFileSync(script, FAKES.claude!);
-		if (install === "native exe") {
+		if (shim === null) {
 			execFileSync(
 				process.execPath,
 				["build", "--compile", "--no-compile-autoload-dotenv", script, "--outfile", join(s.bin, "claude.exe")],
 				{ stdio: "pipe" },
 			);
 		} else {
-			write(s.bin, "claude.cmd", (install === "npm shim" ? npm : pnpm).replaceAll("\n", "\r\n"));
+			write(s.bin, "claude.cmd", shim.replaceAll("\n", "\r\n"));
 		}
 		stubEnv("FAKE_REPLY", JSON.stringify(clean));
 		const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
@@ -84,7 +92,7 @@ windows("review rejects arbitrary batch code and refuses Codex before running it
 	expect(unsupported.code).toBe(3);
 	expect(unsupported.stderr).toMatch(/claude\.cmd is not a supported npm or pnpm reviewer shim/i);
 
-	write(s.bin, "claude.cmd", npm);
+	write(s.bin, "claude.cmd", npm9);
 	write(s.bin, "review fixture.cjs", FAKES.claude!);
 	stubEnv("OPENAI_BASE_URL", "https://codex.example");
 	stubEnv("CODEX_API_KEY", "fixture");
@@ -97,7 +105,7 @@ windows("review rejects arbitrary batch code and refuses Codex before running it
 windows("advise aborts the whole reviewer process tree and releases its branch lock", async () => {
 	const s = setup();
 	const started = join(tempDir(), "started.json");
-	write(s.bin, "claude.cmd", npm);
+	write(s.bin, "claude.cmd", npm9);
 	write(
 		s.bin,
 		"review fixture.cjs",
