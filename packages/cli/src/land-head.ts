@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFil
 import { join } from "node:path";
 import { carriedBy } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
-import { GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies, object, type ObjectValue, string } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import {
 	baseRemote,
@@ -236,8 +236,8 @@ export async function finishFallback(
 			return null;
 		}
 		const pull = await readPull(github, queued.id);
-		if (isHeld(pull) || causedByRefusal(pull) !== null) {
-			// The ordinary queue pass handles the hold or ejection with the current PR description.
+		if (!openPick(pull, entry.enabledAt) || isHeld(pull) || causedByRefusal(pull) !== null) {
+			// The ordinary queue pass handles the current pick, holds, and ejections.
 			unlinkSync(path);
 			return null;
 		}
@@ -298,6 +298,12 @@ async function markedMerged(github: GitHub, entry: Entry): Promise<boolean> {
 	}
 }
 
+/** Whether the PR is still open and armed with the same pick. */
+function openPick(pull: ObjectValue, enabledAt: string): boolean {
+	const request = pull.autoMergeRequest;
+	return pull.state === "OPEN" && request !== null && object(request).enabledAt === enabledAt;
+}
+
 /**
  * Close the PR as it was tested: the approved head, or the daemon's own prepared head on it, still
  * queued as it was. A contributor's newer work stays open, and queued, with the landing comment.
@@ -308,11 +314,7 @@ async function closeTested(github: GitHub, plan: Plan, entry: Entry): Promise<vo
 		{ id: entry.id },
 	);
 	const pull = object(data.node);
-	const unchanged =
-		(pull.headRefOid === entry.head || pull.headRefOid === entry.approved) &&
-		pull.autoMergeRequest !== null &&
-		object(pull.autoMergeRequest).enabledAt === entry.enabledAt;
-	if (pull.state === "OPEN" && unchanged) {
+	if ((pull.headRefOid === entry.head || pull.headRefOid === entry.approved) && openPick(pull, entry.enabledAt)) {
 		await github.request(`/repos/${plan.repository}/pulls/${entry.number}`, {
 			method: "PATCH",
 			body: { state: "closed" },

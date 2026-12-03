@@ -218,6 +218,50 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		}
 	});
 
+	test.each(["withdrawn", "closed", "re-armed"])(
+		"a fork's interrupted fallback drops a pick %s after the queue snapshot",
+		async (mode) => {
+			const { forge, queue, pass, hooks, intercept } = setup();
+			const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false });
+			forge.advance({ "base.txt": "new" });
+			const base = forge.main();
+			expect(await pass()).toEqual(["building 1"]);
+			report(forge, 1, "SUCCESS");
+			hooks.token = () => {
+				throw new Error("stopped before fallback push");
+			};
+			await expect(pass()).rejects.toThrow("stopped before fallback push");
+			const fallback = join(queue.state, "fallback.json");
+			expect(existsSync(fallback)).toBe(true);
+			hooks.token = undefined;
+
+			let changed = false;
+			intercept.push((url, real) => {
+				if (changed || !url.endsWith("/graphql")) return;
+				return real().then(async (response) => {
+					// The first snapshot still lists the saved pick. The next read sees the change.
+					const snapshot = (await response.clone().json()) as { data?: { repository?: { queue?: unknown } } };
+					if (snapshot.data?.repository?.queue) {
+						changed = true;
+						if (mode === "withdrawn") {
+							pull.landing = false;
+							delete pull.autoMerge;
+						} else if (mode === "closed") pull.closed = true;
+						else pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:00:59Z" };
+					}
+					return response;
+				});
+			});
+			const result = await pass();
+			expect(changed).toBe(true);
+			expect(forge.main()).toBe(base);
+			expect(result).toEqual(mode === "re-armed" ? ["left 1", "building 1"] : ["left 1"]);
+			expect(pull.closed === true).toBe(mode === "closed");
+			expect(forge.comment(1)).toBeUndefined();
+			expect(existsSync(fallback)).toBe(false);
+		},
+	);
+
 	test.each([1, 5])(
 		"a prepared-head push GitHub answers Repository not found %i times retries with bounded backoff",
 		async (failures) => {
