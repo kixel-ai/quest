@@ -331,7 +331,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	taskCacheTasks: {
 		title: "Remote task cache by task",
 		description:
-			"Flags tasks with at least 20 lookup units and a hit rate below 10% among the selected lookups. Estimated wall seconds saved come from the producing runs.",
+			"Flags tasks seen in at least 20 requests with a per-unit hit rate below 10% among the selected lookups. Estimated wall seconds saved come from the producing runs.",
 		sources: ["ui_task_cache"],
 		sql: ({
 			window,
@@ -339,7 +339,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			taskCacheScope,
 		}) => `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved,
-			if(lookups >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
+			if(sum(c.requests) >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
 			FROM ui_task_cache AS c WHERE ${window}${repo}${taskCacheScope} GROUP BY repository, task
 			ORDER BY status DESC, lookups DESC, repository, task`,
 	},

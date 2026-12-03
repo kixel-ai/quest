@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS task_cache_events (
 	repository LowCardinality(String),
 	task LowCardinality(String),
 	authenticated Bool,
+	requests UInt64,
 	lookups UInt64,
 	hits UInt64,
 	saved_seconds Float64
@@ -18,7 +19,7 @@ REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, days, repository, task, day, authenticated)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, days, toDate(hour, 'UTC') AS day, repository, task, authenticated,
-	sum(lookups) AS lookups, sum(hits) AS hits, sum(saved_seconds) AS saved_seconds
+	sum(requests) AS requests, sum(lookups) AS lookups, sum(hits) AS hits, sum(saved_seconds) AS saved_seconds
 FROM task_cache_events ARRAY JOIN [1, 7, 30] AS days
 WHERE hour BETWEEN toStartOfHour(now('UTC') - toIntervalDay(days)) AND now('UTC')
 GROUP BY days, day, repository, task, authenticated

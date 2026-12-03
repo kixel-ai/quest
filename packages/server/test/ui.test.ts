@@ -187,7 +187,7 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 			{ task: "check", seconds: 12.5 },
 			{ task: "check", seconds: null },
 			{ task: "check", seconds: 0 },
-			...Array.from({ length: 20 }, () => ({ task: "test", seconds: null })),
+			{ task: "test", seconds: null },
 		],
 	};
 	const post = (body: unknown, token = cacheToken, path = TASK_CACHE_EVENTS_PATH) =>
@@ -217,8 +217,9 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 				authenticated: false,
 				units: Array.from({ length: 30 }, () => ({ task: "check", seconds: null })),
 			}),
+			...Array.from({ length: 19 }, () => post({ ...event, units: [{ task: "test", seconds: null }] })),
 		]);
-		expect(posts.map((response) => response.status)).toEqual([204, 204, 204, 204]);
+		expect(posts.map((response) => response.status)).toEqual(Array(23).fill(204));
 	} finally {
 		eventAt = undefined;
 	}
@@ -279,14 +280,16 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 	expect((await data("taskCacheRepos", all)).rows).toEqual([
 		{ repository: repo, lookups: 55, hits: 3, hit_pct: 300 / 55, estimated_wall_seconds_saved: 17.5 },
 	]);
-	expect((await data("taskCacheTasks", all)).rows[0]).toEqual({
+	const allTasks = await data("taskCacheTasks", all);
+	expect(allTasks.rows[0]).toEqual(tasks.rows[0]);
+	expect(allTasks.rows[1]).toEqual({
 		repository: repo,
 		task: "check",
 		lookups: 34,
 		hits: 3,
 		hit_pct: 300 / 34,
 		estimated_wall_seconds_saved: 17.5,
-		status: "Low hit rate",
+		status: "",
 	});
 	expect((await get("/api/ui/taskCacheTasks?lookups=invalid")).status).toBe(400);
 	const ops = await (await get("/ops" + all)).text();
