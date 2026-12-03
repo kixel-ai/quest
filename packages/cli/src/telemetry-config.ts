@@ -10,6 +10,7 @@ import { acquire, unlock, waiting } from "./worktree";
 
 interface Config {
 	telemetry?: {
+		decisions?: boolean;
 		hostMetrics?: boolean;
 		cacheMetrics?: { mbx?: string; nix?: string };
 		cgroupGroups?: CgroupPrefixes;
@@ -24,7 +25,9 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	const telemetry = config.telemetry;
 	if (telemetry === undefined) return config;
 	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
-	const { hostMetrics, cacheMetrics, cgroupGroups } = telemetry;
+	const { hostMetrics, cacheMetrics, cgroupGroups, decisions } = telemetry;
+	if (decisions !== undefined && typeof decisions !== "boolean")
+		throw new Error(`${path}: telemetry.decisions must be a boolean`);
 	if (hostMetrics !== undefined && typeof hostMetrics !== "boolean")
 		throw new Error(`${path}: telemetry.hostMetrics must be a boolean`);
 	if (
@@ -49,6 +52,11 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 			`${path}: telemetry.cgroupGroups must map ${CONFIGURED_GROUPS.join(", ")} to arrays of cgroup path prefixes starting with /`,
 		);
 	return config as Config;
+}
+
+/** Whether this host opted in to ingest decision uploads. */
+export function decisionsEnabled(env: NodeJS.ProcessEnv): boolean {
+	return readConfig(env).telemetry?.decisions === true;
 }
 
 /** Whether this host opted in to host metrics. */
@@ -127,7 +135,7 @@ export function telemetryConfig(url: string, env: NodeJS.ProcessEnv = process.en
 
 /** Apply any explicit or first-run telemetry choices made at setup. */
 export async function setupTelemetry(
-	options: { hostMetrics?: boolean; transcripts?: boolean; reconfigure?: boolean },
+	options: { decisions?: boolean; hostMetrics?: boolean; transcripts?: boolean; reconfigure?: boolean },
 	deps: {
 		env: NodeJS.ProcessEnv;
 		ask?: (question: string) => Promise<string | null>;
@@ -146,7 +154,14 @@ export async function setupTelemetry(
 			failures.push(error instanceof Error ? error.message : String(error));
 		}
 	};
-	const { hostMetrics, transcripts } = options;
+	const { hostMetrics, transcripts, decisions } = options;
+	if (decisions !== undefined)
+		await attempt(() =>
+			holdingHostMetrics(env, () => {
+				const config = readConfig(env);
+				writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, decisions } });
+			}),
+		);
 	if (transcripts !== undefined) await attempt(() => setTranscripts(kixelUrl(env), transcripts, deps));
 	if (hostMetrics !== undefined) await attempt(() => setHostMetrics(hostMetrics, env));
 	if (failures.length > 0) throw new Error(failures.join("; "));

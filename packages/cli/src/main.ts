@@ -2370,8 +2370,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier and who set it, " +
-				"and each reviewer's round, its seat (pick, second, or third), session, round number, score and rationale, and findings with their file, line, and severity, " +
-				"with the outcome of each finding of an earlier posted round that this run fixed or refuted, sent to the PR that round was posted on, and kept for the branch's next post when the post fails. Notes are not posted. " +
+				"and each reviewer's round, its seat (pick, second, or third), session, round number, score and rationale, and findings with their file, line, and severity, and the id of the failing status the run set first, which orders one person's sessions in a seat, " +
+				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
 				"when none classified and reviewed it, when a level lacks its second or third reviewer's round, or when no finding is open; sets the status to failure " +
@@ -3038,7 +3038,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"server) and nix (harmonia), hourly into cache-savings/; none is probed unless named. Its host sampler " +
 				"attributes cgroups Quest creates and standard systemd units to workload groups, and telemetry.cgroupGroups " +
 				'may map land, ci, agents, or nix to cgroup path prefixes, such as {"ci": ["/ci.slice"]}. ' +
-				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
+				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
+				"QUEST_INGEST_URL and QUEST_INGEST_TOKEN set, transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
@@ -3048,6 +3049,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--worktrees", "Also install the worktree hooks")
 		.option("--no-worktrees", "Remove the worktree hooks")
+		.option("--decisions", "Enable decision record uploads to the ingest server on this host")
+		.option("--no-decisions", "Disable decision record uploads to the ingest server on this host")
 		.option("--host-metrics", "Enable host metrics on this host")
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
 		.option(

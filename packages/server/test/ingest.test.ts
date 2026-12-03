@@ -1,3 +1,7 @@
+import { heartbeat } from "../../cli/src/send";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -5,7 +9,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { type Connection, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
@@ -62,7 +66,7 @@ beforeAll(async () => {
 			ingest: {
 				db,
 				tokens: ingestTokens(
-					`kixelated@laptop=${digest(TOKEN)}, kixelated@land=${digest(QUEUE_TOKEN)}, kixelated@dotted=${digest(DOTTED_TOKEN)}`,
+					`kixelated:1@laptop=${digest(TOKEN)}, kixelated:1@land=${digest(QUEUE_TOKEN)}, kixelated:1@dotted=${digest(DOTTED_TOKEN)}`,
 				),
 				oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },
 				now: () => NOW,
@@ -226,7 +230,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 				round: 2,
 				score: 6,
 				rationale: "one bug",
-				findings: [finding("a bug"), finding("another")],
+				findings: [finding("a bug"), finding("carried forward"), finding("still open")],
 				notes: [finding("a nit", "low")],
 			},
 		],
@@ -242,24 +246,92 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		outcome: "fixed",
 		reason: "fixed in the next head",
 	};
-	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome] })).toEqual({
-		rows: { review_runs: 1, review_rounds: 1, review_findings: 3, finding_outcomes: 1 },
+	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
+	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome, superseded] })).toEqual({
+		rows: {
+			review_runs: 1,
+			review_rounds: 1,
+			review_findings: 4,
+			review_round_orders: 0,
+			finding_outcomes: 1,
+			finding_supersessions: 1,
+		},
 	});
 	expect(await select("SELECT run, tier, classified, level, risk_file, host FROM review_runs FINAL")).toEqual([
 		{ run: "codex:r1:2", tier: "medium", classified: "low", level: "M", risk_file: "none", host: "laptop" },
 	]);
 	expect(await select("SELECT run, findings, notes, score FROM review_rounds FINAL")).toEqual([
-		{ run: "codex:r1:2", findings: 2, notes: 1, score: 6 },
+		{ run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
 	).toEqual([
 		{ note: false, finding: 1, title: "a bug", line_start: 3 },
-		{ note: false, finding: 2, title: "another", line_start: 3 },
+		{ note: false, finding: 2, title: "carried forward", line_start: 3 },
+		{ note: false, finding: 3, title: "still open", line_start: 3 },
 		{ note: true, finding: 1, title: "a nit", line_start: 3 },
 	]);
-	expect(await select("SELECT finding, outcome FROM finding_outcomes FINAL")).toEqual([
-		{ finding: 1, outcome: "fixed" },
+	// A late supersession of the fixed finding, as a replay may send, never replaces its verdict.
+	await postTwice(INGEST.reviews.path, {
+		runs: [],
+		outcomes: [{ ...outcome, outcome: "superseded", reason: "An older checkout carried it." }],
+	});
+	await exec(db, "OPTIMIZE TABLE finding_supersessions FINAL");
+	const effective = (number: number) =>
+		select(`SELECT session, round, finding, outcome FROM v_finding_outcomes WHERE number = ${number}
+			ORDER BY session, round, finding`);
+	expect(await effective(7)).toEqual([
+		{ session: "r1", round: 2, finding: 1, outcome: "fixed" },
+		{ session: "r1", round: 2, finding: 2, outcome: "superseded" },
+		{ session: "r1", round: 2, finding: 3, outcome: "" },
+	]);
+	expect(
+		await select(`SELECT countIf(outcome = 'fixed') AS fixed, countIf(outcome IN ('fixed', 'refuted')) AS judged,
+			countIf(outcome = '') AS open FROM v_finding_outcomes WHERE number = 7`),
+	).toEqual([{ fixed: 1, judged: 1, open: 1 }]);
+
+	// One person's newer ordered session in a seat replaces their older one's open findings, whichever arrives first;
+	// another person's, or a round with no order, replaces nothing.
+	const seated = (session: string, order: number | undefined, titles: string[]) => ({
+		...run,
+		number: 8,
+		...(order !== undefined && { order }),
+		rounds: [{ ...run.rounds[0], session, round: 1, findings: titles.map((title) => finding(title)), notes: [] }],
+	});
+	await postTwice(INGEST.reviews.path, { runs: [seated("newer", 200, ["kept"])], outcomes: [] });
+	await postTwice(INGEST.reviews.path, {
+		runs: [seated("older", 100, ["replaced", "fixed"])],
+		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
+	});
+	await postTwice(INGEST.reviews.path, { runs: [seated("unordered", undefined, ["open"])], outcomes: [] });
+	// An acceptance gives no order, so neither the older round repeated later nor an unordered one accepted moves.
+	await postTwice(INGEST.reviews.path, {
+		runs: [{ ...seated("unordered", 400, ["open"]), outcome: "findings accepted" }],
+		outcomes: [],
+	});
+	await postTwice(INGEST.reviews.path, {
+		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
+		outcomes: [],
+	});
+	expect(await effective(8)).toEqual([
+		{ session: "newer", round: 1, finding: 1, outcome: "" },
+		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
+		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
+		{ session: "unordered", round: 1, finding: 1, outcome: "" },
+	]);
+	const [newer] = await select<Record<string, unknown>>(
+		"SELECT * EXCEPT ingested_at FROM review_round_orders FINAL WHERE number = 8 AND session = 'newer'",
+	);
+	await insert(db, "review_round_orders", [{ ...newer, session: "someone", review_order: 400, github_id: 2 }]);
+	expect((await effective(8))[0]).toEqual({ session: "newer", round: 1, finding: 1, outcome: "" });
+	// The same round replayed through a Worker backfill names the same GitHub user, at the backfill's century-old
+	// version, so it reads once and the older round it replaced stays superseded.
+	await insert(db, "review_round_orders", [{ ...newer, ingested_at: "1930-01-01 00:00:00.000" }]);
+	expect(await effective(8)).toEqual([
+		{ session: "newer", round: 1, finding: 1, outcome: "" },
+		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
+		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
+		{ session: "unordered", round: 1, finding: 1, outcome: "" },
 	]);
 });
 
@@ -492,18 +564,21 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 	).toBe(400);
 });
 
-test("ingest token lists name each holder by GitHub login and host", () => {
+test("ingest token lists name each holder by GitHub login, user ID, and host", () => {
 	const hex = digest("a");
-	expect(ingestTokens(` alice@laptop=${hex} ,bob@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
-		{ person: "alice", host: "laptop" },
-		{ person: "bob", host: "ci-1.lan" },
+	expect(ingestTokens(` alice:7@laptop=${hex} ,bob:8@ci-1.lan=${digest("b")}`).map((t) => t.sender)).toEqual([
+		{ person: "alice", githubId: 7, host: "laptop" },
+		{ person: "bob", githubId: 8, host: "ci-1.lan" },
 	]);
 	expect(() => ingestTokens("")).toThrow(/no ingest tokens/);
-	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/person@host/);
-	expect(() => ingestTokens(`alice@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
+	expect(() => ingestTokens(`laptop=${hex}`)).toThrow(/login:githubId@host/);
+	// The user ID is required, since it is what names the holder beside the Worker's posts.
+	expect(() => ingestTokens(`alice@laptop=${hex}`)).toThrow(/login:githubId@host/);
+	expect(() => ingestTokens(`alice:0@laptop=${hex}`)).toThrow(/login:githubId@host/);
+	expect(() => ingestTokens(`alice:7@laptop=${hex.toUpperCase()}`)).toThrow(/hex/);
 	// A holder may hold its old and new token while one replaces the other.
-	expect(ingestTokens(`alice@laptop=${hex},alice@laptop=${digest("b")}`)).toHaveLength(2);
-	expect(() => ingestTokens(`alice@laptop=${hex},bob@ci=${hex}`)).toThrow(/digest/);
+	expect(ingestTokens(`alice:7@laptop=${hex},alice:7@laptop=${digest("b")}`)).toHaveLength(2);
+	expect(() => ingestTokens(`alice:7@laptop=${hex},bob:8@ci=${hex}`)).toThrow(/digest/);
 	expect(owners(" Kixel-AI, moq-dev ")).toEqual(["kixel-ai", "moq-dev"]);
 	expect(() => owners("not/an-owner")).toThrow(/owner/);
 });
@@ -541,4 +616,19 @@ test("the verifier keeps GitHub's cached keys through a failed read and reads ag
 	await expect(verify(await rekeyed("k3"))).rejects.toThrow(/not signed by a key/);
 	await expect(verify(await rekeyed("k4"))).rejects.toThrow(/until GitHub's keys are read again/);
 	expect(reads).toBe(4);
+});
+
+test("the CLI heartbeat reaches ClickHouse using the configured ingest credential", async () => {
+	const state = mkdtempSync(join(tmpdir(), "quest-beat-"));
+	try {
+		const deps = {
+			env: { XDG_STATE_HOME: state, QUEST_INGEST_URL: origin, QUEST_INGEST_TOKEN: DOTTED_TOKEN },
+			now: () => NOW,
+			fetch,
+		};
+		expect(await heartbeat(deps)).toEqual([{ endpoint: origin + INGEST.heartbeats.path, ended: 0 }]);
+		expect(await select("SELECT host FROM heartbeats FINAL WHERE host = 'dotted'")).toEqual([{ host: "dotted" }]);
+	} finally {
+		rmSync(state, { recursive: true, force: true });
+	}
 });

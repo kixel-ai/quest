@@ -211,6 +211,8 @@ export interface Finding {
 	title: string;
 	/** The concrete scenario, the input or state and the wrong result, then the recommended fix. */
 	body: string;
+	/** The number of the last round's finding this one reports again, kept open; absent for a new one. */
+	carries?: number;
 }
 
 /** A finding of the last round, with what became of it by this one. */
@@ -352,6 +354,16 @@ const FINDINGS = {
 	},
 } as const;
 
+/** A finding's item in a reply that settles the last round's: each names the earlier finding it carries, or null. */
+const CARRYING = {
+	...FINDINGS.properties.findings.items,
+	required: [...FINDINGS.properties.findings.items.required, "carries"],
+	properties: {
+		...FINDINGS.properties.findings.items.properties,
+		carries: { type: ["integer", "null"], minimum: 1 },
+	},
+} as const;
+
 const EARLIER = {
 	type: "array",
 	items: {
@@ -377,7 +389,11 @@ export const schema = (earlier: number) =>
 		: {
 				...FINDINGS,
 				required: [...FINDINGS.required, "earlier"],
-				properties: { ...FINDINGS.properties, earlier: EARLIER },
+				properties: {
+					...FINDINGS.properties,
+					findings: { type: "array", items: CARRYING },
+					earlier: EARLIER,
+				},
 			};
 
 /** What picks a round's reviewer from its size's list. */
@@ -684,6 +700,8 @@ export interface Unsent {
 	pull: PostedOn;
 	baseRef: string;
 	mergeBase: string;
+	/** Where the run was posted, Kixel Quest's URL or the ingest server's `/ingest`, which alone its resend goes to. */
+	destination: string;
 	upload: ReviewUpload;
 	/** The id of the failing status the run set on its head before its post, absent where it set none. */
 	failure?: number;
@@ -771,8 +789,8 @@ export interface Reviewed {
 	body?: string;
 	/**
 	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
-	 * posted on, fixed or refuted by a round; the maintainer's accepted ones, deferred on `at`, which the acceptance posts
-	 * its rounds to; and those a failed post left for a later one.
+	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
+	 * acceptance posts its rounds to; and those a failed post left for a later one.
 	 */
 	outcomes: (at: PostedOn) => FindingOutcome[];
 	/**
@@ -813,12 +831,25 @@ export interface PostedOn {
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
 /** Whether two outcomes settle the same finding of the same posted round. */
-const sameFinding = (a: FindingOutcome, b: FindingOutcome) =>
+/** A posted copy of a finding: the PR and round that hold it, and its place in that round from 1. */
+type Copy = Omit<FindingOutcome, "outcome" | "reason">;
+
+const sameFinding = (a: Copy, b: Copy) =>
 	samePull(a, b) &&
 	a.harness === b.harness &&
 	a.session === b.session &&
 	a.round === b.round &&
 	a.finding === b.finding;
+
+/** Keep the latest outcome for each finding, giving an explicit verdict priority over supersession. */
+function mergeOutcomes(pending: FindingOutcome[], newer: FindingOutcome[]): FindingOutcome[] {
+	const chosen = newer.filter(
+		(each) =>
+			each.outcome !== "superseded" ||
+			!pending.some((left) => left.outcome !== "superseded" && sameFinding(each, left)),
+	);
+	return [...pending.filter((left) => !chosen.some((each) => sameFinding(each, left))), ...chosen];
+}
 
 /** Whether `head` continues the head `floor` last reviewed, while the base does not yet hold that, as it does once the PR landed. */
 const continued = (root: string, floor: State["floor"], head: string, baseSha: string): boolean =>
@@ -953,6 +984,11 @@ interface Session {
 	 * an older quest left unposted, and takes one only for the PR that holds it.
 	 */
 	posted?: PostedOn;
+	/**
+	 * For each finding of `last` while `last` is not stored, the posted copy it carries forward, if any, which its
+	 * outcome settles in its place; Kixel Quest keeps each posted copy under its own round.
+	 */
+	held?: (Copy | null)[];
 	/**
 	 * Digests of the instruction files and the REVIEW.md the session started
 	 * with. A resumed session keeps its first instructions and rules, so a change
@@ -2718,12 +2754,21 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 		) {
 			throw new Error(`the reviewer's finding ${index + 1} does not match the schema`);
 		}
+		const carries = finding.carries;
+		if (
+			earlier === 0
+				? carries !== undefined && carries !== null
+				: !(carries === null || (Number.isSafeInteger(carries) && (carries as number) >= first))
+		)
+			throw new Error(`the reviewer's finding ${index + 1} carries no earlier finding of the schema's`);
 		return {
 			file: finding.file,
 			line: line as number | null,
 			severity: finding.severity as Finding["severity"],
 			title: finding.title,
 			body: finding.body,
+			// A note holds nothing, so it carries nothing either; the earlier finding it repeats was refuted.
+			...(typeof carries === "number" && finding.severity !== "low" && { carries }),
 		};
 	});
 	const answers = earlier === 0 && fields!.earlier === undefined ? [] : fields!.earlier;
@@ -2749,12 +2794,20 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 	if (numbers.length !== earlier || numbers.some((n, i) => n !== first + i)) {
 		throw new Error(`the reviewer's reply does not settle each of the last round's ${earlier} finding(s) once`);
 	}
-	// A finding still open is one this round reports again; one left out of `findings` would read as clean.
-	// A note holds nothing, so it cannot stand for one either.
-	const open = settled.filter((answer) => answer.disposition === "open").length;
-	const holding = found.filter((finding) => finding.severity !== "low").length;
-	if (open > holding) {
-		throw new Error(`the reviewer's reply keeps ${open} earlier finding(s) open but reports ${holding} above low`);
+	// A finding still open is one this round reports again, above low, naming it once; one left out of `findings`
+	// would read as clean, and a note holds nothing, so it cannot stand for one either.
+	const open = settled
+		.filter((answer) => answer.disposition === "open")
+		.map((answer) => answer.finding)
+		.sort((a, b) => a - b);
+	const carried = found
+		.filter((finding) => finding.carries !== undefined)
+		.map((finding) => finding.carries!)
+		.sort((a, b) => a - b);
+	if (carried.length !== open.length || carried.some((n, i) => n !== open[i])) {
+		throw new Error(
+			`the reviewer's reply keeps earlier finding(s) ${open.join(", ") || "none"} open but its findings above low carry ${carried.join(", ") || "none"}`,
+		);
 	}
 	return {
 		score: score as number,
@@ -2936,7 +2989,8 @@ function pastParts(past: Past[]): string[] {
 const settling = (where: string) =>
 	`Settle each ${where} by its number: \`fixed\` when the head fixes it, \`refuted\` when the author's ` +
 	"refutation holds or you would now rate it low, or `open` when it still holds, reporting it as a finding again " +
-	"above low. Give each a one-sentence reason citing the fix, the refutation's evidence, or why it still holds.";
+	"above low that names its number in `carries` (null on each new finding). Give each a one-sentence reason citing " +
+	"the fix, the refutation's evidence, or why it still holds.";
 
 /** The author's responses to the last round's findings, and how a refutation stands. */
 function responseParts(responses: string | undefined): string[] {
@@ -3423,6 +3477,13 @@ function postedOn(value: unknown): boolean {
 	);
 }
 
+/** Whether `value` is a session's `held` copies, each null or a finding Kixel Quest would take an outcome for. */
+function heldCopies(value: unknown): boolean {
+	if (!Array.isArray(value)) return false;
+	const copies = value.filter((each) => each !== null);
+	return pendingOutcomes(copies.map((copy) => ({ ...copy, outcome: "superseded", reason: "held" })));
+}
+
 /** Whether `value` is a branch's `pending` outcomes, each one Kixel Quest would take. */
 function pendingOutcomes(value: unknown): boolean {
 	try {
@@ -3442,6 +3503,7 @@ function unsentRun(value: unknown): boolean {
 		!postedOn(unsent.pull) ||
 		typeof unsent.baseRef !== "string" ||
 		typeof unsent.mergeBase !== "string" ||
+		typeof unsent.destination !== "string" ||
 		(unsent.failure !== undefined && !Number.isSafeInteger(unsent.failure)) ||
 		(unsent.until !== undefined && !Number.isSafeInteger(unsent.until)) ||
 		(unsent.status !== undefined &&
@@ -3497,6 +3559,7 @@ export function parseState(value: unknown): State {
 				!("second" in session) &&
 				(session.seat === undefined || EXTRA_SEATS.includes(session.seat)) &&
 				(session.posted === undefined || postedOn(session.posted)) &&
+				(session.held === undefined || heldCopies(session.held)) &&
 				state.tallies!.some((tally) => sameSeat(tally, session)) &&
 				typeof session.session === "string" &&
 				typeof session.started === "number" &&
@@ -3976,14 +4039,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	let report: Report | undefined;
 	if (saved?.unsent !== undefined && deps.resend !== undefined) {
 		const { report: kept, ...unsent } = saved.unsent;
-		const { unsent: _, ...rest } = saved;
+		const { unsent: _, pending: left, ...rest } = saved;
 		const dropped = () => {
-			const pending = [
-				...(rest.pending ?? []).filter(
-					(left) => !unsent.upload.outcomes.some((each) => sameFinding(each, left)),
-				),
-				...unsent.upload.outcomes,
-			];
+			// A carry's supersession goes only with the round that replaces it, so dropping that round leaves the copy held.
+			const held = rest.sessions.flatMap((session) => session.held ?? []).filter((copy) => copy !== null);
+			const free = (each: FindingOutcome) =>
+				each.outcome !== "superseded" || !held.some((copy) => sameFinding(copy, each));
+			const pending = mergeOutcomes((left ?? []).filter(free), unsent.upload.outcomes.filter(free));
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
@@ -4043,8 +4105,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				// Its rounds are posted now, so this run's round settles their findings on the PR.
 				saved = {
 					...rest,
+					...(left !== undefined && { pending: left }),
 					sessions: rest.sessions.map((session) =>
-						ofRun(session) ? { ...session, posted: unsent.pull } : session,
+						ofRun(session) ? storedOn(session, unsent.pull) : session,
 					),
 				};
 				save(statePath, saved);
@@ -4220,7 +4283,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const override = options.override === undefined ? prior?.override : { ...options.override, from: before.tier };
 	const base = { ref: baseRef, sha: baseSha };
 	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
-	const tallies = options.fresh ? dropped(prior) : (prior?.tallies ?? []);
+	const reset = options.fresh ? dropped(prior) : undefined;
+	const tallies = reset?.tallies ?? prior?.tallies ?? [];
 	// `--new` drops the sessions, never what the branch already settled.
 	const past = prior?.history ?? [];
 	const { usage: _, riskFile: __, ...value } = classified.value;
@@ -4294,42 +4358,45 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		// Kixel Quest stores no outcome of an accepted finding, so it keeps one left to later work: on the PR this run
 		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
 		// holds them too.
+		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
+		let stored: PostedOn | undefined;
+		const storedSessions = () =>
+			stored === undefined
+				? sessions
+				: sessions.map((each) => (last.includes(each.last) ? storedOn(each, stored!) : each));
+		const copies = (round: Round) => {
+			const session = sessions.find((each) => each.last === round)!;
+			return round.findings.map((_, i) => copyOf(session, i));
+		};
 		const outcomes = (at: PostedOn) => {
-			const deferred = last.flatMap((round) => {
-				const posted = sessions.find((session) => session.last === round)?.posted;
-				const prs = posted === undefined || samePull(posted, at) ? [at] : [at, posted];
-				return prs.flatMap((pr) =>
-					round.findings.map((_, i) => ({
-						...pr,
+			const deferred = last.flatMap((round) =>
+				copies(round).flatMap((copy, i) => {
+					const own = {
+						...at,
 						harness: round.reviewer,
 						session: round.session,
 						round: round.round,
 						finding: i + 1,
-						outcome: "deferred" as const,
-						reason: options.accept!,
-					})),
-				);
-			});
+					};
+					if (copy === null || sameFinding(copy, own)) return [deferral(own)];
+					// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
+					// round this acceptance stores.
+					return copy.session === own.session && copy.round === own.round
+						? [deferral(own), deferral(copy)]
+						: [
+								deferral(own),
+								{ ...copy, outcome: "superseded" as const, reason: "The accepted round carries it." },
+							];
+				}),
+			);
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
-			return [...carried.filter((left) => !deferred.some((each) => sameFinding(each, left))), ...deferred];
+			return mergeOutcomes(carried, deferred);
 		};
-		const unsent = () => {
-			const deferred = last.flatMap((round) => {
-				const posted = sessions.find((session) => session.last === round)?.posted;
-				return posted === undefined
-					? []
-					: round.findings.map((_, i) => ({
-							...posted,
-							harness: round.reviewer,
-							session: round.session,
-							round: round.round,
-							finding: i + 1,
-							outcome: "deferred" as const,
-							reason: options.accept!,
-						}));
-			});
-			return [...carried.filter((left) => !deferred.some((each) => sameFinding(each, left))), ...deferred];
-		};
+		const unsent = () =>
+			mergeOutcomes(
+				carried,
+				last.flatMap((round) => copies(round).flatMap((copy) => (copy === null ? [] : [deferral(copy)]))),
+			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
 			tallies,
@@ -4344,11 +4411,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			accepted: options.accept,
 			...(contributor && { body: contributor.body }),
 			outcomes,
+			// The post stores the accepted rounds whether or not GitHub then attests them, so their findings stand for
+			// themselves from here; only the acceptance's history waits for the attestation.
+			posted: (at, left) => {
+				stored = at;
+				save(statePath, state(storedSessions(), tallies, risk, past, left));
+			},
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
-			// round was posted, on the PR it was posted on, which may be the one attested if it was served then.
+			// round was posted, on the PR it was posted on, which may be the one attested if it was served then. A posted
+			// one stores its rounds, whose findings then stand for themselves.
 			remember: (unposted, left) =>
-				save(statePath, state(sessions, tallies, risk, kept, unposted ? unsent() : left)),
+				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left)),
 		};
 	}
 
@@ -4409,16 +4483,20 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		past,
 		done.map((each) => each.round),
 	);
-	const settled = done.flatMap((each, i) => settledOutcomes(seats[i]!, each.round));
-	// A finding this run settles again, as one an unposted acceptance deferred and a round since fixed, takes the newer
-	// outcome alone, since a post settles each finding once.
-	const outcomes = [...carried.filter((left) => !settled.some((each) => sameFinding(each, left))), ...settled];
+	const settled = done.map((each, i) => settledOutcomes(seats[i]!, each.round));
+	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled.flatMap((each) => each.settled));
+	// A carried finding's posted copy is superseded only by the post that stores its replacement, so a run that posts
+	// nothing keeps it, held, for the round that settles it.
+	const posting = mergeOutcomes(
+		outcomes,
+		settled.flatMap((each) => each.superseded),
+	);
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
 		save(
 			statePath,
 			state(
-				[...done.map(({ session }) => (at === null ? session : { ...session, posted: at })), ...kept],
+				[...done.map(({ session }) => (at === null ? session : storedOn(session, at))), ...kept],
 				after,
 				risk,
 				history,
@@ -4444,7 +4522,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	return {
 		...ran,
 		...(contributor && { body: contributor.body }),
-		outcomes: () => outcomes,
+		outcomes: () => posting,
 		posted: (at, left) => store(at, left),
 		// The post carries the outcomes, so the branch keeps only those it left out.
 		queue: (unsent, left) =>
@@ -4460,29 +4538,35 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 }
 
 /**
- * The outcomes of the findings `round` settled in its seat's saved session, which raised them, for the PR that
- * session's round was posted on, unless it never reached Kixel Quest: each fixed or refuted one, numbered within its
- * round from 1. A repeated round settles nothing new; the branch keeps what its first run's failed post carried.
+ * The outcomes of the posted copies of the findings `round` settled in its seat's saved session: each fixed or refuted
+ * one, and apart, each one it carried, which its posted copy holds only until a post stores this round. A repeated
+ * round settles nothing new.
  */
-function settledOutcomes(seat: Seat, round: Round): FindingOutcome[] {
-	const raised = seat.session;
-	const at = raised?.posted;
-	if (round.unchanged || at === undefined) return [];
-	return (round.earlier?.findings ?? []).flatMap(({ number, disposition, reason }) =>
-		disposition === "open"
-			? []
-			: [
-					{
-						...at,
-						harness: raised!.last.reviewer,
-						session: raised!.last.session,
-						round: raised!.last.round,
-						finding: number - seat.first + 1,
-						outcome: disposition,
-						reason,
-					},
-				],
-	);
+function settledOutcomes(seat: Seat, round: Round): { settled: FindingOutcome[]; superseded: FindingOutcome[] } {
+	const settled: FindingOutcome[] = [];
+	const superseded: FindingOutcome[] = [];
+	const { session } = seat;
+	if (round.unchanged || session === undefined) return { settled, superseded };
+	for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
+		const copy = copyOf(session, number - seat.first);
+		if (copy === null) continue;
+		if (disposition === "open") superseded.push({ ...copy, outcome: "superseded", reason });
+		else settled.push({ ...copy, outcome: disposition, reason });
+	}
+	return { settled, superseded };
+}
+
+/** The posted copy finding `index` (from 0) of `session`'s last round stands for: its own once posted, else the one it holds. */
+function copyOf(session: Session, index: number): Copy | null {
+	const { posted, last } = session;
+	if (posted === undefined) return session.held?.[index] ?? null;
+	return { ...posted, harness: last.reviewer, session: last.session, round: last.round, finding: index + 1 };
+}
+
+/** `session` once its last round is stored on `at`, where its findings stand for themselves. */
+function storedOn(session: Session, at: PostedOn): Session {
+	const { held: _, ...rest } = session;
+	return { ...rest, posted: at };
 }
 
 /** Whether `past` is finding `a` settled before: the same title at the same file. */
@@ -4638,16 +4722,22 @@ function savedState(path: string, fresh: boolean | undefined): State | undefined
 }
 
 /**
- * The saved tallies without the findings `--new` drops unsettled, so a finding no session can settle stays
- * open nowhere, and one the new session reports again counts once.
+ * Remove the findings `--new` drops from the tallies and settle their posted copies, including any seats the
+ * new run does not fill.
  */
-function dropped(saved: State | undefined): Tally[] {
+function dropped(saved: State | undefined): { tallies: Tally[]; outcomes: FindingOutcome[] } {
 	const tallies = (saved?.tallies ?? []).map((tally) => ({ ...tally, findings: { ...tally.findings } }));
-	for (const session of (saved?.sessions ?? []).filter(runs)) {
-		const tally = tallies.find((each) => sameSeat(each, session))!;
-		for (const finding of session.rounds.at(-1)!.findings) tally.findings[finding.severity]--;
+	const outcomes: FindingOutcome[] = [];
+	for (const session of saved?.sessions ?? []) {
+		const tally = tallies.find((each) => sameSeat(each, session));
+		for (const [index, finding] of session.rounds.at(-1)!.findings.entries()) {
+			if (tally !== undefined) tally.findings[finding.severity]--;
+			const copy = copyOf(session, index);
+			if (copy !== null)
+				outcomes.push({ ...copy, outcome: "superseded", reason: "A new review session dropped this finding." });
+		}
 	}
-	return tallies;
+	return { tallies, outcomes };
 }
 
 /**
@@ -4935,6 +5025,10 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
 	const notes = all.filter((finding) => finding.severity === "low");
+	// Each carried finding stands for the posted copy of the one it carries until a post stores it.
+	const held = found.map((finding) =>
+		finding.carries === undefined || stored === undefined ? null : copyOf(stored, finding.carries - first),
+	);
 
 	const rounds = [
 		...(resume ? stored!.rounds : []),
@@ -4983,6 +5077,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			started,
 			rounds,
 			last: round,
+			...(held.some((each) => each !== null) && { held }),
 			given,
 			...(reviewer.place && { place: reviewer.place(shared.env) }),
 		},

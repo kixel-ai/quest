@@ -33,6 +33,7 @@ import {
 	startDaemon,
 } from "./land-daemon";
 import { advanceFixes, endPick, type FixContext, HELD, readRemoval, requeuedHeads } from "./land-watch-fix";
+import { queueReporter, type QueueReporter } from "./land-events";
 import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
 	BUMP_PERMISSIONS,
@@ -177,7 +178,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				id number url title headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
-				mergeQueueEntry { id }
+				mergeQueueEntry { id state enqueuedAt }
 				autoMergeRequest { enabledAt commitBody }
 				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
@@ -809,6 +810,7 @@ export async function watchPass(
 	options: Pick<WatchOptions, "base" | "state">,
 	deps: GitHubDependencies,
 	fix?: FixContext,
+	observe?: (pulls: ObjectValue[], github: GitHub) => void,
 ): Promise<string[]> {
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
@@ -844,6 +846,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
+	observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>();
 	for (const pull of pulls) {
@@ -888,6 +891,58 @@ export async function watchPass(
 	if (fix)
 		output.push(...(await advanceFixes(name, { ref, sha: sha! }, options.state, fix, deps, { kind: "github" })));
 	return output;
+}
+
+/**
+ * Compare GitHub queue snapshots, resolving a disappeared candidate before calling it landed. A removal in the timeline
+ * drops its candidate first, so one requeued between two polls still reports its drop and reason.
+ */
+export function observeQueue(report: QueueReporter, warn: (line: string) => void) {
+	const active = new Map<number, { id: string; head: string; enqueued: number }>();
+	const removed = new Map<number, Set<string>>();
+	return (pulls: ObjectValue[], github: GitHub) => {
+		const current = new Set<number>();
+		const open = new Set<number>();
+		for (const pull of pulls) {
+			const number = Number(pull.number);
+			open.add(number);
+			const seen = removed.get(number) ?? new Set<string>();
+			removed.set(number, seen);
+			const removals = pull.removals ? object(pull.removals).nodes : undefined;
+			for (const event of Array.isArray(removals) ? removals : []) {
+				const { id, reason, createdAt } = object(event);
+				if (typeof id !== "string" || seen.has(id)) continue;
+				seen.add(id);
+				const previous = active.get(number);
+				// GitHub can show a removal late, so only one since the observed entry was enqueued drops its head; a
+				// merge leaves the queue as a landing, which the entry's disappearance resolves.
+				if (!previous || typeof reason !== "string" || reason.toLowerCase() === "merged") continue;
+				if (typeof createdAt !== "string" || Date.parse(createdAt) < previous.enqueued) continue;
+				active.delete(number);
+				report(number, previous.head, "dropped", reason);
+			}
+			if (!pull.mergeQueueEntry) continue;
+			const head = string(pull.headRefOid);
+			current.add(number);
+			const previous = active.get(number);
+			if (previous && previous.head !== head) report(number, previous.head, "dropped", "Head changed");
+			const entry = object(pull.mergeQueueEntry);
+			active.set(number, { id: string(pull.id), head, enqueued: Date.parse(string(entry.enqueuedAt)) });
+			const state = entry.state;
+			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
+		}
+		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
+		for (const [number, { id, head }] of active) {
+			if (current.has(number)) continue;
+			active.delete(number);
+			void readPull(github, id)
+				.then((pull) => {
+					if (active.has(number)) return;
+					report(number, head, pull.state === "MERGED" && pull.headRefOid === head ? "landed" : "dropped");
+				})
+				.catch((error: unknown) => warn(`quest land: reading queue outcome failed: ${String(error)}`));
+		}
+	};
 }
 
 /** The repository's default branch. */
@@ -1017,7 +1072,10 @@ export async function watch(
 					read,
 				}
 			: undefined;
+		const report = queueReporter(`${repository.owner}/${repository.repo}`, base, process.env, { ...now, warn });
+		const observe = report && observeQueue(report, warn);
 		const queue: OwnQueue = {
+			report,
 			root: trusted,
 			state: options.state,
 			method: options.method,
@@ -1072,7 +1130,7 @@ export async function watch(
 				again = pass.again;
 			} else {
 				for (const line of await leaveOwnQueue(repository, base, queue, ownDeps, fixing)) warn(line);
-				for (const line of await watchPass(repository, { ...options, base }, deps, fix)) warn(line);
+				for (const line of await watchPass(repository, { ...options, base }, deps, fix, observe)) warn(line);
 			}
 			if (bump) {
 				// Before the first release there is nothing to bump to.
