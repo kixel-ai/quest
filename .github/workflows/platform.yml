@@ -174,9 +174,9 @@ jobs:
           args=(--tier "$TIER" --os "$OS" --no-cache --report "$RUNNER_TEMP/quest-report")
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest run "${args[@]}"
-      # Each job posts as its own run, filed under the workflow and its platform
-      # and told apart by its start, even when a task failed or the job was
-      # cancelled. quest run leaves out and fails on any report it would refuse;
+      # Each job posts under its platform as the job, so a run calling this
+      # workflow once per platform keeps each job's results apart, even when a
+      # task failed or the job was cancelled. quest run leaves out and fails on any report it would refuse;
       # the rest post. Kixel Quest being down or refusing the post fails only
       # this step, never the job.
       - name: Post the results
@@ -187,9 +187,9 @@ jobs:
           QUEST_INGEST_URL: ${{ inputs.ingest-url }}
           STATUS: ${{ steps.run.outcome }}
           STARTED: ${{ steps.start.outputs.at }}
-          WORKFLOW: ${{ github.workflow }} / ${{ matrix.os }}-${{ runner.arch }}
+          JOB: ${{ matrix.os }}-${{ runner.arch }}
         run: |
-          args=(--status "$STATUS" --started-at "$STARTED" --workflow "$WORKFLOW")
+          args=(--status "$STATUS" --started-at "$STARTED" --job "$JOB")
           if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
           quest ci post "${args[@]}"
       # The legacy Worker reads the same reports from this artifact until it

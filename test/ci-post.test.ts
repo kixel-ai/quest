@@ -66,7 +66,7 @@ const options = (fields: Partial<CiPostOptions> = {}): CiPostOptions => ({
 	report: null,
 	status: "failure",
 	startedAt: "2030-03-04T12:20:00Z",
-	workflow: null,
+	job: "windows-X64",
 	...fields,
 });
 
@@ -102,7 +102,9 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 		ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
 	};
 	const line = await ciPost(options({ report: dir }), { env, fetch: fake.fetch, now: () => NOW });
-	expect(line).toBe("posted kixel-ai/quest run 123456789 attempt 2 (failure): 6 tests and 2 benchmark points");
+	expect(line).toBe(
+		"posted kixel-ai/quest run 123456789 attempt 2 job windows-X64 (failure): 6 tests and 2 benchmark points",
+	);
 	expect(fake.tokenRequests).toEqual([
 		"https://token.actions.example/?x=1&audience=kixel.quest bearer request-token",
 	]);
@@ -115,6 +117,7 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 		runId: 123456789,
 		attempt: 2,
 		workflow: "Windows",
+		job: "windows-X64",
 		event: "pull_request",
 		branch: "refs/pull/7/merge",
 		commit: HEAD,
@@ -158,7 +161,7 @@ test("a host's ingest token wins over the job's OIDC token, and a run without re
 		ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/",
 		ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
 	};
-	await ciPost(options({ status: "cancelled", workflow: "Windows / ARM64" }), {
+	await ciPost(options({ status: "cancelled", job: "windows-ARM64" }), {
 		env,
 		fetch: fake.fetch,
 		now: () => NOW,
@@ -166,7 +169,7 @@ test("a host's ingest token wins over the job's OIDC token, and a run without re
 	expect(fake.tokenRequests).toEqual([]);
 	expect(fake.posts.map((p) => p.auth)).toEqual(["Bearer land-token"]);
 	expect(fake.posts[0]!.body).toMatchObject({
-		run: { branch: "main", number: null, status: "cancelled", workflow: "Windows / ARM64" },
+		run: { branch: "main", number: null, status: "cancelled", workflow: "Windows", job: "windows-ARM64" },
 		tests: [],
 		benchmarks: [],
 	});
@@ -181,6 +184,7 @@ test("fails before posting without a credential, outside a job, or on a report i
 	await expect(post(noRun)).rejects.toThrow("GITHUB_RUN_ID is unset");
 	const token = { ...ACTIONS, QUEST_INGEST_TOKEN: "t" };
 	await expect(post(token, { startedAt: "yesterday" })).rejects.toThrow("--started-at yesterday is not a time");
+	await expect(post(token, { job: "" })).rejects.toThrow("--job is empty");
 	await expect(post(token, { report: reports({ "junit.xml": JUNIT }) })).rejects.toThrow(/at its root/);
 	await expect(post(token, { report: reports({ "a/junit.xml": "<report/>" }) })).rejects.toThrow(
 		"a: its root is report, not testsuites or testsuite",
@@ -212,6 +216,7 @@ test("a run past one post's bytes splits across posts, each naming the run", () 
 			runId: 1,
 			attempt: 1,
 			workflow: "w",
+			job: "j",
 			event: "push",
 			branch: "main",
 			commit: HEAD,

@@ -1,4 +1,4 @@
-// `quest ci post`: a GitHub Actions job posts its run attempt's status, and the JUnit results and benchmark points of
+// `quest ci post`: a GitHub Actions job posts its own status in its run attempt, and the JUnit results and benchmark points of
 // the reports `quest run --report` wrote, to the visibility server's `POST /ingest/ci`, so nothing reads them back from
 // an artifact.
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -29,10 +29,10 @@ export interface CiPostOptions {
 	/** The directory `quest run --report` wrote, or null when the run wrote none. */
 	report: string | null;
 	status: CiStatus;
-	/** When the run started, as an ISO 8601 time. */
+	/** When the job started, as an ISO 8601 time. */
 	startedAt: string;
-	/** The name the run is filed under, or null for the workflow's. */
-	workflow: string | null;
+	/** The job's name, unique within its run attempt. */
+	job: string;
 }
 
 /** What a post needs from its host. */
@@ -42,7 +42,7 @@ export interface CiPostDependencies {
 	now(): number;
 }
 
-/** The job's run attempt, as GitHub Actions' environment and the job's OIDC token both name it. */
+/** The job in its run attempt, as GitHub Actions' environment and the job's OIDC token both name the attempt. */
 export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, endedAt: number): CiRun {
 	const need = (name: string): string => {
 		const value = env[name];
@@ -54,6 +54,7 @@ export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, ended
 		if (!/^[1-9]\d*$/.test(value)) throw new Error(`${name} is ${value}, not a whole number`);
 		return Number(value);
 	};
+	if (options.job === "") throw new Error("--job is empty");
 	const started = Date.parse(options.startedAt);
 	if (Number.isNaN(started)) throw new Error(`--started-at ${options.startedAt} is not a time`);
 	const ref = need("GITHUB_REF");
@@ -62,7 +63,8 @@ export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, ended
 		repository: need("GITHUB_REPOSITORY").toLowerCase(),
 		runId: whole("GITHUB_RUN_ID"),
 		attempt: whole("GITHUB_RUN_ATTEMPT"),
-		workflow: options.workflow ?? need("GITHUB_WORKFLOW"),
+		workflow: need("GITHUB_WORKFLOW"),
+		job: options.job,
 		event: need("GITHUB_EVENT_NAME"),
 		// As the server reads the token's `ref`: a branch without `refs/heads/`, anything else whole.
 		branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
@@ -154,7 +156,7 @@ async function credential(deps: CiPostDependencies): Promise<{ url: string; toke
 	return { url, token: await actionsToken(request, deps.fetch) };
 }
 
-/** Post the job's run attempt and its reports, returning a line saying what landed. */
+/** Post the job and its reports, returning a line saying what landed. */
 export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): Promise<string> {
 	const run = actionsRun(deps.env, options, deps.now());
 	const read = options.report === null ? { tests: [], benchmarks: [] } : readReports(options.report, run.commit);
@@ -180,7 +182,7 @@ export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): 
 	}
 	const many = posts.length === 1 ? "" : ` in ${posts.length} posts`;
 	return (
-		`posted ${run.repository} run ${run.runId} attempt ${run.attempt} (${run.status}): ` +
+		`posted ${run.repository} run ${run.runId} attempt ${run.attempt} job ${run.job} (${run.status}): ` +
 		`${read.tests.length} tests and ${read.benchmarks.length} benchmark points${many}`
 	);
 }

@@ -412,6 +412,7 @@ const ciRun = (fields: Record<string, unknown> = {}) => ({
 	runId: 123456789,
 	attempt: 2,
 	workflow: "release",
+	job: "linux",
 	event: "push",
 	branch: "main",
 	commit: sha(9),
@@ -467,9 +468,24 @@ test("a CI post lands with an ingest token or its own job's OIDC token", async (
 	expect(await postTwice(INGEST.ci.path, ciPost(), await jwt({}))).toEqual({
 		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
 	});
-	expect(await select("SELECT run_id, attempt, status, host FROM ci_runs FINAL ORDER BY run_id")).toEqual([
-		{ run_id: 1, attempt: 2, status: "failure", host: "laptop" },
-		{ run_id: 123456789, attempt: 2, status: "failure", host: ACTIONS_HOST },
+	// Another job of the same attempt, starting the same millisecond, keeps its own rows.
+	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ runId: 1, job: "macos", status: "success" })))).toEqual({
+		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+	});
+	expect(await select("SELECT run_id, attempt, job, status, host FROM ci_runs FINAL ORDER BY run_id, job")).toEqual([
+		{ run_id: 1, attempt: 2, job: "linux", status: "failure", host: "laptop" },
+		{ run_id: 1, attempt: 2, job: "macos", status: "success", host: "laptop" },
+		{ run_id: 123456789, attempt: 2, job: "linux", status: "failure", host: ACTIONS_HOST },
+	]);
+	expect(
+		await select("SELECT job, count() AS n FROM junit_results FINAL WHERE run_id = 1 GROUP BY job ORDER BY job"),
+	).toEqual([
+		{ job: "linux", n: 2 },
+		{ job: "macos", n: 2 },
+	]);
+	expect(await select("SELECT job FROM benchmarks FINAL WHERE run_id = 1 ORDER BY job")).toEqual([
+		{ job: "linux" },
+		{ job: "macos" },
 	]);
 	expect(
 		await select(
@@ -666,7 +682,7 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 			GITHUB_SHA: sha(9),
 			QUEST_INGEST_URL: origin,
 		};
-		const options = { report, status: "failure" as const, startedAt: iso(NOW - 600_000), workflow: null };
+		const options = { report, status: "failure" as const, startedAt: iso(NOW - 600_000), job: "windows-X64" };
 		const githubToken = (async (url: string, init: RequestInit) =>
 			url.startsWith("https://token.actions.example/")
 				? Response.json({ value: await jwt({ run_id: "555", run_attempt: "1" }) })
@@ -682,7 +698,7 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 				fetch: githubToken,
 				now: () => NOW,
 			}),
-		).toBe("posted kixel-ai/quest run 555 attempt 1 (failure): 3 tests and 1 benchmark points");
+		).toBe("posted kixel-ai/quest run 555 attempt 1 job windows-X64 (failure): 3 tests and 1 benchmark points");
 		// A second attempt, posted by the queue runner's static token.
 		await questCiPost(
 			{ ...options, status: "success" },
@@ -694,11 +710,11 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 		);
 		expect(
 			await select(
-				"SELECT attempt, workflow, status, host FROM ci_runs FINAL WHERE run_id = 555 ORDER BY attempt",
+				"SELECT attempt, workflow, job, status, host FROM ci_runs FINAL WHERE run_id = 555 ORDER BY attempt",
 			),
 		).toEqual([
-			{ attempt: 1, workflow: "Platform", status: "failure", host: ACTIONS_HOST },
-			{ attempt: 2, workflow: "Platform", status: "success", host: "land" },
+			{ attempt: 1, workflow: "Platform", job: "windows-X64", status: "failure", host: ACTIONS_HOST },
+			{ attempt: 2, workflow: "Platform", job: "windows-X64", status: "success", host: "land" },
 		]);
 		expect(
 			await select(

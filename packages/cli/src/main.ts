@@ -1934,12 +1934,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("ci")
 		.summary("Report CI runs to the visibility server")
 		.command("post")
-		.summary("Post this GitHub Actions run attempt's status, JUnit results, and benchmark points")
+		.summary("Post this GitHub Actions job's status, JUnit results, and benchmark points")
 		.description(
-			"Post the GitHub Actions run attempt this job is part of, as GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
-				"GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW, GITHUB_EVENT_NAME, GITHUB_REF, and GITHUB_SHA name it, to the " +
+			"Post this GitHub Actions job, named --job within the run attempt GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
+				"GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW, GITHUB_EVENT_NAME, GITHUB_REF, and GITHUB_SHA name, to the " +
 				`visibility server's /ingest/ci at the origin ${SERVER_URL} names, with its status, its start, and now as ` +
-				"its end. With --report, it also posts each test of every junit.xml, and each benchmark point of every " +
+				"its end. Each job of an attempt posts under its own --job, as a post replaces an earlier one of the " +
+				"same job. With --report, it also posts each test of every junit.xml, and each benchmark point of every " +
 				"metrics.json measured at GITHUB_SHA, in the directory quest run --report wrote: a test reported twice " +
 				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
 				"benchmark measure two reports both give fails the post.\n\n" +
@@ -1950,19 +1951,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for it runs it with continue-on-error.",
 		)
 		.option("--report <dir>", "The directory quest run --report wrote")
-		.addOption(
-			new Option("--status <status>", "How the run attempt ended").choices(CI_STATUSES).makeOptionMandatory(),
-		)
-		.requiredOption("--started-at <time>", "When the run attempt started, as an ISO 8601 time")
-		.option("--workflow <name>", "The name to file the run under, instead of GITHUB_WORKFLOW")
-		.action((options: { report?: string; status: CiStatus; startedAt: string; workflow?: string }) => {
+		.addOption(new Option("--status <status>", "How the job ended").choices(CI_STATUSES).makeOptionMandatory())
+		.requiredOption("--started-at <time>", "When the job started, as an ISO 8601 time")
+		.requiredOption("--job <name>", "The job's name, unique within its run attempt, such as windows-X64")
+		.action((options: { report?: string; status: CiStatus; startedAt: string; job: string }) => {
 			settle(
 				ciPost(
 					{
 						report: options.report ?? null,
 						status: options.status,
 						startedAt: options.startedAt,
-						workflow: options.workflow ?? null,
+						job: options.job,
 					},
 					{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
 				),

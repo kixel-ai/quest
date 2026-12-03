@@ -44,6 +44,7 @@ const run = (fields: Record<string, unknown> = {}) => ({
 	runId: 1,
 	attempt: 1,
 	workflow: "ci",
+	job: "",
 	event: "push",
 	branch: "main",
 	commit: sha,
@@ -68,6 +69,7 @@ test("parseCi keeps a post exactly and refuses one past its bounds or out of ord
 	).toThrow(/more than/);
 	expect(() => parseCi({ ...post, run: run({ endedAt: "2029-12-31T23:59:59Z" }) })).toThrow(/ends before/);
 	expect(() => parseCi({ ...post, run: run({ attempt: 65536 }) })).toThrow(/attempt/);
+	expect(() => parseCi({ ...post, run: run({ job: "x".repeat(1025) }) })).toThrow(/job/);
 	expect(() => parseCi({ ...post, benchmarks: [{ ...benchmark, value: Number.NaN }] })).toThrow(/value/);
 	expect(() => parseCi({ ...post, tests: [{ ...result, test: "x".repeat(1025) }] })).toThrow(/longer/);
 	expect(() => parseCi({ ...post, tests: [{ ...result, suite: "x".repeat(1025) }] })).toThrow(/suite/);

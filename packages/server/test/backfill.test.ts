@@ -761,6 +761,7 @@ test("a later import deletes a breakage copy an incident superseded, and spares 
 			run_id: 41,
 			attempt: 1,
 			workflow: "CI",
+			job: "linux",
 			event: "push",
 			branch: "main",
 			commit: sha(41),

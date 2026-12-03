@@ -1955,11 +1955,12 @@ A request Kixel Quest answers `500` or `503`, or an upload storage answers `500`
 
 ### Post CI results
 
-`quest ci post` posts the GitHub Actions run attempt its job is part of to the
-visibility server's `/ingest/ci`, at the origin `QUEST_INGEST_URL` names: its
-`--status` (`success`, `failure`, `cancelled`, or `skipped`), its
-`--started-at` time, and now as its end, filed under `GITHUB_WORKFLOW` or
-`--workflow`. With `--report <dir>`, the directory `quest run --report` wrote,
+`quest ci post` posts a GitHub Actions job to the visibility server's
+`/ingest/ci`, at the origin `QUEST_INGEST_URL` names: its run attempt and
+`GITHUB_WORKFLOW`, its `--job` name, its `--status` (`success`, `failure`,
+`cancelled`, or `skipped`), its `--started-at` time, and now as its end. Each
+job of a run attempt posts under its own `--job`, such as its platform, as a
+post replaces an earlier one of the same job. With `--report <dir>`, the directory `quest run --report` wrote,
 it also posts each test of every `junit.xml`, its status `failed`, `flaky`
 (failed, then passed on retry), `passed`, or `skipped`, a test reported twice
 keeping its worst, with its failure message cut to 16 KiB, and each benchmark
@@ -1984,7 +1985,7 @@ runs it with `continue-on-error`:
     QUEST_INGEST_URL: https://kixel.quest
     STATUS: ${{ steps.run.outcome }}
     STARTED: ${{ steps.start.outputs.at }}
-  run: quest ci post --status "$STATUS" --started-at "$STARTED" --report "$RUNNER_TEMP/quest-report"
+  run: quest ci post --job nightly --status "$STATUS" --started-at "$STARTED" --report "$RUNNER_TEMP/quest-report"
 ```
 
 ### Shared GitHub Actions
@@ -2003,7 +2004,7 @@ a release tag's commit, never a branch:
   GitHub's runners, one job per operating system, with `quest` built from the
   workflow's own commit. Each job posts its result and reports with
   [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
-  unless set), filed under the workflow and its platform, and uploads its
+  unless set) as the job `<os>-<arch>`, and uploads its
   `--report` directory as is, even when a task failed, as
   `kixel-metrics-<os>-<arch>` for the legacy Worker. Its caller grants
   `id-token: write` for the post. Without `base` it runs every task (`--all`).

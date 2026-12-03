@@ -605,6 +605,8 @@ function resultRows(
 					runId,
 					attempt: number,
 					workflow: "metrics",
+					// The Worker kept a whole attempt's results together, its jobs' merged.
+					job: "",
 					event: "push",
 					branch,
 					commit,
@@ -957,6 +959,8 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 				runId: a.runId,
 				attempt: a.attempt,
 				workflow: a.workflow,
+				// GitHub's run, not one of its jobs.
+				job: "",
 				event: a.event,
 				branch: a.branch,
 				commit: a.commit,
