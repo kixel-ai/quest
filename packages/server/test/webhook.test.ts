@@ -236,8 +236,8 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 	const row = (incident: string) =>
 		rows(
 			db,
-			`SELECT fix_repository, fix, found, replaces_repository, replaces, toString(at) AS at FROM breakages FINAL
-			WHERE repository = 'other/lib' AND incident = {incident:String}`,
+			`SELECT fix_repository, fix, found, replaces_repository, replaces, toString(found_at) AS at FROM v_escaped_bugs
+			WHERE culprit_repository = 'other/lib' AND incident = {incident:String}`,
 			{ param_incident: incident },
 		);
 	const expected = ([replaces_repository, replaces]: readonly [string | null, number | null]) => [
