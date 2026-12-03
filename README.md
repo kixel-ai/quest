@@ -2085,8 +2085,10 @@ list, or the next size's while a `Maintainer:` item under its `## Waiting`,
 other than an action, leaves a decision open, since settling it is part of the work; an XL stays
 XL. `/quest-run` starts a quest on the first entry that can run, and falls
 to the next when its CLI is missing or logged out or it reaches its usage
-limit, continuing pushed work as an iterate with the stalled session's hold
-token; a writer A/B arm that pushed work waits out its limit or re-login.
+limit: it releases a claim with no work and starts again, or records the
+handoff under the draft's `## Waiting` and continues it as an iterate in the
+same worktree; a writer A/B arm that pushed work waits out its limit or
+re-login.
 
 A quarter of quests skip their size's first writer, to give Sol samples
 against Claude: a quest explores when the first byte of
@@ -2126,7 +2128,7 @@ ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The
 iterate records the size it was given in its `Implementer:` line, as
-`Implementer: Claude Code, claude-opus-5-5, medium effort (iterate, XS)`, so
+`Implementer: Claude Code, claude-sonnet-5-5, high effort (iterate, XS)`, so
 the model check can audit the routing. `quest review` still reviews the
 whole branch at the PR's size.
 

@@ -1,4 +1,4 @@
-# [M] Iterate routing reads writers from Kixel Quest, replacing Implementer lines
+# [M] Arm routing and review read writers from Kixel Quest, replacing Implementer lines
 
 ## Goal
 
@@ -15,7 +15,7 @@ Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines b
 - A writer can push and run `/quest-review` before its Stop hook queues the session record. Review uses the invoking child’s trusted identity to read its latest turn’s model and effort directly from its transcript, then counts the stronger of that writer and the one ClickHouse reports. Keep writing `Implementer:` lines until a test covers same-turn review by concurrent siblings.
 - Use the same trusted identity in the public `quest implementer` command while it ships. Verify that simultaneous calls from two Claude children under one parent each report their own writer, and that a Codex thread started from Claude Code, which inherits `CLAUDE_CODE_SESSION_ID`, reports the Codex writer, preserving the command’s spend-based model and effort. Remove the pending-call heuristic introduced in [PR 1169](https://github.com/kixel-ai/quest/pull/1169). If either path retains the host-wide `token-max sessions --since` scan, measure it before optimizing. [Issue 1237](https://github.com/kixel-ai/quest/issues/1237)
 - If the writer cohort is still drawing or awaiting readout, verify `quest usage` keeps each enrolled PR in its original arm with its effort across the cutover, including PRs enrolled through `Implementer:` lines that iterate through session records.
-- Update the guide (`assets/AGENTS.md`'s iterate routing), `assets/CONTEXT.md`'s `## Models` rule, and the run, iterate, and review skills; the epic's decision is the maintainer's request for that work.
+- Update the guide (`assets/AGENTS.md`'s arm routing for iterates), `assets/CONTEXT.md`'s `## Models` rule, and the run, iterate, and review skills; the epic's decision is the maintainer's request for that work.
 
 Tests: a review run in the turn that pushed the head, before the session's record is sent, avoids models weaker than that session's and keeps its model eligible, including when two concurrent Claude children under one parent each review their own head; an armed PR's iterate after a resize keeps its cohort; no skill writes an `Implementer:` line.
 
