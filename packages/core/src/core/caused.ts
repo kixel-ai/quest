@@ -14,7 +14,7 @@ export interface Caused {
 	culprit: number;
 	/** Null when the line names none, or one outside {@link FINDERS}. */
 	found: Finder | null;
-	/** The reviewer a `reviewer` finder names, such as `Pullfrog`; null for any other finder or a bare `reviewer`. */
+	/** The reviewer a `reviewer` finder names, such as `Pullfrog`, or null. */
 	reviewer: string | null;
 	/** The incident ID the line names, if any. */
 	incident: string | null;
@@ -94,7 +94,7 @@ export function causedBy(body: string): Caused[] {
 				repository: (culprit[1] as string).toLowerCase(),
 				culprit: number,
 				found,
-				reviewer: name === "" || name.length > NAME_LIMIT ? null : name,
+				reviewer: name.length <= NAME_LIMIT && /[\p{L}\p{N}]/u.test(name) ? name : null,
 				incident: field(INCIDENT),
 				severity: (field(SEVERITY)?.toLowerCase() as Severity | undefined) ?? null,
 				replaces:
@@ -108,15 +108,30 @@ export function causedBy(body: string): Caused[] {
 }
 
 /**
- * Why the queue refuses a PR whose body's `## Caused by` has lines naming a culprit but no valid finder, or null when
- * every such line passes or there are none. It names the body's lines by number and never quotes one, since a line may
- * be as long as the body, and a comment is not.
+ * Why the queue refuses a culprit line without a valid finder or reviewer name, or null when all lines pass.
+ * Locate each line by number so the comment needn't repeat the PR body.
  */
 export function refused(body: string): string | null {
-	const bad = causedBy(body).filter((c) => c.found === null);
-	if (bad.length === 0) return null;
-	const lines = bad.map((c) => c.at).join(", ");
-	return `its \`## Caused by\` ${bad.length === 1 ? "line" : "lines"} ${lines} of its description ${bad.length === 1 ? "names" : "name"} a culprit with no finder from ${FINDERS.join(", ")}; end each with (found by <finder>), such as "(found by check)", and pick it again: editing the description is enough, with no push`;
+	const missing: number[] = [];
+	const unnamed: number[] = [];
+	for (const line of causedBy(body)) {
+		if (line.found === null) missing.push(line.at);
+		else if (line.found === "reviewer" && line.reviewer === null) unnamed.push(line.at);
+	}
+	const subject = (lines: number[]) =>
+		`its \`## Caused by\` ${lines.length === 1 ? "line" : "lines"} ${lines.join(", ")} of its description ${lines.length === 1 ? "names" : "name"}`;
+	const problems = [];
+	if (missing.length > 0)
+		problems.push(
+			`${subject(missing)} a culprit with no finder from ${FINDERS.join(", ")}. Use (found by <finder>), such as "(found by check)"`,
+		);
+	if (unnamed.length > 0)
+		problems.push(
+			`${subject(unnamed)} a reviewer without giving a name. Use the reviewer's name, as in "found by reviewer Pullfrog"`,
+		);
+	return problems.length === 0
+		? null
+		: `${problems.join(". ")} and pick it again, since editing the description is enough`;
 }
 
 /** A merged fix, as the index read it. */

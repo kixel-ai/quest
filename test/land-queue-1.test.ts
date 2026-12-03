@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { authenticatedRead, gitAuthentication } from "../packages/cli/src/land-git";
+import { enqueue } from "../packages/cli/src/land";
+import { GitHub } from "../packages/core/src/github/client";
 import {
 	carriedBy,
 	REQUEUE_LIMIT,
@@ -23,6 +25,7 @@ import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
+import { databaseId } from "./github";
 import { git, QUEST, LAUNCH, Forge, fixerFixture, fixedScript, queued, report, shown, queueSetup } from "./land-shared";
 import { queueReporter } from "../packages/cli/src/land-events";
 
@@ -411,6 +414,41 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["ejected 1"]);
 		expect(queued(forge, 1)).toBeNull();
 		expect(shown(forge)[1]).toBe("failure Removed from the queue");
+	});
+
+	test("ejects an unnamed reviewer before building and allows a new pick after a body-only edit", async () => {
+		const { forge, pass } = setup();
+		const body = "Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
+		const head = pull.head!;
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(pull.landing).toBe(false);
+		const comment = forge.comment(1);
+		expect(comment).toContain("`## Caused by` line 5");
+		expect(comment).toContain("found by reviewer Pullfrog");
+		expect(comment).toContain("<!-- quest land: caused_by -->");
+
+		pull.body = body.replace("found by reviewer", "found by reviewer Pullfrog");
+		await enqueue(new GitHub(await forge.deps()), `PR_${databaseId(forge.repo, pull.number)}`, head, "squash");
+		expect(await pass()).toEqual(["building 1"]);
+		expect(pull.head).toBe(head);
+	});
+
+	test("a held pick keeps its place while its reviewer attribution is fixed", async () => {
+		const { forge, pass } = setup();
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body, labels: ["quest:active"] } });
+		const pick = pull.autoMerge;
+		expect(await pass()).toEqual([]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(shown(forge)[1]).toBe("queued Held");
+		expect(forge.comment(1)).toBeUndefined();
+
+		pull.body = body.replace("found by reviewer", "found by reviewer Pullfrog");
+		pull.labels = [];
+		expect(await pass()).toEqual(["building 1"]);
+		expect(pull.autoMerge).toEqual(pick);
 	});
 
 	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for the land fixer", async () => {

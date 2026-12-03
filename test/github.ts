@@ -633,6 +633,7 @@ export function fakeGitHub(world: World) {
 									data: {
 										node: {
 											number: pull.number,
+											body: pull.body ?? "",
 											repository: { nameWithOwner: `${repo.owner}/${repo.name}` },
 											state: pull.merged ? "MERGED" : pull.closed ? "CLOSED" : "OPEN",
 											baseRefName: pull.base ?? defaultOf(repo),
