@@ -18,6 +18,19 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Internal attribution covers the
 
 Exercise a signed merge and its redelivery against ClickHouse. Use a fix costing 12 units naming same-numbered culprits in two repositories, one with two incidents. Expect three list rows, two charges of 6, and one eligible escape per culprit. Rename a repository, reuse its former name for a different ID, and verify historical links, costs, and any pre-existing override still affect only the original repository. Deliver a reference before its repository evidence, then introduce that evidence and check admission exactly once. After the signed merge, post an ordinary report for the same incident with `fix: null` and verify the signed fix link and its cost remain. Also submit a merged-fix claim for an excluded repository through records ingest and check that it contributes no rows or cost. Cover a valid signed line whose replacement alone is excluded.
 
+For ordinary reports before a signed fix, `packages/server/src/rows.ts` currently writes each upload as a complete replacement. Exercise adding a culprit after the first alert, then sending a later alert with the culprit omitted. Keep the earliest observation and known culprit with its associated metadata. Repeat concurrently, in reverse order, and after ClickHouse compaction. Replaying a host report after a signed fix or a maintainer override must preserve the higher-authority attribution.
+
+## Waiting
+
+- Maintainer: Ordinary incident uploads can erase an earlier time or a known culprit. Should the existing cross-repository breakage quest also reconcile reports for the same incident? ([issue 1272](https://github.com/kixel-ai/quest/issues/1272))
+  - Fold in ordinary incident updates (Recommended) - the quest already protects signed fixes from these same writes and can verify both sources together.
+  - Create a separate ingest quest - could ship sooner but requires coordination over the same ClickHouse rows and replay order.
+  - Drop the import - leaves ordinary updates able to erase known incident evidence.
+
+## Closes
+
+- [#1272](https://github.com/kixel-ai/quest/issues/1272)
+
 ## Related
 
 - [Replacement links](/quest/m0/insight/breakage-replacements.md) - a replacement belongs to its particular fix.

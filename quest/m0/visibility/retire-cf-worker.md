@@ -21,6 +21,12 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 
 ## Waiting
 
+- Maintainer: At Worker retirement, where should repository eligibility for a review upload be enforced? ([issue 1285](https://github.com/kixel-ai/quest/issues/1285))
+  - Also enforce it at ingest (Recommended) - the receiver can reject an upload after revocation even if a host cached an earlier check.
+  - Use only the replacement CLI check - less receiver work but leaves a race and relies on every sending host.
+- Maintainer: In the legacy inbox, sending a note on an action removes the wait. How should this be handled before the inbox is retired? ([issue 1232](https://github.com/kixel-ai/quest/issues/1232))
+  - Close with Worker retirement (Recommended) - the approved cutover deletes the only affected UI and avoids a change to its decision format.
+  - Fix the live inbox now - keep note-only actions pending until explicitly completed, at the cost of maintaining and testing a short-lived path.
 - Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, and all hosts use the new static bearer tokens.
 
 ## Required
@@ -29,3 +35,7 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 - [Thin visibility web UI](/quest/m0/visibility/ui.md) - dashboards live on `https://kixel.quest`
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - PR and quest-tree webhooks moved off Cloudflare
 - [CI ingest](/quest/m0/visibility/ci-ingest.md) - CI runs, JUnit, and benchmarks posted directly instead of Worker artifact downloads
+
+## Closes
+
+- [#1232](https://github.com/kixel-ai/quest/issues/1232)
