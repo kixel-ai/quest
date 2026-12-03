@@ -10,11 +10,7 @@ A delayed open webhook snapshot sharing a GitHub timestamp with the merge leaves
 
 The [dashboard’s spend view](https://github.com/kixel-ai/quest/pull/1260) accounts for recorded model costs and unknown spend. The [routing view](/quest/m0/insight/routing-view.md) owns PR outcome attribution when model or effort is missing.
 
-## Waiting
-
-- Maintainer: A delayed open snapshot can win a tie with a merge in the ClickHouse PR index. Should Quest plan a fix for terminal merged state? ([issue 1235](https://github.com/kixel-ai/quest/issues/1235))
-  - Plan (Recommended) - A stale row can indefinitely misreport an open claim. The dashboard already shows measured spend, and the routing quest owns attributing outcomes without a pick.
-  - Close - A same-second replay is rare and affects reporting. Changing a persisted version rule has a rollout cost.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan terminal merge ordering because a same-second open snapshot can keep a stale claim visible. The dashboard owns spend reporting and the routing quest owns outcome attribution. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
 ## Closes
 

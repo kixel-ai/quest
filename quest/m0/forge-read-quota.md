@@ -10,11 +10,7 @@ The incident counted roughly 6,400 Quest transport attempts on the personal toke
 
 Fix the measured high-volume path that survives cutover. The [payload-only webhook](https://github.com/kixel-ai/quest/pull/1259) moved state ingestion off expensive index refreshes, and Worker retirement removes `/forge`. Keep authorization reads fresh. Compare the same multi-caller workload before and after and keep the results tied to charged requests.
 
-## Waiting
-
-- Maintainer: Quest’s counters recorded roughly 6,400 personal-token requests across hosts in the exhausted hour. Which work should own the remaining read pressure after `/forge` retires? ([issue 1300](https://github.com/kixel-ai/quest/issues/1300))
-  - Plan (Recommended) - Attribute charged reads and fix the dominant surviving caller. Removing Worker polling cannot explain thousands of direct CLI attempts.
-  - Close - The counter measures attempts, and retention of a quota quest risks duplicating the payload-only cutover if a repeat shows that the pressure is gone.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the quota work. Measure charged reads and fix the dominant caller that survives cutover, because quota exhaustion blocked reviews and merges. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
 ## Closes
 

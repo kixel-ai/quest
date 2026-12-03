@@ -22,11 +22,7 @@ Exercise a signed merge and its redelivery against ClickHouse. Use a fix costing
 
 The ordinary records endpoint maps each report to a complete replacement row. As part of selecting a representation for signed fixes and ordinary reports, preserve each incident’s first observation independently of its culprit. When a later report omits the culprit, retain the known culprit and its associated metadata. Preserve signed fixes and maintainer overrides under the authority rules above. Verify ordinary updates in both orders, concurrent with signed-fix ingest, and after compaction and replay.
 
-## Waiting
-
-- Maintainer: A later host report can erase a known culprit or the first discovery time. Should the signed-fix precedence work also reconcile ordinary reports for the same incident? ([issue 1272](https://github.com/kixel-ai/quest/issues/1272))
-  - Plan (Recommended) - Keep first detection and known culprit metadata while changing the same row model, so live reports and replay agree.
-  - Close - Named updates are narrow, and merging their meanings adds storage and replay work beyond preserving signed fixes.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold ordinary incident updates into signed-fix precedence. Preserve first observation and known culprit metadata so live reports and replay agree. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
 ## Closes
 

@@ -20,11 +20,9 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 
 Tests: `just check` and `just test` pass with zero references to D1, Durable Objects, `/forge`, or `quest login` device flow remaining.
 
-## Waiting
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold review revocation into Worker retirement. Enforce repository eligibility at ingest for uploads, retries, and outcome references so loss of App coverage after preflight takes effect. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
-- Maintainer: An existing writer-owned review can upload after losing App coverage. Should the Worker retirement quest cover that revocation at ingest? ([issue 1285](https://github.com/kixel-ai/quest/issues/1285))
-  - Plan (Recommended) - Use the replacement repository check to reject revoked reviews at the receiver, including retries and outcome references, without another `/forge` round trip.
-  - Close - App removal during one trusted-host review is uncommon, and receiver enforcement adds authority and rollout work beyond replacing CLI preflight.
+## Waiting
 
 - Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, and all hosts use the new static bearer tokens.
 

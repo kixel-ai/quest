@@ -10,11 +10,7 @@ The [stateless publisher](https://github.com/kixel-ai/quest/pull/1180) survives 
 
 Fix the diagnosed cause. Verify an uncached private publish and substitution. If there is a partial-write failure, check replay of the same batch and preservation of dependency order.
 
-## Waiting
-
-- Maintainer: Five cold protected builds failed in `/push/narinfo` before the cache warmed. Should Quest investigate the live publisher independently of the hostname move? ([issue 1261](https://github.com/kixel-ai/quest/issues/1261))
-  - Plan (Recommended) - Repeated first-publish failures interrupt protected builds, and the cache Worker survives the visibility cutover.
-  - Close - The closure eventually populated, retries already exist, and without a recurring failure or usable logs a speculative repair could add complexity for a transient B2 incident.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publisher independently of the hostname move. Five protected builds failed, and the publisher survives cutover. Identify the failing operation before choosing a repair. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
 ## Closes
 

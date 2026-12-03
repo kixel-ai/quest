@@ -15,11 +15,7 @@ Tests: a fix naming a culprit with no `pulls` row fetches and records that culpr
 
 Historical rows can lack `culprit_merged` even when a qualified culprit has a local merged PR. Resolve that merge time once for `v_model_cells` and `v_escaped_bugs`. Leave it unknown if neither source knows it. Verify the discovery delay and the seven-day escape count, including a same-numbered PR in another repository and an observation before merge. The local case makes zero forge calls.
 
-## Waiting
-
-- Maintainer: Older breakages can have no stored merge time even after ClickHouse knows the culprit’s merge. Should the unindexed-culprit quest reconcile those rows too? ([issue 1233](https://github.com/kixel-ai/quest/issues/1233))
-  - Plan (Recommended) - Use the qualified local PR in both escape views with no additional GitHub request. Otherwise affected historical rows can undercount seven-day escapes.
-  - Close - The forward webhook already uses known local merge times, and the extra work benefits only older rows with missing metadata.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold historical merge-time recovery into the unindexed-culprit quest. Both escape views can use the qualified local PR to count older escapes without another forge request. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
 ## Closes
 
