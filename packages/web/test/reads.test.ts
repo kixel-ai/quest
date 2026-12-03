@@ -1289,7 +1289,7 @@ test("a review run's order must be a quest review status its sender set on the h
 		{ id: 7, creator: BOB },
 		{ id: 8, creator: ALICE, context: "ci" },
 	]);
-	for (const order of [7, 8, 9]) {
+	for (const order of [7, 8]) {
 		vi.setSystemTime(Date.now() + 1);
 		const res = await SELF.fetch(`${ORIGIN}/reviews`, {
 			method: "POST",
@@ -1299,6 +1299,31 @@ test("a review run's order must be a quest review status its sender set on the h
 		expect(res.status).toBe(400);
 		expect(await res.json()).toMatchObject({ error: expect.stringContaining(`Status ${order} is not`) });
 	}
+});
+
+test("an ordered review upload can be resent once GitHub lists its status", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = { ...reviewRun(1), order: 1 };
+	// A full first page cannot establish whether the requested status is visible.
+	const newer = Array.from({ length: 100 }, (_, i) => ({ id: 101 - i, creator: ALICE, context: "ci" }));
+	github.orders.set(run.head, newer);
+	const send = () =>
+		SELF.fetch(`${ORIGIN}/reviews`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ runs: [run], outcomes: [] }),
+		});
+	const window = { repository: WINDOW, numbers: [1], cursor: null };
+	const pending = await send();
+	expect(pending.status).toBe(503);
+	expect(pending.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	expect((await answer(token, "reviews", window)).value.pulls).toEqual([]);
+
+	vi.setSystemTime(Date.now() + auth.ACCESS_RETRY);
+	github.orders.set(run.head, [...newer, { id: run.order, creator: ALICE }]);
+	const stored = await send();
+	expect(stored.status, await stored.clone().text()).toBe(200);
+	expect((await answer(token, "reviews", window)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
 });
 
 test("a reviews read is refused when malformed, unauthenticated, or of a repository its person cannot read", async () => {
