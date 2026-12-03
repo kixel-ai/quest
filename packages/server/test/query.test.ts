@@ -130,7 +130,7 @@ test("quest query runs SQL and --schema through the server", async () => {
 	])
 		expect(tables.has(view)).toBe(true);
 	expect(schema.find((row) => row.table === "v_pr_cost")!.table_comment).toContain("## Caused by");
-	expect(schema.find((row) => row.table === "breakages" && row.column === "repository")!.table_comment).toContain(
+	expect(schema.find((row) => row.table === "v_breakages" && row.column === "repository")!.table_comment).toContain(
 		"Escaped bugs",
 	);
 	expect(schema.find((row) => row.table === "sessions" && row.column === "pulls")!.comment).toContain("cost counts");
