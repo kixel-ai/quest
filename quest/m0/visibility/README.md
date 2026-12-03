@@ -26,3 +26,8 @@ This epic finishes once end-to-end verification confirms: the stateless B2 cache
 ## Waiting
 
 - Host configuration: deploy ClickHouse, the `kixel.quest` visibility server, Cloudflare Tunnel + Cloudflare Access (GitHub org policy on UI routes and Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), scheduled ClickHouse backups to Backblaze B2, and static bearer tokens on the self-hosted server and workstations; confirm `https://kixel.quest` serves from the tunnel before retiring the legacy Cloudflare Worker.
+- Maintainer (action): once `https://kixel.quest` serves behind Cloudflare Access, try the overview, routing, quality, and operations pages with live data on desktop and mobile: check a quest and its claim, trace one cross-repository fix back to its culprit, and compare a chart with its `quest query` command under matching filters and time bounds. File what makes the dashboards hard to use as issues, then decide whether and where to announce them. Folded in at `/quest-import` (2026-12-03, maintainer) since the epic's end-to-end verification already covers the UI behind Access.
+
+## Closes
+
+- [#1264](https://github.com/kixel-ai/quest/issues/1264)
