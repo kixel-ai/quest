@@ -11,16 +11,8 @@ import {
 	type ObjectValue,
 	string,
 } from "./client";
-import {
-	BRANCH_UPDATES,
-	classifyCheck,
-	enabledHead,
-	type Needs,
-	type Reported,
-	reported,
-	requiredOf,
-	unreported,
-} from "./status";
+import { BRANCH_UPDATES, enabledHead } from "./activity";
+import { classifyCheck, type Needs, type Reported, reported, requiredOf, unreported } from "./status";
 
 /** The REST page size. A full last page cannot show by itself that a next page has appeared. */
 const PAGE = 100;

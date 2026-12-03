@@ -1,7 +1,9 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { TASK_CACHE_EVENTS_LIMIT, TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-core/core";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
-import { type Connection, exec, insert } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { access } from "../src/ui/access";
@@ -17,6 +19,8 @@ let server: ReturnType<typeof Bun.serve>;
 let signer: CryptoKey;
 let token: string;
 let keyReads = 0;
+let eventAt: number | undefined;
+const cacheToken = "cache-test-token";
 const issuer = "https://test-team.cloudflareaccess.com";
 const sign = (extra: JWTPayload = {}) =>
 	new SignJWT({
@@ -33,6 +37,12 @@ const sign = (extra: JWTPayload = {}) =>
 const get = (path: string, assertion: string | null = token) =>
 	fetch(new URL(path, server.url), {
 		headers: assertion === null ? {} : { "Cf-Access-Jwt-Assertion": assertion },
+	});
+const postCacheEvent = (body: unknown, token = cacheToken, path = TASK_CACHE_EVENTS_PATH) =>
+	fetch(new URL(path, server.url), {
+		method: "POST",
+		headers: { Authorization: `Bearer ${token}` },
+		body: JSON.stringify(body),
 	});
 async function data(id: string, query = "") {
 	const response = await get(`/api/ui/${id}${query}`);
@@ -70,7 +80,13 @@ beforeAll(async () => {
 		fetch: routes({
 			access: verify,
 			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
-			ingest: { db, tokens: [], oidc: null, now: Date.now },
+			ingest: {
+				db,
+				tokens: [],
+				taskCacheTokens: [createHash("sha256").update(cacheToken).digest()],
+				oidc: null,
+				now: () => eventAt ?? Date.now(),
+			},
 		}),
 	});
 });
@@ -166,6 +182,191 @@ test("the read-only panel catalogue handles an empty store", async () => {
 		expect(Date.now() - Date.parse(result.observed ?? ""), id).toBeLessThan(60_000);
 		expect(result.failing, id).toBe(false);
 	}
+});
+
+test("remote cache events roll up by UTC day and show weighted hit rates and saved time on /ops", async () => {
+	const repo = "kixel-ai/quest";
+	const event = {
+		repository: repo,
+		authenticated: true,
+		units: [
+			{ task: "check", seconds: 12.5 },
+			{ task: "check", seconds: null },
+			{ task: "check", seconds: 0 },
+			{ task: "test", seconds: null },
+		],
+	};
+	const post = postCacheEvent;
+	expect((await post(event, "wrong")).status).toBe(401);
+	expect((await post(event, cacheToken, "/ingest/records")).status).toBe(401);
+	expect((await post({ ...event, authenticated: undefined })).status).toBe(400);
+	expect((await post({ ...event, authenticated: "false" })).status).toBe(400);
+	expect((await post({ ...event, units: [...event.units, { task: "bad", seconds: -1 }] })).status).toBe(400);
+	expect((await post("x".repeat(TASK_CACHE_EVENTS_LIMIT))).status).toBe(413);
+
+	const now = Date.now();
+	try {
+		eventAt = now - 2 * DAY;
+		expect((await post({ ...event, units: [{ task: "check", seconds: 5 }] })).status).toBe(204);
+		eventAt = now;
+		const posts = await Promise.all([
+			post(event),
+			post({ ...event, repository: "moq-dev/moq", units: [{ task: "check", seconds: 900 }] }),
+			post({ ...event, units: [{ task: "build", seconds: null }] }),
+			post({
+				...event,
+				authenticated: false,
+				units: Array.from({ length: 30 }, () => ({ task: "check", seconds: null })),
+			}),
+			...Array.from({ length: 19 }, () => post({ ...event, units: [{ task: "test", seconds: null }] })),
+		]);
+		expect(posts.map((response) => response.status)).toEqual(Array(23).fill(204));
+	} finally {
+		eventAt = undefined;
+	}
+	await exec(db, "OPTIMIZE TABLE task_cache_events FINAL");
+	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
+	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
+	expect(
+		await rows(
+			db,
+			`SELECT day, lookups, hits, saved_seconds FROM ui_task_cache WHERE days = 7
+				AND repository = '${repo}' AND task = 'check' AND authenticated ORDER BY day`,
+		),
+	).toEqual([
+		{ day: iso(now - 2 * DAY).slice(0, 10), lookups: 1, hits: 1, saved_seconds: 5 },
+		{ day: iso(now).slice(0, 10), lookups: 3, hits: 2, saved_seconds: 12.5 },
+	]);
+	const filter = "?repo=kixel-ai%2Fquest";
+	const tasks = await data("taskCacheTasks", filter);
+	expect(tasks.rows).toEqual([
+		{
+			repository: repo,
+			task: "test",
+			lookups: 20,
+			hits: 0,
+			hit_pct: 0,
+			estimated_wall_seconds_saved: 0,
+			status: "Low hit rate",
+		},
+		{
+			repository: repo,
+			task: "check",
+			lookups: 4,
+			hits: 3,
+			hit_pct: 75,
+			estimated_wall_seconds_saved: 17.5,
+			status: "",
+		},
+		{
+			repository: repo,
+			task: "build",
+			lookups: 1,
+			hits: 0,
+			hit_pct: 0,
+			estimated_wall_seconds_saved: 0,
+			status: "",
+		},
+	]);
+	expect((await data("taskCacheRepos", filter)).rows).toEqual([
+		{ repository: repo, lookups: 25, hits: 3, hit_pct: 12, estimated_wall_seconds_saved: 17.5 },
+	]);
+	expect((await data("taskCacheRepos", filter + "&days=1")).rows[0]).toMatchObject({
+		lookups: 24,
+		hits: 2,
+		estimated_wall_seconds_saved: 12.5,
+	});
+	expect((await data("taskCacheTasks", filter + "&lookups=authenticated")).rows).toEqual(tasks.rows);
+	const all = filter + "&lookups=all";
+	expect((await data("taskCacheRepos", all)).rows).toEqual([
+		{ repository: repo, lookups: 55, hits: 3, hit_pct: 300 / 55, estimated_wall_seconds_saved: 17.5 },
+	]);
+	const allTasks = await data("taskCacheTasks", all);
+	expect(allTasks.rows[0]).toEqual(tasks.rows[0]);
+	expect(allTasks.rows[1]).toEqual({
+		repository: repo,
+		task: "check",
+		lookups: 34,
+		hits: 3,
+		hit_pct: 300 / 34,
+		estimated_wall_seconds_saved: 17.5,
+		status: "",
+	});
+	expect((await get("/api/ui/taskCacheTasks?lookups=invalid")).status).toBe(400);
+	const ops = await (await get("/ops" + all)).text();
+	expect(ops).toContain("Estimated wall seconds saved come from the producing runs.");
+	expect(ops).toContain('<option value="all" selected>');
+});
+
+test("anonymous remote cache events attribute proved pairs and share one bucket for unknown misses", async () => {
+	const repository = "kixel-ai/cache-attribution";
+	const hour = Math.floor((Date.now() - 12 * 3_600_000) / 3_600_000) * 3600;
+	const post = async (
+		repository: string,
+		authenticated: boolean,
+		units: { task: string; seconds: number | null }[],
+	) => {
+		const response = await postCacheEvent({ repository, authenticated, units });
+		expect(response.status).toBe(204);
+	};
+	try {
+		eventAt = hour * 1000;
+		await post(repository, true, [{ task: "check", seconds: 5 }]);
+		await post("kixel-ai/other-cache", true, [{ task: "build", seconds: null }]);
+		await Promise.all([
+			post(repository, false, [
+				{ task: "check", seconds: null },
+				{ task: "build", seconds: null },
+				{ task: "lint", seconds: null },
+				{ task: "lint", seconds: 2 },
+			]),
+			post("kixel-ai/arbitrary-repo", false, [{ task: "check", seconds: null }]),
+		]);
+		await post(repository, false, [
+			{ task: "lint", seconds: null },
+			{ task: "arbitrary-task", seconds: null },
+		]);
+		await post("kixel-ai/arbitrary-repo", false, [{ task: "lint", seconds: null }]);
+		await post("kixel-ai/another-repo", false, [{ task: "test", seconds: 0 }]);
+	} finally {
+		eventAt = undefined;
+	}
+	await exec(db, "OPTIMIZE TABLE task_cache_events FINAL");
+	expect(
+		await rows(
+			db,
+			`SELECT repository, task, requests, lookups, hits, saved_seconds FROM task_cache_events
+		WHERE NOT authenticated AND hour = toDateTime(${hour}) ORDER BY repository, task`,
+		),
+	).toEqual([
+		{ repository: "Unattributed", task: "Unattributed", requests: 4, lookups: 4, hits: 0, saved_seconds: 0 },
+		{ repository: "kixel-ai/another-repo", task: "test", requests: 1, lookups: 1, hits: 1, saved_seconds: 0 },
+		{ repository, task: "check", requests: 1, lookups: 1, hits: 0, saved_seconds: 0 },
+		{ repository, task: "lint", requests: 2, lookups: 3, hits: 1, saved_seconds: 2 },
+	]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
+	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
+	const all = "?lookups=all";
+	const total = { repository: "Unattributed", lookups: 4, hits: 0, hit_pct: 0, estimated_wall_seconds_saved: 0 };
+	expect((await data("taskCacheRepos", all)).rows).toContainEqual(total);
+	expect((await data("taskCacheTasks", all)).rows).toContainEqual({ ...total, task: "Unattributed", status: "" });
+	expect((await data("taskCacheRepos")).rows.some((row) => row.repository === total.repository)).toBe(false);
+	const filter = `?repo=${encodeURIComponent(repository)}&lookups=all`;
+	expect((await data("taskCacheRepos", filter)).rows).toEqual([
+		{ repository, lookups: 5, hits: 2, hit_pct: 40, estimated_wall_seconds_saved: 7 },
+	]);
+	expect((await data("taskCacheTasks", filter)).rows).toContainEqual({
+		repository,
+		task: "lint",
+		lookups: 3,
+		hits: 1,
+		hit_pct: 100 / 3,
+		estimated_wall_seconds_saved: 2,
+		status: "",
+	});
+	expect(
+		(await data("taskCacheTasks", `?repo=${encodeURIComponent(repository)}`)).rows.map(({ task }) => task),
+	).toEqual(["check"]);
 });
 
 test("panels agree with a seeded cross-repository fix, a partial review, and queue/CI samples", async () => {
