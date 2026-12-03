@@ -8,7 +8,7 @@ Anything the analysis needs that isn't recorded is recorded; anything recorded c
 
 GitHub keeps only what starting and landing a quest needs: quest files, the PR, its `## Models` size, and its `## Caused by` lines. Review records and `Implementer:` lines move out of PR bodies into posts to Kixel Quest.
 
-Non-goals: running review agents on kixel.quest itself; any repository-level model or routing setting; a blended score across axes; a replay bench (rejected 2026-11-22 in kixel-ai/quest's routing evidence).
+Non-goals: running review agents on kixel.quest itself; any repository-level model or routing setting; a blended score across axes; a replay bench (rejected 2026-11-22). [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L231-L234)
 
 ## Plan
 
