@@ -298,7 +298,7 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 	expect(ops).toContain('<option value="all" selected>');
 });
 
-test("anonymous remote cache events use only authenticated repository-task pairs and one unattributed bucket", async () => {
+test("anonymous remote cache events attribute proved pairs and share one bucket for unknown misses", async () => {
 	const repository = "kixel-ai/cache-attribution";
 	const hour = Math.floor((Date.now() - 12 * 3_600_000) / 3_600_000) * 3600;
 	const post = async (
@@ -317,12 +317,17 @@ test("anonymous remote cache events use only authenticated repository-task pairs
 			post(repository, false, [
 				{ task: "check", seconds: null },
 				{ task: "build", seconds: null },
-				{ task: "arbitrary-task", seconds: 2 },
+				{ task: "lint", seconds: null },
+				{ task: "lint", seconds: 2 },
 			]),
 			post("kixel-ai/arbitrary-repo", false, [{ task: "check", seconds: null }]),
-			post("kixel-ai/another-repo", false, [{ task: "another-task", seconds: null }]),
 		]);
-		await post(repository, false, [{ task: "arbitrary-task", seconds: null }]);
+		await post(repository, false, [
+			{ task: "lint", seconds: null },
+			{ task: "arbitrary-task", seconds: null },
+		]);
+		await post("kixel-ai/arbitrary-repo", false, [{ task: "lint", seconds: null }]);
+		await post("kixel-ai/another-repo", false, [{ task: "test", seconds: 0 }]);
 	} finally {
 		eventAt = undefined;
 	}
@@ -334,20 +339,34 @@ test("anonymous remote cache events use only authenticated repository-task pairs
 		WHERE NOT authenticated AND hour = toDateTime(${hour}) ORDER BY repository, task`,
 		),
 	).toEqual([
-		{ repository: "Unattributed", task: "Unattributed", requests: 4, lookups: 5, hits: 1, saved_seconds: 2 },
+		{ repository: "Unattributed", task: "Unattributed", requests: 4, lookups: 4, hits: 0, saved_seconds: 0 },
+		{ repository: "kixel-ai/another-repo", task: "test", requests: 1, lookups: 1, hits: 1, saved_seconds: 0 },
 		{ repository, task: "check", requests: 1, lookups: 1, hits: 0, saved_seconds: 0 },
+		{ repository, task: "lint", requests: 2, lookups: 3, hits: 1, saved_seconds: 2 },
 	]);
 	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
 	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
 	const all = "?lookups=all";
-	const total = { repository: "Unattributed", lookups: 5, hits: 1, hit_pct: 20, estimated_wall_seconds_saved: 2 };
+	const total = { repository: "Unattributed", lookups: 4, hits: 0, hit_pct: 0, estimated_wall_seconds_saved: 0 };
 	expect((await data("taskCacheRepos", all)).rows).toContainEqual(total);
 	expect((await data("taskCacheTasks", all)).rows).toContainEqual({ ...total, task: "Unattributed", status: "" });
 	expect((await data("taskCacheRepos")).rows.some((row) => row.repository === total.repository)).toBe(false);
 	const filter = `?repo=${encodeURIComponent(repository)}&lookups=all`;
 	expect((await data("taskCacheRepos", filter)).rows).toEqual([
-		{ repository, lookups: 2, hits: 1, hit_pct: 50, estimated_wall_seconds_saved: 5 },
+		{ repository, lookups: 5, hits: 2, hit_pct: 40, estimated_wall_seconds_saved: 7 },
 	]);
+	expect((await data("taskCacheTasks", filter)).rows).toContainEqual({
+		repository,
+		task: "lint",
+		lookups: 3,
+		hits: 1,
+		hit_pct: 100 / 3,
+		estimated_wall_seconds_saved: 2,
+		status: "",
+	});
+	expect(
+		(await data("taskCacheTasks", `?repo=${encodeURIComponent(repository)}`)).rows.map(({ task }) => task),
+	).toEqual(["check"]);
 });
 
 test("panels agree with a seeded cross-repository fix, a partial review, and queue/CI samples", async () => {

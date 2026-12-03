@@ -9,14 +9,18 @@ import type { IngestConfig } from "./ingest";
 export const UNATTRIBUTED = "Unattributed";
 
 async function knownTasks(db: Connection, event: TaskCacheEvent): Promise<Set<string>> {
-	const tasks = [...new Set(event.units.map(({ task }) => task))];
-	const known = await rows<{ task: string }>(
+	// A hit proves the pair even for misses in the same lookup. Anonymous misses alone cannot establish it.
+	const known = new Set(event.units.filter(({ seconds }) => seconds !== null).map(({ task }) => task));
+	const tasks = [...new Set(event.units.map(({ task }) => task))].filter((task) => !known.has(task));
+	if (tasks.length === 0) return known;
+	const retained = await rows<{ task: string }>(
 		db,
 		`SELECT DISTINCT task FROM task_cache_events
-		WHERE authenticated = true AND repository = {repository:String} AND task IN {tasks:Array(String)}`,
+		WHERE repository = {repository:String} AND task IN {tasks:Array(String)} AND (authenticated OR hits > 0)`,
 		{ param_repository: event.repository, param_tasks: `[${tasks.map((task) => `'${task}'`).join(",")}]` },
 	);
-	return new Set(known.map(({ task }) => task));
+	for (const { task } of retained) known.add(task);
+	return known;
 }
 
 /** Record the remote cache's answer to one completed lookup, without caller identities or cache keys. */
@@ -36,7 +40,6 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 	}
 	const hour = Math.floor(now / 3_600_000) * 3600;
 	try {
-		// Only authenticated rows establish names. Anonymous counts never extend their lifetime in the catalog.
 		const known = event.authenticated ? undefined : await knownTasks(config.db, event);
 		const tasks = new Map<string | null, { lookups: number; hits: number; saved_seconds: number }>();
 		for (const { task, seconds } of event.units) {
