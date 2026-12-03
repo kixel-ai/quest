@@ -335,6 +335,7 @@ export {
 	Refusal,
 	type ForgeWrites,
 	type Hold,
+	type LandingReceipt,
 	type Method,
 	type Opening,
 	type Pick,
