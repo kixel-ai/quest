@@ -7,8 +7,9 @@ merge, by writer, reviewer, model, and effort. Controlled experiments then
 measure what each writer and reviewer effort buys, so routing is retuned
 from evidence rather than benchmarks alone. This epic's own work is the
 experiments' readout. The legacy XS/S writer trial closed on December 3.
-The remaining work is to recommend reviewer changes from the frozen shadow
-pairs and Pullfrog's findings per dollar.
+The [frozen reviewer readout](/quest/m1/model-check.md#frozen-reviewer-readout)
+recommends keeping the shadow retired and records what Pullfrog found per
+dollar behind Sol. The Pullfrog retirement decision remains open.
 
 Non-goal: catching runtime escapes, such as nightly-only lanes, platform
 builds, and races, in each repository's gate. Each repository's quest tree
