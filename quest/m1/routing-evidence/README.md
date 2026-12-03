@@ -6,8 +6,9 @@
 merge, by writer, reviewer, model, and effort. Controlled experiments then
 measure what each writer and reviewer effort buys, so routing is retuned
 from evidence rather than benchmarks alone. This epic's own work is the
-experiments' readout: a recommendation for each table cell they cover, put
-to the maintainer as a decision, and the end of the writer A/B.
+experiments' readout. The legacy XS/S writer trial closed on December 3.
+The remaining work is to recommend reviewer changes from the frozen shadow
+pairs and Pullfrog's findings per dollar.
 
 Non-goal: catching runtime escapes, such as nightly-only lanes, platform
 builds, and races, in each repository's gate. Each repository's quest tree
@@ -43,14 +44,11 @@ Decided 2026-11-11 (user, /quest-plan, from an audit of PRs merged
 
 Readout, the agent's choices for the implementer to revisit:
 
-- Start one week after both experiments are live. From `quest usage --json`,
-  compute each arm's variance and the number of PRs each arm needs to
-  detect a difference worth acting on. If the arms have not reached it,
-  rewrite the `Scheduled` date below for the date they will, and stop. XL
-  quests are rare, so report how many each XL arm got rather than wait for
-  a detectable difference there (user, 2026-11-13).
-- Decide the writer arms on first-round findings, the difference worth
-  acting on 0.25 per PR, and report cost beside them (2026-11-22 readout).
+- Report each frozen sample at its final count and give the difference that
+  count can detect from the observed variance. This includes L's shadow
+  pairs and the sparse XL arms (user, 2026-11-13).
+- The legacy writer readout used first-round findings, with 0.25 per PR as
+  the difference worth acting on, and reported cost beside them.
   Per-PR cost is too heavy-tailed to separate the arms: its log has a
   standard deviation of about 1.5, so a 25% difference in geometric mean
   needs about 380 merged PRs per arm at XS and 780 at S and M, months away.
@@ -71,9 +69,10 @@ Readout, the agent's choices for the implementer to revisit:
   `## Review` record keeps only tallies and the latest findings, so read
   each finding's location from the branch's saved rounds under the clones'
   `.git/quest/review/`. Recommend each table change to the
-  maintainer with its tally. The legacy writer A/B stopped drawing when the
-  advisor trial began, so read only its frozen sample, the `arms` rows whose
-  `cohort` is `null`. The advisor trial (`advisor-2026-11`) ended on
+  maintainer with its tally. The legacy writer readout first selected PRs
+  opened before the advisor cutover (2026-11-27 03:52:58 UTC), then grouped
+  eligible null-cohort PRs by size and arm. Twenty later PRs with legacy
+  labels enter only the cutoff sensitivity check. The advisor trial (`advisor-2026-11`) ended on
   2026-11-29 (maintainer): across 169 PRs in `moq`, `moq.pro`, `quest`, `rind`,
   `kixel.quest`, and `swole` (pricing unpriced advisor tokens at list price,
   excluding coordinating sessions), XS ($1.40 vs $0.59/PR, 0.86 vs 0.70 review
@@ -199,8 +198,7 @@ three hosts' saved review rounds:
     recording an explicit cohort identifier on both `arm A` and `arm B` and
     keying rollups and readouts by `(cohort, size, arm)` so neither legacy `S`
     arm B (`sonnet(high)`) nor legacy `XS`/`S` arm-A controls mix with the new
-    trial (whose readout schedule stays separate from the legacy `2026-12-01`
-    cohort below).
+    trial (whose readout was separate from the December 1 legacy readout).
     `quest advise` tracks read-only frontier advisor escalations separately
     under `role: "advising"`.
   - Amended 2026-11-29 (maintainer): ended the `advisor-2026-11` writer trial
@@ -360,18 +358,16 @@ A/B on December 3 with these default ladder decisions:
 
 - Decided 2026-12-03 (maintainer, /quest-run): ✅ XS keeps Sonnet high as lead
   writer (rejected: Opus medium). Sol medium found 4 findings in 34 first rounds
-  for Sonnet and 5 in 19 for Opus. The difference was below the trial's detectable
-  difference of 0.394 findings per PR, and the cost intervals overlapped.
+  for Sonnet and 5 in 19 for Opus. The 95% interval for the difference included
+  zero (−0.130 to +0.421 findings per PR), and the cost intervals overlapped.
   [Maintainer decision](https://github.com/kixel-ai/quest/pull/1287#issuecomment-7363840290)
 - Decided 2026-12-03 (maintainer, /quest-run): ✅ S keeps Opus medium as lead
-  writer (rejected: Sonnet high). Opus had fewer first-round findings (32 vs 58
-  in 80 rounds each), fewer 7-day escapes (4/87 vs 12/84), and a lower mean
-  cost including fixes ($4.59 vs $11.88 per priced merge).
+  writer (rejected: Sonnet high). The maintainer cited fewer first-round findings,
+  fewer 7-day escapes (4/87 vs 12/84), and lower mean cost including fixes
+  ($4.59 vs $11.88 per priced merge, with overlapping intervals). The corrected
+  first-round comparison favors Opus (31/78 vs 50/77), with a 95% interval
+  for Sonnet minus Opus of −0.018 to +0.522 findings per PR.
   [Maintainer decision](https://github.com/kixel-ai/quest/pull/1287#issuecomment-7363840290)
-
-The remaining reviewer work compares the frozen shadow pairs and Pullfrog's
-findings per dollar as described above. The separate
-[M writer effort readout](/quest/m1/m-writer-effort-readout.md) owns its cohort.
 
 ## Related
 

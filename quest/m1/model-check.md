@@ -264,32 +264,36 @@ The temporary all-size Codex dispatch override began December 2 and supplies no 
 |---|---|---:|---:|---:|---:|---:|
 | XS | A · Sonnet high | 44 | 36 | 4 / 34 | 0.118 | 0.107 |
 | XS | B · Opus medium | 20 | 16 | 5 / 19 | 0.263 | 0.316 |
-| S | A · Opus medium | 91 | 77 | 32 / 80 | 0.400 | 0.471 |
-| S | B · Sonnet high | 90 | 66 | 58 / 80 | 0.725 | 1.215 |
+| S | A · Opus medium | 91 | 77 | 31 / 78 | 0.397 | 0.528 |
+| S | B · Sonnet high | 90 | 66 | 50 / 77 | 0.649 | 0.941 |
 
-Use the primary Sol medium seat's [recorded first round](https://github.com/kixel-ai/quest/pull/721), counting zero findings and excluding missing tallies, shadows,
-second seats and other efforts. As in `quest usage`, one PR per branch owns its review tally. Counting all non-shadow
-seats would reverse S's raw ordering (94 findings in 82 PRs for A, 81 in 84 for B). Restricting to Sol 6.1 medium
-still favors Opus at S (20/71 against 29/61). All three repositories had fewer findings per S first round with Opus,
-though the gap ranged from 0.04 to 0.85. Restricting instead to explicitly confirmed writer efforts leaves only
+Count zero findings and use one PR per branch, as in `quest usage`. For each primary Codex seat with a
+[first-round tally](https://github.com/kixel-ai/quest/pull/721), take the model, effort, and findings together
+from the earliest PR-body revision recording that seat at one cumulative round. Two S records came instead
+from saved review sessions covering every round of the seat, matched by session ID and first-round count.
+Four S PRs (two per arm) lacked a verified original model and effort and are excluded from this endpoint.
+Keep Sol medium, excluding shadow and second seats. The final tally can retain the first count while naming
+a later model or effort. Using its labels gave the original S readout of 32/80 against 58/80.
+Restricting to verified Sol 6.1 medium first rounds gives 18/69 against 27/59 at S. Two repositories favored
+Opus on first-round findings at S, while one favored Sonnet by 0.09 per PR. Restricting to explicitly confirmed writer efforts leaves only
 5/13 against 7/20 at S, and 2/6 against 2/4 at XS. Interpret these as results for the assigned writers.
 
 | Size | Observed B minus A | Approx. 95% interval | Detectable difference at 80% power |
 |---|---:|---:|---:|
 | XS | +0.146 | −0.130 to +0.421 | 0.394 findings/PR |
-| S | +0.325 | +0.041 to +0.609 | 0.407 findings/PR |
+| S | +0.252 | −0.018 to +0.522 | 0.386 findings/PR |
 
 Each difference uses the two arms' per-PR sample variances and first-round counts:
 `SE = sqrt(varA/nA + varB/nB)`. The two-sided normal approximation gives the interval as the observed difference
 ± 1.96 SE and the detectable difference as (1.96 + 0.842) SE, treating PRs as independent. Both detectable differences exceed the prespecified
-0.25 findings/PR. XS gives little reason to replace Sonnet high. S favors keeping Opus medium, with uncertainty
-about whether its advantage reaches 0.25. On December 3 the maintainer closed the legacy trial and kept
+0.25 findings/PR. The XS and S intervals both include zero. The S point estimate favors Opus medium and is
+close to the prespecified difference. On December 3 the maintainer closed the legacy trial and kept
 Sonnet high as the XS lead writer and Opus medium as the S lead writer. [Decision](https://github.com/kixel-ai/quest/pull/1287#issuecomment-7363840290)
 
 As a cutoff check, 20 later PRs still carried otherwise eligible null-cohort labels. Counting by label alone gives
 45/21 enrolled at XS and 108/91 at S (A/B).
-Including them leaves the XS endpoint unchanged. S becomes 42/92 against 58/81, a difference of +0.260
-(95% interval −0.019 to +0.538, detectable difference 0.399). The labels alone cannot establish when those draws occurred.
+Including them leaves the XS endpoint unchanged. S becomes 41/90 against 50/78, a difference of +0.185
+(95% interval −0.078 to +0.449, detectable difference 0.376). The labels alone cannot establish when those draws occurred.
 
 | Size / arm | Merged / enrolled | Rounds / reviewed | Hand-backs / enrolled | Later culprits / merged | 7-day escapes / judged |
 |---|---:|---:|---:|---:|---:|
