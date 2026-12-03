@@ -69,90 +69,117 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		seen.add(key);
 		return true;
 	});
-	const breaks = [];
 	for (const line of lines) {
 		const incident = line.incident ?? "";
-		// The breakages table replaces by key, so merge with what a host already posted, as backfill.ts's Breakages
-		// does: a host's culprit record of the same culprit stays, and an incident keeps when it was first found.
-		const params = {
-			param_repo: line.repository,
-			param_incident: incident,
-			param_fix_repo: repository,
-			param_fix: String(row.number),
-			param_culprit: String(line.culprit),
-		};
-		const [was] = await rows<Breakage>(
-			db,
-			`SELECT culprit, culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers, found, reviewer,
+		const key = JSON.stringify(
+			incident === "" ? [line.repository, "", repository, row.number, line.culprit] : [line.repository, incident],
+		);
+		await serialized(key, async () => {
+			const next = await merged(db, row, repository, line, incident);
+			await insert(db, "breakages", [next]);
+		});
+	}
+}
+
+/** One delivery's write per breakage key at a time, so concurrent fixes of one incident each read the other's row. */
+const pending = new Map<string, Promise<void>>();
+
+async function serialized(key: string, apply: () => Promise<void>) {
+	const done = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(apply);
+	pending.set(key, done);
+	try {
+		await done;
+	} finally {
+		if (pending.get(key) === done) pending.delete(key);
+	}
+}
+
+/** A merged fix's `## Caused by` line folded into what the breakages table already holds for its key. */
+async function merged(
+	db: Connection,
+	row: ReturnType<typeof pullRow>,
+	repository: string,
+	line: ReturnType<typeof causedBy>[number],
+	incident: string,
+) {
+	// The breakages table replaces by key, so merge with what a host already posted, as backfill.ts's Breakages
+	// does: a host's culprit record of the same culprit stays, and an incident keeps when it was first found.
+	const params = {
+		param_repo: line.repository,
+		param_incident: incident,
+		param_fix_repo: repository,
+		param_fix: String(row.number),
+		param_culprit: String(line.culprit),
+	};
+	const [was] = await rows<Breakage>(
+		db,
+		`SELECT culprit, culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers, found, reviewer,
 				severity, fix_repository, fix, replaces_repository, replaces, at, toUnixTimestamp64Milli(at) AS at_ms
 			FROM breakages FINAL
 			WHERE repository = {repo:String} AND incident = {incident:String} AND (incident != '' OR
 				(fix_repository = {fix_repo:String} AND fix = {fix:UInt32} AND culprit = {culprit:UInt32}))`,
-			params,
-		);
-		const [culprit] = await rows<{ merged_at: string | null; size: string | null }>(
+		params,
+	);
+	const [culprit] = await rows<{ merged_at: string | null; size: string | null }>(
+		db,
+		"SELECT merged_at, size FROM pulls FINAL WHERE repository = {repo:String} AND number = {culprit:UInt32}",
+		params,
+	);
+	const named = incident !== "";
+	// A named incident's row belongs to its latest-merged fix, whatever order the merges arrive in: the newer fix
+	// keeps its culprit and its own replacement pair (a fix naming none clears it), and an older one only fills in
+	// how the incident was first found.
+	const other = was !== undefined && (was.fix_repository !== repository || was.fix !== row.number);
+	if (other && was.fix !== 0) {
+		const [prior] = await rows<{ merged_ms: string | number | null }>(
 			db,
-			"SELECT merged_at, size FROM pulls FINAL WHERE repository = {repo:String} AND number = {culprit:UInt32}",
-			params,
-		);
-		const named = incident !== "";
-		// A named incident's row belongs to its latest-merged fix, whatever order the merges arrive in: the newer fix
-		// keeps its culprit and its own replacement pair (a fix naming none clears it), and an older one only fills in
-		// how the incident was first found.
-		const other = was !== undefined && (was.fix_repository !== repository || was.fix !== row.number);
-		if (other && was.fix !== 0) {
-			const [prior] = await rows<{ merged_ms: string | number | null }>(
-				db,
-				`SELECT toUnixTimestamp64Milli(merged_at) AS merged_ms FROM pulls FINAL
+			`SELECT toUnixTimestamp64Milli(merged_at) AS merged_ms FROM pulls FINAL
 				WHERE repository = {repo:String} AND number = {number:UInt32}`,
-				{ param_repo: was.fix_repository, param_number: String(was.fix) },
-			);
-			const before = prior?.merged_ms == null ? null : Number(prior.merged_ms);
-			if (before !== null && before > Date.parse(string(row.merged_at))) {
-				breaks.push({
-					...withoutMs(was),
-					repository: line.repository,
-					incident,
-					found: was.found ?? line.found,
-					severity: was.severity ?? line.severity,
-					reviewer: (was.found === null ? line.reviewer : was.reviewer) ?? null,
-					at: Number(was.at_ms) <= Date.parse(string(row.opened_at)) ? was.at : row.opened_at,
-				});
-				continue;
-			}
+			{ param_repo: was.fix_repository, param_number: String(was.fix) },
+		);
+		const before = prior?.merged_ms == null ? null : Number(prior.merged_ms);
+		if (before !== null && before > Date.parse(string(row.merged_at))) {
+			return {
+				...withoutMs(was),
+				repository: line.repository,
+				incident,
+				found: was.found ?? line.found,
+				severity: was.severity ?? line.severity,
+				reviewer: (was.found === null ? line.reviewer : was.reviewer) ?? null,
+				at: Number(was.at_ms) <= Date.parse(string(row.opened_at)) ? was.at : row.opened_at,
+			};
 		}
-		const same = was !== undefined && was.culprit === line.culprit;
-		const replaces =
-			line.replaces ??
-			(named && !other && was?.replaces != null
-				? {
-						repository: was.replaces_repository,
-						number: was.replaces,
-					}
-				: null);
-		breaks.push({
-			repository: line.repository,
-			culprit: line.culprit,
-			culprit_merged: (same ? was.culprit_merged : null) ?? culprit?.merged_at ?? null,
-			culprit_tier: same ? was.culprit_tier : null,
-			culprit_size: (same ? was.culprit_size : null) ?? culprit?.size ?? null,
-			culprit_writers: same ? was.culprit_writers : [],
-			culprit_reviewers: same ? was.culprit_reviewers : [],
-			fix_repository: repository,
-			fix: row.number,
-			incident,
-			found: line.found ?? (named ? was?.found : null) ?? null,
-			severity: line.severity ?? (named ? was?.severity : null) ?? null,
-			reviewer: line.reviewer ?? (named && line.found === null ? was?.reviewer : null) ?? null,
-			replaces_repository: replaces?.repository ?? null,
-			replaces: replaces?.number ?? null,
-			at:
-				named && was !== undefined && Number(was.at_ms) < Date.parse(string(row.opened_at))
-					? was.at
-					: row.opened_at,
-		});
 	}
-	if (breaks.length) await insert(db, "breakages", breaks);
+	const same = was !== undefined && was.culprit === line.culprit;
+	const replaces =
+		line.replaces ??
+		(named && !other && was?.replaces != null
+			? {
+					repository: was.replaces_repository,
+					number: was.replaces,
+				}
+			: null);
+	return {
+		repository: line.repository,
+		culprit: line.culprit,
+		culprit_merged: (same ? was.culprit_merged : null) ?? culprit?.merged_at ?? null,
+		culprit_tier: same ? was.culprit_tier : null,
+		culprit_size: (same ? was.culprit_size : null) ?? culprit?.size ?? null,
+		culprit_writers: same ? was.culprit_writers : [],
+		culprit_reviewers: same ? was.culprit_reviewers : [],
+		fix_repository: repository,
+		fix: row.number,
+		incident,
+		found: line.found ?? (named ? was?.found : null) ?? null,
+		severity: line.severity ?? (named ? was?.severity : null) ?? null,
+		reviewer: line.reviewer ?? (named && line.found === null ? was?.reviewer : null) ?? null,
+		replaces_repository: replaces?.repository ?? null,
+		replaces: replaces?.number ?? null,
+		at:
+			named && was !== undefined && Number(was.at_ms) < Date.parse(string(row.opened_at))
+				? was.at
+				: row.opened_at,
+	};
 }
 
 interface Breakage {

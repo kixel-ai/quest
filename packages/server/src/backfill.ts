@@ -247,6 +247,9 @@ interface PostContext {
 /** The sender of the breakages the Worker read from merged fixes' `## Caused by` lines itself. */
 const INDEX_SENDER = 0;
 
+/** When a repository's PR merged, in epoch milliseconds, if its archived reads say. */
+type Merged = (repository: string, number: number) => number | null;
+
 /** One breakage as the Worker kept it: the record and who sent it. */
 interface Kept {
 	b: BreakageRecord;
@@ -297,6 +300,23 @@ class Breakages {
 		}
 		if (!(had.sender === sender || had.sender === INDEX_SENDER || maintains)) return;
 		const was = had.b;
+		// A named incident belongs to its latest-merged fix whatever order the log took them in, as the webhook keeps it:
+		// an older fix only fills in how the incident was first found.
+		const before = b.fix === null ? null : this.#merged(b.repository, b.fix);
+		const after = was.fix === null ? null : this.#merged(b.repository, was.fix);
+		if (was.incident !== null && b.fix !== was.fix && before !== null && after !== null && before < after) {
+			this.#kept.set(key, {
+				b: {
+					...was,
+					found: was.found ?? b.found,
+					severity: was.severity ?? b.severity,
+					reviewer: (was.found === null ? b.reviewer : was.reviewer) ?? null,
+					at: Date.parse(was.at) <= Date.parse(b.at) ? was.at : b.at,
+				},
+				sender: had.sender,
+			});
+			return;
+		}
 		const keep = had.sender === INDEX_SENDER && sender !== INDEX_SENDER;
 		const named = was.incident !== null;
 		const pick = <T>(next: T | null | undefined, old: T | null | undefined) =>
@@ -322,6 +342,7 @@ class Breakages {
 	}
 
 	#queued: (() => [BreakageRecord, number, boolean])[] = [];
+	#merged: Merged = () => null;
 
 	/**
 	 * Merge a breakage once the whole posts log is read, in the order queued: a seeded one names its repository by ID
@@ -331,8 +352,9 @@ class Breakages {
 		this.#queued.push(next);
 	}
 
-	/** Merge everything queued. */
-	settle() {
+	/** Merge everything queued, ordering an incident's fixes by when each merged where `merged` knows both. */
+	settle(merged: Merged) {
+		this.#merged = merged;
 		for (const next of this.#queued.splice(0)) this.add(...next());
 	}
 
@@ -1018,12 +1040,18 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		await post(key, entry, version);
 	}
 	if (posted === 0) throw new Error("the posts log is empty");
+	// Each repository's merged PRs, by its GitHub ID, so breakages can order an incident's fixes.
+	const merges = new Map<number, Map<number, number>>();
 	// Each repository's keys are contiguous, as they share its prefix.
 	let current = null as { id: number; state: Replayed; clock: (at: number) => number } | null;
 	const finish = async () => {
 		if (current === null) return;
 		const { id, state } = current;
 		settleSeeds(state, id, report.skipped);
+		const times = new Map<number, number>();
+		for (const [number, { row }] of state.pulls)
+			if (typeof row.merged_at === "string") times.set(number, Date.parse(row.merged_at));
+		merges.set(id, times);
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
 			await writeRepository(sink, report, state, named(names, id));
 	};
@@ -1055,7 +1083,8 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 	// merged set replaces every breakage an earlier pass imported: stamped with this pass's time, it outranks them while
 	// every live row still outranks it, and once it is written the earlier passes' rows go, such as copies an incident
 	// since superseded and rows under a name the repository left.
-	breakages.settle();
+	const byName = new Map([...merges].map(([id, times]) => [named(names, id), times]));
+	breakages.settle((repository, number) => byName.get(repository)?.get(number) ?? null);
 	// Above every earlier pass's, even when the clock has stepped back since.
 	const newest = await sink.newest("breakages");
 	const version = Math.max(now, newest === null ? 0 : newest + HISTORY + 1);

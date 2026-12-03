@@ -926,6 +926,18 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 	post(31, "inc-a");
 	post(40, "inc-b", 5);
 	post(41, "inc-b", 6);
+	// The Worker logged a newer-merged fix before an older one: the newer one keeps the incident and its replacement.
+	post(51, "inc-c", 7);
+	post(50, "inc-c");
+	const closed = (number: number, merged: number) =>
+		objects.set(`log/repository/${QUEST}/${String(1795900000000 + number).padStart(16, "0")}.json`, {
+			kind: "closed-pull",
+			at: T0 + number,
+			context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+			body: { pull: pull(number, true, { merged_at: iso(merged) }), reviews: [], events: [], files: [] },
+		});
+	closed(50, T0 + 1000);
+	closed(51, T0 + 2000);
 	const sink = clickhouseSink(db);
 	await imported(memory(objects), sink);
 	await sink.flush();
@@ -934,6 +946,7 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 	).toEqual([
 		{ incident: "inc-a", fix: 31, replaces_repository: null, replaces: null },
 		{ incident: "inc-b", fix: 41, replaces_repository: "kixel-ai/quest", replaces: 6 },
+		{ incident: "inc-c", fix: 51, replaces_repository: "kixel-ai/quest", replaces: 7 },
 	]);
 });
 
