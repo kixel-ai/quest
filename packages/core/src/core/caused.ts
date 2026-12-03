@@ -28,8 +28,10 @@ export interface Caused {
 
 /** The culprit a line starts with, as the guide's link or a bare reference, with the ` - ` that opens what it got wrong. */
 const CULPRIT = /^\[?([\w.-]+\/[\w.-]+)#(\d+)\]?(?:\([^)]*\))?(\s+[-\u2013\u2014:]\s)?/;
-/** The parenthesized group that ends a line, where a Markdown link's parentheses may stand, its fields split by `;`. */
+/** The parenthesized group that ends a line, where a Markdown link's parentheses may stand. */
 const GROUP = /\(((?:[^()]|\([^()]*\))*)\)\s*\.?\s*$/;
+/** Semicolons can appear in incident IDs. A named field ends the ID. */
+const FIELD_SEPARATOR = /;(?=\s*(?:incident|severity|replaces)\s)/i;
 /** A group's first field naming its finder, `found by [a|an|the] <finder> …`, and what follows the finder. */
 const FOUND = /^\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^()]*)$/i;
 /** A field naming its incident, which runs to the field's end, spaces included, as `quest records incident` takes it. */
@@ -76,7 +78,10 @@ function items(body: string): { line: number; text: string }[] {
 export function causedBy(body: string): Caused[] {
 	return items(body).flatMap(({ line, text }) => {
 		const culprit = CULPRIT.exec(text);
-		const fields = GROUP.exec(text)?.[1]?.split(";") ?? [];
+		const fields =
+			GROUP.exec(text)?.[1]
+				?.split(FIELD_SEPARATOR)
+				.flatMap((part) => (INCIDENT.test(part) ? [part] : part.split(";"))) ?? [];
 		const said = FOUND.exec(fields[0] ?? "");
 		// A reference opening the line with neither the dash nor a finder after it is context, not the culprit.
 		if (culprit === null || (culprit[3] === undefined && said === null)) return [];

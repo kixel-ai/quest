@@ -662,27 +662,29 @@ export const causes = (body: string, repository: Repository): number[] => [
 	...new Set(culprits(body, repository).map((cause) => cause.number)),
 ];
 
-/** PR `number` of `repository`, or null for the allowed HTTP statuses. */
-export async function readPull(
-	client: GitHub,
-	repository: Repository,
-	number: number,
-	allow = [404],
-): Promise<Pull | null> {
-	const response = await client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow });
+function pullResponse(client: GitHub, repository: Repository, number: number, allow: number[]): Promise<Response> {
+	return client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow });
+}
+
+/** PR `number` of `repository`, or null when GitHub returns 404. */
+export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
+	const response = await pullResponse(client, repository, number, [404]);
 	return response.ok ? pull(object(await response.json())) : null;
 }
 
+type ReadCulprit = (number: number) => Promise<Pull | "missing" | "inaccessible">;
+
 /** Read a named culprit outside the report window once, including a missing PR. */
 function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
-	const known = new Map(pulls.map((pull) => [pull.number, Promise.resolve<Pull | null>(pull)]));
+	const known = new Map<number, ReturnType<ReadCulprit>>(pulls.map((pull) => [pull.number, Promise.resolve(pull)]));
 	const unreadCauses = new Set<number>();
-	const readCulprit = (number: number): Promise<Pull | null> => {
+	const readCulprit: ReadCulprit = (number) => {
 		let found = known.get(number);
 		if (found === undefined) {
-			found = readPull(client, repository, number, [403, 404, 451]).then((pull) => {
-				if (pull === null) unreadCauses.add(number);
-				return pull;
+			found = pullResponse(client, repository, number, [403, 404, 451]).then(async (response) => {
+				if (response.ok) return pull(object(await response.json()));
+				unreadCauses.add(number);
+				return response.status === 404 ? "missing" : "inaccessible";
 			});
 			known.set(number, found);
 		}
@@ -698,7 +700,7 @@ function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
 async function fixBreakages(
 	attribution: Pull[],
 	repository: Repository,
-	readCulprit: ReturnType<typeof culpritReader>["readCulprit"],
+	readCulprit: ReadCulprit,
 	only: ReadonlySet<number> | null,
 ): Promise<Breakage[]> {
 	const breakages: Breakage[] = [];
@@ -710,7 +712,7 @@ async function fixBreakages(
 			// A narrowed report reads no culprit of a breakage it leaves out.
 			if (only && !only.has(fix.number) && !only.has(cause.number)) continue;
 			const culprit = await readCulprit(cause.number);
-			if (!culprit) continue;
+			if (typeof culprit === "string") continue;
 			const breakage: Breakage = {
 				repository: key(repository),
 				culprit: culpritOf(culprit),
@@ -1562,13 +1564,13 @@ async function armRows(
 	pulls: PullRow[],
 	all: Map<number, PullRow>,
 	fixCauses: Map<number, number[]>,
-	readCulprit: ReturnType<typeof culpritReader>["readCulprit"],
+	readCulprit: ReadCulprit,
 	mergedAt: Map<number, number>,
 	unreadFixes: number[],
 ): Promise<ArmRow[]> {
 	const rows = new Map<string, ArmRow>();
 	const seen = new Map<ArmRow, Set<string>>();
-	const fixShares = new Map<number, number>();
+	const fixShares = new Map<number, number | null>();
 	const latest = tallied(pulls, (each) => each.implementers.length > 0);
 	for (const each of pulls) {
 		const first = each.implementers[0];
@@ -1624,10 +1626,15 @@ async function armRows(
 				let shares = fixShares.get(fix);
 				if (shares === undefined) {
 					shares = 0;
-					for (const cause of fixCauses.get(fix)!) if (await readCulprit(cause)) shares++;
+					for (const cause of fixCauses.get(fix)!) {
+						const culprit = await readCulprit(cause);
+						if (culprit === "inaccessible") shares = null;
+						else if (shares !== null && culprit !== "missing") shares++;
+					}
 					fixShares.set(fix, shares);
 				}
-				addPullCost(row.mergedSpend, all.get(fix)!, shares);
+				if (shares === null) row.mergedSpend.complete = false;
+				else addPullCost(row.mergedSpend, all.get(fix)!, shares);
 			}
 		}
 	}

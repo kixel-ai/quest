@@ -293,6 +293,18 @@ describe("causes", () => {
 			{ number: 7, found: null, reviewer: null, incident: null },
 		]);
 	});
+
+	test("keeps incident IDs distinct when an alert URL uses semicolons", () => {
+		const first = "https://alerts.example/42?region=us;attempt=1";
+		const second = "https://alerts.example/42?region=us;attempt=2";
+		const claims = body(
+			[
+				"- moq-dev/moq#7 - first (found by canary; incident " + first + "; severity low)",
+				"- moq-dev/moq#7 - second (found by canary; incident " + second + ")",
+			].join("\n"),
+		);
+		expect(culprits(claims, repository).map(({ incident }) => incident)).toEqual([first, second]);
+	});
 });
 
 describe("escapes", () => {
@@ -2190,8 +2202,15 @@ exec sh -c "$*"
 				// A later merged fix with no session coverage leaves #41's cost a lower bound.
 				pr(46, "fix/unpriced", cause(41), at(15), { merged_at: at(16), closed_at: at(16) }),
 				pr(47, "fix/untrusted", cause(43), at(12), open("reader")),
+				pr(49, "quest/m0/arm-49", cause(40, 98), at(14), { merged_at: at(16), closed_at: at(16) }),
 			],
-			sessions: [spent(40, "high", 8), spent(41, "medium", 5), spent(42, "medium", 3), spent(44, "high", 6, 13)],
+			sessions: [
+				spent(40, "high", 8),
+				spent(41, "medium", 5),
+				spent(42, "medium", 3),
+				spent(44, "high", 6, 13),
+				spent(49, "high", 4, 14),
+			],
 			edits: {
 				44: [
 					...Array.from({ length: 100 }, () => ({ editedAt: at(17), diff: cause(43) })),
@@ -2211,7 +2230,7 @@ exec sh -c "$*"
 				escaped: 1,
 				judged: 1,
 				firstRounds: { pulls: 1 },
-				mergedSpend: { pulls: 1, cost: 11, complete: true },
+				mergedSpend: { pulls: 1, cost: 11, complete: false },
 			},
 			{
 				arm: "B",
@@ -2230,6 +2249,7 @@ exec sh -c "$*"
 		const narrowed = await usage(root, { ...options, pr: 40 }, atReadout);
 		expect(narrowed.pulls.map((pull) => pull.number)).toEqual([40]);
 		expect(narrowed.arms).toEqual([report.arms[0]!]);
+		expect(narrowed.unreadCauses).toContain(98);
 		expect(requests.filter((path) => path.includes("/collaborators/"))).toEqual([]);
 
 		// A redacted fix opened inside #40's window: #40's escape is unknown and every earlier arm cost a lower bound.
