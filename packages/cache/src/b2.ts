@@ -28,3 +28,22 @@ export async function each<T, R>(items: T[], work: (item: T) => Promise<R>): Pro
 		out.push(...(await Promise.all(items.slice(i, i + PARALLEL).map(work))));
 	return out;
 }
+
+/** B2's `Code: Message` from an S3 error body, which a bare status hides, else nothing. */
+export function errorCode(body: string): string | undefined {
+	const code = /<Code>([^<]*)<\/Code>/.exec(body)?.[1];
+	if (code === undefined) return undefined;
+	const message = /<Message>([^<]*)<\/Message>/.exec(body)?.[1];
+	return (message ? `${code}: ${message}` : code).slice(0, 200);
+}
+
+/** `response`'s status, with B2's error code or a success's `Content-Range`, once its body is consumed. */
+export async function answer(response: Response): Promise<string> {
+	if (response.ok) {
+		await discard(response);
+		const range = response.headers.get("Content-Range");
+		return range === null ? String(response.status) : `${response.status} (${range})`;
+	}
+	const code = errorCode(await response.text().catch(() => ""));
+	return code === undefined ? String(response.status) : `${response.status} (${code})`;
+}
