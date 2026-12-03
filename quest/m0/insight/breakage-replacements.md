@@ -1,0 +1,17 @@
+# [S] A replaced PR stays with the fix that named it
+
+## Goal
+
+When another fix takes over a reported incident, the quality list shows only the replacement link belonging to the current fix, even when both fixes have the same PR number in different repositories.
+
+## Plan
+
+The [webhook writer](https://github.com/kixel-ai/quest/pull/1259) reads a named incident's prior `replaces_repository` and `replaces` and fills missing fields from them. It never reads the prior fix's repository or number. The [parked review](https://github.com/kixel-ai/quest/pull/1140) identified the distinction between an incident's first report and a particular fix's replacement link.
+
+In `packages/server/src/webhook.ts`, compare the whole fix identity and treat both replacement fields as a pair. A different fix supplies its own pair or clears both fields. Preserve the incident's earliest observation and its reported finder when the new line leaves the finder out. Apply merge chronology so a redelivered older fix cannot restore its replacement. The key remains scoped to the culprit repository. Check the equivalent fix change in the historical breakage fold in `backfill.ts`.
+
+Drive two signed merges naming the same incident through the handler with a real ClickHouse database. Give the fixes the same number in different repositories, let the first name a replaced fix in a third repository and give the second none. Verify the current fix, both null replacement fields, and the original observation time in `v_escaped_bugs`. Replay each delivery in reverse order. Repeat with an explicit replacement on the second fix and a same-repository historical import.
+
+## Related
+
+- [Cross-repository culprits](/quest/m0/insight/cross-repo-culprits.md) - repository admission and rename-safe links.

@@ -1,25 +1,32 @@
-# [M] Fix lines record culprits in other repositories
+# [M] Keep cross-repository breakages attributed through repository renames
 
 ## Goal
 
-When a merged fix's `## Caused by` line names a culprit, or a replaced fix, in another allowlisted repository, `packages/server` records that breakage in ClickHouse under both the culprit's repository and the fix's repository, so `v_escaped_bugs`, `v_pr_cost`, `/routing`, and `/quality` attribute cross-repository fixes accurately and consistently, and a maintainer can correct or remove bad rows.
+A merged fix can name a culprit and a replaced fix in other allowlisted repositories, including across GitHub App installations. After a rename or transfer, the quality list still links the right PRs and routing still charges the fix to the same culprits.
 
 ## Plan
 
-✅ Decided 2026-11-30 by the maintainer on [kixel-ai/quest#1082](https://github.com/kixel-ai/quest/pull/1082#issuecomment-7292044157): that PR records only culprits in the fix's own repository, and this quest plans the cross-repository case (rejected: restricting them to the fix's installation; fixing everything in that PR). Amended 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): build this directly in `packages/server` + ClickHouse (`breakages`, `v_escaped_bugs`, `v_pr_cost`, `/quality`), dropping the retired Cloudflare Worker D1/DO overview totals, per-viewer visibility filtering (all views are internal behind Cloudflare Access), and alert-incident closure rules.
+✅ On 2026-12-02 the maintainer chose to re-plan now and close the parked Worker draft after this plan lands (rejected: keep it parked, or close it and re-plan later). The earlier decision to include culprits across installations still applies. [Parked draft and review findings](https://github.com/kixel-ai/quest/pull/1140) · [Original scope](https://github.com/kixel-ai/quest/pull/1082#issuecomment-7292044157)
 
-Design points to carry forward into ClickHouse:
+The [schema](https://github.com/kixel-ai/quest/pull/1165) and [webhook](https://github.com/kixel-ai/quest/pull/1259) have landed. `packages/server/src/webhook.ts` calls `packages/core/src/core/caused.ts`'s `causedBy` on the merged body. It writes one logical row with `repository` for the culprit, `fix_repository` for the fix and `replaces_repository` for the earlier fix. Migration 0002 keys an incident by its culprit repository and incident ID. Without an incident it keys by both qualified PRs. Today the writer accepts the repository text in a line even if the App has never seen that repository, and the joins use names that can change.
 
-- **Explicit repository columns.** Store `culprit_repo`, `fix_repo`, and `replaces_repo` (plus GitHub repository IDs where available from webhook payloads, so a rename does not break attribution) in ClickHouse `breakages`, and keep `v_escaped_bugs`, `v_pr_cost`, and `/quality` totals derived from the same view so counts always match lists.
-- **Replacement references stay with their fix.** When a fix replaces an earlier fix in another repository, keep `replaces_repo` scoped strictly to that fix row so an unrelated fix never inherits an earlier `replaces` reference.
-- **Correctable/removable rows.** Support an idempotent admin correction or tombstone row in ClickHouse (via `ReplacingMergeTree` / deletion marker) so a maintainer can remove or correct a misattributed cross-repository breakage.
+- Resolve the three references from signed repository identity evidence. The delivery supplies the fix repository's ID. Foreign references contain names and PR numbers only. Retain observed IDs and names with enough history to resolve the name at the merge. Keep a claim awaiting evidence distinguishable from an accepted breakage so a first delivery before seed can be resolved later. A reused name alone must never move blame to its new owner. Apply the selected admission rule to the fix and culprit, and omit an ineligible replacement link while keeping an otherwise eligible breakage. Preserve attribution of existing rows when their identity can be established. Keep ambiguous historical names identifiable for correction.
+- Use the merged body as evidence of what the fix reported. A signed merge from an admitted repository is the trust boundary for this internal metric. The [visibility pivot](https://github.com/kixel-ai/quest/pull/1162) retired the viewer-specific privacy rules, the cached `/factory` report's access snapshot, and GitHub membership checks for closers with or without a Quest sign-in. PR delivery stays payload-only. Equal incident text in two repositories leaves each repository's report intact. There is no cross-repository alert move or closure by bare ID.
+- Retain the shipped view semantics. `v_escaped_bugs` shows the qualified fix and its whole spend per listed breakage. `v_pr_cost` divides that spend equally across distinct qualified culprits, even if one has several incident rows. `v_model_cells` counts a qualifying culprit PR once in its seven-day rate. These feed `/quality` and `/routing`. Use a new numbered migration for changes to applied tables or views.
 
-Tests: a cross-repository `## Caused by` line is recorded once in ClickHouse `breakages` and reflected consistently in `v_escaped_bugs`, `v_pr_cost`, and `/quality` counts and lists; a cross-repo `replaces` stays scoped to its fix; a maintainer tombstone removes or corrects a row.
+Exercise a signed merge and its redelivery against ClickHouse. Use a fix costing 12 units naming same-numbered culprits in two repositories, one with two incidents. Expect three list rows, two charges of 6, and one eligible escape per culprit. Rename a repository, reuse its former name for a different ID, and verify the historical links and costs. Deliver a reference before its repository evidence, then introduce that evidence and check admission exactly once. Also cover an excluded repository and a valid line whose replacement alone is excluded.
 
-## Required
+## Waiting
 
-- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - ingests payload-only PR webhooks and `## Caused by` breakages into ClickHouse
+- Maintainer: Which repositories may a merged fix name for internal attribution? The signed delivery proves the fix repository's identity, but a foreign PR link supplies only a name.
+  - Use the App's selected repositories under the internal owners (Recommended) - seed the installed set and track signed App repository additions, removals and renames locally, so a PR body cannot admit a repository and merge handling needs no GitHub lookup.
+  - Configure an explicit set of GitHub repository IDs - gives the operator finer control, but App selection changes require a separate configuration update.
 
 ## Related
 
-- [Finder](/quest/m0/insight/finder.md) - same-repository breakages and queue validation
+- [Replacement links](/quest/m0/insight/breakage-replacements.md) - a replacement belongs to its particular fix.
+- [Breakage corrections](/quest/m0/insight/breakage-corrections.md) - removal and correction also apply to same-repository rows.
+- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - the writer is on main. Deployment and delivery cutover are tracked here.
+- [Finder](/quest/m0/insight/finder.md) - owns queue validation using the core parser.
+- [CLI breakage parser](/quest/m1/cli-breakage-parser.md) - owns CLI parsing and unread culprit reporting.
+- [Unindexed culprits](/quest/m0/insight/unindexed-culprits.md) - owns missing PR metadata after a repository is admitted.
