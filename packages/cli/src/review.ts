@@ -1,4 +1,4 @@
-// `quest review`: a model no weaker than the latest writer reviews the committed branch, read-only,
+// `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
 // picked by the PR's size from the lists in `models.ts`, in its own session.
 //
 // A branch's first round runs the reviewer CLI's own review, given the scope, the
@@ -401,24 +401,23 @@ export interface Choice {
 	harness?: HarnessName;
 	model?: string;
 	effort?: string;
-	/** The models never to pick, with every model weaker than them; without any, those weaker than the latest writer's. */
+	/** The models never to pick, with every model weaker than them; without any, those weaker than the PR's writers'. */
 	exclude?: string[];
 }
 
 /**
- * Whether an entry's model is one to avoid: one of `exclude` or weaker than it, or else one weaker than the latest
- * writer, the model of the last Implementer line in the PR's `## Models` record (`latest`). The writer's own model
- * may review, in a session of its own. With no writer known, nothing is avoided.
+ * Whether an entry's model is one to avoid: one of `exclude` or weaker than it, or else one weaker than any of the
+ * PR's known `writers` ({@link knownWriters}). A writer's own model may review, in a session of its own. With no
+ * writer known, nothing is avoided.
  */
-export function authored(choice: Choice, latest?: string): (entry: Asked) => boolean {
+export function authored(choice: Choice, writers: readonly string[] = []): (entry: Asked) => boolean {
 	// Another spelling of a model, such as `openai/gpt-6.2-sol` from a flag, a record, or a saved session, is that
 	// model; the CLI still gets the spelling given, which a gateway may need.
 	const as = (entry: Asked): Asked => ({ ...entry, model: canonicalModel(entry.model) });
 	const exclude = (choice.exclude ?? []).map((model) => unfit(canonicalModel(model)));
 	if (exclude.length > 0) return (entry) => exclude.some((each) => each(as(entry)));
-	if (latest === undefined || latest === "unknown") return () => false;
-	const writer = canonicalModel(latest);
-	return (entry) => weaker(as(entry).model, writer);
+	const known = writers.filter((model) => model !== "unknown").map(canonicalModel);
+	return (entry) => known.some((writer) => weaker(as(entry).model, writer));
 }
 
 /**
@@ -450,7 +449,7 @@ export function pickReviewer(
 	const picked = { harness, model, effort };
 	if (avoided(picked))
 		throw new ReviewInputError(
-			`${model} is avoided, as excluded or weaker than the latest writer; pass --model to name another ${harness} model`,
+			`${model} is avoided, as excluded or weaker than a writer; pass --model to name another ${harness} model`,
 		);
 	return { picked, at: entry === undefined ? -1 : list.indexOf(entry) };
 }
@@ -483,7 +482,7 @@ function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolea
 	const left = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry)).length;
 	if (left >= lineup.ladder.seats) return lineup;
 	throw new ReviewInputError(
-		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
+		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than a writer; pass --harness to run one reviewer alone`,
 	);
 }
 
@@ -611,11 +610,11 @@ type BaseOptions = { base?: string; fetched?: false } | { base: string; fetched:
 export type ReviewOptions = BaseOptions & {
 	/** The checkout to review. */
 	root: string;
-	/** The reviewer; defaults to the first of its list whose model is not weaker than the latest writer's. */
+	/** The reviewer; defaults to the first of its list whose model is not weaker than the PR's writers'. */
 	harness?: HarnessName;
 	model?: string;
 	effort?: string;
-	/** The models never to pick, with every model weaker than them; without any, those weaker than the latest writer's. */
+	/** The models never to pick, with every model weaker than them; without any, those weaker than the PR's writers'. */
 	exclude?: string[];
 	/** The PR's size, instead of its quest's or the default. */
 	size?: Size;
@@ -653,6 +652,11 @@ export interface ReviewDependencies {
 	 * it, as in the runner, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
+	/**
+	 * The models of the PR's writers to review no weaker than, given its open PR, or undefined for a branch with none;
+	 * without it, no writer is known.
+	 */
+	writers?: (pull: PostedOn | undefined) => Promise<string[]>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
@@ -3706,16 +3710,6 @@ export function recordedSize(record: ModelsRecord, given: Size | undefined): Siz
 	return size as Size;
 }
 
-/** The latest writer the PR's record names, checked only when no `--exclude-model` replaces it. */
-function recordedLatest(record: ModelsRecord, options: ReviewOptions): string | undefined {
-	if (record == null || (options.exclude ?? []).length > 0) return undefined;
-	for (const { item, fields } of record.implementers) {
-		if (fields === null)
-			throw new ReviewInputError(`the PR's ## Models record names no model it can read in: ${item}`);
-	}
-	return record.implementers.at(-1)?.fields?.model;
-}
-
 /** What the classifier reads, where it saves its schema, how its CLI runs, and the branch's last classification. */
 interface Classifying {
 	root: string;
@@ -4038,9 +4032,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round. An acceptance runs none, but a saved run's resend compares it.
 	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
-	// The PR's own record names its size and implementers, so the author passes neither as a flag.
-	const needed = options.size === undefined || (options.exclude ?? []).length === 0;
-	const record = needed ? await deps.models?.(root, baseRef, branch) : undefined;
+	// The PR's own record names its size, so the author passes no flag for it.
+	const record = options.size === undefined ? await deps.models?.(root, baseRef, branch) : undefined;
 	const resolved = reviewSize(
 		root,
 		baseSha,
@@ -4048,7 +4041,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		options.size,
 		recordedSize(record, options.size),
 	);
-	const avoided = authored(options, recordedLatest(record, options));
+	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
+	const writers =
+		(options.exclude ?? []).length > 0 || options.accept !== undefined ? [] : ((await deps.writers?.(pull)) ?? []);
+	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
 	// Drawn from the PR, so every round and host of it seats the same reviewers; a branch with no PR yet draws none.

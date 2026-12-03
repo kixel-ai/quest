@@ -150,19 +150,19 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(at("XXL", none)).toBe("codex gpt-6.2-astra xhigh");
 
 	// The writer's own model may review: Opus's and Sol's work keep each level's first entry.
-	const byOpus = authored({}, "claude-opus-5-5");
+	const byOpus = authored({}, ["claude-opus-5-5"]);
 	expect(at("XS", byOpus)).toBe("codex gpt-6.2-sol high");
-	expect(at("XS", authored({}, "gpt-6.2-sol"))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", authored({}, ["gpt-6.2-sol"]))).toBe("codex gpt-6.2-sol high");
 	expect(byOpus({ harness: "claude", model: "claude-opus-5-5", effort: "high" })).toBe(false);
 	// An unknown latest writer avoids nothing.
-	expect(at("M", authored({}, "unknown"))).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("M", authored({}, ["unknown"]))).toBe("codex gpt-6.2-sol xhigh");
 	expect(pickReviewer("M", { harness: "claude" }, byOpus).picked.model).toBe("claude-opus-5-5");
 	expect(at("XS", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol high");
 	expect(at("XS", authored({ exclude: ["gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
 	// A provider-qualified spelling of a listed model is that model, whether a record or --exclude-model names it.
 	expect(at("XS", authored({ exclude: ["openai/gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
 	// Sol reviews what any model wrote; only Sonnet is too weak for another's work.
-	expect(at("XS", authored({}, "anthropic/claude-fable-5-2"))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.2-sol high");
 	expect(weaker("gpt-6.2-sol", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.
@@ -178,7 +178,12 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// --exclude-model avoids every model weaker than one it names too.
 	const sonnet = { harness: "claude" as const, model: "claude-sonnet-5-5", effort: "high" };
 	expect(authored({ exclude: ["claude-opus-5-5"] })(sonnet)).toBe(true);
-	expect(authored({}, "claude-opus-5-5")(sonnet)).toBe(true);
+	expect(authored({}, ["claude-opus-5-5"])(sonnet)).toBe(true);
+	// The stronger of a same-turn writer and the one Kixel Quest records counts, keeping each writer's own model.
+	const both = authored({}, ["claude-sonnet-5-5", "claude-opus-5-5"]);
+	expect(both(sonnet)).toBe(true);
+	expect(both({ ...sonnet, model: "claude-opus-5-5" })).toBe(false);
+	expect(authored({}, ["claude-sonnet-5-5"])(sonnet)).toBe(false);
 	const all = authored({ exclude: ["gpt-6.2-sol", "claude-opus-5-5"] });
 	expect(() => pickReviewer("S", {}, all)).toThrow("is avoided; pass --harness and --model");
 	// A model name is looked up as data, never as one of an object's inherited keys.
@@ -198,7 +203,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// With Sol excluded, no Codex entry is left.
 	const sol = authored({ harness: "codex", exclude: ["gpt-6.2-sol"] });
 	expect(() => pickReviewer("S", { harness: "codex" }, sol)).toThrow(
-		"gpt-6.2-sol is avoided, as excluded or weaker than the latest writer; pass --model",
+		"gpt-6.2-sol is avoided, as excluded or weaker than a writer; pass --model",
 	);
 	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, sol).picked.model).toBe("gpt-6-astra");
 	// Nor does --model bring back an avoided model.

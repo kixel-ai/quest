@@ -22,4 +22,3 @@ Use the `m-writer-effort` cohort's 7-day escapes to choose M's default Opus effo
 ## Related
 
 - [Routing evidence](/quest/m1/routing-evidence/README.md) - the audit and agreed primary metric
-- [Implementer cutover](/quest/m0/telemetry/implementer-cutover.md) - preserve enrolled PRs across writer-record formats

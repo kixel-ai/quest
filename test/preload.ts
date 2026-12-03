@@ -14,6 +14,10 @@ process.env.QUEST_FORGE = "";
 process.env.QUEST_GATE_GROUP = "";
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
+// A configured Kixel Quest query token would send reviews' writer reads to the developer's server.
+process.env.QUEST_QUERY_TOKEN = "";
+process.env.QUEST_INGEST_URL = "";
+process.env.QUEST_CLAUDE_SESSION = "";
 
 export {};
 await import("./state");

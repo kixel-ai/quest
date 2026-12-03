@@ -170,7 +170,7 @@ export const ADVICE: Record<Level, Ladder> = {
 };
 
 /**
- * The writer A/B's running cohort, which an armed PR's first Implementer line names, or null when no A/B runs.
+ * The writer A/B's running cohort, which an armed PR's writing sessions record, or null when no A/B runs.
  */
 export const COHORT: string | null = "m-writer-effort";
 
@@ -180,6 +180,22 @@ export const COHORT: string | null = "m-writer-effort";
 export const ARMS: Partial<Record<Size, Record<Arm, Model>>> = {
 	M: { A: WRITERS.M[0]!, B: opus("medium") },
 };
+
+/**
+ * Writer A/B `arm`'s entry at `size` while `cohort` runs, at the cohort's one armed size when `size` runs no arms, or
+ * why it has none: an iterate on a PR an earlier arm wrote runs its size's first entry that can run.
+ */
+export function armEntry(size: Size, arm: Arm, cohort: string): Model | string {
+	const armed = Object.values(ARMS);
+	const arms = ARMS[size] ?? (armed.length === 1 ? armed[0] : undefined);
+	const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
+	if (COHORT === null || cohort !== COHORT) {
+		const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
+		return `cohort ${cohort} has ended, ${running}; ${earlier}`;
+	}
+	if (!arms) return `${size} runs no writer arms; ${earlier}`;
+	return arms[arm];
+}
 
 /** Whether two entries run the same harness, model, and effort. */
 export const sameEntry = (a: Model, b: Model): boolean =>

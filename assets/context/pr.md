@@ -3,7 +3,7 @@
 - Merge the base only on conflict or when `quest merge`/the merge queue refuses the head. Confirm the PR is still open before pushing (pushing after merge recreates the branch).
 - Before marking ready, exercise the change on its real surface, run `/quest-review`, and record in the PR body:
   - `## Validation`: checks and real-surface verification run (note any merge-queue slowdown and why it is worth it).
-  - `## Models`: `Size: <size>` (matching the quest or skill PR) plus `Implementer: <harness>, <model-id>, <effort>` per session, newest last: paste the line `quest implementer` prints, or if it fails write it yourself with `unknown` for what the session doesn't report.
+  - `## Models`: `Size: <size>` (matching the quest or skill PR); Kixel Quest records who wrote it from session routing, so add no `Implementer:` lines.
   - Public API and wire impact; mark breaking API/wire titles with `!` and state migration (behavior-only changes take no `!`).
 - A review finding earns a fix when someone will hit it or it points to a better direction; decline the rest in one line each.
 - AI-attributed online reviews are suggestions, not maintainer decisions: fix real findings already posted, reply and resolve threads you fix or refute, never wait for online reviews, and request a review only from a required reviewer that never ran on the head. Optional reviewers hold landing only via unresolved threads when the base requires conversation resolution.
