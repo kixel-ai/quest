@@ -2,13 +2,15 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 
-import { system32 } from "./program";
+import { encodedPowerShell } from "./program";
 
 /** The exit status the locker gives when another process holds the lock. */
 const BUSY = 75;
 
-function windowsLock(): string[] {
-	const script = `
+function windowsLock(): [string, ...string[]] {
+	return encodedPowerShell(
+		process.env,
+		`
 $ErrorActionPreference = 'Stop'
 try {
     $lock = [IO.File]::Open($env:QUEST_LOCK_PATH, 'OpenOrCreate', 'ReadWrite', 'None')
@@ -22,8 +24,8 @@ try {
 } finally {
     $lock.Dispose()
 }
-`;
-	return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+`,
+	);
 }
 
 /**
@@ -35,10 +37,9 @@ export function lockFile(path: string): Promise<(() => Promise<void>) | null> {
 	const windows = process.platform === "win32";
 	const tool = windows ? "WindowsPowerShell" : process.platform === "darwin" ? "lockf" : "flock";
 	const flags = tool === "lockf" ? ["-k", "-t", "0"] : ["--nonblock", "--conflict-exit-code", String(BUSY)];
-	const file = windows ? system32(process.env, "WindowsPowerShell\\v1.0\\powershell.exe") : tool;
-	const args = windows
+	const [file, ...args] = windows
 		? windowsLock()
-		: [...flags, path, "/bin/sh", "-c", "printf locked; while read -r _; do :; done"];
+		: [tool, ...flags, path, "/bin/sh", "-c", "printf locked; while read -r _; do :; done"];
 	// In its own process group, so an interrupt sent to ours leaves the lock held until the owner releases it after
 	// its cleanup. On Windows a hidden console child uses the pipe alone.
 	const child = spawn(file, args, {

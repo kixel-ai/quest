@@ -108,6 +108,11 @@ queue's land daemon still runs on Linux or macOS.
 
 ## Update or remove
 
+Run `quest records install` to start uploading queued agent session records. It
+starts the per-user sender now and at each logon through Windows Task Scheduler.
+Rerun it after upgrading `quest.exe`. Run `quest records uninstall` to stop the
+sender before replacing or removing the executable.
+
 For mise, update or remove the repository's Quest entry with the same tool
 manager. For an archive install, stop active Quest processes and replace
 `quest.exe` with a verified newer archive.

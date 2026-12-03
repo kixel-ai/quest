@@ -3024,15 +3024,16 @@ $ quest records install
 installed /home/me/.config/systemd/user/quest-records.service, its sender already current
 ```
 
-`quest records install` writes a systemd user service on Linux or a launchd
-agent on macOS running `quest records sender` with the current `PATH`, and
-starts it. It restarts a running sender only when the definition or the `quest`
-on `PATH` changed since that sender started, so rerunning it with nothing
-changed leaves the sender running; rerun it after upgrading `quest`. Stopping the
-service normally kills the sender and its `token-max` at once, and otherwise
-SIGKILLs them after 10 seconds. Either way it abandons only the pass, which the
-next sender repeats. `quest records uninstall` removes it. While no sender runs,
-stops still queue, and the next stop says so once per outage.
+`quest records install` registers a systemd user service on Linux, a launchd
+agent on macOS, or a per-user logon task in Windows Task Scheduler. It starts
+`quest records sender` with the current `PATH`. On Windows it finds `quest.exe` on
+`PATH` and starts it in the background without elevation.
+
+Rerunning the install leaves the sender running when the definition and
+executable are unchanged. Rerun it after upgrading `quest`. `quest records uninstall`
+removes the registration and stops the sender and its `token-max`. A stop
+abandons only the current pass, which the next sender repeats. While no sender
+runs, stops still queue, and the next stop says so once per outage.
 
 A session whose routing was saved by `quest records route`,
 `quest agent start --size`, or `quest review` is sent with its `routing`.

@@ -10,6 +10,8 @@ import { expect, test } from "bun:test";
 const posix = test.skipIf(process.platform === "win32");
 
 import { installSender, recordSender, serviceDefinition, uninstallSender } from "../packages/cli/src/service";
+import { encodedPowerShell, pathExecutable } from "../packages/cli/src/program";
+import { RECONCILE_TASK, windowsTask } from "../packages/cli/src/service-windows";
 import { created, tempDir } from "./fixture";
 
 /** A user whose PATH holds an executable `quest` in a directory named `bin`, with a `%` and `$` to escape. */
@@ -203,7 +205,73 @@ posix("on macOS, a rerun leaves the current sender's job loaded and replaces it 
 
 test("installing fails loud without quest on PATH or a supported service manager", () => {
 	expect(() => serviceDefinition("linux", { ...user(), PATH: "/nonexistent" })).toThrow("quest is not on PATH");
-	expect(() => installSender(deps("win32", user()).deps)).toThrow("which win32 lacks");
+	expect(() => installSender(deps("freebsd", user()).deps)).toThrow("which freebsd lacks");
+});
+
+test("the Windows task logs on under its user's token and passes paths and arguments literally", () => {
+	const env = { SystemRoot: "C:\\A & B" };
+	const quest = "C:\\Program Files\\O'Brien & Co\\quest.exe";
+	const log = "C:\\state %TEMP%\\sender.log";
+	const definition = windowsTask(env, { quest, log, vars: { PATH: '%LOCALAPPDATA%;C:\\quoted "path"' } });
+	expect(definition).toContain("<LogonTrigger><UserId>unused</UserId></LogonTrigger>");
+	expect(definition).toContain("<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>");
+	expect(definition).toContain("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>");
+	expect(definition).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>");
+	expect(definition).toContain("<RestartOnFailure><Interval>PT1M</Interval>");
+	expect(definition).toContain("<Command>C:\\A &amp; B\\System32\\WindowsPowerShell\\v1.0\\powershell.exe</Command>");
+	const encoded = definition.match(
+		/<Arguments>-WindowStyle Hidden .* -EncodedCommand ([a-z0-9+/=]+)<\/Arguments>/i,
+	)?.[1];
+	expect(encoded).toBeDefined();
+	const action = Buffer.from(encoded!, "base64").toString("utf16le");
+	expect(action).toContain("O''Brien & Co");
+	expect(action).toContain("state %TEMP%");
+	expect(action).toContain("& $config.quest records sender 2>&1");
+});
+
+const windows = test.skipIf(process.platform !== "win32");
+
+windows(
+	"the sender finds an actual quest.exe on Windows PATH, skipping a same-named directory and POSIX command",
+	() => {
+		const other = tempDir();
+		const bin = join(tempDir(), "b i%n");
+		mkdirSync(bin);
+		mkdirSync(join(other, "quest.exe"));
+		writeFileSync(join(other, "quest"), "");
+		const file = join(bin, "quest.exe");
+		writeFileSync(file, "");
+		expect(pathExecutable("quest", { Path: `relative;${other};"${bin}"` }, "win32")).toBe(file);
+		expect(pathExecutable("quest", { PATH: other }, "win32")).toBeUndefined();
+	},
+);
+
+windows("a matching Windows registration is untouched while running and started if stopped", () => {
+	const [shell, ...args] = encodedPowerShell(
+		process.env,
+		RECONCILE_TASK +
+			String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$id = @{ Name = 'TEST\User'; User = @{ Value = 'SID' } }
+$definition = @{ XmlText = '<Task><Triggers><LogonTrigger><UserId>TEST\User</UserId></LogonTrigger></Triggers></Task>' }
+$task = [PSCustomObject]@{
+    State = 4
+    Started = $false
+    Definition = @{ XmlText = '<Task><Triggers><LogonTrigger><UserId>SID</UserId></LogonTrigger></Triggers></Task>' }
+}
+$task | Add-Member ScriptMethod Run { $this.Started = $true }
+$task | Add-Member ScriptMethod Stop { throw 'Matching task was stopped' }
+$folder = [PSCustomObject]@{}
+$folder | Add-Member ScriptMethod RegisterTaskDefinition { throw 'Matching task was registered again' }
+if ((reconcile $folder 'task' $task $definition $id) -ne 'current' -or $task.Started) { exit 1 }
+$task.State = 3
+if ((reconcile $folder 'task' $task $definition $id) -ne 'started' -or !$task.Started) { exit 1 }
+`,
+	);
+	const result = spawnSync(shell, args, { encoding: "utf8", windowsHide: true });
+	expect(result.stderr).toBe("");
+	expect(result.status).toBe(0);
 });
 
 posix("the sender dies at once on SIGTERM, having recorded itself for the next install", async () => {
