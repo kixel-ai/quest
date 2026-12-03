@@ -18,6 +18,16 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Internal attribution covers the
 
 Exercise a signed merge and its redelivery against ClickHouse. Use a fix costing 12 units naming same-numbered culprits in two repositories, one with two incidents. Expect three list rows, two charges of 6, and one eligible escape per culprit. Rename a repository, reuse its former name for a different ID, and verify historical links, costs, and any pre-existing override still affect only the original repository. Deliver a reference before its repository evidence, then introduce that evidence and check admission exactly once. After the signed merge, post an ordinary report for the same incident with `fix: null` and verify the signed fix link and its cost remain. Also submit a merged-fix claim for an excluded repository through records ingest and check that it contributes no rows or cost. Cover a valid signed line whose replacement alone is excluded.
 
+### Ordinary incident updates
+
+The ordinary records endpoint maps each report to a complete replacement row. As part of selecting a representation for signed fixes and ordinary reports, preserve each incident’s first observation independently of its culprit. When a later report omits the culprit, retain the known culprit and its associated metadata. Preserve signed fixes and maintainer overrides under the authority rules above. Verify ordinary updates in both orders, concurrent with signed-fix ingest, and after compaction and replay.
+
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold ordinary incident updates into signed-fix precedence. Preserve first observation and known culprit metadata so live reports and replay agree. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
+
+## Closes
+
+- [#1272](https://github.com/kixel-ai/quest/issues/1272)
+
 ## Related
 
 - [Replacement links](/quest/m0/insight/breakage-replacements.md) - a replacement belongs to its particular fix.

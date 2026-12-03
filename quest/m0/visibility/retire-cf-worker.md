@@ -14,10 +14,13 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 - Delete `packages/server`'s forwarding of verified GitHub webhook deliveries to the Worker's `/github/webhook`, added by [webhooks.md](/quest/m0/visibility/webhooks.md) to keep the Worker's indexes current until now.
 - Remove dead client code in `packages/cli` and `packages/core`: legacy `login.json` Worker posting, `KixelQuestForge` (`/forge` proxy), `quest login`/`logout` OAuth device flow, and `transcripts.ts` upload path (leaving `QUEST_INGEST_URL`/`QUEST_INGEST_TOKEN`/`QUEST_QUERY_TOKEN` and `config.json` `decisions` opt-in as the sole path).
 - Replace the repository eligibility check the ingest sender still takes from `GET /forge` before deleting it: decided 2026-12-02 in [kixel-ai/quest#1258](https://github.com/kixel-ai/quest/pull/1258#issuecomment-7350404232), ✅ automatic session records and review posts keep the Worker's `/forge` repository check through cutover, so ingest hosts still need `quest login` for them (rejected: treating a configured `QUEST_INGEST_TOKEN` as approval for every Quest repository on that host). The ingest server authenticates a host but lists no repositories.
+- Apply the replacement repository eligibility rule at review ingest. A host token authorizes the sender. Verify that revocation between preflight and upload refuses the affected repository before insertion, including retries and outcome references. Preserve existing fork and local-only behavior.
 - Update root `README.md`, `AGENTS.md`, `RISK.md`, `justfile`, `quest.toml`, and `.github/workflows/` to reflect `packages/cache` (stateless CF Worker) and `packages/server` (self-hosted ClickHouse visibility app).
 - Decommission the legacy `kixel-quest` Cloudflare Worker catch-all route on `kixel.quest/*` once the Cloudflare Tunnel route is verified live, leaving `packages/cache` serving `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` so downstream workflows and CLI task-cache callers keep working unbroken.
 
 Tests: `just check` and `just test` pass with zero references to D1, Durable Objects, `/forge`, or `quest login` device flow remaining.
+
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold review revocation into Worker retirement. Enforce repository eligibility at ingest for uploads, retries, and outcome references so loss of App coverage after preflight takes effect. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
 ## Waiting
 
@@ -29,3 +32,7 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 - [Thin visibility web UI](/quest/m0/visibility/ui.md) - dashboards live on `https://kixel.quest`
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - PR and quest-tree webhooks moved off Cloudflare
 - [CI ingest](/quest/m0/visibility/ci-ingest.md) - CI runs, JUnit, and benchmarks posted directly instead of Worker artifact downloads
+
+## Closes
+
+- [#1285](https://github.com/kixel-ai/quest/issues/1285)
