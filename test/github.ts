@@ -642,6 +642,7 @@ export function fakeGitHub(world: World) {
 											state: pull.merged ? "MERGED" : pull.closed ? "CLOSED" : "OPEN",
 											baseRefName: pull.base ?? defaultOf(repo),
 											headRefOid: headOf(repo, pull),
+											headRefName: pull.branch,
 											merged: !!pull.merged,
 											mergeStateStatus: mergeState(pull),
 											mergeQueueEntry: pull.queued ? { enqueuedAt: updatedAt } : null,

@@ -72,6 +72,7 @@ class FakePull {
 	/** The head's workflow runs, as `GET /actions/runs` lists them. */
 	runs: ObjectValue[] = [];
 	autoMerge: ObjectValue | null = null;
+	pushes: ObjectValue[] = [];
 	queueEntry: ObjectValue | null = null;
 	labels: string[] = [];
 	events: Event[] = [];
@@ -164,6 +165,7 @@ class FakePull {
 			return json(200, []);
 		}
 		if (url.pathname === "/repos/example/project/branches/main") return json(200, { protection: {} });
+		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
 			return json(200, { total_count: this.runs.length, workflow_runs: this.runs });
 		const compared = /^\/repos\/example\/project\/compare\/main\.\.\.(\w+)$/.exec(url.pathname);
@@ -341,6 +343,8 @@ class FakePull {
 	private landing(): ObjectValue {
 		return {
 			headRefOid: this.head,
+			headRefName: "quest/m0/example",
+			headRepository: { nameWithOwner: "example/project" },
 			merged: this.state === "MERGED",
 			autoMergeRequest: this.autoMerge,
 			mergeQueueEntry: this.queueEntry,
@@ -886,6 +890,35 @@ describe("merge --land", () => {
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
+	test.each([true, false])("checks the armed head against branch activity (known: %s)", async (known) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
+		const old = "c".repeat(40);
+		pull.pushes = [
+			{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:45:00Z" },
+			...(known ? [{ activity_type: "push", after: old, timestamp: "2026-10-21T11:00:00Z" }] : []),
+		];
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+		expect(refusal).toContain(known ? old : "cannot verify");
+		expect(refusal).toContain("disarm auto-merge");
+		expect(pull.writes).toEqual([]);
+	});
+
+	test.each(["BLOCKED", "CLEAN"])("picks a %s head with a verified existing auto-merge request", async (state) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.mergeState = state;
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		const ready = state === "CLEAN";
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({
+			head: HEAD,
+			outcome: ready ? "queued" : "armed",
+		});
+		expect(pull.writes).toEqual(ready ? [`enqueuePullRequest ${HEAD}`] : []);
+	});
+
 	test.each([false, true])("reports the queue entry created by auto-merge (lost response: %s)", async (lost) => {
 		const pull = new FakePull();
 		pull.queue = true;
@@ -1160,24 +1193,26 @@ describe("merge --land", () => {
 		expect(pull.comparisons).toEqual([]);
 	});
 
-	test("re-pins a gated PR already auto-merging on an older head", async () => {
+	test("refuses a gated PR already auto-merging on an older pin", async () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
-		pull.autoMerge = { enabledAt: "2026-10-20T12:00:00Z", commitBody: `Quest-Land-Head: ${"0".repeat(40)}` };
-		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
-		expect(pull.writes.slice(-2)).toEqual([
-			"disablePullRequestAutoMerge",
-			`enablePullRequestAutoMerge ${HEAD} SQUASH Quest-Land-Head: ${HEAD}`,
-		]);
-		expect(pull.autoMerge?.commitBody).toBe(`Quest-Land-Head: ${HEAD}`);
+		const old = "0".repeat(40);
+		pull.autoMerge = { enabledAt: "2026-10-20T12:00:00Z", commitBody: `Quest-Land-Head: ${old}` };
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+		expect(refusal).toContain(old);
+		expect(refusal).toContain("disarm auto-merge");
+		expect(pull.writes).toEqual([]);
 	});
 
-	test("replaces an unpinned auto-merge request with an empty commit body", async () => {
+	test("refuses an unpinned request on the Quest queue even when its head is known", async () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
-		pull.autoMerge = { enabledAt: "2026-10-20T12:00:00Z", commitBody: "" };
-		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
-		expect(pull.autoMerge?.commitBody).toBe(`Quest-Land-Head: ${HEAD}`);
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: "" };
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+		expect(refusal).toContain("lacks the Quest queue pin");
+		expect(refusal).toContain("disarm auto-merge");
+		expect(pull.writes).toEqual([]);
 	});
 
 	test.each(["CLEAN", "HAS_HOOKS", "UNSTABLE"])(
@@ -1456,6 +1491,7 @@ describe("merge --land of a high head", () => {
 
 	test("lands a head whose diff is the one a high review covers, as after a clean base merge", async () => {
 		const pull = new FakePull();
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
 		review(pull, OLD, "high");
 		expect(await refused(land_(pull))).toContain("is high");
 		pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
@@ -1471,7 +1507,7 @@ describe("merge --land of a high head", () => {
 		await land_(pull);
 		delete pull.statuses[HEAD];
 		await land_(pull);
-		expect(pull.writes).toEqual(Array(3).fill(`enablePullRequestAutoMerge ${HEAD} MERGE`));
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
 	test("lands a high head carried across a merge whose only conflict the quest driver resolved", async () => {

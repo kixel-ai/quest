@@ -372,6 +372,21 @@ function deps(world: World): GitHubDependencies {
 					}));
 					return Response.json({ data: { node: { timelineItems: { nodes } } } });
 				}
+				if (query.includes("query LandingState")) {
+					const pull = pullOf();
+					return Response.json({
+						data: {
+							node: {
+								headRefOid: headOf(world, pull),
+								headRefName: branchOf(pull),
+								headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
+								merged: pull.state === "MERGED",
+								mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
+								autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+							},
+						},
+					});
+				}
 				if (query.includes("node(id: $id)")) {
 					const pull = world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
 					return Response.json({

@@ -1,7 +1,9 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
-import type { LandingReceipt, Method, Repository } from "../core";
+import { type LandingReceipt, type Method, Refusal, type Repository } from "../core";
+import { enabledHead } from "./activity";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
+import { pinned } from "./land";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
@@ -491,11 +493,27 @@ export class GitHub extends GitHubReader {
 		return this.operate(query, variables, this.mutationRepeat(query, variables));
 	}
 
-	/** Submit a pinned landing mutation and report the result it returns or the retry check observes. */
+	/** Verify any existing auto-merge request, then report the pinned landing outcome. */
 	async land({ id, head, ...pick }: LandingMutation): Promise<LandingReceipt> {
 		const action = pick.action;
 		const { mutation, query, fields } = LAND_MUTATIONS[action];
 		const body = action === "arm" ? pick.body : undefined;
+		const pull = object((await this.graphql(LANDING_STATE, { id })).node);
+		if (pull.headRefOid !== head) throw new Refusal(`GitHub pull request head moved to ${string(pull.headRefOid)}`);
+		if (pull.merged === true) return { head, outcome: "merged" };
+		if (action !== "merge" && pull.mergeQueueEntry != null) return { head, outcome: "queued" };
+		if (pull.autoMergeRequest != null) {
+			// GitHub can return the current head alongside a request that survived a writer's push.
+			const armed = await enabledHead(this, pull, (warning) => this.deps.warn(warning));
+			const hint = "disarm auto-merge and land it again";
+			if (armed === null) throw new Refusal(`cannot verify which head has auto-merge enabled; ${hint}`);
+			if (armed !== head)
+				throw new Refusal(`auto-merge was enabled on ${armed}, but the pick is for ${head}; ${hint}`);
+			const commitBody = object(pull.autoMergeRequest).commitBody;
+			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
+				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
+			if (action === "arm") return { head, outcome: "armed" };
+		}
 		const variables =
 			action === "enqueue" ? { id, sha: head } : { id, sha: head, method: pick.method.toUpperCase(), body };
 		const observe = (pull: ObjectValue) => landingOutcome(pull, head, action, body);
@@ -555,6 +573,10 @@ type LandingMutation = { id: string; head: string } & (
 
 const QUEUE_ENTRY = "mergeQueueEntry { id }";
 const ARMED_FIELDS = `merged ${QUEUE_ENTRY} autoMergeRequest { commitBody }`;
+const LANDING_STATE = `query LandingState($id: ID!) { node(id: $id) { ... on PullRequest {
+	headRefOid headRefName headRepository { nameWithOwner }
+	merged ${QUEUE_ENTRY} autoMergeRequest { enabledAt commitBody }
+} } }`;
 const LAND_MUTATIONS = {
 	enqueue: {
 		mutation: "enqueuePullRequest",

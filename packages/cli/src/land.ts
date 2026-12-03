@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { isHoldLabel, isQuest, refused, Refusal, remove, type Repository } from "@kixel-ai/quest-core/core";
+import { isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pin, pinned } from "@kixel-ai/quest-core/github/land";
 import { programEnvironment } from "./program";
 import {
@@ -80,25 +80,8 @@ export interface Target {
 /**
  * Queue `head` for the gate: auto-merge with `method`, a method the base allows, whose commit body
  * pins it. The request only signals the queue, so its method never decides how the gate lands.
- * GitHub keeps an existing auto-merge request, and its old commit body, when asked to enable it
- * again, so an existing request is disabled first and the pin always names `head`.
  */
-export async function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<LandingReceipt> {
-	const current = await github.graphql(
-		"query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid autoMergeRequest { commitBody } } } }",
-		{ id },
-	);
-	const pull = object(current.node);
-	if (pull.headRefOid !== head) throw new Refusal(`GitHub pull request head moved to ${string(pull.headRefOid)}`);
-	const request = pull.autoMergeRequest;
-	if (request !== null && request !== undefined) {
-		const body = object(request).commitBody;
-		if (pinned(typeof body === "string" ? body : "") === head) return { head, outcome: "armed" };
-		await github.graphql(
-			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-			{ id },
-		);
-	}
+export function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<LandingReceipt> {
 	return github.land({ action: "arm", id, head, method, body: pin(head) });
 }
 
