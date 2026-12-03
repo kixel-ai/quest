@@ -106,7 +106,8 @@ const logged = (call) => {
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
- * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_CLASSIFY fails
+ * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_UNREACHABLE has Codex's provider refuse
+ * connections, failing the turn once its retries are bounded. FAKE_CLASSIFY fails
  * the classifier's turn of each `<harness>-rejected` or `<harness>-limited` it
  * lists, the same way. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
@@ -251,6 +252,17 @@ if (rejected === "turn") {
 if (rejected) {
 	console.error("Error: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.");
 	process.exit(1);
+}
+if (fake("FAKE_UNREACHABLE")) {
+	event({ type: "thread.started", thread_id: "thread-1" });
+	event({ type: "error", message: "Reconnecting... 1/5 (Connection failed: error sending request)" });
+	// Codex reconnects forever unless its retries are bounded.
+	if (!argv.includes("features.unbounded_connection_retries=false")) setInterval(() => {}, 1000);
+	else {
+		event({ type: "turn.failed", error: { message: "Connection failed: error sending request" } });
+		process.exit(1);
+	}
+	return;
 }
 if (fake("FAKE_LIMITED")) {
 	// A read of the FIFO blocks until Claude's review turn is running, with nothing to poll.

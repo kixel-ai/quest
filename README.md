@@ -2210,7 +2210,7 @@ so Opus reviews while Sol is out, and Neon stands in for a missing Codex or
 Claude on `M` and `L`. That is a failure the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
-credential, passes over every model of that CLI, and a model at its usage limit
+credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit
 passes over only itself. `agy` also cannot run when it is older than 1.5.18,
 whose read rules miss a path given as a `file://` URI, or on a host where it
 cannot be confined, as on macOS's default case-insensitive volume, and `grok`
