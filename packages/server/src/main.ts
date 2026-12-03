@@ -6,6 +6,7 @@
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
 // - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` accepts
 // - QUEST_INGEST_TOKEN_SHA256: comma-separated `login:githubId@host=<hex SHA-256>` entries naming each ingest token's holder
+// - QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256: comma-separated SHA-256 hex digests for the cache Worker's event receiver
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
 //   unset, `/ingest/ci` takes ingest tokens alone
 // - CF_ACCESS_TEAM, CF_ACCESS_AUD: configure both to serve dashboards (team name and Access application audience)
@@ -79,6 +80,10 @@ if (import.meta.main) {
 	const readonlyPassword = required("CLICKHOUSE_RO_PASSWORD");
 	const queryTokens = tokenDigests(required("QUEST_QUERY_TOKEN_SHA256"));
 	const tokens = ingestTokens(required("QUEST_INGEST_TOKEN_SHA256"));
+	const taskCacheTokenSetting = "QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256";
+	const taskCacheTokenList = process.env[taskCacheTokenSetting];
+	const taskCacheTokens =
+		taskCacheTokenList === undefined ? undefined : tokenDigests(taskCacheTokenList, taskCacheTokenSetting);
 	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
 	const verifyAccess =
 		process.env.CF_ACCESS_TEAM === undefined && process.env.CF_ACCESS_AUD === undefined
@@ -123,6 +128,7 @@ if (import.meta.main) {
 				db,
 				queueSender: process.env.QUEST_QUEUE_SENDER || undefined,
 				tokens,
+				taskCacheTokens,
 				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
 				now: Date.now,
 			},

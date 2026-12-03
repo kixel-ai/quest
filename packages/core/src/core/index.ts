@@ -247,6 +247,8 @@ export {
 } from "./alert";
 export {
 	TASK_ARCHES,
+	TASK_CACHE_EVENTS_LIMIT,
+	TASK_CACHE_EVENTS_PATH,
 	TASK_LOOKUP_LIMIT,
 	TASK_OSES,
 	TASK_PROVENANCES,
@@ -254,6 +256,7 @@ export {
 	TASK_UPLOAD_LIMIT,
 	TASK_VISIBILITIES,
 	type TaskArch,
+	type TaskCacheEvent,
 	type TaskHit,
 	type TaskLookup,
 	type TaskLookupAnswer,
@@ -265,6 +268,7 @@ export {
 	type TaskUnit,
 	type TaskUpload,
 	type TaskVisibility,
+	parseTaskCacheEvent,
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
