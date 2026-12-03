@@ -3282,9 +3282,8 @@ tree, open PRs, and upstream claim refs that did not land.
 On the visibility server, run `bun --cwd packages/server run breakage-override decision.json`
 with the server's ClickHouse credentials after its schema is current. Find the
 original breakage and its GitHub repository IDs in `v_reported_breakages`.
-The IDs come from the historical import or signed GitHub deliveries. An ID of
-zero indicates missing identity evidence. A target with an incident needs the
-incident and its owning repository ID.
+The IDs come from the historical import or signed GitHub deliveries. A target
+with an incident needs the incident and its owning repository ID.
 
 ```json
 {
@@ -3296,11 +3295,27 @@ incident and its owning repository ID.
 
 Set `replacement` to `null` to remove the attribution. For a target without an
 incident, use `{"repository":123,"culprit":7,"fix":{"repository":456,"number":8}}`.
+A pair target also covers reports of the same pair that name an incident.
+If the culprit repository has no identity evidence, use the signed fix and
+the original line from `## Caused by`. Include the incident only if the line names one.
+
+```json
+{
+  "target": {
+    "fix": { "repository": 456, "number": 8 },
+    "line": { "repository": "org/misspelled", "culprit": 7 }
+  },
+  "replacement": null
+}
+```
+
 A replacement can change `repository`, `incident`, `culprit`, `fix`, `found`,
-`reviewer`, or `severity`. The command keeps the original observation time and
-retains the original evidence in `breakage_reports`. Keep the decision file to
-retry it verbatim. Read `v_breakages`, `v_pr_cost`, `v_model_cells`, or
-`v_escaped_bugs` for the resulting attribution.
+`reviewer`, or `severity`. Omitted fields keep their values from the previous
+correction for that target, or from the original report if there is no active
+correction. The command keeps the original observation time and retains the
+original evidence in `breakage_reports`. Keep the decision file to retry it
+verbatim. Read `v_breakages`, `v_pr_cost`, `v_model_cells`, or `v_escaped_bugs`
+for the resulting attribution.
 
 ### Typed messages
 

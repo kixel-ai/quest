@@ -4,7 +4,25 @@ import { FINDERS, SEVERITIES } from "@kixel-ai/quest-core/core";
 import { type Connection, insert, rows } from "./clickhouse";
 import { DATABASE } from "./migrate";
 
-type Key = [repository: number, incident: string, culprit: number, fixRepository: number, fix: number];
+type Key = {
+	repository_id: number;
+	incident: string;
+	culprit: number;
+	fix_repository_id: number;
+	fix: number;
+	original_repository: string;
+};
+
+function key(repository: number, incident: string, culprit = 0, fixRepository = 0, fix = 0, original = ""): Key {
+	return {
+		repository_id: repository,
+		incident,
+		culprit,
+		fix_repository_id: fixRepository,
+		fix,
+		original_repository: original,
+	};
+}
 
 function fields(value: unknown, allowed: string[], name: string): Record<string, unknown> {
 	if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -32,26 +50,44 @@ function pull(value: unknown, name: string) {
 }
 
 function target(value: unknown): Key {
-	const { repository, incident, culprit, fix } = fields(
+	const { repository, incident, culprit, fix, line } = fields(
 		value,
-		["repository", "incident", "culprit", "fix"],
+		["repository", "incident", "culprit", "fix", "line"],
 		"target",
 	);
+	if (line !== undefined) {
+		if (repository !== undefined || incident !== undefined || culprit !== undefined)
+			throw new Error("a signed attribution target takes only its fix and original line");
+		const original = fields(line, ["repository", "culprit", "incident"], "original line");
+		const name = optionalText(original.repository, "original repository")?.toLowerCase();
+		if (!name || !/^[\w.-]+\/[\w.-]+$/.test(name)) throw new Error("original repository must be owner/name");
+		const owner = pull(fix, "signed fix");
+		return key(
+			0,
+			original.incident === undefined ? "" : (optionalText(original.incident, "original incident") ?? ""),
+			positive(original.culprit, "original culprit", 0xffffffff),
+			owner.repository,
+			owner.number,
+			name,
+		);
+	}
 	const id = positive(repository, "target repository ID");
 	if (incident !== undefined) {
 		const name = optionalText(incident, "target incident");
 		if (name === null || culprit !== undefined || fix !== undefined)
 			throw new Error("an incident target takes only its repository and incident");
-		return [id, name, 0, 0, 0];
+		return key(id, name);
 	}
 	const owner = pull(fix, "target fix");
-	return [id, "", positive(culprit, "target culprit", 0xffffffff), owner.repository, owner.number];
+	return key(id, "", positive(culprit, "target culprit", 0xffffffff), owner.repository, owner.number);
 }
 
 interface Reported extends Record<string, unknown> {
+	repository: string;
 	repository_id: number;
 	incident: string;
 	culprit: number;
+	fix_repository: string;
 	fix_repository_id: number;
 	fix: number;
 	found: string | null;
@@ -83,19 +119,26 @@ async function replacement(db: Connection, value: unknown, reported: Reported) {
 				: pull(patch.fix, "fix");
 	if (!incident && (!culprit || !fix.number))
 		throw new Error("a replacement without an incident needs a culprit and fix");
-	if (fix.number && (!fix.repository || !culprit || (fix.repository === repository && fix.number === culprit)))
-		throw new Error("a replacement fix needs a repository ID and a different culprit PR");
-	const known = new Set(
+	const names = new Map(
 		(
-			await rows<{ repository_id: string }>(
+			await rows<{ repository_id: string; repository: string }>(
 				db,
-				"SELECT repository_id FROM v_breakage_repository_names WHERE repository_id IN ({repository:UInt64}, {fix:UInt64})",
+				"SELECT repository_id, repository FROM v_breakage_repository_names WHERE repository_id IN ({repository:UInt64}, {fix:UInt64})",
 				{ param_repository: String(repository), param_fix: String(fix.repository) },
 			)
-		).map((row) => Number(row.repository_id)),
+		).map((row) => [Number(row.repository_id), row.repository]),
 	);
-	if (!known.has(repository) || (fix.number && !known.has(fix.repository)))
+	const repositoryName = repository === reported.repository_id ? reported.repository : names.get(repository);
+	const fixName = !fix.number
+		? ""
+		: fix.repository === reported.fix_repository_id
+			? reported.fix_repository
+			: names.get(fix.repository);
+	if (!repositoryName || (fix.number && !fixName))
 		throw new Error("a replacement repository ID has no archive or signed delivery evidence");
+	const sameRepository = repository && fix.repository ? repository === fix.repository : repositoryName === fixName;
+	if (fix.number && fix.number === culprit && sameRepository)
+		throw new Error("a replacement fix needs a different culprit PR");
 
 	const found = patch.found === undefined ? reported.found : optionalText(patch.found, "found");
 	if (found !== null && !FINDERS.some((finder) => finder === found)) throw new Error(`unknown finder ${found}`);
@@ -112,9 +155,11 @@ async function replacement(db: Connection, value: unknown, reported: Reported) {
 	const sameCulprit = repository === reported.repository_id && culprit === reported.culprit;
 	const sameFix = fix.repository === reported.fix_repository_id && fix.number === reported.fix;
 	return {
+		repository: repositoryName,
 		repository_id: repository,
 		incident,
 		culprit,
+		fix_repository: fixName ?? "",
 		fix_repository_id: fix.repository,
 		fix: fix.number,
 		found,
@@ -131,6 +176,10 @@ async function replacement(db: Connection, value: unknown, reported: Reported) {
 	};
 }
 
+const unquoted = "SETTINGS output_format_json_quote_64bit_integers = 0";
+const sourceKey =
+	"({repository_id:UInt64}, {incident:String}, {culprit:UInt32}, {fix_repository_id:UInt64}, {fix:UInt32}, {original_repository:String})";
+
 /** Append a server-local correction or removal. Re-running the same input file keeps its first decision. */
 export async function override(db: Connection, input: string): Promise<void> {
 	const request = createHash("sha256").update(input).digest("hex");
@@ -142,29 +191,77 @@ export async function override(db: Connection, input: string): Promise<void> {
 	});
 	if (had.length !== 0) return;
 
-	const [repository, incident, culprit, fixRepository, fix] = source;
-	const candidates = await rows<Reported>(
-		db,
-		`SELECT * FROM v_reported_breakages
-		WHERE repository_id = {repository:UInt64} AND incident = {incident:String}
-		AND (incident != '' OR (culprit, fix_repository_id, fix) = ({culprit:UInt32}, {fixRepository:UInt64}, {fix:UInt32}))
-		LIMIT 2 SETTINGS output_format_json_quote_64bit_integers = 0`,
-		{
-			param_repository: String(repository),
-			param_incident: incident,
-			param_culprit: String(culprit),
-			param_fixRepository: String(fixRepository),
-			param_fix: String(fix),
-		},
+	const params = Object.fromEntries(
+		Object.entries(source).map(([field, value]) => [`param_${field}`, String(value)]),
 	);
-	if (candidates.length !== 1)
-		throw new Error(`target must resolve to one reported breakage, found ${candidates.length}`);
+	const [previous] = await rows<Reported & { covered_pair: Key; removed: boolean }>(
+		db,
+		`SELECT * FROM v_latest_breakage_overrides WHERE source = ${sourceKey} ${unquoted}`,
+		params,
+	);
+	let reported: Reported;
+	let coveredPair = previous?.covered_pair ?? key(0, "");
+	if (previous && !previous.removed) {
+		reported = previous;
+	} else {
+		if (
+			!source.original_repository &&
+			!(
+				await rows(
+					db,
+					`SELECT 1 FROM v_identified_breakage_reports WHERE has(keys, (${sourceKey}, false)) LIMIT 1`,
+					params,
+				)
+			).length
+		)
+			throw new Error("target has no report with that identity");
+		const candidates = await rows<Reported>(
+			db,
+			source.original_repository
+				? `SELECT * FROM v_identified_breakage_reports WHERE has(keys, (${sourceKey}, false))
+					ORDER BY evidence_at DESC, ingested_at DESC LIMIT 1 ${unquoted}`
+				: `SELECT * FROM v_reported_breakages WHERE repository_id = {repository_id:UInt64}
+					AND if({incident:String} != '', incident = {incident:String},
+						(culprit, fix_repository_id, fix) = ({culprit:UInt32}, {fix_repository_id:UInt64}, {fix:UInt32}))
+					LIMIT 2 ${unquoted}`,
+			params,
+		);
+		if (candidates.length !== 1)
+			throw new Error(`target must resolve to one reported breakage, found ${candidates.length}`);
+		reported = candidates[0]!;
+		if (source.incident && source.repository_id && reported.culprit && reported.fix_repository_id && reported.fix) {
+			const [first] = await rows<{ incident: string }>(
+				db,
+				`SELECT incident FROM v_reported_breakages WHERE repository = {name:String} AND incident != ''
+					AND (culprit, fix_repository, fix) = ({culprit:UInt32}, {fixName:String}, {fix:UInt32})
+					ORDER BY incident LIMIT 1`,
+				{
+					param_name: reported.repository,
+					param_culprit: String(reported.culprit),
+					param_fixName: reported.fix_repository,
+					param_fix: String(reported.fix),
+				},
+			);
+			if (first?.incident === source.incident)
+				coveredPair = key(source.repository_id, "", reported.culprit, reported.fix_repository_id, reported.fix);
+		}
+	}
 	const removed = decision.replacement === null;
-	const next = removed ? {} : await replacement(db, decision.replacement, candidates[0]!);
+	const next = removed ? null : await replacement(db, decision.replacement, reported);
+	const destination =
+		next === null
+			? source
+			: next.repository_id === 0
+				? key(0, next.incident, next.culprit, next.fix_repository_id, next.fix, next.repository)
+				: next.incident
+					? key(next.repository_id, next.incident)
+					: key(next.repository_id, "", next.culprit, next.fix_repository_id, next.fix);
 	await insert(db, "breakage_overrides", [
 		{
 			request,
-			source: { repository_id: repository, incident, culprit, fix_repository_id: fixRepository, fix },
+			source,
+			destination,
+			covered_pair: coveredPair,
 			removed,
 			reason: decision.reason ?? null,
 			...next,

@@ -206,14 +206,20 @@ const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 
 /** Repository names evidenced by the archive, keeping the latest name per ID and each name's ownership history. */
 class Names extends Map<number, { name: string; at: number }> {
-	readonly evidence = new Map<string, { repository: string; repository_id: number; at: string }>();
+	readonly evidence = new Map<string, { repository: string; repository_id: number; first: number; last: number }>();
 }
 
 const learn = (names: Names, id: number, name: string, at: number) => {
 	name = name.toLowerCase();
 	const had = names.get(id);
 	if (had === undefined || had.at <= at) names.set(id, { name, at });
-	names.evidence.set(JSON.stringify([id, name, at]), { repository: name, repository_id: id, at: iso(at) });
+	const key = JSON.stringify([id, name]);
+	const evidence = names.evidence.get(key);
+	if (evidence === undefined) names.evidence.set(key, { repository: name, repository_id: id, first: at, last: at });
+	else {
+		evidence.first = Math.min(evidence.first, at);
+		evidence.last = Math.max(evidence.last, at);
+	}
 };
 
 /**
@@ -1045,7 +1051,13 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 	if (version + imported.length - HISTORY >= Date.UTC(2000, 0, 1))
 		throw new Error("imported breakages have run into the live range");
 	await write(sink, report, { breakage_reports: imported });
-	await write(sink, report, { breakage_repository_names: [...names.evidence.values()] });
+	await write(sink, report, {
+		breakage_repository_names: [...names.evidence.values()].map(({ first, last, ...alias }) => ({
+			...alias,
+			at: iso(first),
+			last_at: iso(last),
+		})),
+	});
 	bump(report.removed, "breakage_reports");
 	await sink.remove(
 		"breakage_reports",

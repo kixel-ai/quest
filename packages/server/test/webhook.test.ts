@@ -10,6 +10,7 @@ import { refEvents } from "../src/refs";
 import { writeTree } from "../src/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
+import { override } from "../src/breakage-override";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { pull, session, sha } from "./seed";
 
@@ -703,6 +704,84 @@ test("recovery groups all pages by GUID and retries only outstanding failures", 
 	]);
 });
 
+test("an alert before the first repository identity folds into its signed fix", async () => {
+	const repository = "early/alert";
+	const alert = {
+		repository,
+		culprit: null,
+		fix: null,
+		incident: "deploy-42",
+		found: "canary",
+		at: old,
+	};
+	const upload = await fetch(new URL("/ingest/records", api.url), {
+		method: "POST",
+		headers: { authorization: "Bearer worker", "content-type": "application/json" },
+		body: JSON.stringify({ records: [], breakages: [alert] }),
+	});
+	expect(upload.status).toBe(200);
+	const merged = Buffer.from(
+		JSON.stringify({
+			action: "closed",
+			pull_request: {
+				...fix,
+				state: "closed",
+				body: `## Caused by\n- ${repository}#1 - broke deployment (incident deploy-42)`,
+				created_at: newer,
+				updated_at: newer,
+				merged_at: newer,
+				closed_at: newer,
+			},
+			repository: { id: 1699, full_name: repository },
+			sender: { login: "actor" },
+		}),
+	);
+	expect((await deliver("pull_request", merged, "early-alert-fix")).status).toBe(204);
+	expect(
+		await rows(
+			db,
+			"SELECT incident, culprit, fix, found, toString(at) AS at FROM v_breakages WHERE repository = 'early/alert'",
+		),
+	).toEqual([{ incident: "deploy-42", culprit: 1, fix: 9, found: "canary", at: "2026-01-01 00:00:00.000" }]);
+});
+
+test("an unresolved attribution is editable by its signed fix and original line", async () => {
+	const repository = "signed/fix";
+	const unknown = "unresolved/typo";
+	const merged = Buffer.from(
+		JSON.stringify({
+			action: "closed",
+			pull_request: {
+				...fix,
+				state: "closed",
+				body: `## Caused by\n- ${unknown}#6 - incorrect attribution (found by check; incident deploy-42)`,
+				updated_at: newer,
+				merged_at: newer,
+				closed_at: newer,
+			},
+			repository: { id: 1700, full_name: repository },
+			sender: { login: "actor" },
+		}),
+	);
+	const target = {
+		fix: { repository: 1700, number: 9 },
+		line: { repository: unknown, culprit: 6, incident: "deploy-42" },
+	};
+	const send = async (delivery: string) => expect((await deliver("pull_request", merged, delivery)).status).toBe(204);
+	const attribution = () =>
+		rows(db, "SELECT repository, culprit, incident, severity FROM v_breakages WHERE fix_repository = 'signed/fix'");
+	await send("unresolved-first");
+	expect(await attribution()).toEqual([{ repository: unknown, culprit: 6, incident: "deploy-42", severity: null }]);
+	await override(db, JSON.stringify({ target, replacement: { repository: 1700, culprit: null, severity: "high" } }));
+	expect(await attribution()).toEqual([{ repository, culprit: 0, incident: "deploy-42", severity: "high" }]);
+	await override(db, JSON.stringify({ target, replacement: { severity: "low" } }));
+	await send("unresolved-corrected");
+	expect(await attribution()).toEqual([{ repository, culprit: 0, incident: "deploy-42", severity: "low" }]);
+	await override(db, JSON.stringify({ target, replacement: null }));
+	await send("unresolved-removed");
+	expect(await attribution()).toEqual([]);
+});
+
 test("breakage decisions survive replay and name reuse and feed the escape and cost views", async () => {
 	await exec(db, "TRUNCATE ALL TABLES FROM quest");
 	const reader = { ...db, user: "quest_ro", password: "reader" };
@@ -848,7 +927,12 @@ test("breakage decisions survive replay and name reuse and feed the escape and c
 		};
 		const correction = {
 			target: { repository: ids.bad, incident: "first" },
-			replacement: { repository: ids.good, culprit: 3, incident: "corrected" },
+			replacement: {
+				repository: ids.good,
+				culprit: 3,
+				incident: "corrected",
+				fix: { repository: ids.fixes, number: 9 },
+			},
 		};
 		await run("remove", removal);
 		const initial = {
@@ -891,6 +975,8 @@ test("breakage decisions survive replay and name reuse and feed the escape and c
 		});
 	expect((await upload({ ...report(removed), removed: false })).status).toBe(400);
 	expect((await upload(report(removed))).status).toBe(200);
+	expect(await effective()).toEqual(expected);
+	expect((await upload({ ...report(removed), incident: "later-alert" })).status).toBe(200);
 	expect(await effective()).toEqual(expected);
 	await expect(exec(reader, "INSERT INTO breakage_overrides (request, removed) VALUES ('no', true)")).rejects.toThrow(
 		/READONLY|ACCESS_DENIED/,

@@ -64,10 +64,10 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		},
 	]);
 	await insert(db, "pulls", [row]);
-	if (repositoryId !== 0)
-		await insert(db, "breakage_repository_names", [
-			{ repository, repository_id: repositoryId, at: review?.submitted_at ?? row.updated_at },
-		]);
+	if (repositoryId !== 0) {
+		const at = review?.submitted_at ?? row.updated_at;
+		await insert(db, "breakage_repository_names", [{ repository, repository_id: repositoryId, at, last_at: at }]);
+	}
 	if (event !== "pull_request" || payload.action !== "closed" || row.state !== "merged") return;
 	const seen = new Set<string>();
 	const lines = causedBy(row.body).filter((line) => {
