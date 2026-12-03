@@ -224,7 +224,7 @@ export interface ReviewerRow {
 	spent: Spend;
 }
 
-/** One writer A/B arm at one size in one cohort, over the PRs every Implementer line of which names both. */
+/** One writer A/B arm at one size in one cohort, over the PRs whose first Implementer line names both. */
 export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** The A/B the PRs were drawn in, null for lines written before cohorts were named, so no readout mixes two. */
 	cohort: string | null;
@@ -236,6 +236,8 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** Merged PRs old enough to judge their 7-day escape, and how many escaped. */
 	judged: number;
 	escaped: number;
+	/** Its PRs a later writer continued off the arm, as when the arm's model hit its usage limit. */
+	offArm: number;
 	/**
 	 * Spend in every role on the merged PRs with sessions, plus their share of each merged fix's spend; incomplete
 	 * when a fix whose merge-time attribution is unavailable merged after one of them.
@@ -1584,10 +1586,11 @@ function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
 }
 
 /**
- * The writer A/B's rollup: each sized PR whose every Implementer line names the same arm, cohort, writer, and advisor
- * counts in it, under the cohort, size, and writer its first line names, with every session's spend on it, the
- * advisor's included, an effort of `unknown` matching any but making the row's effort `unknown`; a writer off its arm, such as a fallback that names none or an iterate on another model, effort, or
- * advisor, leaves its PR in neither.
+ * The writer A/B's rollup: each sized PR whose first Implementer line names an arm counts in it, under the cohort,
+ * size, arm, writer, effort, and advisor that line names, with every session's spend on it, the advisor's included.
+ * Iterates hand an armed PR to the next writer at the arm's usage limit, so a later line off the arm (another arm,
+ * cohort, writer, advisor, or known effort) keeps the PR in its arm, lest the arm that hits more limits lose its
+ * harder PRs, and counts it in `offArm`.
  */
 async function armRows(
 	pulls: PullRow[],
@@ -1604,22 +1607,16 @@ async function armRows(
 	for (const each of pulls) {
 		const first = each.implementers[0];
 		if (!first?.arm || each.size === null || each.unread.length > 0) continue;
-		const { harness, model, advisor, arm, cohort } = first;
-		// A line that did not report its effort leaves the PR's treatment unverified.
-		const effort = each.implementers.some((other) => other.effort === "unknown") ? "unknown" : first.effort;
-		const efforts = new Set(each.implementers.map((other) => other.effort).filter((e) => e !== "unknown"));
-		if (
-			efforts.size > 1 ||
-			each.implementers.some(
-				(other) =>
-					other.arm !== arm ||
-					other.cohort !== cohort ||
-					other.harness !== harness ||
-					other.model !== model ||
-					other.advisor !== advisor,
-			)
-		)
-			continue;
+		const { harness, model, advisor, arm, cohort, effort } = first;
+		const offArm = each.implementers.some(
+			(other) =>
+				other.arm !== arm ||
+				other.cohort !== cohort ||
+				other.harness !== harness ||
+				other.model !== model ||
+				other.advisor !== advisor ||
+				(other.effort !== "unknown" && effort !== "unknown" && other.effort !== effort),
+		);
 		const id = JSON.stringify([cohort, each.size, arm, harness, model, effort, advisor]);
 		let row = rows.get(id);
 		if (!row) {
@@ -1636,10 +1633,12 @@ async function armRows(
 				spend: zero(),
 				judged: 0,
 				escaped: 0,
+				offArm: 0,
 				mergedSpend: { pulls: 0, cost: 0, complete: true },
 			};
 			rows.set(id, row);
 		}
+		if (offArm) row.offArm++;
 		outcome(row, each, latest);
 		sessionsOn(row, seen, each);
 		const escaped = each.escaped[7];
@@ -2302,7 +2301,7 @@ export function usageLines(report: Usage): string[] {
 				const a = report.arms[index]!;
 				return [
 					line,
-					`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}`,
+					`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}; ${a.offArm} continued off the arm`,
 				];
 			}),
 		);

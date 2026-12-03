@@ -84,6 +84,7 @@ import { type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARMS,
 	ARM_NAMES,
+	armEntry,
 	type Arm,
 	CLASSIFIERS,
 	COHORT,
@@ -93,11 +94,9 @@ import {
 	WRITERS,
 	questWriters,
 	rankedSize,
-	writerAt,
 	ADVICE,
 	type AskHarness,
 } from "./models";
-import { canonicalModel } from "./models-record";
 import {
 	ReviewInputError,
 	ReviewOutageError,
@@ -673,7 +672,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While a writer A/B runs, arm is A or B for " +
 				"a size that runs one, and null for a quest routed up for an open decision, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
-				"records the arm and cohort on its Implementer line.\n\n" +
+				"records the arm and cohort with quest records route.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
 				"branch whose tip is a merged PR's head holds nothing, as quest start --help counts merged; any other closed, " +
@@ -1751,45 +1750,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the ranked entries that write work of a size, the same for every repository unless its AGENTS.md " +
 				"names others: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				". A spawn starts a quest on the first entry that can run, as quest unblocked --json lists them. " +
-				"--writer prints the one entry that runs that model on the work instead, for an iterate, which stays " +
-				"on its PR's writer: the size's own entry for the model, else its entry at the nearest size that " +
-				"lists it, the larger on a tie, so an XS iterate on an Opus PR runs Opus at S's effort. A model no " +
-				"list names is an error." +
+				". A spawn starts a quest on the first entry that can run, as quest unblocked --json lists them, and an " +
+				"iterate continues a PR on this list's first entry that can run, whichever model wrote it, passing over " +
+				"a writer at its usage limit." +
 				armsText +
-				" An iterate on a PR whose first Implementer line names an arm runs the model and effort that " +
-				"line records; --arm with --cohort prints that arm's entry for the effort such a " +
-				"line leaves out, using the cohort's enrollment size when it enrolls only one size, " +
-				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
+				" An iterate on a PR whose first armed writer ran a running cohort tries that arm's entry first, as " +
+				"quest writer prints it; --arm with --cohort prints that arm's entry, using the cohort's enrollment " +
+				"size when it enrolls only one size, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
 		.addArgument(new Argument("<size>", "The work's size").choices(SIZES))
-		.option("--writer <model>", "Print only the entry that runs this model, the PR's first Implementer")
-		.addOption(
-			new Option("--arm <arm>", "Print only this writer A/B arm's entry, the PR's first Implementer's").choices(
-				ARM_NAMES,
-			),
-		)
-		.option("--cohort <cohort>", "The writer A/B cohort the PR's first Implementer line names, with --arm")
+		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
+		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
 		.option("--json", "Print a JSON array")
-		.action((size: Size, options: { writer?: string; arm?: Arm; cohort?: string; json?: boolean }) => {
+		.action((size: Size, options: { arm?: Arm; cohort?: string; json?: boolean }) => {
 			let entries = WRITERS[size];
 			if ((options.arm === undefined) !== (options.cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined) {
-				if (options.writer !== undefined) throw new UsageError("give --writer or --arm, not both");
-				const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
-				const earlier =
-					"an iterate on a PR an earlier arm wrote runs the model and effort its Implementer line records";
-				if (COHORT === null || options.cohort !== COHORT) {
-					const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
-					throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
-				}
-				if (!arms) throw new UsageError(`${size} runs no writer arms; ${earlier}`);
-				entries = [arms[options.arm]];
-			} else if (options.writer !== undefined) {
-				const entry = writerAt(size, canonicalModel(options.writer));
-				if (entry === null) throw new UsageError(`no write list names ${options.writer}`);
+				const entry = armEntry(size, options.arm, options.cohort!);
+				if (typeof entry === "string") throw new UsageError(entry);
 				entries = [entry];
 			}
 			if (options.json) print(JSON.stringify(entries));
@@ -1822,17 +1802,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("writer")
-		.summary("Print the entry an iterate of a PR runs, keeping the writer Kixel Quest records for it")
+		.summary("Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it")
 		.description(
-			"Print the entry an iterate of <size> on <pr> runs, so one model writes the PR: the PR's writer is the " +
-				"model with the largest share of its implementing and iterating sessions' cost, skipping spend that " +
-				"names no model, as Kixel Quest's ClickHouse records it, read through the visibility server " +
-				`${SERVER_URL} names with the read-only token in ${QUERY_TOKEN}. While the writer A/B cohort its ` +
-				"first armed session ran still runs, it prints that arm's entry, at <size>'s arms or, after a resize to " +
-				"a size that runs none, at the one armed size; otherwise the entry quest models <size> --writer prints " +
-				"for that model. Fails when Kixel Quest records no writer for the PR or no list names its model; the " +
-				"coordinator then runs quest models <size>. Prints harness, model, and effort, then the arm and cohort " +
-				"when it runs one, tab-separated; --json prints one {harness, model, effort, arm, cohort} object.",
+			"Print the writer A/B arm's entry an iterate of <size> on <pr> runs while the cohort the PR's first armed " +
+				"implementing or iterating session ran still runs, at <size>'s arms or, after a resize to a size that " +
+				"runs none, at the one armed size, as Kixel Quest's ClickHouse records the PR's sessions, read through " +
+				`the visibility server ${SERVER_URL} names with the read-only token in ${QUERY_TOKEN}. Fails when Kixel ` +
+				"Quest records no writer for the PR or its writers ran no running arm; the coordinator then runs the " +
+				"first entry of quest models <size> that can run. Prints harness, model, effort, arm, and cohort, " +
+				"tab-separated; --json prints one {harness, model, effort, arm, cohort} object.",
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
@@ -1844,12 +1822,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
 			const entry = iterateEntry(size, writer);
 			if (options.json) print(JSON.stringify(entry));
-			else
-				print(
-					[entry.harness, entry.model, entry.effort, ...(entry.arm ? [entry.arm, entry.cohort] : [])].join(
-						"\t",
-					),
-				);
+			else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
 		});
 
 	program
@@ -1885,7 +1858,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"review thread it opens or a [P<n>] line in its review body, and its first answer's first word takes or " +
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
-				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR whose every Implementer line and writing session's routing on this host names the same arm, cohort, harness, model, effort (unknown matching any but reported as an unknown effort), and advisor, under its first line's writer with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and shadow or second, with their " +
+				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host names, with how many a later writer continued off the arm, and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and shadow or second, with their " +
 				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +

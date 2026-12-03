@@ -4,7 +4,7 @@
 import { ARMS as ARM_NAMES, type Arm, type Repository, type Size } from "@kixel-ai/quest-core/core";
 import { type EnvSession } from "./waits";
 import { latestTurn } from "./implementer";
-import { ARMS, COHORT, type Model, writerAt } from "./models";
+import { type Model, armEntry } from "./models";
 import { canonicalModel } from "./models-record";
 import { QUERY_TOKEN, type QueryDependencies, query } from "./query";
 
@@ -126,19 +126,14 @@ export interface IterateEntry extends Model {
 }
 
 /**
- * The entry an iterate of `size` runs on a PR `writer` wrote: its arm's entry while its cohort runs, at the size's arms
- * or, after a resize to a size that runs none, at the one armed size; else the entry that runs its model at `size`
- * ({@link writerAt}). Fails when no list names the model, so the caller falls back to the size's own writers.
+ * The entry an iterate of `size` runs on a PR `writer` wrote: its writer A/B arm's entry while its cohort runs
+ * ({@link armEntry}). Fails otherwise, so the coordinator runs the size's first entry that can run.
  */
 export function iterateEntry(size: Size, writer: PullWriter): IterateEntry {
-	if (writer.arm !== null && writer.cohort !== null && writer.cohort === COHORT) {
-		const armed = Object.values(ARMS);
-		const arms = ARMS[size] ?? (armed.length === 1 ? armed[0] : undefined);
-		if (arms) return { ...arms[writer.arm], arm: writer.arm, cohort: writer.cohort };
-	}
-	const entry = writerAt(size, writer.model);
-	if (entry === null) throw new Error(`no write list names ${writer.model}, the PR's writer`);
-	return { ...entry, arm: null, cohort: null };
+	if (writer.arm === null || writer.cohort === null) throw new Error("the PR's writers ran no writer A/B arm");
+	const entry = armEntry(size, writer.arm, writer.cohort);
+	if (typeof entry === "string") throw new Error(entry);
+	return { ...entry, arm: writer.arm, cohort: writer.cohort };
 }
 
 /**

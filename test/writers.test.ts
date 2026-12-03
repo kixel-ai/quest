@@ -31,27 +31,14 @@ test("a PR's writer sums each model's spend across sessions and efforts, skippin
 	);
 });
 
-test("an iterate keeps its arm while the cohort runs, else the writer's own model at its size", () => {
+test("an iterate runs its arm's entry while the cohort runs, and fails otherwise", () => {
 	const armed = { harness: "claude", model: "claude-opus-5-5", effort: "medium", arm: "B" as const };
-	expect(iterateEntry("M", { ...armed, cohort: "m-writer-effort" })).toEqual({
-		harness: "claude",
-		model: "claude-opus-5-5",
-		effort: "medium",
-		arm: "B",
-		cohort: "m-writer-effort",
-	});
-	// An ended cohort's PR iterates on its writer's model, at the size's effort for it.
-	expect(iterateEntry("M", { ...armed, cohort: "ended" })).toEqual({
-		harness: "claude",
-		model: "claude-opus-5-5",
-		effort: "high",
-		arm: null,
-		cohort: null,
-	});
-	expect(iterateEntry("XS", { ...armed, arm: null, cohort: null, model: "gpt-6.2-sol" }).effort).toBe("xhigh");
-	expect(() => iterateEntry("M", { ...armed, arm: null, cohort: null, model: "kimi-9" })).toThrow(
-		"no write list names kimi-9",
-	);
+	const entry = { ...armed, cohort: "m-writer-effort" };
+	expect(iterateEntry("M", entry)).toEqual(entry);
+	// After a resize, the cohort's one armed size's entry.
+	expect(iterateEntry("XS", entry)).toEqual(entry);
+	expect(() => iterateEntry("M", { ...armed, cohort: "ended" })).toThrow("cohort ended has ended");
+	expect(() => iterateEntry("M", { ...armed, arm: null, cohort: null })).toThrow("ran no writer A/B arm");
 });
 
 test("the writer query names only a well-formed PR, and its rows parse strictly", () => {

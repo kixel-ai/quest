@@ -1965,7 +1965,7 @@ exec sh -c "$*"
 		);
 	});
 
-	test("rolls up the writer A/B by size, cohort, and arm, leaving out a PR a writer ran off its arm", async () => {
+	test("rolls up the writer A/B by size, cohort, and arm, keeping a PR a later writer continued off its arm", async () => {
 		const advisedB = "arm B, cohort advisor-2026-11, advisor claude-opus-5-5";
 		const modelSpend = {
 			requests: 1,
@@ -2013,7 +2013,7 @@ exec sh -c "$*"
 					"- Size: M",
 					"- Implementer: Claude Code, claude-opus-5-5, medium effort (arm A)",
 				),
-				// A fallback to Sol names no arm, and an iterate naming the other arm, so neither PR counts.
+				// A fallback to Sol names no arm, so it counts in none; an iterate naming the other arm leaves its PR in its first.
 				armed(23, "quest/m0/off", "- Size: M", "- Implementer: Codex, gpt-6.2-sol, high effort"),
 				armed(
 					24,
@@ -2038,7 +2038,7 @@ exec sh -c "$*"
 					"- Size: M",
 					"- Implementer: Claude Code, claude-opus-5-5, high effort (arm A, cohort advisor-2026-11)",
 				),
-				// An iterate without the advisor ran off its arm.
+				// An iterate without the advisor ran off its arm, which keeps the PR.
 				armed(
 					28,
 					"quest/m0/unadvised",
@@ -2054,7 +2054,7 @@ exec sh -c "$*"
 					`- Implementer: Claude Code, claude-sonnet-5-5, high effort (${advisedB})`,
 					`- Implementer: Claude Code, claude-sonnet-5-5, medium effort (iterate, M, ${advisedB})`,
 				),
-				// An unknown first effort matches either, but two known ones still differ.
+				// An unknown first effort leaves the treatment unverified, so later efforts cannot leave it.
 				armed(
 					30,
 					"quest/m0/efforts",
@@ -2063,7 +2063,7 @@ exec sh -c "$*"
 					`- Implementer: Claude Code, claude-sonnet-5-5, high effort (iterate, M, ${advisedB})`,
 					`- Implementer: Claude Code, claude-sonnet-5-5, medium effort (iterate, M, ${advisedB})`,
 				),
-				// An iterate that reported no effort leaves the treatment unverified, so it counts apart.
+				// An iterate that reported no effort stays in its first line's arm and effort.
 				armed(
 					31,
 					"quest/m0/unverified",
@@ -2116,14 +2116,15 @@ exec sh -c "$*"
 				a.tally.rounds,
 				a.sessions,
 				a.spend.cost,
+				a.offArm,
 			]),
 		).toEqual([
-			["M", null, "A", "claude-opus-5-5", "medium", null, 1, 1, 2, 0, 0],
-			["M", null, "A", "claude-opus-5-5", "unknown", null, 1, 1, 2, 0, 0],
-			["M", null, "B", "claude-opus-5-5", "high", null, 2, 2, 4, 4, 9],
-			["M", "advisor-2026-11", "A", "claude-opus-5-5", "high", null, 1, 1, 2, 0, 0],
+			["M", null, "A", "claude-opus-5-5", "medium", null, 2, 2, 4, 0, 0, 0],
+			["M", null, "B", "claude-opus-5-5", "high", null, 3, 3, 6, 4, 9, 1],
+			["M", "advisor-2026-11", "A", "claude-opus-5-5", "high", null, 1, 1, 2, 0, 0, 0],
 			// The advisor's spend counts in its arm's.
-			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "high", "claude-opus-5-5", 1, 1, 2, 1, 3],
+			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "high", "claude-opus-5-5", 3, 3, 6, 1, 3, 2],
+			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "unknown", "claude-opus-5-5", 1, 1, 2, 0, 0, 0],
 		]);
 		// The advised writer's accuracy row is its own, with its advisor's spend in its cost.
 		const advised = report.accuracy.filter((a) => a.advisor !== null);
@@ -2141,7 +2142,8 @@ exec sh -c "$*"
 		);
 		expect(text).toContain("Writer A/B by size, cohort, and arm:\n");
 		expect(text).toContain(
-			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n",
+			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5     3 PRs, 3 merged, 0 handed back, 3 reviewed: rounds 2.0, findings 3 (medium 3): fixed 3, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n" +
+				"     7-day escapes 0/3 (0%), ~$3.00 per merged PR incl. fixes over 1/3 with spend; 2 continued off the arm\n",
 		);
 	});
 
@@ -2334,7 +2336,7 @@ exec sh -c "$*"
 				pr(50, "quest/m0/arm-50", body(line), at(6)),
 				// Started after the cutover: routing alone enrolls it.
 				pr(51, "quest/m0/arm-51", body(), at(6)),
-				// An iterate routed at another effort leaves its PR in neither arm.
+				// An iterate routed at another effort keeps its PR in its arm, continued off it.
 				pr(52, "quest/m0/arm-52", body(line), at(6)),
 			],
 			sessions: [spent(50), spent(51), spent(52)],
@@ -2349,8 +2351,8 @@ exec sh -c "$*"
 			{ since: "2026-11-05" },
 			{ ...deps(sessions), routing: (_harness: string, session: string) => routing.get(session) ?? null },
 		);
-		expect(report.arms.map((row) => [row.cohort, row.size, row.arm, row.effort, row.pulls])).toEqual([
-			["m-writer-effort", "M", "B", "medium", 2],
+		expect(report.arms.map((row) => [row.cohort, row.size, row.arm, row.effort, row.pulls, row.offArm])).toEqual([
+			["m-writer-effort", "M", "B", "medium", 3, 1],
 		]);
 		expect(report.pulls.find((pull) => pull.number === 51)!.implementers).toEqual([
 			{

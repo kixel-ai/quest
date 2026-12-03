@@ -1209,7 +1209,8 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 	write(state, { "quest/config.json": '{"telemetry":{"hostMetrics":true}}' });
 	const old = tempDir();
 	writeFileSync(join(old, "quest"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
-	const entry = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+	// Its gate admits against an idle host, so a busy one cannot hold the task until the suite times out.
+	const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
 	const result = spawnSync(
 		process.execPath,
 		["--no-env-file", entry, "run", "--tier", "pr", "--all", "--no-cache", "--root", dir],
@@ -1228,6 +1229,8 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 		},
 	);
 	expect(result.status, result.stderr).toBe(0);
+	// The task's gate admitted it through the entry's ledger, not the host's.
+	expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
 	expect(readFileSync(join(state, "record.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));

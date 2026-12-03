@@ -2084,8 +2084,10 @@ Code writes, and Codex's Sol stands behind it:
 list, or the next size's while a `Maintainer:` item under its `## Waiting`,
 other than an action, leaves a decision open, since settling it is part of the work; an XL stays
 XL. `/quest-run` starts a quest on the first entry that can run, and falls
-to the next only when its CLI is missing or logged out; a writer at its usage
-limit is waited out, since the model that starts a PR writes all of it.
+to the next when its CLI is missing or logged out or it reaches its usage
+limit: it releases a claim with no work and starts again, or records the
+handoff under the draft's `## Waiting` and continues it as an iterate in the
+same worktree.
 
 A quarter of quests skip their size's first writer, to give Sol samples
 against Claude: a quest explores when the first byte of
@@ -2104,33 +2106,40 @@ first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
 Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
 `cohort` are `null`.
 
-A `/quest-iterate` stays on the PR's writer: the model with the largest share
-of the cost of its implementing and iterating sessions, as Kixel Quest records
-them, skipping spend that names no model. The coordinator dispatching it sizes
-the work left on the PR, not the quest's original size, so a merge-and-record
-iterate on an L quest runs at XS, and `quest writer` prints the entry to run,
-reading the PR's sessions through the visibility server's `/api/query` (see
-`quest query`):
+A `/quest-iterate` runs on its size's first entry that can run, whichever
+model wrote the PR, skipping a writer at its usage limit rather than waiting.
+The coordinator dispatching it sizes the work left on the PR, not the quest's
+original size, so a merge-and-record iterate on an L quest runs at XS, and
+`quest models` prints the entries to try:
+
+```console
+$ quest models XS
+claude	claude-sonnet-5-5	high
+codex	gpt-6.2-sol	xhigh
+```
+
+An iterate on a PR whose first armed writing session ran a writer A/B cohort
+that still runs tries that arm's entry first, even after the PR is resized,
+and `quest writer` prints it, followed by the arm and cohort, which the
+coordinator passes to the iterate's `quest records route`. It reads the PR's
+sessions as Kixel Quest records them, through the visibility server's
+`/api/query` (see `quest query`):
 
 ```console
 $ quest writer 1234 XS
-claude	claude-opus-5-5	medium
-
-$ quest models XS --writer claude-opus-5-5
-claude	claude-opus-5-5	medium
+claude	claude-opus-5-5	medium	B	m-writer-effort
 ```
 
-It prints the size's entry for the writer's model, as `quest models --writer`
-does: the size's own entry, or else its entry at the nearest size that lists
-it, the larger on a tie. A model no list names, such as `gpt-6.2-astra`, or a
-PR Kixel Quest records no writer for, is an error, and the coordinator then
-starts the iterate on its size's first entry that can run. While the writer
-A/B cohort the PR's first armed session ran still runs, it prints that arm's
-entry instead, even after the PR is resized, followed by the arm and cohort,
-which the coordinator passes to the iterate's `quest records route`. Plain
-output prints harness, model, and effort, tab-separated, and `--json` prints
-one `{harness, model, effort, arm, cohort}` object. `quest review` still
-reviews the whole branch at the PR's size.
+After a resize to a size that runs no arms, it prints the arm's entry at the
+cohort's one armed size. A PR Kixel Quest records no writer for, or whose
+writers ran no running arm, is an error, and the coordinator then runs
+`quest models <size>`. `quest usage` keeps the PR in that arm when a later
+writer continues it off the arm, counting it as `continued off the arm`.
+Plain output prints harness, model, effort, arm, and cohort, tab-separated,
+and `--json` prints one `{harness, model, effort, arm, cohort}` object.
+`quest models <size> --arm <arm> --cohort <cohort>` prints an arm's entry the
+same way, refusing an ended cohort. `quest review` still reviews the whole
+branch at the PR's size.
 
 `quest implementer` prints the running session's writer as an `Implementer:`
 line, reading its transcript on this host and naming the model and effort with
@@ -2504,8 +2513,9 @@ otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
-and Codex counts a persistent 429 as the limit for gateways set by
-`OPENAI_BASE_URL` or `openai_base_url`.
+and Codex counts the first 429 it gives up on as the limit for a gateway set by
+`OPENAI_BASE_URL` or `openai_base_url`, or a custom `model_provider`, ending the
+turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
 ### Risk tiers
@@ -2819,9 +2829,10 @@ counts them, and a record written before tallies
 counts as unreviewed. An `Implementer:` line's own size, as
 `(iterate, XS)`, counts over the PR's, and a line naming an advisor, as
 `(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
-with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
-each of its `Implementer:` lines and each writing session's routing on this host name the same arm, cohort, harness, model,
-effort (`unknown` matching any, but then reported as `unknown` effort), and advisor; lines that name no cohort, written before cohorts, report under `-`.
+with the same outcomes and every session's spend, its advisor's included, counting a sized PR under the
+arm, cohort, writer, effort, and advisor its first `Implementer:` line or, after those, writing session's
+routing on this host names, and how many of them a later
+writer continued off the arm, as when the arm's model hit its usage limit; lines that name no cohort, written before cohorts, report under `-`.
 Each arm shows its 7-day escapes over the merged PRs old enough to judge.
 Mean cost per merged PR covers those with attributed sessions, across all
 roles, and adds observed spend on their merged fixes. A fix's spend is divided

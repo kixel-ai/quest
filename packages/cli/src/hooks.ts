@@ -568,7 +568,7 @@ function codexRoute(
 		saveRouting(env, "codex", session, routing);
 		return {
 			permissionDecision: "allow",
-			updatedInput: { ...input, command: "printf '%s\\n' 'Quest recorded session routing.'" },
+			updatedInput: { ...input, command: "echo 'Quest recorded session routing.'" },
 		};
 	} catch (error) {
 		return {

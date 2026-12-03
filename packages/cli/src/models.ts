@@ -49,9 +49,8 @@ const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fa
 const grok = (effort: string): Asked => ({ harness: "grok", model: "grok-4.7", effort });
 
 /**
- * Each size's writers, ranked: Claude, then Sol. A spawn starts the quest on the first that can run, falling to the
- * next only when its CLI is missing or logged out, since the model that writes a PR runs all its iterates; a writer
- * at its usage limit is waited out. A quarter of quests skip the first writer ({@link questWriters}). XS runs Sonnet
+ * Each size's writers, ranked: Claude, then Sol. A spawn or iterate runs the first that can run, falling to the next
+ * when its CLI is missing or logged out or it reaches its usage limit. A quarter of quests skip the first writer ({@link questWriters}). XS runs Sonnet
  * rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap its compaction window
  * there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at low, which misses too
  * much. XL runs Opus at xhigh rather than Fable, which costs several times as much and draws on a limit a
@@ -171,7 +170,7 @@ export const ADVICE: Record<Level, Ladder> = {
 };
 
 /**
- * The writer A/B's running cohort, which every Implementer line on an armed PR names, or null when no A/B runs.
+ * The writer A/B's running cohort, which an armed PR's writing sessions record, or null when no A/B runs.
  */
 export const COHORT: string | null = "m-writer-effort";
 
@@ -181,6 +180,22 @@ export const COHORT: string | null = "m-writer-effort";
 export const ARMS: Partial<Record<Size, Record<Arm, Model>>> = {
 	M: { A: WRITERS.M[0]!, B: opus("medium") },
 };
+
+/**
+ * Writer A/B `arm`'s entry at `size` while `cohort` runs, at the cohort's one armed size when `size` runs no arms, or
+ * why it has none: an iterate on a PR an earlier arm wrote runs its size's first entry that can run.
+ */
+export function armEntry(size: Size, arm: Arm, cohort: string): Model | string {
+	const armed = Object.values(ARMS);
+	const arms = ARMS[size] ?? (armed.length === 1 ? armed[0] : undefined);
+	const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
+	if (COHORT === null || cohort !== COHORT) {
+		const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
+		return `cohort ${cohort} has ended, ${running}; ${earlier}`;
+	}
+	if (!arms) return `${size} runs no writer arms; ${earlier}`;
+	return arms[arm];
+}
 
 /** Whether two entries run the same harness, model, and effort. */
 export const sameEntry = (a: Model, b: Model): boolean =>
@@ -214,21 +229,6 @@ export function questWriters(doc: Doc): {
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
 	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
-}
-
-/**
- * The entry that runs `model` on work of `size`: its own in that size's list,
- * else its entry at the nearest size that lists it, the larger on a tie, or
- * null when no list names it.
- */
-export function writerAt(size: Size, model: string): Model | null {
-	const at = SIZES.indexOf(size);
-	const listed = SIZES.flatMap((each, index) => {
-		const entry = WRITERS[each].find((e) => e.model === model);
-		return entry ? [{ entry, distance: Math.abs(index - at), index }] : [];
-	});
-	listed.sort((a, b) => a.distance - b.distance || b.index - a.index);
-	return listed[0]?.entry ?? null;
 }
 
 /**
