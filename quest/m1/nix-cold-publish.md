@@ -14,6 +14,8 @@ Remaining: once the cache Worker serves `nix.kixel.quest`, read the logged reaso
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publisher independently of the hostname move. Five protected builds failed, and the publisher survives cutover. Identify the failing operation before choosing a repair. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Land the B2 diagnostics first and keep this quest open; the repair follows once the deployed cache Worker logs B2's reason. (Rejected: grant a B2 read key first; repair blind by trusting a `206` ranged `GET`.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1327#issuecomment-7382195729)
+
 ## Waiting
 
 - Maintainer (action): deploy the `kixel-quest-cache` Worker (`packages/cache`) so it serves `nix.kixel.quest`, then let a cold publish run. Verify with `curl -sI https://nix.kixel.quest/nix-cache-info`, which shows `X-Cache-Worker-Version`, and with a Workers Logs entry from `kixel-quest-cache` ending in `to a ranged GET`.
