@@ -14,7 +14,7 @@ export interface Caused {
 	culprit: number;
 	/** Null when the line names none, or one outside {@link FINDERS}. */
 	found: Finder | null;
-	/** The reviewer a `reviewer` finder names, such as `Pullfrog`; null for any other finder or a bare `reviewer`. */
+	/** The reviewer a `reviewer` finder names, such as `Pullfrog`, or null. */
 	reviewer: string | null;
 	/** The incident ID the line names, if any. */
 	incident: string | null;
@@ -94,7 +94,7 @@ export function causedBy(body: string): Caused[] {
 				repository: (culprit[1] as string).toLowerCase(),
 				culprit: number,
 				found,
-				reviewer: name === "" || name.length > NAME_LIMIT ? null : name,
+				reviewer: name.length <= NAME_LIMIT && /[\p{L}\p{N}]/u.test(name) ? name : null,
 				incident: field(INCIDENT),
 				severity: (field(SEVERITY)?.toLowerCase() as Severity | undefined) ?? null,
 				replaces:

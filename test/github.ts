@@ -243,7 +243,6 @@ function queueTarget(repo: Repo, pull: Pull) {
 		number: pull.number,
 		url: `https://github.com/${repo.owner}/${repo.name}/pull/${pull.number}`,
 		title: pull.title,
-		body: pull.body ?? "",
 		isDraft: !!pull.draft,
 		headRefName: pull.branch,
 		headRefOid: headOf(repo, pull),
@@ -634,6 +633,7 @@ export function fakeGitHub(world: World) {
 									data: {
 										node: {
 											number: pull.number,
+											body: pull.body ?? "",
 											repository: { nameWithOwner: `${repo.owner}/${repo.name}` },
 											state: pull.merged ? "MERGED" : pull.closed ? "CLOSED" : "OPEN",
 											baseRefName: pull.base ?? defaultOf(repo),

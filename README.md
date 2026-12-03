@@ -1252,6 +1252,11 @@ it, and merge commits are refused on a base that requires linear history. A pick
 required approval keeps its place, and one another session holds waits, armed,
 until its hold clears.
 
+Before building an unheld pick, the watcher checks its `## Caused by` lines.
+A line that names a culprit needs a recognized finder. A reviewer finder
+also needs a name, as in `found by reviewer Pullfrog`. The ejection comment
+identifies the lines to fix. Edit the description and pick the same head again.
+
 For the oldest pick it merges the base into the picked head with the quest
 merge driver, in the daemon's private repository, and pushes that merge to
 `quest-queue/<base>/<number>`. The repository's queue workflow builds that

@@ -12,11 +12,12 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { refused as causedByRefusal, type Repository } from "@kixel-ai/quest-core/core";
 import {
 	baseRemote,
 	eject,
 	ejection,
+	type Ejection,
 	type Entry,
 	git,
 	type LandMethod,
@@ -596,30 +597,35 @@ export async function ownPass(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
 	const plan = await resolvePreparedQueue(queue.root, state, repository, { base, method: queue.method }, deps);
-	for (const item of plan.eject) {
+	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.
 		const paused = requeuedHeads(state, item.number);
 		if (paused?.paused) endPick(state, item.number, paused.pick);
 		if (await eject(github, plan, item)) own.lines.push(`ejected ${item.number} ${item.reason}`);
 		forgetHeads(state, item.number);
-	}
+	};
+	for (const item of plan.eject) await disarm(item);
 	const held = new Set<number>();
 	for (const entry of plan.queue) {
 		const pull = await readPull(github, entry.id);
-		if (isHeld(pull)) held.add(entry.number);
-		// Read fresh, since a deleted fork's head shows as no repository, which the plan reads as the base's.
-		else if (queue.refuseForks && isFork(pull, own.name)) {
-			const item = ejection(entry, "fork_head", "fork pull requests cannot use the private runner");
-			if (await eject(github, plan, item)) own.lines.push(`ejected ${entry.number} fork_head`);
-			forgetHeads(state, entry.number);
-			own.ended.add(entry.number);
-			await own.show(entry.number, entry.head, {
-				status: "completed",
-				conclusion: "failure",
-				title: "Removed from the queue",
-				summary: "Fork pull requests cannot use the private runner.",
-			});
+		if (isHeld(pull)) {
+			held.add(entry.number);
+			continue;
 		}
+		// A deleted fork's head shows as no repository, which the plan reads as the base's.
+		const fork = queue.refuseForks && isFork(pull, own.name);
+		const body = pull.body;
+		if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+		const detail = fork ? "fork pull requests cannot use the private runner" : causedByRefusal(body);
+		if (detail === null) continue;
+		await disarm(ejection(entry, fork ? "fork_head" : "caused_by", detail));
+		own.ended.add(entry.number);
+		await own.show(entry.number, entry.head, {
+			status: "completed",
+			conclusion: "failure",
+			title: "Removed from the queue",
+			summary: fork ? "Fork pull requests cannot use the private runner." : detail,
+		});
 	}
 
 	if (build) {

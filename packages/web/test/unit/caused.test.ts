@@ -66,12 +66,15 @@ test("the finder is the group that ends the line, whole, and an indented second 
 	expect(refused(body("- [a/b#1](u) - x\n\nNot part of it (found by canary)"))).not.toBeNull();
 });
 
-test("a bare reviewer still parses, but queue validation asks for the reviewer's name", () => {
-	const bare = body("- [a/b#1](u) - x (found by reviewer)");
-	const [line] = causedBy(bare);
-	expect(line).toMatchObject({ found: "reviewer", reviewer: null });
-	expect(refused(bare)).toContain("line 5");
-	expect(refused(bare)).toContain("found by reviewer Pullfrog");
+test("an unnamed reviewer still parses, but queue validation asks for the reviewer's name", () => {
+	for (const field of ["found by reviewer", "found by reviewer."]) {
+		const description = body(`- [a/b#1](u) - x (${field})`);
+		const [line] = causedBy(description);
+		expect(line).toMatchObject({ found: "reviewer", reviewer: null });
+		const said = refused(description);
+		expect(said).toContain("line 5");
+		expect(said).toContain("found by reviewer Pullfrog");
+	}
 });
 
 test("a refusal names the lines missing a finder and the lines missing a reviewer", () => {

@@ -411,6 +411,22 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(pull.head).toBe(head);
 	});
 
+	test("a held pick keeps its place while its reviewer attribution is fixed", async () => {
+		const { forge, pass } = setup();
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body, labels: ["quest:active"] } });
+		const pick = pull.autoMerge;
+		expect(await pass()).toEqual([]);
+		expect(queued(forge, 1)).toBeNull();
+		expect(shown(forge)[1]).toBe("queued Held");
+		expect(forge.comment(1)).toBeUndefined();
+
+		pull.body = body.replace("found by reviewer", "found by reviewer Pullfrog");
+		pull.labels = [];
+		expect(await pass()).toEqual(["building 1"]);
+		expect(pull.autoMerge).toEqual(pick);
+	});
+
 	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for the land fixer", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
