@@ -1752,8 +1752,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"iterate continues a PR on this list's first entry that can run, whichever model wrote it, passing over " +
 				"a writer at its usage limit." +
 				armsText +
-				" An iterate on a PR whose first Implementer line names a running arm runs the model and effort that " +
-				"line records instead; --arm with --cohort prints that arm's entry for the effort such a " +
+				" An iterate on a PR whose first Implementer line names a running arm tries the model and effort that " +
+				"line records first; --arm with --cohort prints that arm's entry for the effort such a " +
 				"line leaves out, using the cohort's enrollment size when it enrolls only one size, " +
 				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",

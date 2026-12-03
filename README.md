@@ -2087,8 +2087,7 @@ XL. `/quest-run` starts a quest on the first entry that can run, and falls
 to the next when its CLI is missing or logged out or it reaches its usage
 limit: it releases a claim with no work and starts again, or records the
 handoff under the draft's `## Waiting` and continues it as an iterate in the
-same worktree; a writer A/B arm that pushed work waits out its limit or
-re-login.
+same worktree.
 
 A quarter of quests skip their size's first writer, to give Sol samples
 against Claude: a quest explores when the first byte of
@@ -2119,9 +2118,9 @@ codex	gpt-6.2-sol	xhigh
 ```
 
 An iterate on a PR whose first `Implementer:` line names a running arm
-runs the model and effort that line records instead, waiting out its usage
-limit since the cohort's readout drops PRs another model touched, even after
-the PR is resized;
+tries the model and effort that line records first, even after the PR is
+resized, and `quest usage` keeps the PR in that arm when a later writer
+continues it off the arm, counting it as `continued off the arm`;
 `--arm` with `--cohort` prints that arm's entry while its cohort runs, using
 the enrollment size for a cohort that enrolls only one size. It refuses an
 ended cohort.
