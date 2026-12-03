@@ -257,23 +257,28 @@ class Reports {
 		this.#queued.push(next);
 	}
 
-	/** The latest report at each key, in log order, all stamped with `version`. */
-	rows(version: number): rows.Rows {
+	/**
+	 * The latest report at each key, stamped from `version` up a millisecond each in log order, so v_breakages ranks a
+	 * host's later revision of a report above its earlier one, as it ranks live posts by arrival.
+	 */
+	rows(version: number): Record<string, unknown>[] {
 		const kept = new Map<string, Record<string, unknown>>();
 		for (const next of this.#queued) {
 			const row = rows.breakage(...next());
-			const key = [
+			const at = Date.parse(row.at as string);
+			const key = JSON.stringify([
 				row.repository,
 				row.incident,
 				row.sender,
 				row.fix_repository,
 				row.fix,
 				row.culprit,
-				Date.parse(row.at as string),
-			];
-			kept.set(JSON.stringify(key), row);
+				at,
+			]);
+			kept.delete(key);
+			kept.set(key, row);
 		}
-		return stamped(version, { breakage_reports: [...kept.values()] });
+		return [...kept.values()].map((row, i) => ({ ...row, ingested_at: iso(version + i - HISTORY) }));
 	}
 }
 
@@ -982,8 +987,10 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 	// Above every earlier pass's, even when the clock has stepped back since.
 	const newest = await sink.newest("breakage_reports");
 	const version = Math.max(now, newest === null ? 0 : newest + HISTORY + 1);
-	if (version - HISTORY >= Date.UTC(2000, 0, 1)) throw new Error("imported breakages have run into the live range");
-	await write(sink, report, reports.rows(version));
+	const imported = reports.rows(version);
+	if (version + imported.length - HISTORY >= Date.UTC(2000, 0, 1))
+		throw new Error("imported breakages have run into the live range");
+	await write(sink, report, { breakage_reports: imported });
 	bump(report.removed, "breakage_reports");
 	await sink.remove(
 		"breakage_reports",

@@ -29,12 +29,13 @@ CREATE TABLE IF NOT EXISTS breakage_reports (
 ORDER BY (repository, incident, sender, fix_repository, fix, culprit, at)
 COMMENT 'Each sender''s reports of escaped bugs; read v_breakages, one row per breakage';
 
--- Each breakage once: a named incident by its repository and incident, else by its culprit and fix, where a report
--- naming no incident gives way to one naming the same culprit and fix. Each field comes from the latest report naming
--- one, a merged fix's own line before any host's: reports order by when their fix landed (its merge, else its close for
--- a fix the merge queue landed), else when they observed it, then by fix, culprit, sender and observation, so no
--- arrival order matters. The fix and its replacement come as a pair, the culprit's record from the latest reports of the chosen culprit
--- that hold each part, else its PR, and the breakage keeps when it was first observed.
+-- Each breakage once: a named incident by its repository and incident, else by its culprit and fix. Each field comes from
+-- the latest report naming one, a merged fix's own line before any host's. Reports order by when their fix landed (its
+-- merge, else its close for a fix the merge queue landed), else when they observed it, then by sender, then a host's
+-- later post first, then by fix, culprit and observation: only a host's revisions of its own reports depend on arrival.
+-- The fix and its replacement come as a pair, the culprit's record from the latest reports of the chosen culprit that
+-- hold each part, else its PR, and the breakage keeps when it was first observed. A report naming no incident joins the
+-- incident whose chosen culprit and fix it names, adding to that row rather than repeating it.
 CREATE OR REPLACE VIEW v_breakages AS
 WITH
 	reports AS (
@@ -42,12 +43,33 @@ WITH
 			r.culprit AS culprit, r.found AS found, r.reviewer AS reviewer, r.severity AS severity, r.at AS at,
 			(r.replaces_repository, r.replaces) AS replacement,
 			(r.culprit_merged, r.culprit_tier, r.culprit_size, r.culprit_writers, r.culprit_reviewers) AS record,
-			(r.sender = 0, coalesce(p.merged_at, p.closed_at, r.at), r.fix_repository, r.fix, r.culprit, r.sender, r.at) AS rank
+			(r.sender = 0, coalesce(p.merged_at, p.closed_at, r.at), r.sender,
+				if(r.sender = 0, toDateTime64(0, 3, 'UTC'), r.ingested_at), r.fix_repository, r.fix, r.culprit, r.at) AS rank
 		FROM breakage_reports AS r FINAL
 		LEFT JOIN pulls AS p FINAL ON p.repository = r.fix_repository AND p.number = r.fix
-		WHERE r.incident != '' OR (r.repository, r.culprit, r.fix_repository, r.fix) NOT IN (
-			SELECT repository, culprit, fix_repository, fix FROM breakage_reports FINAL WHERE incident != ''
-		)
+	),
+	-- Each incident's chosen culprit and fix from its own reports, and the first incident to choose each pair.
+	choices AS (
+		SELECT repository, incident, argMaxIf(culprit, rank, culprit != 0) AS choice,
+			argMaxIf((fix_repository, fix), rank, fix != 0) AS pair
+		FROM reports
+		WHERE incident != ''
+		GROUP BY repository, incident
+	),
+	pairs AS (
+		SELECT repository, choice AS culprit, tupleElement(pair, 1) AS fix_repository, tupleElement(pair, 2) AS fix,
+			min(incident) AS first_incident
+		FROM choices
+		WHERE choice != 0 AND tupleElement(pair, 2) != 0
+		GROUP BY repository, culprit, fix_repository, fix
+	),
+	grouped AS (
+		SELECT r.repository AS repository, if(r.incident = '', q.first_incident, r.incident) AS incident,
+			r.fix_repository AS fix_repository, r.fix AS fix, r.culprit AS culprit, r.found AS found, r.reviewer AS reviewer,
+			r.severity AS severity, r.at AS at, r.replacement AS replacement, r.record AS record, r.rank AS rank
+		FROM reports AS r
+		LEFT JOIN pairs AS q ON q.repository = r.repository AND q.culprit = r.culprit
+			AND q.fix_repository = r.fix_repository AND q.fix = r.fix
 	),
 	folded AS (
 		SELECT repository, incident,
@@ -57,7 +79,7 @@ WITH
 			argMaxIf((found, reviewer), rank, found IS NOT NULL) AS finder,
 			argMaxIf(severity, rank, severity IS NOT NULL) AS latest_severity,
 			min(at) AS first_at
-		FROM reports
+		FROM grouped
 		GROUP BY repository, incident, if(incident = '', fix_repository, '') AS fix_repository_key,
 			if(incident = '', fix, 0) AS fix_key, if(incident = '', culprit, 0) AS culprit_key
 	),

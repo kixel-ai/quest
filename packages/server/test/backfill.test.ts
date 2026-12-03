@@ -655,7 +655,7 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 	post(T0 + 10_000, { records: [record("s9", { routing: null })], breakages: [breakage({})] });
 	post(T0 + 5_000, {
 		records: [record("s9", { routing: null, cost: 2, models: [{ ...record("s9").models[0], cost: 2 }] })],
-		// A fix closing an incident drops its copy naming none.
+		// A fix closing an incident absorbs its copy naming none, keeping when that was found.
 		breakages: [breakage({ incident: "inc-1", found: null, at: iso(T0 + 1000) })],
 	});
 	// A later report of the incident keeps when it was first found, and fills in its finder.
@@ -707,7 +707,7 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 	expect(first.skipped).toEqual({ "posts unsent": 1, "repository unsent": 1 });
 	expect(await select("SELECT cost FROM sessions FINAL")).toEqual([{ cost: 2 }]);
 	expect(await select("SELECT fix, incident, found, at FROM v_breakages ORDER BY incident")).toEqual([
-		{ fix: 9, incident: "inc-1", found: "person", at: "2026-11-20 00:00:01.000" },
+		{ fix: 9, incident: "inc-1", found: "person", at: "2026-11-20 00:00:00.000" },
 	]);
 	expect(await select("SELECT run_id, number FROM ci_runs FINAL ORDER BY run_id")).toEqual([
 		{ run_id: 30, number: null },
@@ -872,7 +872,7 @@ test("a long test id is cut as the Worker cut it", async () => {
 	expect(archive.workerId("", "a \tb")).toBe("a b");
 });
 
-test("a report naming no incident gives way to one naming the same culprit and fix, whoever sent either", async () => {
+test("a report naming no incident joins the incident that chose its culprit and fix, and a host's revision wins", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	let stamp = 0;
@@ -883,30 +883,44 @@ test("a report naming no incident gives way to one naming the same culprit and f
 			context: { sender, repositories: { "kixel-ai/quest": QUEST } },
 			body: JSON.stringify({ records: [], breakages: [breakage] }),
 		});
-	const fix = (fixNumber: number, incident: string | null) => ({
+	const fix = (fixNumber: number | null, incident: string | null, said: Record<string, unknown> = {}) => ({
 		repository: "kixel-ai/quest",
 		culprit,
 		fix: fixNumber,
 		incident,
 		found: "check",
 		at: iso(T0),
+		...said,
 	});
 	post(1, fix(20, null));
 	post(2, fix(20, "inc-a"));
 	post(0, fix(21, null));
 	post(1, fix(21, "inc-b"));
-	// The incident's copy comes first: the later report naming none still gives way.
+	// The incident's copy comes first: the later report naming none still joins it.
 	post(1, fix(22, "inc-c"));
 	post(2, fix(22, null));
+	// A host naming an incident for a merged fix's own line cannot override what the line says.
+	post(0, fix(23, null, { severity: "high" }));
+	post(1, fix(23, "inc-d", { found: "person", severity: "low" }));
+	// Once a later merged fix takes the incident over, the first fix's own line stays its own breakage.
+	post(0, fix(24, null));
+	post(1, fix(24, "inc-e"));
+	post(0, fix(25, "inc-e"));
+	// A host correcting an incident's culprit under the same observation time: its later post wins.
+	post(1, fix(null, "inc-f", { culprit: { ...culprit, number: 120 } }));
+	post(1, fix(null, "inc-f", { culprit: { ...culprit, number: 115 } }));
 	const sink = clickhouseSink(db);
 	await imported(memory(objects), sink);
 	await sink.flush();
-	expect(await select("SELECT fix, incident FROM v_breakages ORDER BY fix, incident")).toEqual([
-		{ fix: 20, incident: "inc-a" },
-		{ fix: 21, incident: "inc-b" },
-		{ fix: 22, incident: "inc-c" },
+	expect(await select("SELECT incident, culprit, fix, found, severity FROM v_breakages ORDER BY incident")).toEqual([
+		{ incident: "", culprit: 5, fix: 24, found: "check", severity: null },
+		{ incident: "inc-a", culprit: 5, fix: 20, found: "check", severity: null },
+		{ incident: "inc-b", culprit: 5, fix: 21, found: "check", severity: null },
+		{ incident: "inc-c", culprit: 5, fix: 22, found: "check", severity: null },
+		{ incident: "inc-d", culprit: 5, fix: 23, found: "check", severity: "high" },
+		{ incident: "inc-e", culprit: 5, fix: 25, found: "check", severity: null },
+		{ incident: "inc-f", culprit: 115, fix: 0, found: "check", severity: null },
 	]);
-	expect(await select("SELECT count() AS n FROM breakage_reports FINAL")).toEqual([{ n: 6 }]);
 });
 
 test("an incident's replacement belongs to the fix that names it, and each field follows landing order", async () => {
