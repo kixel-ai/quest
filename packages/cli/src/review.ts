@@ -3347,7 +3347,8 @@ export function parseState(value: unknown): State {
 				(session.seat === undefined || EXTRA_SEATS.includes(session.seat)) &&
 				(session.posted === undefined || postedOn(session.posted)) &&
 				(session.held === undefined || heldCopies(session.held)) &&
-				state.tallies!.some((tally) => sameSeat(tally, session)) &&
+				// A retired reviewer's tally is dropped on read, so a state saved since keeps its session without one.
+				(!runs(session) || state.tallies!.some((tally) => sameSeat(tally, session))) &&
 				typeof session.session === "string" &&
 				typeof session.started === "number" &&
 				Array.isArray(session.rounds) &&
