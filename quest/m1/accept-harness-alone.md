@@ -10,10 +10,11 @@ Decided 2026-12-03 (maintainer, `/quest-import` of [#1336](https://github.com/ki
 
 A repository whose instructions name one reviewer (for example kixel-ai/rust2's `quest review --harness codex`) can pass a level-L head with that reviewer alone (`review.ts`: "A named reviewer runs alone, as for a repository whose instructions name its own"), but `--accept` refuses with `a head at level L needs its second reviewer's round before its findings are accepted`, because it checks `EXTRA_SEATS` against the level's `REVIEWS[needed].seats` regardless of how the rounds ran.
 
-- In the `--accept` branch of `packages/cli/src/review.ts`, skip the missing-seat check when every accepting session ran without a seat (a lone `--harness` pick), matching what a passing run of that reviewer requires. Don't infer the exception from which harness happened to run.
+- Record on each round whether it ran under `--harness` alone (for example `alone: true`). A ladder run's first pick is unseated too, so a missing `seat` can't tell them apart: a PR reviewed by the ladder at a one-seat level and then resized or re-tiered to L must still refuse.
+- In the `--accept` branch of `packages/cli/src/review.ts`, skip the missing-seat check only when every accepting round carries that flag, matching what a passing run of that reviewer requires. Don't infer the exception from which harness happened to run.
 - Keep every other acceptance check: same head, merge base, base ref, and PR body.
 
-Tests: rounds by `--harness codex` alone at level L record an acceptance on the same head; level-L rounds from the ladder missing their second seat still refuse.
+Tests: rounds by `--harness codex` alone at level L record an acceptance on the same head; level-L rounds from the ladder missing their second seat still refuse, including ladder rounds run at a one-seat level before a resize to L.
 
 ## Closes
 
