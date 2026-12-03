@@ -2085,7 +2085,8 @@ list, or the next size's while a `Maintainer:` item under its `## Waiting`,
 other than an action, leaves a decision open, since settling it is part of the work; an XL stays
 XL. `/quest-run` starts a quest on the first entry that can run, and falls
 to the next when its CLI is missing or logged out or it reaches its usage
-limit, even after it pushed work; only a writer A/B arm waits out its limit.
+limit, continuing pushed work as an iterate with the stalled session's hold
+token; a writer A/B arm that pushed work waits out its limit or re-login.
 
 A quarter of quests skip their size's first writer, to give Sol samples
 against Claude: a quest explores when the first byte of

@@ -1748,8 +1748,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the ranked entries that write work of a size, the same for every repository unless its AGENTS.md " +
 				"names others: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				". A spawn starts a quest, and an iterate continues a PR whichever model wrote it, on the first entry " +
-				"that can run, as quest unblocked --json lists them." +
+				". A spawn starts a quest on the first entry that can run, as quest unblocked --json lists them, and an " +
+				"iterate continues a PR on this list's first entry that can run, whichever model wrote it, passing over " +
+				"a writer at its usage limit." +
 				armsText +
 				" An iterate on a PR whose first Implementer line names a running arm runs the model and effort that " +
 				"line records instead; --arm with --cohort prints that arm's entry for the effort such a " +
