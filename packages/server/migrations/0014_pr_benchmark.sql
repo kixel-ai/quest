@@ -65,8 +65,12 @@ ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: per-PR review rounds';
 
 -- A selected PR shows its lifetime breakages. Keep the activity-window subsets for the aggregate panels.
-ALTER TABLE ui_bugs MODIFY QUERY
-WITH toUnixTimestamp64Milli(now64(3)) AS stamp
+DROP VIEW IF EXISTS ui_bugs;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS ui_bugs
+REFRESH EVERY 1 MINUTE
+ENGINE = MergeTree ORDER BY (observed_ms, days, repository, found_at)
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, days, culprit_repository AS repository, found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
 	culprit, fix_repository, fix,
 	concat('https://github.com/', culprit_repository, '/pull/', toString(culprit)) AS culprit_url,
@@ -78,4 +82,5 @@ FROM (
 ) ARRAY JOIN [0, 1, 7, 30] AS days
 WHERE found_at <= now64(3) AND (days = 0 OR found_at >= now64(3) - toIntervalDay(days))
 	AND (culprit_landed IS NULL OR found_at >= culprit_landed)
-ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1;
+ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+COMMENT 'Dashboard: escaped bugs per window (0 is lifetime) and culprit repository';
