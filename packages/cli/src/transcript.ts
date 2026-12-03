@@ -87,14 +87,25 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 			content.startsWith("Stop hook feedback")
 		)
 			stopBlocked = true;
-		if (record.type === "user" && !record.isMeta && !record.isCompactSummary && !record.isVisibleInTranscriptOnly) {
+		if (
+			record.type === "user" &&
+			!record.isMeta &&
+			!record.isCompactSummary &&
+			!record.isVisibleInTranscriptOnly &&
+			!record.queueTranscriptOnly
+		) {
 			if (
 				typeof content === "string" ||
 				(Array.isArray(content) && content.length && content.every((b) => b?.type !== "tool_result"))
 			) {
 				const first = typeof content === "string" ? content : content[0]?.text;
-				if (typeof first === "string" && first.startsWith("[Request interrupted by user")) turn = undefined;
-				else turn ??= timestamp(record);
+				// A new prompt after a missing stop starts a new interval. Queue-only entries never start one.
+				turn =
+					record.interruptedByShutdown ||
+					(typeof first === "string" && first.startsWith("[Request interrupted by user"))
+						? undefined
+						: timestamp(record);
+				stopBlocked = false;
 			}
 		}
 		if (!Array.isArray(content)) return;

@@ -490,7 +490,7 @@ describe("transcriptFacts", () => {
 		});
 	});
 
-	test("a Claude turn ends only when the stop hook allows it to stop", () => {
+	test("Claude turns use completed stops, skip queued input, and start fresh on resume", () => {
 		const path = join(tempDir(), "s.jsonl");
 		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
 		const message = (n: number, content: unknown) => line({ type: "user", timestamp: at(n), message: { content } });
@@ -507,14 +507,25 @@ describe("transcriptFacts", () => {
 				}) +
 				stop(1) +
 				message(2, [{ type: "tool_result", tool_use_id: "id" }]) +
-				message(2, "queued follow-up") +
+				line({
+					type: "user",
+					queueTranscriptOnly: true,
+					timestamp: at(2),
+					message: { content: "queued follow-up" },
+				}) +
 				stop(3) +
 				message(8, "interrupted prompt") +
 				message(9, "[Request interrupted by user]") +
 				stop(10) +
-				message(11, "unfinished prompt"),
+				message(11, "unfinished prompt") +
+				message(40, "resumed prompt") +
+				stop(41) +
+				message(42, "unfinished prompt"),
 		);
-		expect(transcriptFacts("claude", [path]).turns).toEqual([{ start: Date.parse(at(0)), end: Date.parse(at(3)) }]);
+		expect(transcriptFacts("claude", [path]).turns).toEqual([
+			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
+			{ start: Date.parse(at(40)), end: Date.parse(at(41)) },
+		]);
 	});
 });
 
