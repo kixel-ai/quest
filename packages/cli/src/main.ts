@@ -495,7 +495,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				env: process.env,
 				stderr: out.stderr,
 				fetch: (url, init) => fetch(url, init),
-				sleep: (ms) => sleep(ms),
+				sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
 				now: Date.now,
 				nix: realNix,
 			}).then(
