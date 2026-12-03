@@ -395,6 +395,19 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 	},
 );
 
+test("Claude's Bash hook names each concurrent child to quest implementer and quest review", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", tool_use_id: "t1", tool_name: "Bash" };
+	for (const command of ["quest implementer", "quest review --base origin/main", "quest --root . review"])
+		for (const agent of ["a1", "a2"])
+			expect(
+				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput
+					.updatedInput.command,
+			).toBe(`${command} --claude-session '${agent}'`);
+	expect(hook({ ...call, tool_input: { command: "quest status 7" } }, deps)).not.toContain("updatedInput");
+});
+
 test("Codex's trusted hook saves only a literal route for the calling session", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();

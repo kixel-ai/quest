@@ -578,7 +578,10 @@ function codexRoute(
 	}
 }
 
-/** Claude Bash inherits the parent ID. Append the hook's identity to a standalone routing call. */
+/**
+ * Claude Bash inherits the parent ID. Append the hook's identity to a standalone call of a command that names its own
+ * session: routing, and the writer `quest implementer` prints and `quest review` stays no weaker than.
+ */
 function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
 	const input = value.tool_input;
 	const command = input?.command;
@@ -587,7 +590,8 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 	const call = standaloneCommand(command);
 	if (!call || basename(call.argv[0]!) !== "quest") return undefined;
 	const [group, action] = questCommand(call.argv.slice(1));
-	if (group !== "records" || action !== "route") return undefined;
+	if (!((group === "records" && action === "route") || group === "implementer" || group === "review"))
+		return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
 	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };

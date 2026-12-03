@@ -2104,58 +2104,58 @@ first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
 Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
 `cohort` are `null`.
 
-A `/quest-iterate` stays on the PR's writer, the model its `## Models`
-record's first `Implementer:` line names, so the other model can always
-review it. The coordinator dispatching it sizes the work left on the PR, not
-the quest's original size, so a merge-and-record iterate on an L quest runs at
-XS, and `quest models` prints the entry to run:
+A `/quest-iterate` stays on the PR's writer: the model with the largest share
+of the cost of its implementing and iterating sessions, as Kixel Quest records
+them, skipping spend that names no model. The coordinator dispatching it sizes
+the work left on the PR, not the quest's original size, so a merge-and-record
+iterate on an L quest runs at XS, and `quest writer` prints the entry to run,
+reading the PR's sessions through the visibility server's `/api/query` (see
+`quest query`):
 
 ```console
-$ quest models XS
-claude	claude-sonnet-5-5	high
-codex	gpt-6.2-sol	xhigh
+$ quest writer 1234 XS
+claude	claude-opus-5-5	medium
 
 $ quest models XS --writer claude-opus-5-5
 claude	claude-opus-5-5	medium
 ```
 
-`--writer` prints the size's entry for that model, or else its entry at the
-nearest size that lists it, the larger on a tie. A model no list names, such
-as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on its
-size's first entry that can run. An iterate on a PR whose first
-`Implementer:` line names an arm runs the model and effort that line
-records instead, even after the PR is resized; `--arm` with `--cohort`
-prints that arm's entry while its cohort runs, using the enrollment size for
-a cohort that enrolls only one size. It refuses an ended cohort.
-Plain output prints harness, model, and effort per line, tab-separated,
-and `--json` prints an array of `{harness, model, effort}` objects. The
-iterate records the size it was given in its `Implementer:` line, as
-`Implementer: Claude Code, claude-opus-5-5, medium effort (iterate, XS)`, so
-the model check can audit the routing. `quest review` still reviews the
-whole branch at the PR's size.
+It prints the size's entry for the writer's model, as `quest models --writer`
+does: the size's own entry, or else its entry at the nearest size that lists
+it, the larger on a tie. A model no list names, such as `gpt-6.2-astra`, or a
+PR Kixel Quest records no writer for, is an error, and the coordinator then
+starts the iterate on its size's first entry that can run. While the writer
+A/B cohort the PR's first armed session ran still runs, it prints that arm's
+entry instead, even after the PR is resized, followed by the arm and cohort,
+which the coordinator passes to the iterate's `quest records route`. Plain
+output prints harness, model, and effort, tab-separated, and `--json` prints
+one `{harness, model, effort, arm, cohort}` object. `quest review` still
+reviews the whole branch at the PR's size.
 
-An agent takes its `Implementer:` line from `quest implementer`, which reads
-the running session's transcript on this host and names the model and effort
-with the most spend so far, as token-max prices it:
+`quest implementer` prints the running session's writer as an `Implementer:`
+line, reading its transcript on this host and naming the model and effort with
+the most spend so far, as token-max prices it:
 
 ```console
 $ quest implementer
 Implementer: Claude Code, claude-opus-5-5, medium
 ```
 
-It finds the session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`.
-When those and a Claude Code session's sub-agents, whose commands carry its
-ID, name several, it picks the one whose transcript holds this command's shell
-call still waiting on its result. It takes the effort from the transcript
-rather than `CLAUDE_EFFORT`, which keeps its startup value after `/effort`. It
-fails outside an agent session, without token-max, when it cannot tell which
-session runs it, and when the session's spend records no model or effort; the
+In Claude Code, quest's PreToolUse hook names the session or sub-agent running
+a standalone `quest implementer` call, since a sub-agent's commands carry its
+parent's `CLAUDE_CODE_SESSION_ID`; elsewhere `CODEX_THREAD_ID` names the Codex
+thread, which a Codex thread a Claude Code session started still names over
+the `CLAUDE_CODE_SESSION_ID` it inherits. It takes the effort from the
+transcript rather than `CLAUDE_EFFORT`, which keeps its startup value after
+`/effort`. It fails outside an agent session, in a Claude Code session the
+hook did not name, without token-max, and when the session's spend records no
+model or effort; the
 agent then writes the line itself, with `unknown` for what the session does not
 report.
 
 ## Review locally
 
-`quest review` has a model no weaker than the latest writer review the checkout's
+`quest review` has a model no weaker than the PR's writers review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
 and effort from its review level: the PR's size, one step down for `low` risk
 and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
@@ -2239,13 +2239,17 @@ PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and epics count for
 nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
 them. The first reviewer whose
-model is not weaker than the latest writer's reviews, which may be the writer's
+model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
-it. The record's last `Implementer:` line
-names the latest writer, since each session moves its line last whenever it pushes, or
-`--exclude-model` names each model to avoid instead, with every model weaker
-than it. Without a record, or when its last line names an `unknown` model,
-none is avoided, so the never-weaker rule needs the record. `--harness` names the only reviewer instead of
+it. The writers are the model Kixel Quest records with the largest share of the
+open PR's writing cost, read through `QUEST_INGEST_URL`'s `/api/query` when
+`QUEST_QUERY_TOKEN` is set, and the model of the latest turn of the agent
+session running the review, read from its transcript, since a writer reviewing
+the head it just pushed has not sent its record yet; quest's Claude Code hook
+names that session on a standalone call, as for `quest implementer`, and
+`CODEX_THREAD_ID` a Codex thread's. `--exclude-model` names each model to
+avoid instead, with every model weaker than it. With no writer known, none is
+avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
@@ -2816,7 +2820,7 @@ counts as unreviewed. An `Implementer:` line's own size, as
 `(iterate, XS)`, counts over the PR's, and a line naming an advisor, as
 `(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
-each of its `Implementer:` lines names the same arm, cohort, harness, model,
+each of its `Implementer:` lines and each writing session's routing on this host name the same arm, cohort, harness, model,
 effort (`unknown` matching any, but then reported as `unknown` effort), and advisor; lines that name no cohort, written before cohorts, report under `-`.
 Each arm shows its 7-day escapes over the merged PRs old enough to judge.
 Mean cost per merged PR covers those with attributed sessions, across all
@@ -3151,8 +3155,8 @@ role, harness, and main model and effort; its category, from the skill that aske
 whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
 or was typed instead; and the minutes the person took. It names the PR the session's branch headed when the person
 answered (the session's one PR where it ran detached, none on a branch heading no PR yet), and that PR's open
-`## Waiting` items and the writer's A/B arm and cohort from its `Implementer:` line as its body stood then, read from
-GitHub's record of the body's edits, with the prompts the session had asked on that PR. Its `rulesVersion` is the
+`## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm
+and cohort from its routing, and the prompts the session had asked on that PR. Its `rulesVersion` is the
 version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
 These are kept under `$XDG_STATE_HOME/quest/records/decisions` as first sent, so a resend after an upgrade
 rewrites none of them. No question's words, option labels, or typed answer leave the host: the title names only
@@ -3610,7 +3614,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-import` | Adversarially triage open GitHub issues without the `quest` label in one batch: close what isn't worth fixing, plan the keepers into quests, and label them `quest`. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
-| `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
+| `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
 | `quest-merge` | Queue a PR to land, running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, take PRs to merge, and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start; PR work always covers every open PR. |

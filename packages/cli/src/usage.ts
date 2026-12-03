@@ -59,6 +59,7 @@ import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/githu
 import { type Account, canPush } from "@kixel-ai/quest-core/github/signals";
 import {
 	type Counts,
+	HARNESSES,
 	type ReviewSummary,
 	classifierSessions,
 	findingsText,
@@ -969,6 +970,34 @@ export async function escapes(
 		result.set(each.number, windows);
 	}
 	return result;
+}
+
+/**
+ * Add each writing session's routing to `row`'s implementers, oldest first, so a PR keeps its writer A/B arm once its
+ * sessions stop writing `Implementer:` lines; one a line already names, as across the cutover, counts once.
+ */
+function routedWriters(row: PullRow): void {
+	const id = (each: PullRow["implementers"][number]) =>
+		JSON.stringify([each.harness, each.model, each.effort, each.arm, each.cohort, each.advisor]);
+	const seen = new Set(row.implementers.map(id));
+	const writing = row.sessions
+		.filter((session) => (session.role === "implementing" || session.role === "iterating") && session.routing)
+		.sort((a, b) => a.start.localeCompare(b.start));
+	for (const { harness, routing } of writing) {
+		const { picked, size, arm, cohort } = routing!;
+		const each = {
+			harness: HARNESSES[harness as keyof typeof HARNESSES] ?? harness,
+			model: canonicalModel(picked.model),
+			effort: picked.effort,
+			size: sized(size),
+			arm,
+			cohort,
+			advisor: null,
+		};
+		if (seen.has(id(each))) continue;
+		seen.add(id(each));
+		row.implementers.push(each);
+	}
 }
 
 /** `each`'s record, given the merged PRs that name each culprit as `fixedBy`, and its escapes. */
@@ -1961,6 +1990,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			if (on.some((row) => only === null || only.has(row.number))) attributed.push(session);
 			else if (!record?.pulls.length) left.push(session);
 		}
+		for (const row of allRows) routedWriters(row);
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
 		// as the sender sends them.

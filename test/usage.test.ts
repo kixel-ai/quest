@@ -12,6 +12,7 @@ import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
 import { saveStarted } from "../packages/cli/src/routing";
+import type { Routing } from "../packages/core/src/core";
 import {
 	type Pull,
 	type Session,
@@ -2306,6 +2307,62 @@ exec sh -c "$*"
 		expect(report.pulls[0]?.fixedBy).not.toContain(42);
 		expect(report.breakages.some((item) => item.fix === 42)).toBe(false);
 		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42, #44.");
+	});
+
+	test("keeps a PR enrolled by its Implementer line in its arm through sessions known only by their routing", async () => {
+		const at = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
+		const id = (number: number) => `00000000-aaaa-bbbb-cccc-0000000000${number}`;
+		const line = "- Implementer: Claude Code, claude-opus-5-5, medium effort (arm B, cohort m-writer-effort)";
+		const body = (...lines: string[]) => ["## Models", "", "- Size: M", ...lines, ""].join("\n");
+		const spent = (number: number) =>
+			exported(id(number), "claude-opus-5-5", "medium", 1, {
+				branches: [{ name: `quest/m0/arm-${number}`, first: at(6), last: at(6) }],
+				start: at(6),
+				end: at(6),
+				cwd: `/arm-${number}`,
+			});
+		const routed = (effort: string): Routing => ({
+			size: "XS",
+			picked: { harness: "claude", model: "claude-opus-5-5", effort },
+			arm: "B",
+			cohort: "m-writer-effort",
+			passed: [],
+		});
+		const { root, deps, sessions } = setup({
+			pulls: [
+				// Enrolled by its start's line; its iterate wrote no line.
+				pr(50, "quest/m0/arm-50", body(line), at(6)),
+				// Started after the cutover: routing alone enrolls it.
+				pr(51, "quest/m0/arm-51", body(), at(6)),
+				// An iterate routed at another effort leaves its PR in neither arm.
+				pr(52, "quest/m0/arm-52", body(line), at(6)),
+			],
+			sessions: [spent(50), spent(51), spent(52)],
+		});
+		const routing = new Map([
+			[id(50), routed("medium")],
+			[id(51), routed("medium")],
+			[id(52), routed("high")],
+		]);
+		const report = await usage(
+			root,
+			{ since: "2026-11-05" },
+			{ ...deps(sessions), routing: (_harness: string, session: string) => routing.get(session) ?? null },
+		);
+		expect(report.arms.map((row) => [row.cohort, row.size, row.arm, row.effort, row.pulls])).toEqual([
+			["m-writer-effort", "M", "B", "medium", 2],
+		]);
+		expect(report.pulls.find((pull) => pull.number === 51)!.implementers).toEqual([
+			{
+				harness: "Claude Code",
+				model: "claude-opus-5-5",
+				effort: "medium",
+				size: "XS",
+				arm: "B",
+				cohort: "m-writer-effort",
+				advisor: null,
+			},
+		]);
 	});
 
 	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {
